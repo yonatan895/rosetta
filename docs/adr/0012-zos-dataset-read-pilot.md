@@ -729,10 +729,18 @@ above with no open point remaining. The maintainer accepted this record on
      attributes in `structuredContent`: record format (the letters `SITE
      RECFM` documents), logical record length and block size (integers),
      organisation (`PS`, `PO`, `PO-E`, `HFS`) and location; anything else
-     is `unknown`. A data set of undefined record format is refused
-     `not_text`, and one whose entry shows no volume serial `not_online`,
-     both before any `RETR`. An entry that cannot be read is `unknown` and
-     the read goes on as before. The agent reads `not_text` as `denied`
+     is `unknown`. The read fails closed: `RETR` is sent only when the entry
+     confirms the data set on disk (one full row for the exact name under a
+     known header, whose volume is a volume serial). Any other entry (no
+     serial, a row that does not fit, zero or several rows, no header) is
+     refused `not_online`, and a known undefined record format `not_text`,
+     both before any `RETR`; other attributes may stay `unknown` on a
+     confirmed entry. A lookup that fails at the FTP level is that command's
+     own error (`not_found` for a 550) and reads nothing. Because a server
+     that prints the entry in a shape the parser does not know gets every
+     read refused, `--site-probe --dataset` with the key on records
+     `zos.dataset_entry`: whether the named data set's entry is confirmed on
+     disk. The agent reads `not_text` as `denied`
      and `not_online` as `unavailable`, each with a fixed line.
   4. **One backend interface.** Both reads sit behind
      `mcp/directory.py`'s `DirectoryBackend` (`list_members(library,
@@ -757,7 +765,7 @@ above with no open point remaining. The maintainer accepted this record on
   | D2, `dataset_read` | "it admits neither the bare library nor any other dataset." | "it admits neither a read of the bare library nor any other dataset; while `member_list` is registered it also admits one bounded listing of that library's members." |
   | D2, `dataset_read` | "Each read stays one `RETR` of one named dataset or member." | "Each read stays one `RETR` of one named dataset or member, preceded, while `MCP_DATASET_ATTRIBUTES` is on, by one `LIST` of the exact quoted data set name." |
   | D2, PDS member listing | "a PDS name without an explicit member is refused (no `NLST` fallback); revisit after the dry run." | "a read of a PDS name without an explicit member is refused (no `NLST` fallback). A member listing is its own operation, `member_list`, on a library of the library list only, after its entry shows it on disk." |
-  | G1, required evidence | (the library-list bypass tests) | adds: "for the member listing, the same cases plus a member, wildcard, quote, symbol or generation reference in the library or the prefix, and a library not shown on disk, each with no listing command sent" |
+  | G1, required evidence | (the library-list bypass tests) | adds: "for the member listing, the same cases plus a member, wildcard, quote, symbol or generation reference in the library or the prefix, and a library not shown on disk, each with no listing command sent; for a read with `MCP_DATASET_ATTRIBUTES` on, arbitrary entry text sends `RETR` only when the entry confirms the data set on disk" |
   | Follow-up 3 | "PDS member listing (`NLST`), revisited after the test-LPAR dry run (point 3)." | "Done by the 2026-12-12 amendment, as a `LIST` of a listed library (no `NLST`)." |
   | ADR-0003 decision 6, codes | "`unavailable` (`timeout` / `jes_unavailable` / `upstream_error` / `not_configured`)" | "`unavailable` (`timeout` / `jes_unavailable` / `upstream_error` / `not_configured` / `not_online`)", and `denied` also covers `not_text` |
   | D1 | "Three read-only operations are approved for this pilot only" | "Three read-only operations, and the member listing `member_list` (D2), are approved for this pilot only" |

@@ -40,6 +40,9 @@ _JES_CHECKS: tuple[str, ...] = CHECKS[-4:]
 # Recorded after CHECKS only when the operator names a library (--library): the member
 # listing's forms on this server, by counts and closed values only.
 MEMBER_LIST_CHECK = "zos.member_list"
+# Recorded after CHECKS only while MCP_DATASET_ATTRIBUTES is on and a data set is named: whether
+# the named data set's entry confirms it on disk, which the bridge requires before any read.
+DATASET_ENTRY_CHECK = "zos.dataset_entry"
 
 # SITE operand -> check id suffix (the operands are bridge.TEXT_FORMAT_SITES).
 _PIN_SUFFIX = {"NOTRAILINGBLANKS": "notrailingblanks", "SBSENDEOL=CRLF": "sbsendeol"}
@@ -208,7 +211,10 @@ class _ZosRun:
     def receipt(self) -> Receipt:
         receipt = Receipt(PROBE)
         unset = PROBE_ERROR if self.error is not None else self.default_reason
-        extra = (MEMBER_LIST_CHECK,) if self.targets.library else ()
+        extra = (
+            *((DATASET_ENTRY_CHECK,) if self._entry_checked() else ()),
+            *((MEMBER_LIST_CHECK,) if self.targets.library else ()),
+        )
         for check in (*CHECKS, *extra):
             status, fields = self.results.get(check, ("inconclusive", {"reason": unset}))
             try:
@@ -275,7 +281,8 @@ class _ZosRun:
         try:
             self.site_pins(ftp, "site")
             self.stat(ftp)
-            self.dataset(session)
+            confirmed = self.dataset_entry(session)
+            self.dataset(session, confirmed=confirmed)
             self.member_list(session)
             self.jes(session)
         except _SessionLost as lost:
@@ -340,11 +347,48 @@ class _ZosRun:
         else:
             self.put("zos.passive_data", "inconclusive", reason="no_data_transferred")
 
-    def dataset(self, session: bridge.FTPSession) -> None:
+    def _entry_checked(self) -> bool:
+        return self.config.dataset_attributes and self.targets.dataset is not None
+
+    def dataset_entry(self, session: bridge.FTPSession) -> bool:
+        """With MCP_DATASET_ATTRIBUTES on, the named data set's entry as the bridge reads it
+        before a read: pass only when it confirms the data set on disk. Closed values and reply
+        codes only. True when a read may follow."""
+        if not self._entry_checked():
+            return True
+        check = DATASET_ENTRY_CHECK
+        try:
+            entry = bridge.closed_attributes(
+                FtpDirectory(session.ftp).describe_dataset(self.targets.dataset or "")
+            )
+        except SourceNotFound:
+            self.put(check, "fail", reason="not_found", reply_code="550")
+            return False
+        except ftplib.error_temp as exc:
+            self.put(check, "inconclusive", reason="transient", reply_code=_reply_code(exc))
+            return False
+        except (OSError, EOFError) as exc:
+            self._transfer_failed(exc)
+            raise _SessionLost("session_lost") from None
+        except ftplib.Error as exc:
+            self.put(check, "fail", reason="list_refused", reply_code=_reply_code(exc))
+            return False
+        self.put("zos.passive_data", "pass", via="dataset_entry")
+        if entry["location"] != "online":
+            self.put(check, "fail", reason="not_confirmed_on_disk", **entry)
+            return False
+        self.put(check, "pass", **entry)
+        return True
+
+    def dataset(self, session: bridge.FTPSession, *, confirmed: bool = True) -> None:
         check = "zos.dataset_read_ascii"
         dsn, mem = self.targets.dataset, self.targets.member
         if dsn is None:
             self.put(check, "inconclusive", reason="no_dataset_named")
+            return
+        if not confirmed:
+            # The bridge would not read it either: no RETR, so no recall.
+            self.put(check, "inconclusive", reason="not_confirmed_on_disk")
             return
         command = f"RETR '{dsn}'({mem})" if mem else f"RETR '{dsn}'"
         try:

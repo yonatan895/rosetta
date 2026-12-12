@@ -31,7 +31,6 @@ from mainframe_rag.agent.prompt_frames import (
     observation_end,
 )
 from mainframe_rag.mcp.directory import (
-    UNKNOWN_ENTRY,
     DatasetAttributes,
     DirectoryBackend,
     FtpDirectory,
@@ -1277,9 +1276,11 @@ def dataset_read(
     `not_found`; there is no PDS-without-member NLST fallback (ADR-0012 D2).
 
     With `dataset_attributes` on, the data set's directory entry (`directory`, the FTP
-    backend by default) is read first and returned closed-form in `structuredContent`; a data
-    set not on disk is `not_online` and one of undefined record format `not_text`, both
-    before any RETR. An entry that cannot be read is "unknown" and the read goes on."""
+    backend by default) is read first and returned closed-form in `structuredContent`. The
+    read fails closed: RETR is sent only when the entry confirms the data set on disk (one
+    full row for the exact name whose volume is a volume serial); any other entry is
+    `not_online`, one of undefined record format `not_text`, both before any RETR. A lookup
+    that fails at the FTP level is that command's own error and reads nothing."""
     try:
         dsn, mem = _check_dataset_policy(session.config, dataset, member)
     except Exception as exc:  # noqa: BLE001
@@ -1292,7 +1293,7 @@ def dataset_read(
         attributes: dict[str, str | int] | None = None
         if session.config.dataset_attributes:
             attributes = _attributes_for_read(directory or FtpDirectory(session.ftp), dsn)
-            if attributes["location"] == "not_online":
+            if attributes["location"] != "online":
                 return _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
             if attributes["recfm"] in UNDEFINED_RECFM:
                 return _tool_error(NOT_TEXT, NOT_TEXT_MESSAGE)
@@ -1327,13 +1328,9 @@ def closed_attributes(entry: DatasetAttributes) -> dict[str, str | int]:
 
 
 def _attributes_for_read(directory: DirectoryBackend, dsn: str) -> dict[str, str | int]:
-    """The entry for a read: a refused or unreadable listing is "unknown" (the RETR decides);
-    a lost connection or timeout propagates."""
-    try:
-        entry = directory.describe_dataset(dsn)
-    except (SourceNotFound, ftplib.error_perm, ftplib.error_reply, ftplib.error_proto):
-        entry = UNKNOWN_ENTRY
-    return closed_attributes(entry)
+    """The entry for a read, closed-form. A failed lookup propagates and is classified like
+    any failed command (550 `not_found`, a timeout `timeout`, else `upstream_error`)."""
+    return closed_attributes(directory.describe_dataset(dsn))
 
 
 def _validate_member_prefix(prefix: object) -> str | None:

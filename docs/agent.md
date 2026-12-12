@@ -3055,11 +3055,15 @@ trap queries stay on the manuals path.
   `dataset_read` read the exact name's entry first (`LIST '<DSN>'`) and return
   `recfm`, `lrecl`, `blksize`, `dsorg` and `location` (closed values or
   `unknown`) in `structuredContent`; a data set of undefined record format is
-  refused `not_text` and one not shown on disk `not_online`, both before any
-  `RETR`, and an entry that cannot be read is `unknown` while the read goes on.
-  Both sit behind `mcp/directory.py`'s `DirectoryBackend` (`list_members`,
+  refused `not_text`, both before any `RETR`. The read fails closed: `RETR`
+  is sent only when the entry confirms the data set on disk (one full row for
+  the exact name, a volume serial); any other entry is `not_online`, and a
+  failed lookup is that command's own error, with no read. Both sit behind
+  `mcp/directory.py`'s `DirectoryBackend` (`list_members`,
   `describe_dataset`), FTP first; `--site-probe --library <LIB> [--prefix <P>]`
-  adds the counts-only `zos.member_list` check.
+  adds the counts-only `zos.member_list` check, and with the key on
+  `--site-probe --dataset` adds `zos.dataset_entry` (confirmed on disk or
+  not, closed values and reply codes only).
 - **Bridge transport, auth, screening & reliability:**
   `MCP_FTP_TRANSPORT_MODE` pins either verified FTPS (`ftps`, default: CA bundle
   `MCP_FTP_CA_FILE`, `CERT_REQUIRED`, hostname check, `PROT P`, zero downgrade

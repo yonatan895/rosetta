@@ -3661,26 +3661,112 @@ def test_data_set_entry_is_read_by_its_header_columns(entry: list[str]) -> None:
     assert reply["result"]["structuredContent"] == {"attributes": LIB_ATTRIBUTES}
 
 
+# With the attributes key on, a read goes ahead only for an entry that confirms the data set
+# on disk: one full row under a known header, naming the exact data set, whose volume is a
+# volume serial. Other attributes may still be unknown.
 @pytest.mark.parametrize(("entry", "attributes"), [
-    (["header nobody documented", "CPDLB1 FB 80 3120 PO USER.JCL"], UNKNOWN_ATTRIBUTES),
-    ([DS_HEADER, "CPDLB1                                                   USER.JCL"], UNKNOWN_ATTRIBUTES),
-    ([DS_HEADER, *LIB_ENTRY[1:], *LIB_ENTRY[1:]], UNKNOWN_ATTRIBUTES),  # two rows name it
-    ([DS_HEADER, "CPDLB1 2026/11/11  1  2  FB  80  3120  PO  USER.OTHER"], UNKNOWN_ATTRIBUTES),
-    ([DS_HEADER, "CPDLB1 2026/11/11  1  FB  80  3120  PO  USER.JCL"], UNKNOWN_ATTRIBUTES),  # a column short
-    ([STATS_HEADER, STATS_ROWS[1]], UNKNOWN_ATTRIBUTES),
     ([DS_HEADER, "CPDLB1 2026/11/11  1  2  ?  ?  ?  VSAM  USER.JCL"],
      {**UNKNOWN_ATTRIBUTES, "location": "online"}),
     ([DS_HEADER, "CPDLB1 2026/11/11  1  2  FBX  99999  -1  PDS  USER.JCL"],
      {**UNKNOWN_ATTRIBUTES, "location": "online"}),
-    (ftplib.error_perm("550 No data sets found"), UNKNOWN_ATTRIBUTES),
-    (ftplib.error_perm("501 Invalid data set name"), UNKNOWN_ATTRIBUTES),
 ])
-def test_dataset_read_with_attributes_reads_on_when_the_entry_is_unknown(entry, attributes: dict) -> None:
+def test_dataset_read_with_attributes_reads_an_entry_confirmed_on_disk_with_other_fields_unknown(
+        entry, attributes: dict) -> None:
     reply, fakes = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
                                 lists={"'USER.JCL'": entry}, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
     result = reply["result"]
     assert result["isError"] is False and result["structuredContent"] == {"attributes": attributes}
     assert fakes[0].commands[0] == "LIST 'USER.JCL'" and "RETR 'USER.JCL'(JOBCARD)" in fakes[0].commands
+
+
+_NOT_ONLINE_RESULT = {"content": [{"type": "text", "text": (
+    "not_online: z/OS data set is not confirmed on disk; it was not read or recalled")}], "isError": True}
+
+
+# Every lookup that does not confirm the entry on disk is refused before any RETR (fail closed).
+@pytest.mark.parametrize("entry", [
+    [],
+    [DS_HEADER],
+    ["header nobody documented", "CPDLB1 FB 80 3120 PO USER.JCL"],
+    [DS_HEADER, "CPDLB1 2026/11/11  1  2  FB  80  3120  PO  USER.OTHER"],  # no row names it
+    [DS_HEADER, *LIB_ENTRY[1:], *LIB_ENTRY[1:]],  # two rows name it
+    [DS_HEADER, "CPDLB1                                                   USER.JCL"],  # a serial, no columns
+    [DS_HEADER, "CPDLB1 2026/11/11  1  FB  80  3120  PO  USER.JCL"],  # a column short
+    [DS_HEADER, "CPDLB1 2026/11/11  1  2  FB  80  3120  PO  EXTRA  USER.JCL"],  # a column over
+    [STATS_HEADER, STATS_ROWS[1]],
+    # A placeholder volume followed by free text.
+    [DS_HEADER, "MIGRAT  recalled on request from tape USER.JCL"],
+    [DS_HEADER_UNIT, "ARCIVE  some words the guide does not show USER.JCL"],
+    # A not-on-disk row next to an on-disk row, in either order.
+    [DS_HEADER, *LIB_ENTRY[1:], "Migrated                                                 USER.JCL"],
+    [DS_HEADER, "Migrated                                                 USER.JCL", *LIB_ENTRY[1:]],
+    # A first word that is not a volume serial, at odd widths and at the full width.
+    [DS_HEADER, "Migrated 2026/11/11 FB USER.JCL"],
+    [DS_HEADER, "VOLUMEX7 2026/11/11  1  2  FB  80  3120  PO  USER.JCL"],
+    [DS_HEADER, "cpdlb1 2026/11/11  1  2  FB  80  3120  PO  USER.JCL"],
+    [DS_HEADER, "**NONE** 2026/11/11  1  2  FB  80  3120  PO  USER.JCL"],
+    # More lines than one exact name's entry can hold.
+    [DS_HEADER, *(f"CPDLB1 2026/11/11  1  2  FB  80  3120  PO  USER.JCL{i}" for i in range(70)), *LIB_ENTRY[1:]],
+])
+def test_dataset_read_with_attributes_refuses_an_entry_not_confirmed_on_disk(entry: list[str]) -> None:
+    reply, fakes = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
+                                lists={"'USER.JCL'": entry}, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
+    assert reply["result"] == _NOT_ONLINE_RESULT
+    assert fakes[0].commands == ["LIST 'USER.JCL'", "QUIT"]
+
+
+@pytest.mark.parametrize(("failure", "code", "message"), [
+    (ftplib.error_perm("550 No data sets found"), "not_found", "no such dataset, member, path, job, or spool file"),
+    (ftplib.error_perm("501 Invalid data set name"), "upstream_error", "FTP request failed"),
+    (ftplib.error_temp("450 Data set busy"), "upstream_error", "FTP request failed"),
+    (ftplib.error_reply("250 unexpected"), "upstream_error", "FTP request failed"),
+    (ftplib.error_proto("garbled"), "upstream_error", "FTP request failed"),
+    (TimeoutError(), "timeout", "FTP operation timed out"),
+])
+def test_dataset_read_with_attributes_failed_lookup_is_the_commands_own_error_and_reads_nothing(
+        failure: Exception, code: str, message: str) -> None:
+    reply, fakes = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
+                                lists={"'USER.JCL'": failure}, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
+    assert reply["result"] == {"content": [{"type": "text", "text": f"{code}: {message}"}], "isError": True}
+    assert not any(cmd.startswith("RETR") for cmd in fakes[0].commands)
+
+
+_ENTRY_HEADERS = {tuple(DS_HEADER.split()), tuple(DS_HEADER_UNIT.split())}
+
+
+def _confirmed_on_disk_and_text(lines: list[str], name: str) -> bool:
+    """Independent oracle: the first known header, then exactly one row naming `name`; that row
+    fills every column, its volume is a volume serial (not a placeholder), its format not U."""
+    for index, line in enumerate(lines):
+        if tuple(line.upper().split()) in {tuple(h.upper() for h in header) for header in _ENTRY_HEADERS}:
+            width = len(line.split())
+            rows = [row.split() for row in lines[index + 1:]
+                    if len(row.split()) >= 2 and row.split()[-1].strip("'").upper() == name]
+            if len(lines) > 64 or len(rows) != 1 or len(rows[0]) != width:
+                return False
+            volume, recfm = rows[0][0], rows[0][-5]
+            return (re.fullmatch(r"[A-Z0-9#$@]{1,6}", volume) is not None
+                    and volume not in ("MIGRAT", "ARCIVE") and recfm not in ("U", "UA", "UM"))
+    return False
+
+
+@props.property_settings(max_examples=300)
+@given(st.lists(st.one_of(
+    st.text(max_size=70),
+    st.sampled_from([DS_HEADER, DS_HEADER_UNIT, STATS_HEADER, *LIB_ENTRY[1:],
+                     "CPDLB1 3390   2026/11/11  1    2  FB      80  3120  PO  USER.JCL",
+                     "CPDLB1 2026/11/11      1         2  U    32760 32760  PO  USER.JCL",
+                     "Migrated                                                 USER.JCL",
+                     "MIGRAT 2026/11/11      1         2  FB      80  3120  PO  USER.JCL",
+                     "MIGRAT  free text USER.JCL", "CPDLB1 USER.JCL", "cpdlb1 2026/11/11 1 2 FB 80 3120 PO 'user.jcl'",
+                     "CPDLB1 2026/11/11  1  FB  80  3120  PO  USER.JCL"])), max_size=8))
+def test_dataset_read_with_attributes_issues_retr_only_for_an_entry_confirmed_on_disk(lines: list[str]) -> None:
+    reply, fakes = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
+                                lists={"'USER.JCL'": lines}, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
+    retr = [cmd for cmd in fakes[0].commands if cmd.startswith("RETR")]
+    assert bool(retr) is _confirmed_on_disk_and_text(lines, "USER.JCL"), lines
+    if not retr:
+        assert reply["result"]["isError"] is True and fakes[0].commands == ["LIST 'USER.JCL'", "QUIT"]
 
 
 @pytest.mark.parametrize(("args", "name", "retr"), [
@@ -3826,6 +3912,47 @@ def test_site_probe_member_list_check_records_counts_and_never_names() -> None:
     check = {str(r["check"]): r for r in receipt.records}["zos.member_list"]
     assert (check["status"], check["reason"], check["location"]) == ("inconclusive", "not_online", "not_online")
     assert [cmd for cmd in fake.commands if cmd.startswith("LIST '")] == [f"LIST '{library}'"]
+
+
+def test_site_probe_dataset_entry_check_says_whether_a_read_would_be_confirmed_on_disk() -> None:
+    # With the attributes key on, the bridge reads only an entry confirmed on disk; the probe
+    # records, for the named data set, whether its entry is (closed values and reply codes only).
+    entry_list = "'MRKDSQ.PARMLIB'"
+    confirmed = [DS_HEADER, "MRKVOL 2026/11/11      1         2  FB      80  3120  PO  MRKDSQ.PARMLIB"]
+    targets = site_probe.validate_targets(_probe_config(), dataset=PROBE_DATASET)
+
+    def run(cfg: FTPConfig, listing: object) -> tuple[dict, list[str], ProbeFTP]:
+        fake = ProbeFTP()
+        fake.mvs_lists = {entry_list: listing}
+        receipt = site_probe.run_zos_probe(cfg, targets, factory=lambda: fake)
+        text = "\n".join(receipt.lines()).upper()
+        for marker in ("MRKDSQ", "MRKMEMQ", "MRKVOL"):
+            assert marker not in text, marker
+        return {str(r["check"]): r for r in receipt.records}, [str(r["check"]) for r in receipt.records], fake
+
+    checks, order, fake = run(_probe_config(), confirmed)  # key off: no lookup, no new line
+    assert order == list(site_probe.CHECKS)
+    assert not [cmd for cmd in fake.commands if cmd.startswith("LIST '")]
+    on = _probe_config(dataset_attributes=True)
+    checks, order, fake = run(on, confirmed)
+    assert order == [*site_probe.CHECKS, "zos.dataset_entry"]
+    assert checks["zos.dataset_entry"] == {
+        "probe": "zos", "check": "zos.dataset_entry", "status": "pass", "location": "online", "recfm": "FB",
+        "lrecl": 80, "blksize": 3120, "dsorg": "PO"}
+    assert checks["zos.dataset_read_ascii"]["status"] == "pass"
+    assert fake.commands.index(f"LIST {entry_list}") < fake.commands.index("RETR 'MRKDSQ.PARMLIB'(MRKMEMQ)")
+    for listing in ([DS_HEADER, "Migrated                       MRKDSQ.PARMLIB"], ["an undocumented shape"]):
+        checks, _, fake = run(on, listing)
+        entry = checks["zos.dataset_entry"]
+        assert (entry["status"], entry["reason"]) == ("fail", "not_confirmed_on_disk")
+        assert entry["location"] in ("not_online", "unknown")
+        assert (checks["zos.dataset_read_ascii"]["status"], checks["zos.dataset_read_ascii"]["reason"]) == (
+            "inconclusive", "not_confirmed_on_disk")
+        assert not [cmd for cmd in fake.commands if cmd.startswith("RETR 'MRKDSQ")]
+    checks, _, fake = run(on, ftplib.error_perm("550 No data sets found"))
+    assert {k: checks["zos.dataset_entry"][k] for k in ("status", "reason", "reply_code")} == {
+        "status": "fail", "reason": "not_found", "reply_code": "550"}
+    assert not [cmd for cmd in fake.commands if cmd.startswith("RETR 'MRKDSQ")]
 
 
 def test_site_probe_cli_refuses_a_library_or_prefix_it_cannot_list(monkeypatch, capsys) -> None:
