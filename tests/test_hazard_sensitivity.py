@@ -1,6 +1,7 @@
 """A red mutation run counts only when its intended existing assertion fails."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tarfile
@@ -9,10 +10,15 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+import scripts.check_hazard_sensitivity as runner
 from scripts.check_hazard_sensitivity import (
+    CATALOGUE,
+    CATALOGUE_SOURCE_ROOT,
+    ROOT,
     HazardError,
     apply_mutation,
     assess,
+    resolve_target,
     run_pair,
     run_pairs,
     run_test,
@@ -70,6 +76,25 @@ def test_mutation_requires_exact_preimage_and_keeps_other_bytes(tmp_path):
     for target in ('../outside.py', '/tmp/outside.py', 'docs/unrelated.md'):
         with pytest.raises(HazardError, match='boundaries'):
             apply_mutation(tmp_path, {**hazard, 'target': target})
+
+
+def test_every_catalogue_target_resolves_to_a_file_in_the_tree():
+    hazards = json.loads((ROOT / CATALOGUE).read_text())['hazards']
+    missing = [h['target'] for h in hazards if not (ROOT / resolve_target(h['target'])).is_file()]
+    assert missing == []
+
+
+def test_former_source_root_target_mutates_the_package_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, 'PACKAGE_SOURCE_ROOT', 'src/renamed/')
+    source = tmp_path / 'src/renamed/example.py'
+    source.parent.mkdir(parents=True)
+    source.write_text('def result():\n    return 2\n')
+    hazard = {'target': CATALOGUE_SOURCE_ROOT + 'example.py', 'before': 'return 2', 'after': 'return 3',
+              'occurrences': 1}
+    apply_mutation(tmp_path, hazard)
+    assert source.read_text() == 'def result():\n    return 3\n'
+    with pytest.raises(HazardError, match='boundaries'):
+        apply_mutation(tmp_path, {**hazard, 'target': CATALOGUE_SOURCE_ROOT + '../../../outside.py'})
 
 
 @pytest.mark.parametrize('error', ['E   assert False'])

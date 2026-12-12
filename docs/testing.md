@@ -632,7 +632,11 @@ started against potentially live writers. The baseline must
 pass; an unapplied mutation, compile/import/setup error, timeout, skipped/zero
 tests, wrong test or unrelated assertion is not a kill. Only the selected
 behavioral assertion failing counts. Mutations never edit the working source,
-install dependencies, launch services or rewrite expected results.
+install dependencies, launch services or rewrite expected results. Catalogue
+targets keep the package's source root as approved (`CATALOGUE_SOURCE_ROOT` in
+`scripts/check_hazard_sensitivity.py`); the runner resolves a target under it to
+the package's directory (`PACKAGE_SOURCE_ROOT`), and the source-boundary refusal
+applies to the resolved path.
 
 The output directory must be new. It contains the candidate SHA, runner/catalogue
 hashes, expected tests/assertions, exit codes, observed classification, XML and
