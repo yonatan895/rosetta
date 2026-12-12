@@ -2551,7 +2551,12 @@ def test_tool_research_on_leaves_a_request_without_the_field_byte_identical(
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
     monkeypatch.setattr(app_mod, "tool_catalogue", ())
     off_a, off_b = run(), run()
-    noise = {k for k in off_a[1] if off_a[1][k] != off_b[1].get(k)}
+    # Read from the clock, so never compared: two off runs within one second say nothing about
+    # a third run in the next (created is int(time.time()) on the buffered body; the elapsed
+    # fields are time deltas wherever they appear). Every other field is noise only if the
+    # two off runs differed in it.
+    clock = {"created", "timings", "elapsed_ms", "llm_ms"}
+    noise = clock | {k for k in off_a[1] if off_a[1][k] != off_b[1].get(k)}
     assert noise <= {"request_id", "id", "created", "usage", "timings", "elapsed_ms", "llm_ms"}
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", True)
     monkeypatch.setattr(app_mod.settings, "tool_research_tools", ",".join(catalogue))
