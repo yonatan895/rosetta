@@ -1819,6 +1819,13 @@ embedder or model fallback, and the agent gains no endpoint for it. Search
 never calls an LLM. Filters are `--product`/`--version`; `--limit` (1-40),
 `--temperature` (0-2) mirror the request models.
 
+**Former names** ([ADR-0024](adr/0024-one-name-rosetta.md)): `rosetta-ops` was
+formerly `mainframe-rag-ops`, `ROSETTA_URL` formerly `MAINFRAME_RAG_URL` and
+`ROSETTA_API_KEY` formerly `MAINFRAME_RAG_API_KEY`. In this release each former name still
+works and prints one fixed line to stderr, `<former> is retired; use <new>. It stops working in
+the next release.`; when a former and a new key are both set, the new one wins. The next release
+refuses a former name with the same line. `rosetta.ops.retired_names` is the only reader.
+
 **Connection and secrets:** the base URL is explicit (`--base-url` or
 `ROSETTA_URL`, no default; userinfo, query and fragment are refused).
 TLS verification cannot be disabled: `--ca-file` supplies a complete PEM bundle

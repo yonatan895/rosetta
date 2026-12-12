@@ -25,6 +25,7 @@ dependencies = [
 
 [project.scripts]
 rosetta-ops = "rosetta.ops.cli:main"
+mainframe-rag-ops = "rosetta.ops.retired_names:main"
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-cov", "hypothesis", "mypy", "ruff"]

@@ -1269,3 +1269,49 @@ named one), and `served_names`, how many distinct names
 ([eval](eval.md#tool-research-qualification)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-12 One name: Rosetta (package, chart, images, operations CLI)
+
+The project is renamed to Rosetta wherever a name is written and read inside one release
+([ADR-0024](adr/0024-one-name-rosetta.md), which maps every former name to the new one and
+lists the kept names with their reasons). The Python package is `rosetta`, the chart
+`charts/rosetta`, the images `rosetta-agent`, `rosetta-ingest` and `rosetta-openwebui`
+(formerly `qdrant-pdf-rag-agent`, `qdrant-pdf-rag-ingest` and `qdrant-pdf-rag-openwebui`; the
+Open WebUI image keeps its digest), and the repository address
+`github.com/yonatan895/rosetta`. Kept: the Helm release name and the `NAMESPACE` default, the
+Open WebUI ids, the bundle file name, the `AIRGAP_WORKSPACE` default directory, the
+gateway CA paths and every other name ADR-0024 lists. No operator key is renamed.
+
+What the operator does:
+
+- Before `airgap:load`, create the registry repositories `rosetta-agent`, `rosetta-ingest`
+  and `rosetta-openwebui` under `INTERNAL_REGISTRY` and give the push account Write on them. Keep
+  the former repositories: `helm rollback` pulls the previous images from them. A missing
+  repository fails the push before anything is deployed.
+- Leave `NAMESPACE` and the Helm release alone: the deploy upgrades the same release in the
+  same namespace.
+- The extraction-rules version moves once, because six rule modules import the package by
+  name; chunk ids and payloads are otherwise unchanged. Ingest and publish a generation with
+  this release before its agent serves; until then the agent reports `reembed_required`.
+- The `OTEL_SERVICE_NAME` defaults are now `rosetta-agent` and `rosetta-ingest` (formerly
+  `mainframe-rag-agent` and `mainframe-rag-ingest`), the tracer and meter scope (the metric
+  label `otel_scope_name`) is `rosetta`, and logger names start with `rosetta.`. A saved
+  search or dashboard that filters on a former name stops matching new data; change it. A site
+  that sets `OTEL_SERVICE_NAME` itself keeps its value.
+- The operations CLI is `rosetta-ops` with `ROSETTA_URL` and `ROSETTA_API_KEY` (formerly
+  `mainframe-rag-ops`, `MAINFRAME_RAG_URL` and `MAINFRAME_RAG_API_KEY`). This release still
+  accepts each former name and prints one fixed line to stderr; the next release refuses it
+  with the same line ([agent](agent.md#operations-cli-rosetta-ops)).
+- Open WebUI needs nothing beyond its new repository: its ids are unchanged and the installer updates the Function's
+  content in place; the chat-images notice shows once more to people who had dismissed it.
+- Fixed operator-facing refusal texts that name a moved path now name `charts/rosetta/...`
+  or `src/rosetta/...`.
+
+For developers: reinstall each existing virtualenv once (`pip install -e .`; the installed
+distribution was named `mainframe-rag`). The judge identity moves once, so evaluation
+records graded before this change do not compare with records graded after it (a baseline
+break). The release licence approval is recorded again, because the Open WebUI image name is
+inside the licence inventory. An in-flight branch is carried over by running `scripts/rename_to_rosetta.py` on it
+(ADR-0024).
+
+Nothing is removed from the extension surface.

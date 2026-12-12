@@ -2449,11 +2449,14 @@ PrometheusRule (it would depend on user-workload monitoring, which ADR-0006 repl
 <a id="docs-front-end"></a>
 ## Docs front end: Open WebUI (ADR-0007)
 
-**Naming.** *Rosetta* is the site-facing name of the docs
-assistant: the Open WebUI model users pick, the Route host (suggested example
-`rosetta.apps.<cluster-domain>`, a placeholder), the AD FS client name and the user docs. Code
-identifiers stay `mainframe_rag`, `mainframe-rag` and the Pipe (Function) ID `mainframe_rag_docs`; Open
-WebUI's own branding stays unmodified (ADR-0007 L1).
+**Naming.** *Rosetta* is the project's one name
+([ADR-0024](adr/0024-one-name-rosetta.md)): the Open WebUI model users pick, the Route host
+(suggested example `rosetta.apps.<cluster-domain>`, a placeholder), the AD FS client name, the
+user docs, the Python package, the chart, the images and the operations CLI. Identifiers stored or read
+outside one release keep their former names, among them the Pipe (Function) ID
+`mainframe_rag_docs`, the Helm release name, the namespace default and the bundle file name;
+ADR-0024 lists each with its reason. Open WebUI's own
+branding stays unmodified (ADR-0007 L1).
 
 Open WebUI is the main docs platform and is **on by default**
 (ADR-0008), the only front end: there is no UI fallback (ADR-0018). It is a front end for the docs corpus and a

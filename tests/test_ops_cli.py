@@ -773,7 +773,7 @@ def test_cli_only_reaches_the_three_supported_routes(agent):
                 "urllib",
                 "httpx2",
             }
-            or mod == "rosetta.config"
+            or mod in {"rosetta.config", "rosetta.ops.retired_names"}
         ), mod
     paths = {
         n.value

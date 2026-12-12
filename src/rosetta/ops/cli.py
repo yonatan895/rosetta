@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 import httpx2
 
 from rosetta.config import bearer_auth_headers
+from rosetta.ops.retired_names import carry_env
 
 ENV_URL = "ROSETTA_URL"
 ENV_API_KEY = "ROSETTA_API_KEY"
@@ -786,7 +787,10 @@ def main(
     fmt: str = args.format
     session: _Session | None = None
     try:
-        target = build_target(args, env, command)
+        carried = carry_env(env, errout)
+        if carried is None:
+            raise CliError("usage")
+        target = build_target(args, carried, command)
         session = _Session(target, transport=transport)
         data = COMMANDS[command](session, args)
     except CliError as err:

@@ -3267,6 +3267,7 @@ SERVING_ENTRY_MODULES = (
     "rosetta.eval.read_whole_probe",
     "rosetta.ops.__main__",
     "rosetta.ops.cli",
+    "rosetta.ops.retired_names",
     "rosetta.eval.tool_qualification",
     "rosetta.tools.name_sweep_count",
 )
