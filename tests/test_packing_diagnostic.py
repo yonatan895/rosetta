@@ -23,11 +23,11 @@ from scripts.packing_diagnostic import (
     trace_row,
 )
 
-from mainframe_rag.agent.answer import build_messages
-from mainframe_rag.agent.tokenizer import FallbackTokenizer
-from mainframe_rag.config import Settings
-from mainframe_rag.eval.datasets import GoldenEntry
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.agent.answer import build_messages
+from rosetta.agent.tokenizer import FallbackTokenizer
+from rosetta.config import Settings
+from rosetta.eval.datasets import GoldenEntry
+from rosetta.retrieve.query import SearchHit
 from tests.fakes import settings_kw
 
 _MARK = "zzmark"

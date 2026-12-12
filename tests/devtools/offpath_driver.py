@@ -530,7 +530,7 @@ def foreign_modules(tree: str) -> list[str]:
     """Loaded product or test modules whose file lies outside the tree."""
     out = []
     for name, module in sorted(sys.modules.items()):
-        if name == "mainframe_rag" or name.startswith(("mainframe_rag.", "tests.")) or name == "tests":
+        if name == "rosetta" or name.startswith(("rosetta.", "tests.")) or name == "tests":
             path = getattr(module, "__file__", None)
             if path and not _under(path, tree) and not name.startswith("tests.devtools"):
                 out.append(f"{name}={path}")
@@ -585,11 +585,11 @@ def _corpus(models) -> tuple[dict[str, dict], list[Any]]:
 
 
 def run(tree: str, capture_path: Path, sets: dict[str, str]) -> int:
-    import mainframe_rag
+    import rosetta
 
-    if not _under(mainframe_rag.__file__, tree):
+    if not _under(rosetta.__file__, tree):
         return _refuse(capture_path, "side imports another tree's source",
-                       mainframe_rag=mainframe_rag.__file__, tree=tree)
+                       rosetta=rosetta.__file__, tree=tree)
     try:
         from tests import fakes
     except Exception as exc:  # noqa: BLE001
@@ -608,16 +608,16 @@ def run(tree: str, capture_path: Path, sets: dict[str, str]) -> int:
         from fastapi.testclient import TestClient
         from qdrant_client import models
 
-        from mainframe_rag.agent import app as app_mod
-        from mainframe_rag.agent.serving import ServingGate
-        from mainframe_rag.config import load_settings
-        from mainframe_rag.ingest.rules_version import extraction_rules_version
-        from mainframe_rag.retrieve.query import hit_from_payload
+        from rosetta.agent import app as app_mod
+        from rosetta.agent.serving import ServingGate
+        from rosetta.config import load_settings
+        from rosetta.ingest.rules_version import extraction_rules_version
+        from rosetta.retrieve.query import hit_from_payload
     except Exception as exc:  # noqa: BLE001
         return _unavailable(capture_path, "import", exc)
     _ = httpx2
     try:
-        from mainframe_rag.logs import JsonFormatter
+        from rosetta.logs import JsonFormatter
     except ImportError:
         JsonFormatter = None
 
@@ -707,7 +707,7 @@ def run(tree: str, capture_path: Path, sets: dict[str, str]) -> int:
 
     capture = {
         "tree": tree,
-        "mainframe_rag": mainframe_rag.__file__,
+        "rosetta": rosetta.__file__,
         "fakes": fakes.__file__,
         "python": sys.version.split()[0],
         "env": {**HERMETIC_ENV, **sets},

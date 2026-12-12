@@ -13,7 +13,7 @@ import pytest
 import scripts.probe_gateway as probe_mod
 from scripts.probe_gateway import main
 
-from mainframe_rag.synthetic_png import GLYPHS, render_digits_png
+from rosetta.synthetic_png import GLYPHS, render_digits_png
 
 
 class SimpleResp:

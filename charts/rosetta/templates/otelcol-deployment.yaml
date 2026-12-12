@@ -1,0 +1,66 @@
+{{/* Stateless (ADR-0006): no PVC, no Service; its own telemetry is off. */}}
+{{- if include "rosetta.otelcolEnabled" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otelcol
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: otelcol
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: otelcol
+  template:
+    metadata:
+      labels:
+        app: otelcol
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if .Values.pullSecret.name }}
+      imagePullSecrets:
+        - name: {{ .Values.pullSecret.name }}
+      {{- else }}
+      imagePullSecrets: []
+      {{- end }}
+      containers:
+        - name: otelcol
+          image: {{ include "rosetta.image" (dict "name" "otelcol" "image" .Values.images.otelcol) }}
+          imagePullPolicy: {{ .Values.images.otelcol.pullPolicy | default "IfNotPresent" }}
+          args: ["--config", "/etc/otelcol-contrib/config.yaml"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: O2_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "rosetta.openobserveSecretName" . }}
+                  key: metrics-auth
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otelcol-contrib
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: otelcol-config
+        - name: tmp
+          emptyDir: {}
+{{- end }}

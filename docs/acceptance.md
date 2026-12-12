@@ -238,7 +238,7 @@ not live-model semantic quality) and supplies the structured per-class report
 receipt for both `gate_l1` and `eval_retrieval`. A review comment never supplies
 execution evidence or waives a lane.
 
-Evaluation code under `src/mainframe_rag/eval/` is tooling, including code moved
+Evaluation code under `src/rosetta/eval/` is tooling, including code moved
 from the evaluation scripts. Package and `scripts/eval_retrieval.py`
 changes (including retired delegate paths) select context, lint/types,
 unit/hazard evidence, simulation and

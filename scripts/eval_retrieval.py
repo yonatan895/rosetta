@@ -2,7 +2,7 @@
 """Retrieval accuracy eval: recall@k and MRR against a golden set.
 
 Runs the real pipeline (build_embedder, retrieve, a real Qdrant) without the agent HTTP hop. Golden
-schema and scoring live in mainframe_rag.eval.datasets / .retrieval; this script owns CLI and label drafting.
+schema and scoring live in rosetta.eval.datasets / .retrieval; this script owns CLI and label drafting.
 Exit codes: 0 green or no gate; 1 regressions or query failures; 2 a requested gate could not be applied
 (a skip is not a pass) or a baseline was requested from an unservable collection.
 """
@@ -19,8 +19,8 @@ _REPO = Path(__file__).resolve().parents[1]
 if str(_REPO / "src") not in sys.path:
     sys.path.insert(0, str(_REPO / "src"))
 
-from mainframe_rag.config import load_settings
-from mainframe_rag.eval.datasets import (
+from rosetta.config import load_settings
+from rosetta.eval.datasets import (
     GENERATED_BASELINE_REFUSAL,
     DatasetError,
     default_retrieval_paths,
@@ -29,7 +29,7 @@ from mainframe_rag.eval.datasets import (
     require_rc_for_collection,
     require_rc_for_golden,
 )
-from mainframe_rag.eval.retrieval import (
+from rosetta.eval.retrieval import (
     EVAL_ABSOLUTE_GATED_METRICS,
     EVAL_GATED_METRICS,
     _finite_number,
@@ -42,7 +42,7 @@ from mainframe_rag.eval.retrieval import (
     update_baseline,
     write_generated_report,
 )
-from mainframe_rag.manifest import write_run_manifest
+from rosetta.manifest import write_run_manifest
 
 
 class _LabelDraft(TypedDict):

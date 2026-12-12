@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest import context as ctx_mod
-from mainframe_rag.ingest.chunk import Chunk
-from mainframe_rag.ingest.ibm_pdf import sha256_file
-from mainframe_rag.ports import ChatMessage
+from rosetta.config import Settings
+from rosetta.ingest import context as ctx_mod
+from rosetta.ingest.chunk import Chunk
+from rosetta.ingest.ibm_pdf import sha256_file
+from rosetta.ports import ChatMessage
 
 
 def _settings(**kw):
@@ -342,8 +342,8 @@ def test_generate_contexts_empty_gist_fails_loud():
 
 
 def test_upsert_payload_stores_context_only_when_present():
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.qdrant_io import upsert_chunks
 
     class RecordingClient:
         def __init__(self):
@@ -379,7 +379,7 @@ def test_upsert_payload_stores_context_only_when_present():
 
 
 def test_run_fails_closed_without_context_llm(monkeypatch, tmp_path):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     monkeypatch.setenv("EMBED_MODE", "vllm")
     monkeypatch.setenv("CONTEXTUAL_EMBED_ENABLED", "true")
@@ -393,8 +393,8 @@ def test_run_fails_closed_without_context_llm(monkeypatch, tmp_path):
 
 
 def test_parse_one_contextual_path_end_to_end(synthetic_pdf, tmp_path, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.embed import HashEmbedder
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.embed import HashEmbedder
 
     settings = Settings(
         _env_file=None,
@@ -450,7 +450,7 @@ def test_parse_one_contextual_path_end_to_end(synthetic_pdf, tmp_path, monkeypat
 
 
 def test_dry_run_makes_no_context_calls(synthetic_pdf, tmp_path, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     settings = Settings(
         _env_file=None,
@@ -478,8 +478,8 @@ def test_dry_run_makes_no_context_calls(synthetic_pdf, tmp_path, monkeypatch):
 def _resume_env(
     synthetic_pdf, tmp_path, monkeypatch, *, model="model-a", max_chars=500, embedder=None
 ):
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.embed import HashEmbedder
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.embed import HashEmbedder
 
     settings = Settings(
         _env_file=None,
@@ -577,8 +577,8 @@ def test_resume_with_legacy_sidecar_regenerates_without_deleting_it(
 
 
 def test_contextual_off_worker_path_is_unchanged(synthetic_pdf, tmp_path, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.embed import HashEmbedder
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.embed import HashEmbedder
 
     settings = Settings(_env_file=None, embed_mode="hash", contextual_embed_enabled=False)
     monkeypatch.setattr(run_ingest, "_load_worker_settings", lambda: settings)
@@ -603,7 +603,7 @@ def test_contextual_off_worker_path_is_unchanged(synthetic_pdf, tmp_path, monkey
 
 class _RecordingEmbedder:
     def __init__(self):
-        from mainframe_rag.ingest.embed import HashEmbedder
+        from rosetta.ingest.embed import HashEmbedder
 
         self._inner = HashEmbedder()
         self.dense_texts: list[str] = []
@@ -629,7 +629,7 @@ def test_model_swap_embeds_new_prefix_and_leaves_sparse_unchanged(
 ):
     """Sparse (BM25) inputs and vectors stay byte-identical across the swap and to a
     contextual-off run, so a model swap cannot churn BM25."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     emb_a = _RecordingEmbedder()
     _, _, run_a = _resume_env(synthetic_pdf, tmp_path, monkeypatch, model="model-a", embedder=emb_a)
@@ -688,9 +688,9 @@ def test_the_stored_input_digest_is_the_sha256_of_each_posted_dense_input(
     dense_input_sha256 is the SHA-256 of the string POSTed for it, prefix included when on."""
     import hashlib
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.embed import VllmEmbedder, hash_sparse_embed
-    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.embed import VllmEmbedder, hash_sparse_embed
+    from rosetta.ingest.qdrant_io import upsert_chunks
 
     settings = Settings(
         _env_file=None, embed_mode="vllm", embed_base_url="http://embed.internal/v1",
@@ -756,7 +756,7 @@ def test_interrupted_worker_persists_nothing_and_restart_regenerates(
 
 
 def test_live_worker_retry_reuses_only_completed_gists(synthetic_pdf, tmp_path, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     _, cache_path, run = _resume_env(synthetic_pdf, tmp_path, monkeypatch)
     probe = FakeHttpClient([FakeResp("probe")] * 100)

@@ -1832,7 +1832,7 @@ def test_a_newer_commit_cancels_older_merge_request_and_branch_pipelines(variabl
 # ---- the select job, run for real on synthetic histories ---------------------
 
 SELECT_INPUTS = ('scripts/__init__.py', 'scripts/review_tooling.py', 'scripts/gitlab_lanes.py',
-                 'src/mainframe_rag/ingest/rules_version.py', PROBE_SELECTOR)
+                 'src/rosetta/ingest/rules_version.py', PROBE_SELECTOR)
 GIT_ENV = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'ci',
            'GIT_AUTHOR_EMAIL': 'ci@example.invalid', 'GIT_COMMITTER_NAME': 'ci',
            'GIT_COMMITTER_EMAIL': 'ci@example.invalid'}
@@ -1893,9 +1893,9 @@ def run_select(tmp_path, commits, shell='bash', inputs=SELECT_INPUTS):
     # The base is the merge base, not the previous push: a docs push after a
     # storage change (whose pipeline was auto-cancelled) still selects sim.
     # A storage change selects the load tier, and no HTTP probes: the classifier decides, as on GitHub.
-    ('storage then prose', [{'src/mainframe_rag/ingest/chunker.py': 'x = 1\n'}, {'README.md': 'y\n'}],
+    ('storage then prose', [{'src/rosetta/ingest/chunker.py': 'x = 1\n'}, {'README.md': 'y\n'}],
      REQUIRED_JOBS - {'agent-probes'}, {'ha'}),
-    ('agent code', [{'src/mainframe_rag/agent/app.py': 'x = 1\n'}],
+    ('agent code', [{'src/rosetta/agent/app.py': 'x = 1\n'}],
      REQUIRED_JOBS - {'gate-l1'}, set()),
     # GitHub's agent-probes selector also runs for its own inputs, which select no agent_probes lane.
     ('an input of the probe suite', [{'scripts/check_live.py': 'x = 1\n'}],
@@ -2239,8 +2239,8 @@ def test_every_job_service_is_the_images_txt_pin_in_digest_form():
 def test_documented_quay_roles_match_the_image_paths_load_sh_pushes():
     load = (ROOT / 'scripts/airgap/load.sh').read_text()
     paths = set(re.findall(r'\$INTERNAL_REGISTRY/([\w./-]+)(?::|\b)', load))
-    assert {'qdrant/qdrant', 'openobserve/openobserve', 'qdrant-pdf-rag-ingest',
-            'qdrant-pdf-rag-agent'} <= paths
+    assert {'qdrant/qdrant', 'openobserve/openobserve', 'rosetta-ingest',
+            'rosetta-agent'} <= paths
     assert 'openshift4/ose-oauth-proxy' not in paths  # the console sidecar is retired (ADR-0018)
     deploy = (ROOT / 'docs/deploy.md').read_text()
     example = (ROOT / 'airgap.env.example').read_text()

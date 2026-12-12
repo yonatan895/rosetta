@@ -20,7 +20,7 @@ from scripts.replay_sweep import (
     unsupported_reason,
 )
 
-from mainframe_rag.eval.datasets import GoldenEntry
+from rosetta.eval.datasets import GoldenEntry
 from tests.conftest import _point
 from tests.helpers_eval_local import eval_settings as _settings
 
@@ -386,7 +386,7 @@ def sweep_cli(tmp_path, monkeypatch):
         entries = [GoldenEntry(id="q1", query="q", expected_doc_ids=["D1"], query_class="syntax")]
         monkeypatch.setattr(replay_sweep, "load_golden", lambda path: entries)
         monkeypatch.setattr(replay_sweep, "candidate_configs", lambda settings: [SweepConfig(label="stub")])
-        monkeypatch.setattr("mainframe_rag.config.load_settings", lambda: _settings())
+        monkeypatch.setattr("rosetta.config.load_settings", lambda: _settings())
         answers = iter(results)
         monkeypatch.setattr(replay_sweep, "run_config", lambda *args, **kwargs: next(answers))
         return replay_sweep.main(["--pools", str(pools), "--golden", str(golden)])
@@ -409,7 +409,7 @@ def test_main_exits_0_when_configs_only_skipped(sweep_cli) -> None:
 def test_main_exits_1_over_a_captured_error_row_and_still_reports(tmp_path, monkeypatch, capsys):
     # The exit code adds a signal; it withholds no artefact.
     monkeypatch.delenv("VENUE", raising=False)
-    monkeypatch.setattr("mainframe_rag.config.load_settings", lambda: _settings())
+    monkeypatch.setattr("rosetta.config.load_settings", lambda: _settings())
     pools = tmp_path / "pools.jsonl"
     records = [_record(["P1"], docs={"P1": "D1"}), {"query": "broken", "error": "timeout"}]
     pools.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
@@ -538,7 +538,7 @@ def test_attribution_classifies_hit_a_b_c_and_unclassifiable_across_the_depth_cu
 
 def test_replay_sweep_cli_attribute_mode_is_text_free_and_honors_exit_codes(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("VENUE", raising=False)
-    monkeypatch.setattr("mainframe_rag.config.load_settings", lambda: _settings())
+    monkeypatch.setattr("rosetta.config.load_settings", lambda: _settings())
     sentinel_query = "How does secret_quibble_lever_99 open the valve?"
     sentinel_heading = "Secret_Heading_Zorblatt > Sub"
     entry = _passage_entry("GEN-77", sentinel_query, "D1", ["c0", "c1"], heading=sentinel_heading)
@@ -568,10 +568,10 @@ def test_replay_sweep_cli_attribute_mode_is_text_free_and_honors_exit_codes(tmp_
 
 def test_replay_sweep_refuses_a_generated_set_json_path_inside_a_git_work_tree(tmp_path, monkeypatch, capsys):
     # Checked before any replay, for the sweep and for --attribute.
-    from mainframe_rag.eval.datasets import GENERATED_REPORT_OUTPUT_REFUSAL
+    from rosetta.eval.datasets import GENERATED_REPORT_OUTPUT_REFUSAL
 
     monkeypatch.delenv("VENUE", raising=False)
-    monkeypatch.setattr("mainframe_rag.config.load_settings", lambda: _settings())
+    monkeypatch.setattr("rosetta.config.load_settings", lambda: _settings())
     query = "How does secret_quibble_lever_99 open the valve?"
     pools = tmp_path / "pools.jsonl"
     rec = legs_to_record(

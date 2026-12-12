@@ -50,18 +50,18 @@ ALLOWED_NO_LAYER_DIRS: frozenset[str] = frozenset({
 
 # Subtrees allowed inside otherwise refused top-level directories.
 ALLOWED_NO_LAYER_SUBTREES: tuple[str, ...] = (
-    "/charts/mainframe-rag/",
+    "/charts/rosetta/",
 )
 
 # Refused inside the allowed chart subtree: a nested subchart or Chart.lock brings third-party chart
 # code and image references with no licence or provenance record (a Chart.yaml `dependencies:` edit
 # is not visible here, but cannot render offline without one).
 CHART_SUBTREE_EXCLUSIONS: tuple[tuple[str, str], ...] = (
-    ("/charts/mainframe-rag/charts", "nested or vendored subchart enters the deployed chart without licence or provenance record"),
-    ("/charts/mainframe-rag/Chart.lock", "pins vendored chart dependencies"),
-    ("/charts/mainframe-rag/*/Chart.lock", "pins vendored chart dependencies"),
-    ("/charts/mainframe-rag/files/openwebui/docs_pipe.py", "Open WebUI integration inputs not shown safe for gap releases"),
-    ("/charts/mainframe-rag/files/openwebui/rating_action.py", "Open WebUI integration inputs not shown safe for gap releases"),
+    ("/charts/rosetta/charts", "nested or vendored subchart enters the deployed chart without licence or provenance record"),
+    ("/charts/rosetta/Chart.lock", "pins vendored chart dependencies"),
+    ("/charts/rosetta/*/Chart.lock", "pins vendored chart dependencies"),
+    ("/charts/rosetta/files/openwebui/docs_pipe.py", "Open WebUI integration inputs not shown safe for gap releases"),
+    ("/charts/rosetta/files/openwebui/rating_action.py", "Open WebUI integration inputs not shown safe for gap releases"),
 )
 
 # .agents/ is allowed except what feeds a member copied from the base (the
@@ -115,7 +115,7 @@ REFUSED_TOP_LEVEL: dict[str, str] = {
     "/NOTICE.pstack-skills": "feeds third-party license records",
     "/NOTICE.qdrant-skills": "feeds copied reference-docs.tar.gz and license records",
     "/bm25-weights.sha256": "input of the BM25 image build step",
-    "/charts": "vendored charts outside charts/mainframe-rag/ (e.g. charts/qdrant-*.tgz) are bound in MANIFEST and SBOM",
+    "/charts": "vendored charts outside charts/rosetta/ (e.g. charts/qdrant-*.tgz) are bound in MANIFEST and SBOM",
     "/images": "Containerfiles and derived image build inputs",
     "/images.txt": "pins base, third-party and derived images copied from the base bundle",
     "/licenses": "feeds copied THIRD-PARTY-NOTICES.txt and license inventory",

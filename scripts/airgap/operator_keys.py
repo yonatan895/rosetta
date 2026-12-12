@@ -2,7 +2,7 @@
 """Single-source registry of air-gap operator configuration keys.
 
 Strictly stdlib-only (`python3 -I`-safe): runs on the air-gap bastion without
-third-party packages or `mainframe_rag` imports.
+third-party packages or `rosetta` imports.
 
 Owns the canonical key metadata for every operator key and generates/checks:
 - `OPERATOR_ENV_KEYS` in `scripts/airgap/common.sh`
@@ -54,7 +54,7 @@ VALID_SURFACES: frozenset[str] = frozenset({
     "example",         # airgap.env.example
     "preflight",       # scripts/airgap/validate.sh / common.sh / model_config.py / stage scripts
     "mapper",          # scripts/airgap/map_values.py (with helm_path)
-    "chart_env",       # charts/mainframe-rag/templates/*.yaml (with chart_env var names)
+    "chart_env",       # charts/rosetta/templates/*.yaml (with chart_env var names)
     "qdrant_helm",     # charts/qdrant-*.tgz --set-string in deploy.sh / model_config.py --qdrant-sizing
     "tunable",         # scripts/airgap/tunables.py: refusal, chart values, schema and pod env from the entry
 })
@@ -1230,7 +1230,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "KEY:value pairs joined by '+', arms joined by ',' (letters, digits and _ : + , only, "
         "so sh reads the value as one word however it is quoted). Unset or none: no arm; "
         "default: the release list (proposed). Keys from "
-        "the allow-list in src/mainframe_rag/eval/site_arms.py, each value in its key's range "
+        "the allow-list in src/rosetta/eval/site_arms.py, each value in its key's range "
         "and not the serving value.",
         _EX_CHART, helm_path="siteEval.arms", chart_env=("SITE_EVAL_ARMS",),
     ),
@@ -1567,7 +1567,7 @@ def check_sync(root: Path) -> list[str]:
 
     # 5. Bounds: the chart schema and the preflight tables carry the
     # registry range of every bounded key, so a drifted minimum fails here.
-    schema_path = root / "charts" / "mainframe-rag" / "values.schema.json"
+    schema_path = root / "charts" / "rosetta" / "values.schema.json"
     if schema_path.is_file():
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
         for entry in OPERATOR_KEYS:
@@ -1621,7 +1621,7 @@ def write_generated(root: Path) -> None:
     replace(root / "scripts" / "airgap" / "common.sh", r'^OPERATOR_ENV_KEYS="[^"]+"', render_operator_env_keys_line())
     replace(root / "airgap.env.example",
             re.escape(_tunables.EXAMPLE_BEGIN) + r".*?" + re.escape(_tunables.EXAMPLE_END), _tunables.example_block())
-    replace(root / "charts" / "mainframe-rag" / "values.schema.json", r'^    "tunables": [^\n]*$', _tunables.schema_line())
+    replace(root / "charts" / "rosetta" / "values.schema.json", r'^    "tunables": [^\n]*$', _tunables.schema_line())
 
 
 def main(argv: list[str] | None = None) -> int:

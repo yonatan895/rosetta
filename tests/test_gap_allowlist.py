@@ -91,8 +91,8 @@ def test_audit_repo_coverage_passes_on_this_checkout():
     "gap/records/2026-11-21-gap-release-1.md",
     ".gitlab/CODEOWNERS",
     ".gitlab/merge_request_templates/default.md",
-    "charts/mainframe-rag/values.yaml",
-    "charts/mainframe-rag/templates/agent-deployment.yaml",
+    "charts/rosetta/values.yaml",
+    "charts/rosetta/templates/agent-deployment.yaml",
     "deploy/workspace/bastion.template.yaml",
     "deploy/workspace/contract.json",
     "airgap.env.example",
@@ -121,8 +121,8 @@ def test_allowed_no_layer_paths(path):
 
 
 @pytest.mark.parametrize("path", [
-    "src/mainframe_rag/agent/app.py",
-    "src/mainframe_rag/retrieve/query.py",
+    "src/rosetta/agent/app.py",
+    "src/rosetta/retrieve/query.py",
     "scripts/gap/release.py",
     "scripts/airgap/deploy.sh",
     "scripts/airgap/bootstrap.sh",
@@ -142,10 +142,10 @@ def test_layer_replacement_paths(path):
     "scripts/airgap/reference-docs.json",
     "scripts/airgap/reference-docs-openshift.paths",
     # Vendored/nested subcharts and chart locks inside the allowed chart subtree
-    "charts/mainframe-rag/charts/thirdparty-1.0.0.tgz",
-    "charts/mainframe-rag/charts/sub/templates/pod.yaml",
-    "charts/mainframe-rag/charts",
-    "charts/mainframe-rag/Chart.lock",
+    "charts/rosetta/charts/thirdparty-1.0.0.tgz",
+    "charts/rosetta/charts/sub/templates/pod.yaml",
+    "charts/rosetta/charts",
+    "charts/rosetta/Chart.lock",
     # Build inputs / image pins / vendored charts / notices / unknown top-level
     "requirements.lock.txt",
     "requirements.dev.lock.txt",
@@ -163,8 +163,8 @@ def test_layer_replacement_paths(path):
     "LICENSE",
     "licenses/vendored/qdrant-skills/LICENSE",
     "NOTICE.qdrant-skills",
-    "charts/mainframe-rag/files/openwebui/docs_pipe.py",
-    "charts/mainframe-rag/files/openwebui/rating_action.py",
+    "charts/rosetta/files/openwebui/docs_pipe.py",
+    "charts/rosetta/files/openwebui/rating_action.py",
     "observability/otelcol.yaml",
     "pyproject.toml",
     ".dockerignore",
@@ -241,8 +241,8 @@ def test_licence_tracked_paths_in_the_replaced_layers_are_refused():
     tracked = sorted({p for p in _inventory_paths(inventory) if p.startswith(("src/", "scripts/"))})
     assert {p: allowlist.classify_path(p).verdict for p in tracked} == {p: "refused" for p in tracked}
     # Any other src/ path enters the replaced COPY src/ layer.
-    assert allowlist.classify_path("src/mainframe_rag/agent/app.py").verdict == "requires-layer-replacement"
-    assert allowlist.classify_path("src/mainframe_rag/static/app.css").verdict == "requires-layer-replacement"
+    assert allowlist.classify_path("src/rosetta/agent/app.py").verdict == "requires-layer-replacement"
+    assert allowlist.classify_path("src/rosetta/static/app.css").verdict == "requires-layer-replacement"
 
 
 def test_a_src_exclusion_refuses_the_paths_it_matches(monkeypatch):

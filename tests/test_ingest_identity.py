@@ -15,7 +15,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from mainframe_rag.ingest.identity import (
+from rosetta.ingest.identity import (
     RevisionCollisionError,
     corpus_relpath,
     find_collisions,
@@ -127,7 +127,7 @@ def test_revision_key_escapes_only_the_delimiter_and_escape_characters():
 def test_source_rev_is_derived_from_a_parsed_document_in_one_place():
     import ast
 
-    from mainframe_rag.ingest import identity
+    from rosetta.ingest import identity
 
     package = Path(identity.__file__).resolve().parents[1]
     callers = set()
@@ -143,7 +143,7 @@ def test_source_rev_is_derived_from_a_parsed_document_in_one_place():
                     callers.add(f"{path.relative_to(package)}:{fn.name}")
     assert callers == {"ingest/identity.py:parsed_source_rev"}
 
-    from mainframe_rag.ingest.identity import parsed_source_rev
+    from rosetta.ingest.identity import parsed_source_rev
 
     doc = SimpleNamespace(vendor="IBM", product="zOS|x", version="2.5", sha256="ab" * 32)
     assert parsed_source_rev(doc) == f"ibm|zos\\|x|2.5|{'ab' * 32}"
@@ -244,7 +244,7 @@ _COLLISION_REMEDIATION = (
 def test_same_doc_id_volumes_refuse_with_a_working_remediation(tmp_path, rels):
     import hashlib
 
-    from mainframe_rag.ingest.run_ingest import main
+    from rosetta.ingest.run_ingest import main
 
     shas = []
     for n, rel in enumerate(rels, start=1):
@@ -273,7 +273,7 @@ def test_prescan_doc_ids_never_raise(tmp_path):
 
 
 def test_filename_collision_aborts_before_any_work(tmp_path, capsys):
-    from mainframe_rag.ingest.run_ingest import main
+    from rosetta.ingest.run_ingest import main
 
     _write_text_pdf(tmp_path / "a" / "reference.pdf", ["Acme widget guide, edition one."])
     _write_text_pdf(tmp_path / "b" / "reference.pdf", ["Acme widget guide, edition two."])
@@ -295,7 +295,7 @@ def test_filename_collision_aborts_before_any_work(tmp_path, capsys):
 
 
 def test_text_derived_collision_aborts(tmp_path):
-    from mainframe_rag.ingest.run_ingest import main
+    from rosetta.ingest.run_ingest import main
 
     _write_text_pdf(tmp_path / "alpha-manual.pdf", ["SA22-7777-77", "Alpha edition prose."])
     _write_text_pdf(tmp_path / "beta-manual.pdf", ["SA22-7777-77", "Beta edition prose."])
@@ -305,7 +305,7 @@ def test_text_derived_collision_aborts(tmp_path):
 
 
 def test_duplicate_copies_ingest_winner_once(tmp_path, capsys):
-    from mainframe_rag.ingest.run_ingest import main
+    from rosetta.ingest.run_ingest import main
 
     first = _write_text_pdf(tmp_path / "b" / "reference.pdf", ["Acme widget guide, shared edition."])
     (tmp_path / "a").mkdir(parents=True, exist_ok=True)
@@ -328,7 +328,7 @@ def test_duplicate_copies_ingest_winner_once(tmp_path, capsys):
 
 
 def test_unreadable_file_neither_causes_nor_hides_collision(tmp_path):
-    from mainframe_rag.ingest.run_ingest import main
+    from rosetta.ingest.run_ingest import main
 
     _write_text_pdf(tmp_path / "a" / "reference.pdf", ["Acme widget guide, healthy."])
     (tmp_path / "b").mkdir(parents=True, exist_ok=True)
@@ -345,7 +345,7 @@ def test_unreadable_file_neither_causes_nor_hides_collision(tmp_path):
 
 
 def test_nondry_collision_writes_nothing(tmp_path, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
     from tests.helpers_ingest_local import PointStore
 
     monkeypatch.setenv("EMBED_MODE", "hash")

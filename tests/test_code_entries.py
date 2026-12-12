@@ -6,7 +6,7 @@ import re
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from mainframe_rag.ingest.chunk import (
+from rosetta.ingest.chunk import (
     _canonical_code,
     _code_entries,
     _extract_system_codes,
@@ -60,8 +60,8 @@ def test_every_entry_code_is_recorded_not_just_the_first() -> None:
 def _make_chunks(text: str, heading: str):
     from pathlib import Path
 
-    from mainframe_rag.ingest.chunk import make_chunks
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.chunk import make_chunks
+    from rosetta.ingest.ibm_pdf import ParsedDoc
 
     parsed = ParsedDoc(
         path=Path("synthetic.pdf"),
@@ -103,7 +103,7 @@ def test_make_chunks_records_every_entry_without_touching_text():
 def test_query_and_payload_agree_on_every_code_family():
     """The parser's string must equal what ingest stores and the filter must key on the stored
     field, or MatchAny never matches and the whole family silently falls back."""
-    from mainframe_rag.retrieve.filters import build_filter, parse_query, query_kind
+    from rosetta.retrieve.filters import build_filter, parse_query, query_kind
 
     cases = {
         "What does abend S0C4 mean and what are common causes?": "0C4",
@@ -161,7 +161,7 @@ def _entry_pages(n_pages: int = 12) -> list[str]:
 
 
 def test_strip_chrome_keeps_entry_lines_and_strips_only_chrome():
-    from mainframe_rag.ingest.chrome import strip_chrome
+    from rosetta.ingest.chrome import strip_chrome
 
     pages = _entry_pages()
     for page, code in zip(strip_chrome(pages), _ENTRY_CODES * 3, strict=True):
@@ -183,9 +183,9 @@ def test_make_chunks_after_strip_chrome_records_every_entry_code():
     folios, and reach the stored system_codes."""
     from pathlib import Path
 
-    from mainframe_rag.ingest.chrome import strip_chrome
-    from mainframe_rag.ingest.chunk import make_chunks
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.chrome import strip_chrome
+    from rosetta.ingest.chunk import make_chunks
+    from rosetta.ingest.ibm_pdf import ParsedDoc
 
     pages = _entry_pages()
     parsed = ParsedDoc(
@@ -206,7 +206,7 @@ def test_make_chunks_after_strip_chrome_records_every_entry_code():
 def _parsed(toc: tuple, n_pages: int):
     from pathlib import Path
 
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.ibm_pdf import ParsedDoc
 
     return ParsedDoc(
         path=Path("synthetic.pdf"),
@@ -229,7 +229,7 @@ _INDEX = "abend codes\n101\nsee completion codes\n\n122\nsystem action\n"
 
 
 def _three_chapter_chunks():
-    from mainframe_rag.ingest.chunk import make_chunks
+    from rosetta.ingest.chunk import make_chunks
 
     toc = (
         (1, "Chapter 2. Completion codes", 1),
@@ -261,7 +261,7 @@ def test_code_section_gate_records_labelled_sections_only():
 
 
 def test_label_opening_the_next_page_confirms_the_section():
-    from mainframe_rag.ingest.chunk import make_chunks
+    from rosetta.ingest.chunk import make_chunks
 
     pages = ["Overview of the generated codes.\n\n0C4", "Explanation:\nA protection exception."]
     chunks = make_chunks(_parsed(((1, "Completion codes", 1),), 2), pages)
@@ -277,7 +277,7 @@ _DUMP = "\n".join(_DUMP_LINES)
 
 
 def test_dump_listing_outside_a_code_section_stays_within_the_cap():
-    from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, SPLIT_OVERLAP_CHARS, make_chunks
+    from rosetta.ingest.chunk import SECTION_MAX_CHARS, SPLIT_OVERLAP_CHARS, make_chunks
 
     chunks = make_chunks(_parsed(((1, "Diagnosing dump output", 1),), 1), [_DUMP])
     assert len(_DUMP) > 2 * SECTION_MAX_CHARS
@@ -287,7 +287,7 @@ def test_dump_listing_outside_a_code_section_stays_within_the_cap():
 
 def test_oversize_entry_in_a_code_section_is_cut_at_line_boundaries():
     """No chunk overflows the embed window, and the code stays recorded."""
-    from mainframe_rag.ingest.chunk import (
+    from rosetta.ingest.chunk import (
         SECTION_MAX_CHARS,
         SPLIT_OVERLAP_CHARS,
         _cap_entry,
@@ -350,7 +350,7 @@ def test_canonical_code_is_a_stable_stored_form(code, wait_state):
 def test_query_and_stored_completion_codes_agree(code, template, lower):
     """`S370`/`S390` are model numbers the parser deliberately blanks
     (regexes._SYSCODE_MODEL_RE): only their S-prefixed spelling yields no filter."""
-    from mainframe_rag.retrieve.filters import parse_query
+    from rosetta.retrieve.filters import parse_query
 
     stored = _stored_codes(code, wait_state=False)
     assert stored == [code]
@@ -364,7 +364,7 @@ def test_query_and_stored_completion_codes_agree(code, template, lower):
 def test_query_and_stored_all_letter_codes_agree_after_a_code_phrase(code, template):
     """An all-letter code (AFB) reads as a word, so the parser accepts it only uppercase right
     after a code phrase; there it must still agree with what ingest stores."""
-    from mainframe_rag.retrieve.filters import parse_query
+    from rosetta.retrieve.filters import parse_query
 
     assert parse_query(template.format(code)).system_codes == _stored_codes(code, wait_state=False)
 
@@ -372,7 +372,7 @@ def test_query_and_stored_all_letter_codes_agree_after_a_code_phrase(code, templ
 @_PROPERTY
 @given(_USER_CODES, st.sampled_from(["user completion code {}", "abend {}", "{}", "what is {}"]))
 def test_query_and_stored_user_codes_agree(code, template):
-    from mainframe_rag.retrieve.filters import parse_query
+    from rosetta.retrieve.filters import parse_query
 
     assert parse_query(template.format(code)).system_codes == _stored_codes(code, wait_state=False)
 
@@ -380,6 +380,6 @@ def test_query_and_stored_user_codes_agree(code, template):
 @_PROPERTY
 @given(_HEX_CODES, st.sampled_from(["wait state {}", "disabled wait state {} occurred", "WAIT STATE {}"]))
 def test_query_and_stored_wait_state_codes_agree(code, template):
-    from mainframe_rag.retrieve.filters import parse_query
+    from rosetta.retrieve.filters import parse_query
 
     assert parse_query(template.format(code)).system_codes == _stored_codes(code, wait_state=True) == ["W" + code]

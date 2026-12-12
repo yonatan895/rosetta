@@ -132,7 +132,7 @@ def run_snapshot_check(monkeypatch, tmp_path, fault):
 
     settings = SimpleNamespace(qdrant_url='http://qdrant', qdrant_collection='synthetic', qdrant_api_key='test-only')
     monkeypatch.setitem(sys.modules, 'httpx2', SimpleNamespace(Client=Client))
-    monkeypatch.setitem(sys.modules, 'mainframe_rag.config', SimpleNamespace(load_settings=lambda: settings))
+    monkeypatch.setitem(sys.modules, 'rosetta.config', SimpleNamespace(load_settings=lambda: settings))
     script = runpy.run_path(str(ROOT / 'scripts/ci/check_snapshot.py'))['SNAPSHOT_CHECK']
     executable = tmp_path / 'snapshot_check.py'
     executable.write_text(script)

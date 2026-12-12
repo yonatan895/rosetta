@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-FILES = Path(__file__).resolve().parent.parent / "charts" / "mainframe-rag" / "files" / "openwebui"
+FILES = Path(__file__).resolve().parent.parent / "charts" / "rosetta" / "files" / "openwebui"
 KEY = "sk-synthetic-admin-key"
 PIPE = 'class Pipe:\n    """Synthetic docs Pipe."""\n'
 PIPE_SHA = hashlib.sha256(PIPE.encode()).hexdigest()

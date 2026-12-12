@@ -1,0 +1,17 @@
+{{/* Deny all egress, DNS included (local mode has no peers; ADR-0006). Needs an
+enforcing CNI; the ZO_* settings remain the first egress control. */}}
+{{- if include "rosetta.openobserveEnabled" . }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: openobserve-egress-deny
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: openobserve
+spec:
+  podSelector:
+    matchLabels:
+      app: openobserve
+  policyTypes:
+    - Egress
+{{- end }}

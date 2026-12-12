@@ -2,15 +2,15 @@
 
 Owner of the supported way to run the main docs platform (Open WebUI over the
 agent, ADR-0007) on Kind, and of the
-suite that proves its conditions by execution. The chart (`charts/mainframe-rag`,
-Open WebUI templates) owns what is deployed, the [Rosetta Pipe](../charts/mainframe-rag/files/openwebui/docs_pipe.py)
+suite that proves its conditions by execution. The chart (`charts/rosetta`,
+Open WebUI templates) owns what is deployed, the [Rosetta Pipe](../charts/rosetta/files/openwebui/docs_pipe.py)
 owns the answer path, [deploy.md](deploy.md) owns the site procedure. This file
 owns only the Kind tooling around them. Scripts: `scripts/openwebui/`.
 Design records (dated, unchanged): [kind trial](records/2026-10-24-openwebui-kind-trial.md),
 [hands-on setup](records/2026-10-24-openwebui-hands-on.md).
 
 Both entry points render the chart and the Pipe from the **working tree**, never
-from a git ref: `helm template` runs on a copy of `charts/mainframe-rag`, whose
+from a git ref: `helm template` runs on a copy of `charts/rosetta`, whose
 `files/openwebui/docs_pipe.py` is the Pipe's only copy
 (its sha256 is checked against the rendered ConfigMap). The values file
 (`scripts/openwebui/values.yaml`) supplies every site input the chart needs
@@ -54,7 +54,7 @@ nightly on main, like every Kind lane; never on `pull_request`). It runs the
 lane's normal pipeline first, so the agent is the one the other Kind lanes
 deploy from the bundle: test gateway with mock reasoning and embedding models,
 the synthetic corpus, no GPU, no hash mode. Before the egress boundary closes it
-pulls the derived Open WebUI image **by the digest `images.txt` pins** (the `qdrant-pdf-rag-openwebui` row; the lane fails closed while it says `sha256:PENDING`, and `pins.txt` holds no copy), plus the pinned Dex and nginx images, and loads all three into the node (`acceptance.sh images`; `OWUI_BUILD=1` builds from `images/openwebui/Containerfile` instead, dev only). Behind the
+pulls the derived Open WebUI image **by the digest `images.txt` pins** (the `rosetta-openwebui` row; the lane fails closed while it says `sha256:PENDING`, and `pins.txt` holds no copy), plus the pinned Dex and nginx images, and loads all three into the node (`acceptance.sh images`; `OWUI_BUILD=1` builds from `images/openwebui/Containerfile` instead, dev only). Behind the
 boundary it deploys the chart objects and stand-ins into the lane's namespace
 (`acceptance.sh deploy`) and runs `acceptance.py` through port-forwards
 (`acceptance.sh run`). The JSON result is kept as lane evidence
@@ -287,7 +287,7 @@ about the site's CNI beyond Kind's NetworkPolicy engine. A failed lane is a
 product defect or a lane defect; do not weaken a rule in `checks.py` to pass.
 
 The same workflow's `image-openwebui` job (dispatch and nightly only) builds
-that Containerfile and pushes `ghcr.io/<owner>/qdrant-pdf-rag-openwebui` with the commit-SHA tag,
+that Containerfile and pushes `ghcr.io/<owner>/rosetta-openwebui` with the commit-SHA tag,
 sets the `v0.13.4-slim` tag only if it does not exist yet (never moves it), and
 writes the manifest digest, the tag outcome and a rebuild-reproducibility probe to the job summary; the `images.txt` pin is a separate PR. Every other e2e job that runs
 the operator flow sets `OPENWEBUI_ENABLED=false` (the front end is default-on

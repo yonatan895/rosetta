@@ -144,7 +144,7 @@ def servable_representation_gate(monkeypatch):
     The `_hermetic_qdrant_client` guard above stays autouse on purpose: it
     patches only `qdrant_client.AsyncQdrantClient` (no serving import, one
     setattr) and must never depend on an ambient sim (issue #362)."""
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
     from tests.fakes import ServingGateFake
 
     monkeypatch.setattr(app_mod, "serving_gate", ServingGateFake())

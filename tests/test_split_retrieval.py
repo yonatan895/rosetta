@@ -8,8 +8,8 @@ from typing import Any
 
 from qdrant_client import models
 
-from mainframe_rag.config import Settings
-from mainframe_rag.retrieve.query import max_split_hits, merge_split_hits, search
+from rosetta.config import Settings
+from rosetta.retrieve.query import max_split_hits, merge_split_hits, search
 from tests.conftest import _point
 from tests.helpers_eval_local import hit as _shared_hit
 
@@ -223,7 +223,7 @@ def _chunks(doc_id: str, n: int) -> list[Any]:
 def test_comparative_merge_gives_each_side_its_next_distinct_document():
     """Both sides lead with many chunks of one manual, so a chunk-level merge fills the 8
     slots before a side's second document; the document merge alternates documents first."""
-    from mainframe_rag.retrieve.query import diversify_hits, interleave_split_hits
+    from rosetta.retrieve.query import diversify_hits, interleave_split_hits
 
     side1 = _chunks("A", 4) + _chunks("G", 4) + _chunks("X", 1)
     side2 = _chunks("B", 8) + _chunks("C", 1)
@@ -243,7 +243,7 @@ def test_comparative_merge_gives_each_side_its_next_distinct_document():
 
 
 def test_comparative_merge_skips_documents_already_shown():
-    from mainframe_rag.retrieve.query import interleave_split_hits
+    from rosetta.retrieve.query import interleave_split_hits
 
     merged = interleave_split_hits(
         [[_hit("s1", "S", 0.9), _hit("a1", "A", 0.8)], [_hit("s2", "S", 0.9), _hit("b1", "B", 0.8)]],
@@ -257,7 +257,7 @@ def test_comparative_merge_skips_documents_already_shown():
 
 
 def test_comparative_merge_keeps_shared_noise_below_focused_documents():
-    from mainframe_rag.retrieve.query import interleave_split_hits
+    from rosetta.retrieve.query import interleave_split_hits
 
     side1 = [_hit("focusA", "A", 0.9), _hit("x", "X", 0.5), _hit("noise", "N", 0.4)]
     side2 = [_hit("focusB", "B", 0.9), _hit("y", "Y", 0.5), _hit("noise", "N", 0.4)]

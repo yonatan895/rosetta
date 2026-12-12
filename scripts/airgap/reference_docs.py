@@ -202,7 +202,7 @@ def sha256_file(path: Path) -> str:
 
 
 def download(url: str, target: Path) -> None:
-    request = urllib.request.Request(url, headers={"User-Agent": "mainframe-rag-pack"})
+    request = urllib.request.Request(url, headers={"User-Agent": "rosetta-pack"})
     total = 0
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_S) as response, target.open("xb") as out:

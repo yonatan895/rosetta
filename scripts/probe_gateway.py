@@ -24,10 +24,10 @@ import httpx2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from mainframe_rag.agent.tokenizer import _tokenize_count, count_request_body, usage_prompt_tokens
-from mainframe_rag.config import Settings, bearer_auth_headers, load_settings
-from mainframe_rag.model_args import chat_request_body, parse_body_fields
-from mainframe_rag.synthetic_png import render_digits_png
+from rosetta.agent.tokenizer import _tokenize_count, count_request_body, usage_prompt_tokens
+from rosetta.config import Settings, bearer_auth_headers, load_settings
+from rosetta.model_args import chat_request_body, parse_body_fields
+from rosetta.synthetic_png import render_digits_png
 
 PROBE_TEXT = "gateway readiness probe"
 PROBE_TIMEOUT_S = 30.0

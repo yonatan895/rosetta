@@ -13,10 +13,10 @@ from types import MappingProxyType
 
 import pytest
 
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.agent import gitlab_tool, live_state, prompt_frames, splunk_tool, state_of_play
-from mainframe_rag.agent.user_message import conservative_tokens
-from mainframe_rag.ports import ChatMessage, TokenUsage
+from rosetta.agent import app as app_mod
+from rosetta.agent import gitlab_tool, live_state, prompt_frames, splunk_tool, state_of_play
+from rosetta.agent.user_message import conservative_tokens
+from rosetta.ports import ChatMessage, TokenUsage
 from tests.helpers_agent_local import agent_client, chat_frames
 from tests.test_answer_tools import _FORMS, _frames, _read
 from tests.test_chat_api import chat_client, tools, zos  # noqa: F401 - fixtures for the round trip

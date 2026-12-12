@@ -32,9 +32,9 @@ if str(REPO / "src") not in sys.path:
 
 from loadtest import export_to_baseline
 
-from mainframe_rag.eval.datasets import VenueError, require_rc_for_collection
-from mainframe_rag.eval.load import DEFAULT_QUERIES, query_gpu_name, query_vram_mb, run_load
-from mainframe_rag.eval.performance import (
+from rosetta.eval.datasets import VenueError, require_rc_for_collection
+from rosetta.eval.load import DEFAULT_QUERIES, query_gpu_name, query_vram_mb, run_load
+from rosetta.eval.performance import (
     default_baseline_path,
     gate_verdict_l3,
     summary_markdown_l3,
@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--summary", type=Path, default=None, help="write Markdown summary here")
     args = parser.parse_args(argv)
 
-    from mainframe_rag.config import load_settings
+    from rosetta.config import load_settings
 
     try:
         # Venue rule: the real-corpus collection is RC-only, even for the perf tier.
@@ -152,8 +152,8 @@ def main(argv: list[str] | None = None) -> int:
         args.summary.write_text(summary_md, encoding="utf-8")
 
     try:
-        from mainframe_rag.config import load_settings
-        from mainframe_rag.manifest import write_run_manifest
+        from rosetta.config import load_settings
+        from rosetta.manifest import write_run_manifest
 
         manifest = write_run_manifest("harness_l3", load_settings(), report)
         print(f"run manifest appended ({manifest['git_sha'][:8]})", file=sys.stderr)

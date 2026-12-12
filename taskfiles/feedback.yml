@@ -1,4 +1,4 @@
-# Feedback export/import/report (ADR-0005), dispatch only: mainframe_rag.feedback.exchange
+# Feedback export/import/report (ADR-0005), dispatch only: rosetta.feedback.exchange
 # owns validation and exit codes. Runs against a LOCAL store file; the in-cluster export
 # is the `oc exec` runbook in docs/install_and_ops.md.
 version: '3'
@@ -7,7 +7,7 @@ tasks:
   export:
     desc: Export a feedback store to a canonical hashed JSONL file (mode 0600)
     summary: |
-      `python -m mainframe_rag.feedback.exchange export --db "$DB" --out "$OUT"`.
+      `python -m rosetta.feedback.exchange export --db "$DB" --out "$OUT"`.
       Opens the store read-only and writes a NEW file (refused if it exists, is
       inside a git work tree, or is `-` on a terminal). The file holds question,
       answer and comment text: keep it out of git, logs and CI, and delete it
@@ -19,12 +19,12 @@ tasks:
       TASK_RETENTION_DAYS: '{{.RETENTION_DAYS}}'
     cmds:
       - 'test -x .venv/bin/python || { echo "missing development environment: .venv/bin/python absent; run: task dev:setup (verification never installs)" >&2; exit 1; }'
-      - .venv/bin/python -m mainframe_rag.feedback.exchange export --db "$TASK_DB" --out "$TASK_OUT" {{if .RETENTION_DAYS}}--retention-days "$TASK_RETENTION_DAYS"{{end}}
+      - .venv/bin/python -m rosetta.feedback.exchange export --db "$TASK_DB" --out "$TASK_OUT" {{if .RETENTION_DAYS}}--retention-days "$TASK_RETENTION_DAYS"{{end}}
 
   import:
     desc: Import a feedback export (stop the service first)
     summary: |
-      `python -m mainframe_rag.feedback.exchange import --in "$IN" --db "$DB"`.
+      `python -m rosetta.feedback.exchange import --in "$IN" --db "$DB"`.
       Validates the whole file first; an empty target by default. MERGE=1 allows
       a populated target and KEEP_EXISTING=1 keeps the target's rows on
       conflicts instead of refusing. Stop the service first (docs/install_and_ops.md);
@@ -37,12 +37,12 @@ tasks:
       TASK_RETENTION_DAYS: '{{.RETENTION_DAYS}}'
     cmds:
       - 'test -x .venv/bin/python || { echo "missing development environment: .venv/bin/python absent; run: task dev:setup (verification never installs)" >&2; exit 1; }'
-      - .venv/bin/python -m mainframe_rag.feedback.exchange import --in "$TASK_IN" --db "$TASK_DB" {{if .MERGE}}--merge{{end}} {{if .KEEP_EXISTING}}--keep-existing{{end}} {{if .RETENTION_DAYS}}--retention-days "$TASK_RETENTION_DAYS"{{end}}
+      - .venv/bin/python -m rosetta.feedback.exchange import --in "$TASK_IN" --db "$TASK_DB" {{if .MERGE}}--merge{{end}} {{if .KEEP_EXISTING}}--keep-existing{{end}} {{if .RETENTION_DAYS}}--retention-days "$TASK_RETENTION_DAYS"{{end}}
 
   report:
     desc: Offline feedback report from an export file (counts and bounded labels, no text)
     summary: |
-      `python -m mainframe_rag.feedback.report --in "$IN" [--out "$OUT"] [--format md|json]`.
+      `python -m rosetta.feedback.report --in "$IN" [--out "$OUT"] [--format md|json]`.
       Reads an export file only (never the live store), refuses whatever
       `feedback:import` refuses, calls no model and prints counts and bounded labels
       plus the request ids of `bad` ratings: no question, answer, comment, script or
@@ -55,4 +55,4 @@ tasks:
       TASK_FORMAT: '{{.FORMAT}}'
     cmds:
       - 'test -x .venv/bin/python || { echo "missing development environment: .venv/bin/python absent; run: task dev:setup (verification never installs)" >&2; exit 1; }'
-      - .venv/bin/python -m mainframe_rag.feedback.report --in "$TASK_IN" {{if .OUT}}--out "$TASK_OUT"{{end}} {{if .FORMAT}}--format "$TASK_FORMAT"{{end}}
+      - .venv/bin/python -m rosetta.feedback.report --in "$TASK_IN" {{if .OUT}}--out "$TASK_OUT"{{end}} {{if .FORMAT}}--format "$TASK_FORMAT"{{end}}

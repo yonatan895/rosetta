@@ -86,7 +86,7 @@ ORT_OPT_OUT = "ORT_DISABLE_TELEMETRY"
 
 @pytest.mark.parametrize("ambient", [None, "0", ""], ids=["unset", "set-to-0", "set-empty"])
 @pytest.mark.parametrize(
-    "first_import", ["mainframe_rag.agent.app", "mainframe_rag.ingest.run_ingest", "tests.conftest"])
+    "first_import", ["rosetta.agent.app", "rosetta.ingest.run_ingest", "tests.conftest"])
 def test_processes_that_load_the_embedding_runtime_leave_no_usage_files(tmp_path, first_import, ambient):
     """The agent and ingest images start by importing their module and pytest by importing the
     conftest; the first sparse embedding imports fastembed. onnxruntime loads with them and, unless
@@ -102,14 +102,14 @@ def test_processes_that_load_the_embedding_runtime_leave_no_usage_files(tmp_path
         "import importlib, sys\n"
         f"importlib.import_module({first_import!r})\n"
         "from fastembed import SparseTextEmbedding\n"
-        "import mainframe_rag\n"
-        "print(mainframe_rag.__file__)\n"
+        "import rosetta\n"
+        "print(rosetta.__file__)\n"
         "print('onnxruntime' in sys.modules)\n"
     )
     run = subprocess.run([sys.executable, "-c", code], env=env, cwd=tmp_path, check=False,
                          capture_output=True, text=True, timeout=120)
     assert run.returncode == 0, run.stderr[-2000:]
-    assert run.stdout.splitlines() == [str(ROOT / "src/mainframe_rag/__init__.py"), "True"]
+    assert run.stdout.splitlines() == [str(ROOT / "src/rosetta/__init__.py"), "True"]
     assert sorted(path.relative_to(home).as_posix() for path in home.rglob("*")) == []
 
 
@@ -207,11 +207,11 @@ CITATION_EXCLUDED = (
 )
 # Byte-pinned or byte-digested files: an edit changes a recorded identity.
 CITATION_PINNED = {
-    **dict.fromkeys(("src/mainframe_rag/regexes.py", *(f"src/mainframe_rag/ingest/{m}.py" for m in (
+    **dict.fromkeys(("src/rosetta/regexes.py", *(f"src/rosetta/ingest/{m}.py" for m in (
         "ibm_pdf", "chrome", "chunk", "classify", "walk", "identity", "payload"))),
         "payload rule module: its bytes are the rules version"),
-    **dict.fromkeys(("src/mainframe_rag/ingest/run_ingest.py", "src/mainframe_rag/ingest/bounds.py",
-                     *(f"src/mainframe_rag/retrieve/{m}.py" for m in ("query", "rewrite", "split", "filters", "screen"))),
+    **dict.fromkeys(("src/rosetta/ingest/run_ingest.py", "src/rosetta/ingest/bounds.py",
+                     *(f"src/rosetta/retrieve/{m}.py" for m in ("query", "rewrite", "split", "filters", "screen"))),
                     "former recipe source, no longer digested (ADR-0019 D1); its citations await their own sweep"),
     "scripts/fetch_bm25_weights.py": "hashed with the pinned BM25 weights",
     **dict.fromkeys(("tests/conftest.py", "tests/ci_shard.py", "scripts/unit_evidence.py",
@@ -220,13 +220,13 @@ CITATION_PINNED = {
     **dict.fromkeys(("scripts/review_tooling.py", "scripts/ci_evidence.py", "scripts/tools/run-task.sh",
                      "scripts/check_hazard_sensitivity.py"), "digested by the review and evidence tooling"),
     "scripts/tools/*-pin.txt": "tool pin record",
-    "charts/mainframe-rag/files/openwebui/rating_action.py": "byte copy of the Action pinned by ACTION_SHA256",
-    "charts/mainframe-rag/files/openwebui/proxy.nginx.conf": "pinned proxy configuration",
-    "charts/mainframe-rag/templates/openwebui-proxy-configmap.yaml": "pinned proxy configuration",
+    "charts/rosetta/files/openwebui/rating_action.py": "byte copy of the Action pinned by ACTION_SHA256",
+    "charts/rosetta/files/openwebui/proxy.nginx.conf": "pinned proxy configuration",
+    "charts/rosetta/templates/openwebui-proxy-configmap.yaml": "pinned proxy configuration",
 }
 # Single lines that must keep their bytes: (path, line pattern, reason).
 CITATION_LINES = (
-    ("charts/mainframe-rag/templates/_helpers.tpl", r"# Pasted images \(|# The repository rating Action",
+    ("charts/rosetta/templates/_helpers.tpl", r"# Pasted images \(|# The repository rating Action",
      "text that replace removes from the pinned proxy.nginx.conf, so it must equal those lines"),
     ("tests/test_helm_chart_contracts.py", r"# Pasted images \(|# The repository rating Action",
      "pins the _helpers.tpl lines that mirror the pinned proxy.nginx.conf"),
@@ -247,11 +247,11 @@ CITATION_LINES = (
 FIXED_CONTRACT = "fixed contract: client error or log text"
 GUARD = "tests/test_hygiene.py"
 CITATION_FIXED: dict[tuple[str, str], int] = {
-    ('charts/mainframe-rag/templates/_helpers.tpl',
-     'openwebui.enabled=true needs the repository-owned docs Pipe (#1072) at charts/mainframe-rag/files/openwebui/docs_pipe.py; refusing a front end without its only model'): 1,
-    ('charts/mainframe-rag/templates/_helpers.tpl',
+    ('charts/rosetta/templates/_helpers.tpl',
+     'openwebui.enabled=true needs the repository-owned docs Pipe (#1072) at charts/rosetta/files/openwebui/docs_pipe.py; refusing a front end without its only model'): 1,
+    ('charts/rosetta/templates/_helpers.tpl',
      "zosRead.enabled=true refused without zosRead.pipeSecret.secretName: the agent reads z/OS only for requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key pipe-secret) and set it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)"): 1,
-    ('charts/mainframe-rag/templates/_helpers.tpl',
+    ('charts/rosetta/templates/_helpers.tpl',
      'zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag (ADR-0012 D3(d)), so reads would be unattributed. z/OS reads need a release whose Pipe carries it (#1397); until then keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)'): 1,
     ('scripts/airgap/bootstrap.sh',
      '==> 5. Unpacking the reference docs to ./$DEST_DIR/dist/reference-docs (GH#1174)'): 1,
@@ -291,33 +291,33 @@ CITATION_FIXED: dict[tuple[str, str], int] = {
      'tool call may go out with no token (#1088 item 3)'): 1,
     ('scripts/run_local_stack.sh',
      "site-shaped gateway probe failed: the reasoning leg most likely rejects reasoning_effort (the site shape has no argument allow-list); this shape is a candidate venue for plumbing only and is not validated for quality. #1193's argument probe must record the site's actual parameter behavior before any arm is used as a baseline."): 1,
-    ('src/mainframe_rag/config.py',
+    ('src/rosetta/config.py',
      'in-place ingest was retired (#360): alias publication is the only '): 1,
-    ('src/mainframe_rag/eval/miss_triage.py',
+    ('src/rosetta/eval/miss_triage.py',
      'no selected answer row carries final_hits: the report predates #1191 or was '): 1,
-    ('src/mainframe_rag/ingest/placement.py',
+    ('src/rosetta/ingest/placement.py',
      '(snapshot-gated replica/rebuild migration, issue #360) — '): 1,
-    ('src/mainframe_rag/ingest/publish.py',
+    ('src/rosetta/ingest/publish.py',
      '(issue #360)'): 3,
-    ('src/mainframe_rag/ingest/publish.py',
+    ('src/rosetta/ingest/publish.py',
      '(snapshot-gated replica/rebuild migration, issue #360; '): 1,
-    ('src/mainframe_rag/ingest/publish.py',
+    ('src/rosetta/ingest/publish.py',
      'cannot certify an unknown policy (issue #360)'): 1,
-    ('src/mainframe_rag/ingest/publish.py',
+    ('src/rosetta/ingest/publish.py',
      'collections — placement unverifiable (issue #360)'): 1,
-    ('src/mainframe_rag/ingest/publish.py',
+    ('src/rosetta/ingest/publish.py',
      'configure every expected peer (issue #360)'): 1,
-    ('src/mainframe_rag/ingest/publish.py',
+    ('src/rosetta/ingest/publish.py',
      'placement unverifiable (issue #360)'): 1,
-    ('src/mainframe_rag/ingest/publish.py',
+    ('src/rosetta/ingest/publish.py',
      'topology (issue #360)'): 2,
-    ('src/mainframe_rag/ingest/publish.py',
+    ('src/rosetta/ingest/publish.py',
      'unknown topology (issue #360)'): 1,
-    ('src/mainframe_rag/ingest/publish.py',
+    ('src/rosetta/ingest/publish.py',
      '{collection}: placement {verdict.state}: {detail} (issue #360)'): 2,
-    ('src/mainframe_rag/ingest/publish.py',
+    ('src/rosetta/ingest/publish.py',
      '{staging}: cluster {cluster.state}: {detail} (issue #360)'): 1,
-    ('src/mainframe_rag/ingest/qdrant_io.py',
+    ('src/rosetta/ingest/qdrant_io.py',
      'migrate with a snapshot-gated replica operation (issue #360) or '): 1,
     ('tests/test_helm_chart_contracts.py',
      'docs Pipe (#1072)'): 1,

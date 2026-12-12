@@ -24,15 +24,15 @@ from scripts.harness import (
     snapshot_fingerprint,
 )
 
-from mainframe_rag.eval.datasets import GoldenEntry
-from mainframe_rag.eval.promotion import DEFAULT_CLASS_FLOOR, gate_verdict
-from mainframe_rag.eval.retrieval import aggregate, collect_rows, score_row
-from mainframe_rag.eval.statistics import ci95, ci95_paired, ci_excludes_zero
+from rosetta.eval.datasets import GoldenEntry
+from rosetta.eval.promotion import DEFAULT_CLASS_FLOOR, gate_verdict
+from rosetta.eval.retrieval import aggregate, collect_rows, score_row
+from rosetta.eval.statistics import ci95, ci95_paired, ci_excludes_zero
 
 
 def test_collect_rows_uses_exact_order_depth_and_propagates_errors(monkeypatch):
-    from mainframe_rag.retrieve import query
-    from mainframe_rag.retrieve.query import SearchHit
+    from rosetta.retrieve import query
+    from rosetta.retrieve.query import SearchHit
 
     client, embedder, settings = object(), object(), object()
     calls = []
@@ -528,9 +528,9 @@ def harness_input_workspace(tmp_path):
         "cli = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(cli)\n"
         "import qdrant_client\n"
-        "from mainframe_rag import manifest\n"
-        "from mainframe_rag.ingest import embed\n"
-        "from mainframe_rag.retrieve import query\n"
+        "from rosetta import manifest\n"
+        "from rosetta.ingest import embed\n"
+        "from rosetta.retrieve import query\n"
         "def effect(kind, value=None):\n"
         "    with Path('effects.jsonl').open('a') as f: f.write(json.dumps([kind, value])+'\\n')\n"
         "def client(**kwargs):\n"
@@ -849,8 +849,8 @@ def auth_qdrant():
 def _run_harness_against(url, key, tmp_path, monkeypatch, capsys):
     from scripts import harness
 
-    from mainframe_rag.eval import retrieval
-    from mainframe_rag.ingest import embed
+    from rosetta.eval import retrieval
+    from rosetta.ingest import embed
 
     golden = tmp_path / "g.jsonl"
     golden.write_text(json.dumps({"id": "a", "query": "q", "query_class": "syntax",

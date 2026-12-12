@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-FILES = Path(__file__).resolve().parent.parent / "charts" / "mainframe-rag" / "files" / "openwebui"
+FILES = Path(__file__).resolve().parent.parent / "charts" / "rosetta" / "files" / "openwebui"
 KEY = "sk-synthetic-admin-key"
 USER_KEY = "sk-synthetic-user-key"
 ADMIN_ID = "admin-1"

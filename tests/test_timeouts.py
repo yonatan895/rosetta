@@ -10,10 +10,10 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.agent.answer import HttpxLLMClient
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import ChatMessage
+from rosetta.agent import app as app_mod
+from rosetta.agent.answer import HttpxLLMClient
+from rosetta.config import Settings
+from rosetta.ports import ChatMessage
 
 
 def _settings(**kw) -> Settings:
@@ -474,7 +474,7 @@ def test_agent_qdrant_pool_drops_idle_connections_before_the_server_does(monkeyp
 
     from qdrant_client.async_qdrant_client import AsyncQdrantClient as RealAsyncQdrantClient
 
-    from mainframe_rag.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, QDRANT_SERVER_KEEPALIVE_S
+    from rosetta.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, QDRANT_SERVER_KEEPALIVE_S
 
     assert QDRANT_CLIENT_KEEPALIVE_EXPIRY_S + 1.0 < QDRANT_SERVER_KEEPALIVE_S
     monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
@@ -621,7 +621,7 @@ def test_ingest_and_eval_qdrant_pool_never_reuses_past_the_expiry(host):
 
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, qdrant_pool_limits
+    from rosetta.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, qdrant_pool_limits
 
     server, peers = _keepalive_recorder(host)
     url = f"http://{host}:{server.server_address[1]}"
@@ -648,9 +648,9 @@ def test_ingest_and_eval_qdrant_pool_never_reuses_past_the_expiry(host):
 def _qdrant_construction_paths():
     """(name, url, call) for each Qdrant client construction in src/ outside the agent; the spy
     stops each call at construction."""
-    from mainframe_rag.eval import chat as eval_chat
-    from mainframe_rag.eval import retrieval as eval_retrieval
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.eval import chat as eval_chat
+    from rosetta.eval import retrieval as eval_retrieval
+    from rosetta.ingest import run_ingest
 
     remote = "http://qdrant.example:6333"
     peer = "http://qdrant-1.example:6333"
@@ -678,8 +678,8 @@ def test_every_ingest_and_eval_qdrant_client_gets_the_shared_expiry(monkeypatch,
     """None may keep httpx's 5 s default keep-alive expiry."""
     import qdrant_client
 
-    from mainframe_rag.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, qdrant_pool_limits
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, qdrant_pool_limits
+    from rosetta.ingest import run_ingest
 
     class Built(Exception):
         pass
@@ -738,7 +738,7 @@ def test_no_qdrant_client_in_src_bypasses_the_keepalive_expiry():
 
 
 def test_manifest_version_probe_opens_a_fresh_connection_per_call():
-    from mainframe_rag.manifest import get_qdrant_version
+    from rosetta.manifest import get_qdrant_version
 
     server, peers = _keepalive_recorder("127.0.0.2")
     url = f"http://127.0.0.2:{server.server_address[1]}"

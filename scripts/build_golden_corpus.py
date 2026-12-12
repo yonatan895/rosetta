@@ -396,7 +396,7 @@ def map_seed(entry: dict) -> dict:
 
 
 def bind_seed(entry: dict, msg_docs: dict, titles: dict) -> dict:
-    from mainframe_rag.regexes import find_docnos, find_message_ids
+    from rosetta.regexes import find_docnos, find_message_ids
     if entry["expected_behavior"] == "abstain" or entry["expected_doc_ids"]:
         return entry
     msgs = find_message_ids(entry["query"])
@@ -483,8 +483,8 @@ def must_not_message_errors(entry: dict, msg_docs: dict[str, Counter]) -> list[s
 
     `msg_docs` maps a message id to the docs carrying it; lookups use `.get` so a defaultdict never grows.
     """
-    from mainframe_rag.eval.retrieval import is_sibling_exception
-    from mainframe_rag.regexes import find_message_ids
+    from rosetta.eval.retrieval import is_sibling_exception
+    from rosetta.regexes import find_message_ids
 
     errors: list[str] = []
     query_ids = set(find_message_ids(entry["query"]))
@@ -507,8 +507,8 @@ def must_not_message_errors(entry: dict, msg_docs: dict[str, Counter]) -> list[s
 
 
 def main() -> int:
-    from mainframe_rag.config import load_settings
-    from mainframe_rag.regexes import find_message_ids
+    from rosetta.config import load_settings
+    from rosetta.regexes import find_message_ids
 
     settings = load_settings()
     # After the package: importing it turns the Qdrant client's onnxruntime usage telemetry off.

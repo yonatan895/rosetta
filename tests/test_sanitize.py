@@ -3,8 +3,8 @@ embeddings or prompts; printable content (JCL/REXX alignment) stays byte-identic
 
 import pymupdf
 
-from mainframe_rag.ingest import run_ingest
-from mainframe_rag.ingest.ibm_pdf import parse_pdf, sanitize_page_text
+from rosetta.ingest import run_ingest
+from rosetta.ingest.ibm_pdf import parse_pdf, sanitize_page_text
 
 
 def test_sanitize_page_text_drops_controls_and_keeps_content() -> None:
@@ -100,7 +100,7 @@ def test_parse_pdf_title_is_one_bounded_sanitized_line(tmp_path) -> None:
     assert newline.title == _CRAFTED_TITLE
     # Refusing the second ", p." is the citation builder's job, not an ingest rewrite.
     assert parse_pdf(_metadata_pdf(tmp_path / "SA22-0003-00.pdf", _CRAFTED_TITLE)).title == _CRAFTED_TITLE
-    from mainframe_rag.ingest.ibm_pdf import TITLE_MAX_CHARS
+    from rosetta.ingest.ibm_pdf import TITLE_MAX_CHARS
 
     long_title = parse_pdf(_metadata_pdf(tmp_path / "SA22-0004-00.pdf", "Widget  queue\n" * 400))
     assert len(long_title.title) <= TITLE_MAX_CHARS
@@ -117,7 +117,7 @@ def test_parse_pdf_sanitizes_bookmark_titles(tmp_path) -> None:
 
 
 def _heading_paths(path) -> list[str]:
-    from mainframe_rag.ingest.chunk import make_chunks
+    from rosetta.ingest.chunk import make_chunks
 
     parsed = parse_pdf(path)
     with pymupdf.open(path) as doc:
@@ -126,7 +126,7 @@ def _heading_paths(path) -> list[str]:
 
 
 def test_bookmark_heading_path_elements_are_bounded_like_titles(tmp_path) -> None:
-    from mainframe_rag.ingest.ibm_pdf import TITLE_MAX_CHARS
+    from rosetta.ingest.ibm_pdf import TITLE_MAX_CHARS
 
     bookmark = "Widget\nqueue " * 400
     paths = _heading_paths(_metadata_pdf(tmp_path / "SA22-0007-00.pdf", "Widget",
@@ -150,13 +150,13 @@ def test_deep_heading_path_is_capped_keeping_the_leaf(tmp_path) -> None:
         assert parts == elements[-len(parts):]
         assert 2 <= len(parts) < len(elements)
 
-    from mainframe_rag.ingest.chunk import HEADING_PATH_MAX_CHARS
+    from rosetta.ingest.chunk import HEADING_PATH_MAX_CHARS
 
     assert all(len(path) <= HEADING_PATH_MAX_CHARS for path in paths)
 
 
 def test_extract_page_texts_labels_are_one_bounded_sanitized_line(tmp_path) -> None:
-    from mainframe_rag.ingest.ibm_pdf import _decode_hex_label_prefix
+    from rosetta.ingest.ibm_pdf import _decode_hex_label_prefix
 
     nums = (
         # A crafted but printable label is kept as printed.
@@ -180,7 +180,7 @@ TAG_NEIGHBOURS = "".join(chr(c) for c in (0xE0080, 0xE0100, 0xE01EF, 0xFE0F, 0x0
 
 
 def test_the_tag_block_is_dropped_and_nothing_beside_it() -> None:
-    from mainframe_rag.ingest.ibm_pdf import tag_characters
+    from rosetta.ingest.ibm_pdf import tag_characters
 
     hebrew = "שִׂים לֵב: הרץ את WKBKUP01 \N{RIGHT-TO-LEFT MARK}מיד\N{RIGHT-TO-LEFT MARK}"
     assert sanitize_page_text(f"IEA{TAGS}500I {hebrew}") == f"IEA500I {hebrew}"
@@ -191,7 +191,7 @@ def test_the_tag_block_is_dropped_and_nothing_beside_it() -> None:
 
 
 def test_page_texts_titles_and_labels_lose_tag_characters_and_the_page_count_is_counted(tmp_path) -> None:
-    from mainframe_rag.ingest.ibm_pdf import extract_page_texts_counted
+    from rosetta.ingest.ibm_pdf import extract_page_texts_counted
 
     doc = _StubDoc([_StubPage(f"IEA500I{TAGS} text", f"1{TAGS}"), _StubPage("clean", "2"), _StubPage(TAGS, None)])
     texts, labels, dropped = extract_page_texts_counted(doc)  # type: ignore[arg-type]

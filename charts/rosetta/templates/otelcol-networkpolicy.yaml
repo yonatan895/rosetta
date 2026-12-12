@@ -1,0 +1,46 @@
+{{/* Egress allow-list (ADR-0006); needs an enforcing CNI. */}}
+{{- if include "rosetta.otelcolEnabled" . }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: otelcol-egress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: otelcol
+spec:
+  podSelector:
+    matchLabels:
+      app: otelcol
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: openobserve
+      ports:
+        - protocol: TCP
+          port: 5080
+    - to:
+        - podSelector:
+            matchLabels:
+              app: rag-agent
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: [openshift-dns, kube-system]
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+        - protocol: UDP
+          port: 5353
+        - protocol: TCP
+          port: 5353
+{{- end }}

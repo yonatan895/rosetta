@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.ingest.chrome import strip_chrome
-from mainframe_rag.ingest.chunk import make_chunks, outline_sections
-from mainframe_rag.ingest.ibm_pdf import parse_pdf
+from rosetta.ingest.chrome import strip_chrome
+from rosetta.ingest.chunk import make_chunks, outline_sections
+from rosetta.ingest.ibm_pdf import parse_pdf
 
 
 def _chunks_for(synthetic_pdf):
@@ -55,7 +55,7 @@ def test_message_chunk_ids_members_and_page_label(synthetic_pdf):
 
 
 def test_long_section_split_with_overlap():
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.ibm_pdf import ParsedDoc
 
     parsed = ParsedDoc(
         path=__import__("pathlib").Path("synthetic.pdf"),
@@ -81,7 +81,7 @@ def test_long_section_split_with_overlap():
 
 
 def test_detect_code_region_matrix():
-    from mainframe_rag.ingest.chunk import detect_code_region
+    from rosetta.ingest.chunk import detect_code_region
 
     assert detect_code_region("//STEP1 EXEC PGM=IEFBR14\n//DD1 DD DSN=X,DISP=SHR") == "jcl"
     assert detect_code_region("//* comment\n//A B\n//  continuation") == "jcl"
@@ -104,7 +104,7 @@ def test_detect_code_region_matrix():
 
 
 def test_jcl_statement_grouping():
-    from mainframe_rag.ingest.chunk import _split_jcl_statements, detect_code_region
+    from rosetta.ingest.chunk import _split_jcl_statements, detect_code_region
 
     text = (
         "//STEP1 EXEC PGM=IEFBR14\n"
@@ -149,7 +149,7 @@ def test_jcl_statement_grouping():
 
 
 def test_rexx_comment_quote_and_continuation():
-    from mainframe_rag.ingest.chunk import _split_rexx_statements
+    from rosetta.ingest.chunk import _split_rexx_statements
 
     text = (
         "/* REXX */\n"
@@ -178,13 +178,13 @@ def test_rexx_comment_quote_and_continuation():
 def _jcl_source_statements():
     from scripts.make_synthetic_pdf import JCL_BASE_LINES
 
-    from mainframe_rag.ingest.chunk import _split_jcl_statements
+    from rosetta.ingest.chunk import _split_jcl_statements
 
     return _split_jcl_statements("\n".join(JCL_BASE_LINES))
 
 
 def test_jcl_fixture_statements_never_split(jcl_pdf):
-    from mainframe_rag.ingest.chunk import detect_code_region
+    from rosetta.ingest.chunk import detect_code_region
 
     _, chunks = _chunks_for(jcl_pdf)
     assert len(chunks) > 1, "the generated region must force splits or the test is vacuous"
@@ -213,7 +213,7 @@ def test_jcl_fixture_statements_never_split(jcl_pdf):
 
 
 def _chunked_pages(*pages: str):
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.ibm_pdf import ParsedDoc
 
     parsed = ParsedDoc(
         path=Path("synthetic.pdf"), sha256="0" * 64, doc_id="SA22-0000-00",
@@ -224,7 +224,7 @@ def _chunked_pages(*pages: str):
 
 
 def test_oversize_atomic_regions_split_between_whole_units():
-    from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, detect_table_region
+    from rosetta.ingest.chunk import SECTION_MAX_CHARS, detect_table_region
 
     data = [f"RECORD-{i:04d} PAYLOAD-DATA-LINE" for i in range(200)]
     chunks = _chunked_pages("//SYSIN DD *", "\n".join(data))
@@ -253,7 +253,7 @@ def test_oversize_atomic_regions_split_between_whole_units():
     [whole] = _chunked_pages(giant)
     assert whole.text == giant, "an oversize single statement is never sliced"
 
-    from mainframe_rag.ingest.chunk import _split_blocks
+    from rosetta.ingest.chunk import _split_blocks
 
     table = _table_para(120)
     chunks = _chunked_pages(table)
@@ -290,7 +290,7 @@ def test_oversize_atomic_regions_split_between_whole_units():
 def test_rexx_fixture_statements_never_split(rexx_pdf):
     from scripts.make_synthetic_pdf import REXX_LINES
 
-    from mainframe_rag.ingest.chunk import _split_rexx_statements
+    from rosetta.ingest.chunk import _split_rexx_statements
 
     _, chunks = _chunks_for(rexx_pdf)
     assert chunks, "REXX fixture must produce chunks"
@@ -315,7 +315,7 @@ def _table_para(n_rows: int = 120) -> str:
 
 
 def test_mixed_prose_jcl_extracts_cards():
-    from mainframe_rag.ingest.chunk import _mixed_jcl_items
+    from rosetta.ingest.chunk import _mixed_jcl_items
 
     para = (
         "To allocate the dataset use this job.\n"
@@ -353,7 +353,7 @@ def test_chunk_id_pins_uuid5_namespace_and_key():
     revision, never the retired doc_id."""
     import uuid
 
-    from mainframe_rag.ingest.chunk import make_chunk_id
+    from rosetta.ingest.chunk import make_chunk_id
 
     rev = "ibm|z/os|9.9|" + "1" * 64
     key = rev + "|Only chapter|0|0"
@@ -370,7 +370,7 @@ def test_chunk_id_pins_uuid5_namespace_and_key():
 
 def test_fallback_sections_split_no_toc_book():
     """No TOC: heading leads open sections; long headingless runs window every 10 pages."""
-    from mainframe_rag.ingest.chunk import FALLBACK_MAX_PAGES, fallback_sections
+    from rosetta.ingest.chunk import FALLBACK_MAX_PAGES, fallback_sections
 
     pages = ["Cover page words."] + [f"1.{i} Subsection topic words here." for i in range(1, 4)]
     first = fallback_sections(pages, "Guide")
@@ -393,8 +393,8 @@ def test_fallback_sections_split_no_toc_book():
 
 
 def test_nested_outline_chunks_deepest_once_no_duplicates():
-    from mainframe_rag.ingest.chunk import make_chunks, outline_sections
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.chunk import make_chunks, outline_sections
+    from rosetta.ingest.ibm_pdf import ParsedDoc
 
     parsed = ParsedDoc(
         path=__import__("pathlib").Path("nested.pdf"),
@@ -457,8 +457,8 @@ def test_nested_outline_chunks_deepest_once_no_duplicates():
 
 
 def test_skipped_child_heading_does_not_cut_parent():
-    from mainframe_rag.ingest.chunk import make_chunks, outline_sections
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.chunk import make_chunks, outline_sections
+    from rosetta.ingest.ibm_pdf import ParsedDoc
 
     def _parsed(toc, page_count):
         return ParsedDoc(
@@ -539,9 +539,9 @@ def test_skipped_child_heading_does_not_cut_parent():
 )
 def test_make_chunks_stores_physical_span_and_honest_label(labels, expected_label):
     """page_start/page_end are 0-based inclusive; identity still pins page_start."""
-    from mainframe_rag.ingest.chunk import make_chunk_id, make_chunks
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-    from mainframe_rag.ingest.identity import source_rev_key
+    from rosetta.ingest.chunk import make_chunk_id, make_chunks
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.identity import source_rev_key
 
     parsed = ParsedDoc(
         path=__import__("pathlib").Path("span.pdf"),
@@ -564,7 +564,7 @@ def test_make_chunks_stores_physical_span_and_honest_label(labels, expected_labe
 
 
 def test_make_chunks_single_labeled_page_keeps_label():
-    from mainframe_rag.ingest.chunk import _page_label_range
+    from rosetta.ingest.chunk import _page_label_range
 
     assert _page_label_range(["A-"]) == "A-"
     assert _page_label_range([""]) == ""
@@ -576,7 +576,7 @@ def test_make_chunks_single_labeled_page_keeps_label():
     [["1", "2", "3", "1", "2"], ["3", "1", "2"], ["1", "2", "2"], ["1-3", "1-1", "1-4"]],
 )
 def test_page_label_range_is_empty_unless_every_page_advances(labels):
-    from mainframe_rag.ingest.chunk import _page_label_range
+    from rosetta.ingest.chunk import _page_label_range
 
     assert _page_label_range(labels) == ""
 
@@ -610,7 +610,7 @@ def test_restarted_page_labels_never_store_an_inverted_range(tmp_path):
 def _pipeline_chunks(path):
     import pymupdf
 
-    from mainframe_rag.ingest.run_ingest import _extract_page_texts
+    from rosetta.ingest.run_ingest import _extract_page_texts
 
     parsed = parse_pdf(path)
     with pymupdf.open(path) as doc:
@@ -842,8 +842,8 @@ def test_a_row_over_the_size_limit_is_split_by_size_and_every_piece_reaches_the_
     table's header. Rows of 3,000, 3,600, 4,100 and 9,000 characters in a headed bar table, a
     step table (one row per paragraph, a code mark in a cell) and a headed column table (the form
     the PDF extractor rebuilds). Every piece must be inside what answer packing takes."""
-    from mainframe_rag.agent.answer import _select_range
-    from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, SPLIT_OVERLAP_CHARS, units_for_text
+    from rosetta.agent.answer import _select_range
+    from rosetta.ingest.chunk import SECTION_MAX_CHARS, SPLIT_OVERLAP_CHARS, units_for_text
 
     def filler(n: int, key: str) -> str:
         words = (f"{key} keeps the archive pool count and the restart window. " * (n // 40 + 2))
@@ -880,7 +880,7 @@ def test_a_row_over_the_size_limit_is_split_by_size_and_every_piece_reaches_the_
 
 
 def test_a_piece_of_a_long_row_carries_the_header_only_where_the_two_fit():
-    from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, SPLIT_OVERLAP_CHARS
+    from rosetta.ingest.chunk import SECTION_MAX_CHARS, SPLIT_OVERLAP_CHARS
 
     head = "| Name | " + "the purpose of this column, written out at length " * 10 + "|"
     row = "| R1 | " + "keeps the archive pool count and the restart window " * 170 + "|"
@@ -913,7 +913,7 @@ def test_an_overlap_starting_on_a_row_boundary_never_opens_a_chunk_without_its_h
     head = "Parameter  Default  Meaning"
     first = [f"PRM{i:03d}  {i * 7}  limit {i} for the queue" + "x" * (i * 2 % 5) for i in range(85)]
     second = [f"PRM{i:03d}  {i * 7}  limit {i} for the queue" for i in range(85, 145)]
-    from mainframe_rag.ingest.chunk import SPLIT_OVERLAP_CHARS
+    from rosetta.ingest.chunk import SPLIT_OVERLAP_CHARS
 
     chunks = _chunked_pages("\n".join([head, *first]) + "\n\n" + "\n".join([head, *second]))
     assert len(chunks) > 1
@@ -1092,7 +1092,7 @@ def test_prose_beside_table_is_not_merged_into_rows(tmp_path):
 def _plain_vs_extracted(path):
     import pymupdf
 
-    from mainframe_rag.ingest.ibm_pdf import extract_page_text
+    from rosetta.ingest.ibm_pdf import extract_page_text
 
     with pymupdf.open(path) as doc:
         return [(p.get_text(), extract_page_text(p)) for p in doc]
@@ -1158,7 +1158,7 @@ def test_lone_header_pair_on_one_baseline_is_not_merged(tmp_path):
 def test_short_independent_column_procedures_keep_original_sequence(tmp_path, columns):
     import pymupdf
 
-    from mainframe_rag.ingest.ibm_pdf import extract_page_text
+    from rosetta.ingest.ibm_pdf import extract_page_text
 
     with pymupdf.open() as doc:
         page = doc.new_page(width=612, height=792)
@@ -1259,8 +1259,8 @@ def test_table_associations_round_trip_through_stored_and_queried_payload(tmp_pa
 
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import upsert_chunks
 
     path = _table_pdf(tmp_path / "original-table.pdf")
     chunks = _pipeline_chunks(path)
@@ -1286,7 +1286,7 @@ def test_table_associations_round_trip_through_stored_and_queried_payload(tmp_pa
 
 
 def _parsed_doc(toc, page_count, name="widget-messages"):
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.ibm_pdf import ParsedDoc
 
     return ParsedDoc(
         path=__import__("pathlib").Path(f"{name}.pdf"),
@@ -1381,7 +1381,7 @@ def test_same_page_split_needs_page_text_and_distinct_headings():
 def test_same_page_message_bookmarks_end_to_end(tmp_path):
     import pymupdf
 
-    from mainframe_rag.ingest.ibm_pdf import _extract_page_texts
+    from rosetta.ingest.ibm_pdf import _extract_page_texts
 
     path = tmp_path / "widget-messages.pdf"
     doc = pymupdf.open()
@@ -1478,13 +1478,13 @@ def _lists_as_before(chunk):
     """How the two lists were set before the heading leaf counted: from the chunk's text alone."""
     from dataclasses import replace
 
-    from mainframe_rag.regexes import find_members, find_message_ids
+    from rosetta.regexes import find_members, find_message_ids
 
     return replace(chunk, message_ids=find_message_ids(chunk.text), members=find_members(chunk.text))
 
 
 def _payloads(generated, as_before: bool = False) -> list[dict]:
-    from mainframe_rag.ingest.payload import point_payload
+    from rosetta.ingest.payload import point_payload
 
     return [point_payload(parsed, _lists_as_before(c) if as_before else c, "v")
             for parsed, chunks in generated.values() for c in chunks]
@@ -1509,7 +1509,7 @@ def test_a_chunk_also_carries_the_one_identifier_its_own_outline_leaf_names(gene
     lists is the same, nothing is lost, and the gains are exactly the single identifier of an
     outline leaf that the chunk's text does not repeat. No gain under a leaf naming two or more,
     a cut leaf, a parent heading, a page's lead line or the document title."""
-    from mainframe_rag.ingest.payload import point_payload
+    from rosetta.ingest.payload import point_payload
 
     gained = {}
     for kind, (parsed, chunks) in generated.items():
@@ -1542,7 +1542,7 @@ def test_no_chunk_stores_an_identifier_that_is_not_its_own_entry_and_not_in_its_
     """Range, pair and cross-reference bookmarks, a bookmark cut at the title bound, and the lead
     lines of a PDF without an outline (one cut at 100 characters across an id) add nothing: each
     such chunk stores exactly the identifiers its text names."""
-    from mainframe_rag.regexes import find_members, find_message_ids
+    from rosetta.regexes import find_members, find_message_ids
     from tests.helpers_generated_documents import (
         CUT_LEAF,
         MULTI_LEAVES,
@@ -1570,7 +1570,7 @@ def test_every_stored_identifier_is_in_the_text_or_names_the_chunks_own_entry(ge
     """Over every generated document: what a chunk stores beyond its text is the one identifier
     of its own outline leaf, or, with no leaf, of a text document's file name, as written by the
     generator."""
-    from mainframe_rag.regexes import find_members, find_message_ids
+    from rosetta.regexes import find_members, find_message_ids
     from tests.helpers_generated_documents import HEBREW_HEADED, LIBRARY_MEMBERS, SINGLE_ENTRY
 
     own_entry = {**{name: name for name in LIBRARY_MEMBERS}, "Messages > ZZA500I": "ZZA500I",
@@ -1585,8 +1585,8 @@ def test_every_stored_identifier_is_in_the_text_or_names_the_chunks_own_entry(ge
 def test_a_text_file_name_adds_its_identifier_only_when_it_is_the_title_and_names_one(tmp_path):
     """A name holding two identifiers adds none; a Markdown title from its first heading is not
     the file name and adds none; a file-name title adds its one identifier."""
-    from mainframe_rag.ingest.text_doc import read_text_document
-    from mainframe_rag.regexes import find_members
+    from rosetta.ingest.text_doc import read_text_document
+    from rosetta.regexes import find_members
 
     body = "\n\n".join(["The invented valve stays shut until the operator opens it."] * 90) + "\n"
     cases = {
@@ -1611,8 +1611,8 @@ def test_the_build_path_reads_a_pdf_outline_as_parse_pdf_does(generated):
     cut title adds no identifier on the path that stores chunks either."""
     import pymupdf
 
-    from mainframe_rag.ingest.ibm_pdf import parse_pdf
-    from mainframe_rag.ingest.run_ingest import _parse_open_pdf
+    from rosetta.ingest.ibm_pdf import parse_pdf
+    from rosetta.ingest.run_ingest import _parse_open_pdf
 
     pdfs = [parsed.path for parsed, _ in generated.values() if parsed.path.suffix == ".pdf"]
     assert len(pdfs) == 4
@@ -1625,7 +1625,7 @@ def test_the_build_path_reads_a_pdf_outline_as_parse_pdf_does(generated):
 
 def test_a_heading_cut_at_the_title_bound_adds_no_identifier(tmp_path):
     """The Markdown reader bounds a heading as the PDF reader bounds a bookmark, and says so."""
-    from mainframe_rag.ingest.text_doc import read_text_document
+    from rosetta.ingest.text_doc import read_text_document
 
     long_heading = "XYZ540I " + "and the invented valve condition reported on the console " * 4 + "XYZ549I"
     path = tmp_path / "SITE-NOTE-20261209.md"
@@ -1641,7 +1641,7 @@ def test_a_heading_cut_at_the_title_bound_adds_no_identifier(tmp_path):
 def test_a_member_is_found_by_its_own_name_through_the_identifier_filter(generated):
     """A manual chunk that names the member makes the filter non-empty, so the relaxed retry
     never runs: before, the member's own chunk was filtered out by its own name."""
-    from mainframe_rag.retrieve.filters import build_filter, parse_query, query_kind
+    from rosetta.retrieve.filters import build_filter, parse_query, query_kind
     from tests.helpers_generated_documents import (
         HEBREW_STEM,
         LIBRARY_MEMBERS,
@@ -1671,8 +1671,8 @@ def test_a_member_is_found_by_its_own_name_through_the_identifier_filter(generat
 
 def test_the_readers_see_a_gained_identifier_only_on_its_own_entry(generated):
     """Each reader once: the prefetch filter, the relaxed retry and neighbour packing."""
-    from mainframe_rag.agent.answer_expand import _carries, named_identifiers
-    from mainframe_rag.retrieve.filters import build_fallback_filter, build_filter, parse_query
+    from rosetta.agent.answer_expand import _carries, named_identifiers
+    from rosetta.retrieve.filters import build_fallback_filter, build_filter, parse_query
     from tests.helpers_generated_documents import (
         NO_OUTLINE_ID,
         RANGE_CHAPTER,

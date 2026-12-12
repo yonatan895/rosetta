@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-FILES = REPO / "charts" / "mainframe-rag" / "files" / "openwebui"
+FILES = REPO / "charts" / "rosetta" / "files" / "openwebui"
 
 
 def _load(name):
@@ -101,8 +101,8 @@ def test_ca_trust_in_the_pinned_image_refuses_a_corrupt_bundle_and_makes_tls_wor
         d.chmod(0o777)
     ca_key, ca_crt = _cert(tmp_path, "idp-root")
     (ca_dir / "ca_trust.py").write_bytes((FILES / "ca_trust.py").read_bytes())
-    mounts = [(ca_dir, "/etc/mainframe-rag/idp-ca", "ro"), (trust, "/etc/mainframe-rag/ca-trust", "rw")]
-    script = "/etc/mainframe-rag/idp-ca/ca_trust.py"
+    mounts = [(ca_dir, "/etc/rosetta/idp-ca", "ro"), (trust, "/etc/rosetta/ca-trust", "rw")]
+    script = "/etc/rosetta/idp-ca/ca_trust.py"
 
     (ca_dir / "ca.crt").write_text(_drop_line(ca_crt.read_text()))
     bad = _in_image(image, "-I", script, mounts=mounts)
@@ -126,8 +126,8 @@ def test_ca_trust_in_the_pinned_image_refuses_a_corrupt_bundle_and_makes_tls_wor
     for f in probe.iterdir():
         f.chmod(0o644)
     trusted = _in_image(image, "-I", "/probe/probe.py",
-                        mounts=[(probe, "/probe", "ro"), (trust, "/etc/mainframe-rag/ca-trust", "ro")],
-                        env=["SSL_CERT_FILE=/etc/mainframe-rag/ca-trust/ca-bundle.crt"])
+                        mounts=[(probe, "/probe", "ro"), (trust, "/etc/rosetta/ca-trust", "ro")],
+                        env=["SSL_CERT_FILE=/etc/rosetta/ca-trust/ca-bundle.crt"])
     assert trusted.stdout.split() == ["httpx", "200", "aiohttp", "200"], trusted.stderr[-400:]
     untrusted = _in_image(image, "-I", "/probe/probe.py", mounts=[(probe, "/probe", "ro")])
     assert untrusted.returncode != 0 and "httpx 200" not in untrusted.stdout

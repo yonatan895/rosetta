@@ -234,7 +234,7 @@ def test_invalid_configuration_fails_closed(tree, extra_env, exit_code, messages
     ("ingest-job.yaml", False, "read-only"),
 ], ids=["agent-write-key", "ingest-readonly", "ingest-copresent-readonly"])
 def test_validate_qdrant_key_role_fails_closed(tree, template, downgrade, needle):
-    overlay = tree / "charts/mainframe-rag/templates" / template
+    overlay = tree / "charts/rosetta/templates" / template
     text = overlay.read_text()
     if downgrade:
         lines = ["key: read-only-api-key" if line.strip() == "key: api-key" else line
@@ -1916,13 +1916,13 @@ def test_validate_reports_the_feedback_selection(tree):
 # ----------------------------------------- optional Open WebUI image
 
 OWUI_PIN = "sha256:" + "e" * 64
-OWUI_SOURCE = "ghcr.io/yonatan895/qdrant-pdf-rag-openwebui"
+OWUI_SOURCE = "ghcr.io/yonatan895/rosetta-openwebui"
 OWUI_REF = f"{OWUI_SOURCE}@{OWUI_PIN}"
 # ADR-0007 E1: the allow-list proxy sidecar pin recorded in images.txt.
 PROXY_REF = ("docker.io/nginxinc/nginx-unprivileged@sha256:"
              "f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03")
 # Independent expectation of the chart's images.openwebui (repository, tag).
-OWUI_CHART_BLOCK = "  openwebui:\n    repository: qdrant-pdf-rag-openwebui\n    tag: v0.13.4-slim\n"
+OWUI_CHART_BLOCK = "  openwebui:\n    repository: rosetta-openwebui\n    tag: v0.13.4-slim\n"
 
 
 def _openwebui_tree(tree, pin=OWUI_PIN):
@@ -1930,9 +1930,9 @@ def _openwebui_tree(tree, pin=OWUI_PIN):
     images.write_text(re.sub(rf"^({re.escape(OWUI_SOURCE)}:\S+)[ \t]+\S+$",
                              lambda m: f"{m[1]} {pin}", (REPO / "images.txt").read_text(),
                              flags=re.MULTILINE))
-    values = tree / "charts/mainframe-rag/values.yaml"
+    values = tree / "charts/rosetta/values.yaml"
     text = values.read_text()
-    if not re.search(r"^[ \t]+openwebui:\n[ \t]+repository: qdrant-pdf-rag-openwebui\n", text, re.MULTILINE):
+    if not re.search(r"^[ \t]+openwebui:\n[ \t]+repository: rosetta-openwebui\n", text, re.MULTILINE):
         values.write_text(text.replace("\nimages:\n", "\nimages:\n" + OWUI_CHART_BLOCK, 1))
     return tree
 
@@ -2009,7 +2009,7 @@ def test_validate_openwebui_pending_pin_refused_only_when_enabled(tree):
 
 @pytest.mark.parametrize("edit,needle", [
     (lambda t: (t / "images.txt").write_text((t / "images.txt").read_text().replace(
-        "qdrant-pdf-rag-openwebui:v0.13.4-slim", "qdrant-pdf-rag-openwebui:v0.99.0-slim")),
+        "rosetta-openwebui:v0.13.4-slim", "rosetta-openwebui:v0.99.0-slim")),
      "to match the chart's images.openwebui repository/tag"),
     (lambda t: _manifest(t), "packed without the Open WebUI image"),
     (lambda t: _manifest(t, f"openwebui: {OWUI_SOURCE}@sha256:" + "c" * 64),
@@ -2349,9 +2349,9 @@ def _splunk_validate(tree, kubectl=SPLUNK_KUBECTL, indexes=(), **env):
 
     _openwebui_tree(tree)
     # The gateway's data file, whose site field-name rule the mapper reads from the checkout.
-    data = tree / "src" / "mainframe_rag" / "gateways"
+    data = tree / "src" / "rosetta" / "gateways"
     data.mkdir(parents=True, exist_ok=True)
-    shutil.copy(REPO / "src" / "mainframe_rag" / "gateways" / "smf_templates.json", data)
+    shutil.copy(REPO / "src" / "rosetta" / "gateways" / "smf_templates.json", data)
     config = tree / "site-splunk-gateway.json"
     backend = {"ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test"}
     if indexes:
@@ -2895,8 +2895,8 @@ def test_zos_name_lists_from_the_env_file_reach_the_bridge_policy_byte_for_byte(
     operator wrote, and its policy admits a member of each library."""
     import yaml
 
-    from mainframe_rag.mcp import bridge
-    from mainframe_rag.mcp.__main__ import _config_from_env
+    from rosetta.mcp import bridge
+    from rosetta.mcp.__main__ import _config_from_env
 
     libraries = ["A$B.LIB", "C#D.LIB", "E@F.LIB", "G$$H.LIB", "J$#K.LIB"]
     env_file = tree / "zoslib.env"
@@ -3114,7 +3114,7 @@ def test_validate_dry_run_route_render_uses_the_stand_in_ca_unless_one_is_given(
     _openwebui_tree(tree)
     r = _openwebui_run(tree)
     assert r.returncode == 0, r.stderr
-    assert "uses the stand-in CA charts/mainframe-rag/ci/openwebui-route-ca.pem" in r.stdout
+    assert "uses the stand-in CA charts/rosetta/ci/openwebui-route-ca.pem" in r.stdout
     given = tree / "site-ca.pem"
     given.write_text(SERVICE_CA + "\n")
     r = _openwebui_run(tree, ROUTE_DESTINATION_CA_FILE=str(given))

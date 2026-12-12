@@ -253,7 +253,7 @@ artifact/topology acceptance stays in [the release gate](release-verification.md
 ## 6. Software Architecture & Package Layout
 
 ```text
-src/mainframe_rag/
+src/rosetta/
   ports.py            # Layer-boundary protocols (Embedder, QdrantReader/QdrantPoints, Reranker, LLMClient, Tokenizer)
   ingest/
     walk.py           # *.pdf discovery, and text documents by suffix

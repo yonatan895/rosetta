@@ -22,7 +22,7 @@ _REPO = Path(__file__).resolve().parents[1]
 if str(_REPO / "src") not in sys.path:
     sys.path.insert(0, str(_REPO / "src"))
 
-from mainframe_rag.eval.answers import failure_bucket
+from rosetta.eval.answers import failure_bucket
 
 PASS = "pass"
 TIMEOUT = "timeout"
@@ -56,7 +56,7 @@ CLASSES = (
 # citations and substrings; a cut generation explains a missing cite block.
 _MODEL_ORDER = (REFUSAL_GOLD_PRESENT, GENERATION_INCOMPLETE, CITATION_FORMAT, CONTENT_MISS)
 
-# judge() failure templates (mainframe_rag.eval.answers), matched on the bucket. "trap answered"
+# judge() failure templates (rosetta.eval.answers), matched on the bucket. "trap answered"
 # decides the abstain-row class in classify; it is not a model-behavior class.
 _FAILURE_CLASS = {
     "explicit refusal on an answer-tier query": REFUSAL_GOLD_PRESENT,
@@ -330,7 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--markdown", type=Path, default=None, help="write the tables here")
     args = parser.parse_args(argv)
 
-    from mainframe_rag.eval.datasets import DatasetError, load_golden
+    from rosetta.eval.datasets import DatasetError, load_golden
 
     try:
         golden_paths = args.golden or [_REPO / "evals" / "golden.jsonl"]

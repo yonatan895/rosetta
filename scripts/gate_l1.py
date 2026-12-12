@@ -46,8 +46,8 @@ if str(REPO_ROOT / "scripts") not in sys.path:
 
 from qdrant_sim import QdrantSimError, start_simulator
 
-from mainframe_rag.config import load_settings
-from mainframe_rag.eval.datasets import (
+from rosetta.config import load_settings
+from rosetta.eval.datasets import (
     GENERATED_BASELINE_REFUSAL,
     GENERATED_REPORT_OUTPUT_REFUSAL,
     DatasetError,
@@ -55,8 +55,8 @@ from mainframe_rag.eval.datasets import (
     parse_golden_text,
     read_golden_text,
 )
-from mainframe_rag.eval.reports import render_eval
-from mainframe_rag.eval.retrieval import (
+from rosetta.eval.reports import render_eval
+from rosetta.eval.retrieval import (
     check_baseline,
     evaluate,
     refuse_generated_report_path,
@@ -64,8 +64,8 @@ from mainframe_rag.eval.retrieval import (
     update_baseline,
     write_generated_report,
 )
-from mainframe_rag.ingest import run_ingest
-from mainframe_rag.manifest import write_run_manifest
+from rosetta.ingest import run_ingest
+from rosetta.manifest import write_run_manifest
 
 
 def _verify_golden_sha(golden_path: Path) -> str | None:

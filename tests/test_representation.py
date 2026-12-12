@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.representation import (
+from rosetta.config import Settings
+from rosetta.ingest.representation import (
     STATE_COMMITTED,
     build_manifest,
     manifest_digest,
@@ -18,7 +18,7 @@ from mainframe_rag.ingest.representation import (
     read_manifest_record,
     write_manifest,
 )
-from mainframe_rag.ingest.rules_version import extraction_rules_version
+from rosetta.ingest.rules_version import extraction_rules_version
 from tests.helpers_builder import staging_builder  # noqa: F401 — fixture
 
 # These tests cover the builder against a fixed collection (tests/helpers_builder.py).
@@ -102,7 +102,7 @@ def test_manifest_digest_dim_fallback_never_raises():
 def test_blank_context_llm_model_is_absent():
     # The prod ingest Job renders "" and the agent leaves it unset; both mean no LLM,
     # else every published generation reads reembed_required forever.
-    from mainframe_rag.ingest.representation import RepresentationManifest
+    from rosetta.ingest.representation import RepresentationManifest
 
     rendered = _settings(context_llm_model="")
     unset = _settings(context_llm_model=None)
@@ -127,7 +127,7 @@ class _ManifestFake:
         return True
 
     def get_collection(self, name):
-        from mainframe_rag.config import HASH_EMBED_DIM
+        from rosetta.config import HASH_EMBED_DIM
 
         return SimpleNamespace(
             config=SimpleNamespace(
@@ -174,7 +174,7 @@ class _ManifestFake:
 
 
 def test_manifest_write_read_roundtrip_and_unreadable_states():
-    from mainframe_rag.ingest.completion import completion_collection_name
+    from rosetta.ingest.completion import completion_collection_name
 
     settings = _settings()
     name = completion_collection_name(settings)
@@ -205,7 +205,7 @@ def test_manifest_write_read_roundtrip_and_unreadable_states():
 
 
 def test_completion_record_carries_manifest_digest():
-    from mainframe_rag.ingest.completion import read_completion, write_completion
+    from rosetta.ingest.completion import read_completion, write_completion
 
     settings = _settings()
     fake = _ManifestFake()
@@ -263,7 +263,7 @@ def _stderr_actions(capsys) -> list[dict]:
 
 
 def test_run_writes_manifest_and_logs(tmp_path, synthetic_pdf, capsys, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.delenv("DENSE_DIM", raising=False)
@@ -298,7 +298,7 @@ def test_run_writes_manifest_and_logs(tmp_path, synthetic_pdf, capsys, monkeypat
 
 def test_dry_run_record_stamps_parent_manifest_view(tmp_path, synthetic_pdf):
     # Two independent constructions, not one value compared to itself.
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     progress = tmp_path / "inventory.jsonl"
     assert run_ingest.main(["--src", str(synthetic_pdf.parent), "--progress", str(progress),
@@ -312,7 +312,7 @@ def test_dry_run_record_stamps_parent_manifest_view(tmp_path, synthetic_pdf):
 
 def test_fingerprint_identity_policy():
     # The operator revision rides the fingerprint, else an A marker certifies B vectors.
-    from mainframe_rag.ingest.completion import doc_generation_id, representation_fingerprint
+    from rosetta.ingest.completion import doc_generation_id, representation_fingerprint
 
     base = representation_fingerprint(_settings(), RULES)
     assert base.startswith("rp2:")
@@ -338,7 +338,7 @@ def test_fingerprint_identity_policy():
     ],
 )
 def test_fingerprint_covers_settings_driven_reembed_fields(overrides):
-    from mainframe_rag.ingest.completion import representation_fingerprint
+    from rosetta.ingest.completion import representation_fingerprint
 
     base = representation_fingerprint(_settings(), RULES)
     assert representation_fingerprint(_settings(**overrides), RULES) != base

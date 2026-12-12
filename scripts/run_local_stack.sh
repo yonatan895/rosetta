@@ -43,8 +43,8 @@ O2_URL="http://127.0.0.1:${O2_PORT}"
 OTEL_ENDPOINT="$O2_URL/api/default"
 OTEL_TRACE_TIMEOUT="${OTEL_TRACE_TIMEOUT:-30}"
 # Distinct service names so one OpenObserve keeps agent and ingest apart.
-AGENT_SERVICE_NAME="${OTEL_SERVICE_NAME:-mainframe-rag-agent}"
-INGEST_SERVICE_NAME="${OTEL_INGEST_SERVICE_NAME:-mainframe-rag-ingest}"
+AGENT_SERVICE_NAME="${OTEL_SERVICE_NAME:-rosetta-agent}"
+INGEST_SERVICE_NAME="${OTEL_INGEST_SERVICE_NAME:-rosetta-ingest}"
 # An explicit GATEWAY_*_URL serves both the host check and the container api_base;
 # the defaults check 127.0.0.1 and hand the gateway host.docker.internal.
 REASONING_CHECK_URL="${GATEWAY_REASONING_URL:-http://127.0.0.1:8000/v1}"
@@ -232,11 +232,11 @@ if [ "$DRYRUN" = "1" ]; then
     echo "[plan] 4. gateway: GATEWAY_ENV_FILE=$GATEWAY_ENV_FILE sh scripts/run_local_gateway.sh"
     echo "[plan] 5. probe:   $PY scripts/probe_gateway.py --stream --max-tokens $GATEWAY_PROBE_MAX_TOKENS"
     if [ -n "$CORPUS_DIR" ]; then
-        echo "[plan] 6. ingest:  OTEL_SERVICE_NAME=$INGEST_SERVICE_NAME $PY -m mainframe_rag.ingest.run_ingest --src $CORPUS_DIR --workers $INGEST_WORKERS_CHOSEN --progress $LOCAL_INGEST_PROGRESS${INGEST_FORCE_ARG:+ $INGEST_FORCE_ARG} (collection $QDRANT_COLLECTION)$INGEST_PLAN_NOTE"
+        echo "[plan] 6. ingest:  OTEL_SERVICE_NAME=$INGEST_SERVICE_NAME $PY -m rosetta.ingest.run_ingest --src $CORPUS_DIR --workers $INGEST_WORKERS_CHOSEN --progress $LOCAL_INGEST_PROGRESS${INGEST_FORCE_ARG:+ $INGEST_FORCE_ARG} (collection $QDRANT_COLLECTION)$INGEST_PLAN_NOTE"
     else
         echo "[plan] 6. ingest:  skipped (CORPUS_DIR unset)"
     fi
-    echo "[plan] 7. agent:   METRICS_ENABLED=${METRICS_ENABLED:-false} OTEL_EXPORTER_OTLP_ENDPOINT=$OTEL_ENDPOINT $PY -m uvicorn mainframe_rag.agent.app:app --port $LOCAL_AGENT_PORT"
+    echo "[plan] 7. agent:   METRICS_ENABLED=${METRICS_ENABLED:-false} OTEL_EXPORTER_OTLP_ENDPOINT=$OTEL_ENDPOINT $PY -m uvicorn rosetta.agent.app:app --port $LOCAL_AGENT_PORT"
     echo "[plan] 8. smoke:   POST http://127.0.0.1:$LOCAL_AGENT_PORT/v1/search + POST http://127.0.0.1:$LOCAL_AGENT_PORT/v1/chat"
     echo "[plan] 9. trace:   scripts/trace_arrival.py against $O2_URL for service $AGENT_SERVICE_NAME + a v1.search span (timeout ${OTEL_TRACE_TIMEOUT}s)"
     exit 0
@@ -386,7 +386,7 @@ if [ -n "$CORPUS_DIR" ]; then
         if [ -n "$_STACK_QDRANT_WRITE_KEY" ]; then
             export QDRANT_API_KEY="$_STACK_QDRANT_WRITE_KEY"
         fi
-        OTEL_SERVICE_NAME="$INGEST_SERVICE_NAME" exec "$PY" -m mainframe_rag.ingest.run_ingest --src "$CORPUS_DIR" \
+        OTEL_SERVICE_NAME="$INGEST_SERVICE_NAME" exec "$PY" -m rosetta.ingest.run_ingest --src "$CORPUS_DIR" \
             --workers "$INGEST_WORKERS_CHOSEN" --progress "$LOCAL_INGEST_PROGRESS" ${INGEST_FORCE_ARG:+"$INGEST_FORCE_ARG"}
     )
 fi
@@ -396,7 +396,7 @@ if [ "$_health_code" = "200" ]; then
     die "port $LOCAL_AGENT_PORT already serves — stop the other agent or set LOCAL_AGENT_PORT"
 fi
 step "Starting agent on :$LOCAL_AGENT_PORT (OTLP $OTEL_ENDPOINT)"
-OTEL_SERVICE_NAME="$AGENT_SERVICE_NAME" LLM_STREAM=true METRICS_ENABLED="${METRICS_ENABLED:-false}" "$PY" -m uvicorn mainframe_rag.agent.app:app \
+OTEL_SERVICE_NAME="$AGENT_SERVICE_NAME" LLM_STREAM=true METRICS_ENABLED="${METRICS_ENABLED:-false}" "$PY" -m uvicorn rosetta.agent.app:app \
     --host 127.0.0.1 --port "$LOCAL_AGENT_PORT" >"$LOG_DIR/local-stack-agent.log" 2>&1 &
 AGENT_PID=$!
 

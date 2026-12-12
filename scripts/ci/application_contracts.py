@@ -149,7 +149,7 @@ def run(client, *, failure: bool, streams_only: bool) -> None:
 
 
 def main() -> int:
-    from mainframe_rag.config import load_settings
+    from rosetta.config import load_settings
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--expect-failure', action='store_true')
     parser.add_argument('--streams-only', action='store_true')

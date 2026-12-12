@@ -171,7 +171,7 @@ def test_dryrun_renders_the_generations_job_from_the_ingest_template(gen_tree):
     rendered = _rendered(gen_tree)
     assert "\n  name: generations\n" in rendered and "backoffLimit: 0" in rendered
     container = rendered_container(rendered, "ingest")
-    assert container["command"] == ["python3", "-m", "mainframe_rag.ingest.generations"]
+    assert container["command"] == ["python3", "-m", "rosetta.ingest.generations"]
     assert container["args"] == ["list", "--progress", "/work/inventory.jsonl", "--format", "json"]
     assert [m["name"] for m in container["volumeMounts"]] == ["tmp", "work"]
     assert "claimName: ingest-work" in rendered and "my-manuals-pvc" not in rendered
@@ -182,7 +182,7 @@ def test_dryrun_renders_the_generations_job_from_the_ingest_template(gen_tree):
     env = rendered_env(rendered, "ingest")
     assert env["QDRANT_PEER_URLS"].startswith("http://qdrant-0.qdrant-headless:6333,")
     assert (env["QDRANT_SHARD_NUMBER"], env["QDRANT_REPLICATION_FACTOR"]) == ("6", "3")
-    assert "reg.internal:5000/qdrant-pdf-rag-ingest" in rendered
+    assert "reg.internal:5000/rosetta-ingest" in rendered
     block = rendered.split("- name: QDRANT_API_KEY", 1)[1][:200]
     assert "key: api-key" in block and "read-only" not in block
     assert "create -f" not in _cluster_calls(gen_tree) and "delete" not in _cluster_calls(gen_tree)
@@ -197,7 +197,7 @@ def test_ingest_and_generations_run_with_an_arms_value_preflight_would_refuse(ge
     for result in (listed, ingest):
         assert result.returncode == 0, result.stderr
     for name in ("generations", "ingest"):
-        assert "arms" not in (gen_tree / "dist" / f"mainframe-rag-{name}-values.yaml").read_text()
+        assert "arms" not in (gen_tree / "dist" / f"rosetta-{name}-values.yaml").read_text()
 
 
 def test_the_generations_render_opts_out_of_zos_reads(gen_tree):
@@ -206,7 +206,7 @@ def test_the_generations_render_opts_out_of_zos_reads(gen_tree):
         ("CORPUS_PVC", "my-manuals-pvc"), ("ZOS_READ_ENABLED", "true"), ("ZOS_READ_SECRET", "zos-read"),
         ("ZOS_FTP_TRANSPORT_MODE", "ftps"), ("ZOS_FTP_CA_FILE", "/nonexistent/zq-site-ca.pem")))
     assert result.returncode == 0, result.stderr
-    assert "zosRead" not in (gen_tree / "dist" / "mainframe-rag-generations-values.yaml").read_text()
+    assert "zosRead" not in (gen_tree / "dist" / "rosetta-generations-values.yaml").read_text()
     assert "rag-mcp-ftp" not in _rendered(gen_tree)
 
 def test_the_generations_render_opts_out_of_tool_research(gen_tree):
@@ -215,7 +215,7 @@ def test_the_generations_render_opts_out_of_tool_research(gen_tree):
         ("CORPUS_PVC", "my-manuals-pvc"), ("ZOS_READ_ENABLED", "true"), ("TOOL_RESEARCH_ENABLED", "true"),
         ("TOOL_RESEARCH_TOOLS", "dataset_read,manuals_search"), ("TOOL_RESEARCH_PIPE_SECRET", "tool-research-pipe")))
     assert result.returncode == 0, result.stderr
-    assert "toolResearch" not in (gen_tree / "dist" / "mainframe-rag-generations-values.yaml").read_text()
+    assert "toolResearch" not in (gen_tree / "dist" / "rosetta-generations-values.yaml").read_text()
 
 
 def _job(rendered):
@@ -345,7 +345,7 @@ def test_a_value_with_a_newline_is_refused_and_never_adds_a_flag(gen_tree, dryru
     assert result.returncode != 0, rendered_container(rendered.read_text(), "ingest")["args"]
     assert needle in result.stderr
     assert not rendered.exists()
-    assert not (gen_tree / "dist" / "mainframe-rag-generations-values.yaml").exists()
+    assert not (gen_tree / "dist" / "rosetta-generations-values.yaml").exists()
     assert _cluster_calls(gen_tree) == ""
 
 
@@ -567,8 +567,8 @@ def test_no_probe_outlives_a_cancelled_launcher_whose_output_is_read_slowly(gen_
 # ----------------------------------------------- data disposal
 
 DIGEST = "ab" * 32
-AGENT_REF = f"reg.internal:5000/qdrant-pdf-rag-agent:{IMAGE_SHA}"
-INGEST_REF = f"reg.internal:5000/qdrant-pdf-rag-ingest:{IMAGE_SHA}"
+AGENT_REF = f"reg.internal:5000/rosetta-agent:{IMAGE_SHA}"
+INGEST_REF = f"reg.internal:5000/rosetta-ingest:{IMAGE_SHA}"
 AGENT_CONFIG = "sha256:" + "a" * 64
 INGEST_CONFIG = "sha256:" + "c" * 64
 PRIOR = "mainframe-rag/disposal-prior-replicas"
@@ -611,7 +611,7 @@ def pause():
         time.sleep(.02)
 dep = s['deployment']
 uids = s.setdefault('job_uids', {})
-OTHER = 'reg.internal:5000/qdrant-pdf-rag-agent@sha256:' + '9' * 64
+OTHER = 'reg.internal:5000/rosetta-agent@sha256:' + '9' * 64
 def uid_of(name):
     return uids.get(name, 'eeeeeeee-0000-4000-8000-00000000000' + str(len(name) % 10))
 def once(name):
@@ -1246,9 +1246,9 @@ def test_a_record_whose_image_no_longer_matches_is_not_restored(site):
 
 
 @pytest.mark.parametrize(("setup", "needle"), [
-    pytest.param({"image": "reg.internal:5000/qdrant-pdf-rag-agent@sha256:" + "9" * 64},
+    pytest.param({"image": "reg.internal:5000/rosetta-agent@sha256:" + "9" * 64},
                  "not this release's agent", id="another-agent-in-the-template"),
-    pytest.param({"image": f"reg.internal:5000/qdrant-pdf-rag-agent:{IMAGE_SHA}"}, "not this release's agent",
+    pytest.param({"image": f"reg.internal:5000/rosetta-agent:{IMAGE_SHA}"}, "not this release's agent",
                  id="tag-not-digest"),
     pytest.param({"image": ""}, "no agent container", id="no-agent-container"),
     pytest.param({"running": "sha256:" + "9" * 64}, "running pods do not use the verified registry images",

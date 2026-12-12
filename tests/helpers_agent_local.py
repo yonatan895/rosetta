@@ -7,10 +7,10 @@ import json
 
 from fastapi.testclient import TestClient
 
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.agent.answer import TruncatedStreamError
-from mainframe_rag.agent.tokenizer import FallbackTokenizer
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.agent import app as app_mod
+from rosetta.agent.answer import TruncatedStreamError
+from rosetta.agent.tokenizer import FallbackTokenizer
+from rosetta.retrieve.query import SearchHit
 
 _FALLBACK = FallbackTokenizer()
 

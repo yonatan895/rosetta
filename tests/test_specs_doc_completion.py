@@ -110,14 +110,14 @@ def _reachable(name: str) -> list[doc_completion.State]:
 
 
 def _record(status: str, path: str = "a.pdf"):
-    from mainframe_rag.ingest.inventory import InventoryRecord
+    from rosetta.ingest.inventory import InventoryRecord
 
     return InventoryRecord(path=path, sha256="s", doc_id="D", status=status, rules_version="r", source_rev="v")
 
 
 def test_status_vocabulary_matches_the_code(tmp_path) -> None:
-    from mainframe_rag.ingest.inventory import should_skip
-    from mainframe_rag.ingest.publish import _inventory_approvals, commit_retired_inventory
+    from rosetta.ingest.inventory import should_skip
+    from rosetta.ingest.publish import _inventory_approvals, commit_retired_inventory
 
     assert {s for s in STATUSES if should_skip(_record(s), "s", rules_version="r")} == VOCABULARY["should_skip"][1]
     assert {s for s in STATUSES if should_skip(_record(s), "s", allow_dry=True, rules_version="r")} == (

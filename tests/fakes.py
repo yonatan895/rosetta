@@ -20,8 +20,8 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from qdrant_client import models
 
-from mainframe_rag.agent.answer import EvidenceEntry, PromptEvidence
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.agent.answer import EvidenceEntry, PromptEvidence
+from rosetta.retrieve.query import SearchHit
 
 GOLDEN_FILES = ("evals/golden.jsonl", "evals/paraphrase.jsonl", "evals/holdout.jsonl")
 
@@ -527,7 +527,7 @@ class NonPropagatingGateway:
 def manifest_envelope(settings, rules_v, completions, *, state=None, **manifest_overrides):
     """Stored-manifest point payload; overrides apply to the manifest model (e.g.
     embed_model_revision="rev-2" for drift). `state=None` is a pre-state payload (committed)."""
-    from mainframe_rag.ingest.representation import (
+    from rosetta.ingest.representation import (
         _MANIFEST_KEY_PREFIX,
         build_manifest,
         digest_of,
@@ -571,7 +571,7 @@ class ServingManifestQdrant:
 
     async def retrieve(self, name, ids, *, with_payload=True, with_vectors=False):
         self._refuse()
-        from mainframe_rag.ingest.representation import manifest_point_id
+        from rosetta.ingest.representation import manifest_point_id
 
         if self.envelope is None or manifest_point_id(name) not in {str(i) for i in ids}:
             return []
@@ -602,7 +602,7 @@ class ServingGateFake:
         self.invalidations = 0
 
     async def generation(self, client, settings, rules_v, *, fresh=False):
-        from mainframe_rag.agent.serving import ServingGeneration
+        from rosetta.agent.serving import ServingGeneration
 
         self.calls.append((settings.qdrant_collection, fresh))
         return ServingGeneration(
@@ -674,9 +674,9 @@ class AliasQdrant:
         return name in self.manifests or name in self.publications or name in self.points
 
     async def retrieve(self, name, ids, *, with_payload=True, with_vectors=False):
-        from mainframe_rag.ingest.publish import publication_metadata_point_id
-        from mainframe_rag.ingest.representation import manifest_point_id
-        from mainframe_rag.ingest.retirement import tombstone_point_id
+        from rosetta.ingest.publish import publication_metadata_point_id
+        from rosetta.ingest.representation import manifest_point_id
+        from rosetta.ingest.retirement import tombstone_point_id
 
         self.retrieved.append(name)
         stored = {manifest_point_id(name): self.manifests.get(name),
@@ -735,7 +735,7 @@ class FaultingAliasQdrant(AliasQdrant):
         return await super().collection_exists(name)
 
     async def retrieve(self, name, ids, *, with_payload=True, with_vectors=False):
-        from mainframe_rag.ingest.representation import manifest_point_id
+        from rosetta.ingest.representation import manifest_point_id
 
         manifest = manifest_point_id(name) in [str(i) for i in ids]
         self._read("manifest" if manifest else "publication")

@@ -8,9 +8,9 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.chunk import Chunk, make_chunk_id
-from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+from rosetta.config import Settings
+from rosetta.ingest.chunk import Chunk, make_chunk_id
+from rosetta.ingest.ibm_pdf import ParsedDoc
 
 
 def settings(**overrides) -> Settings:

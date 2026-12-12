@@ -7,23 +7,23 @@ from __future__ import annotations
 
 import pytest
 
-from mainframe_rag.agent.answer import (
+from rosetta.agent.answer import (
     EvidenceEntry,
     PromptEvidence,
     build_messages,
     parse_answer,
 )
-from mainframe_rag.agent.answer_core import (
+from rosetta.agent.answer_core import (
     AnswerCoreDeps,
     AnswerCoreInput,
     execute_answer_core,
     execute_answer_core_stream,
 )
-from mainframe_rag.agent.model_adapter import ModelAdapter
-from mainframe_rag.agent.tokenizer import FallbackTokenizer
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import ChatMessage, ChatResult, TokenUsage
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.agent.model_adapter import ModelAdapter
+from rosetta.agent.tokenizer import FallbackTokenizer
+from rosetta.config import Settings
+from rosetta.ports import ChatMessage, ChatResult, TokenUsage
+from rosetta.retrieve.query import SearchHit
 from tests.fakes import make_evidence
 
 # ~65-char header + 340 body = 406/excerpt: the 1000-char budget packs exactly two, and the
@@ -256,7 +256,7 @@ async def test_supplied_bracket_marker_maps_to_prompt_label():
 @pytest.mark.anyio
 async def test_example_cite_is_not_evidence_when_all_excerpts_trimmed():
     """An irreducible budget fails before generation: the model never sees an over-budget prompt."""
-    from mainframe_rag.agent.answer import PromptBudgetExceeded
+    from rosetta.agent.answer import PromptBudgetExceeded
 
     hits = [_hit(1), _hit(2)]
     llm = CitingLLM("Answer text.\n\nCitations:\n")

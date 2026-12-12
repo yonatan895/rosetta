@@ -47,4 +47,4 @@ RUN useradd -u 1000 -M -s /sbin/nologin rag \
 USER 1000
 WORKDIR /work
 
-ENTRYPOINT ["python3", "-m", "mainframe_rag.ingest.run_ingest"]
+ENTRYPOINT ["python3", "-m", "rosetta.ingest.run_ingest"]

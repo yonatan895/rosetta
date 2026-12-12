@@ -63,7 +63,7 @@ spec:
   template:
     metadata:
       labels: {app: rag-agent}
-      annotations: {mainframe-rag/relay-target: "@HOST_GW@:@HOST_RELAY_PORT@"}
+      annotations: {rosetta/relay-target: "@HOST_GW@:@HOST_RELAY_PORT@"}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false

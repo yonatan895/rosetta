@@ -18,9 +18,9 @@ import httpx2
 import pytest
 import yaml
 
-from mainframe_rag.config import Settings
-from mainframe_rag.retrieve.filters import parse_query, query_kind
-from mainframe_rag.retrieve.rerank import HttpReranker, probe_reranker
+from rosetta.config import Settings
+from rosetta.retrieve.filters import parse_query, query_kind
+from rosetta.retrieve.rerank import HttpReranker, probe_reranker
 from tests.helpers_airgap import (
     copy_chart,
     install_rendering_helm,
@@ -118,7 +118,7 @@ def test_ingest_local_patch_reproduces_quote_sensitive_predicate(gateway_rendere
     assert "GATEWAY_BASE_URL=https://test-gateway:4000/v1\n" in source
     assert "GATEWAY_API_KEY_SECRET_KEY=api-key\n" in source
     assert not any(line.startswith(("EMBED_BASE_URL=", "LLM_BASE_URL=")) for line in source.splitlines())
-    assert "https://test-gateway:4000/v1" in (gateway_rendered / "dist/mainframe-rag-release-values.yaml").read_text()
+    assert "https://test-gateway:4000/v1" in (gateway_rendered / "dist/rosetta-release-values.yaml").read_text()
     assert 'key: "api-key"' in (gateway_rendered / "dist/agent-rendered.yaml").read_text()
     assert 'key: "api-key"' not in patched.stdout
     assert "key: api-key" in patched.stdout
@@ -433,8 +433,8 @@ def test_parallel_build_join_preserves_failure_and_sha_bound_inputs(tmp_path):
                    env={'GITHUB_OUTPUT': str(output), 'GITHUB_REPOSITORY_OWNER': 'MixedOwner',
                         'GITHUB_SHA': 'a' * 40}, check=True)
     assert output.read_text().splitlines() == [
-        'sha=' + 'a' * 40, 'ingest=ghcr.io/mixedowner/qdrant-pdf-rag-ingest:' + 'a' * 40,
-        'agent=ghcr.io/mixedowner/qdrant-pdf-rag-agent:' + 'a' * 40]
+        'sha=' + 'a' * 40, 'ingest=ghcr.io/mixedowner/rosetta-ingest:' + 'a' * 40,
+        'agent=ghcr.io/mixedowner/rosetta-agent:' + 'a' * 40]
 
 
 def test_installer_artifact_corruption_stops_before_installation(tmp_path):

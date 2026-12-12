@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.tools.book_check import main as book_check
-from mainframe_rag.tools.book_check import version_key
+from rosetta.tools.book_check import main as book_check
+from rosetta.tools.book_check import version_key
 
 SHA = "a" * 64
 

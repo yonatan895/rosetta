@@ -10,8 +10,8 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
-from mainframe_rag.feedback.service import create_app
-from mainframe_rag.feedback.store import AnswerRecord, FeedbackStore, Rating, UnknownAnswerError
+from rosetta.feedback.service import create_app
+from rosetta.feedback.store import AnswerRecord, FeedbackStore, Rating, UnknownAnswerError
 from tests.helpers_eval_local import free_port as _free_port
 
 RID = "0123456789ab"
@@ -139,7 +139,7 @@ def test_service_refuses_to_start_without_a_token(store):
 
 def test_token_round_trips_across_secret_whitespace(store):
     # A Secret created --from-file trails a newline; header and expectation must normalize alike.
-    from mainframe_rag.config import bearer_auth_headers
+    from rosetta.config import bearer_auth_headers
 
     client = TestClient(create_app(store, TOKEN + "\n"))
     headers = bearer_auth_headers(TOKEN + "\n")
@@ -250,7 +250,7 @@ def _launch_service(tmp_path, port, extra_env):
            "FEEDBACK_STORE_PATH": str(tmp_path / "feedback.sqlite3"),
            "FEEDBACK_SERVICE_TOKEN": TOKEN + "\n", **extra_env}
     return subprocess.Popen(
-        [sys.executable, "-m", "uvicorn", "--factory", "mainframe_rag.feedback.service:app_from_env",
+        [sys.executable, "-m", "uvicorn", "--factory", "rosetta.feedback.service:app_from_env",
          "--host", "127.0.0.1", "--port", str(port)],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
@@ -348,7 +348,7 @@ def _drive(runner, schedule, on_sleep):
     """Run the schedule, acting between attempts via on_sleep; returns the requested sleeps."""
     import asyncio
 
-    from mainframe_rag.feedback.purge import run_schedule
+    from rosetta.feedback.purge import run_schedule
 
     sleeps: list[float] = []
 
@@ -373,7 +373,7 @@ def test_purge_retries_an_untruncated_wal_on_the_ladder_then_hourly_until_it_tru
     # `wal_truncated: false` is a retry, never success: first run at 30 s, retries at 60, 300, 900 s, then hourly.
     import sqlite3
 
-    from mainframe_rag.feedback.purge import FeedbackMetrics, PurgeRunner, PurgeSchedule
+    from rosetta.feedback.purge import FeedbackMetrics, PurgeRunner, PurgeSchedule
 
     now = [10_000_000.0]
     path = tmp_path / "feedback.sqlite3"
@@ -415,7 +415,7 @@ def test_purge_retries_an_untruncated_wal_on_the_ladder_then_hourly_until_it_tru
 
 
 def test_a_truncated_first_attempt_waits_the_interval_without_retrying(tmp_path):
-    from mainframe_rag.feedback.purge import FeedbackMetrics, PurgeRunner, PurgeSchedule
+    from rosetta.feedback.purge import FeedbackMetrics, PurgeRunner, PurgeSchedule
 
     store = FeedbackStore(tmp_path / "f.sqlite3")
     metrics = FeedbackMetrics()
@@ -434,7 +434,7 @@ def test_a_truncated_first_attempt_waits_the_interval_without_retrying(tmp_path)
 def test_a_failing_purge_is_an_error_outcome_the_loop_survives_and_logs_only_the_type(tmp_path, caplog):
     import sqlite3
 
-    from mainframe_rag.feedback.purge import FeedbackMetrics, PurgeRunner, PurgeSchedule
+    from rosetta.feedback.purge import FeedbackMetrics, PurgeRunner, PurgeSchedule
 
     store = FeedbackStore(tmp_path / "f.sqlite3")
     store.record_answer(_record())
@@ -500,7 +500,7 @@ def test_manual_purge_shares_the_outcome_accounting_and_metrics_hold_no_text(tmp
 def test_scheduler_runs_with_the_app_and_stops_with_it(tmp_path):
     import asyncio
 
-    from mainframe_rag.feedback.purge import PurgeSchedule
+    from rosetta.feedback.purge import PurgeSchedule
 
     store = FeedbackStore(tmp_path / "f.sqlite3")
     started: list[float] = []

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from mainframe_rag.eval.performance import gate_verdict_l3
+from rosetta.eval.performance import gate_verdict_l3
 
 
 def _sample_report() -> dict:
@@ -145,7 +145,7 @@ def _stub_l3_operations(monkeypatch):
 
     from scripts import harness_l3
 
-    from mainframe_rag import config, manifest
+    from rosetta import config, manifest
 
     monkeypatch.setattr(config, "load_settings", lambda: SimpleNamespace(qdrant_collection="synthetic"))
     monkeypatch.setattr(manifest, "write_run_manifest", lambda *args: {"git_sha": "synthetic"})
@@ -203,7 +203,7 @@ def l3_task_workspace(tmp_path):
         "spec = importlib.util.spec_from_file_location('actual_l3_cli', sys.argv[1])\n"
         "cli = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(cli)\n"
-        "from mainframe_rag import manifest\n"
+        "from rosetta import manifest\n"
         "manifest.write_run_manifest = lambda *a: {'git_sha': 'synthetic'}\n"
         "cli.query_vram_mb = lambda: None\n"
         "cli.query_gpu_name = lambda: None\n"

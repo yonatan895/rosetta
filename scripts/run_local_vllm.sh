@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Run a local vLLM OpenAI-compatible server in Docker with NVIDIA GPU pass-through.
-# Launch flags resolve from `mainframe_rag.serve` Budget profiles (default LOCAL_RT_8GB);
+# Launch flags resolve from `rosetta.serve` Budget profiles (default LOCAL_RT_8GB);
 # GPU_MEM / MAX_LEN / SEQS / ROLE / HOST_MEM_MB in the environment win. Run via run-task.sh
 # local:llm, local:embed or local:rerank so BUDGET_PYTHON points at the project venv.
 
@@ -36,7 +36,7 @@ else
     SERVED_TARGET="${MODEL}"
 fi
 
-# Budget (src/mainframe_rag/serve) owns launch flags; direct invocations derive ROLE from the
+# Budget (src/rosetta/serve) owns launch flags; direct invocations derive ROLE from the
 # model name. --check-pack refuses a co-resident pack that does not fit, before startup.
 ROLE="${ROLE:-}"
 if [ -z "${ROLE}" ]; then
@@ -47,10 +47,10 @@ if [ -z "${ROLE}" ]; then
 fi
 BUDGET_PYTHON="${BUDGET_PYTHON:-python3}"
 BUDGET_PROFILE="${BUDGET_PROFILE:-LOCAL_RT_8GB}"
-if ! BUDGET_OUT="$("${BUDGET_PYTHON}" -m mainframe_rag.serve resolve \
+if ! BUDGET_OUT="$("${BUDGET_PYTHON}" -m rosetta.serve resolve \
         --profile "${BUDGET_PROFILE}" --role "${ROLE}" --check-pack)"; then
     echo "ERROR: serving-budget resolve failed for profile '${BUDGET_PROFILE}' role '${ROLE}'." >&2
-    echo "Run via 'sh scripts/tools/run-task.sh local:llm' (or local:embed / local:rerank) (provides the .venv python) or set BUDGET_PYTHON to a python with mainframe_rag installed." >&2
+    echo "Run via 'sh scripts/tools/run-task.sh local:llm' (or local:embed / local:rerank) (provides the .venv python) or set BUDGET_PYTHON to a python with rosetta installed." >&2
     exit 1
 fi
 if [ -z "${BUDGET_OUT}" ]; then

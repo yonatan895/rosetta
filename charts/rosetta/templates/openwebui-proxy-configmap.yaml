@@ -1,0 +1,20 @@
+{{- /*
+Allow-list proxy config for the Open WebUI pod (ADR-0007 E1, #1074): the
+repository file charts/rosetta/files/openwebui/proxy.nginx.conf, verbatim,
+with its sha256 recorded; with ratings off, without the rating Action block
+(#1255, openwebuiProxyConf). Tests run the full file in the pinned nginx image.
+*/ -}}
+{{- if include "rosetta.openwebuiEnabled" . }}
+{{- $conf := include "rosetta.openwebuiProxyConf" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-openwebui-proxy
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rag-openwebui
+  annotations:
+    rosetta/proxy-config-sha256: {{ sha256sum $conf | quote }}
+data:
+  nginx.conf: {{ $conf | quote }}
+{{- end }}

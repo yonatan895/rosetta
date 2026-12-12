@@ -55,7 +55,7 @@ CMD=${1:-}
 if [ "$CMD" = operator ]; then OWUI_PORT=${OWUI_PORT:-443}; else OWUI_PORT=${OWUI_PORT:-8443}; fi
 DEX_PORT=${DEX_PORT:-5556}
 POD_CIDR=10.244.0.0/16
-OWUI_IMAGE=${OWUI_IMAGE:-ghcr.io/yonatan895/qdrant-pdf-rag-openwebui:v0.13.4-slim}
+OWUI_IMAGE=${OWUI_IMAGE:-ghcr.io/yonatan895/rosetta-openwebui:v0.13.4-slim}
 DEX_IMAGE=trial.local/dex:v2.46.0-distroless
 NGINX_IMAGE=trial.local/nginx-unprivileged:1.30.6-alpine
 OWUI_URL="https://$OWUI_HOST"
@@ -235,7 +235,7 @@ assert "ca-trust" not in [c["name"] for c in owui.get("initContainers") or []]
 assert env["SSL_CERT_FILE"]["value"] == "/etc/gateway-ca/ca-bundle.crt"
 assert env["OPENAI_API_KEYS"]["valueFrom"]["secretKeyRef"] == {"name": "rag-owui-team-llm", "key": "openwebui-llm-api-key"}
 (conn,) = json.loads(env["TOOL_SERVER_CONNECTIONS"]["value"])
-assert conn["auth_type"] == "bearer" and conn["key"] == "$(MFR_SPLUNK_GATEWAY_KEY)", "tool server entry"
+assert conn["auth_type"] == "bearer" and conn["key"] == "$(ROSETTA_SPLUNK_GATEWAY_KEY)", "tool server entry"
 assert deployment("rag-splunk-gateway")["containers"][0]["image"] == image
 print(f"team render: {len(docs)} objects ({', '.join(kinds)}); the gateway runs the lane's agent image; "
       "Open WebUI reads openwebui-llm-api-key beside a shared api-key; no secret value in the render")
@@ -294,7 +294,7 @@ team_tools() {
 ZOS_ALLOWLIST='["LANEZOS.NOTES(OPSNOTE)"]'
 ZOS_LANE_MEMBER='LANEZOS.NOTES(OPSNOTE)'  # the one name on it, as an operator writes it in airgap.env
 ZOS_FIXTURES='{"opsnote": "datasets/LANEZOS.NOTES/OPSNOTE", "hidden": "datasets/LANEZOS.NOTES/HIDDEN"}'
-ZOS_MOCK_DIR=/etc/mainframe-rag/zos-mock
+ZOS_MOCK_DIR=/etc/rosetta/zos-mock
 
 zos_values() {  # zos_values AGENT_IMAGE: the zosRead values (JSON is YAML) on top of values.yaml
     "$PY" -I - "$1" "$ZOS_ALLOWLIST" <<'PY'
@@ -332,7 +332,7 @@ PY
 render_zos() {  # render_zos OUTDIR VALUES: the bridge and the agent Deployment from the working tree's chart
     mkdir -p "$1"
     render_values "$1/values.yaml"
-    "$HELM" template rag "$REPO/charts/mainframe-rag" --namespace "$APP_NS" -f "$1/values.yaml" -f "$2" \
+    "$HELM" template rag "$REPO/charts/rosetta" --namespace "$APP_NS" -f "$1/values.yaml" -f "$2" \
         --show-only templates/zos-bridge.yaml --show-only templates/agent-deployment.yaml > "$1/chart.yaml"
 }
 
@@ -432,7 +432,7 @@ zos_read() {
 # ------------------------------------------------------------------ operator-deploy lane
 require_workspace() {
     WS=${OWUI_WORKSPACE:?set OWUI_WORKSPACE to the bootstrapped operator workspace}
-    [ -f "$WS/charts/mainframe-rag/files/openwebui/docs_pipe.py" ] || die "no chart Pipe under $WS"
+    [ -f "$WS/charts/rosetta/files/openwebui/docs_pipe.py" ] || die "no chart Pipe under $WS"
     [ "$OWUI_PORT" = 443 ] || die "operator mode needs OWUI_PORT=443: the chart renders https://$OWUI_HOST with no port"
 }
 
@@ -520,7 +520,7 @@ operator_prepare() {
     # Site procedure step 2: the operator Secret (webui-secret-key, oidc-client-secret; files, never argv).
     k -n "$APP_NS" create secret generic rag-openwebui --from-file="$STATE/owui-secret" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
-    sha256sum "$WS/charts/mainframe-rag/files/openwebui/docs_pipe.py" | cut -d' ' -f1 > "$STATE/render/pipe.sha256"
+    sha256sum "$WS/charts/rosetta/files/openwebui/docs_pipe.py" | cut -d' ' -f1 > "$STATE/render/pipe.sha256"
     k -n owui-idp rollout status deploy/dex --timeout=300s
 }
 

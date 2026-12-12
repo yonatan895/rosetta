@@ -10,15 +10,15 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.agent import answer_whole
-from mainframe_rag.agent.answer import priced_excerpt_tokens
-from mainframe_rag.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, execute_answer_core
-from mainframe_rag.agent.core_ports import RetrievalResult
-from mainframe_rag.agent.model_adapter import ModelAdapter
-from mainframe_rag.agent.tokenizer import FallbackTokenizer
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import AsyncReaderAdapter, ChatResult, TokenUsage
-from mainframe_rag.retrieve.query import SearchHit, hit_from_payload, window_slot
+from rosetta.agent import answer_whole
+from rosetta.agent.answer import priced_excerpt_tokens
+from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, execute_answer_core
+from rosetta.agent.core_ports import RetrievalResult
+from rosetta.agent.model_adapter import ModelAdapter
+from rosetta.agent.tokenizer import FallbackTokenizer
+from rosetta.config import Settings
+from rosetta.ports import AsyncReaderAdapter, ChatResult, TokenUsage
+from rosetta.retrieve.query import SearchHit, hit_from_payload, window_slot
 
 COLLECTION = "whole"
 QUESTION = "How is the widget service restarted?"
@@ -64,10 +64,10 @@ def store():
     manual page and a converted library of two members."""
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.ingest.chunk import make_chunks
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-    from mainframe_rag.ingest.qdrant_io import upsert_chunks
-    from mainframe_rag.ingest.text_doc import text_document
+    from rosetta.ingest.chunk import make_chunks
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.qdrant_io import upsert_chunks
+    from rosetta.ingest.text_doc import text_document
 
     client = QdrantClient(":memory:")
     client.create_collection(
@@ -319,7 +319,7 @@ async def test_a_failed_or_slow_read_packs_the_hits_as_found_and_says_none_was_r
 async def test_the_site_probe_judges_the_named_document_alone_and_prints_counts_and_digests_only(
     store, companions
 ):
-    from mainframe_rag.eval import read_whole_probe
+    from rosetta.eval import read_whole_probe
 
     client, docs = store
     model, ticks = _Model(), iter(range(0, 100, 1))

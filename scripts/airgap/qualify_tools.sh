@@ -5,7 +5,7 @@
 #   sh scripts/airgap/qualify_tools.sh [--tools TOOL[,TOOL...]] [--repeats N] [--calibration]
 #   (TOOL: dataset_read, manuals_search, splunk_search, read_file, read_job_log or member_list, each once)
 #
-# It runs "python3 -m mainframe_rag.eval.tool_qualification" in one agent pod
+# It runs "python3 -m rosetta.eval.tool_qualification" in one agent pod
 # (deploy/rag-agent, container agent) with the pod's own configuration, so the site's reasoning
 # model answers. The rows' sources are fixtures that process starts: it contacts no z/OS,
 # Splunk or GitLab, records no feedback and exports no span; the agent's start-up makes its
@@ -78,7 +78,7 @@ require_env NAMESPACE
 require_kc
 KC=${KC:-$(kc)}
 
-set -- python3 -m mainframe_rag.eval.tool_qualification
+set -- python3 -m rosetta.eval.tool_qualification
 [ -z "$TOOLS" ] || set -- "$@" --tools "$TOOLS"
 [ -z "$REPEATS" ] || set -- "$@" --repeats "$REPEATS"
 [ -z "$CALIBRATION" ] || set -- "$@" --calibration

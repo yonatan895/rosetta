@@ -1,0 +1,20 @@
+{{- /* Open WebUI data claim (ADR-0007 S1), kept like rag-feedback-data. RWO block
+only: SQLite on network storage corrupts. */ -}}
+{{- if include "rosetta.openwebuiEnabled" . }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rag-openwebui-data
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app: rag-openwebui
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: {{ .Values.storage.className }}
+  resources:
+    requests:
+      storage: {{ .Values.openwebui.storageSize | quote }}
+{{- end }}

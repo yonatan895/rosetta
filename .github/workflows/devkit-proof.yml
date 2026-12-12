@@ -377,7 +377,7 @@ jobs:
 
           # The fallback: a stream failure stops and deletes the pod; a leftover pod is removed
           # first; a rerun after success converges; the streamed bytes equal the kit files.
-          $PreviousAgentImage = 'quay.example/mf/qdrant-pdf-rag-agent@sha256:' + ('a' * 64)
+          $PreviousAgentImage = 'quay.example/mf/rosetta-agent@sha256:' + ('a' * 64)
           $env:CI_FAIL_DD = '1'
           Assert-Stop 'fallback' '^STOP: streaming oras into the pod failed'
           if (Test-Path -LiteralPath (Join-Path $Out 'pod.state')) { throw 'a failed fallback left the push pod running' }

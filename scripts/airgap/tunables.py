@@ -69,7 +69,7 @@ def parse_strict_bool(name: str, raw: str, default: bool) -> bool:
     raise ValueError(f"{name} must be true/false")
 
 
-# Pods whose template includes the chart's "mainframe-rag.tunablesEnv" block.
+# Pods whose template includes the chart's "rosetta.tunablesEnv" block.
 PODS: tuple[str, ...] = ("agent", "ingest")
 # operational: timing, sizing and switches that leave what was retrieved and answered alone.
 # measured: a value away from the default leaves the configuration the release was
@@ -183,7 +183,7 @@ class Tunable:
             return {"type": "string", "enum": list(self.choices)}
         if self.kind == "str":
             return {"type": "string", "pattern": f"^{self.names_pattern}$"}
-        # A lifted range's narrower bound is the chart's template guard (mainframe-rag.toolResearchPaced).
+        # A lifted range's narrower bound is the chart's template guard (rosetta.toolResearchPaced).
         return {"type": "integer" if self.kind == "int" else "number",
                 "minimum": self.minimum, "maximum": self.lifted_maximum if self.lifted_by else self.maximum}
 

@@ -8,10 +8,10 @@ import json
 import httpx2
 import pytest
 
-from mainframe_rag.agent import gitlab_tool, live_state
-from mainframe_rag.agent.live_state import LiveResult, classify_live_need, fetch_live
-from mainframe_rag.agent.zowe_mcp import HttpZoweMCP, ZoweMCPError, build_zowe_mcp, probe_zowe_mcp
-from mainframe_rag.config import Settings
+from rosetta.agent import gitlab_tool, live_state
+from rosetta.agent.live_state import LiveResult, classify_live_need, fetch_live
+from rosetta.agent.zowe_mcp import HttpZoweMCP, ZoweMCPError, build_zowe_mcp, probe_zowe_mcp
+from rosetta.config import Settings
 
 
 def _settings(**overrides) -> Settings:
@@ -309,8 +309,8 @@ def test_allowlist_is_the_bridge_registry_and_read_only() -> None:
     # Adding or renaming a tool is a new ADR, never a flag flip.
     import re
 
-    from mainframe_rag.agent.zowe_mcp import ALLOWLIST
-    from mainframe_rag.mcp.server import TOOL_SCHEMAS
+    from rosetta.agent.zowe_mcp import ALLOWLIST
+    from rosetta.mcp.server import TOOL_SCHEMAS
 
     assert tuple(sorted(ALLOWLIST)) == tuple(sorted(TOOL_SCHEMAS)) == tuple(sorted(_FIVE))
     # Each name reads, states or lists (the member listing, ADR-0012 D2 as proposed).
@@ -350,7 +350,7 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     # fetch is reached only through the Docs routes' one entry (ADR-0012 D1).
     from pathlib import Path
 
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
 
     # OpenAPI covers included routers on every FastAPI version; add the
     # directly mounted routes so a schema-hidden route cannot slip past.
@@ -436,7 +436,7 @@ def test_mock_mode_never_reaches_prod_manifests() -> None:
 def test_dead_bridge_is_warn_only_and_never_blocks_agent_startup(monkeypatch, capsys) -> None:
     from fastapi.testclient import TestClient
 
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
 
     for key, value in {
         "QDRANT_URL": "http://localhost:6333",
@@ -465,8 +465,8 @@ def test_tool_research_catalogue_is_set_by_the_real_lifespan(
     mode and never the start; with the mode off nothing is listed or logged."""
     from fastapi.testclient import TestClient
 
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.agent import zowe_mcp as zowe_mod
+    from rosetta.agent import app as app_mod
+    from rosetta.agent import zowe_mcp as zowe_mod
 
     listed: list[int] = []
 
@@ -517,8 +517,8 @@ def test_the_agent_starts_against_a_bridge_with_or_without_the_listing(
     line (tools=0); a tool outside the closed set is still reported at start-up."""
     from fastapi.testclient import TestClient
 
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.agent import zowe_mcp as zowe_mod
+    from rosetta.agent import app as app_mod
+    from rosetta.agent import zowe_mcp as zowe_mod
 
     monkeypatch.setattr(zowe_mod.HttpZoweMCP, "list_tools", lambda self: list(registered))
     for key, value in {
@@ -545,8 +545,8 @@ def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypa
     # ADR-0012 D6.
     from types import SimpleNamespace
 
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.agent.answer import ChatMessage
+    from rosetta.agent import app as app_mod
+    from rosetta.agent.answer import ChatMessage
 
     submitted: list = []
 
@@ -699,8 +699,8 @@ def test_the_bridges_attribute_refusals_reach_the_answer_as_fixed_outcomes(
     # observation. With MCP_DATASET_ATTRIBUTES off the same reads go ahead as before.
     from scripts.init_mock_zos import build_mock_tree
 
-    from mainframe_rag.mcp import bridge, server
-    from mainframe_rag.mcp.mock import mock_session_factory
+    from rosetta.mcp import bridge, server
+    from rosetta.mcp.mock import mock_session_factory
 
     build_mock_tree(tmp_path)
     config = bridge.FTPConfig(
@@ -745,10 +745,10 @@ def test_unknown_and_unconfigured_failures_read_as_unavailable() -> None:
 def test_observation_block_is_the_agents_own_closed_frame() -> None:
     # Forged delimiters and excerpt tags are neutralized, control/bidi characters dropped
     # even if a bridge did not (redaction stays the bridge's), and a cut block still closes.
-    from mainframe_rag.agent import prompt_frames
-    from mainframe_rag.agent.answer import EXCERPT_CLOSE
-    from mainframe_rag.mcp import bridge
-    from mainframe_rag.mcp.bridge import frame_untrusted_observation
+    from rosetta.agent import prompt_frames
+    from rosetta.agent.answer import EXCERPT_CLOSE
+    from rosetta.mcp import bridge
+    from rosetta.mcp.bridge import frame_untrusted_observation
 
     assert (live_state.OBS_BEGIN_PREFIX, live_state.OBS_END_MARKER, live_state.TRUNCATION_SUFFIX) == (
         bridge.OBS_BEGIN_PREFIX, bridge.OBS_END_MARKER, bridge.TRUNCATION_SUFFIX)
@@ -786,7 +786,7 @@ def test_observation_block_is_the_agents_own_closed_frame() -> None:
 
 
 def test_byte_cap_cuts_read_as_truncated_at_either_end() -> None:
-    from mainframe_rag.mcp.bridge import TRUNCATION_SUFFIX, frame_untrusted_observation
+    from rosetta.mcp.bridge import TRUNCATION_SUFFIX, frame_untrusted_observation
 
     capped = FakeZoweMCP({"dataset_read": "x" * 5000})
     obs = live_state.observe_docs_question(
@@ -1140,8 +1140,8 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
 
     from opentelemetry import trace
 
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.agent.answer_core import AnswerCoreInput
+    from rosetta.agent import app as app_mod
+    from rosetta.agent.answer_core import AnswerCoreInput
 
     released = threading.Event()
     waited: list[bool] = []

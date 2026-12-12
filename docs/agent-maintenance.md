@@ -27,7 +27,7 @@ limit is a temporary diagnostic option, not this repository's solution.
 | Invocation directory | First-party automatic chain |
 |---|---|
 | `.` | [root](../AGENTS.md) |
-| `src/mainframe_rag` | [root](../AGENTS.md) |
+| `src/rosetta` | [root](../AGENTS.md) |
 | `tests` | [root](../AGENTS.md) |
 <!-- instruction-chains:end -->
 
@@ -41,7 +41,7 @@ proof this particular conversation was truncated.
 | Agent/tool and version | Invocation / directory | Discovered instruction paths | Effective relevant byte limit | Overrides/fallbacks | Explicit follow-up reads | Evidence / unknowns |
 |---|---|---|---|---|---|---|
 | Current Codex hosted session | repository root | User-supplied AGENTS excerpt and skill catalog visible; automatic loader paths unverified | Unavailable in hosted diagnostics | User-supplied excerpt is not a loader log | Entire baseline AGENTS and contract owners | Session owner must verify hosted loader; no truncation claim |
-| Local Codex CLI 0.154.0 | fresh `codex debug prompt-input` from root and `src/mainframe_rag` | Complete root AGENTS, including its tail, present byte-for-byte in model-visible input | Config limit unset; documented default 32 KiB; complete 7,246-byte entry observed in both diagnostics | No global AGENTS/override or project config found; fallback key unset | Fresh semantic exercises recorded in the implementation PR | Diagnostic exit 0 in both directories; redacted metadata only retained. This proves local CLI loading, not hosted or CI loading |
+| Local Codex CLI 0.154.0 | fresh `codex debug prompt-input` from root and `src/rosetta` | Complete root AGENTS, including its tail, present byte-for-byte in model-visible input | Config limit unset; documented default 32 KiB; complete 7,246-byte entry observed in both diagnostics | No global AGENTS/override or project config found; fallback key unset | Fresh semantic exercises recorded in the implementation PR | Diagnostic exit 0 in both directories; redacted metadata only retained. This proves local CLI loading, not hosted or CI loading |
 
 The retired GitHub OpenCode reviewer's loading audit is a dated record:
 [OpenCode instruction-loading audit](records/2026-10-01-opencode-instruction-loading-audit.md).
@@ -77,7 +77,7 @@ file, with no spaces, URLs, titles or reference-style indirection in checked
 local links. Documentation-to-documentation links stay relative. GitHub-facing
 templates under `.github/` are copied into issue/PR bodies, so they must use
 explicit canonical repository-file URLs
-(`https://github.com/yonatan895/qdrant-pdf-rag/blob/main/...` with an explicit
+(`https://github.com/yonatan895/rosetta/blob/main/...` with an explicit
 `#anchor`); the checker maps that prefix offline to the current checkout and
 validates scheme, host, repository and ref, then applies the shared containment
 and explicit-anchor checks, including decoded paths and symlinks, without network

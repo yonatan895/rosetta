@@ -48,13 +48,13 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
         (None, 'the helm binary it just unpacked and checked against scripts/tools/helm-pin.txt'),
     ('scripts/tools/install-task.sh', '$TMP/task'):
         (None, 'the task binary it just unpacked and checked against scripts/tools/task-pin.txt'),
-    ('charts/mainframe-rag/files/openwebui/docs_pipe.py', 'import httpx'):
+    ('charts/rosetta/files/openwebui/docs_pipe.py', 'import httpx'):
         (None, 'a chart file common.sh names; it runs inside the Open WebUI image, not here'),
-    ('charts/mainframe-rag/files/openwebui/docs_pipe.py', 'import pydantic'):
+    ('charts/rosetta/files/openwebui/docs_pipe.py', 'import pydantic'):
         (None, 'a chart file common.sh names; it runs inside the Open WebUI image, not here'),
-    ('charts/mainframe-rag/files/openwebui/rating_action.py', 'import httpx'):
+    ('charts/rosetta/files/openwebui/rating_action.py', 'import httpx'):
         (None, 'a chart file provision_pipe.py reads by name; it runs inside the Open WebUI image, not here'),
-    ('charts/mainframe-rag/files/openwebui/rating_action.py', 'import pydantic'):
+    ('charts/rosetta/files/openwebui/rating_action.py', 'import pydantic'):
         (None, 'a chart file provision_pipe.py reads by name; it runs inside the Open WebUI image, not here'),
 }
 # Tracked Python files an entry point copies byte-for-byte into the signed dev kit and never runs:

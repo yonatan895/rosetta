@@ -12,9 +12,9 @@ import httpx2
 import pytest
 from qdrant_client import models
 
-from mainframe_rag.config import Settings
-from mainframe_rag.retrieve.query import SearchHit, diversify_hits, search
-from mainframe_rag.retrieve.rerank import (
+from rosetta.config import Settings
+from rosetta.retrieve.query import SearchHit, diversify_hits, search
+from rosetta.retrieve.rerank import (
     HashReranker,
     HttpReranker,
     build_reranker,
@@ -76,7 +76,7 @@ def test_format_rerank_text_shapes(chunk_type, message_ids, doc, heading, text, 
 
 
 def test_format_rerank_text_never_exceeds_cap_for_any_shape():
-    from mainframe_rag.retrieve.rerank import RERANK_PASSAGE_MAX_CHARS
+    from rosetta.retrieve.rerank import RERANK_PASSAGE_MAX_CHARS
 
     for chunk_type in ("narrative", "table", "syntax", "message"):
         for heading in ("", "H" * 50, "H" * 5000):
@@ -90,7 +90,7 @@ def test_format_rerank_text_never_exceeds_cap_for_any_shape():
 def test_format_rerank_text_cap_keeps_template_label_whole():
     """Oversize atomic chunks must not 400 the scorer's 2048-token window: header, title, heading
     and template label stay whole; only the body tail is cut."""
-    from mainframe_rag.retrieve.rerank import RERANK_PASSAGE_MAX_CHARS
+    from rosetta.retrieve.rerank import RERANK_PASSAGE_MAX_CHARS
 
     hit = _make_hit("c9", "SA22-7592-05", 0.7, heading="H", text="x" * 5000)
     hit = hit.model_copy(update={"chunk_type": "table"})
@@ -218,7 +218,7 @@ def test_rerank_extreme_finite_scores_keep_finite_keys_and_sane_order():
     """A span that overflows (hi - lo = inf) must not turn the blend into NaN."""
     import math
 
-    from mainframe_rag.retrieve import rerank as rr
+    from rosetta.retrieve import rerank as rr
 
     assert all(math.isfinite(v) for v in rr._minmax([1.7e308, -1.7e308, 0.0]))
     assert rr._minmax([1.7e308, -1.7e308, 0.0]) == pytest.approx([1.0, 0.0, 0.5])
@@ -569,7 +569,7 @@ def _window_handler(calls, *, status=400, retry_ok=True):
     retry cap, on both endpoints; otherwise scores by text length."""
     import json
 
-    from mainframe_rag.retrieve.rerank import RERANK_RETRY_PASSAGE_MAX_CHARS
+    from rosetta.retrieve.rerank import RERANK_RETRY_PASSAGE_MAX_CHARS
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content)
@@ -593,7 +593,7 @@ def _client(handler):
 
 
 def test_http_reranker_4xx_both_legs_retries_batch_with_cut_passages():
-    from mainframe_rag.retrieve.rerank import RERANK_RETRY_PASSAGE_MAX_CHARS
+    from rosetta.retrieve.rerank import RERANK_RETRY_PASSAGE_MAX_CHARS
 
     calls: list = []
     reranker = HttpReranker(_retry_settings(), client=_client(_window_handler(calls)))
@@ -706,7 +706,7 @@ def test_build_reranker_dispatch():
 def test_reranker_config_key_covers_every_build_field():
     """A key that misses a field build_reranker()/HttpReranker consume would silently reuse a
     reranker built for the old value."""
-    from mainframe_rag.retrieve.query import _reranker_config_key
+    from rosetta.retrieve.query import _reranker_config_key
 
     base = Settings(
         rerank_enabled=True,
@@ -739,8 +739,8 @@ def test_reranker_config_key_covers_every_build_field():
 def test_reranker_memo_reuses_equal_values_across_instances():
     """An id-based key would rebuild per Settings object and could reuse a stale reranker when a
     collected id is recycled."""
-    import mainframe_rag.retrieve.query as query_mod
-    from mainframe_rag.retrieve.query import _resolve_active_reranker
+    import rosetta.retrieve.query as query_mod
+    from rosetta.retrieve.query import _resolve_active_reranker
 
     saved = query_mod._memoized_reranker
     query_mod._memoized_reranker = None

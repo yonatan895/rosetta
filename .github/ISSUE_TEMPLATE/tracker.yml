@@ -7,7 +7,7 @@ body:
       value: |
         A tracker owns no requirements or implementation. Work lives in child Task issues, each
         with its own completion criteria. Add a child by filing a Task and linking it here.
-        [Scope lock](https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/agent-workflow.md#task-packet).
+        [Scope lock](https://github.com/yonatan895/rosetta/blob/main/docs/agent-workflow.md#task-packet).
   - type: textarea
     id: purpose
     attributes:

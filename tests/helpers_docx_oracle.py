@@ -10,8 +10,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from mainframe_rag.tools.docx_unify import unified
-from mainframe_rag.tools.docx_unify.cli import main as cli
+from rosetta.tools.docx_unify import unified
+from rosetta.tools.docx_unify.cli import main as cli
 
 _IMAGE_ONLY_TEXT = re.compile(r"^(?:(?:step|שלב)\s*)?\(?[\dA-Za-zא-ת]{1,3}\)?\s*[:.)-]?\s*$", re.IGNORECASE)
 

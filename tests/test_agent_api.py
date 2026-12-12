@@ -11,8 +11,8 @@ from fastapi.testclient import TestClient
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.agent.answer import (
+from rosetta.agent import app as app_mod
+from rosetta.agent.answer import (
     DECLINE_PREFIX,
     HttpxLLMClient,
     build_messages,
@@ -22,12 +22,12 @@ from mainframe_rag.agent.answer import (
     parse_answer,
     verification_state_for,
 )
-from mainframe_rag.agent.cites import is_citation_shaped, normalize_citation_line
-from mainframe_rag.agent.serving import ServingGate
-from mainframe_rag.agent.tokenizer import FallbackTokenizer
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import ChatMessage, ChatResult, TokenUsage
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.agent.cites import is_citation_shaped, normalize_citation_line
+from rosetta.agent.serving import ServingGate
+from rosetta.agent.tokenizer import FallbackTokenizer
+from rosetta.config import Settings
+from rosetta.ports import ChatMessage, ChatResult, TokenUsage
+from rosetta.retrieve.query import SearchHit
 from tests.fakes import HttpxStreamFake, make_evidence
 from tests.helpers_agent_local import (
     agent_client,
@@ -270,7 +270,7 @@ def test_neighbour_expansion_off_keeps_every_answer_hit_as_retrieved(
 def test_neighbour_expansion_on_ships_neighbours_as_their_own_hits(
     monkeypatch, servable_representation_gate, path, payload, final
 ):
-    from mainframe_rag.eval.capture import evidence_capture
+    from rosetta.eval.capture import evidence_capture
     from tests.fakes import StoredChunksFake
     from tests.test_answer_expand import Corpus
 
@@ -319,7 +319,7 @@ def test_read_whole_on_packs_the_whole_text_document_under_the_request_deadline(
     corpus = Corpus().add([("A", [(3, 3)] * 6)], scope={f"A#{n}": {"text_kind": "markdown"} for n in range(6)})
     retrieved = corpus.hit("A#4")
     left: list[float] = []
-    from mainframe_rag.agent import answer_whole
+    from rosetta.agent import answer_whole
 
     async def spy(reader, settings, hits, *, product, version, deadline_left=None):
         left.append(deadline_left())
@@ -463,7 +463,7 @@ def test_answer_stream_rejects_retrieved_but_unsupplied_citation(client, monkeyp
 
 
 def test_classifier_rejects_fabricated_cites_in_every_wrapping():
-    from mainframe_rag.agent.cites import split_unauthorized_citations, valid_citations
+    from rosetta.agent.cites import split_unauthorized_citations, valid_citations
 
     allowed = {_hit().cite}
     fabricated = "SA22-9999-99 Not Retrieved, Made Up > Path, p. 9-9"
@@ -501,7 +501,7 @@ def test_classifier_rejects_fabricated_cites_in_every_wrapping():
 
 
 def test_citation_unwrapping_has_no_depth_limit():
-    from mainframe_rag.agent.cites import normalize_citation_line, split_unauthorized_citations
+    from rosetta.agent.cites import normalize_citation_line, split_unauthorized_citations
 
     allowed = {_hit().cite}
     fabricated = "SA22-9999-99 Not Retrieved, Made Up > Path, p. 9-9"
@@ -515,7 +515,7 @@ def test_citation_unwrapping_has_no_depth_limit():
 
 
 def test_classifier_leaves_prose_and_inline_mentions():
-    from mainframe_rag.agent.cites import split_unauthorized_citations
+    from rosetta.agent.cites import split_unauthorized_citations
 
     allowed = {_hit().cite}
     fabricated = "SA22-9999-99 Not Retrieved, Made Up > Path, p. 9-9"
@@ -710,8 +710,8 @@ def test_healthz_representation_drift_degrades(client, monkeypatch):
     """A drifted stored embed revision degrades /healthz to a 503 (async Qdrant double)."""
     from types import SimpleNamespace
 
-    from mainframe_rag.ingest.completion import completion_collection_name
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.completion import completion_collection_name
+    from rosetta.ingest.rules_version import extraction_rules_version
     from tests.fakes import manifest_envelope
 
     settings = app_mod.settings
@@ -746,8 +746,8 @@ def test_healthz_representation_drift_degrades(client, monkeypatch):
 
 
 def test_healthz_representation_legacy_unknown_and_pending_degrade(client, monkeypatch):
-    from mainframe_rag.ingest.completion import completion_collection_name
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.completion import completion_collection_name
+    from rosetta.ingest.rules_version import extraction_rules_version
     from tests.fakes import ServingManifestQdrant, manifest_envelope
 
     monkeypatch.setattr(app_mod, "http", _ready_pool())
@@ -785,7 +785,7 @@ def test_healthz_representation_legacy_unknown_and_pending_degrade(client, monke
 def test_cached_resolution_failure_logs_error_type_on_every_refusal(client, monkeypatch, caplog):
     import logging
 
-    import mainframe_rag.agent.serving as serving_mod
+    import rosetta.agent.serving as serving_mod
 
     probes: list[int] = []
 
@@ -815,8 +815,8 @@ def test_cached_resolution_failure_logs_error_type_on_every_refusal(client, monk
 
 
 def test_failed_healthz_during_a_store_blip_does_not_refuse_later_requests(client, monkeypatch):
-    import mainframe_rag.agent.serving as serving_mod
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    import rosetta.agent.serving as serving_mod
+    from rosetta.ingest.rules_version import extraction_rules_version
     from tests.fakes import AliasQdrant, manifest_envelope, published_build
 
     s = app_mod.settings
@@ -855,7 +855,7 @@ def test_failed_healthz_during_a_store_blip_does_not_refuse_later_requests(clien
 
 
 def _faulting_published_store(fault=None):
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.rules_version import extraction_rules_version
     from tests.fakes import FaultingAliasQdrant, manifest_envelope, published_build
 
     s = app_mod.settings
@@ -913,7 +913,7 @@ def test_lifespan_refuses_pending_contract(monkeypatch):
     """Queries must not run against a half-verified generation."""
     set_agent_env(monkeypatch)
 
-    from mainframe_rag.agent.serving import ServingGeneration
+    from rosetta.agent.serving import ServingGeneration
 
     class PendingGate:
         async def generation(self, *_a, **_k):
@@ -968,7 +968,7 @@ def test_unservable_generation_refuses_retrieval_with_fixed_503(client, monkeypa
 
 
 def test_gate_degrades_after_metadata_drift_and_recovers(client, monkeypatch):
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.rules_version import extraction_rules_version
     from tests.fakes import AliasQdrant, manifest_envelope, published_build
 
     s = app_mod.settings
@@ -1022,7 +1022,7 @@ def test_gate_degrades_after_metadata_drift_and_recovers(client, monkeypatch):
 def test_a_tombstoned_serving_build_serves_and_healthz_signals_until_recovery(client, monkeypatch):
     """Serve and signal: search keeps answering from the tombstoned serving build, /healthz stays
     200 ok with the fixed detail, and the detail clears once the tombstone is gone or the alias moves."""
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.rules_version import extraction_rules_version
     from tests.fakes import AliasQdrant, manifest_envelope, published_build, retirement_tombstone
 
     detail = ("serving_build_tombstoned: the serving alias names a build that data disposal "
@@ -1104,7 +1104,7 @@ def test_answer_chat_and_stream_refused_before_core(client, monkeypatch):
 
 
 def test_request_binds_validated_physical_and_alias_switch_revalidates(client, monkeypatch):
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.rules_version import extraction_rules_version
     from tests.fakes import AliasQdrant, manifest_envelope, published_build
 
     s = app_mod.settings
@@ -1243,7 +1243,7 @@ def rerank_leg(client, monkeypatch):
     """Rerank on behind a scripted upstream, other /healthz legs ready, clock controlled."""
     import httpx2
 
-    from mainframe_rag.retrieve.rerank import HttpReranker
+    from rosetta.retrieve.rerank import HttpReranker
 
     class Ready:
         status_code = 200
@@ -1803,7 +1803,7 @@ def test_build_messages_context_budgeting():
 
 
 def test_classify_query_complexity():
-    from mainframe_rag.agent.answer import classify_query_complexity
+    from rosetta.agent.answer import classify_query_complexity
 
     assert classify_query_complexity("IEA500I") == "simple"
     assert classify_query_complexity("What does operator message IEA500I indicate?") == "simple"
@@ -1901,14 +1901,14 @@ NON_CODING_REQUESTS = [
 
 @pytest.mark.parametrize("query", CODING_REQUESTS)
 def test_coding_request_classifier_fires_on_intent_with_a_coding_marker(query):
-    from mainframe_rag.agent.answer import is_coding_request
+    from rosetta.agent.answer import is_coding_request
 
     assert is_coding_request(query) is True
 
 
 @pytest.mark.parametrize("query", NON_CODING_REQUESTS)
 def test_coding_request_classifier_leaves_lookups_and_diagnostics_alone(query):
-    from mainframe_rag.agent.answer import is_coding_request
+    from rosetta.agent.answer import is_coding_request
 
     assert is_coding_request(query) is False
 
@@ -1925,7 +1925,7 @@ def test_coding_request_classifier_leaves_lookups_and_diagnostics_alone(query):
 ])
 def test_coding_classifier_is_linear_on_a_maximal_message(message):
     """The classifier reads the whole message (up to the 131072-char body cap)."""
-    from mainframe_rag.agent.answer import is_coding_request
+    from rosetta.agent.answer import is_coding_request
 
     started = time.process_time()  # CPU time: linear-time is the property, not the runner's load
     is_coding_request(message)
@@ -1950,8 +1950,8 @@ _HEBREW_COMPLEX = {
 
 @pytest.mark.parametrize("case", sorted(_HEBREW_COMPLEX))
 def test_hebrew_complexity_words_count_only_with_the_key(case):
-    from mainframe_rag.agent.answer import classify_query_complexity
-    from mainframe_rag.retrieve.hebrew import DEFAULT_PREFIXES
+    from rosetta.agent.answer import classify_query_complexity
+    from rosetta.retrieve.hebrew import DEFAULT_PREFIXES
 
     query = _HEBREW_COMPLEX[case]
     assert classify_query_complexity(query) == "simple"
@@ -1960,14 +1960,14 @@ def test_hebrew_complexity_words_count_only_with_the_key(case):
 
 @pytest.mark.parametrize("query", ["מה המשמעות של IEF450I?", "איך עובד JES2 באופן כללי?"])
 def test_hebrew_complexity_reads_whole_words_and_keeps_message_ids_simple(query):
-    from mainframe_rag.agent.answer import classify_query_complexity
-    from mainframe_rag.retrieve.hebrew import DEFAULT_PREFIXES
+    from rosetta.agent.answer import classify_query_complexity
+    from rosetta.retrieve.hebrew import DEFAULT_PREFIXES
 
     assert classify_query_complexity(query, DEFAULT_PREFIXES) == "simple"
 
 
 def test_prompt_builder_complexity_reads_the_hebrew_key():
-    from mainframe_rag.agent.answer import SYSTEM_PROMPT_COMPLEX_EXTENSION
+    from rosetta.agent.answer import SYSTEM_PROMPT_COMPLEX_EXTENSION
 
     query = _HEBREW_COMPLEX["tuning-root"]
     off = build_messages(query, [_hit()], settings=Settings(_env_file=None)).messages[0].content
@@ -1979,7 +1979,7 @@ def test_prompt_builder_complexity_reads_the_hebrew_key():
 
 
 def test_coding_classifier_leaves_classify_query_complexity_unchanged():
-    from mainframe_rag.agent.answer import classify_query_complexity
+    from rosetta.agent.answer import classify_query_complexity
 
     assert classify_query_complexity("Write a REXX exec that lists the members of a PDS") == "simple"
     assert classify_query_complexity("Write a REXX exec that replies to IEA500I") == "simple"
@@ -2054,14 +2054,14 @@ NON_SPL_REQUESTS = [
 
 @pytest.mark.parametrize("query", SPL_REQUESTS)
 def test_spl_request_classifier_fires_on_spl_intents_and_pasted_results(query):
-    from mainframe_rag.agent.answer import is_spl_request
+    from rosetta.agent.answer import is_spl_request
 
     assert is_spl_request(query) is True
 
 
 @pytest.mark.parametrize("query", NON_SPL_REQUESTS)
 def test_spl_request_classifier_leaves_lookups_and_near_misses_alone(query):
-    from mainframe_rag.agent.answer import is_spl_request
+    from rosetta.agent.answer import is_spl_request
 
     assert is_spl_request(query) is False
 
@@ -2075,7 +2075,7 @@ def test_spl_request_classifier_leaves_lookups_and_near_misses_alone(query):
     "sourcetype=" + "x" * 120000,
 ])
 def test_spl_classifier_is_linear_on_a_maximal_message(message):
-    from mainframe_rag.agent.answer import is_spl_request
+    from rosetta.agent.answer import is_spl_request
 
     started = time.process_time()  # CPU time: linear-time is the property, not the runner's load
     is_spl_request(message)
@@ -2083,14 +2083,14 @@ def test_spl_classifier_is_linear_on_a_maximal_message(message):
 
 
 def test_spl_classifier_leaves_classify_query_complexity_unchanged():
-    from mainframe_rag.agent.answer import classify_query_complexity
+    from rosetta.agent.answer import classify_query_complexity
 
     assert classify_query_complexity("Write a Splunk search for SMF type 30 CPU usage") == "simple"
     assert classify_query_complexity("Write an SPL search for IEA500I") == "simple"
 
 
 def test_answer_dispatches_reasoning_effort_by_complexity(client, monkeypatch):
-    from mainframe_rag.agent.answer import SYSTEM_PROMPT, SYSTEM_PROMPT_COMPLEX_EXTENSION
+    from rosetta.agent.answer import SYSTEM_PROMPT, SYSTEM_PROMPT_COMPLEX_EXTENSION
 
     fake = FakeLLM()
     monkeypatch.setattr(app_mod, "llm", fake)
@@ -2471,7 +2471,7 @@ def test_parse_answer_filename_stem_body_citation_hygiene():
 
 
 def test_build_messages_preserves_syntax_and_message_fidelity():
-    from mainframe_rag.retrieve.query import SearchHit
+    from rosetta.retrieve.query import SearchHit
 
     syntax_hit = SearchHit(
         chunk_id="s1",
@@ -2723,7 +2723,7 @@ def test_build_messages_complex_budget_prices_thinking_reserve():
     (True, "retrieval", "complex"),
 ])
 def test_prompt_budget_prices_simple_reasoning_without_changing_complex(chat, order, complexity):
-    from mainframe_rag.agent.answer import build_chat_messages, build_messages
+    from rosetta.agent.answer import build_chat_messages, build_messages
 
     class TemplateTokenizer(FallbackTokenizer):
         def count_messages(self, messages, *, reasoning_effort=None):
@@ -2773,7 +2773,7 @@ def test_prompt_budget_prices_simple_reasoning_without_changing_complex(chat, or
 
 
 def test_as_chat_result_accepts_only_structured_completions():
-    from mainframe_rag.agent.answer import as_chat_result
+    from rosetta.agent.answer import as_chat_result
 
     for raw in ("plain answer", None, {"content": "answer"}):
         with pytest.raises(TypeError, match="model completion must be ChatResult"):
@@ -2800,7 +2800,7 @@ def test_chat_content_none_becomes_empty_string():
 
 def test_server_timing_headers_emitted_on_search_and_answer(client, monkeypatch):
     """The testing harness reads per-stage timings from Server-Timing."""
-    from mainframe_rag.ports import ChatResult
+    from rosetta.ports import ChatResult
 
     monkeypatch.setattr(
         app_mod, "retrieve_search",
@@ -3017,7 +3017,7 @@ def test_v1_answer_empty_hits_identifier_names_codes_json_and_stream(client, mon
 
 def test_empty_hits_answer_names_only_bounded_codes():
     """A code-salad query must not echo unbounded input."""
-    from mainframe_rag.agent.answer_core import empty_hits_answer
+    from rosetta.agent.answer_core import empty_hits_answer
 
     q = " ".join(f"DSN900{i}I" for i in range(7))
     assert empty_hits_answer(q) == (
@@ -3029,13 +3029,13 @@ def test_empty_hits_answer_names_only_bounded_codes():
 
 
 def test_sse_final_schemas_match_across_paths():
-    from mainframe_rag.agent.sse import (
+    from rosetta.agent.sse import (
         empty_final_payload,
         error_payload,
         final_payload,
         format_sse_event,
     )
-    from mainframe_rag.ports import TokenUsage
+    from rosetta.ports import TokenUsage
     from tests.conftest import _make_hit
 
     hit = _make_hit("c1", "SA22-7592-05", 0.9, text="Body")
@@ -3328,7 +3328,7 @@ _LOOKUP_LINE = "No supplied excerpt has an entry for: ZQX103E."
 
 
 def _lookup_seam(monkeypatch, *, fail: bool = False):
-    from mainframe_rag.agent import resources as resources_mod
+    from rosetta.agent import resources as resources_mod
 
     calls: list[str] = []
 
@@ -3660,7 +3660,7 @@ def test_lifespan_reranker_unreachable_warns_but_still_listens(monkeypatch, caps
 
 
 def test_lifespan_zowe_probe_warning_leaks_no_exception_text(monkeypatch, capsys):
-    from mainframe_rag.agent.zowe_mcp import HttpZoweMCP
+    from rosetta.agent.zowe_mcp import HttpZoweMCP
 
     monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
     monkeypatch.setenv("EMBED_MODE", "vllm")
@@ -3944,7 +3944,7 @@ def test_awaited_retrieval_async_error_maps_to_upstream_error(client, monkeypatc
 def test_awaited_retrieval_cancellation_propagates():
     import asyncio
 
-    from mainframe_rag.ports import maybe_await as _await_retrieval
+    from rosetta.ports import maybe_await as _await_retrieval
 
     async def _cancelled():
         raise asyncio.CancelledError()
@@ -4238,7 +4238,7 @@ def test_is_abstention_whole_response_controls():
 def test_structured_decline_leads_and_partial_answers_keep_the_whole_response_rule():
     """Only rule 4's decline prefix leading the response, with a subject that names
     something, is a structured decline; anywhere else the whole-response rule decides."""
-    from mainframe_rag.agent.answer import SYSTEM_PROMPT, is_structured_decline
+    from rosetta.agent.answer import SYSTEM_PROMPT, is_structured_decline
 
     assert SYSTEM_PROMPT.count(DECLINE_PREFIX) == 1, "rule 4 anchors the exact prefix"
     declines = [
@@ -4711,7 +4711,7 @@ def test_answer_huge_bracket_returns_fixed_state_not_500(client, monkeypatch):
 
 
 def test_citations_header_regex_is_linear_in_newlines():
-    from mainframe_rag.agent.cites import CITATIONS_HEADER_RE
+    from rosetta.agent.cites import CITATIONS_HEADER_RE
 
     cite = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     for n in (2000, 20_000):
@@ -4728,7 +4728,7 @@ def test_citations_header_regex_is_linear_in_newlines():
 
 
 def test_citations_header_regex_is_linear_in_horizontal_whitespace():
-    from mainframe_rag.agent.cites import CITATIONS_HEADER_RE
+    from rosetta.agent.cites import CITATIONS_HEADER_RE
 
     for ws in (" ", "\t", " \t"):
         text = "Fix it.\n" + ws * (16_000 // len(ws)) + "\n[1]"
@@ -4765,7 +4765,7 @@ def test_answer_completion_usage_400_trims_and_untrimmable_422_without_cooldown(
     monkeypatch, synthetic_pdf, servable_representation_gate, capsys
 ):
     """A site gateway without /tokenize signals the budget with an over-window 400."""
-    from mainframe_rag.agent.tokenizer import build_tokenizer
+    from rosetta.agent.tokenizer import build_tokenizer
 
     upstream_secret = "UPSTREAM-400-BODY-LEAK-MARKER"
     count_calls: list[int] = []
@@ -4908,10 +4908,10 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
 
     from qdrant_client import models
 
-    from mainframe_rag.agent.answer_expand import IDENTITY_FIELDS
-    from mainframe_rag.agent.evidence import BuildBinding, build_evidence
-    from mainframe_rag.ports import AsyncReaderAdapter
-    from mainframe_rag.retrieve import query as query_mod
+    from rosetta.agent.answer_expand import IDENTITY_FIELDS
+    from rosetta.agent.evidence import BuildBinding, build_evidence
+    from rosetta.ports import AsyncReaderAdapter
+    from rosetta.retrieve import query as query_mod
     from tests.fakes import EmbedderFake, QdrantFake, StoredChunksFake
     from tests.test_answer_expand import Corpus
     from tests.test_evidence_service import BUILD_A, LOGICAL
@@ -4969,7 +4969,7 @@ def test_header_fields_reach_no_response_prompt_cite_evidence_reference_or_log(
             assert all(out[f"prompt {name}"] for name in ("/v1/answer", "chat", "completions-stream"))
             assert all(out[name] for name in ("answer-stream", "chat-stream", "completions-stream"))
             metrics = c.get("/metrics")
-            assert metrics.status_code == 200 and 'otel_scope_name="mainframe-rag"' in metrics.text, (
+            assert metrics.status_code == 200 and 'otel_scope_name="rosetta"' in metrics.text, (
                 "the application's own series were read")
             assert marker not in metrics.text
         out["cites"] = [hit["cite"] for hit in out["/v1/search"]["hits"]]
@@ -4993,8 +4993,8 @@ def test_the_currency_line_ends_a_chat_answer_that_cites_a_document_with_a_store
     header, just before the citations; a cited PDF gets none."""
     from qdrant_client import models
 
-    from mainframe_rag.ports import AsyncReaderAdapter
-    from mainframe_rag.retrieve import query as query_mod
+    from rosetta.ports import AsyncReaderAdapter
+    from rosetta.retrieve import query as query_mod
     from tests.fakes import EmbedderFake, QdrantFake
 
     site = {"doc_id": "SITE-PROC-A", "title": "נוהל גיבוי", "heading_path": "Restart", "page_start": 0,
@@ -5029,8 +5029,8 @@ def test_the_currency_line_ends_a_chat_answer_that_cites_a_document_with_a_store
 
 
 def _currency_line_of(**header: str) -> str:
-    from mainframe_rag.agent.currency import currency_lines
-    from mainframe_rag.retrieve.query import hit_from_payload
+    from rosetta.agent.currency import currency_lines
+    from rosetta.retrieve.query import hit_from_payload
 
     payload = {"doc_id": "SITE-PROC-A", "title": "Tk backup", "heading_path": "Restart", "page_start": 0,
                "page_end": 0, "page_label": "", "chunk_type": "narrative", "text": "Tk", "product": "site",

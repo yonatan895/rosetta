@@ -44,7 +44,7 @@ ALLOWLIST = re.compile(r"<!-- skills-allowlist:start -->\n(.*?)<!-- skills-allow
 SHA = re.compile(r"\b[0-9a-f]{40}\b")
 LINK = re.compile(r"\[([^\]\n]+)\]\(([^()\s]+)\)")
 ANCHOR = re.compile(r'<a id="([a-z0-9-]+)"></a>')
-CANONICAL_PREFIX = "https://github.com/yonatan895/qdrant-pdf-rag/blob/main/"
+CANONICAL_PREFIX = "https://github.com/yonatan895/rosetta/blob/main/"
 INSTRUCTION_NAMES = {"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md", "CONTEXT.md"}
 # Generated/third-party trees are not first-party workflow policy.
 EXCLUDED = {".git", ".venv", ".agents", "vendor", "dist", "bundles", "node_modules",

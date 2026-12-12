@@ -2209,18 +2209,18 @@ def test_an_edit_to_a_retired_surface_meets_the_console_and_colab_decisions(worl
     world.decisions.write_text("- 2026-12-03 The operator console is not used: no fixes, features or tests extend "
                                "to it.\n- 2026-12-03 Colab is retired: no Colab work.\n")
     world.started_under_current_decisions()
-    world.edit("src/mainframe_rag/webui/routes.py", "X = 1\n")
+    world.edit("src/rosetta/webui/routes.py", "X = 1\n")
     world.edit("tests/test_console_flow.py", "Y = 1\n")
-    world.edit("src/mainframe_rag/console/routes.py", "V = 1\n")
+    world.edit("src/rosetta/console/routes.py", "V = 1\n")
     world.edit("scripts/colab_session.py", "Z = 1\n")
     world.edit("docs/colab-history.md", "retired\n")   # describing the retirement is not work on it
-    world.edit("src/mainframe_rag/api.py", "W = 1\n")
+    world.edit("src/rosetta/api.py", "W = 1\n")
     world.commit()
     head = _git(world.wt, "rev-parse", "HEAD")
     found = {c["evidence"][0]["path"]: c["decision_date"] for c in _family_c1(world)}
     paths = sorted(i["path"] for c in _family_c1(world) for i in c["valid"])
-    assert paths == ["scripts/colab_session.py", "src/mainframe_rag/console/routes.py",
-                     "src/mainframe_rag/webui/routes.py", "tests/test_console_flow.py"]
+    assert paths == ["scripts/colab_session.py", "src/rosetta/console/routes.py",
+                     "src/rosetta/webui/routes.py", "tests/test_console_flow.py"]
     assert set(found.values()) == {"2026-12-03"}
     assert all(i["sha"] == head and i["line"] == 1 for c in _family_c1(world) for i in c["valid"])
 

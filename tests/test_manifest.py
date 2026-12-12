@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import httpx2
 
-from mainframe_rag.config import Settings
-from mainframe_rag.manifest import (
+from rosetta.config import Settings
+from rosetta.manifest import (
     get_collection_snapshot_id,
     get_qdrant_version,
     write_run_manifest,

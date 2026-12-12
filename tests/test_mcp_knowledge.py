@@ -14,8 +14,8 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
-from mainframe_rag.mcp import knowledge
-from mainframe_rag.mcp.knowledge import HttpKnowledgeBackend, handle_request
+from rosetta.mcp import knowledge
+from rosetta.mcp.knowledge import HttpKnowledgeBackend, handle_request
 from tests.test_evidence_service import (  # noqa: F401 — `http` is a fixture
     BUILD_B,
     CHUNK,
@@ -200,8 +200,8 @@ def test_adapter_has_no_storage_model_or_service_internals_to_bypass_with():
             imported |= {a.name for a in node.names}
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module or "")
-    forbidden = ("qdrant_client", "mainframe_rag.agent", "mainframe_rag.ingest",
-                 "mainframe_rag.retrieve", "mainframe_rag.config", "mainframe_rag.ports")
+    forbidden = ("qdrant_client", "rosetta.agent", "rosetta.ingest",
+                 "rosetta.retrieve", "rosetta.config", "rosetta.ports")
     assert not [m for m in imported if m.startswith(forbidden)], imported
     assert {t for t in knowledge.TOOL_SCHEMAS} == {"knowledge_search", "evidence_read", "sources_list"}
 
@@ -231,7 +231,7 @@ def test_sources_list_matches_the_http_listing_page_for_page(mcp):
 
 
 def test_sources_list_failures_have_identical_status_code_and_message_over_both_transports(mcp):
-    from mainframe_rag.agent.evidence import encode_sources_cursor
+    from rosetta.agent.evidence import encode_sources_cursor
 
     access = _Access()
     mcp.monkeypatch.setattr(mcp.app, "evidence_access", access)

@@ -28,11 +28,11 @@ from scripts.qdrant_cluster import (
 )
 from scripts.verify_placement import perform_verification
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.completion import completion_collection_for, publish_lock_path
-from mainframe_rag.ingest.publish import verify_staging_distribution, verify_staging_placement
-from mainframe_rag.ingest.qdrant_io import collection_vector_configs
-from mainframe_rag.ingest.run_ingest import _placement_clients
+from rosetta.config import Settings
+from rosetta.ingest.completion import completion_collection_for, publish_lock_path
+from rosetta.ingest.publish import verify_staging_distribution, verify_staging_placement
+from rosetta.ingest.qdrant_io import collection_vector_configs
+from rosetta.ingest.run_ingest import _placement_clients
 from tests import test_airgap_ingest_sh as ingest_shell
 from tests.helpers_airgap import rendered_env
 
@@ -583,7 +583,7 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
     import signal
     import sys
 
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest.publish import publish_state_path
     from tests.helpers_airgap import rendered_container
     from tests.helpers_publication_lifecycle import REPLACEMENT, TEXTS, _records, _write_source
 
@@ -627,7 +627,7 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
         entrypoint_line = next(line for line in (REPO / "images/Containerfile.ingest").read_text().splitlines()
                                if line.startswith("ENTRYPOINT "))
         entrypoint = json.loads(entrypoint_line.removeprefix("ENTRYPOINT "))
-        assert entrypoint == ["python3", "-m", "mainframe_rag.ingest.run_ingest"]
+        assert entrypoint == ["python3", "-m", "rosetta.ingest.run_ingest"]
         args = [str(corpus) if arg == "/corpus" else str(progress)
                 if arg == "/work/inventory.jsonl" else arg for arg in container["args"]]
         # Lab adaptations only; peer/policy inputs stay exactly as the operator launcher emitted.
@@ -747,8 +747,8 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
 
 def _as_generation(client: QdrantClient, pair: SeededPair, logical: str, build_id: str, finished_at: float) -> None:
     """Bind a seeded pair as a published build of `logical` (schema-1 receipt, marker, aliases)."""
-    from mainframe_rag.ingest.build import build_aliases
-    from mainframe_rag.ingest.publish import publication_metadata_point_id
+    from rosetta.ingest.build import build_aliases
+    from rosetta.ingest.publish import publication_metadata_point_id
     from tests.test_ingest_generations import _marker
 
     receipt = {
@@ -775,7 +775,7 @@ def test_snapshot_disposal_lists_and_deletes_per_peer_and_refuses_a_missing_peer
     # Snapshots are node-local: a delete goes through the peer that stores it.
     import json
 
-    from mainframe_rag.ingest import generations
+    from rosetta.ingest import generations
 
     suffix = uuid.uuid4().hex[:8]
     logical = f"ha_gen_{suffix}"
@@ -868,9 +868,9 @@ def test_snapshot_disposal_lists_and_deletes_per_peer_and_refuses_a_missing_peer
 def _sealed_generation(client: QdrantClient, pair: SeededPair, logical: str, build_id: str,
                        finished_at: float) -> None:
     """A published schema-2 build with string ids; its receipt seal is read from the cluster."""
-    from mainframe_rag.ingest.build import build_aliases
-    from mainframe_rag.ingest.publish import publication_metadata_point_id
-    from mainframe_rag.ingest.seal import capture_content_seal
+    from rosetta.ingest.build import build_aliases
+    from rosetta.ingest.publish import publication_metadata_point_id
+    from rosetta.ingest.seal import capture_content_seal
     from tests.test_ingest_generations import _marker
 
     client.upsert(pair.corpus, points=[
@@ -902,10 +902,10 @@ def test_data_disposal_on_three_peers_deletes_every_peers_snapshots_before_the_c
     import json
     import tempfile
 
-    from mainframe_rag.ingest import generations
-    from mainframe_rag.ingest.build import build_aliases
-    from mainframe_rag.ingest.publish import verify_publication_seal
-    from mainframe_rag.ingest.retirement import tombstone_point_id
+    from rosetta.ingest import generations
+    from rosetta.ingest.build import build_aliases
+    from rosetta.ingest.publish import verify_publication_seal
+    from rosetta.ingest.retirement import tombstone_point_id
 
     suffix = uuid.uuid4().hex[:8]
     logical = f"ha_disp_{suffix}"

@@ -81,7 +81,7 @@ except ModuleNotFoundError:
         zos_read_config,
     )
 
-DEFAULT_OUT = "dist/mainframe-rag-release-values.yaml"
+DEFAULT_OUT = "dist/rosetta-release-values.yaml"
 
 
 def die(msg: str) -> typing.NoReturn:
@@ -501,7 +501,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     if openwebui:
         # Tag plus images.txt pin, and the verified registry digest when deploy checked it.
         optional_images["openwebui"] = {
-            "repository": f"{internal_registry}/qdrant-pdf-rag-openwebui",
+            "repository": f"{internal_registry}/rosetta-openwebui",
             "tag": "v0.13.4-slim",
             "pullPolicy": "IfNotPresent",
             **image_digest("OPENWEBUI"),
@@ -532,13 +532,13 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         "images": {
             **optional_images,
             "agent": {
-                "repository": f"{internal_registry}/qdrant-pdf-rag-agent",
+                "repository": f"{internal_registry}/rosetta-agent",
                 "tag": image_sha,
                 "pullPolicy": "IfNotPresent",
                 **image_digest("AGENT"),
             },
             "ingest": {
-                "repository": f"{internal_registry}/qdrant-pdf-rag-ingest",
+                "repository": f"{internal_registry}/rosetta-ingest",
                 "tag": image_sha,
                 "pullPolicy": "IfNotPresent",
                 **image_digest("INGEST"),

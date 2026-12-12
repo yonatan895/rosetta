@@ -55,10 +55,10 @@ def _records(client, collection):
 
 def exercise_publication_trace(tmp_path, monkeypatch, client, operations, fault, alias):
     """Run public CLI operations; inject only the cutover interruption boundary."""
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
-    from mainframe_rag.ingest.qdrant_io import swap_alias_to
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
+    from rosetta.ingest.qdrant_io import swap_alias_to
 
     model = PublicationModel()
     corpus = tmp_path / "trace-corpus"

@@ -167,7 +167,7 @@ class Storage:
         return tuple(Slot(self._level(x, points[x]), own[x], anc[x]) for x in range(n))
 
     def _ledger(self) -> tuple[tuple[str, int | None, int | None] | None, frozenset[int]]:
-        from mainframe_rag.ingest.inventory import load_inventory
+        from rosetta.ingest.inventory import load_inventory
 
         if not self.progress.exists():
             return None, frozenset()
@@ -193,7 +193,7 @@ class Storage:
         return (rec.status, hashed, self.revs[rec.source_rev] if rec.source_rev else None), recorded
 
     def read(self) -> Proj:
-        from mainframe_rag.ingest.publish import publish_state_path
+        from rosetta.ingest.publish import publish_state_path
 
         file = self.file_index()
         epoch = self._epoch()
@@ -405,7 +405,7 @@ class Recorder:
 
     def install(self, monkeypatch: pytest.MonkeyPatch, writers: Any) -> None:
         """`writers`: the client instance, or the class of the clients the CLI connects."""
-        from mainframe_rag.ingest import run_ingest
+        from rosetta.ingest import run_ingest
 
         for name in MUTATING:
             if hasattr(writers, name):

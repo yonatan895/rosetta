@@ -7,7 +7,7 @@ run in CI; the contract doc records their live execution."""
 import re
 from pathlib import Path
 
-from mainframe_rag.agent import metrics as metrics_mod
+from rosetta.agent import metrics as metrics_mod
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROMQL_FILE = REPO_ROOT / "observability/queries/request-investigation.promql"

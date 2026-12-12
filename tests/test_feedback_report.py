@@ -13,10 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.agent.answer import VERIFICATION_STATES as AGENT_STATES
-from mainframe_rag.config import REASONING_EFFORTS
-from mainframe_rag.feedback import exchange, report
-from mainframe_rag.feedback.store import AnswerRecord, FeedbackStore, Rating
+from rosetta.agent.answer import VERIFICATION_STATES as AGENT_STATES
+from rosetta.config import REASONING_EFFORTS
+from rosetta.feedback import exchange, report
+from rosetta.feedback.store import AnswerRecord, FeedbackStore, Rating
 from tests.helpers_eval_local import lines_of as _lines
 from tests.helpers_eval_local import rehash as _rehash
 
@@ -254,7 +254,7 @@ def test_output_inside_a_git_worktree_is_refused(export_file, tmp_path, capsys):
 
 def test_module_runs_as_a_subprocess_and_stdin_input(export_file, tmp_path):
     env = {**os.environ, "PYTHONPATH": str(SRC)}
-    proc = subprocess.run([sys.executable, "-m", "mainframe_rag.feedback.report", "--in", "-",
+    proc = subprocess.run([sys.executable, "-m", "rosetta.feedback.report", "--in", "-",
                            "--format", "json"], input=export_file.read_bytes(), env=env,
                           capture_output=True, check=False)
     assert proc.returncode == 0 and json.loads(proc.stdout)["coverage"]["answers"] == 7
@@ -281,7 +281,7 @@ def test_huge_int_telemetry_is_refused_by_import_and_report(export_file, tmp_pat
 def _redirect(export_file, target_fd_path, env_extra=None):
     env = {**os.environ, "PYTHONPATH": str(SRC)}
     with open(target_fd_path, "wb") as sink:
-        return subprocess.run([sys.executable, "-m", "mainframe_rag.feedback.report", "--in",
+        return subprocess.run([sys.executable, "-m", "rosetta.feedback.report", "--in",
                                str(export_file)], env=env, stdout=sink,
                               stderr=subprocess.PIPE, check=False)
 

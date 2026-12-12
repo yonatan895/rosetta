@@ -9,14 +9,14 @@ import re
 
 import pytest
 
-from mainframe_rag.eval.answer_tier import (
+from rosetta.eval.answer_tier import (
     _AlertCapture,
     apply_l2_measurements,
     gate_l2,
     summarize_l2,
     syntax_check,
 )
-from mainframe_rag.eval.judging import (
+from rosetta.eval.judging import (
     JUDGE_REASONING_EFFORT,
     JudgeError,
     cited_doc_ids,
@@ -69,7 +69,7 @@ def test_run_l2_stays_on_server_default_temperature(monkeypatch):
     its own threshold re-record."""
     import fastapi.testclient
 
-    from mainframe_rag.eval import answer_tier
+    from rosetta.eval import answer_tier
 
     sent: list[object] = []
 
@@ -281,10 +281,10 @@ def test_run_l2_http_sequence_attribution_and_next_run(monkeypatch, relevance_en
 
     from fastapi import FastAPI
 
-    from mainframe_rag import config
-    from mainframe_rag.agent import answer as answer_mod
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.eval.answer_tier import run_l2
+    from rosetta import config
+    from rosetta.agent import answer as answer_mod
+    from rosetta.agent import app as app_mod
+    from rosetta.eval.answer_tier import run_l2
 
     app = FastAPI()
     events = []
@@ -417,7 +417,7 @@ def test_gate_holds_on_relevance_judge_error_alone():
 
 
 def test_judge_evidence_is_bounded_before_the_prompt():
-    from mainframe_rag.eval.judging import JUDGE_MAX_EVIDENCE_CHARS, evidence_for_citations
+    from rosetta.eval.judging import JUDGE_MAX_EVIDENCE_CHARS, evidence_for_citations
 
     hits = [_hit("SA23-1380-70 z/OS MVS Init Tuning Ref, p. 100", "SA23-1380-70", "x" * (JUDGE_MAX_EVIDENCE_CHARS * 2))]
     evidence, unmapped = evidence_for_citations(["[1] SA23-1380-70 z/OS MVS Init Tuning Ref, p. 100"], hits)
@@ -431,7 +431,7 @@ def test_judge_evidence_is_bounded_before_the_prompt():
 
 def _judge_join(passages_unmapped: tuple[list[str], list[str]]) -> tuple[str, list[str]]:
     """The judge's evidence within the window bound (the passages joined) and the unmapped."""
-    from mainframe_rag.eval.judge_evidence import PASSAGE_SEPARATOR
+    from rosetta.eval.judge_evidence import PASSAGE_SEPARATOR
 
     passages, unmapped = passages_unmapped
     return PASSAGE_SEPARATOR.join(passages), unmapped
@@ -439,8 +439,8 @@ def _judge_join(passages_unmapped: tuple[list[str], list[str]]) -> tuple[str, li
 
 def test_pool_join_keeps_the_first_match_for_shared_cites():
     """Same-page chunks share a cite line; the judge sees the first hit's text once per citation."""
-    from mainframe_rag.eval.judge_evidence import cited_passages
-    from mainframe_rag.eval.judging import citation_to_hit
+    from rosetta.eval.judge_evidence import cited_passages
+    from rosetta.eval.judging import citation_to_hit
 
     shared_cite = "SA23-1380-70 z/OS MVS Init Tuning Ref, IEASYSxx > LFAREA, p. 100"
     hits = [
@@ -456,7 +456,7 @@ def test_pool_join_keeps_the_first_match_for_shared_cites():
 
 def test_packed_join_maps_shared_cites_to_every_packed_entry():
     """A bare citation maps to every packed entry carrying its line; a [n] prefix to that slot."""
-    from mainframe_rag.eval.judging import packed_citation_hits, packed_cited_doc_ids
+    from rosetta.eval.judging import packed_citation_hits, packed_cited_doc_ids
 
     shared_cite = "SA23-1380-70 z/OS MVS Init Tuning Ref, IEASYSxx > LFAREA, p. 100"
     hits = [
@@ -495,10 +495,10 @@ def _run_l2_buffered(monkeypatch, pool: list[dict], supplied: list[dict]):
 
     from fastapi import FastAPI
 
-    from mainframe_rag import config
-    from mainframe_rag.agent import answer as answer_mod
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.eval.answer_tier import run_l2
+    from rosetta import config
+    from rosetta.agent import answer as answer_mod
+    from rosetta.agent import app as app_mod
+    from rosetta.eval.answer_tier import run_l2
 
     app = FastAPI()
     prompts: list[str] = []
@@ -604,9 +604,9 @@ def _stub_l2_stack(monkeypatch, pool: list[dict], answer_fields: dict, *, expand
     from fastapi import FastAPI
     from fastapi.responses import JSONResponse, Response
 
-    from mainframe_rag import config
-    from mainframe_rag.agent import answer as answer_mod
-    from mainframe_rag.agent import app as app_mod
+    from rosetta import config
+    from rosetta.agent import answer as answer_mod
+    from rosetta.agent import app as app_mod
 
     app = FastAPI()
     prompts: list[str] = []
@@ -659,7 +659,7 @@ def _run_l2_stub(monkeypatch, pool: list[dict], answer_fields: dict, *, expand_e
                  window: int = 262144):
     """run_l2 over '_stub_l2_stack'. Returns the row, the metrics, the
     faithfulness judge's prompts and the /v1/answer request bodies."""
-    from mainframe_rag.eval.answer_tier import run_l2
+    from rosetta.eval.answer_tier import run_l2
 
     prompts, requests, _ = _stub_l2_stack(monkeypatch, pool, answer_fields,
                                           expand_enabled=expand_enabled, window=window)
@@ -1001,7 +1001,7 @@ def _cited_pool_row(monkeypatch, texts: list[str], window: int = 262144):
 def test_l2_judge_reads_a_cited_passage_past_six_thousand_characters_whole(monkeypatch, tmp_path):
     """Support that sits past the first 6,000 characters of what the answer cited reaches the
     judge when the served window holds it; the row and the summary say nothing was cut."""
-    from mainframe_rag.eval.answer_tier import write_summary
+    from rosetta.eval.answer_tier import write_summary
 
     passage = "STEP1 open the panel. " + "Filler sentence. " * 500 + "STEP2 verify the status."
     assert len(passage) == 8546
@@ -1020,7 +1020,7 @@ def test_l2_judge_reads_a_cited_passage_past_six_thousand_characters_whole(monke
 def test_l2_judge_evidence_past_the_window_bound_is_cut_per_passage_and_marked(monkeypatch):
     """Above the window's bound no cited passage is dropped whole: a short one stays whole, the
     long one keeps what is left and ends with the cut marker, and the row and metrics say so."""
-    from mainframe_rag.eval.judge_evidence import JUDGE_RESERVED_TOKENS
+    from rosetta.eval.judge_evidence import JUDGE_RESERVED_TOKENS
 
     short, long = "P1-HEAD " + "x" * 100, "P2-HEAD " + "y" * 8000
     # One character per token: 6,100 characters of evidence fit beside the answer and the reserve.
@@ -1038,7 +1038,7 @@ def test_l2_judge_evidence_past_the_window_bound_is_cut_per_passage_and_marked(m
 def test_l2_row_whose_evidence_cannot_get_six_thousand_characters_is_not_judged(monkeypatch, tmp_path):
     """At a 4,096 window the judge could not see even the old rule's 6,000 characters: the row is
     not judged (no call, no label), stays out of the faithfulness rates and is counted apart."""
-    from mainframe_rag.eval.answer_tier import write_summary
+    from rosetta.eval.answer_tier import write_summary
 
     passage = "STEP1 open the panel. " + "Filler sentence. " * 500 + "STEP2 verify the status."
     row, metrics, prompts, _ = _cited_pool_row(monkeypatch, [passage], window=4096)
@@ -1055,7 +1055,7 @@ def test_l2_row_whose_evidence_cannot_get_six_thousand_characters_is_not_judged(
 
 def test_judge_evidence_never_shows_a_cited_passage_as_the_marker_alone():
     """When even the bound cannot give every cut passage one character, nothing is shown."""
-    from mainframe_rag.eval.judge_evidence import judge_evidence
+    from rosetta.eval.judge_evidence import judge_evidence
 
     assert judge_evidence(["a" * 50] * 300, 6000) == (None, 300 * 50 + 299 * 7, True)
 
@@ -1072,7 +1072,7 @@ def test_l2_pool_depth_follows_answer_hit_limit(monkeypatch, tmp_path, expand_en
                                                 rank, grounded):
     """Expansion off and on: a cited hit within the depth grounds, one below fails its row with
     no judge call; metrics and the markdown summary record the depth."""
-    from mainframe_rag.eval.answer_tier import run_l2, write_summary
+    from rosetta.eval.answer_tier import run_l2, write_summary
 
     ranked = [_hit(f"SYN-{n:04d}-00 Synthetic Reference, p. {n}", f"SYN-{n:04d}-00", f"Chunk {n}.")
               for n in range(1, 21)]
@@ -1108,7 +1108,7 @@ def test_l2_pool_depth_follows_answer_hit_limit(monkeypatch, tmp_path, expand_en
 def test_expansion_citation_excerpts_follow_the_prompt_slot():
     """A bare citation maps to every added excerpt carrying its line; a [n] prefix selects that
     slot's added excerpt only. The excerpt, not the stored hit, is returned."""
-    from mainframe_rag.eval.judging import expansion_citation_excerpts
+    from rosetta.eval.judging import expansion_citation_excerpts
 
     pool = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1.")]
     hits = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1."),
@@ -1135,7 +1135,7 @@ def test_expansion_citation_excerpts_follow_the_prompt_slot():
 def test_a_line_shared_with_an_unpooled_retrieved_hit_grounds_nothing():
     """Grounded only when every hit and excerpt under the line is an added neighbour or pooled;
     pooling the retrieved hit restores it."""
-    from mainframe_rag.eval.judging import expansion_citation_excerpts
+    from rosetta.eval.judging import expansion_citation_excerpts
 
     pool = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1.")]
     hits = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1."),
@@ -1158,7 +1158,7 @@ def test_a_line_shared_with_an_unpooled_retrieved_hit_grounds_nothing():
 def test_expanded_judge_evidence_reads_the_cited_neighbour_excerpts():
     """A bare line reads the pool hit and every excerpt added under it; a [n] prefix reads that
     excerpt alone; a citation neither pooled nor added adds no text."""
-    from mainframe_rag.eval.judge_evidence import cited_passages, expanded_cited_passages
+    from rosetta.eval.judge_evidence import cited_passages, expanded_cited_passages
 
     pool = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1.")]
     hits = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1."),
@@ -1185,7 +1185,7 @@ def test_expanded_judge_evidence_reads_the_cited_neighbour_excerpts():
 def test_a_pooled_chunk_expansion_added_again_is_judged_once(monkeypatch):
     """Selection can drop a pooled chunk that expansion then adds back as a
     neighbour: the pool grounds its citation and its text reaches the judge once."""
-    from mainframe_rag.eval.judge_evidence import expanded_cited_passages
+    from rosetta.eval.judge_evidence import expanded_cited_passages
 
     pool = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1 open the panel."),
             _response_hit("c4", _NEIGHBOUR_CITE, "SA23-1380-70", "STEP2 verify the status.")]
@@ -1214,10 +1214,10 @@ def _real_run_l2(monkeypatch, *, expand: str, retrieved: list, cited: str, paylo
 
     import fastapi.testclient as testclient_mod
 
-    from mainframe_rag.agent import answer as answer_mod
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.eval.answer_tier import run_l2
-    from mainframe_rag.ports import ChatResult, TokenUsage
+    from rosetta.agent import answer as answer_mod
+    from rosetta.agent import app as app_mod
+    from rosetta.eval.answer_tier import run_l2
+    from rosetta.ports import ChatResult, TokenUsage
     from tests.fakes import StoredChunksFake
     from tests.helpers_agent_local import set_agent_env
 
@@ -1271,7 +1271,7 @@ def test_l2_grounds_a_cited_rank_9_hit_in_the_answer_deep_pool(
 ):
     """An 8-deep pool would fail the row closed; the pool asks for answer_hit_limit (16), like
     the answer's retrieval. Off, the judge reads the pool hit; on, also the added neighbour."""
-    from mainframe_rag.eval.answer_tier import gate_l2
+    from rosetta.eval.answer_tier import gate_l2
     from tests.test_answer_expand import Corpus
 
     corpus = Corpus().add([("A", [(3, 3), (4, 4), (4, 4)])]
@@ -1321,11 +1321,11 @@ def test_l2_join_round_trips_the_agent_stream_final(
 ):
     """A next-page neighbour is grounded by provenance; a same-page neighbour repeats its
     parent's line, so the pool grounds it and the judge reads both excerpts."""
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.eval.answer_tier import apply_l2_measurements
-    from mainframe_rag.eval.answers import ResponseJoin, run_query
-    from mainframe_rag.eval.judge_evidence import expanded_cited_passages
-    from mainframe_rag.ports import ChatResult, TokenUsage
+    from rosetta.agent import app as app_mod
+    from rosetta.eval.answer_tier import apply_l2_measurements
+    from rosetta.eval.answers import ResponseJoin, run_query
+    from rosetta.eval.judge_evidence import expanded_cited_passages
+    from rosetta.ports import ChatResult, TokenUsage
     from tests.fakes import StoredChunksFake
     from tests.helpers_agent_local import agent_client
     from tests.test_answer_expand import Corpus
@@ -1386,9 +1386,9 @@ def test_rule_comparison_rejudges_stored_answers_under_both_rules_and_prints_cou
     import json
     from types import SimpleNamespace
 
-    from mainframe_rag import config
-    from mainframe_rag.agent import answer as answer_mod
-    from mainframe_rag.eval import judge_rule_compare
+    from rosetta import config
+    from rosetta.agent import answer as answer_mod
+    from rosetta.eval import judge_rule_compare
 
     long = "Opening line. " + "Filler sentence. " * 400 + "SUPPORT-TAIL"
     report = _stored_report(tmp_path, [("Short answer.", ["SUPPORT-TAIL short."]),
@@ -1421,7 +1421,7 @@ def test_rule_comparison_rejudges_stored_answers_under_both_rules_and_prints_cou
 def test_rule_comparison_refuses_a_report_without_evidence_text(tmp_path, capsys):
     import json
 
-    from mainframe_rag.eval import judge_rule_compare
+    from rosetta.eval import judge_rule_compare
 
     path = tmp_path / "report.json"
     path.write_text(json.dumps({"params": {"keep_evidence_text": False}, "results": []}))

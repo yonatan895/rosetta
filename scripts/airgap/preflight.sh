@@ -5,7 +5,7 @@
 # under the work directory they are given (deploy: dist; validate: a temp directory).
 
 # This release's extraction-rules version, by the package's own rule
-# (src/mainframe_rag/ingest/rules_version.py, standard library only) over this
+# (src/rosetta/ingest/rules_version.py, standard library only) over this
 # checkout's rule modules: the version its agent requires of the live generation.
 # check_stored_layout (common.sh) calls it; it lives here, with the preflight that
 # runs that check, because it loads the module by path, which the signing closure
@@ -15,7 +15,7 @@ release_rules_version() {
 s = u.spec_from_file_location("rules_version", sys.argv[1])
 m = u.module_from_spec(s)
 s.loader.exec_module(m)
-print(m.extraction_rules_version())' src/mainframe_rag/ingest/rules_version.py
+print(m.extraction_rules_version())' src/rosetta/ingest/rules_version.py
 }
 
 require_qdrant_values_file() {
@@ -93,16 +93,16 @@ check_site_eval_arms() {
 }
 
 # Release values (map_values.py owns their refusals), helm lint and render checks.
-# Writes $1/mainframe-rag-release-values.yaml, $1/app-helm-render/, $1/agent-rendered.yaml.
+# Writes $1/rosetta-release-values.yaml, $1/app-helm-render/, $1/agent-rendered.yaml.
 preflight_render() {
     check_site_eval_arms
-    map_app_values --out "$1/mainframe-rag-release-values.yaml" --without-ingest-job
-    helm lint charts/mainframe-rag -f "$1/mainframe-rag-release-values.yaml"
+    map_app_values --out "$1/rosetta-release-values.yaml" --without-ingest-job
+    helm lint charts/rosetta -f "$1/rosetta-release-values.yaml"
     # Disabled templates must not leave stale render output from an earlier run.
     rm -rf "$1/app-helm-render"
-    helm template mainframe-rag charts/mainframe-rag -f "$1/mainframe-rag-release-values.yaml" \
+    helm template mainframe-rag charts/rosetta -f "$1/rosetta-release-values.yaml" \
         --namespace "$NAMESPACE" --output-dir "$1/app-helm-render"
-    cat "$1"/app-helm-render/mainframe-rag/templates/*.yaml > "$1/agent-rendered.yaml"
+    cat "$1"/app-helm-render/rosetta/templates/*.yaml > "$1/agent-rendered.yaml"
     fail_on_placeholders "$1/agent-rendered.yaml" agent
     check_agent_qdrant_key "$1/agent-rendered.yaml" agent
 }

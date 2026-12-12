@@ -10,7 +10,7 @@ _SOURCE = _ROOT / "src"
 if str(_SOURCE) not in sys.path:
     sys.path.insert(0, str(_SOURCE))
 
-from mainframe_rag.eval.release_kit import main
+from rosetta.eval.release_kit import main
 
 if __name__ == "__main__":
     raise SystemExit(main(workspace_root=_ROOT))

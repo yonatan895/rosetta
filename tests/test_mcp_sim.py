@@ -53,7 +53,7 @@ def bridge_url(mock_root):
         "PYTHONPATH": str(REPO_ROOT / "src"),
     }
     proc = subprocess.Popen(
-        [sys.executable, "-m", "mainframe_rag.mcp", "--transport", "http",
+        [sys.executable, "-m", "rosetta.mcp", "--transport", "http",
          "--host", "127.0.0.1", "--port", str(port)],
         env=env,
         stdout=subprocess.DEVNULL,
@@ -90,9 +90,9 @@ def bridge_url(mock_root):
 
 
 def test_fetch_live_over_wire(bridge_url) -> None:
-    from mainframe_rag.agent import live_state
-    from mainframe_rag.agent.zowe_mcp import HttpZoweMCP, ZoweMCPError
-    from mainframe_rag.config import Settings
+    from rosetta.agent import live_state
+    from rosetta.agent.zowe_mcp import HttpZoweMCP, ZoweMCPError
+    from rosetta.config import Settings
 
     url, _proc = bridge_url
     unauth = httpx2.post(

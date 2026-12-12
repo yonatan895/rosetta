@@ -7,7 +7,7 @@ value; exit 1.
 
 The value reaches the chart as the operator typed it (the night parses it the same way this
 check does); this module rewrites nothing. Stdlib only (`python3 -I` on the bastion): the
-grammar and the allow-list live in src/mainframe_rag/eval/site_arms.py, which the night imports
+grammar and the allow-list live in src/rosetta/eval/site_arms.py, which the night imports
 and this module loads as a file."""
 
 from __future__ import annotations
@@ -27,15 +27,15 @@ except ModuleNotFoundError:
 
 
 def _site_arms() -> object:
-    """src/mainframe_rag/eval/site_arms.py, loaded as a file: the one allow-list of keys an
+    """src/rosetta/eval/site_arms.py, loaded as a file: the one allow-list of keys an
     arm may set, shared with the night (stdlib only; the bastion cannot import the package)."""
     import importlib.util
     from pathlib import Path
 
-    path = Path(__file__).resolve().parents[2] / "src" / "mainframe_rag" / "eval" / "site_arms.py"
+    path = Path(__file__).resolve().parents[2] / "src" / "rosetta" / "eval" / "site_arms.py"
     spec = importlib.util.spec_from_file_location("_site_eval_arms", path)
     if not path.is_file() or spec is None or spec.loader is None:
-        raise ValueError("SITE_EVAL_ARMS cannot be checked: src/mainframe_rag/eval/site_arms.py "
+        raise ValueError("SITE_EVAL_ARMS cannot be checked: src/rosetta/eval/site_arms.py "
                          "is not in this checkout")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

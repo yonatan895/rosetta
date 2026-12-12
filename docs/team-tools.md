@@ -24,7 +24,7 @@ Contract / scope: who may call a team-tool gateway
 Status: implemented with evidence (library and middleware; mounted by the GitLab gateway)
 Identity-team path: (a) token exchange or (b) extra audiences, both configurable
 Source of authority: ADR-0010, ADR-0011; dependency PyJWT[crypto]
-Decision owner: src/mainframe_rag/mcp/tool_auth.py (verify_token, JwksCache, GatewayAuthMiddleware)
+Decision owner: src/rosetta/mcp/tool_auth.py (verify_token, JwksCache, GatewayAuthMiddleware)
 Inputs and identities: the single `Authorization: Bearer` header; the IdP JWKS; GatewayAuthConfig
 Producers -> persisted state -> consumers: IdP token -> in-memory key cache -> gateway tool handlers
 Evidence: tests/test_mcp_tool_auth.py (one test per attack, each killing a mutation)
@@ -142,13 +142,13 @@ claims other than `sub`, headers and request content are never logged.
 Contract / scope: what every team-tool gateway process does around its tools
 Status: implemented with evidence (runtime; gateways below; chart and Open WebUI registration per gateway, each default off: deploy.md#splunk-gateway-deploy, deploy.md#gitlab-gateway-deploy)
 Source of authority: ADR-0010
-Decision owner: src/mainframe_rag/gateways/common.py (create_gateway_app, render_untrusted, UserLimiter, UpstreamClient, load_config)
+Decision owner: src/rosetta/gateways/common.py (create_gateway_app, render_untrusted, UserLimiter, UpstreamClient, load_config)
 Inputs and identities: the verified Principal (caller verification above); GATEWAY_CONFIG_FILE; Secret-fed env vars
 Producers -> persisted state -> consumers: Open WebUI tool call -> in-memory limiter -> tool handler -> backend (read-only) -> framed text to the model
 Evidence: tests/test_mcp_tool_auth.py, section "the shared gateway runtime"
 ```
 
-**Process (TD2).** A gateway is a module, `python -m mainframe_rag.gateways.<name>`,
+**Process (TD2).** A gateway is a module, `python -m rosetta.gateways.<name>`,
 run as its own Deployment on the agent image. It declares `Tool(name, description,
 input_schema, handler)` entries and calls `create_gateway_app(load_config(name),
 tools)`, then `serve(app)` (uvicorn, JSON log at INFO, no access log). The app is
@@ -327,13 +327,13 @@ always mounted.
 Contract / scope: the read-only GitLab gateway process
 Status: implemented with evidence (process, tools and site probe); chart, NetworkPolicy and Open WebUI registration: deploy.md#gitlab-gateway-deploy, default off; site checks pending
 Source of authority: ADR-0010 (TD2, TD3, TD6), ADR-0014 (E4, B1; accepted 2026-12-07)
-Decision owner: src/mainframe_rag/gateways/gitlab.py (build_gateway, check_token_scopes, GitLabTools, GitLabBackend)
+Decision owner: src/rosetta/gateways/gitlab.py (build_gateway, check_token_scopes, GitLabTools, GitLabBackend)
 Inputs and identities: GATEWAY_CONFIG_FILE (backend section below); GITLAB_TOKEN; GITLAB_AUTH_MODE; GITLAB_GATEWAY_BEARER_SECRET (bearer mode)
 Producers -> persisted state -> consumers: Open WebUI tool call -> gateway (no state) -> GitLab REST v4 GET -> framed text to the model
 Evidence: tests/test_gateway_gitlab.py (fake GitLab REST v4 server; any non-GET is a recorded violation)
 ```
 
-**Process.** `python -m mainframe_rag.gateways.gitlab` on the agent image.
+**Process.** `python -m rosetta.gateways.gitlab` on the agent image.
 Start-up reads the configuration and secrets, then checks the team token, then
 serves. It exits 2 on a configuration error (the message names the rule, never a
 value) and 3 when the token check refuses, logging
@@ -514,13 +514,13 @@ it, read-only would be only a client-side filter.
 Contract / scope: the read-only Splunk gateway process, templates only, over the site's Splunk MCP Server
 Status: implemented with evidence (process, client, tools and site probe); chart, NetworkPolicy and Open WebUI registration: deploy.md#splunk-gateway-deploy, default off; site checks pending
 Source of authority: ADR-0010 (TD2, TD3, TD5, TD6, TD7), ADR-0015 (approved by the maintainer 2026-11-25 in session, accepted by merging; bearer mode B2 approved as a named exception)
-Decision owner: src/mainframe_rag/gateways/splunk.py (build_gateway, check_backend, SplunkMcpClient, compose_spl, backend_from_config)
+Decision owner: src/rosetta/gateways/splunk.py (build_gateway, check_backend, SplunkMcpClient, compose_spl, backend_from_config)
 Inputs and identities: GATEWAY_CONFIG_FILE (backend section below); SPLUNK_MCP_TOKEN; SPLUNK_AUTH_MODE; SPLUNK_GATEWAY_BEARER_SECRET (bearer mode); SPLUNK_GATEWAY_AGENT_SECRET and SPLUNK_SMF_NAMES_FILE (the agent's caller, default unset)
 Producers -> persisted state -> consumers: Open WebUI tool call, or the agent's tool-research Splunk search -> gateway (one in-memory MCP session) -> Splunk MCP Server run-query tool -> framed rows to the model; at start-up, the knowledge-object tool's macro definitions -> the macro check (held in memory only for the check)
 Evidence: tests/test_gateway_splunk.py (fake Splunk MCP Server following MCP 2025-06-18; records each request and the exact SPL; any non-POST is a recorded violation)
 ```
 
-**Process.** `python -m mainframe_rag.gateways.splunk` on the agent image.
+**Process.** `python -m rosetta.gateways.splunk` on the agent image.
 Start-up reads the configuration and secrets, checks the backend, then serves.
 It exits 2 on a configuration error (the message names keys and template
 positions, never a value or SPL) and 3 when the backend check refuses, logging
@@ -846,7 +846,7 @@ is never returned. Otherwise rows are read where `result_source` and
 are kept, then the runtime redacts, caps and frames them as untrusted data.
 There is no continuation: a narrower time range or more `rows` reads more.
 
-**Site probe.** `python -m mainframe_rag.gateways.splunk --site-probe
+**Site probe.** `python -m rosetta.gateways.splunk --site-probe
 [--receipt FILE]` (`splunk_probe.py`) uses the gateway's configuration and
 client. It prints a receipt with the shared probe rules (one JSON line per
 check, then a summary; values are booleans, integers and short tokens; exit

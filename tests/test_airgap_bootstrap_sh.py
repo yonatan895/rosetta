@@ -189,7 +189,7 @@ def test_signed_handoff_executes_workflow_with_shipped_model_modes(bundle_dir):
     checkout = gapbox / "qdrant-pdf-rag"
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip() == candidate_sha
     assert (checkout / "dist/MANIFEST.txt").read_text().startswith(f"sha: {candidate_sha}\n")
-    values = yaml.safe_load((checkout / "dist/mainframe-rag-release-values.yaml").read_text())
+    values = yaml.safe_load((checkout / "dist/rosetta-release-values.yaml").read_text())
     assert values["models"]["reasoning"]["model"] == ""
     assert values["models"]["embedding"]["baseUrl"] == "http://vllm:8000/v1"
     assert values["pullSecret"]["name"] == "acceptance-pull"

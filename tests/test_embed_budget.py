@@ -1,5 +1,5 @@
 """Worst-case embedded-string budget for the local embed server (--max-model-len 4096 from
-QWEN3_EMBED_06B in src/mainframe_rag/serve/profiles.py), so the window cannot silently rot when
+QWEN3_EMBED_06B in src/rosetta/serve/profiles.py), so the window cannot silently rot when
 constants change.
 
 Qwen3-Embedding-0.6B measured the worst case (4147 chars) at 2043 tokens, so a 2048 window was
@@ -11,14 +11,14 @@ from pathlib import Path
 
 import pymupdf
 
-from mainframe_rag.ingest.chrome import strip_chrome
-from mainframe_rag.ingest.chunk import (
+from rosetta.ingest.chrome import strip_chrome
+from rosetta.ingest.chunk import (
     SECTION_MAX_CHARS,
     SPLIT_OVERLAP_CHARS,
     make_chunks,
 )
-from mainframe_rag.ingest.embed_text import build_embed_text
-from mainframe_rag.ingest.ibm_pdf import parse_pdf
+from rosetta.ingest.embed_text import build_embed_text
+from rosetta.ingest.ibm_pdf import parse_pdf
 
 EMBED_WINDOW_TOKENS = 4096
 TOKEN_HEADROOM = 512
@@ -96,7 +96,7 @@ def _worst_case_embed_text(tmp_path: Path) -> tuple[str, str]:
 def test_worst_case_embed_text_fits_the_embed_window_budget(tmp_path: Path):
     """The PDF must actually reach the worst body size, else the budget asserts
     pass vacuously. Re-measure with the real tokenizer before raising a bound."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     embed_text, body = _worst_case_embed_text(tmp_path)
     assert SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS <= len(body) <= MAX_BODY_CHARS
@@ -111,8 +111,8 @@ def test_worst_case_embed_text_fits_the_embed_window_budget(tmp_path: Path):
     )
     assert len(with_prefix) <= CHAR_BUDGET
     # Ingest bounds title and heading_path: both at their bound, over the real-corpus body.
-    from mainframe_rag.ingest.chunk import HEADING_PATH_MAX_CHARS
-    from mainframe_rag.ingest.ibm_pdf import TITLE_MAX_CHARS
+    from rosetta.ingest.chunk import HEADING_PATH_MAX_CHARS
+    from rosetta.ingest.ibm_pdf import TITLE_MAX_CHARS
 
     real_body = "b" * max(len(body), int(OBSERVED_MAX_BODY_CHARS * BODY_MARGIN))
     bounded = build_embed_text(

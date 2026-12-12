@@ -6,8 +6,8 @@ import time
 
 import pytest
 
-from mainframe_rag.ingest.chrome import chrome_lines, strip_page
-from mainframe_rag.ingest.classify import classify
+from rosetta.ingest.chrome import chrome_lines, strip_page
+from rosetta.ingest.classify import classify
 
 
 def test_message_families_beyond_classic():
@@ -30,7 +30,7 @@ def test_message_buried_after_explanation():
     assert classify(buried) == "message"
     assert classify("The manual mentions IEA500I in passing among words.") == "narrative"
     # Precision over recall: only the first MESSAGE_SCAN_LINES lines are scanned.
-    from mainframe_rag.ingest.classify import MESSAGE_SCAN_LINES
+    from rosetta.ingest.classify import MESSAGE_SCAN_LINES
 
     deep = "\n".join(f"Filler prose line {i}." for i in range(MESSAGE_SCAN_LINES + 1))
     deep += "\nIEA500I BURIED TOO DEEP"
@@ -149,7 +149,7 @@ def test_chunk_type_vocabulary_is_frozen():
     """No new chunk_type values (AGENTS.md hard boundary)."""
     from typing import get_args
 
-    from mainframe_rag.ingest.classify import ChunkType, classify
+    from rosetta.ingest.classify import ChunkType, classify
 
     assert set(get_args(ChunkType)) == {"message", "syntax", "table", "narrative"}
     samples = [
@@ -172,7 +172,7 @@ _PATTERN_COLUMN = re.compile(r"\S(?:.*\S)?(?:\s{2,}\S)+")
 def test_the_column_decision_reads_every_line_as_the_pattern_it_replaces():
     from itertools import product
 
-    from mainframe_rag.ingest.classify import _COLUMN_RE
+    from rosetta.ingest.classify import _COLUMN_RE
 
     blanks = (" ", "\t", "\N{NO-BREAK SPACE}", "\N{IDEOGRAPHIC SPACE}")
     alphabet = (*blanks, "a", "|")
@@ -194,7 +194,7 @@ def test_the_column_decision_reads_every_line_as_the_pattern_it_replaces():
 def test_a_long_line_without_a_column_gap_is_decided_in_linear_time():
     """The replaced pattern took about ten seconds on these lines; the decision now takes well
     under a millisecond, so the bound leaves a wide margin for a slow or shared host."""
-    from mainframe_rag.ingest.classify import is_table_block
+    from rosetta.ingest.classify import is_table_block
 
     lines = [("a " * 16_384)[:32_768], "-" * 32_768, "x" + " " * 32_766]
     started = time.perf_counter()

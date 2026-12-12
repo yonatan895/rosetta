@@ -252,8 +252,8 @@ def diagnose(root: Path, profile: str = "unit", probe_docker: bool = False,
                 "images.txt", "bm25-weights.sha256"]
     if profile == "deploy":
         required += ["airgap.env.example", "scripts/airgap/common.sh",
-                     "charts/mainframe-rag/Chart.yaml",
-                     "charts/mainframe-rag/values.schema.json"]
+                     "charts/rosetta/Chart.yaml",
+                     "charts/rosetta/values.schema.json"]
     for name in required:
         add("ready" if (root/name).is_file() else "missing prerequisite", name, "tracked input presence",
             f"fix: git checkout -- {name}")

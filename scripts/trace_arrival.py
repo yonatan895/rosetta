@@ -17,7 +17,7 @@ import time
 import httpx2
 
 OPERATION = 'v1.search'
-SERVICE = 'mainframe-rag-agent'
+SERVICE = 'rosetta-agent'
 _TRACE_ID = re.compile(r'[0-9a-f]{32}')
 _NAME = re.compile(r'[A-Za-z0-9._-]{1,128}')
 

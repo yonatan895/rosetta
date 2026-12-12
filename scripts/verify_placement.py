@@ -58,8 +58,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from mainframe_rag.config import Settings, load_settings
-from mainframe_rag.ingest.placement import (
+from rosetta.config import Settings, load_settings
+from rosetta.ingest.placement import (
     PRODUCTION_PEERS,
     SINGLE_NODE_POLICY,
     AliasBinding,

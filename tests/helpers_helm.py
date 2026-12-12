@@ -10,7 +10,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 
-CHART = REPO / "charts" / "mainframe-rag"
+CHART = REPO / "charts" / "rosetta"
 
 IMAGE_SHA = "a" * 40
 
@@ -52,12 +52,12 @@ def base_values() -> dict:
         "replicaCount": 3,
         "images": {
             "agent": {
-                "repository": f"{BASE_ENV['INTERNAL_REGISTRY']}/qdrant-pdf-rag-agent",
+                "repository": f"{BASE_ENV['INTERNAL_REGISTRY']}/rosetta-agent",
                 "tag": IMAGE_SHA,
                 "pullPolicy": "IfNotPresent",
             },
             "ingest": {
-                "repository": f"{BASE_ENV['INTERNAL_REGISTRY']}/qdrant-pdf-rag-ingest",
+                "repository": f"{BASE_ENV['INTERNAL_REGISTRY']}/rosetta-ingest",
                 "tag": IMAGE_SHA,
                 "pullPolicy": "IfNotPresent",
             },

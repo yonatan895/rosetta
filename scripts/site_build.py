@@ -3,7 +3,7 @@
 
 Standard library only: it runs in the docs build environment
 (site-src/reference/requirements.docs.lock.txt), which holds no product
-dependency, and it imports nothing from the mainframe_rag package.
+dependency, and it imports nothing from the rosetta package.
 
     site_build.py build --repo DIR --root DIR --commit SHA --date YYYY-MM-DD
     site_build.py check --root DIR
@@ -13,7 +13,7 @@ repository's own files at build time and are never committed:
 
 - decisions.html from docs/adr/ (number, title, status, one-sentence decision);
 - settings.html from scripts/airgap/operator_keys.py (the operator key registry);
-- api.html from src/mainframe_rag/agent/app.py, read as source with ast
+- api.html from src/rosetta/agent/app.py, read as source with ast
   (the docs build cannot import the application: FastAPI is not installed
   there), cross-checked against tests/fixtures/openapi-chat-body.json;
 - releases.html from docs/release-notes.md;
@@ -46,7 +46,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-REPO_URL = "https://github.com/yonatan895/qdrant-pdf-rag"
+REPO_URL = "https://github.com/yonatan895/rosetta"
 GENERATED = ("decisions.html", "settings.html", "api.html", "releases.html")
 # Pages are listed in reading order; a sub-page names its section.
 NAV = (
@@ -311,7 +311,7 @@ def header(page: str) -> str:
         '<header class="site"><div class="wrap bar">\n'
         '<a class="brand" href="index.html"><svg class="mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">'
         '<rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/>'
-        '<rect x="3" y="16" width="11" height="4" rx="1"/></svg><span>Mainframe RAG</span></a>\n'
+        '<rect x="3" y="16" width="11" height="4" rx="1"/></svg><span>Rosetta</span></a>\n'
         f'<nav class="primary" aria-label="Primary"><ul>{"".join(links)}</ul></nav>\n'
         '<button class="theme" type="button" hidden aria-live="polite">Theme: system</button>\n'
         f"</div>{sub}</header>"
@@ -347,7 +347,7 @@ def page(page_id: str, title: str, description: str, body: str, stamp_html: str)
     return (
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        f"<title>{esc(title)} - Mainframe RAG</title>\n"
+        f"<title>{esc(title)} - Rosetta</title>\n"
         f'<meta name="description" content="{esc(description)}">\n'
         '<meta name="color-scheme" content="light dark">\n'
         '<link rel="stylesheet" href="css/site.css">\n<script src="js/site.js"></script>\n</head>\n'
@@ -683,7 +683,7 @@ def settings_page(repo: Path, commit: str, date: str, stamp_html: str) -> str:
 
 # --------------------------------------------------------------------------- HTTP API
 
-APP = "src/mainframe_rag/agent/app.py"
+APP = "src/rosetta/agent/app.py"
 FIXTURE = "tests/fixtures/openapi-chat-body.json"
 # Routes that answer with a model the handler builds itself (response_model=None).
 BODY_OF = {"/v1/answer": "AnswerResponse", "/v1/chat": "ChatCompletionsResponse",
@@ -809,7 +809,7 @@ def read_api(repo: Path) -> tuple[list[dict], dict[str, tuple[list[Field], str]]
     classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
     imported: dict[str, tuple[str, str]] = {}
     for node in tree.body:
-        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("mainframe_rag."):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("rosetta."):
             for alias in node.names:
                 imported[alias.asname or alias.name] = (node.module, alias.name)
     models: dict[str, tuple[list[Field], str]] = {}

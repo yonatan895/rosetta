@@ -41,7 +41,7 @@ spec:
   template:
     metadata:
       labels: {app: dex}
-      annotations: {mainframe-rag/config-sha256: "@DEX_CONFIG_SHA@"}
+      annotations: {rosetta/config-sha256: "@DEX_CONFIG_SHA@"}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false

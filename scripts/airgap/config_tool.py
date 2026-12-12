@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Operator configuration inspection and static checking: `airgap:config show` and `check`.
 
-Stdlib only (`python3 -I`-safe on the bastion, no `mainframe_rag` imports). Receipt-safe: `show`
+Stdlib only (`python3 -I`-safe on the bastion, no `rosetta` imports). Receipt-safe: `show`
 prints key names, non-secret values, secret-ref names, `<redacted>` and provenance, never secret
 contents; `check` emits fixed messages naming keys and rules, never operator or secret values."""
 

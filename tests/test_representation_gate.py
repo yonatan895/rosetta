@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.completion import completion_collection_name
-from mainframe_rag.ingest.representation import (
+from rosetta.config import Settings
+from rosetta.ingest.completion import completion_collection_name
+from rosetta.ingest.representation import (
     _MANIFEST_KEY_PREFIX,
     COMPATIBLE,
     RECORD_ONLY_DRIFT,
@@ -30,7 +30,7 @@ from mainframe_rag.ingest.representation import (
     serving_outcome,
     write_manifest,
 )
-from mainframe_rag.ingest.rules_version import extraction_rules_version
+from rosetta.ingest.rules_version import extraction_rules_version
 from tests.fakes import ServingManifestQdrant, manifest_envelope
 from tests.helpers_ingest_local import PointStore
 
@@ -95,7 +95,7 @@ _REEMBED_DRIFT = {
 
 
 def test_every_reembed_field_has_a_drift_witness():
-    from mainframe_rag.ingest.representation import REEMBED_FIELDS
+    from rosetta.ingest.representation import REEMBED_FIELDS
 
     assert set(_REEMBED_DRIFT) == set(REEMBED_FIELDS)
 

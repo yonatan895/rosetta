@@ -9,11 +9,11 @@ import math
 import pytest
 from qdrant_client import models
 
-from mainframe_rag.ingest import dense_reuse
-from mainframe_rag.ingest.completion import completion_collection_for
-from mainframe_rag.ingest.embed import HashEmbedder, hash_dense_embed
-from mainframe_rag.ingest.embed_text import build_embed_text, dense_input_sha256
-from mainframe_rag.ingest.representation import write_manifest
+from rosetta.ingest import dense_reuse
+from rosetta.ingest.completion import completion_collection_for
+from rosetta.ingest.embed import HashEmbedder, hash_dense_embed
+from rosetta.ingest.embed_text import build_embed_text, dense_input_sha256
+from rosetta.ingest.representation import write_manifest
 from tests.helpers_ingest_local import PointStore
 from tests.helpers_ingest_local import settings as _settings
 

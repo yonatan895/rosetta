@@ -1409,7 +1409,7 @@ def test_access_token_time_rules_mirror_the_gateway_leeway(code, claims):
 def test_access_token_leeway_is_the_gateway_default():
     import dataclasses
 
-    from mainframe_rag.mcp.tool_auth import GatewayAuthConfig
+    from rosetta.mcp.tool_auth import GatewayAuthConfig
 
     (field,) = [f for f in dataclasses.fields(GatewayAuthConfig) if f.name == "leeway_s"]
     assert chk.GATEWAY_LEEWAY_S == field.default == 30.0

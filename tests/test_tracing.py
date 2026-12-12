@@ -18,14 +18,14 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from starlette.datastructures import Headers
 
-from mainframe_rag import tracing as tracing_mod
-from mainframe_rag.agent import answer_core as answer_core_mod
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.config import Settings
-from mainframe_rag.logs import JsonFormatter
-from mainframe_rag.ports import AsyncReaderAdapter, ChatResult, TokenUsage
-from mainframe_rag.retrieve import query as query_mod
-from mainframe_rag.retrieve.query import async_search, search
+from rosetta import tracing as tracing_mod
+from rosetta.agent import answer_core as answer_core_mod
+from rosetta.agent import app as app_mod
+from rosetta.config import Settings
+from rosetta.logs import JsonFormatter
+from rosetta.ports import AsyncReaderAdapter, ChatResult, TokenUsage
+from rosetta.retrieve import query as query_mod
+from rosetta.retrieve.query import async_search, search
 from tests.conftest import FakeEmbedder, FakeQdrant, MockReranker, _point
 from tests.helpers_agent_local import agent_client, agent_hit
 from tests.test_metrics import _hermetic_instruments, _OutcomeLLM, _points
@@ -806,7 +806,7 @@ def test_setup_tracing_resource_identity_and_service_name_precedence(monkeypatch
     monkeypatch.setenv("OTEL_DEPLOYMENT_ENVIRONMENT", "lab")
     tracing_mod.setup_tracing("http://collector.internal:4318")
     attrs = dict(tracing_mod._provider.resource.attributes)
-    assert attrs["service.name"] == tracing_mod.DEFAULT_SERVICE_NAME == "mainframe-rag-agent"
+    assert attrs["service.name"] == tracing_mod.DEFAULT_SERVICE_NAME == "rosetta-agent"
     assert attrs["service.version"] == "abc123def456"
     assert attrs["deployment.environment"] == "lab"
     assert all(v != "" for v in attrs.values() if isinstance(v, str))
@@ -990,7 +990,7 @@ def test_unhandled_error_handler_marks_current_span():
     test_retrieval_failure_marks_span_error."""
     from types import SimpleNamespace
 
-    from mainframe_rag.agent.app import _span_error, unhandled_error_handler
+    from rosetta.agent.app import _span_error, unhandled_error_handler
 
     provider, _exporter = _provider()
     with provider.get_tracer("t").start_as_current_span("root") as span:
@@ -1354,7 +1354,7 @@ def test_upstream_trace_join_or_root(client, endpoint, span_name, join):
 
 
 def test_bearer_headers_carry_traceparent_only_inside_span_and_trim_key():
-    from mainframe_rag.config import bearer_auth_headers
+    from rosetta.config import bearer_auth_headers
 
     provider, _ = _provider()
     tracer = provider.get_tracer("test")
@@ -1390,7 +1390,7 @@ def test_search_root_covers_length_rejection(client):
 def test_serving_refusal_marks_server_span(client, monkeypatch):
     """A 5xx-class gate failure marks the SERVER span; the
     error handler still records the single terminal observation."""
-    from mainframe_rag.agent.app import AppError
+    from rosetta.agent.app import AppError
 
     async def refused():
         raise AppError(503, "representation_unavailable", "unavailable")
@@ -1411,7 +1411,7 @@ def test_final_logs_join_the_trace(client):
     import io
     import logging
 
-    from mainframe_rag.logs import JsonFormatter
+    from rosetta.logs import JsonFormatter
 
     c, exporter = client
     stream = io.StringIO()
@@ -1447,7 +1447,7 @@ def test_final_logs_join_the_trace(client):
 def test_lifespan_cycle_rebinds_without_duplicates(monkeypatch):
     """Shutdown clears the provider; a re-setup rebinds module tracers so spans
     keep flowing; a repeat setup without shutdown reuses the provider."""
-    import mainframe_rag.agent.live_state as live_state_mod
+    import rosetta.agent.live_state as live_state_mod
 
     saved = {
         mod: mod.tracer

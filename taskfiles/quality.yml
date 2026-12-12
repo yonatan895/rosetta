@@ -61,7 +61,7 @@ tasks:
   coverage:
     desc: Advisory branch coverage of the unit selection, reports outside the repo (#587)
     summary: |
-      Measures branch coverage of `mainframe_rag` while running the same
+      Measures branch coverage of `rosetta` while running the same
       selection as `task qa:unit`: default `tests -q` (pyproject addopts
       deselect integration); `task qa:coverage -- tests/test_config.py -q`
       replaces it once (trusted developer input, shell word-splitting applies).

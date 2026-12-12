@@ -17,7 +17,7 @@
     use, an empty Title, a Title containing a comma or a page mark, a stem that
     is not a usable doc id, and an IBM form number in the text (within the
     first four pages ingest takes it as the doc id). These are early warnings:
-    run `python -m mainframe_rag.tools.text_to_pdf check` on the PDFs before
+    run `python -m rosetta.tools.text_to_pdf check` on the PDFs before
     placing them in the corpus; it applies ingest's own rules. Exit codes: 0
     all converted, 1 some files failed or were skipped, 3 Word is not available.
 
@@ -44,7 +44,7 @@ $wdAlertsNone = 0
 $wdFindStop = 0
 # WdBuiltinStyle ids for Heading 1-3: language-independent, unlike style names.
 $HeadingStyleIds = @(-2, -3, -4)
-# Early warnings only: `python -m mainframe_rag.tools.text_to_pdf check` on the
+# Early warnings only: `python -m rosetta.tools.text_to_pdf check` on the
 # PDFs applies ingest's own rules and is the gate before the corpus.
 $StemPattern = '^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+$'
 $PageMarkPattern = '\b[Pp]{1,2}\.'

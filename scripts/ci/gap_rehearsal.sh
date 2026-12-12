@@ -25,7 +25,7 @@ set -eu
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 CHECKS="$SCRIPT_DIR/gap_rehearsal_checks.py"
 KUBECTL="${KUBECTL:-kubectl}"
-MARKER_FILE=src/mainframe_rag/agent/app.py
+MARKER_FILE=src/rosetta/agent/app.py
 LOCK_FILE=requirements.lock.txt
 # The fork's ledger wants an issue reference per patch; the throwaway fork has one issue.
 FORK_ISSUE='GL#1'

@@ -348,8 +348,8 @@ def test_pack_success_builds_verified_tarball(pack_tree):
     # MANIFEST pins this SHA, the images that were "pulled", and their digests.
     manifest = (dist / "MANIFEST.txt").read_text()
     assert f"sha: {head}" in manifest
-    assert f"ghcr.io/pack-test/qdrant-pdf-rag-ingest:{head}" in manifest
-    assert f"ghcr.io/pack-test/qdrant-pdf-rag-agent:{head}" in manifest
+    assert f"ghcr.io/pack-test/rosetta-ingest:{head}" in manifest
+    assert f"ghcr.io/pack-test/rosetta-agent:{head}" in manifest
     images = write_pack_images(tmp_path)  # same deterministic fixture bytes the stub copied
     # Archive (platform manifest) digests and config digests read from each OCI
     # layout, not the images.txt list pins the images were pulled by.
@@ -526,7 +526,7 @@ def test_pack_bundles_openwebui_once_digest_recorded(pack_tree):
     assert "Open WebUI pin is sha256:PENDING" not in r.stdout
     dist = tmp_path / "dist"
     assert (dist / "openwebui-image.tar").is_file()
-    ref = f"ghcr.io/yonatan895/qdrant-pdf-rag-openwebui@{pin}"
+    ref = f"ghcr.io/yonatan895/rosetta-openwebui@{pin}"
     assert f"docker://{ref}" in skopeo_log.read_text().splitlines()
     manifest = (dist / "MANIFEST.txt").read_text()
     images = write_pack_images(tmp_path)  # same deterministic fixture bytes the stub copied
@@ -574,7 +574,7 @@ def test_openwebui_base_and_derived_pin_needles_are_disjoint(pack_tree):
     images = tmp_path / "images.txt"
     text = images.read_text()
     base = "ghcr.io/open-webui/open-webui:v0.13.4-slim"
-    derived = "ghcr.io/yonatan895/qdrant-pdf-rag-openwebui:v0.13.4-slim"
+    derived = "ghcr.io/yonatan895/rosetta-openwebui:v0.13.4-slim"
     assert re.search(rf"^{re.escape(base)}\s+sha256:0c4439e7[0-9a-f]{{56}}$", text, re.MULTILINE)
     assert re.search(rf"^{re.escape(derived)}\s+sha256:PENDING$", text, re.MULTILINE)
     text = re.sub(rf"^({re.escape(base)})\s+\S+$", r"\1 sha256:" + "1" * 64, text, flags=re.MULTILINE)
@@ -582,8 +582,8 @@ def test_openwebui_base_and_derived_pin_needles_are_disjoint(pack_tree):
     probe = tmp_path / "scripts" / "airgap" / "pin-probe.sh"
     probe.write_text('. "$(dirname -- "$0")/common.sh"\n'
                      "pin_from_images_txt open-webui:v0.13.4-slim\n"
-                     "pin_from_images_txt qdrant-pdf-rag-openwebui\n"
-                     "if pin_recorded qdrant-pdf-rag-openwebui; then echo derived-recorded; else echo derived-pending; fi\n"
+                     "pin_from_images_txt rosetta-openwebui\n"
+                     "if pin_recorded rosetta-openwebui; then echo derived-recorded; else echo derived-pending; fi\n"
                      "pin_from_images_txt qdrant\n")
     r = subprocess.run(["sh", str(probe)], cwd=tmp_path, capture_output=True, text=True,
                        env={"PATH": "/usr/bin:/bin"}, check=False)
@@ -800,7 +800,7 @@ def test_openwebui_product_image_is_the_pinned_upstream_plus_one_ownership_layer
     assert not re.search(r"\b(pip|npm|apt|apt-get|apk|curl|wget|dnf|microdnf)\b", runs)
     assert [parts[1].strip() for parts in instructions if parts[0] == "USER"][-1] == "1000:0"
     # The derived pin is named for the product repository and the same upstream tag.
-    derived = next(k for k in pins if k.startswith("ghcr.io/yonatan895/qdrant-pdf-rag-openwebui:"))
+    derived = next(k for k in pins if k.startswith("ghcr.io/yonatan895/rosetta-openwebui:"))
     assert derived.partition(":")[2] == upstream.partition(":")[2]
 
 

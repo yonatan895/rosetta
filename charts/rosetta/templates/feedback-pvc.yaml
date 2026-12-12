@@ -1,0 +1,23 @@
+{{- /*
+Feedback claim (ADR-0005). Standalone, not volumeClaimTemplates: those are
+immutable (a resize fails helm upgrade) and escape the ownership preflight.
+Kept: retiring the feature means an explicit `oc delete pvc rag-feedback-data`.
+*/ -}}
+{{- if include "rosetta.feedbackEnabled" . }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rag-feedback-data
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app: rag-feedback
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: {{ .Values.storage.className }}
+  resources:
+    requests:
+      storage: {{ .Values.feedback.storageSize | quote }}
+{{- end }}

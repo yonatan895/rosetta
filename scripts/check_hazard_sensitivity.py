@@ -27,7 +27,7 @@ CATALOGUE = 'tests/hazards/critical.json'
 # root it had when they were approved; a target under that root resolves to the package's
 # directory. The two are equal until the package moves.
 CATALOGUE_SOURCE_ROOT = 'src/mainframe_rag/'
-PACKAGE_SOURCE_ROOT = 'src/mainframe_rag/'
+PACKAGE_SOURCE_ROOT = 'src/rosetta/'
 
 
 class HazardError(ValueError):

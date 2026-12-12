@@ -62,12 +62,12 @@ SIGNING_ENTRY_POINTS = (
 # Every tracked file those entry points source, run, import or read by name. Regenerate:
 # python3 -m tests.helpers_signing_closure (upstream checkout).
 SIGNING_CLOSURE = (
-    '.dockerignore', 'LICENSE', 'airgap.env.example', 'charts/mainframe-rag/files/openwebui/docs_pipe.py',
-    'charts/mainframe-rag/files/openwebui/prompts.json',
-    'charts/mainframe-rag/files/openwebui/provision_pipe.py',
-    'charts/mainframe-rag/files/openwebui/provision_prompts.py',
-    'charts/mainframe-rag/files/openwebui/rating_action.py',
-    'charts/mainframe-rag/values.yaml', 'deploy/workspace/bastion.template.yaml', 'docs/adr/0009-gap-fork.md',
+    '.dockerignore', 'LICENSE', 'airgap.env.example', 'charts/rosetta/files/openwebui/docs_pipe.py',
+    'charts/rosetta/files/openwebui/prompts.json',
+    'charts/rosetta/files/openwebui/provision_pipe.py',
+    'charts/rosetta/files/openwebui/provision_prompts.py',
+    'charts/rosetta/files/openwebui/rating_action.py',
+    'charts/rosetta/values.yaml', 'deploy/workspace/bastion.template.yaml', 'docs/adr/0009-gap-fork.md',
     'docs/runbooks/agents-vm-windows.md', 'docs/runbooks/devkit-windows.md', 'images.txt', 'images/Containerfile.devkit',
     'images/Containerfile.devkit-rpms', 'images/devkit-packages.txt', 'images/devkit-rpms-pin.txt',
     'images/devkit/agents/ast-grep-pin.txt', 'images/devkit/agents/fd-pin.txt',

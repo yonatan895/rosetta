@@ -48,14 +48,14 @@ def test_it_execs_the_module_in_the_agent_pod_once_and_keeps_its_receipt_and_exi
     assert result.returncode == 1, result.stderr
     assert result.stdout == '{"probe":"tools","check":"tools.summary","status":"fail"}\n'
     assert _calls(tree) == [["-n", NS, "exec", "deploy/rag-agent", "-c", "agent", "--", "python3",
-                             "-m", "mainframe_rag.eval.tool_qualification", "--tools",
+                             "-m", "rosetta.eval.tool_qualification", "--tools",
                              "dataset_read", "--repeats", "5", "--calibration"]]
 
 
 def test_it_passes_every_qualified_tool_through_once_and_its_usage_names_each(tree):
     """The wrapper's case list and usage copy the tools the agent lets an operator list
     (config.TOOL_RESEARCH_QUALIFIED_TOOLS): a tool added there fails here until the wrapper takes it."""
-    from mainframe_rag.config import TOOL_RESEARCH_QUALIFIED_TOOLS
+    from rosetta.config import TOOL_RESEARCH_QUALIFIED_TOOLS
 
     tools = ",".join(reversed(TOOL_RESEARCH_QUALIFIED_TOOLS))
     assert _run(tree, "--tools", tools).returncode == 0

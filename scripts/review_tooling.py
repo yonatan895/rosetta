@@ -47,7 +47,7 @@ def _rule_module_paths() -> list[str]:
     tuple `_RULE_MODULES` without importing the package (this script runs
     before any install). A module added there selects eval_retrieval (#588)."""
     root = pathlib.Path(__file__).resolve().parent.parent
-    tree = ast.parse((root / "src/mainframe_rag/ingest/rules_version.py").read_text(encoding="utf-8"))
+    tree = ast.parse((root / "src/rosetta/ingest/rules_version.py").read_text(encoding="utf-8"))
     for node in tree.body:
         targets: list[ast.expr]
         value: ast.expr | None
@@ -58,7 +58,7 @@ def _rule_module_paths() -> list[str]:
         else:
             continue
         if value is not None and any(getattr(t, "id", "") == "_RULE_MODULES" for t in targets):
-            return ["src/mainframe_rag/" + rel for rel in ast.literal_eval(value)]
+            return ["src/rosetta/" + rel for rel in ast.literal_eval(value)]
     raise RuntimeError("_RULE_MODULES not found in rules_version.py")
 
 
@@ -67,7 +67,7 @@ RULE_MODULE_PATHS = _rule_module_paths()
 TOOLING_PATTERNS = [
     ".agents/qdrant-skills-provenance.md",
     "scripts/**",
-    "src/mainframe_rag/eval/**",
+    "src/rosetta/eval/**",
     "benchmarks/**",
     "tests/test_agent_context.py",
     "tests/test_agent_doctor.py",
@@ -125,8 +125,8 @@ TEST_PATTERNS = [
 ]
 
 STORAGE_PATTERNS = [
-    "src/mainframe_rag/ingest/**",
-    "src/mainframe_rag/retrieve/**",
+    "src/rosetta/ingest/**",
+    "src/rosetta/retrieve/**",
     "scripts/qdrant_*.py",
     "scripts/fetch_bm25_weights.py",
     "bm25-weights.sha256",
@@ -140,10 +140,10 @@ STORAGE_PATTERNS = [
 ]
 
 HTTP_PATTERNS = [
-    "src/mainframe_rag/agent/**",
-    "src/mainframe_rag/ui/**",
-    "src/mainframe_rag/mcp/**",
-    "src/mainframe_rag/serve/**",
+    "src/rosetta/agent/**",
+    "src/rosetta/ui/**",
+    "src/rosetta/mcp/**",
+    "src/rosetta/serve/**",
     "scripts/mock_vllm.py",
     "tests/test_agent_api.py",
     "tests/test_agent_app.py",
@@ -154,7 +154,7 @@ HTTP_PATTERNS = [
 ]
 
 TRACING_PATTERNS = [
-    "src/mainframe_rag/tracing.py",
+    "src/rosetta/tracing.py",
     "scripts/run_local_openobserve.sh",
     "tests/test_tracing*.py",
 ]
@@ -177,7 +177,7 @@ SIMULATION_TEST_INPUTS = [
     "tests/helpers_publication_lifecycle.py",
     "tests/helpers_builder.py",
     "tests/test_openwebui_proxy_nginx.py",
-    "charts/mainframe-rag/files/openwebui/proxy.nginx.conf",
+    "charts/rosetta/files/openwebui/proxy.nginx.conf",
 ]
 SHARED_TEST_INPUTS = {"tests/conftest.py", "tests/fakes.py", "tests/ci_shard.py", "tests/__init__.py"}
 
@@ -953,7 +953,7 @@ def required_lanes(manifest: dict[str, Any]) -> set[str]:
     # Evaluation is tooling regardless of its package location (#508).
     # Exercise its real retrieval consumers as well as unit scoring tests;
     # these synthetic lanes do not substitute for production semantic checks.
-    if any(_match_any(path, ["src/mainframe_rag/eval/**", "scripts/eval_retrieval.py"])
+    if any(_match_any(path, ["src/rosetta/eval/**", "scripts/eval_retrieval.py"])
            and not path.replace("\\", "/").endswith((".md", ".markdown")) for path in paths):
         required_lanes.update({"simulation", "gate_l1"})
     if any(_match_any(path, ["Taskfile.yml", "taskfiles/**", "scripts/tools/**", "requirements*.txt",
@@ -966,9 +966,9 @@ def required_lanes(manifest: dict[str, Any]) -> set[str]:
         required_lanes.add("agent_probes")
     if (profile_name == ProfileName.FULL.value and (not paths or
             any(category in matched_cats for category in ("unclassified", "unclassified_empty")))) or any(
-            _match_any(path, ["src/mainframe_rag/retrieve/**", "src/mainframe_rag/ingest/embed.py",
-                              "src/mainframe_rag/ingest/context.py",
-                              "src/mainframe_rag/ingest/representation.py", "src/mainframe_rag/ingest/rules_version.py",
+            _match_any(path, ["src/rosetta/retrieve/**", "src/rosetta/ingest/embed.py",
+                              "src/rosetta/ingest/context.py",
+                              "src/rosetta/ingest/representation.py", "src/rosetta/ingest/rules_version.py",
                               *RULE_MODULE_PATHS])
             for path in paths):
         required_lanes.add("eval_retrieval")

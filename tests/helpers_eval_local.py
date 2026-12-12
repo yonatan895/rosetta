@@ -13,8 +13,8 @@ from typing import Any
 import pytest
 from qdrant_client import models
 
-from mainframe_rag.config import Settings
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.config import Settings
+from rosetta.retrieve.query import SearchHit
 
 
 def eval_settings(**overrides: Any) -> Settings:

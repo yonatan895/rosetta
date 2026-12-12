@@ -118,7 +118,7 @@ resolve_qdrant_release_inputs
 # Serving is read-only, ingest owns mutation. Source-level gate (no cluster);
 # deploy.sh/ingest.sh re-check the rendered manifests.
 # The agent container's env list (the Deployment and the site-evaluation CronJob include it).
-AGENT_TEMPLATE=charts/mainframe-rag/templates/_agent-env.tpl
+AGENT_TEMPLATE=charts/rosetta/templates/_agent-env.tpl
 _agent_block=$(grep -A8 -- "- name: QDRANT_API_KEY" "$AGENT_TEMPLATE" || true)
 printf '%s\n' "$_agent_block" | grep -Eq '^[[:space:]]*key: read-only-api-key$' || \
     die "prod agent template must wire QDRANT_API_KEY to read-only-api-key (issue #366)"
@@ -126,7 +126,7 @@ if printf '%s\n' "$_agent_block" | grep -Eq '^[[:space:]]*key: api-key$'; then
     die "prod agent template wires QDRANT_API_KEY to the full-access key (issue #366)"
 fi
 unset _agent_block
-INGEST_TEMPLATE=charts/mainframe-rag/templates/ingest-job.yaml
+INGEST_TEMPLATE=charts/rosetta/templates/ingest-job.yaml
 _ingest_block=$(grep -A8 -- "- name: QDRANT_API_KEY" "$INGEST_TEMPLATE" || true)
 printf '%s\n' "$_ingest_block" | grep -Eq '^[[:space:]]*key: api-key$' || \
     die "ingest template must wire QDRANT_API_KEY to api-key (ingest owns corpus mutation)"
@@ -150,7 +150,7 @@ run_deploy_preflight() {
     # run always reads the namespace service CA.
     if [ "${AIRGAP_DRYRUN:-0}" = "1" ] && [ -z "${ROUTE_DESTINATION_CA_FILE:-}" ] &&
         [ "$OPENWEBUI_ENABLED" = "true" ]; then
-        ROUTE_DESTINATION_CA_FILE=charts/mainframe-rag/ci/openwebui-route-ca.pem
+        ROUTE_DESTINATION_CA_FILE=charts/rosetta/ci/openwebui-route-ca.pem
         echo "    [dryrun] Route rendering uses the stand-in CA $ROUTE_DESTINATION_CA_FILE; the live run reads the namespace service CA"
     fi
     preflight_render "$PREFLIGHT_DIR"

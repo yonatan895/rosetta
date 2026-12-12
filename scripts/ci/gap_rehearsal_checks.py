@@ -51,9 +51,9 @@ class CheckFailed(Exception):
 
 # The agent already serves this string as info.version of GET /openapi.json, so the rehearsal
 # needs no product endpoint. Exactly one such line must exist; anything else fails closed.
-MARKER_FILE = "src/mainframe_rag/agent/app.py"
+MARKER_FILE = "src/rosetta/agent/app.py"
 MARKER_LINE = re.compile(
-    r'^app = FastAPI\(title="mainframe-rag agent", version="(?P<version>[0-9A-Za-z.]+)", lifespan=lifespan\)$',
+    r'^app = FastAPI\(title="rosetta agent", version="(?P<version>[0-9A-Za-z.]+)", lifespan=lifespan\)$',
     re.MULTILINE,
 )
 NONCE = re.compile(r"[0-9a-f]{12}")

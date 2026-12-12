@@ -15,11 +15,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from mainframe_rag.eval import datasets as ds
-from mainframe_rag.eval import gold_candidates as gc
-from mainframe_rag.eval import retrieval as ret
-from mainframe_rag.eval import spot_check as sc
-from mainframe_rag.retrieve.query import _to_hit
+from rosetta.eval import datasets as ds
+from rosetta.eval import gold_candidates as gc
+from rosetta.eval import retrieval as ret
+from rosetta.eval import spot_check as sc
+from rosetta.retrieve.query import _to_hit
 from tests.test_gold_candidates import (
     PASSAGE_MARK,
     QUESTION_MARK,

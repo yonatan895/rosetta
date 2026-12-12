@@ -23,14 +23,14 @@ import yaml
 from pydantic import ValidationError
 from scripts.airgap import config_tool, operator_keys, tunables
 
-from mainframe_rag.config import Settings
+from rosetta.config import Settings
 from tests.helpers_airgap import make_bin_tree, system_path
 
 REPO = Path(__file__).resolve().parent.parent
-CHART = REPO / "charts" / "mainframe-rag"
+CHART = REPO / "charts" / "rosetta"
 AIRGAP = REPO / "scripts" / "airgap"
 BASE = {
-    "IMAGE_SHA": "a" * 40, "INTERNAL_REGISTRY": "registry.example.internal/mainframe-rag",
+    "IMAGE_SHA": "a" * 40, "INTERNAL_REGISTRY": "registry.example.internal/rosetta",
     "NAMESPACE": "mainframe-rag", "STORAGE_CLASS": "block", "CORPUS_PVC": "corpus", "EMBED_MODEL": "m",
     "DENSE_DIM": "768", "EMBED_MODEL_REVISION": "rev-1", "EMBED_BASE_URL": "http://embed.example.invalid/v1",
     "OPENWEBUI_ENABLED": "false", "QDRANT_SHARD_NUMBER": "6", "QDRANT_REPLICATION_FACTOR": "3",
@@ -211,9 +211,9 @@ def test_the_registry_is_well_formed():
         text = path.read_text(encoding="utf-8")
         assert not [name for name in NAMES if f"name: {name}\n" in text], path.name
         pods = [pod for pod, (template, _) in POD_TEMPLATES.items() if template == path.name]
-        assert text.count('include "mainframe-rag.tunablesEnv"') == len(pods), path.name
+        assert text.count('include "rosetta.tunablesEnv"') == len(pods), path.name
         for pod in pods:
-            assert f'include "mainframe-rag.tunablesEnv" (dict "pod" "{pod}" "ctx" $)' in text
+            assert f'include "rosetta.tunablesEnv" (dict "pod" "{pod}" "ctx" $)' in text
 
 
 @ENTRIES
@@ -560,7 +560,7 @@ def test_the_runner_wrapper_refuses_a_tunable_given_as_a_task_variable(tmp_path)
 
 
 def test_write_regenerates_what_an_entry_owns_and_check_fails_on_drift(tmp_path):
-    for relative in ("scripts/airgap/common.sh", "airgap.env.example", "charts/mainframe-rag/values.schema.json",
+    for relative in ("scripts/airgap/common.sh", "airgap.env.example", "charts/rosetta/values.schema.json",
                      "taskfiles/airgap.yml", "tests/fixtures/extension-surface.json"):
         (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / relative, tmp_path / relative)
@@ -569,7 +569,7 @@ def test_write_regenerates_what_an_entry_owns_and_check_fails_on_drift(tmp_path)
     operator_keys.write_generated(tmp_path)
     assert {path: path.read_bytes() for path in before} == before, "the committed regions are not what --write gives"
     example = tmp_path / "airgap.env.example"
-    schema = tmp_path / "charts/mainframe-rag/values.schema.json"
+    schema = tmp_path / "charts/rosetta/values.schema.json"
     entry = next(item for item in tunables.TUNABLES if is_number(item))
     example.write_text(example.read_text(encoding="utf-8").replace(
         f"# {entry.name}=", f"# {entry.name}=9", 1), encoding="utf-8")
@@ -596,7 +596,7 @@ def test_write_regenerates_what_an_entry_owns_and_check_fails_on_drift(tmp_path)
 def test_the_zos_read_timeout_never_goes_below_the_bridges_copy():
     """The bridge keeps its own copy of the agent's call timeout and holds its spool stream
     time below it, so the operator range starts at that copy: the key may only raise it."""
-    from mainframe_rag.mcp import bridge
+    from rosetta.mcp import bridge
 
     entry = tunables.BY_NAME["ZOWE_MCP_TIMEOUT_S"]
     assert entry.minimum == entry.default == bridge.AGENT_CALL_TIMEOUT_DEFAULT_S

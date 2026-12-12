@@ -7,7 +7,7 @@ import threading
 import httpx2
 import pytest
 
-from mainframe_rag.agent.tokenizer import (
+from rosetta.agent.tokenizer import (
     TOKENIZE_REFUSED_RETRY_AFTER_S,
     TOKENIZE_RETRY_AFTER_S,
     CompletionUsageTokenizer,
@@ -16,8 +16,8 @@ from mainframe_rag.agent.tokenizer import (
     build_tokenizer,
     estimate_tokens,
 )
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import ChatMessage
+from rosetta.config import Settings
+from rosetta.ports import ChatMessage
 from tests.fakes import TokenizerPostFake
 
 
@@ -488,7 +488,7 @@ def test_effort_specific_count_failure_still_pins_unverified_estimation():
 def test_chat_token_count_renders_the_generations_template_arguments(transport, extra, effort, expected):
     """The count and the generation come from one ModelRequestArgs,
     so the generation's own chat_template_kwargs is the independent oracle."""
-    from mainframe_rag.agent.answer import _chat_body
+    from rosetta.agent.answer import _chat_body
 
     settings = Settings(_env_file=None, llm_base_url="http://synthetic/v1", llm_model_reasoning="reasoning",
                         llm_extra_body=json.dumps(extra), llm_effort_transport=transport)
@@ -710,7 +710,7 @@ def test_build_tokenizer_selects_the_configured_source_without_traffic(source, e
 def test_default_source_is_auto_with_estimator_fallback():
     """The default build runs auto's startup check exactly as an explicit
     `auto` does; without a reasoning model every source is the estimator."""
-    from mainframe_rag.agent.tokenizer import AutoTokenizer
+    from rosetta.agent.tokenizer import AutoTokenizer
 
     assert Settings(_env_file=None).llm_token_count_source == "auto"
     seen = []
@@ -884,7 +884,7 @@ _OVER_WINDOW_400_BODIES = {
 def test_completion_usage_over_window_400_does_not_open_cooldown(shape, source, caplog):
     """The over-window count clears this thread's prior confirmation and leaks
     no upstream text; the next ordinary count confirms with no clock advance."""
-    from mainframe_rag.agent.tokenizer import PromptWindowExceededError
+    from rosetta.agent.tokenizer import PromptWindowExceededError
 
     clock = _Clock()
     body = _OVER_WINDOW_400_BODIES[shape]
@@ -966,7 +966,7 @@ def test_non_window_4xx_and_auth_refusals_keep_600s_cooldown(reply):
 def test_over_window_400_on_probe_clears_expired_cooldown_for_trimmed_retry():
     """An over-window 400 proves the endpoint alive: the trimmed retry verifies at once instead
     of falling back for 60 s."""
-    from mainframe_rag.agent.tokenizer import PromptWindowExceededError
+    from rosetta.agent.tokenizer import PromptWindowExceededError
 
     clock = _Clock()
     replies = [

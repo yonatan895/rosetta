@@ -11,12 +11,12 @@ import traceback
 
 import pytest
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.representation import (
+from rosetta.config import Settings
+from rosetta.ingest.representation import (
     read_manifest_record_async,
     resolve_serving_generation,
 )
-from mainframe_rag.ingest.rules_version import extraction_rules_version
+from rosetta.ingest.rules_version import extraction_rules_version
 from tests.fakes import AliasQdrant, manifest_envelope
 
 RULES = extraction_rules_version()
@@ -116,7 +116,7 @@ async def test_async_manifest_read_missing_collection_is_absent_without_retrieve
 
 @pytest.mark.anyio
 async def test_gate_caches_within_ttl_and_revalidates(monkeypatch):
-    import mainframe_rag.agent.serving as serving_mod
+    import rosetta.agent.serving as serving_mod
 
     clock = {"t": 1000.0}
     monkeypatch.setattr(serving_mod.time, "monotonic", lambda: clock["t"])
@@ -148,7 +148,7 @@ async def test_gate_caches_within_ttl_and_revalidates(monkeypatch):
 
 @pytest.mark.anyio
 async def test_gate_zero_ttl_validates_every_request_and_caches_refusals(monkeypatch):
-    import mainframe_rag.agent.serving as serving_mod
+    import rosetta.agent.serving as serving_mod
 
     calls: list[int] = []
 
@@ -168,7 +168,7 @@ async def test_gate_zero_ttl_validates_every_request_and_caches_refusals(monkeyp
 def _faulting_gate(monkeypatch, *, ttl_s: float = 120.0):
     """The resolution seam raises while `probe["state"]["faulty"]`; the clock is frozen, so
     the probe count is the only witness of what the gate did."""
-    import mainframe_rag.agent.serving as serving_mod
+    import rosetta.agent.serving as serving_mod
 
     calls: list[int] = []
     clock = {"t": 1000.0}
@@ -307,7 +307,7 @@ def _published_store(s, *, fault=None, physical_suffix="__genfault"):
 
 
 def _frozen_gate(monkeypatch, ttl_s: float):
-    import mainframe_rag.agent.serving as serving_mod
+    import rosetta.agent.serving as serving_mod
 
     monkeypatch.setattr(serving_mod.time, "monotonic", lambda: 1000.0)
     return serving_mod.ServingGate(ttl_s=ttl_s)
@@ -479,7 +479,7 @@ async def test_serving_requires_full_published_build_pair(damage, direct, schema
     elif damage == "redirect-control":
         qd.aliases[control_alias] = "wrong__completions"
     configured = s.model_copy(update={"qdrant_collection": physical}) if direct else s
-    from mainframe_rag.agent.serving import ServingGate
+    from rosetta.agent.serving import ServingGate
 
     generation = await ServingGate(ttl_s=0).generation(qd, configured, RULES)
     assert generation.physical == physical
@@ -503,7 +503,7 @@ async def test_serving_requires_full_published_build_pair(damage, direct, schema
 
 @pytest.mark.anyio
 async def test_publication_during_validation_preserves_resolved_reader(monkeypatch):
-    from mainframe_rag.agent.serving import ServingGate
+    from rosetta.agent.serving import ServingGate
 
     settings = _settings()
     alias = settings.qdrant_collection
@@ -540,7 +540,7 @@ async def test_publication_during_validation_preserves_resolved_reader(monkeypat
 
 @pytest.mark.anyio
 async def test_flat_unbound_collection_is_refused_as_legacy():
-    from mainframe_rag.agent.serving import ServingGate
+    from rosetta.agent.serving import ServingGate
 
     s = _settings()
     alias = s.qdrant_collection
@@ -588,7 +588,7 @@ async def test_a_tombstoned_serving_build_is_served_and_signalled_once_per_valid
     build stays servable, and each validation (not each cached request) logs one fixed event."""
     import logging
 
-    from mainframe_rag.agent.serving import ServingGate
+    from rosetta.agent.serving import ServingGate
 
     s, qd, control = _tombstoned(state)
     gate = ServingGate(ttl_s=60.0)
@@ -618,7 +618,7 @@ async def test_a_tombstoned_serving_build_is_served_and_signalled_once_per_valid
 async def test_moving_the_alias_off_a_tombstoned_build_clears_the_signal(caplog):
     import logging
 
-    from mainframe_rag.agent.serving import ServingGate
+    from rosetta.agent.serving import ServingGate
     from tests.fakes import published_build
 
     s, qd, _control = _tombstoned()
@@ -647,7 +647,7 @@ async def test_a_damaged_or_reordered_tombstone_point_never_refuses_serving(dama
     (exact reads refuse it as storage damage); the store may return the two records in any order."""
     import logging
 
-    from mainframe_rag.agent.serving import ServingGate
+    from rosetta.agent.serving import ServingGate
     from tests.fakes import retirement_tombstone
 
     s = _settings()
@@ -724,7 +724,7 @@ def test_serving_read_surface_accepts_real_clients_and_rejects_writes(tmp_path):
     good.write_text("""
 import qdrant_client
 
-from mainframe_rag.ports import AsyncQdrantReader, AsyncReaderAdapter, QdrantPoints, QdrantReader
+from rosetta.ports import AsyncQdrantReader, AsyncReaderAdapter, QdrantPoints, QdrantReader
 
 
 def readers(
@@ -742,8 +742,8 @@ def writer(s: qdrant_client.QdrantClient) -> QdrantPoints:
 """)
     bad = tmp_path / "bad.py"
     bad.write_text("""
-from mainframe_rag.agent.resources import AgentResources
-from mainframe_rag.ports import AsyncQdrantReader, QdrantReader
+from rosetta.agent.resources import AgentResources
+from rosetta.ports import AsyncQdrantReader, QdrantReader
 
 
 def bad(res: AgentResources, a: AsyncQdrantReader, s: QdrantReader) -> None:

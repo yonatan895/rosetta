@@ -9,15 +9,15 @@ from __future__ import annotations
 import httpx2
 import pytest
 
-from mainframe_rag.eval.chat import (
+from rosetta.eval.chat import (
     DEFAULT_FOLLOW_UP,
     arm_entry,
     follow_up_query,
     select_entries,
     session_messages,
 )
-from mainframe_rag.eval.datasets import GoldenEntry
-from mainframe_rag.eval.follow_up import FOLLOW_UPS, RESTATE_FOLLOW_UPS
+from rosetta.eval.datasets import GoldenEntry
+from rosetta.eval.follow_up import FOLLOW_UPS, RESTATE_FOLLOW_UPS
 
 
 def _entry(entry_id: str = "g-1", query_class: str = "message_id") -> GoldenEntry:
@@ -72,9 +72,9 @@ def test_evaluate_sessions_preserves_both_arms_and_condensation_accounting(monke
 
     import qdrant_client
 
-    from mainframe_rag.eval import chat
-    from mainframe_rag.ingest import embed
-    from mainframe_rag.retrieve import rerank
+    from rosetta.eval import chat
+    from rosetta.ingest import embed
+    from rosetta.retrieve import rerank
 
     events = []
     settings = SimpleNamespace(qdrant_url="http://synthetic.invalid", qdrant_api_key=None,
@@ -126,7 +126,7 @@ def test_evaluate_sessions_preserves_both_arms_and_condensation_accounting(monke
     monkeypatch.setattr(chat, "HttpxLLMClient", LLM)
     monkeypatch.setattr(chat, "condense_query", condense)
     monkeypatch.setattr(chat, "retrieve_search", search)
-    from mainframe_rag.agent.serving import ServingGeneration
+    from rosetta.agent.serving import ServingGeneration
 
     verdicts = []
     monkeypatch.setattr(
@@ -163,8 +163,8 @@ def test_evaluate_sessions_preserves_both_arms_and_condensation_accounting(monke
 @pytest.mark.parametrize("query_class", [*sorted(FOLLOW_UPS), "default", *RESTATE_FOLLOW_UPS])
 def test_follow_ups_name_no_identifier(query_class):
     """condense_query skips the rewrite for a turn naming an identifier, so such a follow-up would measure nothing."""
-    from mainframe_rag.agent.answer import _ABEND_RE  # the predicate condense_query applies
-    from mainframe_rag.retrieve.filters import parse_query
+    from rosetta.agent.answer import _ABEND_RE  # the predicate condense_query applies
+    from rosetta.retrieve.filters import parse_query
 
     text = RESTATE_FOLLOW_UPS.get(query_class) or FOLLOW_UPS.get(query_class, DEFAULT_FOLLOW_UP)
     assert query_class == "default" or text != DEFAULT_FOLLOW_UP

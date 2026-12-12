@@ -121,7 +121,7 @@ PATH explicitly; the doctor hashes the actual PATH-selected Helm without running
 it. Rendering uses the local chart and needs no cluster or chart repository.
 
 A shell that runs the venv Python outside the repository's entry points (code that
-imports `qdrant_client` or `fastembed` before importing `mainframe_rag`, outside
+imports `qdrant_client` or `fastembed` before importing `rosetta`, outside
 pytest) should `export ORT_DISABLE_TELEMETRY=1`: onnxruntime otherwise writes and
 sends usage events that hold the interpreter's path.
 
@@ -264,7 +264,7 @@ existing permissions. `dev:clean` retains `*.tar*`, `.tools/` and external paths
 
 `airgap:dryrun` executes the existing pipeline's validation/rendering path with
 fixed stand-ins for its declared inputs, including the fake Open WebUI site
-inputs in `charts/mainframe-rag/ci/`, so the default-on front end renders. The
+inputs in `charts/rosetta/ci/`, so the default-on front end renders. The
 operator path keeps refusing without real site inputs. It is an executed verification;
 Task `--dry` merely previews commands and cannot establish a passing gate.
 Other operator inputs remain owned by `common.sh`, `deploy.sh` and `ingest.sh`.

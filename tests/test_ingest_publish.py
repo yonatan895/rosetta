@@ -17,8 +17,8 @@ from types import SimpleNamespace
 import pytest
 from qdrant_client import models
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.publish import (
+from rosetta.config import Settings
+from rosetta.ingest.publish import (
     corpus_fingerprint,
     generation_fingerprint,
     staging_name_for,
@@ -38,7 +38,7 @@ def _parse_in_threads(monkeypatch):
     tests/test_run_ingest.py and tests/test_ingest_robustness.py cover it."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     monkeypatch.setattr(
         run_ingest, "ProcessPoolExecutor",
@@ -125,7 +125,7 @@ def _build_doc(directory: Path, stem: str) -> Path:
 
 
 def _run_main(monkeypatch, corpus: Path, progress: Path, *extra: str) -> int:
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     return run_ingest.main(
         ["--src", str(corpus), "--progress", str(progress), "--workers", "1", *extra]
@@ -135,7 +135,7 @@ def _run_main(monkeypatch, corpus: Path, progress: Path, *extra: str) -> int:
 def _fresh_publish(tmp_path, monkeypatch, store=None):
     """Publication harness: hash env, storage double, empty corpus, inventory
     path. Returns (fake, corpus, progress); a test may pre-seed the store."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     _publish_env(monkeypatch)
     fake = store if store is not None else PublishFake()
@@ -169,7 +169,7 @@ def test_publish_lock_for_a_renamed_alias_also_takes_the_legacy_lock_and_refuses
     alias keeps one lock file with its unchanged name."""
     import fcntl
 
-    from mainframe_rag.ingest.completion import acquire_publish_lock, release_run_lock
+    from rosetta.ingest.completion import acquire_publish_lock, release_run_lock
 
     progress = tmp_path / "inv.jsonl"
     legacy_lock = tmp_path / "publish-a_b.lock"
@@ -197,8 +197,8 @@ def test_publish_lock_for_a_renamed_alias_also_takes_the_legacy_lock_and_refuses
 def test_aliases_that_sanitize_to_one_lock_name_do_not_share_publish_state(tmp_path):
     """`a b` and `a_b` sanitize to one lock stem yet get their own lock and sidecar; a
     plain alias keeps its existing file names."""
-    from mainframe_rag.ingest.completion import publish_lock_path
-    from mainframe_rag.ingest.publish import (
+    from rosetta.ingest.completion import publish_lock_path
+    from rosetta.ingest.publish import (
         publish_state_path,
         read_publish_state,
         write_publish_state,
@@ -216,7 +216,7 @@ def test_aliases_that_sanitize_to_one_lock_name_do_not_share_publish_state(tmp_p
 
 # ---------------------------------------------------------------- naming
 def test_publication_identity_addresses_distinct_generations():
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     name = staging_name_for(ALIAS, "a" * 16, "b" * 12)
     assert re.fullmatch(r"mainframe_manuals__gen[0-9a-f]{28}", name)
@@ -263,8 +263,8 @@ def test_first_publish_creates_alias_and_clean_rerun_is_noop(tmp_path, monkeypat
 
     # A named staging generation is cloned from live, not rebuilt: live's
     # contract is re-keyed into the clone.
-    from mainframe_rag.ingest.publish import ensure_staging
-    from mainframe_rag.ingest.representation import read_manifest
+    from rosetta.ingest.publish import ensure_staging
+    from rosetta.ingest.representation import read_manifest
 
     candidate = "mainframe_manuals__gen00112233445566778899"
     assert ensure_staging(fake, _settings(), _staging_settings(candidate), gens[0]) == "cloned"
@@ -272,8 +272,8 @@ def test_first_publish_creates_alias_and_clean_rerun_is_noop(tmp_path, monkeypat
 
 
 def test_refresh_publishes_new_generation_keeps_old_and_rolls_back(tmp_path, monkeypatch):
-    from mainframe_rag.ingest.qdrant_io import swap_alias_to
-    from mainframe_rag.ingest.representation import read_manifest
+    from rosetta.ingest.qdrant_io import swap_alias_to
+    from rosetta.ingest.representation import read_manifest
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _build_doc(corpus, "SA22-0000-00_first")
@@ -307,9 +307,9 @@ def _staging_settings(collection: str) -> Settings:
 def test_incomplete_staging_metadata_is_repaired_or_refused_never_published(tmp_path, monkeypatch):
     """A crash after the data clone or before the re-key is repaired by re-transferring
     live's contract; a source without its manifest vector fails loudly."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import ensure_staging
-    from mainframe_rag.ingest.representation import read_manifest
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import ensure_staging
+    from rosetta.ingest.representation import read_manifest
 
     class _NoVectorStore(PublishFake):
         omit_vectors = False
@@ -368,8 +368,8 @@ def test_incomplete_staging_metadata_is_repaired_or_refused_never_published(tmp_
 
 
 def test_swap_rejection_raises_without_applying(monkeypatch):
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.qdrant_io import swap_alias_to
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.qdrant_io import swap_alias_to
 
     _publish_env(monkeypatch)
     fake = PublishFake()
@@ -384,7 +384,7 @@ def test_swap_rejection_raises_without_applying(monkeypatch):
 
 def test_swap_refuses_when_the_alias_left_its_predecessor(monkeypatch):
     """The alias is re-read right before the atomic call; no alias operation is sent."""
-    from mainframe_rag.ingest.qdrant_io import swap_alias_to
+    from rosetta.ingest.qdrant_io import swap_alias_to
 
     fake = PublishFake()
     for name in ("g1", "g2", "g3"):
@@ -419,7 +419,7 @@ class _CreateRejectingFake(PublishFake):
 def test_alias_swap_is_one_atomic_call_old_alias_serves_when_create_is_rejected(monkeypatch):
     """Delete+create ride one alias call; refusing the create half
     leaves the previous generation serving, never a missing alias."""
-    from mainframe_rag.ingest.qdrant_io import swap_alias_to
+    from rosetta.ingest.qdrant_io import swap_alias_to
 
     fake = _CreateRejectingFake()
     fake.collections["g1"] = []
@@ -438,7 +438,7 @@ def test_alias_swap_is_one_atomic_call_old_alias_serves_when_create_is_rejected(
 
 def test_failed_safety_snapshot_refuses_cutover_and_keeps_old_alias(monkeypatch):
     """No alias operation is sent."""
-    from mainframe_rag.ingest.qdrant_io import swap_alias_to
+    from rosetta.ingest.qdrant_io import swap_alias_to
 
     fake = PublishFake()
     fake.collections["g1"] = []
@@ -460,8 +460,8 @@ def test_existing_immutable_build_alias_is_never_rebound(which):
     """Data and completions build aliases alike are refused before any write."""
     import uuid
 
-    from mainframe_rag.ingest.build import build_aliases
-    from mainframe_rag.ingest.qdrant_io import swap_alias_to
+    from rosetta.ingest.build import build_aliases
+    from rosetta.ingest.qdrant_io import swap_alias_to
 
     build_id = str(uuid.uuid4())
     fake = PublishFake()
@@ -503,7 +503,7 @@ def test_publish_refusals_precede_any_allocation(tmp_path, monkeypatch, case):
 
 
 def test_verify_failure_blocks_swap(tmp_path, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     _publish_env(monkeypatch)
     fake = PublishFake()
@@ -518,12 +518,12 @@ def test_verify_failure_blocks_swap(tmp_path, monkeypatch):
 
 
 def test_verify_all_complete_matrix(monkeypatch):
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.identity import source_rev_key
-    from mainframe_rag.ingest.inventory import InventoryRecord
-    from mainframe_rag.ingest.representation import STATE_COMMITTED, write_manifest
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
-    from mainframe_rag.ingest.run_ingest import _DocLocks, _upsert_one
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.identity import source_rev_key
+    from rosetta.ingest.inventory import InventoryRecord
+    from rosetta.ingest.representation import STATE_COMMITTED, write_manifest
+    from rosetta.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.run_ingest import _DocLocks, _upsert_one
     from tests.test_ingest_completion import _chunks, _vectors
 
     _publish_env(monkeypatch)
@@ -612,7 +612,7 @@ def test_verify_all_complete_matrix(monkeypatch):
 
 
 def _seed_manifest_point(fake, staging, **payload):
-    from mainframe_rag.ingest.representation import manifest_point_id
+    from rosetta.ingest.representation import manifest_point_id
 
     completions = f"{staging.qdrant_collection}__completions"
     fake.collections[completions] = [
@@ -626,8 +626,8 @@ def _seed_manifest_point(fake, staging, **payload):
      "retrieve-raises"],
 )
 def test_verify_all_complete_refuses_unreadable_manifest_on_populated_staging(case):
-    from mainframe_rag.ingest.representation import STATE_COMMITTED, build_manifest
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.representation import STATE_COMMITTED, build_manifest
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     fake = PublishFake()
     staging = _settings(qdrant_collection="stg-unreadable")
@@ -661,8 +661,8 @@ def test_verify_all_complete_refuses_a_non_committed_contract(state):
     """Publication certifies a committed generation, never an unfinished
     re-embed; the comparison is exact (no case folding), and
     the block holds even with nothing walked."""
-    from mainframe_rag.ingest.representation import write_manifest
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.representation import write_manifest
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     rules_v = extraction_rules_version()
     fake = PublishFake()
@@ -691,8 +691,8 @@ def test_verify_all_complete_refuses_a_non_committed_contract(state):
 )
 def test_verify_all_complete_refuses_representation_drift(settings_kw, manifest_kw, fields):
     """The refusal names each drifted re-embed coordinate."""
-    from mainframe_rag.ingest.representation import write_manifest
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.representation import write_manifest
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     rules_v = extraction_rules_version()
     fake = PublishFake()
@@ -707,8 +707,8 @@ def test_verify_all_complete_refuses_representation_drift(settings_kw, manifest_
 
 
 def test_verify_all_complete_ignores_record_only_prefix_drift():
-    from mainframe_rag.ingest.representation import write_manifest
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.representation import write_manifest
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     rules_v = extraction_rules_version()
     fake = PublishFake()
@@ -721,7 +721,7 @@ def test_verify_all_complete_ignores_record_only_prefix_drift():
 
 
 def test_dangling_alias_publishes_fresh(tmp_path, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     _publish_env(monkeypatch)
     fake = PublishFake()
@@ -737,7 +737,7 @@ def test_dangling_alias_publishes_fresh(tmp_path, monkeypatch):
 
 
 def _live_manifest_revision(fake, live):
-    from mainframe_rag.ingest.representation import read_manifest
+    from rosetta.ingest.representation import read_manifest
 
     return read_manifest(fake, f"{live}__completions")
 
@@ -746,8 +746,8 @@ def test_publish_force_same_contract_repairs_distinct_generation(tmp_path, monke
     """A forced same-contract rebuild never mutates the serving generation: `--reingest` builds a
     distinct resumable repair generation and swaps; the old physical keeps its points and manifest
     for rollback, with no self-swap snapshot."""
-    from mainframe_rag.ingest.completion import completion_collection_for
-    from mainframe_rag.ingest.representation import read_manifest_record
+    from rosetta.ingest.completion import completion_collection_for
+    from rosetta.ingest.representation import read_manifest_record
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
     live = fake.aliases[ALIAS]
@@ -773,10 +773,10 @@ def test_forced_repair_never_touches_live_during_build(tmp_path, monkeypatch):
     original generation; only the post-verify swap moves the alias."""
     import asyncio
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.representation import resolve_serving_generation
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
-    from mainframe_rag.ports import AsyncReaderAdapter
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.representation import resolve_serving_generation
+    from rosetta.ingest.rules_version import extraction_rules_version
+    from rosetta.ports import AsyncReaderAdapter
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
     live = fake.aliases[ALIAS]
@@ -815,8 +815,8 @@ def test_interrupted_same_contract_repair_resumes_recorded_build(tmp_path, monke
     throughout."""
     import json
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
     live = fake.aliases[ALIAS]
@@ -860,8 +860,8 @@ def test_a_held_build_stops_before_the_switch_and_the_run_without_the_hold_switc
     exactly the held content."""
     import json
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch, store=_live_form_store(live_form))
     live = fake.aliases[ALIAS]
@@ -904,7 +904,7 @@ def test_a_held_build_stops_before_the_switch_and_the_run_without_the_hold_switc
 
 
 def _counting_builds(monkeypatch) -> list[str]:
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     builds: list[str] = []
     real_inner = run_ingest._run_impl
@@ -933,8 +933,8 @@ def test_a_forced_rerun_after_its_build_published_builds_nothing_until_an_ordina
     kill between the switch and the deploy, at either window after the switch): the rerun
     re-certifies what serves and builds, embeds and allocates nothing, however often it runs.
     The first ordinary run ends that; a --reingest after it is a deliberate re-embed again."""
-    from mainframe_rag.ingest import publish as publish_mod
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import publish as publish_mod
+    from rosetta.ingest import run_ingest
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch, store=_live_form_store(live_form))
     builds = _counting_builds(monkeypatch)
@@ -1041,7 +1041,7 @@ def test_subsequent_ordinary_run_recognizes_repair_steady_state(tmp_path, monkey
     ] == points_after_repair
 
     # A new-format build cannot lose its binding and silently become legacy.
-    from mainframe_rag.ingest.publish import completion_collection_for, delete_publication_metadata
+    from rosetta.ingest.publish import completion_collection_for, delete_publication_metadata
 
     repaired_completions = completion_collection_for(repaired)
     from copy import deepcopy
@@ -1073,7 +1073,7 @@ def test_subsequent_ordinary_run_recognizes_repair_steady_state(tmp_path, monkey
 def test_publication_receipt_not_accumulated_across_clones():
     """_transfer_staging_metadata removes any inherited receipt from staging
     while preserving completions and the re-keyed manifest."""
-    from mainframe_rag.ingest.publish import (
+    from rosetta.ingest.publish import (
         _PUBLICATION_METADATA_PREFIX,
         _transfer_staging_metadata,
         completion_collection_for,
@@ -1081,7 +1081,7 @@ def test_publication_receipt_not_accumulated_across_clones():
         publication_metadata_point_id,
         read_publication_metadata,
     )
-    from mainframe_rag.ingest.representation import commit_manifest, read_manifest_record
+    from rosetta.ingest.representation import commit_manifest, read_manifest_record
 
     fake = PublishFake()
     settings = Settings(qdrant_url="http://localhost:6333", qdrant_collection="col1")
@@ -1147,7 +1147,7 @@ def test_revision_only_change_fails_unforced_and_migrates_when_forced(tmp_path, 
     """A revision-only change derives a distinct staging: unforced it fails in preflight
     leaving live untouched; forced it re-embeds and swaps, keeping the old generation
     and manifest."""
-    from mainframe_rag.ingest.representation import STATE_COMMITTED, read_manifest_record
+    from rosetta.ingest.representation import STATE_COMMITTED, read_manifest_record
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _build_doc(corpus, "SA22-0000-00_first")
@@ -1180,8 +1180,8 @@ def test_revision_only_change_fails_unforced_and_migrates_when_forced(tmp_path, 
 @pytest.mark.parametrize("mode", ["dropped", "pending"])
 def test_publish_unusable_manifest_prevents_alias_cutover(tmp_path, monkeypatch, mode):
     """The staging manifest is dropped or left pending at the publication gate."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.representation import STATE_PENDING, manifest_point_id, write_manifest
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.representation import STATE_PENDING, manifest_point_id, write_manifest
 
     fake, corpus, _progress = _fresh_publish(tmp_path, monkeypatch)
     _build_doc(corpus, "SA22-0000-00_first")
@@ -1210,12 +1210,12 @@ def test_steady_state_reverification_refuses_unusable_live_manifest(tmp_path, mo
     live is unversioned data that --reingest refuses too."""
     from copy import deepcopy
 
-    from mainframe_rag.ingest.representation import (
+    from rosetta.ingest.representation import (
         STATE_PENDING,
         manifest_point_id,
         write_manifest,
     )
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
     live = fake.aliases[ALIAS]
@@ -1298,8 +1298,8 @@ def test_retire_refusals_mutate_nothing(tmp_path, monkeypatch, case):
     revision of the document still walked) fail before any mutation."""
     from scripts.make_synthetic_pdf import build as make_pdf
 
-    from mainframe_rag.ingest.inventory import load_inventory
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest.inventory import load_inventory
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     a_path, _ = _two_doc_corpus(corpus)
@@ -1321,10 +1321,10 @@ def test_retire_refusals_mutate_nothing(tmp_path, monkeypatch, case):
 
 
 def test_unmarked_legacy_residue_blocks_cutover_without_deletion(tmp_path, monkeypatch):
-    from mainframe_rag.ingest.completion import source_labels
-    from mainframe_rag.ingest.inventory import load_inventory
-    from mainframe_rag.ingest.publish import verify_all_complete
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.completion import source_labels
+    from rosetta.ingest.inventory import load_inventory
+    from rosetta.ingest.publish import verify_all_complete
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     a_path = _build_doc_with_id(corpus, "doc_a", DOC_A)
@@ -1357,7 +1357,7 @@ def test_concurrent_publish_same_alias_serializes(tmp_path, monkeypatch):
     """The second publisher fails closed on the target lock while the first holds it."""
     import threading
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     _fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _build_doc_with_id(corpus, "doc_a", DOC_A)
@@ -1409,9 +1409,9 @@ def test_overtaken_publisher_refuses_stale_cutover(tmp_path, monkeypatch):
     to its older candidate."""
     import threading
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import verify_all_complete as real_verify
-    from mainframe_rag.ingest.qdrant_io import swap_alias_to
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import verify_all_complete as real_verify
+    from rosetta.ingest.qdrant_io import swap_alias_to
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
     live_before = fake.aliases[ALIAS]
@@ -1455,7 +1455,7 @@ def test_stale_publisher_cannot_revert_a_newer_publication(tmp_path, monkeypatch
     import shutil
     import threading
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     _publish_env(monkeypatch)
     fake = PublishFake()
@@ -1520,9 +1520,9 @@ def test_revisit_retained_generation_never_mutated(tmp_path, monkeypatch):
     """Republishing an older input set allocates a new
     staging generation; the retained published generation (points and
     manifest) is never mutated, even as workspace."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.completion import completion_collection_for
-    from mainframe_rag.ingest.representation import read_manifest_record
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.completion import completion_collection_for
+    from rosetta.ingest.representation import read_manifest_record
 
     _publish_env(monkeypatch)
     fake = PublishFake()
@@ -1558,7 +1558,7 @@ def test_plan_retire_deletes_refuses_revision_less_approved_history(requested):
     """Approved history without a source revision is unsupported pre-revision
     data: both whole-document and named retirement refuse before any delete,
     while ordinary named history still plans exactly."""
-    from mainframe_rag.ingest.completion import plan_retire_deletes
+    from rosetta.ingest.completion import plan_retire_deletes
 
     with pytest.raises(RuntimeError, match="pre-revision data is unsupported"):
         plan_retire_deletes({"DOC": {"rev1", None}}, {"DOC": requested})
@@ -1577,8 +1577,8 @@ def test_audit_names_gap_for_unexpected_remnants(monkeypatch):
     """The retired-doc audit names the operator path for each remnant
     shape — unexpected revisions (re-plan) vs revision-less residue
     (unsupported pre-revision data)."""
-    from mainframe_rag.ingest.inventory import InventoryRecord
-    from mainframe_rag.ingest.publish import audit_unmarked_residue
+    from rosetta.ingest.inventory import InventoryRecord
+    from rosetta.ingest.publish import audit_unmarked_residue
 
     _publish_env(monkeypatch)
     fake = PublishFake()
@@ -1618,8 +1618,8 @@ def test_retire_plan_validated_under_target_lock(tmp_path, monkeypatch):
     """Retirement planning reads the freshest inventory under the
     target lock — an approval revoked before lock acquisition fails closed
     instead of publishing from a stale plan."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     a_path, _ = _two_doc_corpus(corpus)
@@ -1667,7 +1667,7 @@ def test_pre_publication_layout_refuses_without_mutation(tmp_path, monkeypatch):
     """A physical collection carrying the configured name with no alias (the
     pre-publication layout) is unsupported: the run refuses before any
     write, the flat collection is untouched and no staging appears."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     _publish_env(monkeypatch)
     fake = PublishFake()
@@ -1686,7 +1686,7 @@ def test_pre_publication_layout_refuses_without_mutation(tmp_path, monkeypatch):
 def test_unbound_live_generation_refuses_without_mutation(tmp_path, monkeypatch):
     """A live generation with no control record or build aliases is unsupported: the run
     refuses instead of backfilling a receipt."""
-    from mainframe_rag.ingest.publish import publication_metadata_point_id
+    from rosetta.ingest.publish import publication_metadata_point_id
 
     fake, corpus, progress, live = _revision_less_case(tmp_path, monkeypatch)
     control = live + "__completions"
@@ -1701,7 +1701,7 @@ def test_unbound_live_generation_refuses_without_mutation(tmp_path, monkeypatch)
 
 
 def test_pre_build_publication_record_is_refused():
-    from mainframe_rag.ingest.publish import decode_publication_record
+    from rosetta.ingest.publish import decode_publication_record
 
     control = "corpus__gen0__completions"
     with pytest.raises(RuntimeError, match="pre-build publication record: unsupported"):
@@ -1713,7 +1713,7 @@ def test_pre_build_publication_record_is_refused():
 def test_publish_migration_with_explicit_retire_single_run(tmp_path, monkeypatch):
     """A representation migration plus an approved removal commits and swaps in one run;
     the removal precedes the gating verification."""
-    from mainframe_rag.ingest.representation import STATE_COMMITTED, read_manifest_record
+    from rosetta.ingest.representation import STATE_COMMITTED, read_manifest_record
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     a_path, _ = _two_doc_corpus(corpus)
@@ -1761,7 +1761,7 @@ def test_zero_point_marker_does_not_block_migration(tmp_path, monkeypatch):
     migration still commits without control-collection edits."""
     import uuid as uuid_mod
 
-    from mainframe_rag.ingest.representation import STATE_COMMITTED, read_manifest_record
+    from rosetta.ingest.representation import STATE_COMMITTED, read_manifest_record
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     live = fake.aliases[ALIAS]
@@ -1798,8 +1798,8 @@ def test_retire_revision_a_while_retaining_and_walking_revision_b_succeeds(tmp_p
     planning, walked-document checks, deletion, completion invalidation, and cutover."""
     from scripts.make_synthetic_pdf import build as make_pdf
 
-    from mainframe_rag.ingest.completion import completion_collection_for
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.completion import completion_collection_for
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
 
@@ -1875,7 +1875,7 @@ def test_publication_resolution_refusal_writes_nothing(tmp_path, monkeypatch, ca
     target leave storage, aliases, inventory and sidecar unchanged."""
     import json
 
-    from mainframe_rag.ingest.publish import (
+    from rosetta.ingest.publish import (
         publish_state_path,
         read_publication_metadata,
         write_publish_state,
@@ -1919,8 +1919,8 @@ def test_retire_retry_recovers_its_plan_and_refuses_a_changed_request(tmp_path, 
     command recovers the plan from the publish_state sidecar."""
     from scripts.make_synthetic_pdf import build as make_pdf
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
 
@@ -1991,8 +1991,8 @@ def test_post_cutover_retry_refuses_a_changed_retirement_request(tmp_path, monke
     """After the alias swapped, a retry that adds, replaces or
     drops a retirement is refused exactly like the pre-swap request, mutating
     nothing; the identical request then completes."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     a, _b = _two_doc_corpus(corpus)
@@ -2024,7 +2024,7 @@ def test_retry_with_reordered_or_repeated_retire_flags_resumes(tmp_path, monkeyp
     """Retirement scope is a set. The same documents in another
     argument order, or repeated, resume the recorded build instead of being
     refused as different retirements."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     a, b = _two_doc_corpus(corpus)
@@ -2069,7 +2069,7 @@ def test_conflict_preflight_same_bytes_changed_label_replaces_old_revision(tmp_p
     historical inventory record."""
     from scripts.make_synthetic_pdf import build as make_pdf
 
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
 
@@ -2130,9 +2130,9 @@ def test_duplicate_relabel_never_drops_a_committed_sibling_revision(tmp_path, mo
     revision is refused as residue, never swept, and only --retire-doc removes it."""
     import shutil
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.inventory import load_inventory
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.inventory import load_inventory
+    from rosetta.ingest.publish import publish_state_path
 
     _publish_env(monkeypatch)
     fake = PublishFake()
@@ -2175,8 +2175,8 @@ def test_duplicate_relabel_never_drops_a_committed_sibling_revision(tmp_path, mo
 def test_relabel_after_inventory_loss_recovers_by_republishing_original_labels(tmp_path, monkeypatch):
     """With the inventory lost, recovery is: abandon the refused build, republish
     (forced) under the original labels to rebuild the inventory, then relabel."""
-    from mainframe_rag.ingest.inventory import load_inventory
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest.inventory import load_inventory
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     path = _build_doc_with_id(corpus, "doc_a", DOC_A)
@@ -2214,9 +2214,9 @@ def _lost_inventory_relabel(tmp_path, monkeypatch, fake):
     """Publish DOC_A under version 2.5, lose the progress file, then relabel to
     3.0: the refused build is abandoned. Returns (corpus, progress, path,
     relabel args, live, old revision)."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.inventory import load_inventory
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.inventory import load_inventory
+    from rosetta.ingest.publish import publish_state_path
 
     _publish_env(monkeypatch)
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
@@ -2239,7 +2239,7 @@ def _lost_inventory_relabel(tmp_path, monkeypatch, fake):
 def test_authorize_from_catalog_retires_a_published_revision_after_inventory_loss(tmp_path, monkeypatch, capsys):
     """With the inventory lost, `--authorize-from-catalog` lets --retire-doc name a
     revision the live sealed catalog lists and verifies; without it the run refuses."""
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.inventory import load_inventory
 
     fake = PublishFake()
     corpus, progress, path, relabel, live_1, rev_old = _lost_inventory_relabel(
@@ -2317,7 +2317,7 @@ def test_same_path_reissue_with_a_new_form_number_cuts_over_by_lineage(tmp_path,
     number; no --retire-doc is needed."""
     from scripts.make_synthetic_pdf import build as make_pdf
 
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     manual = corpus / "manual.pdf"
@@ -2356,7 +2356,7 @@ def _published_then_edited(tmp_path, monkeypatch):
     Returns (fake, corpus, progress, path, revision A, live generation)."""
     from scripts.make_synthetic_pdf import build as make_pdf
 
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
     path = corpus / "doc_a.pdf"
@@ -2370,7 +2370,7 @@ def _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_
     """The next ordinary run publishes the walked revision alone: the old
     revision's points and markers are gone from the new live generation, the
     superseded generation is retained, and one more run is steady state."""
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.inventory import load_inventory
 
     assert _run_main(monkeypatch, corpus, progress) == 0
     live = fake.aliases[ALIAS]
@@ -2389,8 +2389,8 @@ def test_failed_embed_of_a_changed_document_keeps_its_lineage(tmp_path, monkeypa
     """The changed document's embed fails (e.g. a gateway timeout), so
     its latest record is `error` with no source revision. The next ordinary
     run still replaces the published revision and cuts over."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
 
@@ -2410,8 +2410,8 @@ def test_storage_failure_before_the_lineage_delete_keeps_the_lineage(tmp_path, m
     """A storage failure in the refresh, before the lineage
     delete, records `error` stamped with the NEW revision. The next ordinary
     run still replaces the published revision and cuts over."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
 
@@ -2433,8 +2433,8 @@ def test_empty_revision_then_a_fixed_file_keeps_the_lineage(tmp_path, monkeypatc
     file; the next ordinary run replaces the published revision."""
     import pymupdf
 
-    from mainframe_rag.ingest.inventory import load_inventory
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest.inventory import load_inventory
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
     blank = pymupdf.open()
@@ -2457,7 +2457,7 @@ def test_dry_run_with_the_same_progress_file_keeps_the_lineage(tmp_path, monkeyp
     """A --dry-run sharing the progress file records `dry`
     for the changed document. The next real run replaces the published
     revision and cuts over."""
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
     assert _run_main(monkeypatch, corpus, progress, "--dry-run") == 0
@@ -2471,8 +2471,8 @@ def test_republish_after_a_hand_rollback_keeps_the_lineage(tmp_path, monkeypatch
     """Revision B is published, then the operator swaps the
     alias back to A's generation by hand. The latest record names B, but the
     next build clones A's generation: the ordinary run replaces A again."""
-    from mainframe_rag.ingest.inventory import load_inventory
-    from mainframe_rag.ingest.qdrant_io import swap_alias_to
+    from rosetta.ingest.inventory import load_inventory
+    from rosetta.ingest.qdrant_io import swap_alias_to
 
     fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
     assert _run_main(monkeypatch, corpus, progress) == 0
@@ -2489,7 +2489,7 @@ def test_unreadable_changed_file_keeps_the_lineage(tmp_path, monkeypatch):
     """The changed file cannot be read on the first attempt, so its latest
     record is `error` with no source revision. Once readable, the next
     ordinary run replaces the published revision and cuts over."""
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
     path.chmod(0)
@@ -2507,8 +2507,8 @@ def test_failed_lineage_delete_keeps_the_lineage(tmp_path, monkeypatch):
     """Deleting the old revision's points raises before anything is deleted,
     so the record is `error` stamped with the new revision. The next ordinary
     run replaces the published revision and cuts over."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
 
@@ -2530,9 +2530,9 @@ def test_double_fault_across_an_abandoned_build_keeps_the_lineage(tmp_path, monk
     The next ordinary run still replaces the published revision A with C."""
     from scripts.make_synthetic_pdf import build as make_pdf
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.inventory import load_inventory
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.inventory import load_inventory
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
     real_upsert = run_ingest.upsert_chunks
@@ -2564,8 +2564,8 @@ def test_double_fault_across_an_abandoned_build_keeps_the_lineage(tmp_path, monk
 def test_a_build_refused_under_latest_only_lineage_recovers_by_abandoning_it(tmp_path, monkeypatch):
     """A build refused under the older latest-record-only lineage still refuses on a
     plain rerun; removing the publish sidecar is the recovery."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
 
@@ -2593,7 +2593,7 @@ def test_lineage_never_takes_a_revision_another_path_serves(tmp_path, monkeypatc
 
     from scripts.make_synthetic_pdf import build as make_pdf
 
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
     path = corpus / "doc_a.pdf"
@@ -2625,7 +2625,7 @@ def test_lineage_never_takes_a_revision_another_path_serves(tmp_path, monkeypatc
 def test_stale_completion_markers_revision_scoped_exclusion():
     """stale_completion_markers excuses only the retired revision,
     not retained sibling revisions of the same document."""
-    from mainframe_rag.ingest.completion import stale_completion_markers
+    from rosetta.ingest.completion import stale_completion_markers
 
     fake = PublishFake()
     settings = _settings(qdrant_collection="coll")
@@ -2671,8 +2671,8 @@ def test_stale_completion_markers_revision_scoped_exclusion():
 def test_forced_build_retry_keeps_verified_document_checkpoint(tmp_path, monkeypatch, changed_representation, damage):
     import json
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
 
     _publish_env(monkeypatch)
     monkeypatch.setenv("INGEST_UPSERT_STREAMS", "1")
@@ -2756,8 +2756,8 @@ def test_interrupted_first_build_resumes_only_under_explicit_reingest(tmp_path, 
     --reingest reuses the verified checkpoint and publishes once."""
     import json
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
 
     _publish_env(monkeypatch)
     monkeypatch.setenv("INGEST_UPSERT_STREAMS", "1")
@@ -2819,7 +2819,7 @@ def test_interrupted_first_build_resumes_only_under_explicit_reingest(tmp_path, 
 @pytest.mark.parametrize("after_commit", [False, True])
 def test_forced_retry_after_all_checkpoints_does_no_embedding(tmp_path, monkeypatch, after_commit):
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     live = fake.aliases[ALIAS]
@@ -3003,7 +3003,7 @@ def _placement_info(peer_id, shard_count, local_states, *, transfers=()):
 
 
 def _healthy_placement_map(staging="genA", peers=(101, 202, 303)):
-    from mainframe_rag.ingest.completion import completion_collection_for
+    from rosetta.ingest.completion import completion_collection_for
 
     control = completion_collection_for(staging)
     mapping = {}
@@ -3131,8 +3131,8 @@ def test_bounded_publication_lifecycle_traces(tmp_path, monkeypatch, operations,
 def test_failed_post_cutover_revalidation_preserves_finalization(
     tmp_path, monkeypatch, operation, gate
 ):
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
     from tests.helpers_publication_lifecycle import _records
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
@@ -3189,7 +3189,7 @@ def test_failed_post_cutover_revalidation_preserves_finalization(
 def test_corrupt_publish_record_refuses_without_rewriting(tmp_path, damage):
     import json
 
-    from mainframe_rag.ingest.publish import (
+    from rosetta.ingest.publish import (
         publish_state_path,
         read_publish_state,
         write_publish_state,
@@ -3256,7 +3256,7 @@ def test_corrupt_publish_record_refuses_without_rewriting(tmp_path, damage):
     ("version", "fields"), [(1, "both"), (2, "both"), (2, "neither")]
 )
 def test_valid_publish_record_preserves_supported_optional_fields(tmp_path, version, fields):
-    from mainframe_rag.ingest.publish import read_publish_state, write_publish_state
+    from rosetta.ingest.publish import read_publish_state, write_publish_state
 
     plan = {
         "Manual Alpha": {"revs": {"rev-1", "rev-2"}, "whole": True},
@@ -3273,7 +3273,7 @@ def test_valid_publish_record_preserves_supported_optional_fields(tmp_path, vers
     if version == 1:
         import json
 
-        from mainframe_rag.ingest.publish import publish_state_path
+        from rosetta.ingest.publish import publish_state_path
 
         path = publish_state_path(progress, ALIAS)
         record = json.loads(path.read_text())
@@ -3297,8 +3297,8 @@ def test_valid_publish_record_preserves_supported_optional_fields(tmp_path, vers
 def _exercise_corrupt_retirement_retry(tmp_path, monkeypatch, client, alias):
     import json
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
     from tests.helpers_publication_lifecycle import TEXTS, _records, _write_source
 
     corpus = tmp_path / "corpus"
@@ -3369,8 +3369,8 @@ def _exercise_build_uuid_recovery(tmp_path, monkeypatch, fake, alias):
     import json
     import uuid
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
     from tests.helpers_publication_lifecycle import _records
 
     _publish_env(monkeypatch)
@@ -3471,7 +3471,7 @@ def test_sealed_candidate_damage_refuses_retry_without_mutation(
     import json
     from copy import deepcopy
 
-    from mainframe_rag.ingest.publish import publication_metadata_point_id, publish_state_path
+    from rosetta.ingest.publish import publication_metadata_point_id, publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _two_doc_corpus(corpus)
@@ -3554,7 +3554,7 @@ def test_publication_refuses_a_generation_targeted_by_name(tmp_path, monkeypatch
 def test_new_allocation_never_reuses_orphan_controls():
     from copy import deepcopy
 
-    from mainframe_rag.ingest.publish import _fresh_staging_candidate, resolve_publish_staging
+    from rosetta.ingest.publish import _fresh_staging_candidate, resolve_publish_staging
 
     fake = PublishFake()
     settings = Settings(_env_file=None, qdrant_collection=ALIAS, embed_mode="hash")
@@ -3578,8 +3578,8 @@ def test_a_retired_control_reserves_its_name_and_is_never_called_unfinished():
     a suffix; the 'remove it explicitly' refusal must never point at it."""
     from copy import deepcopy
 
-    from mainframe_rag.ingest.publish import resolve_publish_staging
-    from mainframe_rag.ingest.retirement import tombstone_point_id
+    from rosetta.ingest.publish import resolve_publish_staging
+    from rosetta.ingest.retirement import tombstone_point_id
 
     fake = PublishFake()
     settings = Settings(_env_file=None, qdrant_collection=ALIAS, embed_mode="hash")
@@ -3599,13 +3599,13 @@ def test_staging_preparation_never_removes_a_published_or_retired_control(record
     refuses a control that holds its own receipt or a retirement tombstone."""
     from copy import deepcopy
 
-    from mainframe_rag.ingest.publish import (
+    from rosetta.ingest.publish import (
         _transfer_staging_metadata,
         completion_collection_for,
         publication_metadata_point_id,
     )
-    from mainframe_rag.ingest.representation import commit_manifest
-    from mainframe_rag.ingest.retirement import tombstone_point_id
+    from rosetta.ingest.representation import commit_manifest
+    from rosetta.ingest.retirement import tombstone_point_id
 
     fake = PublishFake()
     settings = Settings(qdrant_url="http://localhost:6333", qdrant_collection="col1")
@@ -3624,8 +3624,8 @@ def test_staging_preparation_never_removes_a_published_or_retired_control(record
 
 def _exercise_retained_content_seal(tmp_path, monkeypatch, client, alias, damage):
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import verify_publication_seal
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import verify_publication_seal
     from tests.helpers_publication_lifecycle import TEXTS, _records, _write_source
 
     _publish_env(monkeypatch)
@@ -3698,7 +3698,7 @@ def test_content_seal_canonical_projection_and_pagination():
     import json
     import uuid
 
-    from mainframe_rag.ingest.seal import capture_content_seal
+    from rosetta.ingest.seal import capture_content_seal
 
     data_id = "12345678-1234-4234-8234-123456789abc"
     point = models.Record(id=data_id, payload={"text": "Alpha\nβ", "n": 2},
@@ -3726,7 +3726,7 @@ def test_content_seal_canonical_projection_and_pagination():
 @pytest.mark.parametrize("damage", ["projection", "nonfinite", "duplicate", "offset-loop"])
 def test_content_seal_refuses_incomplete_scan(damage):
 
-    from mainframe_rag.ingest.seal import capture_content_seal
+    from rosetta.ingest.seal import capture_content_seal
 
     point = SimpleNamespace(id="12345678-1234-4234-8234-123456789abc", payload={"text": "Original"}, vector={"dense": [0.25], "bm25": models.SparseVector(indices=[1], values=[1.0])})
     fake = PublishFake()
@@ -3747,7 +3747,7 @@ def test_content_seal_refuses_incomplete_scan(damage):
 def test_completed_binding_without_seal_is_not_retroactively_certified(tmp_path, monkeypatch):
     from copy import deepcopy
 
-    from mainframe_rag.ingest.publish import verify_publication_seal
+    from rosetta.ingest.publish import verify_publication_seal
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
     physical = fake.aliases[ALIAS]
@@ -3769,7 +3769,7 @@ def test_completed_binding_without_seal_is_not_retroactively_certified(tmp_path,
 
 @pytest.mark.parametrize("damage", ["missing-receipt", "corrupt-seal"])
 def test_publication_verifies_receipt_readback_before_cutover(tmp_path, monkeypatch, damage):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     _publish_env(monkeypatch)
     fake = PublishFake()
@@ -3795,7 +3795,7 @@ def test_unfinished_schema_one_sealed_build_requires_its_old_release(tmp_path, m
     import json
     from copy import deepcopy
 
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _build_doc_with_id(corpus, "doc_a", DOC_A)
@@ -3877,7 +3877,7 @@ def test_clone_copies_any_source_topology_exactly_through_the_api(layout):
     """Staging preparation copies points (ids, named vectors,
     payloads) through scroll/upsert, so distributed sources are copied
     shard-complete; no node-local snapshot is taken and live is unchanged."""
-    from mainframe_rag.ingest.qdrant_io import clone_collection
+    from rosetta.ingest.qdrant_io import clone_collection
 
     fake = _RecordingTopologyFake(*layout)
     live = _seed_live_pair(fake)
@@ -3889,7 +3889,7 @@ def test_clone_copies_any_source_topology_exactly_through_the_api(layout):
 
 
 def test_clone_creates_staging_with_the_selected_distribution_policy():
-    from mainframe_rag.ingest.qdrant_io import clone_collection
+    from rosetta.ingest.qdrant_io import clone_collection
 
     fake = _RecordingTopologyFake(1, 1)
     live = _seed_live_pair(fake)
@@ -3904,7 +3904,7 @@ def test_clone_creates_staging_with_the_selected_distribution_policy():
 
 @pytest.mark.parametrize("case", ["unreadable-source", "existing-target"])
 def test_clone_refuses_before_any_write(case):
-    from mainframe_rag.ingest.qdrant_io import clone_collection
+    from rosetta.ingest.qdrant_io import clone_collection
 
     class _Unreadable(_RecordingTopologyFake):
         def get_collection(self, name):
@@ -3924,7 +3924,7 @@ def test_clone_refuses_before_any_write(case):
 
 
 def test_clone_refuses_a_partial_copy():
-    from mainframe_rag.ingest.qdrant_io import clone_collection
+    from rosetta.ingest.qdrant_io import clone_collection
 
     class _Lossy(_RecordingTopologyFake):
         def upsert(self, collection, *, points, wait=True):
@@ -3947,7 +3947,7 @@ def test_clone_refuses_a_partial_copy():
 def test_unknown_topology_legacy_migration_never_deletes_the_squatter(tmp_path, monkeypatch, field, value):
     """A legacy squatter of unknown topology is never snapshotted or deleted; the walked
     case is test_legacy_migration_refuses_distributed_squatter_before_any_delete."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     class UnknownTopology(_RecordingTopologyFake):
         def get_collection(self, name):
@@ -3993,22 +3993,22 @@ def _publication_typecheck(request, tmp_path_factory):
     imports = """
 import qdrant_client
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.publish import (
+from rosetta.config import Settings
+from rosetta.ingest.publish import (
     audit_unmarked_residue,
     ensure_staging,
     resolve_publish_staging,
     verify_staging_distribution,
 )
-from mainframe_rag.ingest.qdrant_io import delete_by_revision, swap_alias_to
-from mainframe_rag.ingest.representation import check_ingest_compatible
-from mainframe_rag.ingest.run_ingest import (
+from rosetta.ingest.qdrant_io import delete_by_revision, swap_alias_to
+from rosetta.ingest.representation import check_ingest_compatible
+from rosetta.ingest.run_ingest import (
     _certify_live,
     _placement_clients,
     _recertify_live,
     _resolve_publication,
 )
-from mainframe_rag.ports import QdrantReader
+from rosetta.ports import QdrantReader
 from pathlib import Path
 """
     good = tmp_path / "good.py"
@@ -4074,7 +4074,7 @@ def test_publication_checks_are_read_only_by_type(_publication_typecheck):
 
 def test_sealed_build_cannot_serve_until_published():
     """Published and retained builds pass the same check."""
-    from mainframe_rag.ingest.build import BuildBinding, build_aliases, require_published_binding
+    from rosetta.ingest.build import BuildBinding, build_aliases, require_published_binding
 
     build_id = "0b0d3b0e-5d4e-4a43-9a40-3f1d2f6a7c11"
     data, control = build_aliases("corpus", build_id)
@@ -4088,7 +4088,7 @@ def test_sealed_build_cannot_serve_until_published():
 
 # ------------------------------------------------ source catalog
 def _marker(physical, doc_id, sha, rev, expected, *, target=None):
-    from mainframe_rag.ingest.completion import CompletionRecord
+    from rosetta.ingest.completion import CompletionRecord
 
     return CompletionRecord(
         doc_id=doc_id, sha256=sha, rules_v="rules", target_collection=target or physical,
@@ -4164,7 +4164,7 @@ def _catalog_store():
 def test_source_catalog_entries_are_exact_and_read_labels_and_pages_only():
     """One entry per bound revision (not inherited markers) with extent, end labels and
     text pages; the scan projects only identity and page fields, never text."""
-    from mainframe_rag.ingest.catalog import DATA_FIELDS, build_source_catalog
+    from rosetta.ingest.catalog import DATA_FIELDS, build_source_catalog
 
     fake, phys, expected = _catalog_store()
     entries = build_source_catalog(fake, phys)
@@ -4179,7 +4179,7 @@ def test_source_catalog_entries_are_exact_and_read_labels_and_pages_only():
     "page-span", "duplicate-marker", "no-markers", "sha",
 ])
 def test_source_catalog_refuses_a_build_it_cannot_account_for(damage):
-    from mainframe_rag.ingest.catalog import SourceCatalogError, build_source_catalog
+    from rosetta.ingest.catalog import SourceCatalogError, build_source_catalog
 
     fake, phys, _ = _catalog_store()
     data, control = fake.collections[phys], fake.collections[phys + "__completions"]
@@ -4208,8 +4208,8 @@ def test_source_catalog_refuses_a_build_it_cannot_account_for(damage):
 def test_receipt_schemas_bind_the_source_catalog_summary():
     """Schema 3 requires an exact catalog summary; schema 1 and 2 receipts
     still decode (their builds serve without a catalog) and cannot carry one."""
-    from mainframe_rag.ingest.build import decode_build_binding
-    from mainframe_rag.ingest.catalog import catalog_summary
+    from rosetta.ingest.build import decode_build_binding
+    from rosetta.ingest.catalog import catalog_summary
 
     control = "corpus__gen_x__completions"
     seal = {"schema": 1, "data": {"count": 1, "sha256": "a" * 64}, "control": {"count": 2, "sha256": "b" * 64}}
@@ -4229,7 +4229,7 @@ def test_receipt_schemas_bind_the_source_catalog_summary():
 
 
 def _catalog_entries(fake, physical):
-    from mainframe_rag.ingest.catalog import read_source_catalog
+    from rosetta.ingest.catalog import read_source_catalog
 
     return read_source_catalog(fake, physical + "__completions")
 
@@ -4239,13 +4239,13 @@ def test_publication_seals_its_source_catalog_and_the_next_runs_keep_it_exact(tm
     read-only, tampering is refused, and retired documents drop out."""
     from copy import deepcopy
 
-    from mainframe_rag.ingest.catalog import (
+    from rosetta.ingest.catalog import (
         CATALOG_RECORD_TYPE,
         build_source_catalog,
         catalog_summary,
     )
-    from mainframe_rag.ingest.completion import stale_completion_markers
-    from mainframe_rag.ingest.publish import read_publication_record
+    from rosetta.ingest.completion import stale_completion_markers
+    from rosetta.ingest.publish import read_publication_record
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
     first = fake.aliases[ALIAS]
@@ -4289,8 +4289,8 @@ def test_publication_seals_its_source_catalog_and_the_next_runs_keep_it_exact(tm
 
 @pytest.mark.parametrize("damage", ["lost-entry", "altered-entry"])
 def test_a_catalog_that_does_not_read_back_is_never_sealed(tmp_path, monkeypatch, damage):
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.catalog import CATALOG_RECORD_TYPE
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.catalog import CATALOG_RECORD_TYPE
 
     _publish_env(monkeypatch)
     fake = PublishFake()
@@ -4316,7 +4316,7 @@ def test_a_catalog_that_does_not_read_back_is_never_sealed(tmp_path, monkeypatch
     monkeypatch.setattr(fake, "upsert", upsert)
     assert _run_main(monkeypatch, corpus, tmp_path / "inventory.jsonl") == 0
     published = fake.aliases[ALIAS]
-    from mainframe_rag.ingest.catalog import build_source_catalog
+    from rosetta.ingest.catalog import build_source_catalog
 
     assert _catalog_entries(fake, published) == build_source_catalog(fake, published)
 
@@ -4327,8 +4327,8 @@ def test_interrupted_catalog_publication_resumes_with_identical_entries(tmp_path
     import json
     from copy import deepcopy
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _build_doc_with_id(corpus, "doc_a", DOC_A)
@@ -4377,7 +4377,7 @@ def test_out_of_root_link_variants_are_refused_and_outside_bytes_never_served(
 ):
     """A file symlink, a link chain and relative `../` targets resolving outside the
     root are a typed planning refusal before any write."""
-    from mainframe_rag.ingest.corpus_scan import OutOfRootLinkError
+    from rosetta.ingest.corpus_scan import OutOfRootLinkError
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _build_doc_with_id(corpus, "normal", DOC_A)
@@ -4407,7 +4407,7 @@ def test_in_root_file_symlink_and_symlinked_directory_policy(tmp_path, monkeypat
     """Policy: a file symlink resolving inside the root is walked; a
     symlinked directory is never traversed (its PDFs are not the corpus),
     in-root or not, and the skip is logged with a fixed action."""
-    from mainframe_rag.ingest.corpus_scan import confined_documents
+    from rosetta.ingest.corpus_scan import confined_documents
 
     corpus = tmp_path / "corpus"
     (corpus / "real").mkdir(parents=True)
@@ -4426,7 +4426,7 @@ def test_in_root_file_symlink_and_symlinked_directory_policy(tmp_path, monkeypat
 def test_unreadable_subtree_fails_closed_before_any_write(tmp_path, monkeypatch, mode):
     """A directory with mode 0o000, 0o444 or 0o311 makes the walk partial: publication
     refuses with a typed error and writes nothing."""
-    from mainframe_rag.ingest.corpus_scan import UnreadableSubtreeError
+    from rosetta.ingest.corpus_scan import UnreadableSubtreeError
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _build_doc_with_id(corpus, "a", DOC_A)
@@ -4447,8 +4447,8 @@ def test_unreadable_file_is_a_fixed_error_record_and_the_run_continues(tmp_path,
     """One unreadable PDF becomes a per-file `error` record with a
     fixed type/message; readable siblings are still planned and recorded; the
     run exits nonzero and publishes nothing."""
-    from mainframe_rag.ingest.corpus_scan import UNREADABLE_FILE_MESSAGE
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.corpus_scan import UNREADABLE_FILE_MESSAGE
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     good = _build_doc_with_id(corpus, "good", DOC_A)
@@ -4469,7 +4469,7 @@ def test_unreadable_file_is_a_fixed_error_record_and_the_run_continues(tmp_path,
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
 def test_corpus_of_only_unreadable_files_records_each_and_exits_nonzero(tmp_path, monkeypatch):
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     bad = [_build_doc_with_id(corpus, "x", DOC_A), _build_doc_with_id(corpus, "y", DOC_B)]
@@ -4487,7 +4487,7 @@ def test_corpus_of_only_unreadable_files_records_each_and_exits_nonzero(tmp_path
 
 
 def _parse_task(corpus: Path, path: Path, sha: str):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     return run_ingest.ParseTask(str(path), None, None, None, str(corpus), sha, False, None)
 
@@ -4507,8 +4507,8 @@ def test_walked_file_damage_after_the_scan_is_refused_at_parse_time(
     """TOCTOU: a path that became a symlink to an outside file, or whose
     bytes differ from the walk-time digest, is refused with its fixed record
     after the worker read it — never parsed, chunked or served."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.ibm_pdf import sha256_file
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.ibm_pdf import sha256_file
 
     _publish_env(monkeypatch)
     corpus = tmp_path / "corpus"
@@ -4537,8 +4537,8 @@ def test_walked_file_damage_after_the_scan_is_refused_at_parse_time(
 def test_swap_and_restore_during_parse_never_feeds_foreign_bytes_to_the_parser(tmp_path, monkeypatch):
     """The path is swapped and restored while the parser runs, so a digest re-read would
     pass; the worker parses a private copy of the verified bytes."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.ibm_pdf import sha256_file
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.ibm_pdf import sha256_file
 
     _publish_env(monkeypatch)
     corpus = tmp_path / "corpus"
@@ -4572,8 +4572,8 @@ def test_in_root_symlink_keeps_target_labels_and_identity_through_the_private_co
 ):
     """Labels come from the symlink target and the stem from the link name, so doc_id,
     labels and source_rev equal parse_pdf(<live lexical path>)."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.ibm_pdf import parse_pdf, sha256_file
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.ibm_pdf import parse_pdf, sha256_file
 
     _publish_env(monkeypatch)
     corpus = tmp_path / "corpus"
@@ -4651,8 +4651,8 @@ class _CountingPublishFake(PublishFake):
 def test_build_and_cut_over_single_seal_and_bounded_verification_scans(tmp_path, monkeypatch):
     """The content seal is captured once and one verification scan serves commit,
     verify_all_complete and the catalog, within ingest_scan_page_size."""
-    from mainframe_rag.ingest import publish, run_ingest, seal
-    from mainframe_rag.ingest.publish import verify_publication_seal
+    from rosetta.ingest import publish, run_ingest, seal
+    from rosetta.ingest.publish import verify_publication_seal
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_CountingPublishFake())
     monkeypatch.setenv("INGEST_SCAN_PAGE_SIZE", "500")
@@ -4714,9 +4714,9 @@ def test_build_and_cut_over_single_seal_and_bounded_verification_scans(tmp_path,
     # Next ordinary operation #2: serving gate + search over the published alias succeeds.
     import asyncio
 
-    from mainframe_rag.ingest.representation import resolve_serving_generation
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
-    from mainframe_rag.ports import AsyncReaderAdapter
+    from rosetta.ingest.representation import resolve_serving_generation
+    from rosetta.ingest.rules_version import extraction_rules_version
+    from rosetta.ports import AsyncReaderAdapter
 
     assert verify_publication_seal(fake, controls) is True
     physical, outcome, _ = asyncio.run(
@@ -4767,7 +4767,7 @@ def test_clone_collection_pipelines_upserts_and_avoids_second_source_scan(traili
     """Under the explicit 1/1/1 policy clone_collection upserts intermediate pages with wait=False,
     ends with a wait=True barrier (even on an empty trailing page), and verifies
     dst IDs against the IDs observed during copy without re-scrolling src."""
-    from mainframe_rag.ingest.qdrant_io import clone_collection
+    from rosetta.ingest.qdrant_io import clone_collection
 
     class _CloneCountingFake(_CountingPublishFake):
         def scroll(
@@ -4845,7 +4845,7 @@ def test_clone_collection_pipelines_upserts_and_avoids_second_source_scan(traili
 def test_clone_collection_6_3_2_flushes_every_shard_synchronously(count, trailing_empty_page, policy):
     """Unless the explicit 1/1/1 tuple is selected, every cloned page uses wait=True so
     all shards flush before dst ID verification."""
-    from mainframe_rag.ingest.qdrant_io import clone_collection
+    from rosetta.ingest.qdrant_io import clone_collection
 
     class _ShardedCloneFake(_CountingPublishFake):
         """Models Qdrant per-shard visibility: wait=False buffers per shard;
@@ -4927,7 +4927,7 @@ DOC_D = "SA22-0000-03"
 
 
 def _capture_parses(monkeypatch) -> list[str]:
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     parsed: list[str] = []
     original = run_ingest._parse_one
@@ -4960,7 +4960,7 @@ def _assert_carried(fake: PublishFake, physical: str, doc_id: str, ancestor: str
 
 
 def _bypass_seal_guard(monkeypatch) -> None:
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     monkeypatch.setattr(run_ingest, "clone_matches_live_seal", lambda *a, **k: True)
 
@@ -4968,7 +4968,7 @@ def _bypass_seal_guard(monkeypatch) -> None:
 def test_carry_addition_embeds_only_the_new_document_and_chains(tmp_path, monkeypatch):
     """Unchanged documents carry live's bytes with one staging-bound marker each;
     carries chain across builds and --reingest rebuilds everything."""
-    from mainframe_rag.ingest.publish import verify_build_catalog, verify_publication_seal
+    from rosetta.ingest.publish import verify_build_catalog, verify_publication_seal
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     gen1 = fake.aliases[ALIAS]
@@ -5036,7 +5036,7 @@ def test_carry_is_disabled_when_the_clone_differs_from_lives_seal(tmp_path, monk
 def test_carry_refuses_cloned_points_that_do_not_verify(tmp_path, monkeypatch, damage, corpus_size):
     """Seal guard bypassed: cloned points must verify against the ancestor marker on
     both the batched and per-document paths, before any marker write."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     published = _published_pair if corpus_size == "pair" else _published_one
     fake, corpus, progress = published(tmp_path, monkeypatch)
@@ -5109,7 +5109,7 @@ def test_carry_refuses_under_changed_source_labels(tmp_path, monkeypatch):
 def test_carry_refuses_when_the_inventory_binding_differs(tmp_path, monkeypatch):
     """The inventory line's generation binding is an
     independent witness. A mismatch with the ancestor marker re-embeds."""
-    from mainframe_rag.ingest.inventory import append_record, load_inventory
+    from rosetta.ingest.inventory import append_record, load_inventory
 
     _fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     record = next(r for r in load_inventory(progress).values() if r.doc_id == DOC_A)
@@ -5124,7 +5124,7 @@ def test_carry_refuses_when_the_inventory_binding_differs(tmp_path, monkeypatch)
 def test_record_only_drift_re_embeds_instead_of_carrying(tmp_path, monkeypatch, resume):
     """A query prefix change carries nothing (strict manifest digest), even on a resume
     where the staging contract already reads current."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     _fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     monkeypatch.setenv("DENSE_QUERY_PREFIX", "Another synthetic prefix: ")
@@ -5151,8 +5151,8 @@ def test_forced_attempt_keeps_its_build_forced_on_an_unforced_retry(tmp_path, mo
     the flag, so nothing is carried (seal guard bypassed)."""
     import json
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
 
     _fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     _bypass_seal_guard(monkeypatch)
@@ -5178,8 +5178,8 @@ def test_forced_retry_after_a_carry_re_embeds_the_carried_documents(tmp_path, mo
     re-embeds the carried documents too."""
     import json
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     gen1 = fake.aliases[ALIAS]
@@ -5205,7 +5205,7 @@ def test_forced_retry_after_a_carry_re_embeds_the_carried_documents(tmp_path, mo
 def test_crash_between_carry_write_and_cleanup_converges(tmp_path, monkeypatch):
     """A crash after a carried marker is written but before the ancestor's is removed
     converges: the rerun publishes and the next addition removes it."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     gen1 = fake.aliases[ALIAS]
@@ -5241,8 +5241,8 @@ def test_sidecar_without_forced_flag_never_carries(tmp_path, monkeypatch):
     as forced, so its retry embeds every document."""
     import json
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
 
     _fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     original_ensure = run_ingest.ensure_staging
@@ -5268,7 +5268,7 @@ def test_sidecar_without_forced_flag_never_carries(tmp_path, monkeypatch):
 def test_publish_state_refuses_a_non_boolean_forced_flag(tmp_path, value):
     import json
 
-    from mainframe_rag.ingest.publish import (
+    from rosetta.ingest.publish import (
         publish_state_path,
         read_publish_state,
         write_publish_state,
@@ -5289,7 +5289,7 @@ def test_publish_state_refuses_a_non_boolean_forced_flag(tmp_path, value):
 def test_a_forced_attempt_revokes_earlier_carries_for_every_later_attempt(tmp_path, monkeypatch):
     """A --reingest attempt removes earlier carried markers, so a later plain retry
     re-embeds every document."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     gen1 = fake.aliases[ALIAS]
@@ -5325,7 +5325,7 @@ def test_carry_refuses_when_the_contract_moves_after_planning(tmp_path, monkeypa
     """The plan was made against a committed current contract; if the build
     opens to anything but `already_current`, the run stops before any carried
     marker is written."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     gen1 = fake.aliases[ALIAS]
@@ -5347,7 +5347,7 @@ def test_carry_needs_a_readable_live_content_seal(tmp_path, monkeypatch, case):
     """A live build without a content seal, or a seal scan that fails,
     disables carry for the build (every document re-embeds); it never fails
     the publication."""
-    from mainframe_rag.ingest import publish, run_ingest
+    from rosetta.ingest import publish, run_ingest
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     gen1 = fake.aliases[ALIAS]
@@ -5429,7 +5429,7 @@ def _stored_lines(fake: PublishFake, doc_id: str) -> set[str]:
 
 
 def test_a_changed_text_document_replaces_its_revision_in_an_ordinary_run(tmp_path, monkeypatch):
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _pdf_library_sees_only_pdfs(monkeypatch)
@@ -5450,7 +5450,7 @@ def test_a_changed_text_document_replaces_its_revision_in_an_ordinary_run(tmp_pa
 
 
 def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_alone(tmp_path, monkeypatch):
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _pdf_library_sees_only_pdfs(monkeypatch)
@@ -5486,7 +5486,7 @@ def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_al
 @pytest.mark.parametrize("where", ["beside", "elsewhere"])
 def test_a_text_document_and_a_pdf_with_one_stem_are_refused_before_any_write(tmp_path, monkeypatch, where):
     """The PDF here carries its own form number, so only the stems are equal."""
-    from mainframe_rag.ingest.run_ingest import TextPdfSameStemError
+    from rosetta.ingest.run_ingest import TextPdfSameStemError
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _pdf_library_sees_only_pdfs(monkeypatch)
@@ -5533,7 +5533,7 @@ def test_a_markdown_source_beside_its_published_pdf_is_refused_and_either_remedy
 
     from scripts.make_synthetic_pdf import build_plain
 
-    from mainframe_rag.ingest.run_ingest import TextPdfSameStemError
+    from rosetta.ingest.run_ingest import TextPdfSameStemError
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _pdf_library_sees_only_pdfs(monkeypatch)
@@ -5573,8 +5573,8 @@ def test_two_text_documents_claiming_one_id_follow_the_revision_rules(tmp_path, 
     """Different bytes under one stem are the existing revision collision; equal bytes under
     two stems are two ids for one source revision. Both are refused before any write. Equal
     bytes under one stem collapse onto one document, like copies of a PDF."""
-    from mainframe_rag.ingest.identity import RevisionCollisionError
-    from mainframe_rag.ingest.run_ingest import TextSameBytesError
+    from rosetta.ingest.identity import RevisionCollisionError
+    from rosetta.ingest.run_ingest import TextSameBytesError
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     monkeypatch.setenv("INGEST_TEXT_TXT_ENABLED", "true")
@@ -5614,8 +5614,8 @@ def test_which_text_files_join_a_pdf_corpus_is_the_operators_setting(tmp_path, m
     error: the run fails and the live generation stays; the operator moves or renames the
     file and abandons the refused build, as after any file's error. A note whose name can
     be a document id is not refused: it is published and citable like any document."""
-    from mainframe_rag.ingest.inventory import load_inventory
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest.inventory import load_inventory
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _pdf_library_sees_only_pdfs(monkeypatch)
@@ -5837,7 +5837,7 @@ def _quantization_lines(capsys) -> list[dict]:
 @pytest.mark.parametrize("form,expected", [("scalar_int8", _INT8), ("turboquant_bits4", _BITS4)])
 def test_clone_creates_the_copy_in_the_given_dense_quantization(form, expected):
     """Whatever the source's form: the copy gets the one it is given, with the same points."""
-    from mainframe_rag.ingest.qdrant_io import clone_collection
+    from rosetta.ingest.qdrant_io import clone_collection
 
     fake = _RecordingTopologyFake(1, 1)
     live = _seed_live_pair(fake)
@@ -5916,7 +5916,7 @@ def test_an_unknown_live_form_never_starts_a_build(tmp_path, monkeypatch, capsys
 def test_with_carry_off_a_key_only_build_re_embeds_every_document(tmp_path, monkeypatch):
     """Carry has its own conditions (a sealed live whose clone matches its seal, among
     others). When one fails, the build the key starts parses and embeds every document."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
@@ -5995,7 +5995,7 @@ def _vectors_body(kwargs: dict) -> str:
 
 def _rules(monkeypatch, version: str | None) -> None:
     """None: this tree's extraction rules; a value: an earlier release's, as its builds record."""
-    from mainframe_rag.ingest import qdrant_io, rules_version, run_ingest
+    from rosetta.ingest import qdrant_io, rules_version, run_ingest
 
     current = rules_version.extraction_rules_version
     monkeypatch.setattr(run_ingest, "extraction_rules_version", current if version is None else (lambda: version))
@@ -6084,7 +6084,7 @@ def test_over_a_live_of_other_extraction_rules_the_key_starts_no_build_and_carri
     nothing parsed and the alias where it was; --reingest then builds ONE generation, in the
     key's form, re-embedding every document and carrying nothing from the other rules'
     generation; the runs after it build nothing."""
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     refusals = []
     for name, selected in (("unset", None), ("key", key)):
@@ -6152,8 +6152,8 @@ def test_a_copy_left_by_an_earlier_refused_run_becomes_the_upgrades_generation(t
     publish state naming a copy of live, built before the refusal moved ahead of them): the
     upgrade's own --reingest resumes that recorded copy, re-embeds into it and publishes it,
     with no other collection created and the state cleared."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
     real = run_ingest.stored_rules_version
@@ -6209,7 +6209,7 @@ def test_an_upgrade_with_the_key_set_builds_one_generation_in_the_keys_form(tmp_
     """A site that set turboquant_bits4 before the upgrade: the re-embed creates the new
     generation 4-bit, and nothing builds a second generation for the form. Held, the candidate
     is 4-bit (and the hold says so); the short step switches to it and builds nothing more."""
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
     monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
@@ -6248,8 +6248,8 @@ def test_a_key_change_with_the_forced_flag_still_set_builds_by_clone_and_carry(t
     it, so the flag's next rerun builds nothing; the first ordinary run ends the record, and a
     --reingest after it is a deliberate re-embed. A kill at the swap, or after it before the
     record moved or before the sidecar went, changes none of that."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import read_forced_record
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import read_forced_record
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
     _two_doc_corpus(corpus)
@@ -6299,7 +6299,7 @@ def test_a_held_candidate_the_key_no_longer_asks_for_switches_and_says_so(tmp_pa
     """The key changes while a candidate is held: the short step switches to the held
     candidate in the form it was built in, and says so before the switch; the next run builds
     the key's form by clone and carry, embedding nothing (a third generation)."""
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
     _two_doc_corpus(corpus)
@@ -6392,7 +6392,7 @@ def test_the_phrase_index_key_builds_a_carried_generation_once_and_unset_never_d
     gets a carried one with it (nothing parsed, live never indexed in place); the next run
     is steady; unsetting the key builds nothing, and a later build keeps the index's
     tokenizer and phrase setting from the generation it clones."""
-    from mainframe_rag.ingest.qdrant_io import TEXT_PHRASE_INDEX
+    from rosetta.ingest.qdrant_io import TEXT_PHRASE_INDEX
 
     monkeypatch.delenv("INGEST_TEXT_PHRASE_INDEX_ENABLED", raising=False)
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_TextIndexFake())
@@ -6485,7 +6485,7 @@ def test_a_report_build_stores_what_a_fresh_build_stores_and_logs_what_reuse_wou
     import copy
     import shutil
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path / "report", monkeypatch)
     fresh_fake = copy.deepcopy(fake)

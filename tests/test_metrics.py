@@ -2,8 +2,8 @@
 
 import pytest
 
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.agent import metrics as metrics_mod
+from rosetta.agent import app as app_mod
+from rosetta.agent import metrics as metrics_mod
 from tests.helpers_agent_local import agent_client, agent_hit
 
 
@@ -176,7 +176,7 @@ def test_verification_label_is_bounded(monkeypatch, state):
 
 @pytest.fixture
 def outcome_client(client, monkeypatch):
-    from mainframe_rag.agent.tokenizer import FallbackTokenizer
+    from rosetta.agent.tokenizer import FallbackTokenizer
     monkeypatch.setattr(app_mod, "tokenizer", FallbackTokenizer())
     return client
 
@@ -186,7 +186,7 @@ class _OutcomeLLM:
         self.state = state
 
     def chat(self, messages, **kwargs):
-        from mainframe_rag.ports import ChatResult, TokenUsage
+        from rosetta.ports import ChatResult, TokenUsage
         if self.state == "error":
             raise RuntimeError("SECRET-upstream")
         content = {

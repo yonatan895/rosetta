@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from mainframe_rag.eval.judge_evidence import JUDGE_EVIDENCE_RULE
+from rosetta.eval.judge_evidence import JUDGE_EVIDENCE_RULE
 
 
 @pytest.fixture
@@ -27,12 +27,12 @@ from pathlib import Path
 from types import SimpleNamespace
 # Exercise the candidate tree even when the interpreter's editable install points elsewhere.
 sys.path.insert(0, str(Path('src').resolve()))
-from mainframe_rag import config, manifest
-from mainframe_rag.eval import answers, answer_tier, chat
-from mainframe_rag.agent import answer
-from mainframe_rag.ingest import embed
-from mainframe_rag.retrieve import rerank
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta import config, manifest
+from rosetta.eval import answers, answer_tier, chat
+from rosetta.agent import answer
+from rosetta.ingest import embed
+from rosetta.retrieve import rerank
+from rosetta.retrieve.query import SearchHit
 import fastapi.testclient
 import qdrant_client
 
@@ -60,7 +60,7 @@ fastapi.testclient.TestClient = Client
 answer.HttpxLLMClient = chat.HttpxLLMClient = Client
 qdrant_client.QdrantClient = Client
 embed.build_embedder = lambda settings: object()
-from mainframe_rag.agent.serving import ServingGeneration
+from rosetta.agent.serving import ServingGeneration
 chat.serving_generation = lambda c, s: ServingGeneration(s.qdrant_collection, 'compatible')
 rerank.build_reranker = lambda settings: None
 

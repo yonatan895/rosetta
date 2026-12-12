@@ -9,8 +9,8 @@ import random
 import re
 import time
 
-from mainframe_rag.regexes import find_members, find_message_ids, find_system_codes
-from mainframe_rag.retrieve.filters import parse_query, query_kind
+from rosetta.regexes import find_members, find_message_ids, find_system_codes
+from rosetta.retrieve.filters import parse_query, query_kind
 from tests.fakes import iter_golden_queries
 
 CLASSIC = re.compile(r"\b([A-Z]{3}\d{2,5}[A-Z])\b")
@@ -253,8 +253,8 @@ def _spans(pattern: re.Pattern[str], text: str) -> set[tuple[int, int, str]]:
 
 
 def _pattern_pairs() -> list[tuple[str, re.Pattern[str], re.Pattern[str]]]:
-    from mainframe_rag import regexes as rx
-    from mainframe_rag.retrieve import filters
+    from rosetta import regexes as rx
+    from rosetta.retrieve import filters
 
     return [(form, globals()[before], getattr(filters if now == "MEMBER_QUERY_RE" else rx, now))
             for form, before, now in _FORMS]
@@ -310,7 +310,7 @@ def test_identifiers_are_read_beside_a_hebrew_letter_and_nowhere_new_otherwise()
     for written in ("éIEASYS00", "\u00f0IEASYS00", "IEASYS00λ", "жIEA500I", "\u0663S0C4"):
         assert find_members(written) == find_message_ids(written) == find_system_codes(written) == []
     # Doc numbers keep \b: they feed doc ids.
-    from mainframe_rag import regexes as rx
+    from rosetta import regexes as rx
 
     assert rx.DOCNO_RE.findall("בSC23-6858-01") == []
 

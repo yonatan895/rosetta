@@ -20,8 +20,8 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "src") not in sys.path:
     sys.path.insert(0, str(REPO / "src"))
 
-from mainframe_rag.eval.answer_tier import run_l2
-from mainframe_rag.eval.datasets import (
+from rosetta.eval.answer_tier import run_l2
+from rosetta.eval.datasets import (
     DatasetError,
     load_golden_records,
     require_rc_for_collection,
@@ -30,7 +30,7 @@ from mainframe_rag.eval.datasets import (
 
 DEFAULT_THRESHOLDS = REPO / "evals" / "harness-l4-thresholds.json"
 
-from mainframe_rag.eval.quality import (
+from rosetta.eval.quality import (
     ThresholdError,
     build_review_queue,
     gate_l4,
@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.repeats < 1:
         parser.error("--repeats must be >= 1")
 
-    from mainframe_rag.config import load_settings
+    from rosetta.config import load_settings
 
     settings = load_settings()
     try:
@@ -163,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
         write_summary(args.summary, summary, verdict, reasons, reference, queue_path, len(queue))
 
     try:
-        from mainframe_rag.manifest import write_run_manifest
+        from rosetta.manifest import write_run_manifest
 
         manifest = write_run_manifest("harness_l4", settings, summary)
         print(f"run manifest appended ({manifest['git_sha'][:8]})", file=sys.stderr)

@@ -8,8 +8,8 @@ from typing import ClassVar
 
 import pytest
 
-from mainframe_rag.ingest.ibm_pdf import sha256_file
-from mainframe_rag.ingest.run_ingest import main
+from rosetta.ingest.ibm_pdf import sha256_file
+from rosetta.ingest.run_ingest import main
 from tests.helpers_builder import staging_builder  # noqa: F401 — fixture
 from tests.helpers_ingest_local import PointStore, filter_doc_id
 from tests.helpers_ingest_local import (
@@ -56,7 +56,7 @@ def _blank_pdf(path: Path) -> Path:
 
 @pytest.mark.parametrize("dry", [True, False], ids=["dry", "real"])
 def test_zero_chunk_document_fails_identically_in_dry_and_real_runs(tmp_path, monkeypatch, dry):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     corpus = tmp_path / "corpus"
     corpus.mkdir()
@@ -76,8 +76,8 @@ def test_worker_qdrant_client_is_built_once_from_ingest_settings(monkeypatch):
     import httpx2
     import qdrant_client
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
 
     built = []
     monkeypatch.setattr(qdrant_client, "QdrantClient", lambda **kw: built.append(kw) or object())
@@ -94,8 +94,8 @@ def test_worker_qdrant_client_is_built_once_from_ingest_settings(monkeypatch):
 
 
 def test_resolve_workers_is_a_cap(tmp_path):
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.run_ingest import resolve_workers
+    from rosetta.config import Settings
+    from rosetta.ingest.run_ingest import resolve_workers
 
     settings = Settings(_env_file=None)
     assert resolve_workers(None, settings) >= 1
@@ -123,7 +123,7 @@ def test_corrupt_pdf_writes_typed_error_record(tmp_path, synthetic_pdf, capsys):
 def _crash_corpus(tmp_path, monkeypatch, crash_stems):
     from scripts.make_synthetic_pdf import build
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
     from tests.helpers_ingest_crash_worker import CRASH_PARSE_STEMS_ENV, crashing_parse_one
 
     corpus = tmp_path / "corpus"
@@ -157,7 +157,7 @@ def test_crashed_parse_worker_is_quarantined_and_the_run_continues(tmp_path, mon
 def test_crashed_parse_worker_blocks_publication_and_the_next_run_publishes(
     tmp_path, monkeypatch
 ):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
     from tests.helpers_ingest_crash_worker import CRASH_PARSE_STEMS_ENV
 
     corpus, paths = _crash_corpus(tmp_path, monkeypatch, ["SA22-7010-00"])
@@ -213,7 +213,7 @@ def test_worker_found_dead_at_submit_requeues_and_the_next_run_converges(tmp_pat
     suspect. Submit 2 finds the first file's parse in flight: that file is re-parsed alone (submit
     3). Submit 4 finds the isolation pool's idle worker dead with nothing in flight: the pool is
     rebuilt at once. Every file publishes and the next ordinary run re-parses nothing."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
     from tests.helpers_ingest_crash_worker import worker_killed_before_submit
 
     corpus, paths = _crash_corpus(tmp_path, monkeypatch, [])
@@ -248,7 +248,7 @@ def test_crashes_separated_by_returned_parses_never_reach_the_bound(tmp_path, mo
     at the next submit rather than at its future; the outcome is the same either way."""
     from scripts.make_synthetic_pdf import build
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
     from tests.helpers_ingest_crash_worker import (
         CRASH_PARSE_STEMS_ENV,
         crashing_parse_one,
@@ -280,7 +280,7 @@ def _served_embed_corpus(tmp_path, monkeypatch, crash_stems=(), fail_stems=()):
     embedder (tests/helpers_ingest_crash_worker.py), each document over more than one request."""
     from scripts.make_synthetic_pdf import build
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
     from tests.helpers_ingest_crash_worker import (
         CRASH_PARSE_STEMS_ENV,
         EMBED_FAIL_STEMS_ENV,
@@ -493,7 +493,7 @@ def test_sigterm_mid_run_stops_every_worker_and_the_next_run_completes(tmp_path)
         process.wait(timeout=10)
 
     rerun = subprocess.run(
-        [sys.executable, "-m", "mainframe_rag.ingest.run_ingest", *args],
+        [sys.executable, "-m", "rosetta.ingest.run_ingest", *args],
         cwd=repo, env={**os.environ, "PYTHONPATH": str(repo / "src")},
         capture_output=True, text=True, timeout=300, check=False,
     )
@@ -506,7 +506,7 @@ def test_sigterm_inside_a_spawn_stops_workers_only_after_it_returns(monkeypatch)
     SIGTERM there is held until submit returns, never dropped."""
     import signal
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     guard = run_ingest._WorkersDieWithRun()
     spawned, stops = [], []
@@ -591,7 +591,7 @@ def test_no_file_starts_while_a_suspect_parses_alone(tmp_path, monkeypatch):
     would be recorded as the culprit."""
     import time
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     real_parse = run_ingest._parse_one
     corpus, paths = _crash_corpus(tmp_path, monkeypatch, [])
@@ -650,7 +650,7 @@ class _FakeQdrant(PointStore):
 
     def __init__(self, stored_sha: str | None = None, stored_rules_v: str | None = None,
                  sample_rules_v: str | None = None):
-        from mainframe_rag.ingest.rules_version import extraction_rules_version
+        from rosetta.ingest.rules_version import extraction_rules_version
 
         super().__init__()
         self.stored_sha = stored_sha
@@ -678,7 +678,7 @@ class _FakeQdrant(PointStore):
 
 
 def test_upsert_path_counters_with_fake_qdrant(tmp_path, synthetic_pdf, capsys, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.delenv("DENSE_DIM", raising=False)
@@ -687,7 +687,7 @@ def test_upsert_path_counters_with_fake_qdrant(tmp_path, synthetic_pdf, capsys, 
     progress = tmp_path / "inventory.jsonl"
     rc = main(["--src", str(synthetic_pdf.parent), "--progress", str(progress), "--workers", "1"])
     assert rc == 0
-    from mainframe_rag.config import Settings as _Settings
+    from rosetta.config import Settings as _Settings
 
     main_collection = _Settings(_env_file=None).qdrant_collection
     main_sent = sum(n for collection, n in fake.upsert_calls if collection == main_collection)
@@ -711,8 +711,8 @@ def test_builder_refuses_a_real_run_without_a_staging_build(
     import pytest
     from opentelemetry import trace
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
 
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.delenv("DENSE_DIM", raising=False)
@@ -738,7 +738,7 @@ def test_builder_refuses_a_real_run_without_a_staging_build(
 
 def test_embed_failfast_upserts_nothing(tmp_path, synthetic_pdf, monkeypatch):
     """Embedding runs in the parse workers, so an embed failure fails the task before upsert."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     fake = _FakeQdrant()
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
@@ -751,7 +751,7 @@ def test_embed_failfast_upserts_nothing(tmp_path, synthetic_pdf, monkeypatch):
     rc = main(["--src", str(synthetic_pdf.parent), "--progress", str(progress), "--workers", "1"])
     assert rc == 1
     # The run-level representation manifest is still written (pending); no doc point is upserted.
-    from mainframe_rag.config import Settings as _Settings
+    from rosetta.config import Settings as _Settings
 
     main_collection = _Settings(_env_file=None).qdrant_collection
     assert all(c != main_collection for c, _ in fake.upsert_calls), \
@@ -762,8 +762,8 @@ def test_embed_failfast_upserts_nothing(tmp_path, synthetic_pdf, monkeypatch):
 
 
 def test_worker_embed_batches_by_batch_size(synthetic_pdf, monkeypatch):
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
 
     embed_calls: list[int] = []
     original_embed_batch = run_ingest.embed_batch
@@ -790,8 +790,8 @@ def test_worker_embed_batches_by_batch_size(synthetic_pdf, monkeypatch):
 
 def test_bulk_load_disables_and_restores_indexing(tmp_path, synthetic_pdf, monkeypatch):
     """HNSW builds must not compete with a bulk load; default off."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.qdrant_io import (
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.qdrant_io import (
         BULK_INDEXING_THRESHOLD_KB,
         DEFAULT_INDEXING_THRESHOLD_KB,
     )
@@ -830,7 +830,7 @@ def test_bulk_load_disables_and_restores_indexing(tmp_path, synthetic_pdf, monke
 def test_parse_one_error_isolation_and_picklability(tmp_path):
     import pickle
 
-    from mainframe_rag.ingest.run_ingest import _parse_one
+    from rosetta.ingest.run_ingest import _parse_one
 
     bad_pdf = tmp_path / "corrupt_worker.pdf"
     bad_pdf.write_bytes(b"not a valid pdf file")
@@ -865,7 +865,7 @@ def test_private_copy_enospc_fails_only_that_document_and_leaves_no_scratch(tmp_
 
     from scripts.make_synthetic_pdf import build
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     corpus = tmp_path / "corpus"
     stems = ["SA22-7000-00", "SA22-7010-00"]
@@ -883,7 +883,7 @@ def test_private_copy_enospc_fails_only_that_document_and_leaves_no_scratch(tmp_
     monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", _InlinePool)
     import builtins
 
-    from mainframe_rag.ingest import corpus_scan
+    from rosetta.ingest import corpus_scan
 
     real_copy = run_ingest.private_verified_copy
     seen: list[str] = []
@@ -933,8 +933,8 @@ def test_unreadable_source_keeps_its_own_error_type_not_a_scratch_error(
 ):
     import shutil
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
 
     pdf = tmp_path / "locked.pdf"
     shutil.copy(plain_pdf, pdf)
@@ -981,12 +981,12 @@ def test_revision_change_blocks_skip_and_force_reembeds(tmp_path, synthetic_pdf,
     evidence is the marker generation id, never unchanged text or point ids."""
     import pytest
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.completion import doc_generation_id
-    from mainframe_rag.ingest.ibm_pdf import sha256_file
-    from mainframe_rag.ingest.representation import STATE_COMMITTED, read_manifest_record
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.completion import doc_generation_id
+    from rosetta.ingest.ibm_pdf import sha256_file
+    from rosetta.ingest.representation import STATE_COMMITTED, read_manifest_record
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.delenv("DENSE_DIM", raising=False)
@@ -1024,15 +1024,15 @@ def test_interrupted_migration_stays_pending_until_forced_resume(
     """A crash before the first document rewrite must not let A vectors skip as B."""
     import pytest
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.representation import (
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.representation import (
         STATE_COMMITTED,
         STATE_PENDING,
         begin_manifest,
         read_manifest_record,
     )
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.delenv("DENSE_DIM", raising=False)
@@ -1068,9 +1068,9 @@ def test_partial_migration_failure_leaves_pending_then_resume_commits(
 
     import pytest
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.representation import (
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.representation import (
         STATE_COMMITTED,
         STATE_PENDING,
         read_manifest_record,
@@ -1112,9 +1112,9 @@ def test_stale_generation_marker_blocks_commit(tmp_path, synthetic_pdf, monkeypa
 
     import pytest
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.representation import (
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.representation import (
         STATE_PENDING,
         read_manifest_record,
     )
@@ -1155,7 +1155,7 @@ def test_limit_is_refused_on_every_real_run(tmp_path, synthetic_pdf, monkeypatch
 
     import pytest
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     corpus = tmp_path / "corpus"
     corpus.mkdir()
@@ -1175,9 +1175,9 @@ def test_limit_is_refused_on_every_real_run(tmp_path, synthetic_pdf, monkeypatch
 def test_unmarked_searchable_point_blocks_migration_commit(tmp_path, synthetic_pdf, monkeypatch):
     import pytest
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.representation import STATE_PENDING, read_manifest_record
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.representation import STATE_PENDING, read_manifest_record
 
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.delenv("DENSE_DIM", raising=False)
@@ -1193,8 +1193,8 @@ def test_unmarked_searchable_point_blocks_migration_commit(tmp_path, synthetic_p
         )
     ]
     # Versioned under rev-A: the rev-B run is an ordinary re-embed migration.
-    from mainframe_rag.ingest.representation import STATE_COMMITTED, write_manifest
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.representation import STATE_COMMITTED, write_manifest
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     monkeypatch.setenv("EMBED_MODEL_REVISION", "rev-A")
     write_manifest(fake, f"{collection}__completions", Settings(_env_file=None),
@@ -1223,7 +1223,7 @@ def test_unmarked_searchable_point_blocks_migration_commit(tmp_path, synthetic_p
 def test_upsert_failure_log_carries_error_type_not_exception_text(
     tmp_path, synthetic_pdf, capsys, monkeypatch
 ):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.delenv("DENSE_DIM", raising=False)
@@ -1250,7 +1250,7 @@ def _bounded_task(pdf):
 
 
 def _spy_embed(monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     calls: list[int] = []
     real = run_ingest.embed_batch
@@ -1276,8 +1276,8 @@ def test_document_bounds_refuse_before_embedding_with_an_error_record(
     synthetic_pdf, monkeypatch, override, dimension
 ):
     """The error record carries counts only; defaults stay unbounded."""
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
 
     monkeypatch.setattr(
         run_ingest, "_load_worker_settings", lambda: Settings(embed_mode="hash", _env_file=None, **override)
@@ -1295,7 +1295,7 @@ def test_document_bounds_refuse_before_embedding_with_an_error_record(
 def test_oversize_document_is_never_upserted_or_completed_and_next_run_succeeds(
     tmp_path, synthetic_pdf, monkeypatch
 ):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     fake = _FakeQdrant()
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
@@ -1335,9 +1335,9 @@ def test_pipe_in_a_label_is_escaped_into_the_key_on_the_worker_path(
     """The record, every chunk id and the embed calls share one escaped key."""
     import shutil
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.chunk import make_chunk_id
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.chunk import make_chunk_id
 
     pdf = tmp_path.joinpath(*parts, "guide.pdf")
     pdf.parent.mkdir(parents=True)
@@ -1362,8 +1362,8 @@ def test_pipe_label_document_ingests_beside_a_valid_one_with_distinct_keys(
 ):
     import shutil
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.ibm_pdf import sha256_file
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.ibm_pdf import sha256_file
 
     root = tmp_path / "corpus"
     good = root / "IBM" / "zOS" / "2.5" / "good.pdf"
@@ -1409,8 +1409,8 @@ def test_filename_doc_id_with_hidden_characters_is_refused_with_a_fixed_error(
     """The rule module does not sanitize filename-stem doc_ids; the error names no file."""
     import shutil
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
 
     pdf = tmp_path / f"{stem}.pdf"
     shutil.copy(plain_pdf, pdf)
@@ -1433,8 +1433,8 @@ def test_filename_doc_id_with_hidden_characters_is_refused_with_a_fixed_error(
 def test_clean_filename_doc_id_is_not_refused(plain_pdf, tmp_path, monkeypatch):
     import shutil
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
 
     pdf = tmp_path / "café guide-1\u00a0x\ufe0f.pdf"  # NBSP and a variation selector stay allowed
     shutil.copy(plain_pdf, pdf)
@@ -1472,7 +1472,7 @@ def test_failed_preflight_starts_no_workers_and_writes_nothing(
 ):
     import copy
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     fake = _FakeQdrant(**fake_kwargs)
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
@@ -1512,7 +1512,7 @@ def test_combined_in_flight_window_bounds_parse_and_upsert_work(tmp_path, monkey
 
     from scripts.make_synthetic_pdf import build
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     corpus = tmp_path / "corpus"
     for n in range(4):
@@ -1573,9 +1573,9 @@ def test_parse_one_opens_pdf_once_and_matches_parse_pdf(synthetic_pdf, plain_pdf
 
     import pymupdf
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.ibm_pdf import parse_pdf, sha256_file
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.ibm_pdf import parse_pdf, sha256_file
 
     monkeypatch.setattr(
         run_ingest, "_load_worker_settings", lambda: Settings(embed_mode="hash", _env_file=None)
@@ -1618,10 +1618,10 @@ def test_parse_one_opens_pdf_once_and_matches_parse_pdf(synthetic_pdf, plain_pdf
 def test_plan_batches_completion_checks_without_n_plus_one_scrolls(tmp_path, monkeypatch):
     from scripts.make_synthetic_pdf import build
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.completion import source_labels
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.completion import source_labels
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     corpus = tmp_path / "corpus"
     corpus.mkdir()

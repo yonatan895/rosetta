@@ -40,7 +40,7 @@ def _run(tree, **env):
 def test_one_exec_runs_the_probe_on_the_named_member_and_passes_its_receipt_and_exit_code(tree):
     done, calls = _run(tree, DOCUMENT="SITE-PROCLIB", MEMBER="IEASYM00")
     assert calls == [["-n", "site-ns", "exec", "deploy/rag-agent", "--", "python3", "-m",
-                      "mainframe_rag.eval.read_whole_probe", "--document", "SITE-PROCLIB", "--member", "IEASYM00"]]
+                      "rosetta.eval.read_whole_probe", "--document", "SITE-PROCLIB", "--member", "IEASYM00"]]
     assert (done.returncode, done.stdout) == (1, '{"probe": "read_whole"}\n')
 
 

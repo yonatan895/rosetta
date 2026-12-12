@@ -73,8 +73,8 @@ if [ -z "$APP_REGISTRY" ]; then
     APP_REGISTRY="ghcr.io/${GHCR_OWNER}"
 fi
 
-INGEST_IMAGE="${APP_REGISTRY}/qdrant-pdf-rag-ingest:${IMAGE_SHA}"
-AGENT_IMAGE="${APP_REGISTRY}/qdrant-pdf-rag-agent:${IMAGE_SHA}"
+INGEST_IMAGE="${APP_REGISTRY}/rosetta-ingest:${IMAGE_SHA}"
+AGENT_IMAGE="${APP_REGISTRY}/rosetta-agent:${IMAGE_SHA}"
 
 QDRANT_REF=$(pin_from_images_txt qdrant)
 OPENOBSERVE_REF=$(pin_from_images_txt openobserve)
@@ -85,8 +85,8 @@ OTELCOL_REF=$(pin_from_images_txt opentelemetry-collector-contrib)
 # closed until the digest is recorded and packed.
 OPENWEBUI_REF=""
 OPENWEBUI_TAR=""
-if pin_recorded qdrant-pdf-rag-openwebui; then
-    OPENWEBUI_REF=$(pin_from_images_txt qdrant-pdf-rag-openwebui)
+if pin_recorded rosetta-openwebui; then
+    OPENWEBUI_REF=$(pin_from_images_txt rosetta-openwebui)
     OPENWEBUI_TAR="openwebui-image.tar"
 else
     echo "==> Open WebUI pin is sha256:PENDING: not bundled (OPENWEBUI_ENABLED stays unavailable until recorded)"
@@ -362,7 +362,7 @@ cp "$REPO_ROOT/scripts/airgap/bootstrap.sh" "$DIST/bootstrap.sh"
 chmod +x "$DIST/bootstrap.sh"
 {
     echo "================================================================================"
-    echo "                   MAINFRAME RAG — AIR-GAP PACKING RECORD"
+    echo "                   ROSETTA — AIR-GAP PACKING RECORD"
     echo "================================================================================"
     echo "Commit SHA:     $IMAGE_SHA"
     echo "Build Date:     $(date -u +%Y-%m-%dT%H:%M:%SZ)"

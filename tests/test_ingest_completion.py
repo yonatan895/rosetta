@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import BaseModel, Field
 
-from mainframe_rag.ingest.completion import (
+from rosetta.ingest.completion import (
     acquire_run_lock,
     completion_collection_name,
     doc_generation_id,
@@ -21,10 +21,10 @@ from mainframe_rag.ingest.completion import (
     read_completion,
     release_run_lock,
 )
-from mainframe_rag.ingest.identity import source_rev_key
-from mainframe_rag.ingest.inventory import InventoryRecord, append_record, should_skip
-from mainframe_rag.ingest.qdrant_io import CollectionPolicyMismatchError, upsert_chunks
-from mainframe_rag.ingest.rules_version import extraction_rules_version
+from rosetta.ingest.identity import source_rev_key
+from rosetta.ingest.inventory import InventoryRecord, append_record, should_skip
+from rosetta.ingest.qdrant_io import CollectionPolicyMismatchError, upsert_chunks
+from rosetta.ingest.rules_version import extraction_rules_version
 from tests.helpers_builder import staging_builder  # noqa: F401 — fixture
 from tests.helpers_ingest_local import PointStore, chunks, parsed_doc, settings, vectors
 
@@ -92,8 +92,8 @@ class FailingFakeQdrant(PointStore):
 
 def _upsert_one(monkeypatch, fake, parsed, chunks, settings=None, force_reingest=False,
                 src_labels="||", lineage_rev=None):
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.run_ingest import _DocLocks, _upsert_one
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.run_ingest import _DocLocks, _upsert_one
 
     settings = settings or _settings(batch_size=16)
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda s: fake)
@@ -105,8 +105,8 @@ def _upsert_one(monkeypatch, fake, parsed, chunks, settings=None, force_reingest
 def test_mismatched_pairs_raise_before_any_write(monkeypatch):
     from types import SimpleNamespace
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.run_ingest import _DocLocks, _upsert_one
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.run_ingest import _DocLocks, _upsert_one
 
     seen: list = []
 
@@ -436,7 +436,7 @@ def test_delete_completion_404_race_is_tolerated(monkeypatch):
 def test_product_override_rerun_reingests_end_to_end(tmp_path, synthetic_pdf, monkeypatch):
     import json
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
     from tests.test_run_ingest import _FakeQdrant
 
     monkeypatch.setenv("EMBED_MODE", "hash")
@@ -468,9 +468,9 @@ def test_concurrent_run_lock_rejects_second_writer(tmp_path):
 def test_stale_inventory_never_causes_a_false_skip(tmp_path, synthetic_pdf, monkeypatch):
     import json
 
-    from mainframe_rag.config import Settings as _Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.ibm_pdf import sha256_file
+    from rosetta.config import Settings as _Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.ibm_pdf import sha256_file
     from tests.test_run_ingest import _FakeQdrant
 
     monkeypatch.setenv("EMBED_MODE", "hash")
@@ -532,7 +532,7 @@ def test_no_completion_collection_means_no_marker_and_not_complete():
 
 @pytest.mark.parametrize("text_budget_bytes", [64 * 1024 * 1024, 1])
 def test_verification_snapshot_matches_is_doc_complete_and_fails_closed_on_tamper(text_budget_bytes):
-    from mainframe_rag.ingest.completion import (
+    from rosetta.ingest.completion import (
         expected_digests,
         prefetch_verification_state,
         write_completion,
@@ -591,7 +591,7 @@ def test_verification_snapshot_matches_is_doc_complete_and_fails_closed_on_tampe
 
 # ------------------------------------------------------------ carry
 def _carry_setup():
-    from mainframe_rag.ingest.completion import (
+    from rosetta.ingest.completion import (
         CompletionSnapshot,
         completion_record,
         write_completion,
@@ -605,7 +605,7 @@ def _carry_setup():
     rev = _rev()
     cs = _chunks(n=3, rev=rev)
     upsert_chunks(fake, staging, _parsed(sha="a" * 64), cs, _vectors(3))
-    from mainframe_rag.ingest.completion import expected_digests
+    from rosetta.ingest.completion import expected_digests
 
     n, ids_d, content_d = expected_digests(cs)
     ancestor = completion_record(
@@ -621,7 +621,7 @@ def _carry_setup():
         return CompletionSnapshot(control_exists=True, raw_records=[], markers_by_doc=by_doc)
 
     def carry(snap, witness=witness, ancestor_name="live_gen1"):
-        from mainframe_rag.ingest.completion import carry_marker
+        from rosetta.ingest.completion import carry_marker
 
         return carry_marker(
             snap, staging, doc_id="DOC1", source_rev=rev, sha256="a" * 64, rules_v=rules_v,
@@ -634,7 +634,7 @@ def _carry_setup():
 
 def test_carry_marker_accepts_only_an_exact_verified_ancestor_record():
     """Equality ignores target, timestamp and provenance, so a chained carry is carried too."""
-    from mainframe_rag.ingest.completion import prefetch_verification_state
+    from rosetta.ingest.completion import prefetch_verification_state
 
     s = _carry_setup()
     assert s.carry(s.snapshot(s.ancestor)) == s.ancestor
@@ -686,7 +686,7 @@ def test_carry_marker_refuses_unbound_ambiguous_or_unwitnessed_markers(case):
 
 @pytest.mark.parametrize("damage", ["text", "missing", "surplus"])
 def test_verify_marker_refuses_tampered_cloned_points(damage):
-    from mainframe_rag.ingest.completion import prefetch_verification_state
+    from rosetta.ingest.completion import prefetch_verification_state
 
     s = _carry_setup()
     points = s.fake.collections[s.staging.qdrant_collection]
@@ -702,7 +702,7 @@ def test_verify_marker_refuses_tampered_cloned_points(damage):
 
 def test_carried_marker_write_and_cleanup_keep_sibling_revisions():
     """A marker written without carry stores no carried_from key at all."""
-    from mainframe_rag.ingest.completion import completion_point_id, delete_superseded_completions
+    from rosetta.ingest.completion import completion_point_id, delete_superseded_completions
 
     s = _carry_setup()
     controls = completion_collection_name(s.staging)
@@ -752,7 +752,7 @@ class _PreviousReleaseCompletionRecord(BaseModel):
 def test_carried_marker_round_trips_between_this_and_the_previous_release():
     """The previous release ignores `carried_from` (pydantic extra=ignore), so after a rollback
     its forced checkpoint resume accepts a carried marker like any verified staging-bound one."""
-    from mainframe_rag.ingest.completion import CompletionRecord
+    from rosetta.ingest.completion import CompletionRecord
 
     s = _carry_setup()
     carried = s.ancestor.model_copy(update={"target_collection": "staging_gen2",

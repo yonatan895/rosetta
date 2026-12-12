@@ -143,7 +143,7 @@ def test_open_webui_licence_records_the_maintainer_decision_and_its_conditions()
     inventory = real_inventory()
     by_id = {e["id"]: e for e in inventory["components"]}
     binds = {
-        "image:openwebui": "ghcr.io/yonatan895/qdrant-pdf-rag-openwebui:v0.13.4-slim",
+        "image:openwebui": "ghcr.io/yonatan895/rosetta-openwebui:v0.13.4-slim",
         "image:openwebui-base": "ghcr.io/open-webui/open-webui:v0.13.4-slim",
     }
     for cid, ref in binds.items():
@@ -448,7 +448,7 @@ def test_reference_docs_manifest_drift_fails_the_gate(tree, capsys, change):
 
 
 def test_unrecorded_vendored_asset_and_second_chart_are_flagged(tree, capsys):
-    vendor = tree / "src/mainframe_rag/static/vendor"
+    vendor = tree / "src/rosetta/static/vendor"
     vendor.mkdir(parents=True)
     (vendor / "extra-lib.js").write_text("// new vendored library\n")
     shutil.copy(next((tree / "charts").glob("qdrant-*.tgz")), tree / "charts" / "qdrant-9.9.9.tgz")

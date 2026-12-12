@@ -221,7 +221,7 @@ if sys.argv[1:3] == ["-m", "uvicorn"]:
     )
     assert result.returncode == 1 and "agent exited early" in result.stderr, result.stderr
     calls = [json.loads(line) for line in log.read_text().splitlines()]
-    for role in ("mainframe_rag.ingest.run_ingest", "uvicorn"):
+    for role in ("rosetta.ingest.run_ingest", "uvicorn"):
         (consumer,) = [call for call in calls if call["argv"][:2] == ["-m", role]]
         assert consumer["revision"] == revision
         assert consumer["model"] == "Qwen/Qwen3-Embedding-8B"
@@ -431,7 +431,7 @@ elif args and args[0] == "ps":
     selected = list(containers.values())
     if "--filter" in args:
         label = args[args.index("--filter") + 1]
-        assert label.startswith("label=io.mainframe-rag.gateway-run=")
+        assert label.startswith("label=io.rosetta.gateway-run=")
         key, expected = label.removeprefix("label=").split("=", 1)
         selected = [item for item in selected if item["labels"].get(key) == expected]
     if "--format" in args:
@@ -447,8 +447,8 @@ elif args and args[0] == "inspect":
     item = container(targets[0])
     if item is None:
         sys.exit(1)
-    assert args[format_at + 1] == '{{.Id}} {{index .Config.Labels "io.mainframe-rag.gateway-run"}}'
-    print(item["id"] + " " + item["labels"].get("io.mainframe-rag.gateway-run", "<no value>"))
+    assert args[format_at + 1] == '{{.Id}} {{index .Config.Labels "io.rosetta.gateway-run"}}'
+    print(item["id"] + " " + item["labels"].get("io.rosetta.gateway-run", "<no value>"))
 elif args and args[0] in ("stop", "rm"):
     targets = [value for value in args[1:] if not value.startswith("-")]
     failed = False
@@ -687,7 +687,7 @@ def test_preexisting_container_or_owner_scope_is_never_adopted_by_native_launch(
         "id": "f" * 64,
         "name": env["GATEWAY_NAME"] + "-pg" if existing == "container-name" else "preexisting-owner-container",
         "network": BRIDGE_ID,
-        "labels": {"io.mainframe-rag.gateway-run": owner if existing == "owner-label" else "rag-" + "b" * 16},
+        "labels": {"io.rosetta.gateway-run": owner if existing == "owner-label" else "rag-" + "b" * 16},
     }}
     containers = root / "containers.json"
     containers.write_text(json.dumps(foreign))
@@ -842,7 +842,7 @@ def test_gateway_release_ignores_invalid_startup_limits_and_allows_next_launch(g
     owner = "rag-" + "e" * 16
     (root / "containers.json").write_text(json.dumps({"f" * 64: {
         "id": "f" * 64, "name": "original-owned-pg", "network": identity["network_id"],
-        "labels": {"io.mainframe-rag.gateway-run": owner},
+        "labels": {"io.rosetta.gateway-run": owner},
     }}))
     released = _transport_operation(
         gateway_transport, "transport-release", GATEWAY_RUN_OWNER=owner,

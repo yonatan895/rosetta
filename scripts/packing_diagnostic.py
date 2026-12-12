@@ -24,8 +24,8 @@ _REPO = Path(__file__).resolve().parents[1]
 if str(_REPO / "src") not in sys.path:
     sys.path.insert(0, str(_REPO / "src"))
 
-from mainframe_rag.agent import answer as answer_mod
-from mainframe_rag.agent.answer import (
+from rosetta.agent import answer as answer_mod
+from rosetta.agent.answer import (
     PackedExcerpt,
     PromptEvidence,
     _entry_anchors,
@@ -34,17 +34,17 @@ from mainframe_rag.agent.answer import (
     _packed_excerpt,
     _requested_identifiers,
 )
-from mainframe_rag.agent.answer_core import (
+from rosetta.agent.answer_core import (
     AnswerCoreDeps,
     AnswerCoreInput,
     _build_prepared_prompt,
 )
-from mainframe_rag.agent.tokenizer import FallbackTokenizer, estimate_tokens
-from mainframe_rag.config import Settings
-from mainframe_rag.eval.datasets import GoldenEntry
-from mainframe_rag.eval.retrieval import SEARCH_LIMIT
-from mainframe_rag.retrieve.filters import parse_query
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.agent.tokenizer import FallbackTokenizer, estimate_tokens
+from rosetta.config import Settings
+from rosetta.eval.datasets import GoldenEntry
+from rosetta.eval.retrieval import SEARCH_LIMIT
+from rosetta.retrieve.filters import parse_query
+from rosetta.retrieve.query import SearchHit
 
 DEFAULT_CLASSES = ("CMP", "TBL", "SYS")
 
@@ -159,7 +159,7 @@ def pack_prompt(
 ) -> tuple[Any, _PlanSpy]:
     """Build the prompt exactly as the answer path does, with the estimator
     tokenizer, spying on the planner. Returns (PreparedPrompt, spy)."""
-    from mainframe_rag.agent.answer import classify_query_complexity
+    from rosetta.agent.answer import classify_query_complexity
 
     complexity = complexity or classify_query_complexity(query)
     deps = AnswerCoreDeps(
@@ -473,7 +473,7 @@ def select_entries(
 
 def _representation(client: Any, settings: Settings) -> dict[str, Any]:
     """Serving-gate verdict, recorded not enforced: a refusal is evidence about the corpus, not a stop."""
-    from mainframe_rag.eval.retrieval import serving_generation
+    from rosetta.eval.retrieval import serving_generation
 
     try:
         generation = serving_generation(client, settings)
@@ -550,15 +550,15 @@ def main(argv: list[str] | None = None) -> int:
 
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.config import load_settings
-    from mainframe_rag.eval.datasets import (
+    from rosetta.config import load_settings
+    from rosetta.eval.datasets import (
         DatasetError,
         load_golden,
         require_rc_for_collection,
         require_rc_for_golden,
     )
-    from mainframe_rag.ingest.embed import build_embedder
-    from mainframe_rag.retrieve.query import search as retrieve_search
+    from rosetta.ingest.embed import build_embedder
+    from rosetta.retrieve.query import search as retrieve_search
 
     settings = load_settings()
     try:

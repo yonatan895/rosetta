@@ -1,12 +1,12 @@
-# Mainframe RAG: Installation, Deployment & Operations Guide
+# Rosetta: Installation, Deployment & Operations Guide
 
-This guide provides end-to-end instructions for installing, configuring, deploying, and operating the **Mainframe RAG** system in both local development environments and air-gapped OpenShift clusters.
+This guide provides end-to-end instructions for installing, configuring, deploying, and operating the **Rosetta** system in both local development environments and air-gapped OpenShift clusters.
 
 ---
 
 ## 1. System Overview & Boundaries
 
-Mainframe RAG is a citation-first retrieval-augmented generation engine designed for ~100 GB of born-digital mainframe PDF manuals.
+Rosetta is a citation-first retrieval-augmented generation engine designed for ~100 GB of born-digital mainframe PDF manuals.
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
@@ -52,7 +52,7 @@ Mainframe RAG is a citation-first retrieval-augmented generation engine designed
   [air-gapped GitLab fork](#gap-fork).
 - **Host runner:** signed bundle bootstrap installs verified Task into `.tools/bin/task`; no Make, preinstalled Task, Go, application Python or internet is needed for bootstrap. Keep `git`, POSIX shell, `tar`, `sha256sum` and `openssl` available for its verification steps.
 - **OpenShift Client:** `oc` (v4.12+) or `kubectl`.
-- **Helm:** checksum-pinned **4.3.0**, as used by [the deployment workflow](../.github/workflows/e2e.yml); the launcher requires Helm 4. Transfer the verified client with the operator tools. Both `charts/mainframe-rag` and `charts/qdrant-1.19.2.tgz` are local; do **not** run `helm repo add` in the air gap.
+- **Helm:** checksum-pinned **4.3.0**, as used by [the deployment workflow](../.github/workflows/e2e.yml); the launcher requires Helm 4. Transfer the verified client with the operator tools. Both `charts/rosetta` and `charts/qdrant-1.19.2.tgz` are local; do **not** run `helm repo add` in the air gap.
 - **Rendering:** host `python3` with its standard library and the `yaml` module (PyYAML) for release-value serialization, render and ownership checks. Bootstrap itself does not require Python; load and deployment do. No application packages or runtime dependency downloads are needed on the bastion.
 - **Image Tooling:** `skopeo` (for loading the bundle's `oci-archive` image members into the internal registry). skopeo ignores `TMPDIR` for `oci-archive` and uses `/var/tmp` unless `--tmpdir` is given: add `--tmpdir /work/tmp` to `SKOPEO_ARGS` when `/var/tmp` is not writable. `load.sh` checks that directory (exists, writable, room for the largest member) before the first push. Let a restrictive `--policy` file admit the `oci-archive` transport ([image format](deploy.md#bundle-image-format)).
 - **Cluster Permissions:** Access to create/manage workloads in the target namespace with `restricted-v2` SCC.
@@ -69,8 +69,8 @@ views, gateway, TLS registry and Kind cluster setup and the local sizing.
 
 ```bash
 # 1. Clone repository
-git clone https://github.com/yonatan895/qdrant-pdf-rag.git
-cd qdrant-pdf-rag
+git clone https://github.com/yonatan895/rosetta.git
+cd rosetta
 
 # 2. Install the pinned host runner (connected host only)
 sh scripts/tools/install-task.sh
@@ -126,7 +126,7 @@ Mode selection, mismatch/skip semantics and baseline rules: eval.md §2/§8.
 
 ### 3.5 Developer Reporting & Interactive Query Assistant (`sh scripts/tools/run-task.sh local:ask` / `sh scripts/tools/run-task.sh local:query`)
 
-Mainframe RAG provides interactive terminal REPLs and single-command CLI utilities for inspecting retrieval results and testing LLM reasoning. Local developer defaults (`EMBED_MODE=hash`, `ALLOW_HASH_MODE=true`, `QDRANT_URL=http://localhost:6333`, and auto-detection of local vLLM models) are applied automatically:
+Rosetta provides interactive terminal REPLs and single-command CLI utilities for inspecting retrieval results and testing LLM reasoning. Local developer defaults (`EMBED_MODE=hash`, `ALLOW_HASH_MODE=true`, `QDRANT_URL=http://localhost:6333`, and auto-detection of local vLLM models) are applied automatically:
 
 ```bash
 # 1. Interactive conversational Q&A assistant (Reasoning LLM + Qdrant retrieval)
@@ -172,7 +172,7 @@ The repository provides a hardened launcher script ([`scripts/run_local_vllm.sh`
 
 #### Key Launcher Features
 * **Pinned Container Image**: Defaults to `vllm/vllm-openai:v0.28.0` (built with CUDA 12.8+, supporting NVIDIA Blackwell architectures like the RTX 5060 Laptop GPU and Gemma-4). The pinned tag implements every flag the script passes — v0.28.0 removed `--task`, so the embed branch passes `--runner pooling --convert embed`.
-* **Dual-Model 8GB VRAM Co-Residency** (defaults resolved from the `mainframe_rag.serve` Budget `LOCAL_RT_8GB` profile — single source of truth, not script constants; the launcher preflights the full co-resident pack with `--check-pack` before starting either server):
+* **Dual-Model 8GB VRAM Co-Residency** (defaults resolved from the `rosetta.serve` Budget `LOCAL_RT_8GB` profile — single source of truth, not script constants; the launcher preflights the full co-resident pack with `--check-pack` before starting either server):
   - **Reasoning Model (Port 8000)**: `GPU_MEM=0.64` (~5.2 GB VRAM allocation).
   - **Embedding Model (Port 8001)**: `GPU_MEM=0.33` with `--enforce-eager` (~2.7 GB VRAM budget; measured 1.29 GiB spare KV at startup). Explicit `GPU_MEM=`/`MAX_LEN=`/`SEQS=`/`ROLE=` always win.
   - Verify actual residency and long inputs on the selected GPU. Eager execution removes compilation/CUDA-graph workspace, but allocations alone do not establish fit.
@@ -353,14 +353,14 @@ EMBED_MODE=vllm \
 DENSE_DIM=1024 \
 QDRANT_URL=http://localhost:6333 \
 QDRANT_COLLECTION=mainframe_manuals \
-.venv/bin/python -m mainframe_rag.ingest.run_ingest \
+.venv/bin/python -m rosetta.ingest.run_ingest \
   --src /path/to/manuals \
   --progress /path/to/manuals/inventory.jsonl \
   --workers 4
 ```
 
 #### 2. Incremental Ingestion: Adding New PDFs Without Re-ingesting
-Mainframe RAG supports native **idempotent incremental ingestion** via the inventory tracking file (`--progress inventory.jsonl`):
+Rosetta supports native **idempotent incremental ingestion** via the inventory tracking file (`--progress inventory.jsonl`):
 
 * **SHA-256 + rules-version detection**: On every run, `run_ingest` computes the SHA-256 digest of each discovered PDF and re-verifies the inventory `(sha256, rules_v, manifest_digest)` binding against Qdrant: a skip needs a valid per-revision completion (`completion.is_revision_committed` — marker for this target generation plus verified points), never a sampled point.
 * **Verified skipping**: Inventory matches avoid parsing/embedding only after the target generation's completion and stored points verify; inventory status alone is insufficient.
@@ -377,7 +377,7 @@ EMBED_MODE=vllm \
 DENSE_DIM=1024 \
 QDRANT_URL=http://localhost:6333 \
 QDRANT_COLLECTION=mainframe_manuals \
-.venv/bin/python -m mainframe_rag.ingest.run_ingest \
+.venv/bin/python -m rosetta.ingest.run_ingest \
   --src /path/to/new_manuals \
   --progress /path/to/manuals/inventory.jsonl \
   --workers 4
@@ -426,8 +426,8 @@ The sneakernet archive is packaged on the connected host. Connected `main` is th
 To build the package manually on a connected Linux workstation:
 
 ```bash
-git clone https://github.com/yonatan895/qdrant-pdf-rag.git
-cd qdrant-pdf-rag
+git clone https://github.com/yonatan895/rosetta.git
+cd rosetta
 git checkout "$IMAGE_SHA"  # Set to the full published-main SHA matching built GHCR images
 sh scripts/tools/install-task.sh  # Explicit connected runner provisioning
 
@@ -736,7 +736,7 @@ Acceptance Criteria:
 Tracing is **on by default**: leaving `OTEL_EXPORTER_OTLP_ENDPOINT` unset
 selects the bundled OpenObserve OSS backend (ADR-0006; the only trace
 backend, Jaeger is retired), and `sh scripts/tools/run-task.sh airgap:deploy`
-renders and installs it (with its otelcol collector when `METRICS_ENABLED=true`) from `charts/mainframe-rag`,
+renders and installs it (with its otelcol collector when `METRICS_ENABLED=true`) from `charts/rosetta`,
 wires the export into the agent and the ingest Job, and checks both images
 against the packed digests (registry read-back before the release, running pods
 after rollout). To disable tracing and skip both workloads, set
@@ -783,7 +783,7 @@ View traces (port-forward only — OpenObserve has no public Route, like Qdrant)
 
 ```bash
 oc -n "$NAMESPACE" port-forward svc/openobserve 5080:5080
-# open http://localhost:5080, service "mainframe-rag-agent" (rename via OTEL_SERVICE_NAME
+# open http://localhost:5080, service "rosetta-agent" (rename via OTEL_SERVICE_NAME
 # in airgap.env — deploy.sh renders it, and strips the entry when unset so the
 # agent default stands)
 ```
@@ -876,7 +876,7 @@ upload it.
 
   ```sh
   (umask 077; oc -n "$NAMESPACE" exec rag-feedback-0 -- \
-    python -m mainframe_rag.feedback.exchange export --db /data/feedback.sqlite3 --out - \
+    python -m rosetta.feedback.exchange export --db /data/feedback.sqlite3 --out - \
     > feedback-export.jsonl)
   ```
 
@@ -1005,10 +1005,10 @@ sources become PDFs first, outside ingest:
 
 | Source | Converter | Doc id | Title | Heading path |
 |---|---|---|---|---|
-| Member library: macros, samples, procedures, shop JCL/REXX/HLASM/C | `python -m mainframe_rag.tools.text_to_pdf library` | `--name` | `--title` | member name |
-| Markdown guide (`HOUSE-AI-DRAFT-*.md`) | `python -m mainframe_rag.tools.text_to_pdf markdown` | file stem | the H1 | H2, H2 > H3 |
+| Member library: macros, samples, procedures, shop JCL/REXX/HLASM/C | `python -m rosetta.tools.text_to_pdf library` | `--name` | `--title` | member name |
+| Markdown guide (`HOUSE-AI-DRAFT-*.md`) | `python -m rosetta.tools.text_to_pdf markdown` | file stem | the H1 | H2, H2 > H3 |
 | Word document (`.docx`, `.doc`) | `scripts/corpus/docx_to_pdf.ps1`, on Windows with Word | file stem | the Title property | Heading 1-3 |
-| Word procedure document (`.docx`), migrated once to Markdown | `python -m mainframe_rag.tools.docx_unify`, then the Markdown converter (printable Latin-1 only; otherwise the `.md` goes in as a text document) | `--doc-id` | the TITLE line | H2, H2 > H3 |
+| Word procedure document (`.docx`), migrated once to Markdown | `python -m rosetta.tools.docx_unify`, then the Markdown converter (printable Latin-1 only; otherwise the `.md` goes in as a text document) | `--doc-id` | the TITLE line | H2, H2 > H3 |
 | Markdown or plain text, UTF-8, any script | none: the file is the document | file stem | the first `#` heading, else the doc id | `##`, `## > ###`; plain text: the doc id |
 
 The Markdown converter stays for corpora that hold its PDFs. It takes Latin-1
@@ -1062,14 +1062,14 @@ or in a project venv inside the gap. The bastion's host `python3` has no
 application packages.
 
 ```bash
-python3 -m mainframe_rag.tools.text_to_pdf library \
+python3 -m rosetta.tools.text_to_pdf library \
   --src /work/export/sys1.maclib \
   --out-dir /work/corpus/site/macros/sysa \
   --corpus-root /work/corpus \
   --name SITE-MACLIB-SYSA-20261117 \
   --title "Site export - SYS1.MACLIB macro sources (not IBM documentation)" \
   --strip-sequence          # only for 80-column records with sequence numbers
-python3 -m mainframe_rag.tools.text_to_pdf markdown \
+python3 -m rosetta.tools.text_to_pdf markdown \
   --src /work/guides/HOUSE-AI-DRAFT-JCL-STANDARDS.md \
   --out-dir /work/corpus/house/guidance/2026-11-17 --corpus-root /work/corpus
 ```
@@ -1140,7 +1140,7 @@ The warnings are early hints. Before placing Word PDFs in the corpus, check
 them with ingest's own parser:
 
 ```bash
-python3 -m mainframe_rag.tools.text_to_pdf check /work/docs/pdf/*.pdf
+python3 -m rosetta.tools.text_to_pdf check /work/docs/pdf/*.pdf
 ```
 
 The check prints one line per file with the doc id and bookmark count. It
@@ -1157,12 +1157,12 @@ Per document:
 
 ```bash
 D=/work/migrate/batch1   # one folder per batch: near-duplicates are looked for across it
-python3 -m mainframe_rag.tools.docx_unify extract /work/word/backup.docx --out $D/backup.lines.json
-python3 -m mainframe_rag.tools.docx_unify propose $D/backup.lines.json --out $D/backup.roles.txt
+python3 -m rosetta.tools.docx_unify extract /work/word/backup.docx --out $D/backup.lines.json
+python3 -m rosetta.tools.docx_unify propose $D/backup.lines.json --out $D/backup.roles.txt
 # fill or correct backup.roles.txt (the gap's coding agent or a person), then:
-python3 -m mainframe_rag.tools.docx_unify render $D/backup.lines.json --roles $D/backup.roles.txt \
+python3 -m rosetta.tools.docx_unify render $D/backup.lines.json --roles $D/backup.roles.txt \
   --doc-id SITE-PROC-BACKUP-2026 --out-dir $D --owner "Operations team" --status current
-python3 -m mainframe_rag.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
+python3 -m rosetta.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
   --lines $D/backup.lines.json --roles $D/backup.roles.txt
 ```
 
@@ -1503,7 +1503,7 @@ text), and the doc id rule (ingest and citations own it).
 from, before its first edit:
 
 ```bash
-python3 -m mainframe_rag.tools.docx_unify check /work/migrate/batch1/SITE-PROC-BACKUP-2026.md \
+python3 -m rosetta.tools.docx_unify check /work/migrate/batch1/SITE-PROC-BACKUP-2026.md \
   --lines /work/migrate/batch1/backup.lines.json --roles /work/migrate/batch1/backup.roles.txt
 ```
 
@@ -1706,7 +1706,7 @@ counts, line numbers and states, never text:
 
 ```bash
 find /work/docs/md -type f \( -iname '*.md' -o -iname '*.txt' \) \
-  -exec python3 -m mainframe_rag.tools.text_check plan {} +
+  -exec python3 -m rosetta.tools.text_check plan {} +
 ```
 
 The suffix is matched in any letter case (`-iname`), as the walk matches it:
@@ -1748,7 +1748,7 @@ procedure is present twice. It reads the files with ingest's own reader and
 needs no service; it is never an ingest gate:
 
 ```bash
-python3 -m mainframe_rag.tools.book_check /work/corpus/site/procedures \
+python3 -m rosetta.tools.book_check /work/corpus/site/procedures \
   --listing /work/book-listing.jsonl [--settings /work/migrate/site.json]
 ```
 
@@ -1808,7 +1808,7 @@ the pod:
 
 ```bash
 oc -n "$NAMESPACE" exec -i deploy/rag-agent -- \
-  python3 -m mainframe_rag.tools.text_check stored - --name SITE-BACKUP-PROC-1.md \
+  python3 -m rosetta.tools.text_check stored - --name SITE-BACKUP-PROC-1.md \
   < /work/corpus/site/procedures/2026/SITE-BACKUP-PROC-1.md
 ```
 
@@ -2191,22 +2191,22 @@ contract (`token*` → exactly one `final`; `error` ends without `final`):
 
 Citation validation runs on the accumulated text exactly as in JSON mode: the citations in the `final` event are byte-identical to the non-streaming response for the same request.
 
-#### Operations CLI (`mainframe-rag-ops`)
+#### Operations CLI (`rosetta-ops`)
 A read-only client of `/healthz`, `/v1/search` and `/v1/answer` for operators
 and scripts; contract, exit codes and secret handling live in
 `agent.md` ([Operations CLI](agent.md#ops-cli)). Credentials come only from the
 environment or a file, never an argument:
 
 ```bash
-export MAINFRAME_RAG_URL=https://rag-agent.example.com
-export MAINFRAME_RAG_API_KEY="$(cat /run/secrets/rag-key)"   # optional
-mainframe-rag-ops health --ca-file /etc/gateway-ca/ca-bundle.crt
-mainframe-rag-ops search "IEA500I" --product z/OS --version 3.1 --format json
-mainframe-rag-ops answer "How do I resolve IEA500I?" --stream --format json
+export ROSETTA_URL=https://rag-agent.example.com
+export ROSETTA_API_KEY="$(cat /run/secrets/rag-key)"   # optional
+rosetta-ops health --ca-file /etc/gateway-ca/ca-bundle.crt
+rosetta-ops search "IEA500I" --product z/OS --version 3.1 --format json
+rosetta-ops answer "How do I resolve IEA500I?" --stream --format json
 echo $?   # 0 ok, 3 answer not verified, 4 unauthorized, 5 unavailable, 6 bad response
 ```
 
-Without an installed console script use `python -m mainframe_rag.ops ...`
+Without an installed console script use `python -m rosetta.ops ...`
 (`PYTHONPATH=src`).
 
 ### 5.3 Common Troubleshooting Scenarios

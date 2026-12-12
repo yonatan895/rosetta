@@ -30,7 +30,7 @@ class World:
     c: Conformance  # set by the fixture once recording starts
 
     def __init__(self, tmp_path, monkeypatch, client=None, alias: str = ALIAS):
-        from mainframe_rag.ingest import run_ingest
+        from rosetta.ingest import run_ingest
 
         self.client = client if client is not None else PublishFake()
         self.alias = alias
@@ -48,7 +48,7 @@ class World:
         _write_source(self.corpus, "beta", TEXTS["beta"])
 
     def run(self, *extra: str):
-        from mainframe_rag.ingest import run_ingest
+        from rosetta.ingest import run_ingest
 
         try:
             return run_ingest.main(["--src", str(self.corpus), "--progress", str(self.progress), "--workers", "1",
@@ -133,7 +133,7 @@ def _alpha_record(progress, record, *args, **kwargs):
 
 def _point(world, step: str):
     """Where step lives: (owner, attribute, predicate on the call)."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     return {
         "clone": (run_ingest, "ensure_staging", None),
@@ -205,7 +205,7 @@ FAULTS = ("parse", "u0", "u1", "u2", "u3", "u4", "u5")
 
 
 def _fault_point(world, pc: str):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     return {
         "parse": (run_ingest, "embed_batch", None),
@@ -231,7 +231,7 @@ def test_a_fault_at_each_step_conforms_and_the_model_predicts_the_rerun(world, m
 def test_another_changed_documents_failure_conforms_and_recovers(world, monkeypatch):
     # A changed other document fails beside the edit; the complete history keeps its lineage,
     # so the rerun replaces its old revision too: the model's other-document fault.
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     world.edit(1)
     world.change_other("The blue reactor now uses the eastern cooling channel during regular operation.")
@@ -246,7 +246,7 @@ def test_another_changed_documents_failure_conforms_and_recovers(world, monkeypa
 def _other_failure(world, monkeypatch):
     # A new document fails once beside the edit: it has no lineage to lose, so
     # its failure is the model's other-document fault and nothing more.
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     world.edit(1)
     world.change_other("The green reactor uses the upper cooling channel during regular operation.", "gamma")
@@ -275,8 +275,8 @@ def test_a_dry_run_then_ordinary_runs_conform_and_recover(world):
 
 
 def test_a_hand_rollback_then_ordinary_runs_conform_and_recover(world):
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.qdrant_io import swap_alias_to
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import swap_alias_to
 
     first = world.target()
     world.edit(1)
@@ -288,7 +288,7 @@ def test_a_hand_rollback_then_ordinary_runs_conform_and_recover(world):
 
 
 def test_an_empty_revision_then_a_fixed_file_conforms_and_recovers(world):
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest.publish import publish_state_path
 
     with fitz.open() as pdf:
         pdf.new_page()
@@ -338,7 +338,7 @@ MUTANT = {
 def test_a_clone_that_loses_the_tracked_marker_does_not_conform(world, monkeypatch):
     from qdrant_client import models
 
-    from mainframe_rag.ingest import publish
+    from rosetta.ingest import publish
 
     transfer = publish._transfer_staging_metadata
 
@@ -358,7 +358,7 @@ def test_a_clone_that_loses_the_tracked_marker_does_not_conform(world, monkeypat
 
 
 def test_a_planner_that_never_skips_does_not_conform(world, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     _other_failure(world, monkeypatch)
     monkeypatch.setattr(run_ingest, "should_skip", lambda *a, **k: False)
@@ -367,7 +367,7 @@ def test_a_planner_that_never_skips_does_not_conform(world, monkeypatch):
 
 
 def test_a_carry_that_drops_the_ancestor_marker_first_does_not_conform(world, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     def reversed_carries(client, settings, carries, *, ancestor, rules_v, src_labels, stats):
         for carry in carries:
@@ -391,7 +391,7 @@ def test_a_carry_that_drops_the_ancestor_marker_first_does_not_conform(world, mo
 
 
 def test_an_upsert_stage_that_never_skips_does_not_conform(world, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     world.edit(1)
     with monkeypatch.context() as patched:
@@ -404,7 +404,7 @@ def test_an_upsert_stage_that_never_skips_does_not_conform(world, monkeypatch):
 
 
 def test_a_refresh_that_keeps_the_lineage_markers_does_not_conform(world, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     world.edit(1)
     monkeypatch.setattr(run_ingest, "delete_revision_completions", lambda *a, **k: None)
@@ -413,7 +413,7 @@ def test_a_refresh_that_keeps_the_lineage_markers_does_not_conform(world, monkey
 
 
 def test_a_refresh_that_keeps_the_lineage_points_does_not_conform(world, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     world.edit(1)
     monkeypatch.setattr(run_ingest, "delete_by_revision", lambda *a, **k: None)
@@ -422,7 +422,7 @@ def test_a_refresh_that_keeps_the_lineage_points_does_not_conform(world, monkeyp
 
 
 def test_an_upsert_that_loses_its_last_batch_unverified_does_not_conform(world, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     real = run_ingest.upsert_chunks
 
@@ -438,7 +438,7 @@ def test_an_upsert_that_loses_its_last_batch_unverified_does_not_conform(world, 
 
 
 def test_a_refresh_without_its_marker_does_not_conform(world, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     real = run_ingest.write_completion
     world.edit(1)
@@ -449,7 +449,7 @@ def test_a_refresh_without_its_marker_does_not_conform(world, monkeypatch):
 
 
 def test_a_run_that_does_not_record_the_document_does_not_conform(world, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     real = run_ingest.append_record
     world.edit(1)
@@ -464,7 +464,7 @@ def test_a_gate_without_its_residue_guards_does_not_conform(world, monkeypatch):
     # the coverage gate and the source catalog's revision-to-marker match.
     # The residue: a lineage-less refresh after a lost progress file keeps the
     # committed revision 1 beside 2.
-    from mainframe_rag.ingest import catalog, publish
+    from rosetta.ingest import catalog, publish
 
     world.edit(1)
     assert world.run() == 0

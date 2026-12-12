@@ -56,11 +56,11 @@ image_identity_enforced() {
 image_role_ref() {
     case "$1" in
         qdrant) echo "$INTERNAL_REGISTRY/qdrant/qdrant:${QDRANT_TAG}-unprivileged" ;;
-        agent) echo "$INTERNAL_REGISTRY/qdrant-pdf-rag-agent:$IMAGE_SHA" ;;
-        ingest) echo "$INTERNAL_REGISTRY/qdrant-pdf-rag-ingest:$IMAGE_SHA" ;;
+        agent) echo "$INTERNAL_REGISTRY/rosetta-agent:$IMAGE_SHA" ;;
+        ingest) echo "$INTERNAL_REGISTRY/rosetta-ingest:$IMAGE_SHA" ;;
         openobserve) echo "$INTERNAL_REGISTRY/openobserve/openobserve:v1.1.2" ;;
         otelcol) echo "$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:0.160.0" ;;
-        openwebui) echo "$INTERNAL_REGISTRY/qdrant-pdf-rag-openwebui:v0.13.4-slim" ;;
+        openwebui) echo "$INTERNAL_REGISTRY/rosetta-openwebui:v0.13.4-slim" ;;
         openwebui_proxy) echo "$INTERNAL_REGISTRY/nginxinc/nginx-unprivileged:1.30.6-alpine" ;;
         *) die "unknown image role: $1" ;;
     esac

@@ -11,12 +11,12 @@ from typing import ClassVar
 import httpx2
 import pytest
 
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.agent import gitlab_tool, splunk_tool
-from mainframe_rag.config import Settings
-from mainframe_rag.feedback.client import FeedbackClient
-from mainframe_rag.feedback.store import REQUEST_ID_RE, AnswerRecord, Rating
-from mainframe_rag.ports import ChatResult, TokenUsage
+from rosetta.agent import app as app_mod
+from rosetta.agent import gitlab_tool, splunk_tool
+from rosetta.config import Settings
+from rosetta.feedback.client import FeedbackClient
+from rosetta.feedback.store import REQUEST_ID_RE, AnswerRecord, Rating
+from rosetta.ports import ChatResult, TokenUsage
 from tests.fakes import parse_sse_events as _parse_sse_events
 from tests.helpers_agent_local import agent_client, agent_hit
 
@@ -216,7 +216,7 @@ def _record(rid="0123456789ab"):
 @pytest.mark.anyio
 async def test_full_queue_drops_without_blocking_and_delivery_failures_are_absorbed(monkeypatch):
     outcomes = []
-    monkeypatch.setattr("mainframe_rag.feedback.client.record_feedback_record", outcomes.append)
+    monkeypatch.setattr("rosetta.feedback.client.record_feedback_record", outcomes.append)
     seen = []
 
     def handler(request):
@@ -244,7 +244,7 @@ async def test_full_queue_drops_without_blocking_and_delivery_failures_are_absor
 ])
 async def test_rating_outcomes_are_fixed_and_counted_only_when_accepted(monkeypatch, status, body, outcome):
     counted = []
-    monkeypatch.setattr("mainframe_rag.feedback.client.record_feedback_rating",
+    monkeypatch.setattr("rosetta.feedback.client.record_feedback_rating",
                         lambda *a, **k: counted.append((a, k)))
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(
             lambda request: httpx2.Response(status, json=body))) as http:
@@ -283,7 +283,7 @@ async def test_accepted_rating_with_an_odd_body_is_still_ok(monkeypatch, body):
     """A 201 means the service stored the rating; an unparseable body only
     loses the metric labels, never turns a stored rating into a 500."""
     counted = []
-    monkeypatch.setattr("mainframe_rag.feedback.client.record_feedback_rating",
+    monkeypatch.setattr("rosetta.feedback.client.record_feedback_rating",
                         lambda *a, **k: counted.append(k))
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(
             lambda request: httpx2.Response(201, content=body))) as http:
@@ -298,7 +298,7 @@ async def test_accepted_rating_with_an_odd_body_is_still_ok(monkeypatch, body):
                                           (b'{"recorded": false}', "duplicate"), (b"[]", "recorded")])
 async def test_delivered_record_is_labelled_by_the_body_only_when_it_says_so(monkeypatch, body, outcome):
     outcomes = []
-    monkeypatch.setattr("mainframe_rag.feedback.client.record_feedback_record", outcomes.append)
+    monkeypatch.setattr("rosetta.feedback.client.record_feedback_record", outcomes.append)
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(
             lambda request: httpx2.Response(201, content=body))) as http:
         client = FeedbackClient(_settings(), client=http)
@@ -360,8 +360,8 @@ def test_rater_is_never_taken_from_a_forwarded_header(feedback_client):
 def test_every_rate_outcome_has_a_fixed_response():
     from typing import get_args
 
-    from mainframe_rag.feedback.client import RateOutcome
-    from mainframe_rag.feedback.rating import FEEDBACK_OUTCOMES
+    from rosetta.feedback.client import RateOutcome
+    from rosetta.feedback.rating import FEEDBACK_OUTCOMES
 
     assert set(FEEDBACK_OUTCOMES) == set(get_args(RateOutcome))
 
@@ -376,10 +376,10 @@ def test_rating_contract_loads_without_the_console():
     src = Path(__file__).resolve().parents[1] / "src"
     probe = (
         "import sys\n"
-        "from mainframe_rag.feedback.rating import (FEEDBACK_DISABLED_TEXT, FEEDBACK_OUTCOMES,\n"
+        "from rosetta.feedback.rating import (FEEDBACK_DISABLED_TEXT, FEEDBACK_OUTCOMES,\n"
         "    UiFeedbackRequest, rate, rating_response)\n"
         "loaded = sorted(m for m in sys.modules if m == 'jinja2' or m.startswith(\n"
-        "    ('mainframe_rag.webui', 'mainframe_rag.agent.app', 'jinja2.')))\n"
+        "    ('rosetta.webui', 'rosetta.agent.app', 'jinja2.')))\n"
         "assert not loaded, loaded\n"
     )
     done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False,
@@ -392,7 +392,7 @@ def test_rating_route_uses_the_feedback_package_contract_and_keeps_rating(feedba
     ordinary rating after a store outage records like any other."""
     from typing import get_type_hints
 
-    from mainframe_rag.feedback import rating
+    from rosetta.feedback import rating
 
     assert get_type_hints(app_mod.rate_answer)["req"] is rating.UiFeedbackRequest
     store = RecordingFeedback.instances[0]
@@ -480,7 +480,7 @@ def test_record_carries_supplied_evidence_identities_and_finalize_time(feedback_
     assert record.supplied and all(isinstance(c, str) for c in record.supplied)
     assert before <= record.finalized_at <= time.time()
     assert record.telemetry["release"] == "a" * 40
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     assert record.telemetry["extraction_rules_version"] == extraction_rules_version()
 
@@ -508,7 +508,7 @@ def test_answer_path_logs_never_carry_query_or_answer_text(feedback_client, capl
 @pytest.mark.anyio
 async def test_shutdown_counts_every_undelivered_record_as_dropped(monkeypatch):
     outcomes = []
-    monkeypatch.setattr("mainframe_rag.feedback.client.record_feedback_record", outcomes.append)
+    monkeypatch.setattr("rosetta.feedback.client.record_feedback_record", outcomes.append)
     gate = asyncio.Event()
 
     async def hang(request):
@@ -534,8 +534,8 @@ async def test_client_and_service_agree_over_real_http(tmp_path, monkeypatch):
 
     import uvicorn
 
-    from mainframe_rag.feedback.service import create_app
-    from mainframe_rag.feedback.store import FeedbackStore
+    from rosetta.feedback.service import create_app
+    from rosetta.feedback.store import FeedbackStore
 
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -552,7 +552,7 @@ async def test_client_and_service_agree_over_real_http(tmp_path, monkeypatch):
         await asyncio.sleep(0.02)
     url = f"http://127.0.0.1:{port}"
     outcomes: list[str] = []
-    monkeypatch.setattr("mainframe_rag.feedback.client.record_feedback_record", outcomes.append)
+    monkeypatch.setattr("rosetta.feedback.client.record_feedback_record", outcomes.append)
     try:
         client = FeedbackClient(_settings(feedback_url=url + "/"))
         client.start()

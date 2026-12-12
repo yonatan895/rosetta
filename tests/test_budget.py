@@ -5,7 +5,7 @@ LOCAL_RT_8GB pins reproduce run_local_vllm.sh's soak-validated points within cal
 import pytest
 from pydantic import ValidationError
 
-from mainframe_rag.serve import (
+from rosetta.serve import (
     BGE_RERANKER_V2_M3,
     GEMMA4_E4B_QAT,
     LOCAL_RT_8GB,

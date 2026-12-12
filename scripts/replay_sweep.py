@@ -24,13 +24,13 @@ if str(REPO / "src") not in sys.path:
 
 from capture_pool import record_to_rows, replay_pool
 
-from mainframe_rag.eval.datasets import (
+from rosetta.eval.datasets import (
     GENERATED_REPORT_OUTPUT_REFUSAL,
     GoldenEntry,
     has_generated_entries,
     load_golden,
 )
-from mainframe_rag.eval.retrieval import (
+from rosetta.eval.retrieval import (
     attribute_entry,
     is_relevant_hit,
     refuse_generated_report_path,
@@ -119,7 +119,7 @@ def replay_record(
     """Run the production ranking chain over one recorded pool, trimmed to the config's prefetch depth
     (production's by default) so a deep capture cannot simulate a deeper fetch; CE-less recordings
     stay RRF-only like production."""
-    from mainframe_rag.retrieve.query import (
+    from rosetta.retrieve.query import (
         SPLIT_MERGE_DIAGNOSTIC,
         _type_boosts,
         diversify_hits,
@@ -127,7 +127,7 @@ def replay_record(
         merge_split_hits,
         rrf_fuse,
     )
-    from mainframe_rag.retrieve.rerank import format_rerank_text, rerank_candidates
+    from rosetta.retrieve.rerank import format_rerank_text, rerank_candidates
 
     settings = _ranking_settings(settings, config)
     meta = record.get("_meta") or {}
@@ -183,8 +183,8 @@ def replay_record(
 
 
 def _leg_weights(settings, text: str) -> tuple[float, float]:
-    from mainframe_rag.retrieve.filters import parse_query
-    from mainframe_rag.retrieve.query import _ranking_params
+    from rosetta.retrieve.filters import parse_query
+    from rosetta.retrieve.query import _ranking_params
 
     return _ranking_params(settings, parse_query(text).has_identifiers)[0]
 
@@ -502,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.attribute and args.grid != "default":
         parser.error("--attribute cannot be combined with a non-default --grid")
 
-    from mainframe_rag.eval.datasets import (
+    from rosetta.eval.datasets import (
         DatasetError,
         require_rc_for_collection,
         require_rc_for_golden,
@@ -523,7 +523,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAIL: {GENERATED_REPORT_OUTPUT_REFUSAL}", file=sys.stderr)
         return 2
 
-    from mainframe_rag.config import load_settings
+    from rosetta.config import load_settings
 
     settings = load_settings()
     records = []

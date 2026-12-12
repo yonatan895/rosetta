@@ -52,7 +52,7 @@ def test_trial_directory_is_gone_and_pins_are_complete():
 def test_dev_environment_reads_the_working_tree_not_git_refs():
     dev = (DIR / "dev.sh").read_text() + (DIR / "lib.sh").read_text()
     assert "CHART_REF" not in dev and "PIPE_REF" not in dev and "git archive" not in dev
-    assert "charts/mainframe-rag/files/openwebui/docs_pipe.py" in dev and "charts/mainframe-rag" in dev
+    assert "charts/rosetta/files/openwebui/docs_pipe.py" in dev and "charts/rosetta" in dev
 
 
 def test_lock_conflict_is_reported_not_silent():
@@ -99,7 +99,7 @@ def test_harness_model_ids_are_the_pipe_entries():
     from tests.helpers_openwebui import docs_pipe
 
     spec = importlib.util.spec_from_file_location(
-        "owui_provision_pipe", ROOT / "charts" / "mainframe-rag" / "files" / "openwebui" / "provision_pipe.py")
+        "owui_provision_pipe", ROOT / "charts" / "rosetta" / "files" / "openwebui" / "provision_pipe.py")
     provision = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(provision)
     entries = [(f"{provision.PIPE_ID}.{e['id']}", e["name"]) for e in docs_pipe.Pipe().pipes()]
@@ -438,16 +438,16 @@ def _owui_pinned(tmp_path, images_txt: str | None):
 
 def test_the_lane_image_is_the_images_txt_row_and_fails_closed_while_pending(tmp_path):
     digest = "sha256:" + "ab" * 32
-    row = f"ghcr.io/example/qdrant-pdf-rag-openwebui:v0.13.4-slim    {digest}\n"
+    row = f"ghcr.io/example/rosetta-openwebui:v0.13.4-slim    {digest}\n"
     ok = _owui_pinned(tmp_path, "# c\nghcr.io/open-webui/open-webui:v0.13.4-slim  sha256:" + "cd" * 32 + "\n" + row)
-    assert ok.returncode == 0 and ok.stdout.strip() == f"ghcr.io/example/qdrant-pdf-rag-openwebui@{digest}"
+    assert ok.returncode == 0 and ok.stdout.strip() == f"ghcr.io/example/rosetta-openwebui@{digest}"
     pending = _owui_pinned(tmp_path, row.replace(digest, "sha256:PENDING"))
     assert pending.returncode != 0 and pending.stdout == "" and "OWUI_BUILD=1" in pending.stderr
     assert _owui_pinned(tmp_path, "# no row\n").returncode != 0
 
     # The real images.txt is the only digest source; a pending row fails closed.
     row = next(line.split() for line in (ROOT / "images.txt").read_text().splitlines()
-               if "/qdrant-pdf-rag-openwebui:" in line and not line.startswith("#"))
+               if "/rosetta-openwebui:" in line and not line.startswith("#"))
     proc = _owui_pinned(None, None)
     if row[1] == "sha256:PENDING":
         assert proc.returncode != 0
@@ -538,7 +538,7 @@ def test_rollback_on_needs_the_kept_claim_its_chats_the_grant_the_pipe_and_a_nex
 
 def test_rollback_off_list_is_every_chart_open_webui_object_but_the_kept_claim():
     rendered = set()
-    for path in (ROOT / "charts" / "mainframe-rag" / "templates").glob("openwebui-*.yaml"):
+    for path in (ROOT / "charts" / "rosetta" / "templates").glob("openwebui-*.yaml"):
         text = path.read_text()
         kind = re.search(r"^kind: (\w+)$", text, re.MULTILINE).group(1)
         name = re.search(r"^  name: (\S+)$", text, re.MULTILINE).group(1)
@@ -676,7 +676,7 @@ def test_the_kind_lane_values_pass_the_chart_schema(tmp_path):
            "OWUI_HOST": "owui.localhost", "POD_CIDR": "10.244.0.0/16", "DEX_ISSUER": "https://dex.localhost"}
     script = f'HERE={DIR}; REPO={ROOT}; . {DIR}/lib.sh; render_values {out}'
     assert subprocess.run(["sh", "-c", script], env=env, check=False).returncode == 0
-    proc = subprocess.run(["helm", "template", "rag", str(ROOT / "charts" / "mainframe-rag"), "--namespace", "ns1",
+    proc = subprocess.run(["helm", "template", "rag", str(ROOT / "charts" / "rosetta"), "--namespace", "ns1",
                            "-f", str(out), "--show-only", "templates/openwebui-route.yaml"],
                           capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
@@ -685,8 +685,8 @@ def test_the_kind_lane_values_pass_the_chart_schema(tmp_path):
 
 
 def _route_json(tmp_path, *sets):
-    proc = subprocess.run(["helm", "template", "rag", str(ROOT / "charts" / "mainframe-rag"), "--namespace", "ns1",
-                           "-f", str(ROOT / "charts" / "mainframe-rag" / "ci" / "openwebui-site-values.yaml"),
+    proc = subprocess.run(["helm", "template", "rag", str(ROOT / "charts" / "rosetta"), "--namespace", "ns1",
+                           "-f", str(ROOT / "charts" / "rosetta" / "ci" / "openwebui-site-values.yaml"),
                            "--set", "openwebui.host=owui.localhost", *sets,
                            "--show-only", "templates/openwebui-route.yaml"],
                           capture_output=True, text=True, check=False)
@@ -922,7 +922,7 @@ def _content(data, stream):
 def test_slow_model_stand_in_answers_the_selection_call_at_once_in_retrieval_order(stream):
     """Candidate selection is on by default: the stand-in answers the selection call at once, even
     when paced, in retrieval order, so no lane answer moves; the answer call stays paced."""
-    from mainframe_rag.agent.answer_select import (
+    from rosetta.agent.answer_select import (
         build_select_messages,
         order_selection,
         parse_selection,
@@ -1037,7 +1037,7 @@ def test_lane_paces_only_the_operator_lane_within_the_charts_agent_deadline():
     step = next(s for s in job["steps"] if s.get("name", "").startswith("Deploy mock vLLM"))
     env = dict(re.findall(r'\{name: (MOCK_PACED_\w+), value: "([^"]*)"\}', step["run"]))
     assert env["MOCK_PACED_MARKER"] == "${{ matrix.lane == 'openwebui-operator' && 'ZQPACEDSTANDIN' || '' }}"
-    deadline = yaml.safe_load((ROOT / "charts" / "mainframe-rag" / "values.yaml").read_text())["requestDeadlineSeconds"]
+    deadline = yaml.safe_load((ROOT / "charts" / "rosetta" / "values.yaml").read_text())["requestDeadlineSeconds"]
     state = {"paced_marker": "ZQPACEDSTANDIN", "paced_ttft_ms": float(env["MOCK_PACED_TTFT_MS"]),
              "paced_stream_ms": float(env["MOCK_PACED_STREAM_MS"])}
     assert checks.check_paced_config(state, deadline).ok
@@ -1124,7 +1124,7 @@ def _copy_lane(tmp_path):
     ws = tmp_path / "ws"
     (ws / "docs").mkdir(parents=True)
     shutil.copy(ROOT / "docs" / "deploy.md", ws / "docs" / "deploy.md")
-    pipe = ws / "charts" / "mainframe-rag" / "files" / "openwebui" / "docs_pipe.py"
+    pipe = ws / "charts" / "rosetta" / "files" / "openwebui" / "docs_pipe.py"
     pipe.parent.mkdir(parents=True)
     pipe.write_text("")
     vol = tmp_path / "vol"
@@ -1550,7 +1550,7 @@ def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_che
     import asyncio
     import socket
 
-    from mainframe_rag.gateways import splunk
+    from rosetta.gateways import splunk
 
     pki = tmp_path / "pki"
     pki.mkdir()
@@ -1625,7 +1625,7 @@ TEAM_GROUP=internal-team
 prepare_state() {{ mkdir -p "$STATE/logs" "$STATE/render"; }}
 k() {{
     case "$*" in
-        *'containers[0].image'*) echo kind-registry:5000/qdrant-pdf-rag-agent:0123456789abcdef0123456789abcdef01234567 ;;
+        *'containers[0].image'*) echo kind-registry:5000/rosetta-agent:0123456789abcdef0123456789abcdef01234567 ;;
         *'get secret test-gateway-keys'*) printf %s {own_key} ;;
         *'get configmap test-gateway-ca'*) cat "$STATE/pki/ca.crt" ;;
     esac
@@ -1651,7 +1651,7 @@ ZOS_TAG = "ab" * 32
 
 def _zos_notice(target, outcome, code=None, body=""):
     """The agent's own first line for an observation (the real ZosObservation, not a copy of its wording)."""
-    from mainframe_rag.agent.live_state import ZosObservation
+    from rosetta.agent.live_state import ZosObservation
 
     return ZosObservation(target=target, outcome=outcome, code=code, acquired_at="2026-11-28T10:00:00Z",
                           body=body, byte_count=len(body.encode())).notice()
@@ -1671,7 +1671,7 @@ def _zos_obs(**over):
 
 
 def test_lane_marker_is_the_agents_citation_marker():
-    from mainframe_rag.agent.live_state import ZOS_OBSERVATION_MARKER
+    from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
 
     assert checks.ZOS_MARKER == ZOS_OBSERVATION_MARKER
     assert (DIR / "zos_chat.py").read_text().count(repr(checks.ZOS_MARKER)) == 1
@@ -1796,7 +1796,7 @@ def _bridge(**over):
     spec = {"metadata": {"name": "rag-mcp-ftp", "labels": {"app": "rag-mcp-ftp"}},
             "spec": {"template": {"metadata": {"labels": {"app": "rag-mcp-ftp"}}, "spec": {
                 "containers": [{"name": "bridge", "image": "r/agent:1",
-                                "command": ["python3", "-m", "mainframe_rag.mcp", "--transport", "http"],
+                                "command": ["python3", "-m", "rosetta.mcp", "--transport", "http"],
                                 "env": [{"name": "MCP_FTP_HOST", "value": "zos.lane.invalid"}],
                                 "volumeMounts": [{"name": "tmp", "mountPath": "/tmp"}]}],
                 "volumes": [{"name": "tmp", "emptyDir": {}}]}}}}
@@ -1917,9 +1917,9 @@ def test_the_kind_zos_stand_ins_render_every_placeholder_and_are_restricted():
 def test_the_lane_fixture_through_the_real_bridge_and_agent_reads_whole_and_denies_the_other_member(tmp_path):
     """Expected values come from the real bridge and agent: the allowlisted member is framed whole,
     the other member is refused before any read."""
-    from mainframe_rag.agent import live_state
-    from mainframe_rag.mcp import bridge, server
-    from mainframe_rag.mcp.mock import mock_session_factory
+    from rosetta.agent import live_state
+    from rosetta.mcp import bridge, server
+    from rosetta.mcp.mock import mock_session_factory
 
     fixtures = next(d for d in _kind_zos() if d["kind"] == "ConfigMap")["data"]
     script = (DIR / "acceptance.sh").read_text()
@@ -1961,11 +1961,11 @@ def test_zos_read_reaches_its_phase_with_the_charts_objects_and_the_lane_patches
     # The chart refuses reads unless its docs Pipe carries the z/OS audit tag: drive the
     # phase with a chart copy whose Pipe has the marker; the shipped chart is covered in the next test.
     repo = tmp_path / "repo"
-    shutil.copytree(ROOT / "charts" / "mainframe-rag", repo / "charts" / "mainframe-rag")
-    pipe = repo / "charts" / "mainframe-rag" / "files" / "openwebui" / "docs_pipe.py"
+    shutil.copytree(ROOT / "charts" / "rosetta", repo / "charts" / "rosetta")
+    pipe = repo / "charts" / "rosetta" / "files" / "openwebui" / "docs_pipe.py"
     if '"RAG_ZOS_AUDIT_TAG"' not in pipe.read_text(encoding="utf-8"):
         pipe.write_text('class Pipe:\n    pass\n\nZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n', encoding="utf-8")
-    image = "kind-registry:5000/qdrant-pdf-rag-agent:0123456789abcdef0123456789abcdef01234567"
+    image = "kind-registry:5000/rosetta-agent:0123456789abcdef0123456789abcdef01234567"
     script = f"""set -eu
 HERE={DIR}; REPO={repo}; STATE={tmp_path}/state; APP_NS=rag-kind-x; POD_CIDR=10.244.0.0/16
 OWUI_HOST=owui.localhost DEX_HOST=dex.localhost OWUI_PORT=8443 DEX_PORT=5556
@@ -2151,8 +2151,8 @@ def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
     its header; the lane's tool list, stop reasons and entry are the product's."""
     import typing
 
-    from mainframe_rag import config
-    from mainframe_rag.agent import answer_research, answer_tools
+    from rosetta import config
+    from rosetta.agent import answer_research, answer_tools
     from tests.helpers_openwebui import docs_pipe
 
     server, _url = _mock("words", {})
@@ -2209,8 +2209,8 @@ def test_slow_model_stand_in_plans_a_marked_turn_briefly_and_writes_the_search_t
     not. Unmarked, or with no marker set, a planning call gets the ordinary reply."""
     import urllib.request
 
-    from mainframe_rag.agent import answer_research, answer_tools, live_state
-    from mainframe_rag.config import Settings
+    from rosetta.agent import answer_research, answer_tools, live_state
+    from rosetta.config import Settings
 
     settings = Settings(_env_file=None)
 
@@ -2803,7 +2803,7 @@ def test_operator_tool_research_prepares_before_the_deploy_and_mocks_the_deploye
     deploy: the deployed bridge Ready, the lane's mock patch (the chart's container plus only
     the mock args and the fixture volume), the bridge Ready again, the agent restarted and
     Ready, the Route admitted, the entry granted, then the phase."""
-    image = "kind-registry:5000/qdrant-pdf-rag-agent:0123456789abcdef0123456789abcdef01234567"
+    image = "kind-registry:5000/rosetta-agent:0123456789abcdef0123456789abcdef01234567"
     script = f"""set -eu
 HERE={DIR}; STATE={tmp_path}/state; APP_NS=rag-kind-x; PY={sys.executable}; PYH=pyh
 say() {{ echo "==> $*"; }}; die() {{ echo "ERROR: $*" >&2; exit 1; }}
@@ -2905,7 +2905,7 @@ def test_the_operator_lane_ends_with_tool_research_under_the_slow_model_and_keep
     mock = next(s for s in steps if s.get("name", "").startswith("Deploy mock vLLM"))
     env = dict(re.findall(r'\{name: (MOCK_PACED_\w+), value: "([^"]*)"\}', mock["run"]))
     assert env["MOCK_PACED_FAULT_MARKER"] == "${{ matrix.lane == 'openwebui-operator' && 'ZQFAILSEARCH' || '' }}"
-    deadline = yaml.safe_load((ROOT / "charts" / "mainframe-rag" / "values.yaml").read_text())["requestDeadlineSeconds"]
+    deadline = yaml.safe_load((ROOT / "charts" / "rosetta" / "values.yaml").read_text())["requestDeadlineSeconds"]
     state = {"paced_marker": "ZQPACEDSTANDIN", "paced_fault_marker": "ZQFAILSEARCH",
              **{f"paced_{key}_ms": float(env[f"MOCK_PACED_{key.upper()}_MS"]) for key in ("ttft", "stream", "plan")}}
     assert checks.check_paced_config(state, deadline).ok and checks.check_paced_planner(state, deadline).ok

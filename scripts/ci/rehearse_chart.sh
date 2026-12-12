@@ -22,5 +22,5 @@ OTEL_DEPLOYMENT_ENVIRONMENT=chart-lifecycle-A python3 scripts/airgap/map_values.
     --without-ingest-job --out dist/chart-lifecycle-a.yaml
 OTEL_DEPLOYMENT_ENVIRONMENT="$B_MARKER" python3 scripts/airgap/map_values.py \
     --without-ingest-job --out dist/chart-lifecycle-b.yaml
-sh scripts/ci/chart_lifecycle.sh "$NAMESPACE-chart" charts/mainframe-rag \
+sh scripts/ci/chart_lifecycle.sh "$NAMESPACE-chart" charts/rosetta \
     dist/chart-lifecycle-a.yaml dist/chart-lifecycle-b.yaml

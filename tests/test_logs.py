@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from mainframe_rag.logs import JsonFormatter, configure_logging
+from rosetta.logs import JsonFormatter, configure_logging
 
 
 def _record(msg: str, exc_info=None) -> logging.LogRecord:
@@ -85,7 +85,7 @@ def test_a_tests_logging_setup_never_outlives_the_stream_it_was_bound_to(monkeyp
     import io
     import sys
 
-    from mainframe_rag.logs import _SERVER_LOGGERS
+    from rosetta.logs import _SERVER_LOGGERS
     from tests.helpers_logging import SERVER_LOGGERS, restored_logging
 
     assert SERVER_LOGGERS == _SERVER_LOGGERS
@@ -125,8 +125,8 @@ def test_mcp_http_launch_routes_uvicorn_crashes_through_the_json_handler(
 
     import uvicorn
 
-    from mainframe_rag.mcp import __main__ as ftp_main
-    from mainframe_rag.mcp import knowledge as knowledge_main
+    from rosetta.mcp import __main__ as ftp_main
+    from rosetta.mcp import knowledge as knowledge_main
 
     plain = logging.StreamHandler()
     plain.setFormatter(logging.Formatter("%(levelname)s:%(message)s"))
@@ -180,7 +180,7 @@ def test_trace_ids_follow_the_active_span_and_caller_values_win():
     from opentelemetry import trace as trace_api
     from opentelemetry.sdk.trace import TracerProvider
 
-    from mainframe_rag import tracing as tracing_mod
+    from rosetta import tracing as tracing_mod
 
     tracer = TracerProvider().get_tracer("test")
     with tracer.start_as_current_span("op") as span:
@@ -203,7 +203,7 @@ def test_trace_ids_follow_the_active_span_and_caller_values_win():
 _CANARY = "SECRET-CANARY-989 manual excerpt text"
 
 _AGENT_PROBE = f"""
-from mainframe_rag.agent import app as app_mod
+from rosetta.agent import app as app_mod
 
 
 def _fault(*_a, **_k):
@@ -215,7 +215,7 @@ app = app_mod.app
 """
 
 _FEEDBACK_PROBE = f"""
-from mainframe_rag.feedback import service
+from rosetta.feedback import service
 
 
 def _fault(*_a, **_k):
@@ -229,7 +229,7 @@ def app():
 
 
 _LIFESPAN_PROBE = f"""
-from mainframe_rag.agent import app as app_mod
+from rosetta.agent import app as app_mod
 
 _configure = app_mod.configure_logging
 
@@ -271,11 +271,11 @@ def _launch(tmp_path, probe: str, extra: list[str], env: dict[str, str]):
     import sys
     from pathlib import Path
 
-    import mainframe_rag
+    import rosetta
 
     (tmp_path / "probe_app.py").write_text(probe)
     port = _free_port()
-    src = str(Path(mainframe_rag.__file__).resolve().parents[1])
+    src = str(Path(rosetta.__file__).resolve().parents[1])
     child_env = {**os.environ, **env, "PYTHONPATH": src, "PYTHONWARNINGS": "ignore"}
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "probe_app:app", *extra, "--app-dir", str(tmp_path),

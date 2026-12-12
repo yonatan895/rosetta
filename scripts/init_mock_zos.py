@@ -2,7 +2,7 @@
 
 Runtime-only test data for the FTP MCP bridge: the same bytes on every
 run (sorted iteration, fixed contents) so golden assertions can pin
-substrings. Layout matches mainframe_rag.mcp.mock expectations.
+substrings. Layout matches rosetta.mcp.mock expectations.
 """
 
 from __future__ import annotations

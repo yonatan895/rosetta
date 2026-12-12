@@ -67,9 +67,9 @@ def test_plan_step_matcher_ignores_stage_words_in_paths_and_arguments():
         "[plan] 5. probe:   PY=/checkout/989-agent-uvicorn-json-logs/python "
         "scripts/probe_gateway.py --stream\n"
         "[plan] 6. ingest:  PY=/checkout/989-agent-uvicorn-json-logs/python -m "
-        "mainframe_rag.ingest.run_ingest --src /checkout/989-agent-uvicorn-json-logs/corpus\n"
+        "rosetta.ingest.run_ingest --src /checkout/989-agent-uvicorn-json-logs/corpus\n"
         "[plan] 7. agent:   PY=/checkout/989-ingest-probe-json-logs/python -m uvicorn "
-        "mainframe_rag.agent.app:app"
+        "rosetta.agent.app:app"
     )
     lines = stdout.splitlines()
     assert _plan_step(stdout, "backends") == lines[0]
@@ -92,7 +92,7 @@ def test_dryrun_plan_reflects_operator_overrides(tmp_path):
     ingest = _plan_step(r.stdout, "ingest")
     assert str(tmp_path) in ingest and "skipped" not in ingest
     # A shared service name would merge agent and ingest in one OpenObserve.
-    assert "OTEL_SERVICE_NAME=mainframe-rag-ingest" in ingest
+    assert "OTEL_SERVICE_NAME=rosetta-ingest" in ingest
     assert "timeout 7s" in r.stdout and "--port 9099" in r.stdout
     assert "8002" not in lines[0]
 
@@ -119,7 +119,7 @@ def test_persistent_progress_reaches_ingest_after_stack_cleanup_and_restart(tmp_
     consumer = bindir / "consumer-python"
     consumer.write_text(f"#!{sys.executable}\n" + '''import json, os, sys
 from pathlib import Path
-if sys.argv[1:3] == ["-m", "mainframe_rag.ingest.run_ingest"]:
+if sys.argv[1:3] == ["-m", "rosetta.ingest.run_ingest"]:
     assert not any(name.casefold() in {"qdrant_api_key", "qdrant_ingest_api_key"} for name in os.environ)
     progress = sys.argv[sys.argv.index("--progress") + 1]
     with Path(progress).open("a") as target:
@@ -196,7 +196,7 @@ exec sleep 30
     # Parameters are independent original fixture values, never credentials.
     consumer.write_text(f"#!{sys.executable}\n" + f'''import json, os, sys
 sys.path.insert(0, {str(REPO / "src")!r})
-if sys.argv[1:3] == ["-m", "mainframe_rag.ingest.run_ingest"]:
+if sys.argv[1:3] == ["-m", "rosetta.ingest.run_ingest"]:
     role = "ingest"
 elif sys.argv[1:3] == ["-m", "uvicorn"]:
     role = "agent"
@@ -208,7 +208,7 @@ keys = {{name: value for name, value in os.environ.items()
         if name.casefold() in {{"qdrant_api_key", "qdrant_ingest_api_key"}}}}
 resolved = None
 if role in {{"ingest", "agent"}}:
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
     resolved = Settings(_env_file=None).qdrant_api_key
 with open(os.environ["ROLE_CALLS"], "a") as target:
     target.write(json.dumps({{"role": role, "keys": keys, "resolved": resolved,
@@ -539,7 +539,7 @@ def _live(tmp_path: Path, host: dict[str, str], extra: dict[str, str] | None = N
 
 
 def _ingest_calls(calls: list[str]) -> list[str]:
-    return [c for c in calls if "mainframe_rag.ingest.run_ingest" in c]
+    return [c for c in calls if "rosetta.ingest.run_ingest" in c]
 
 
 # Records every call. The agent port is free until the agent starts (its first /healthz finds no

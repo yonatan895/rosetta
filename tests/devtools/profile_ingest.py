@@ -58,27 +58,27 @@ COLLECTION = "profile_ingest"
 
 # ---------------------------------------------------------------------------------------------
 # Stage mapping, one list for both passes. An entry names a live object (module, attribute path).
-# The timers pass wraps that object wherever a mainframe_rag module holds it; the cProfile pass
+# The timers pass wraps that object wherever a rosetta module holds it; the cProfile pass
 # finds the same function by its code object (file, first line, name), so a function that moves
 # to another file stays in its row. A row's seconds are the time spent inside its roots, counted
 # on the calls that enter the root set from outside it, less the rows nested inside it.
 # ---------------------------------------------------------------------------------------------
 STAGE_MAP: tuple[tuple[str, str, str], ...] = (
-    ("parse", "mainframe_rag.ingest.run_ingest", "parse_walked"),
-    ("parse", "mainframe_rag.ingest.run_ingest", "read_walked_text"),
-    ("parse", "mainframe_rag.ingest.run_ingest", "extract_page_texts_counted"),
-    ("parse", "mainframe_rag.ingest.run_ingest", "strip_chrome"),
-    ("parse", "mainframe_rag.ingest.run_ingest", "read_header"),
-    ("parse", "mainframe_rag.ingest.run_ingest", "private_verified_copy"),
-    ("classify", "mainframe_rag.ingest.chunk", "classify"),
-    ("classify", "mainframe_rag.ingest.chunk", "is_table_block"),
-    ("chunk", "mainframe_rag.ingest.run_ingest", "make_chunks"),
-    ("sparse vectors", "mainframe_rag.ingest.embed", "VllmEmbedder.sparse"),
-    ("first use: BM25 model load", "mainframe_rag.ingest.embed", "_bm25_model"),
+    ("parse", "rosetta.ingest.run_ingest", "parse_walked"),
+    ("parse", "rosetta.ingest.run_ingest", "read_walked_text"),
+    ("parse", "rosetta.ingest.run_ingest", "extract_page_texts_counted"),
+    ("parse", "rosetta.ingest.run_ingest", "strip_chrome"),
+    ("parse", "rosetta.ingest.run_ingest", "read_header"),
+    ("parse", "rosetta.ingest.run_ingest", "private_verified_copy"),
+    ("classify", "rosetta.ingest.chunk", "classify"),
+    ("classify", "rosetta.ingest.chunk", "is_table_block"),
+    ("chunk", "rosetta.ingest.run_ingest", "make_chunks"),
+    ("sparse vectors", "rosetta.ingest.embed", "VllmEmbedder.sparse"),
+    ("first use: BM25 model load", "rosetta.ingest.embed", "_bm25_model"),
     ("waiting on the gateway", "httpx2", "Client.post"),
-    ("dense request client work", "mainframe_rag.ingest.embed", "VllmEmbedder.dense"),
-    ("embed text and batch prep", "mainframe_rag.ingest.run_ingest", "embed_batch"),
-    ("worker other", "mainframe_rag.ingest.run_ingest", "_parse_one"),
+    ("dense request client work", "rosetta.ingest.embed", "VllmEmbedder.dense"),
+    ("embed text and batch prep", "rosetta.ingest.run_ingest", "embed_batch"),
+    ("worker other", "rosetta.ingest.run_ingest", "_parse_one"),
 )
 # Entries only text documents reach: idle on a PDF corpus, so not reported as stale.
 IDLE_ON_PDF = frozenset({"read_walked_text", "read_header"})
@@ -499,7 +499,7 @@ _worker: dict = {}
 
 
 def _original_parse_one():
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     original = _worker.get("original")
     if original is None:
@@ -623,7 +623,7 @@ def _profiled_parse_one(task):
     frames = _worker.get("frames")
     if frames is not None:
         original = frames.wrap("worker other", original,
-                               "mainframe_rag.ingest.run_ingest._parse_one")
+                               "rosetta.ingest.run_ingest._parse_one")
     started = time.perf_counter()
     try:
         return original(task)
@@ -685,8 +685,8 @@ def _env(gateway_url: str, dim: int, bm25_cache: str, workdir: Path) -> dict[str
 def run_pass(name: str, corpus: Path, out: Path, *, workers: int, mode: str, store_dim: int,
              gateway_url: str, parse_in_threads: bool = False) -> dict:
     """One real ingest of the corpus into a fresh store and inventory, instrumented by mode."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest import seal as seal_mod
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest import seal as seal_mod
 
     # The importable module, not __main__: spawned workers resolve the patched name by module.
     this = importlib.import_module("tests.devtools.profile_ingest")
@@ -1050,7 +1050,7 @@ def profile(args: argparse.Namespace, *, parse_in_threads: bool = False,
             child.terminate()
             child.wait(timeout=10)
     host_end = host_sample()
-    import mainframe_rag
+    import rosetta
 
     check = _cross_pass(results)
     cpus = os.cpu_count() or 1
@@ -1063,7 +1063,7 @@ def profile(args: argparse.Namespace, *, parse_in_threads: bool = False,
                      "store": "real server" if os.environ.get("QDRANT_SIM_URL") else "double"},
         "corpus_digest": _corpus_digest(paths),
         "host": {"cpus": cpus, "start": host_start, "end": host_end, "under_load": under_load,
-                 "python": sys.version.split()[0], "mainframe_rag": mainframe_rag.__file__},
+                 "python": sys.version.split()[0], "rosetta": rosetta.__file__},
         "passes": results,
         "summary": _summary(results),
         "mapping_check": check,
