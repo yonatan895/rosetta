@@ -177,7 +177,7 @@
 
   | Today | Proposed |
   |---|---|
-  | "stay in the code allowlist (closed set of four, mirrored by client, bridge and tests)" | "stay in the code allowlist (closed set of five with `member_list`, mirrored by the bridge and its tests; the agent's client lists the four until the listing is declared for it)" |
+  | "stay in the code allowlist (closed set of four, mirrored by client, bridge and tests)" | "stay in the code allowlist (closed set of five with `member_list`, mirrored by the agent's client, the bridge and tests; the tool-research stage offers the listing only when the operator lists it)" |
   | "A fifth tool is a new ADR, never a flag flip." | "The fifth, `member_list`, lists the members of one library on the library list for the tool-research stage, and is registered only when the operator names it; any other tool is a new decision record, never a flag flip." |
   | "`unavailable` (`timeout` / `jes_unavailable` / `upstream_error` / `not_configured`)" | "`unavailable` (`timeout` / `jes_unavailable` / `upstream_error` / `not_configured` / `not_online`)"; `denied` also covers `not_text` (both only from a bridge with `MCP_DATASET_ATTRIBUTES` on) |
 

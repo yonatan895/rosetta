@@ -682,7 +682,11 @@ above with no open point remaining. The maintainer accepted this record on
   configuration does not do in its default, and `MCP_DATASET_ATTRIBUTES`
   (`ZOS_READ_DATASET_ATTRIBUTES`) is off by default. With both unset, the
   four existing operations send the same FTP commands and return the same
-  results as before. The agent does not call the listing and does not show the
+  results as before. The agent's client lists all five tools as the bridge's
+  closed set, so a bridge that registers the listing starts the agent as one
+  without it; the tool-research stage offers the listing only while the
+  operator lists `member_list` in `TOOL_RESEARCH_TOOLS` (ADR-0017's proposed
+  amendment), and nothing else calls it. The agent does not show the
   attributes; declaring them for tool research is a later change.
 - **Context:** tool research cannot find a member whose name it was not
   given ("the latest member of a kind in a library"), and a read tells the
