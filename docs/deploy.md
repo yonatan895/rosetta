@@ -1903,7 +1903,7 @@ and CI tooling have different owners and pull credentials.
 | Ingest | `qdrant-pdf-rag-ingest:<IMAGE_SHA>` | as the agent | `load.sh` | ingest Job |
 | Qdrant | `qdrant/qdrant:v1.19.2-unprivileged` | tag (the vendored chart cannot render a digest); running `imageID` compared | `load.sh` | cluster pods |
 | OpenObserve OSS (ADR-0006) | `openobserve/openobserve:v1.1.2` | packed config digest at its registry tag; the chart references it by tag and the running pod's `imageID` is compared with the verified registry digest | `load.sh` | cluster pods when tracing is on with an empty `tracing.endpoint` |
-| otelcol-contrib (ADR-0006) | `otel/opentelemetry-collector-contrib:0.160.0` | as OpenObserve | `load.sh` | cluster pod (`Deployment/otelcol`, container `otelcol`) beside OpenObserve |
+| otelcol-contrib (ADR-0006) | `otel/opentelemetry-collector-contrib:0.160.0` | as OpenObserve | `load.sh` | cluster pod (`Deployment/otelcol`, container `otelcol`) beside OpenObserve when `METRICS_ENABLED=true` |
 | Open WebUI front end (default on, ADR-0007/ADR-0008) | `qdrant-pdf-rag-openwebui:v0.13.4-slim` | as the agent; absent while `images.txt` says `sha256:PENDING` (the factory records the pushed manifest digest of the image built from `images/openwebui/Containerfile`, the recipe the `scripts/openwebui/` dev environment and acceptance lane also build); the upstream `open-webui/open-webui:v0.13.4-slim` line is factory build provenance, never pushed | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `openwebui`) when `openwebui.enabled` |
 | Open WebUI allow-list proxy (ADR-0007 E1, **Verifier-owned** where the workflow builds or mirrors images) | `nginxinc/nginx-unprivileged:1.30.6-alpine` | pinned by digest in `images.txt`; bundled as `openwebui-proxy-image.tar` exactly when the Open WebUI member is | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `proxy`) when `openwebui.enabled` |
 | CI job image | `qdrant-pdf-rag-devkit@<kit pin digest>`: the dev workspace image (next row) | the default `CI_PYTHON_IMAGE` names the digest in `scripts/tools/devkit-pin.txt` (a unit test keeps them equal); leave the project variable unset | `scripts/devkit/install.sh`, as the next row | GitLab runner: every job. The former `ci/python:3.14` role is retired |
@@ -3113,7 +3113,7 @@ release values, the output of validate and deploy, and every answer are unchange
   summary line. No question, answer or document text. Exit 0 when read whole and finished
   `stop`, 1 otherwise, 2 for a refused name, 3 for a probe error.
 - **Trying it at a site.** The probe reads the pod's own `READ_WHOLE_*` values (only the
-  switch is forced on), and with the switch off no answer reads them. So first set the
+  switch is forced on; with `MEMBER` the named document is also read as a library), and with the switch off no answer reads them. So first set the
   budget, chunk ceiling and library list with `READ_WHOLE_ENABLED` unset, run
   `airgap:validate` (it names them as measured keys away from their default) and
   `airgap:deploy`: answers do not change. Then probe one long procedure, and only then set
@@ -3288,8 +3288,8 @@ release value or script output changes, whatever the keys below hold.
   validate: there a Secret that does not exist, or has no `agent-secret` key, leaves the one
   gateway pod unable to start, which takes the Team model's GitLab tools down too: create it
   before deploying. The agent reads the tools the gateway lists for it once at
-  start-up: restart the agent after the gateway is Ready, or the mode's GitLab reads stay
-  refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
+  start-up: restart the agent after the gateway is Ready, or its catalogue is empty and every
+  tool-research turn is refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
   `dataset_read` without `ZOS_READ_ENABLED=true`; `dataset_read` or `member_list` that the
@@ -3927,7 +3927,7 @@ is the site procedure for the service-account role.
    `sh scripts/tools/run-task.sh airgap:deploy`. The gateway serves only after its
    start-up backend check passes. Exit 2 (configuration) or 3 (backend refused) makes
    the pod restart (`CrashLoopBackOff`), and it never becomes Ready. Read the reason
-   in the one log line `{"action": "splunk_gateway_start", "decision": ...}`
+   in the one log line `{"action":"splunk_gateway_start","decision":...}`
    (`oc logs deploy/rag-splunk-gateway`): exit 2 logs `config_error` with a detail
    that names keys and template positions, exit 3 a reason from the
    [start-up check](team-tools.md#splunk-gateway) table. `airgap:deploy` waits for the
@@ -4288,7 +4288,7 @@ validate, deploy and render enforce both:
    `sh scripts/tools/run-task.sh airgap:deploy`. The gateway serves only after its
    start-up token check passes; exit 2 (configuration) or 3 (token refused) restarts the
    pod, and it never becomes Ready. Read the reason in the one log line
-   `{"action": "gitlab_gateway_start", "decision": ...}`
+   `{"action":"gitlab_gateway_start","decision":...}`
    (`oc logs deploy/rag-gitlab-gateway`). `airgap:deploy` waits for it after the docs
    Pipe, prompts and the Splunk gateway: not Ready within 330 s fails the deploy with a
    fixed message, the docs front end already deployed.

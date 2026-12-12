@@ -550,7 +550,7 @@ Edit `airgap.env` to configure your cluster environment:
 Every operator key, with its placeholder and constraints, is catalogued in
 [`airgap.env.example`](../airgap.env.example): registry, namespace, storage
 classes, sizing, image roles, model endpoints and budgets, request bounds,
-tracing, console, ingress NetworkPolicy, feedback, Open WebUI, ingest and
+tracing, ingress NetworkPolicy, feedback, Open WebUI, ingest and
 collection policy. Bootstrap seeds `airgap.env` from it; fill the site values
 there and never commit that file. Open WebUI is on by default: set its required `OPENWEBUI_*` inputs and create its Secret (keys `webui-secret-key` and `oidc-client-secret`; [deploy.md](deploy.md#docs-front-end)), or set `OPENWEBUI_ENABLED=false`; with neither, `airgap:validate` refuses. Propagation and validation are owned by the
 [configuration contract](deploy.md#configuration-contract).
@@ -598,7 +598,7 @@ replaces the client's default bundle. Mounting this ConfigMap makes agent and
 ingest trust the gateway; node registry trust and browser ingress trust remain
 separate. Test correct CA, wrong CA and hostname mismatch from actual pods.
 
-`sh scripts/tools/run-task.sh airgap:validate` verifies the Secret exists (and refuses a missing namespace, as `airgap:deploy` does) and refuses plaintext `*_API_KEY` values in `airgap.env`. Rotate by updating the Secret, then rollout-restart the agent (or re-run the ingest Job).
+`sh scripts/tools/run-task.sh airgap:validate` verifies the Secret exists (and, with `GATEWAY_API_KEY_SECRET` set, refuses a missing namespace; `airgap:deploy` creates a missing one) and refuses plaintext `*_API_KEY` values in `airgap.env`. Rotate by updating the Secret, then rollout-restart the agent (or re-run the ingest Job).
 
 With tracing on (the default, §4.4.1), also create the Secret `openobserve-credentials` with the keys `root-user-email`, `root-user-password`, `otlp-headers` and `metrics-auth`, in the formats given in [deploy.md](deploy.md#trace-backend): validate and deploy refuse without it (`E_OPENOBSERVE_CREDENTIALS`) and refuse a weak `root-user-password` (`E_OPENOBSERVE_WEAK_PASSWORD`).
 
@@ -650,7 +650,7 @@ Operators can either run the complete automated pipeline in one command or execu
 #### Option A: Unified Pipeline Orchestrator (Recommended)
 
 ```bash
-# Execute validate -> load -> deploy -> (optional ingest) -> smoke in sequence:
+# Execute validate -> load -> deploy -> gateway probe -> (optional ingest) -> smoke in sequence:
 sh scripts/tools/run-task.sh airgap:pipeline
 
 # Or with ingest:
@@ -697,7 +697,7 @@ oc -n "$NAMESPACE" exec deploy/rag-agent -c agent -- \
   python3 /app/scripts/probe_gateway.py --probe-count
 
 # 4. Only after that probe passes:
-sh scripts/tools/run-task.sh airgap:ingest
+sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=<corpus pvc>
 sh scripts/tools/run-task.sh airgap:smoke
 ```
 
@@ -721,8 +721,8 @@ In `charts/qdrant-openshift.values.yaml`, `config.cluster.p2p.enable_tls: false`
 
 Verify pod statuses and readiness:
 ```bash
-oc -n mainframe-rag get pods -w
-oc -n mainframe-rag get pvc
+oc -n "$NAMESPACE" get pods -w
+oc -n "$NAMESPACE" get pvc
 ```
 
 Acceptance Criteria:
@@ -736,7 +736,7 @@ Acceptance Criteria:
 Tracing is **on by default**: leaving `OTEL_EXPORTER_OTLP_ENDPOINT` unset
 selects the bundled OpenObserve OSS backend (ADR-0006; the only trace
 backend, Jaeger is retired), and `sh scripts/tools/run-task.sh airgap:deploy`
-renders and installs it with its otelcol collector from `charts/mainframe-rag`,
+renders and installs it (with its otelcol collector when `METRICS_ENABLED=true`) from `charts/mainframe-rag`,
 wires the export into the agent and the ingest Job, and checks both images
 against the packed digests (registry read-back before the release, running pods
 after rollout). To disable tracing and skip both workloads, set
@@ -782,7 +782,7 @@ an upstream W3C `traceparent` when the caller sends one.
 View traces (port-forward only — OpenObserve has no public Route, like Qdrant):
 
 ```bash
-oc -n mainframe-rag port-forward svc/openobserve 5080:5080
+oc -n "$NAMESPACE" port-forward svc/openobserve 5080:5080
 # open http://localhost:5080, service "mainframe-rag-agent" (rename via OTEL_SERVICE_NAME
 # in airgap.env — deploy.sh renders it, and strips the entry when unset so the
 # agent default stands)
@@ -962,7 +962,7 @@ modular deployment and diagnosis:
 
 ```bash
 # Embed + reasoning + rerank reachability, dim match, auth diagnosis:
-kubectl -n mainframe-rag exec deploy/rag-agent -- \
+kubectl -n "$NAMESPACE" exec deploy/rag-agent -- \
   python3 /app/scripts/probe_gateway.py --require-reasoning --stream
 # Requires a successful finish and [DONE]; stream errors fail the probe.
 ```
@@ -987,7 +987,7 @@ sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=mainframe-manuals-pvc
 
 Monitor ingest progress:
 ```bash
-oc -n mainframe-rag logs -f job/ingest
+oc -n "$NAMESPACE" logs -f job/ingest
 ```
 
 <a id="adding-documents"></a>
@@ -1004,7 +1004,7 @@ sources become PDFs first, outside ingest:
 | Member library: macros, samples, procedures, shop JCL/REXX/HLASM/C | `python -m mainframe_rag.tools.text_to_pdf library` | `--name` | `--title` | member name |
 | Markdown guide (`HOUSE-AI-DRAFT-*.md`) | `python -m mainframe_rag.tools.text_to_pdf markdown` | file stem | the H1 | H2, H2 > H3 |
 | Word document (`.docx`, `.doc`) | `scripts/corpus/docx_to_pdf.ps1`, on Windows with Word | file stem | the Title property | Heading 1-3 |
-| Word procedure document (`.docx`), migrated once to Markdown | `python -m mainframe_rag.tools.docx_unify`, then the Markdown converter | `--doc-id` | the TITLE line | H2, H2 > H3 |
+| Word procedure document (`.docx`), migrated once to Markdown | `python -m mainframe_rag.tools.docx_unify`, then the Markdown converter (printable Latin-1 only; otherwise the `.md` goes in as a text document) | `--doc-id` | the TITLE line | H2, H2 > H3 |
 | Markdown or plain text, UTF-8, any script | none: the file is the document | file stem | the first `#` heading, else the doc id | `##`, `## > ###`; plain text: the doc id |
 
 The Markdown converter stays for corpora that hold its PDFs. It takes Latin-1
@@ -1641,7 +1641,7 @@ enters this way once it is saved or converted to Markdown.
   Owner, Status, Reviewed, Review by, Source) are stored on every chunk as
   fields (`header_kind` ... `header_source`) as well as text, with the
   `English title` and `English summary` lines under them
-  (`header_english_title`, `header_english_summary`) when the block holds
+  (`header_english_title`, `header_english_summary`) and the Version line's value (`header_version`) when the block holds
   them; Source is also stored in its three parts (`header_source_file`,
   `header_source_sha256`, `header_migrated`) when it reads as the tool
   writes it, its migration date `YYYY-MM-DD` or `not stated` (any other
@@ -1817,7 +1817,7 @@ the stored revision is this file (`source_rev_matching` equals
 `right_to_left_lines` against `right_to_left_lines_stored`: equal numbers
 mean every Hebrew line is stored in typing order. `not_stored` means the doc
 id has no points in the collection the agent serves; `other_revision` means
-the corpus file changed since the last ingest. Exit 0 on `pass`, 1 on any
+the corpus file changed since the last ingest; `fail` means the stored chunks or lines differ from this file. Exit 0 on `pass`, 1 on any
 other result, 2 on a refusal.
 
 Where the file and a questions file are both on the side that runs the
