@@ -395,7 +395,11 @@ restores the snapshot over whatever the file assigned; empty stays unset
   site inputs (`charts/mainframe-rag/ci/`), so Open WebUI renders on. Other operator keys still
   follow `common.sh`; inspect that owner before supplying private config.
   Task `--dry` only previews commands and is not rendering evidence. Render
-  custom values through `airgap:pipeline AIRGAP_DRYRUN=1` (with Open WebUI on, also `ROUTE_DESTINATION_CA_FILE=charts/mainframe-rag/ci/openwebui-route-ca.pem`) or the scripts with
+  custom values through
+  `ROUTE_DESTINATION_CA_FILE=charts/mainframe-rag/ci/openwebui-route-ca.pem sh scripts/tools/run-task.sh airgap:pipeline AIRGAP_DRYRUN=1`
+  (with Open WebUI on the CA path is needed, and only as a shell variable for that command:
+  it is not an operator key, so as a task argument it does not reach the scripts and in
+  `airgap.env` `airgap:config -- check` refuses it as unknown) or the scripts with
   explicit environment.
 
 ## 3. Render pipeline
