@@ -33,6 +33,8 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "tls_error": ("tls_error", "z/OS FTPS verification failed"),
     "timeout": ("timeout", "z/OS bridge request timed out"),
     "jes_unavailable": ("jes_unavailable", "z/OS JES interface is unavailable"),
+    "not_text": ("not_text", "z/OS data set is not text"),
+    "not_online": ("not_online", "z/OS data set is not on disk"),
     "invalid_params": ("invalid_request", "z/OS bridge request parameters were invalid"),
     "not_configured": ("not_configured", "z/OS bridge is not configured"),
     "upstream_error": ("upstream_error", "z/OS bridge request failed"),

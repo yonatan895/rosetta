@@ -24,6 +24,7 @@ from opentelemetry import trace
 from mainframe_rag import tracing as tracing_mod
 from mainframe_rag.mcp import bridge
 from mainframe_rag.mcp.bridge import FTPConfig, LogonBreaker
+from mainframe_rag.mcp.directory import FtpDirectory
 
 ConnectFn = Callable[[FTPConfig], Any]
 
@@ -89,6 +90,12 @@ def _extract_tool_args(name: str, args: dict) -> dict[str, Any]:
         if job_id is None or spool_id is None:
             raise ValueError("job_id and spool_id (required) must be strings")
         return {"job_id": job_id, "spool_id": spool_id}
+    if name == "member_list":
+        library = _str_arg(args, "library", required=True)
+        prefix = _str_arg(args, "prefix")
+        if library is None or prefix is None or set(args) - {"library", "prefix"}:
+            raise ValueError("library (required) and prefix (optional) are strings; nothing else")
+        return {"library": library, "prefix": prefix or None}
     raise KeyError(name)
 
 
@@ -136,6 +143,10 @@ def _run_tool(
             )
         if name == "jes_spool_read":
             return bridge.jes_spool_read(session, parsed_args["job_id"], parsed_args["spool_id"])
+        if name == "member_list":
+            return bridge.member_list(
+                FtpDirectory(session.ftp), config, parsed_args["library"], parsed_args["prefix"]
+            )
     finally:
         with contextlib.suppress(Exception):  # best-effort close only
             session.ftp.quit()
@@ -186,6 +197,26 @@ TOOL_SCHEMAS: dict[str, dict] = {
                 "spool_id": {"type": "string", "description": "Numeric spool file id"},
             },
             "required": ["job_id", "spool_id"],
+        },
+    },
+    "member_list": {
+        "description": "List the members of one library on the operator's library list, newest "
+        "changed first (member name, changed date and line count where the library keeps "
+        "statistics). Optional member-name prefix; no wildcard, no other data set.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "library": {
+                    "type": "string",
+                    "description": "Exact library (partitioned dataset) name, no member",
+                },
+                "prefix": {
+                    "type": "string",
+                    "description": "Optional member-name prefix, 1 to 8 characters",
+                },
+            },
+            "required": ["library"],
+            "additionalProperties": False,
         },
     },
 }

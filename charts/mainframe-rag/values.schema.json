@@ -693,13 +693,17 @@
         "libraryAllowlist": {
           "type": "array",
           "uniqueItems": true,
-          "description": "Exact library (partitioned dataset) names, no member: each admits a read of one named member (ADR-0012 D2 as amended).",
+          "description": "Exact library (partitioned dataset) names, no member: each admits a read of one named member, and with member_list enabled one bounded listing of its members (ADR-0012 D2 as amended).",
           "items": { "type": "string", "maxLength": 44, "pattern": "^[A-Z#$@][A-Z0-9#$@-]{0,7}(\\.[A-Z#$@][A-Z0-9#$@-]{0,7}){0,21}$" }
         },
         "enabledTools": {
           "type": "array",
           "uniqueItems": true,
-          "items": { "type": "string", "enum": ["dataset_read", "job_status", "jes_spool_read"] }
+          "items": { "type": "string", "enum": ["dataset_read", "job_status", "jes_spool_read", "member_list"] }
+        },
+        "datasetAttributes": {
+          "type": "boolean",
+          "description": "dataset_read first reads the data set's directory entry and refuses an undefined-format or not-on-disk data set (ADR-0012 D2 as amended)."
         },
         "jesJobnamePrefixes": {
           "type": "array",

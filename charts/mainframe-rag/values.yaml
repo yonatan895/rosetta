@@ -350,12 +350,17 @@ zosRead:
   # else is read; one of the two is required.
   datasetAllowlist: []
   # Exact library (partitioned dataset) names, upper case, no member: each admits a
-  # read of any one named member, never the bare library, a listing or a wildcard.
+  # read of any one named member, never the bare library or a wildcard; with
+  # member_list enabled, also one bounded listing of its members.
   libraryAllowlist: []
   # Subset of dataset_read, job_status, jes_spool_read; JES tools need prefixes
   # and the site's verified spool rules and submission blocks (RACF example:
-  # JESSPOOL, JESJOBS).
+  # JESSPOOL, JESJOBS). member_list (the member listing) needs libraryAllowlist.
   enabledTools: [dataset_read]
+  # true: dataset_read first reads the data set's directory entry, returns its record
+  # format, lengths and organisation, and refuses an undefined-format or not-on-disk
+  # data set before reading it. Off renders nothing.
+  datasetAttributes: false
   jesJobnamePrefixes: []
   jesOwnerPrefixes: []
   ftp:

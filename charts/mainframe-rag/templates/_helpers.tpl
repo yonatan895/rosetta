@@ -590,12 +590,15 @@ code; without it reads would be unattributed. */ -}}
 {{- fail "zosRead.enabledTools must name at least one approved tool (ADR-0012 D7)" -}}
 {{- end -}}
 {{- range $tools -}}
-{{- if not (has . (list "dataset_read" "job_status" "jes_spool_read")) -}}
-{{- fail "zosRead.enabledTools must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7)" -}}
+{{- if not (has . (list "dataset_read" "job_status" "jes_spool_read" "member_list")) -}}
+{{- fail "zosRead.enabledTools must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7) and member_list (ADR-0012 D2 as amended)" -}}
 {{- end -}}
 {{- end -}}
 {{- if and (or (has "job_status" $tools) (has "jes_spool_read" $tools)) (not $z.jesJobnamePrefixes) (not $z.jesOwnerPrefixes) -}}
 {{- fail "zosRead.enabledTools names a JES tool but zosRead.jesJobnamePrefixes and zosRead.jesOwnerPrefixes are both empty: the bridge would deny every job" -}}
+{{- end -}}
+{{- if and (has "member_list" $tools) (not $z.libraryAllowlist) -}}
+{{- fail "zosRead.enabledTools names member_list but zosRead.libraryAllowlist is empty: the bridge would deny every listing" -}}
 {{- end -}}
 true
 {{- end -}}

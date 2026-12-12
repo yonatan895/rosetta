@@ -36,6 +36,9 @@
   decision of this record changes.
   **Proposed amendment (pending the maintainer):** "Amendment: site search
   templates offered to the agent" at the end of this record (S13).
+  **Proposed amendment (pending the maintainer):** "Proposed amendment: the
+  member listing in the z/OS catalogue" at the end of this record; D3
+  stands as written until he accepts it.
   **Amended 2026-12-08 (maintainer):** D4's entry is the mode's own
   Pipe-held secret, not the z/OS read's, and that secret admits a read made
   in the mode; it is marked "Decided 2026-12-08" in D4. The build's
@@ -1329,3 +1332,21 @@ that caps rows per kind (rejected for now: the template's own pipeline can do it
 | X32 | This record, status note of 2026-12-10, and D3's row for the Splunk template search | "`splunk_search`: four fixed SMF templates through the Splunk gateway" | **Amended**: the fixed templates, and the site templates an operator marked. The row is otherwise confirmed: the model supplies a template name and typed parameters |
 | X33 | ADR-0015, status note of 2026-12-10 | "It is served only the four fixed SMF templates" | **Amended**: also the operator templates marked for it, each under D2, D3 and D9 unchanged |
 | X34 | This record, D3 | "Tool descriptions shown to the model are repository text or operator configuration, never source output." | **Confirmed** and relied on, with bounds added |
+
+
+## Proposed amendment: the member listing in the z/OS catalogue
+
+- **Status:** proposed 2026-12-12, pending the maintainer; decided in
+  [ADR-0012](0012-zos-dataset-read-pilot.md)'s "Amendment (proposed
+  2026-12-12)". The bridge operation is built and off; the stage does not
+  offer it until a later change declares it, with its qualification rows.
+- **Sentence of D3 this amendment changes** (row 1, `dataset_read`, old,
+  then new):
+
+  | Today | Proposed |
+  |---|---|
+  | "The model is never shown the allowlist, and member listing stays excluded" | "The model is never shown the allowlist; a listing of the members of a library on the library list is allowed, as its own operation (`member_list`), once it is declared for this stage" |
+
+- **Confirmed:** the rejected alternative "showing the model the dataset
+  allowlist" stands: enumeration is confined to libraries the operator listed
+  whole, and the lists themselves are never shown.

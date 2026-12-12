@@ -8,6 +8,7 @@ without credentials to verify whether the target supports verified FTPS.
 and prints a text-free JSON-lines receipt (also to `--receipt FILE`, mode
 0600); it exits 1 when a check failed, 2 on a configuration or target error,
 3 when it stopped on an unexpected error (the receipt is still whole).
+`MCP_DATASET_ATTRIBUTES=true` makes `dataset_read` read the data set's directory entry first.
 `--mock DIR` (or `MCP_MOCK_DIR`) serves a deterministic fixture tree instead
 of the wire: test-only, never in prod manifests (hygiene-gated).
 """
@@ -93,6 +94,7 @@ def _config_from_env() -> FTPConfig:
         logon_breaker_cooldown_s=_float("MCP_FTP_LOGON_COOLDOWN_S", 900.0),
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),
         spool_stream_max_s=_float("MCP_FTP_SPOOL_STREAM_MAX_S", 8.0),
+        dataset_attributes=_env_bool("MCP_DATASET_ATTRIBUTES"),
     )
 
 
@@ -120,7 +122,13 @@ def _site_probe(args: argparse.Namespace) -> int:
         return 2
     try:
         config = _config_from_env()
-        targets = validate_targets(config, dataset=args.dataset, job_id=args.job_id)
+        targets = validate_targets(
+            config,
+            dataset=args.dataset,
+            job_id=args.job_id,
+            library=args.library,
+            prefix=args.prefix,
+        )
     except ValueError as exc:
         print(f"mcp bridge site probe: invalid configuration ({exc})", file=sys.stderr)
         return 2
@@ -178,6 +186,14 @@ def main(argv: list[str] | None = None) -> int:
         "--job-id", default=None, help="site probe: an allowlisted job whose JESMSGLG to read"
     )
     parser.add_argument(
+        "--library",
+        default=None,
+        help="site probe: an MCP_LIBRARY_ALLOWLIST library whose members to list (counts only)",
+    )
+    parser.add_argument(
+        "--prefix", default=None, help="site probe: a member-name prefix for --library"
+    )
+    parser.add_argument(
         "--receipt", type=Path, default=None, help="site probe: also write the receipt here (0600)"
     )
     args = parser.parse_args(argv)
@@ -186,6 +202,9 @@ def main(argv: list[str] | None = None) -> int:
         return _site_probe(args)
     if args.dataset or args.job_id or args.receipt:
         print("mcp bridge: --dataset, --job-id and --receipt need --site-probe", file=sys.stderr)
+        return 2
+    if args.library or args.prefix:
+        print("mcp bridge: --library and --prefix need --site-probe", file=sys.stderr)
         return 2
 
     if args.probe:

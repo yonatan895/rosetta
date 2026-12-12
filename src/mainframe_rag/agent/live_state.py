@@ -112,6 +112,8 @@ _OUTCOMES: dict[str, tuple[str, str]] = {
     "not_found": ("not_found", "the target was not found"),
     "denied": ("denied", "the target is not on the approved list"),
     "invalid_request": ("denied", "the target name is not permitted"),
+    "not_text": ("denied", "the data set is not text, so it was not read"),
+    "not_online": ("unavailable", "the data set is not on disk, so it was not read or recalled"),
     "dry_run": ("dry_run", "dry-run mode plans the read without making it"),
     "no_target": ("no_target", "no exact target was named"),
     "timeout": ("unavailable", "the z/OS bridge timed out"),

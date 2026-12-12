@@ -2779,6 +2779,11 @@ def test_validate_reports_the_zos_read_selection(tree):
     assert pinned.returncode == 0, pinned.stderr
     assert [line for line in pinned.stdout.splitlines() if "z/OS reads:" in line] == [
         line for line in on.stdout.splitlines() if "z/OS reads:" in line]
+    # The attributes key and the member listing (with a library list) are known and accepted.
+    listing = _zos_validate(tree, ZOS_READ_DATASET_ATTRIBUTES="true", ZOS_READ_LIBRARY_ALLOWLIST="TEAM.JCL",
+                            ZOS_READ_ENABLED_TOOLS="dataset_read,member_list")
+    assert listing.returncode == 0, listing.stderr
+    assert "tools dataset_read,member_list" in listing.stdout
 
 
 @pytest.mark.parametrize(("env", "message"), [
@@ -2796,6 +2801,10 @@ def test_validate_reports_the_zos_read_selection(tree):
     ({"ZOS_FTP_TRANSPORT_MODE": "ftps", "ZOS_FTP_CA_FILE": "/nonexistent/zq-site-ca.pem"},
      "ZOS_FTP_CA_FILE is unreadable"),
     ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_read"}, "ZOS_READ_ENABLED_TOOLS must be a subset"),
+    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list"},
+     "ZOS_READ_ENABLED_TOOLS names member_list but ZOS_READ_LIBRARY_ALLOWLIST is empty"),
+    ({"ZOS_READ_DATASET_ATTRIBUTES": "maybe"}, "ZOS_READ_DATASET_ATTRIBUTES must be true/false"),
+    ({"ZOS_READ_ENABLED": "false", "ZOS_READ_DATASET_ATTRIBUTES": "on"}, "ZOS_READ_DATASET_ATTRIBUTES must be true/false"),
     ({"ZOS_BRIDGE_NODES": "worker-a,zq-tools!"}, "ZOS_BRIDGE_NODES must hold node names, comma-separated"),
     ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET"),
     ({"ZOS_READ_PIPE_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
