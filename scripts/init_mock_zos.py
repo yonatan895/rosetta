@@ -70,10 +70,29 @@ def build_mock_tree(root: Path) -> dict:
     pds = datasets / "USER.JCL"
     pds.mkdir(exist_ok=True)
     (pds / "JOBCARD.jcl").write_text(JCL_MEMBER, encoding="utf-8")
+    (pds / "NOSTATS.jcl").write_text(JCL_MEMBER, encoding="utf-8")
+    # Directory entry and member statistics for the mock's documented LIST forms;
+    # NOSTATS was saved without statistics.
     (pds / "_meta.json").write_text(
-        json.dumps({"dsorg": "PO", "recfm": "FB", "lrecl": 80}, indent=1) + "\n",
+        json.dumps(
+            {"dsorg": "PO", "recfm": "FB", "lrecl": 80, "blksize": 27920, "volume": "MOCK01",
+             "members": {"JOBCARD": {"created": "2026/01/05", "changed": "2026/03/01 10:15", "lines": 7}}},
+            indent=1,
+        ) + "\n",
         encoding="utf-8",
     )
+    load = datasets / "USER.LOADLIB"
+    load.mkdir(exist_ok=True)
+    (load / "IEFBR14").write_text("load module stand-in\n", encoding="utf-8")
+    (load / "_meta.json").write_text(
+        json.dumps({"dsorg": "PO", "recfm": "U", "lrecl": 32760, "blksize": 32760, "form": "load"}, indent=1)
+        + "\n",
+        encoding="utf-8",
+    )
+    migrated = datasets / "USER.OLDJCL"
+    migrated.mkdir(exist_ok=True)
+    (migrated / "OLDCARD.jcl").write_text(JCL_MEMBER, encoding="utf-8")
+    (migrated / "_meta.json").write_text(json.dumps({"migrated": True}, indent=1) + "\n", encoding="utf-8")
     uss_dir = root / "uss" / "u" / "ops"
     uss_dir.mkdir(parents=True, exist_ok=True)
     (uss_dir / "report.txt").write_text(USS_REPORT, encoding="utf-8")
@@ -82,7 +101,7 @@ def build_mock_tree(root: Path) -> dict:
     (root / "jobs" / "jobs.json").write_text(json.dumps(JOBS, indent=1) + "\n", encoding="utf-8")
     (jobs_dir / "JOB00023.1").write_text(SPOOL_JCL, encoding="utf-8")
     (jobs_dir / "JOB00023.2").write_text(SPOOL_LOG, encoding="utf-8")
-    return {"datasets": 2, "uss_files": 1, "jobs": len(JOBS)}
+    return {"datasets": 4, "uss_files": 1, "jobs": len(JOBS)}
 
 
 def main(argv: list[str] | None = None) -> int:

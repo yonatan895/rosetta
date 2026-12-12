@@ -308,12 +308,16 @@ def test_allowlist_is_the_bridge_registry_and_read_only() -> None:
     import re
 
     from mainframe_rag.agent.zowe_mcp import ALLOWLIST
+    from mainframe_rag.mcp.bridge import LISTING_TOOLS
     from mainframe_rag.mcp.server import TOOL_SCHEMAS
 
-    assert tuple(sorted(ALLOWLIST)) == tuple(sorted(TOOL_SCHEMAS))
+    # The bridge also registers the member listing (proposed amendment of ADR-0012 D2), which
+    # the agent's client does not list until the listing is declared for it.
+    assert tuple(sorted((*ALLOWLIST, *LISTING_TOOLS))) == tuple(sorted(TOOL_SCHEMAS))
+    assert LISTING_TOOLS == ("member_list",)
     assert all(re.fullmatch(r"[a-z_]+_(read|status)", name) for name in ALLOWLIST)
     forbidden = re.compile(r"submit|write|put|delete|cancel|purge|hold|release|console|tso|command|issue|exec|spl|search")
-    assert not [name for name in ALLOWLIST if forbidden.search(name)]
+    assert not [name for name in (*ALLOWLIST, *LISTING_TOOLS) if forbidden.search(name)]
 
 
 def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None:

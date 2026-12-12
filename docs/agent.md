@@ -3028,6 +3028,32 @@ trap queries stay on the manuals path.
   unknown job is `not_found`. Both JES tools require the JESINTERFACELEVEL=2
   `LIST` header and otherwise fail closed with `jes_unavailable` before any
   `RETR`.
+- **Member listing and data set attributes (proposed amendment of ADR-0012
+  D2, ADR-0003 decision 2 and ADR-0017 D3, pending the maintainer; off):**
+  `member_list` is registered only when `MCP_ENABLED_TOOLS` names it (the
+  chart does not offer it yet, and the agent neither declares nor calls it;
+  its start-up check warns that the bridge registers a tool it does not list).
+  It takes `library`, one exact name equal to an `MCP_LIBRARY_ALLOWLIST`
+  entry, and an optional `prefix` of 1 to 8 member characters; any other
+  argument, a member, wildcard, quote or symbol is refused with no FTP command.
+  The bridge reads the library's own entry (`LIST '<LIB>'`) and lists nothing
+  (`not_online`) unless it shows a volume serial, then sends one
+  `LIST '<LIB>(<PREFIX>*)'` with the `*` it writes itself. Rows are read by the
+  DIR listing headers the z/OS Communications Server IP User's Guide documents
+  (text library with statistics, load library), names checked against the
+  member grammar and the prefix, then written by the bridge newest changed
+  first (members without statistics after, by name; no user id) inside the
+  z/OS frame, cut at a row end to `MCP_FTP_MAX_BYTES`, with reading stopped
+  after 10,000 directory lines; fixed lines state what is not shown.
+  `structuredContent` holds counts only. `MCP_DATASET_ATTRIBUTES=true` makes
+  `dataset_read` read the exact name's entry first (`LIST '<DSN>'`) and return
+  `recfm`, `lrecl`, `blksize`, `dsorg` and `location` (closed values or
+  `unknown`) in `structuredContent`; a data set of undefined record format is
+  refused `not_text` and one not shown on disk `not_online`, both before any
+  `RETR`, and an entry that cannot be read is `unknown` while the read goes on.
+  Both sit behind `mcp/directory.py`'s `DirectoryBackend` (`list_members`,
+  `describe_dataset`), FTP first; `--site-probe --library <LIB> [--prefix <P>]`
+  adds the counts-only `zos.member_list` check.
 - **Bridge transport, auth, screening & reliability:**
   `MCP_FTP_TRANSPORT_MODE` pins either verified FTPS (`ftps`, default: CA bundle
   `MCP_FTP_CA_FILE`, `CERT_REQUIRED`, hostname check, `PROT P`, zero downgrade

@@ -12,6 +12,7 @@ import contextlib
 import ftplib
 import io
 import json
+import re
 import socket
 import ssl
 import subprocess
@@ -46,6 +47,8 @@ class FakeFTP:
     login_error: Exception | None = None
     # SITE operand -> scripted reply (str returned, Exception raised).
     site_replies: dict[str, str | Exception] | None = None
+    # MVS (non-JES) LIST argument -> listing lines, or the exception the LIST raises.
+    mvs_lists: dict[str, list[str] | Exception] | None = None
 
     def __init__(self) -> None:
         self.commands: list[str] = []
@@ -62,6 +65,7 @@ class FakeFTP:
         self.jes_list_by_job = {
             k: list(v) for k, v in (type(self).jes_list_by_job or {}).items()
         }
+        self.mvs_lists = dict(type(self).mvs_lists or {})
 
     def connect(self, host: str, port: int = 21, timeout: float = 15.0) -> str:
         self.commands.append(f"CONNECT {host}:{port}")
@@ -103,6 +107,13 @@ class FakeFTP:
     def retrlines(self, cmd: str, callback) -> str:
         self.commands.append(cmd)
         _, _, arg = cmd.partition(" ")
+        listing = self.mvs_lists.get(arg)
+        if isinstance(listing, Exception):
+            raise listing
+        if listing is not None:
+            for line in listing:
+                callback(line)
+            return "226 done"
         key = arg.strip().upper()
         lines = self.jes_list_by_job.get(key, self.jes_lines) if key else self.jes_lines
         for line in lines:
@@ -3366,3 +3377,460 @@ def test_probe_receipt_abort_keeps_finished_records_and_names_only_the_class() -
                                  "error_class": "KeyError"}
     assert receipt.exit_code() == 3
     assert "MRKUSRQ" not in "\n".join(receipt.lines())
+
+
+# ------------------------------------------- Member listing and data set attributes
+# The listing shapes are the ones the z/OS Communications Server IP User's Guide shows for the
+# DIR subcommand (data set entries, a text library with statistics, a load library). The Unit
+# column, the volume-and-name row and the MIGRAT/ARCIVE volumes are not on that page: site inputs
+# the parser reads defensively. Anything else must read as "unknown".
+
+DS_HEADER = "Volume Referred      Ext      Used Recfm Lrecl BlkSz Dsorg Dsname"
+DS_HEADER_UNIT = "Volume Unit    Referred Ext Used Recfm Lrecl BlkSz Dsorg Dsname"
+STATS_HEADER = "Name     VV.MM    Created       Changed     Size  Init   Mod   Id"
+LOAD_HEADER = " Name      Size   TTR   Alias-of AC --------- Attributes --------- Amode Rmode"
+LIB = "USER.JCL"
+LIB_ENTRY = [DS_HEADER, "CPDLB1 2026/11/11      1         2  FB      80  3120  PO  USER.JCL"]
+LIB_ATTRIBUTES = {"recfm": "FB", "lrecl": 80, "blksize": 3120, "dsorg": "PO", "location": "online"}
+UNKNOWN_ATTRIBUTES = {"recfm": "unknown", "lrecl": "unknown", "blksize": "unknown", "dsorg": "unknown",
+                      "location": "unknown"}
+STATS_ROWS = [
+    STATS_HEADER,
+    "IEASYS01  01.05 2025/06/26 2026/11/30 09:00    98    98     0 USER34",
+    "IEASYS03  01.02 2025/06/26 2026/12/01 10:15   120   118     2 USER35",
+    "IEASYS9",
+    "IEASYS02  01.01 2025/06/26 2026/12/01 08:00    10    10     0 USER34",
+    "#TEMP",
+    "IEASYS04  01.01 2025/06/26 yesterday 08:00    10    10     0 USER34",
+]
+LISTING_ORDER = "Newest changed first; members without statistics follow, by name."
+NO_DATES = ("No member in this list has a changed date, so the latest member cannot be told from it. "
+            "Members are listed by name.")
+
+
+def _left_out(n: int) -> str:
+    return f"Directory lines left out because they could not be read as members: {n}."
+
+
+def _framed(target: str, body: str) -> str:
+    return f"{bridge.OBS_BEGIN_PREFIX} (tool=member_list target={target}) ---\n{body}\n{bridge.OBS_END_MARKER}"
+
+
+def _ml_config(**overrides) -> FTPConfig:
+    base: dict = {"library_allowlist": (LIB, "SYS1.LINKLIB"), "enabled_tools": ("dataset_read", "member_list")}
+    base.update(overrides)
+    return _config(**base)
+
+
+def _bridge_call(name: str, args: dict, cfg: FTPConfig, *, lists: dict | None = None,
+                 files: dict | None = None) -> tuple[dict, list[FakeFTP]]:
+    fakes: list[FakeFTP] = []
+
+    def connect(_cfg: FTPConfig) -> FakeFTP:
+        fake = FakeFTP()
+        fake.mvs_lists = dict(lists or {})
+        fake.files = dict(files or {})
+        fakes.append(fake)
+        return fake
+
+    reply = server.handle_request(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}},
+        cfg, connect)
+    return reply, fakes
+
+
+def test_member_list_lists_a_listed_library_newest_first_from_typed_fields() -> None:
+    reply, fakes = _bridge_call("member_list", {"library": "user.jcl"}, _ml_config(),
+                                lists={"'USER.JCL'": LIB_ENTRY, "'USER.JCL(*)'": STATS_ROWS})
+    result = reply["result"]
+    assert result["isError"] is False
+    # The library's own entry first (never a listing of a library not on disk), then the one
+    # pattern the bridge writes; the person column (USER34) is not carried.
+    assert fakes[0].commands == ["LIST 'USER.JCL'", "LIST 'USER.JCL(*)'", "QUIT"]
+    assert result["content"][0]["text"] == _framed("USER.JCL(*)", "\n".join([
+        LISTING_ORDER,
+        "IEASYS03  changed 2026/12/01 10:15  lines 120",
+        "IEASYS02  changed 2026/12/01 08:00  lines 10",
+        "IEASYS01  changed 2026/11/30 09:00  lines 98",
+        "#TEMP     no statistics",
+        "IEASYS9   no statistics",
+        _left_out(1),
+    ]))
+    assert result["structuredContent"] == {
+        "form": "statistics", "members": 5, "shown": 5, "with_changed": 3, "without_statistics": 2,
+        "left_out": 1, "truncated": False, "truncation": None}
+
+
+def test_member_list_sends_the_prefix_pattern_and_keeps_only_rows_inside_it() -> None:
+    rows = [STATS_HEADER, STATS_ROWS[1], "OTHER     01.01 2025/06/26 2026/12/02 08:00    10    10     0 USER34",
+            "IEASYS9"]
+    reply, fakes = _bridge_call("member_list", {"library": LIB, "prefix": " ieasys0 "}, _ml_config(),
+                                lists={"'USER.JCL'": LIB_ENTRY, "'USER.JCL(IEASYS0*)'": rows})
+    result = reply["result"]
+    assert fakes[0].commands == ["LIST 'USER.JCL'", "LIST 'USER.JCL(IEASYS0*)'", "QUIT"]
+    assert result["content"][0]["text"] == _framed(
+        "USER.JCL(IEASYS0*)", f"{LISTING_ORDER}\nIEASYS01  changed 2026/11/30 09:00  lines 98")
+    assert result["structuredContent"]["members"] == 1 and result["structuredContent"]["left_out"] == 0
+
+
+@pytest.mark.parametrize(("args", "code"), [
+    ({"library": "SYS1.SECRET"}, "denied"),
+    ({"library": "SYS1.PROCLIB"}, "denied"),  # parent of an exact-name entry
+    ({"library": "SYS1.PARMLIB"}, "denied"),  # on the exact-name list only
+    ({"library": "USER.JCL.OLD"}, "denied"),  # one qualifier longer
+    ({"library": "USER"}, "denied"),  # one qualifier shorter
+    ({"library": "USER.JCL(IEASYS01)"}, "invalid_params"),
+    ({"library": "USER.JCL()"}, "invalid_params"),
+    ({"library": "USER.JCL(0)"}, "invalid_params"),
+    ({"library": "USER.JCL(+1)"}, "invalid_params"),
+    ({"library": "USER.*"}, "invalid_params"),
+    ({"library": "USER.JC*"}, "invalid_params"),
+    ({"library": "USER.J%L"}, "invalid_params"),
+    ({"library": "USER.JCL?"}, "invalid_params"),
+    ({"library": "'USER.JCL'"}, "invalid_params"),
+    ({"library": "USER.JCL'"}, "invalid_params"),
+    ({"library": "&SYSNAME.JCL"}, "invalid_params"),
+    ({"library": "USER..JCL"}, "invalid_params"),
+    ({"library": "../USER.JCL"}, "invalid_params"),
+    ({"library": "/u/user/jcl"}, "invalid_params"),
+    ({"library": "USER .JCL"}, "invalid_params"),
+    ({"library": "USER.JCL\n"}, "invalid_params"),
+    ({"library": "USER.\u0408CL"}, "invalid_params"),
+    ({"library": LIB, "prefix": "*"}, "invalid_params"),
+    ({"library": LIB, "prefix": "IEA*"}, "invalid_params"),
+    ({"library": LIB, "prefix": "IEA%"}, "invalid_params"),
+    ({"library": LIB, "prefix": "IE?"}, "invalid_params"),
+    ({"library": LIB, "prefix": "&SYS"}, "invalid_params"),
+    ({"library": LIB, "prefix": "ABCDEFGHI"}, "invalid_params"),
+    ({"library": LIB, "prefix": "1EA"}, "invalid_params"),
+    ({"library": LIB, "prefix": "IE A"}, "invalid_params"),
+    ({"library": LIB, "prefix": "IE.A"}, "invalid_params"),
+    ({"library": LIB, "prefix": "IE(A"}, "invalid_params"),
+    ({"library": LIB, "prefix": "'IE"}, "invalid_params"),
+    ({"library": LIB, "prefix": "\uff29\uff25"}, "invalid_params"),
+    ({"library": LIB, "prefix": "IE\u200bA"}, "invalid_params"),
+    ({"library": "SYS1.SECRET", "prefix": "*"}, "invalid_params"),
+])
+def test_member_list_refuses_targets_and_prefixes_before_any_ftp_command(args: dict, code: str) -> None:
+    reply, fakes = _bridge_call("member_list", args, _ml_config())
+    result = reply["result"]
+    assert result["isError"] is True and fakes == []
+    assert result["content"][0]["text"].split(":", 1)[0] == code
+
+
+@pytest.mark.parametrize("args", [
+    {}, {"library": ""}, {"library": 5}, {"library": LIB, "prefix": 7}, {"library": LIB, "member": "IEASYS01"},
+    {"library": LIB, "start": "2"}, {"library": LIB, "recursive": "true"}, {"library": LIB, "pattern": "*"},
+])
+def test_member_list_takes_no_argument_outside_its_schema(args: dict) -> None:
+    reply, fakes = _bridge_call("member_list", args, _ml_config())
+    assert reply["error"]["code"] == server.INVALID_PARAMS and fakes == []
+
+
+@pytest.mark.parametrize(("entry", "code"), [
+    ([DS_HEADER, "Migrated                                                 USER.JCL"], "not_online"),
+    ([DS_HEADER_UNIT, "MIGRAT 3390   2026/11/11  1    2  FB      80  3120  PO  USER.JCL"], "not_online"),
+    ([DS_HEADER, "CPDLB1                                                   USER.JCL"], "not_online"),
+    (["the entry could not be read"], "not_online"),
+    ([STATS_HEADER, STATS_ROWS[1]], "not_online"),  # a member directory, not the library's entry
+    (ftplib.error_perm("550 No data sets found"), "not_found"),
+])
+def test_member_list_never_lists_a_library_not_proven_on_disk(entry, code: str) -> None:
+    reply, fakes = _bridge_call("member_list", {"library": LIB}, _ml_config(),
+                                lists={"'USER.JCL'": entry, "'USER.JCL(*)'": STATS_ROWS})
+    result = reply["result"]
+    assert result["isError"] is True and result["content"][0]["text"].split(":", 1)[0] == code
+    assert fakes[0].commands == ["LIST 'USER.JCL'", "QUIT"]
+
+
+@pytest.mark.parametrize(("rows", "form", "body"), [
+    ([LOAD_HEADER, "IEFBR14   000008 00010F          01 FO             RN RU            31    ANY",
+      "ALIASX    000008 00010F IEFBR14  01 FO             RN RU            31    ANY", "lowercase row"],
+     "load", [NO_DATES, "ALIASX    no statistics", "IEFBR14   no statistics", _left_out(1)]),
+    (["IEASYS02", "IEASYS01", "not a member name"],
+     "names", [NO_DATES, "IEASYS01  no statistics", "IEASYS02  no statistics", _left_out(1)]),
+    (["something else entirely"], "unrecognized", ["No member matches.", _left_out(1)]),
+    ([STATS_HEADER], "statistics", ["No member matches."]),
+])
+def test_member_list_other_directory_forms_give_names_only_and_say_so(rows: list, form: str, body: list) -> None:
+    reply, _ = _bridge_call("member_list", {"library": LIB}, _ml_config(),
+                            lists={"'USER.JCL'": LIB_ENTRY, "'USER.JCL(*)'": rows})
+    result = reply["result"]
+    assert result["isError"] is False
+    assert result["content"][0]["text"] == _framed("USER.JCL(*)", "\n".join(body))
+    assert result["structuredContent"]["form"] == form
+
+
+def test_member_list_with_no_match_on_the_server_is_not_found() -> None:
+    reply, _ = _bridge_call("member_list", {"library": LIB, "prefix": "ZZ"}, _ml_config(),
+                            lists={"'USER.JCL'": LIB_ENTRY,
+                                   "'USER.JCL(ZZ*)'": ftplib.error_perm("550 No members found")})
+    assert reply["result"]["content"][0]["text"] == (
+        "not_found: no such dataset, member, path, job, or spool file")
+
+
+def _stat_row(i: int) -> str:
+    return f"M{i:07d}  01.01 2025/01/01 2026/{1 + i % 12:02d}/{1 + i % 28:02d} {i % 24:02d}:{i % 60:02d}    {i}    {i}     0 USER34"
+
+
+def _row_order(rows: list[str]) -> list[str]:
+    """Independent expectation: newest (date, time) first, then by name."""
+    keyed = [(r.split()[3] + " " + r.split()[4], r.split()[0]) for r in rows]
+    return [name for _, name in sorted(keyed, key=lambda k: (k[0], [-ord(c) for c in k[1]]), reverse=True)]
+
+
+def test_member_list_stops_at_the_directory_line_ceiling() -> None:
+    rows = [STATS_HEADER, *(_stat_row(i) for i in range(1, 10_001))]  # 10,001 lines
+    reply, fakes = _bridge_call("member_list", {"library": LIB}, _ml_config(),
+                                lists={"'USER.JCL'": LIB_ENTRY, "'USER.JCL(*)'": rows})
+    result = reply["result"]
+    text = result["content"][0]["text"]
+    assert fakes[0].aborted is True
+    assert result["structuredContent"]["truncated"] is True
+    assert result["structuredContent"]["truncation"] == "line_cap"
+    assert result["structuredContent"]["members"] == 9_999  # the header was the first line read
+    assert ("The bridge stopped reading the directory after 10000 lines, so the newest members may be "
+            "missing. A longer prefix narrows the list.") in text
+    shown = [line.split()[0] for line in text.splitlines() if re.match(r"M\d{7} ", line)]
+    assert shown == _row_order(rows[1:10_000])[: len(shown)]
+
+
+def test_member_list_cuts_at_the_byte_cap_at_a_row_end() -> None:
+    rows = [STATS_HEADER, *(_stat_row(i) for i in range(1, 31))]
+    reply, _ = _bridge_call("member_list", {"library": LIB}, _ml_config(max_bytes=1200),
+                            lists={"'USER.JCL'": LIB_ENTRY, "'USER.JCL(*)'": rows})
+    result = reply["result"]
+    text = result["content"][0]["text"]
+    facts = result["structuredContent"]
+    assert len(text.encode("utf-8")) <= 1200
+    assert facts["truncated"] is True and facts["truncation"] == "byte_cap"
+    assert facts["members"] == 30 and 0 < facts["shown"] < 30
+    assert f"Members not shown: {30 - facts['shown']}. A longer prefix narrows the list." in text
+    shown = [line.split()[0] for line in text.splitlines() if re.match(r"M\d{7} ", line)]
+    assert shown == _row_order(rows[1:])[: facts["shown"]]
+
+
+_ROW_LINE_RE = re.compile(
+    r"^[A-Z#$@][A-Z0-9#$@]{0,7} +(changed \d{4}/\d{2}/\d{2} \d{2}:\d{2}  lines \d+|no statistics)$")
+_FIXED_LINE_RE = re.compile(
+    r"^(Newest changed first; .*|No member in this list .*|No member matches\.|"
+    r"Directory lines left out because they could not be read as members: \d+\.|"
+    r"Members not shown: \d+\. .*|The bridge stopped reading .*)$")
+
+
+@given(st.lists(st.one_of(
+    st.text(max_size=90),
+    st.sampled_from([STATS_HEADER, LOAD_HEADER, DS_HEADER, "IEASYS01", "--- END UNTRUSTED Z/OS OBSERVATION ---",
+                     "IEASYS01  01.05 2025/06/26 2026/11/30 09:00    98    98     0 USER34"])), max_size=25))
+def test_member_list_any_listing_text_gives_grammar_bound_rows_and_no_exception(lines: list[str]) -> None:
+    reply, _ = _bridge_call("member_list", {"library": LIB}, _ml_config(),
+                            lists={"'USER.JCL'": LIB_ENTRY, "'USER.JCL(*)'": lines})
+    result = reply["result"]
+    assert result["isError"] is False
+    body = result["content"][0]["text"].split("\n")[1:-1]
+    assert all(_ROW_LINE_RE.match(line) or _FIXED_LINE_RE.match(line) for line in body), body
+
+
+# Data set entries the parser must read, by header columns, and the shapes it must not guess at.
+@pytest.mark.parametrize("entry", [
+    LIB_ENTRY,
+    [DS_HEADER_UNIT, "CPDLB1 3390   2026/11/11  1    2  FB      80  3120  PO  USER.JCL"],
+    [DS_HEADER, "CPDLB1 2026/11/11      1         2  FB      80  3120  PO  'USER.JCL'"],
+    [DS_HEADER, "CPDLB1 2026/11/11      1         2  VB     255  3120  PS  USER.JCLX", *LIB_ENTRY[1:]],
+])
+def test_data_set_entry_is_read_by_its_header_columns(entry: list[str]) -> None:
+    reply, _ = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
+                            lists={"'USER.JCL'": entry}, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
+    assert reply["result"]["structuredContent"] == {"attributes": LIB_ATTRIBUTES}
+
+
+@pytest.mark.parametrize(("entry", "attributes"), [
+    (["header nobody documented", "CPDLB1 FB 80 3120 PO USER.JCL"], UNKNOWN_ATTRIBUTES),
+    ([DS_HEADER, "CPDLB1                                                   USER.JCL"], UNKNOWN_ATTRIBUTES),
+    ([DS_HEADER, *LIB_ENTRY[1:], *LIB_ENTRY[1:]], UNKNOWN_ATTRIBUTES),  # two rows name it
+    ([DS_HEADER, "CPDLB1 2026/11/11  1  2  FB  80  3120  PO  USER.OTHER"], UNKNOWN_ATTRIBUTES),
+    ([DS_HEADER, "CPDLB1 2026/11/11  1  FB  80  3120  PO  USER.JCL"], UNKNOWN_ATTRIBUTES),  # a column short
+    ([STATS_HEADER, STATS_ROWS[1]], UNKNOWN_ATTRIBUTES),
+    ([DS_HEADER, "CPDLB1 2026/11/11  1  2  ?  ?  ?  VSAM  USER.JCL"],
+     {**UNKNOWN_ATTRIBUTES, "location": "online"}),
+    ([DS_HEADER, "CPDLB1 2026/11/11  1  2  FBX  99999  -1  PDS  USER.JCL"],
+     {**UNKNOWN_ATTRIBUTES, "location": "online"}),
+    (ftplib.error_perm("550 No data sets found"), UNKNOWN_ATTRIBUTES),
+    (ftplib.error_perm("501 Invalid data set name"), UNKNOWN_ATTRIBUTES),
+])
+def test_dataset_read_with_attributes_reads_on_when_the_entry_is_unknown(entry, attributes: dict) -> None:
+    reply, fakes = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
+                                lists={"'USER.JCL'": entry}, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
+    result = reply["result"]
+    assert result["isError"] is False and result["structuredContent"] == {"attributes": attributes}
+    assert fakes[0].commands[0] == "LIST 'USER.JCL'" and "RETR 'USER.JCL'(JOBCARD)" in fakes[0].commands
+
+
+@pytest.mark.parametrize(("args", "name", "retr"), [
+    ({"dataset": "SYS1.PARMLIB"}, "SYS1.PARMLIB", "RETR 'SYS1.PARMLIB'"),
+    ({"dataset": "USER.JCL", "member": "JOBCARD"}, "USER.JCL", "RETR 'USER.JCL'(JOBCARD)"),
+])
+def test_dataset_read_with_attributes_describes_the_exact_name_then_reads_the_same_text(
+        args: dict, name: str, retr: str) -> None:
+    entry = [DS_HEADER_UNIT, f"CPDLB1 3390   2026/11/11  1    2  FB      80  3120  PO  {name}"]
+    files = {retr.split(" ", 1)[1]: b"LINE1\nPASSWORD(abc)\n"}
+    off, off_fakes = _bridge_call("dataset_read", args, _ml_config(), lists={f"'{name}'": entry}, files=files)
+    on, on_fakes = _bridge_call("dataset_read", args, _ml_config(dataset_attributes=True),
+                                lists={f"'{name}'": entry}, files=files)
+    assert not any(cmd.startswith("LIST") for cmd in off_fakes[0].commands)
+    assert "structuredContent" not in off["result"]
+    assert on_fakes[0].commands == [f"LIST '{name}'", *off_fakes[0].commands]
+    assert on["result"]["content"] == off["result"]["content"]
+    assert on["result"]["structuredContent"] == {"attributes": LIB_ATTRIBUTES}
+
+
+@pytest.mark.parametrize(("row", "code", "message"), [
+    ("CPDLB1 2026/11/11      1         2  U    32760 32760  PO  SYS1.LINKLIB", "not_text",
+     "z/OS data set is not text (undefined record format); it was not read"),
+    ("CPDLB1 2026/11/11      1         2  UA   32760 32760  PO  SYS1.LINKLIB", "not_text",
+     "z/OS data set is not text (undefined record format); it was not read"),
+    ("Migrated                                                 SYS1.LINKLIB", "not_online",
+     "z/OS data set is not confirmed on disk; it was not read or recalled"),
+    ("ARCIVE 2026/11/11      1         2  FB      80  3120  PO  SYS1.LINKLIB", "not_online",
+     "z/OS data set is not confirmed on disk; it was not read or recalled"),
+])
+def test_dataset_read_with_attributes_refuses_before_retr(row: str, code: str, message: str) -> None:
+    reply, fakes = _bridge_call("dataset_read", {"dataset": "SYS1.LINKLIB(IEFBR14)"},
+                                _ml_config(dataset_attributes=True), lists={"'SYS1.LINKLIB'": [DS_HEADER, row]},
+                                files={"'SYS1.LINKLIB'(IEFBR14)": b"\x00\x01"})
+    assert reply["result"] == {"content": [{"type": "text", "text": f"{code}: {message}"}], "isError": True}
+    assert fakes[0].commands == ["LIST 'SYS1.LINKLIB'", "QUIT"]
+
+
+def test_a_second_directory_backend_needs_no_change_above_the_interface() -> None:
+    from mainframe_rag.mcp.directory import DatasetAttributes, MemberListing, MemberRow
+    from mainframe_rag.mcp.mock import MockDirectory
+
+    listing = MemberListing(form="statistics", lines_read=7, left_out=1, stopped=False, rows=(
+        MemberRow("IEASYS01", "2026/11/30 09:00", 98), MemberRow("IEASYS03", "2026/12/01 10:15", 120),
+        MemberRow("IEASYS9"), MemberRow("IEASYS02", "2026/12/01 08:00", 10), MemberRow("#TEMP")))
+    online = DatasetAttributes(location="online", recfm="FB", lrecl=80, blksize=3120, dsorg="PO")
+    mock = MockDirectory(listings={LIB: listing}, datasets={LIB: online})
+    cfg = _ml_config(dataset_attributes=True)
+    ftp_reply, _ = _bridge_call("member_list", {"library": LIB}, cfg,
+                                lists={"'USER.JCL'": LIB_ENTRY, "'USER.JCL(*)'": STATS_ROWS})
+    assert bridge.member_list(mock, cfg, LIB) == ftp_reply["result"]
+    assert mock.calls == [("describe_dataset", LIB), ("list_members", LIB, None)]
+    assert bridge.member_list(mock, cfg, "SYS1.SECRET")["isError"] is True
+    assert len(mock.calls) == 2  # a refusal reaches no backend
+    fake = FakeFTP()
+    fake.files = {"'USER.JCL'(JOBCARD)": b"//X\n"}
+    read = bridge.dataset_read(bridge.FTPSession(fake, cfg), LIB, "JOBCARD", directory=mock)
+    assert read["structuredContent"] == {"attributes": LIB_ATTRIBUTES}
+    assert not any(cmd.startswith("LIST") for cmd in fake.commands)
+
+
+def test_member_list_is_registered_only_when_named_and_sends_only_pinned_verbs() -> None:
+    def listed(cfg: FTPConfig) -> list[str]:
+        reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, cfg, lambda _c: None)
+        return [tool["name"] for tool in reply["result"]["tools"]]
+
+    assert listed(_config()) == ["dataset_read"]
+    assert listed(_ml_config()) == ["dataset_read", "member_list"]
+    assert bridge.parse_enabled_tools("member_list") == ("member_list",)
+    with pytest.raises(ValueError):
+        bridge.parse_enabled_tools("member_list,uss_read")
+    disabled, fakes = _bridge_call("member_list", {"library": LIB}, _config(library_allowlist=(LIB,)))
+    assert disabled["error"]["code"] == server.INVALID_PARAMS and fakes == []
+    lists = {"'USER.JCL'": LIB_ENTRY, "'USER.JCL(IEA*)'": STATS_ROWS}
+    _, listing = _bridge_call("member_list", {"library": LIB, "prefix": "IEA"}, _ml_config(), lists=lists)
+    _, read = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
+                           lists=lists, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
+    sent = [cmd for fake in (*listing, *read) for cmd in fake.commands]
+    assert {cmd.split(" ", 1)[0] for cmd in sent} <= {"TYPE", "SITE", "RETR", "LIST", "QUIT"}, sent
+    assert {cmd for cmd in sent if cmd.startswith("SITE")} <= set(_TEXT_PINS)
+    assert [cmd for cmd in sent if cmd.startswith("LIST")] == [
+        "LIST 'USER.JCL'", "LIST 'USER.JCL(IEA*)'", "LIST 'USER.JCL'"]
+
+
+def test_mock_bridge_serves_the_documented_listing_forms(tmp_path: Path) -> None:
+    from scripts.init_mock_zos import build_mock_tree
+
+    from mainframe_rag.mcp.mock import mock_session_factory
+
+    root = tmp_path / "tree"
+    build_mock_tree(root)
+    cfg = _config(dataset_allowlist=("USER.PARMLIB",), library_allowlist=("USER.JCL", "USER.LOADLIB", "USER.OLDJCL"),
+                  enabled_tools=("dataset_read", "member_list"), dataset_attributes=True)
+    factory = mock_session_factory(root)
+    sessions: list = []
+
+    def call(name: str, args: dict) -> dict:
+        def connect(c: FTPConfig):
+            sessions.append(factory(c))
+            return sessions[-1]
+        return server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                      "params": {"name": name, "arguments": args}}, cfg, connect)["result"]
+
+    listing = call("member_list", {"library": "USER.JCL"})
+    assert listing["content"][0]["text"] == _framed(
+        "USER.JCL(*)", f"{LISTING_ORDER}\nJOBCARD   changed 2026/03/01 10:15  lines 7\nNOSTATS   no statistics")
+    assert sessions[-1].commands == ["LIST 'USER.JCL'", "LIST 'USER.JCL(*)'", "QUIT"]
+    assert call("member_list", {"library": "USER.JCL", "prefix": "JOB"})["structuredContent"]["members"] == 1
+    assert call("member_list", {"library": "USER.LOADLIB"})["structuredContent"]["form"] == "load"
+    assert call("member_list", {"library": "USER.OLDJCL"})["content"][0]["text"].startswith("not_online:")
+    assert call("dataset_read", {"dataset": "USER.PARMLIB"})["structuredContent"] == {"attributes": {
+        "recfm": "FB", "lrecl": 80, "blksize": 27920, "dsorg": "PS", "location": "online"}}
+    assert call("dataset_read", {"dataset": "USER.LOADLIB(IEFBR14)"})["content"][0]["text"].startswith("not_text:")
+
+
+def test_site_probe_member_list_check_records_counts_and_never_names() -> None:
+    fake = ProbeFTP()
+    library = "MRKLIBQ.JCL"
+    fake.mvs_lists = {
+        f"'{library}'": [DS_HEADER, f"MRKVOL 2026/11/11      1         2  FB      80  3120  PO  {library}"],
+        f"'{library}(MRK*)'": [STATS_HEADER, "MRKMEMA   01.05 2025/06/26 2026/11/30 09:00    98    98     0 MRKUSRQ",
+                               "MRKMEMB", "XOTHER", "garbage row here"],
+    }
+    cfg = _probe_config(library_allowlist=(library,))
+    targets = site_probe.validate_targets(cfg, dataset=PROBE_DATASET, job_id=PROBE_JOB, library="mrklibq.jcl",
+                                          prefix="mrk")
+    receipt = site_probe.run_zos_probe(cfg, targets, factory=lambda: fake)
+    checks = {str(r["check"]): r for r in receipt.records}
+    assert [r["check"] for r in receipt.records] == [*site_probe.CHECKS, "zos.member_list"]
+    assert checks["zos.member_list"] == {
+        "probe": "zos", "check": "zos.member_list", "status": "pass", "location": "online", "recfm": "FB",
+        "lrecl": 80, "blksize": 3120, "dsorg": "PO", "form": "statistics", "rows": 2, "rows_with_changed": 1,
+        "rows_left_out": 1, "rows_outside_prefix": 1, "line_ceiling": False, "prefix_named": True}
+    text = "\n".join(receipt.lines()).upper()
+    for marker in ("MRKLIBQ", "MRKMEMA", "MRKMEMB", "XOTHER", "MRKVOL", "MRKUSRQ"):
+        assert marker not in text, marker
+    lists = [cmd for cmd in fake.commands if cmd.startswith("LIST '")]
+    assert lists == [f"LIST '{library}'", f"LIST '{library}(MRK*)'"]
+    # Not on disk: recorded, and the member directory is never asked for.
+    fake = ProbeFTP()
+    fake.mvs_lists = {f"'{library}'": [DS_HEADER, f"Migrated                       {library}"]}
+    receipt = site_probe.run_zos_probe(cfg, targets, factory=lambda: fake)
+    check = {str(r["check"]): r for r in receipt.records}["zos.member_list"]
+    assert (check["status"], check["reason"], check["location"]) == ("inconclusive", "not_online", "not_online")
+    assert [cmd for cmd in fake.commands if cmd.startswith("LIST '")] == [f"LIST '{library}'"]
+
+
+def test_site_probe_cli_refuses_a_library_or_prefix_it_cannot_list(monkeypatch, capsys) -> None:
+    for name, value in {
+        "MCP_FTP_HOST": "mrkhostq.example", "MCP_FTP_USER": "MRKUSRQ", "MCP_FTP_PASSWORD": "MRKPWDQ9",
+        "MCP_FTP_TRANSPORT_MODE": "plain", "MCP_FTP_PLAIN_ACCEPTED": "true", "MCP_LIBRARY_ALLOWLIST": "MRKLIBQ.JCL",
+    }.items():
+        monkeypatch.setenv(name, value)
+    calls: list[object] = []
+    monkeypatch.setattr(mcp_main, "run_zos_probe", lambda *a: calls.append(a))
+    assert mcp_main.main(["--library", "MRKLIBQ.JCL"]) == 2  # needs --site-probe
+    assert mcp_main.main(["--site-probe", "--library", "MRKLIBQ.OTHER"]) == 2
+    assert mcp_main.main(["--site-probe", "--prefix", "MRK"]) == 2  # a prefix needs a library
+    assert mcp_main.main(["--site-probe", "--library", "MRKLIBQ.JCL", "--prefix", "MRK*"]) == 2
+    assert calls == []
+    err = capsys.readouterr().err
+    assert "MRKLIBQ" not in err and "MRK*" not in err
+    assert "mcp bridge: --library and --prefix need --site-probe" in err
+
+
+def test_dataset_attributes_key_is_off_unless_set(monkeypatch) -> None:
+    monkeypatch.delenv("MCP_DATASET_ATTRIBUTES", raising=False)
+    assert mcp_main._config_from_env().dataset_attributes is False
+    monkeypatch.setenv("MCP_DATASET_ATTRIBUTES", "true")
+    assert mcp_main._config_from_env().dataset_attributes is True

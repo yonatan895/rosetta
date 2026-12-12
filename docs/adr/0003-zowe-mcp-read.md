@@ -20,6 +20,9 @@
   allows six reads per request in tool-directed research only; the ordinary
   read path keeps two.
   Everywhere else the model still never chooses a read.
+  **Proposed amendment (pending the maintainer):** "Proposed amendment: the
+  member listing as a fifth operation" at the end of this record; decision 2
+  stands as written until he accepts it.
 - **Context:** ADR-0001 keeps Splunk as system of record (context in, not
   crawl) and `/v1/answer` accepts caller-supplied `splunk_context`. Operators
   also ask live-state questions manuals cannot answer ("why did JOB00123 fail
@@ -162,3 +165,23 @@
     capability; a new ADR must.
   - *Requiring FTPS before any pilot:* the site cannot probe FTPS today; the
     posture is recorded and owner-accepted instead of assumed.
+
+
+## Proposed amendment: the member listing as a fifth operation
+
+- **Status:** proposed 2026-12-12, pending the maintainer; decided in
+  [ADR-0012](0012-zos-dataset-read-pilot.md)'s "Amendment (proposed
+  2026-12-12)". Accepting it enables nothing: the bridge registers
+  `member_list` only when the operator names it.
+- **Sentences of decision 2 this amendment changes** (old, then new):
+
+  | Today | Proposed |
+  |---|---|
+  | "stay in the code allowlist (closed set of four, mirrored by client, bridge and tests)" | "stay in the code allowlist (closed set of five with `member_list`, mirrored by the bridge and its tests; the agent's client lists the four until the listing is declared for it)" |
+  | "A fifth tool is a new ADR, never a flag flip." | "The fifth, `member_list`, lists the members of one library on the library list for the tool-research stage, and is registered only when the operator names it; any other tool is a new decision record, never a flag flip." |
+
+- **Not amended:** "A wildcard or unfiltered listing is forbidden." still
+  binds jobs: there is no job listing, because a JES listing shows other
+  people's jobs, whose entitlements differ per job. A library's directory does
+  not: whoever may read the library may list it. The member listing's one
+  wildcard is written by the bridge after the prefix, never by a caller.

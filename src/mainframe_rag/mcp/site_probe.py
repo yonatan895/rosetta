@@ -17,6 +17,7 @@ from typing import Any
 
 from mainframe_rag.mcp import bridge
 from mainframe_rag.mcp.bridge import FTPConfig, LogonBreaker
+from mainframe_rag.mcp.directory import FtpDirectory, SourceNotFound
 from mainframe_rag.probe_receipt import PROBE_ERROR, Receipt, ReceiptError
 
 PROBE = "zos"
@@ -36,6 +37,9 @@ CHECKS: tuple[str, ...] = (
     "zos.jes_spool_mapping",
 )
 _JES_CHECKS: tuple[str, ...] = CHECKS[-4:]
+# Recorded after CHECKS only when the operator names a library (--library): the member
+# listing's forms on this server, by counts and closed values only.
+MEMBER_LIST_CHECK = "zos.member_list"
 
 # SITE operand -> check id suffix (the operands are bridge.TEXT_FORMAT_SITES).
 _PIN_SUFFIX = {"NOTRAILINGBLANKS": "notrailingblanks", "SBSENDEOL=CRLF": "sbsendeol"}
@@ -79,10 +83,17 @@ class ProbeTargets:
     dataset: str | None = None
     member: str | None = None
     job_id: str | None = None
+    library: str | None = None
+    prefix: str | None = None
 
 
 def validate_targets(
-    config: FTPConfig, *, dataset: str | None = None, job_id: str | None = None
+    config: FTPConfig,
+    *,
+    dataset: str | None = None,
+    job_id: str | None = None,
+    library: str | None = None,
+    prefix: str | None = None,
 ) -> ProbeTargets:
     """Check the named targets against the bridge policy; ValueError (fixed
     message, never the target) when one would be refused."""
@@ -101,7 +112,19 @@ def validate_targets(
             raise ValueError("--job-id must be an exact JOBnnnnn id") from None
         if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
             raise ValueError("--job-id needs MCP_JES_JOBNAME_PREFIXES or MCP_JES_OWNER_PREFIXES")
-    return ProbeTargets(dataset=dsn, member=mem, job_id=jid)
+    lib: str | None = None
+    pfx: str | None = None
+    if prefix and not library:
+        raise ValueError("--prefix needs --library")
+    if library:
+        try:
+            lib, pfx = bridge._check_member_list_policy(config, library, prefix)
+        except (bridge._InvalidParamsError, bridge._DeniedError):
+            raise ValueError(
+                "--library must be an exact entry of MCP_LIBRARY_ALLOWLIST, and --prefix "
+                "1 to 8 member-name characters"
+            ) from None
+    return ProbeTargets(dataset=dsn, member=mem, job_id=jid, library=lib, prefix=pfx)
 
 
 # Setup failures the bridge classifies; anything else is unexpected and exits 3.
@@ -185,7 +208,8 @@ class _ZosRun:
     def receipt(self) -> Receipt:
         receipt = Receipt(PROBE)
         unset = PROBE_ERROR if self.error is not None else self.default_reason
-        for check in CHECKS:
+        extra = (MEMBER_LIST_CHECK,) if self.targets.library else ()
+        for check in (*CHECKS, *extra):
             status, fields = self.results.get(check, ("inconclusive", {"reason": unset}))
             try:
                 receipt.add(check, status, **fields)
@@ -252,6 +276,7 @@ class _ZosRun:
             self.site_pins(ftp, "site")
             self.stat(ftp)
             self.dataset(session)
+            self.member_list(session)
             self.jes(session)
         except _SessionLost as lost:
             self.default_reason = lost.reason
@@ -355,6 +380,56 @@ class _ZosRun:
             self.put(check, "pass", **facts)
         if truncated:
             # The transfer was aborted: later replies may be out of step.
+            raise _SessionLost("after_abort")
+
+    def member_list(self, session: bridge.FTPSession) -> None:
+        """The named library's entry (location and closed attributes), then, only when it is
+        on disk, its member listing: form, rows kept, rows with a date, rows left out, rows
+        the server returned outside the prefix. Counts and closed values only."""
+        library, prefix = self.targets.library, self.targets.prefix
+        if library is None:
+            return
+        check = MEMBER_LIST_CHECK
+        backend = FtpDirectory(session.ftp)
+        try:
+            entry = bridge.closed_attributes(backend.describe_dataset(library))
+            facts: dict[str, Any] = dict(entry)
+            if entry["location"] != "online":
+                reason = "not_online" if entry["location"] == "not_online" else "entry_unknown"
+                self.put(check, "inconclusive", reason=reason, **facts)
+                return
+            listing = backend.list_members(library, prefix)
+        except SourceNotFound:
+            self.put(check, "inconclusive", reason="not_found", reply_code="550")
+            return
+        except ftplib.error_temp as exc:
+            self.put(check, "inconclusive", reason="transient", reply_code=_reply_code(exc))
+            return
+        except (OSError, EOFError) as exc:
+            self._transfer_failed(exc)
+            raise _SessionLost("session_lost") from None
+        except ftplib.Error as exc:
+            self.put(check, "fail", reason="list_refused", reply_code=_reply_code(exc))
+            return
+        self.put("zos.passive_data", "pass", via="member_list")
+        kept, left_out, outside = bridge.screen_member_rows(listing, prefix)
+        facts.update(
+            form=listing.form,
+            rows=len(kept),
+            rows_with_changed=sum(1 for row in kept if row.changed is not None),
+            rows_left_out=left_out,
+            rows_outside_prefix=outside,
+            line_ceiling=listing.stopped,
+            prefix_named=prefix is not None,
+        )
+        if listing.form == "unrecognized":
+            self.put(check, "inconclusive", reason="unrecognized_listing", **facts)
+        elif not kept:
+            self.put(check, "inconclusive", reason="empty_listing", **facts)
+        else:
+            self.put(check, "pass", **facts)
+        if listing.stopped:
+            # The listing was aborted: later replies may be out of step.
             raise _SessionLost("after_abort")
 
     def jes(self, session: bridge.FTPSession) -> None:
