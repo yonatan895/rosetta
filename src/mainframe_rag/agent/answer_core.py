@@ -808,8 +808,9 @@ def _read_notice(
                 input_data.answer_notice if text is None
                 else f"{input_data.answer_notice}\n\n{text}"
             )
-        # The single-read field names z/OS reads only: a Splunk search is in `observations`.
-        reads = [f for f in facts if f["source"] == "zos"]
+        # The single-read field names z/OS reads only: a Splunk search and a member listing are
+        # in `observations` only.
+        reads = [f for f in facts if f["source"] == "zos" and f["tool"] == ZosObservation.tool]
         first = next((f for f in reads if f["outcome"] in ("complete", "truncated")), None)
         single = first or (reads[0] if reads else None)
         if single is not None:

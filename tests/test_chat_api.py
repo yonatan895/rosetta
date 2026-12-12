@@ -4468,3 +4468,54 @@ def test_an_ordinary_docs_turn_never_lists_whatever_the_bridge_registers(listing
     text, final = _ask(listing, "What does CLOCK in USER.JCL(IEASYS03) set?", True)
     assert _ftp_commands(listing) == ["RETR 'USER.JCL'(IEASYS03)"]
     assert "member list" not in text and "tool_research" not in final
+
+
+
+# The response's single `zos_observation` names z/OS reads only (docs/agent.md, Response D7): the
+# first read whose text reached the prompt, else the first read. A listing is in `observations`
+# only, whatever the order of the turn's calls.
+_LISTED_READ = {"target": "USER.JCL(IEASYS03)", "acquired_at": _ZOS_NOW, "observed_at": None,
+                "outcome": "complete", "code": None, "truncated": False, "bytes": len(b"CLOCK=03\n")}
+_REFUSED_READ = {"target": "SYS1.SECRET(IEASYS03)", "acquired_at": _ZOS_NOW, "observed_at": None,
+                 "outcome": "denied", "code": "denied", "truncated": False, "bytes": 0}
+
+
+@pytest.mark.parametrize(("plans", "calls", "single"), [
+    ((_list_ask("USER.JCL", prefix="IEASYS"), _tool_ask("USER.JCL(IEASYS03)")),
+     [("member_list", "complete"), ("dataset_read", "complete")], _LISTED_READ),
+    ((_tool_ask("USER.JCL(IEASYS03)"), _list_ask("USER.JCL", prefix="IEASYS")),
+     [("dataset_read", "complete"), ("member_list", "complete")], _LISTED_READ),
+    ((_list_ask("SYS1.PROCLIB"), _tool_ask("USER.JCL(IEASYS03)")),
+     [("member_list", "denied"), ("dataset_read", "complete")], _LISTED_READ),
+    ((_list_ask("SYS1.PROCLIB"), _tool_ask("SYS1.SECRET(IEASYS03)")),
+     [("member_list", "denied"), ("dataset_read", "denied")], _REFUSED_READ),
+], ids=["list-then-read", "read-then-list", "refused-list-then-read", "refused-list-then-refused-read"])
+def test_the_single_zos_field_names_a_read_never_a_listing(listing, plans, calls, single):
+    listing.plan(*plans)
+    _, final = _ask(listing, "What is IEA500I?", True, tool_research=True)
+    assert [(o["tool"], o["outcome"]) for o in final["observations"]] == calls
+    assert final["zos_observation"] == single
+
+
+def test_a_listing_only_turn_names_no_read_and_stays_a_live_zos_turn(listing, caplog):
+    """The listing is the turn's one z/OS call: no single read field (as on a Splunk-only turn),
+    while the ledger line, the observations entry, the audit line, the docs Pipe's status part and
+    the feedback suppression state it as live z/OS text."""
+    import logging
+
+    from tests.helpers_openwebui import docs_pipe
+
+    listing.plan(_list_ask("USER.JCL", prefix="IEASYS"), '{"done": true}')
+    with caplog.at_level(logging.INFO):
+        text, final = _ask(listing, "What is IEA500I?", True, tool_research=True)
+    assert "zos_observation" not in final
+    assert [(o["source"], o["tool"], o["target"], o["outcome"], o["rows"]) for o in final["observations"]] == [
+        ("zos", "member_list", "USER.JCL(IEASYS*)", "complete", 3)]
+    assert text.startswith(
+        f"{_TOOL_HEADER}\n1. [z/OS observation] USER.JCL(IEASYS*): member list read from z/OS, acquired_at "
+        f"{_ZOS_NOW}, outcome: complete (members: 3, with a changed date: 3).\n\nFollow the")
+    assert [(a["source"], a["tools"], a["targets"]) for a in _tool_audits(caplog)] == [
+        ("zos", ["member_list"], ["USER.JCL(IEASYS*)"])]
+    assert docs_pipe._status_text(final).endswith(
+        " · Includes a z/OS observation — live text, not a manual citation")
+    assert final["feedback_suppressed"] is True and listing.feedback.records == []
