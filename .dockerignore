@@ -26,7 +26,7 @@ charts
 .github
 .agents
 NOTICE.qdrant-skills
-LICENSE.qdrant-skills
+licenses/vendored/qdrant-skills/LICENSE
 # CI-only mock server: must never ship inside a prod image (runs from a
 # ConfigMap in the rehearsal instead).
 scripts/mock_vllm.py

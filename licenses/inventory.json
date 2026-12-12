@@ -291,7 +291,7 @@
         "files": [
           {
             "notice": true,
-            "path": "LICENSE.qdrant-skills",
+            "path": "licenses/vendored/qdrant-skills/LICENSE",
             "sha256": "210b508429e913d9de5301f90508bc2cbf5b2281de5b45e607c04d58f0f3bd8f"
           },
           {
@@ -305,7 +305,7 @@
       "distributed_by_repo": true,
       "id": "skills:qdrant",
       "kind": "vendored-docs",
-      "license_declared": "Apache-2.0 (LICENSE.qdrant-skills, attribution in NOTICE.qdrant-skills)",
+      "license_declared": "Apache-2.0 (licenses/vendored/qdrant-skills/LICENSE, attribution in NOTICE.qdrant-skills)",
       "license_spdx": "Apache-2.0",
       "name": "Vendored Qdrant skills (.agents/skills subset)",
       "ships_in": [
@@ -320,7 +320,7 @@
         "files": [
           {
             "notice": true,
-            "path": "LICENSE.mattpocock-skills",
+            "path": "licenses/vendored/mattpocock-skills/LICENSE",
             "sha256": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5"
           },
           {
@@ -338,7 +338,7 @@
       "distributed_by_repo": true,
       "id": "skills:mattpocock",
       "kind": "vendored-docs",
-      "license_declared": "MIT (LICENSE.mattpocock-skills, attribution in NOTICE.mattpocock-skills)",
+      "license_declared": "MIT (licenses/vendored/mattpocock-skills/LICENSE, attribution in NOTICE.mattpocock-skills)",
       "license_spdx": "MIT",
       "name": "Matt Pocock engineering skills (seven pinned upstream subtrees)",
       "ships_in": [
@@ -353,7 +353,7 @@
         "files": [
           {
             "notice": true,
-            "path": "LICENSE.pstack-skills",
+            "path": "licenses/vendored/pstack-skills/LICENSE",
             "sha256": "bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e"
           },
           {
@@ -371,7 +371,7 @@
       "distributed_by_repo": true,
       "id": "skills:pstack",
       "kind": "vendored-docs",
-      "license_declared": "MIT (LICENSE.pstack-skills, attribution in NOTICE.pstack-skills)",
+      "license_declared": "MIT (licenses/vendored/pstack-skills/LICENSE, attribution in NOTICE.pstack-skills)",
       "license_spdx": "MIT",
       "name": "pstack skills (fifteen pinned upstream subtrees)",
       "ships_in": [

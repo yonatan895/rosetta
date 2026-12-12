@@ -442,7 +442,7 @@ def assert_reference_docs(tree, head, unpacked):
         for name, body in spec["files"].items():
             if name in spec["license_files"] or any(PurePosixPath(name).full_match(p) for p in spec["include"]):
                 expected[f"sets/{ident}/{name}"] = body
-    for relative in ("README.md", "AGENTS.md", "LICENSE", "LICENSE.qdrant-skills", "NOTICE.qdrant-skills",
+    for relative in ("README.md", "AGENTS.md", "LICENSE", "licenses/vendored/qdrant-skills/LICENSE", "NOTICE.qdrant-skills",
                      "docs/architecture.md", "docs/adr/0001-fixture.md", ".agents/qdrant-skills-provenance.md",
                      ".agents/skills/qdrant-sizing/SKILL.md"):
         expected[f"project/{relative}"] = (tree / relative).read_bytes()
@@ -652,8 +652,9 @@ def test_pack_refuses_unreviewed_license_change_before_any_image_call(pack_tree)
     pack passes once it is reverted. pack only wires the licence inventory check: an image
     digest or dependency change is refused by that check's own tests."""
     root, skopeo_log, _head, _key = pack_tree
-    saved = {"LICENSE.qdrant-skills": (root / "LICENSE.qdrant-skills").read_bytes()}
-    (root / "LICENSE.qdrant-skills").write_bytes(saved["LICENSE.qdrant-skills"] + b"\nchanged\n")
+    vendored = "licenses/vendored/qdrant-skills/LICENSE"
+    saved = {vendored: (root / vendored).read_bytes()}
+    (root / vendored).write_bytes(saved[vendored] + b"\nchanged\n")
     result, _ = _run_pack(pack_tree)
     assert result.returncode != 0
     assert "license inventory check failed" in result.stderr

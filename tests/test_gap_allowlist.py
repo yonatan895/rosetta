@@ -161,7 +161,7 @@ def test_layer_replacement_paths(path):
     "charts/other/Chart.yaml",
     "licenses/inventory.json",
     "LICENSE",
-    "LICENSE.qdrant-skills",
+    "licenses/vendored/qdrant-skills/LICENSE",
     "NOTICE.qdrant-skills",
     "charts/mainframe-rag/files/openwebui/docs_pipe.py",
     "charts/mainframe-rag/files/openwebui/rating_action.py",

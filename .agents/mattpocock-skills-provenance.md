@@ -3,7 +3,7 @@
 - Source: https://github.com/mattpocock/skills (MIT).
 - Pinned upstream SHA: `abeeaf95660ba9e8b7c753eb38f441ca707a8823`
   (upstream commit 2026-11-19; installed 2026-11-22).
-- License: verbatim upstream `LICENSE` in `LICENSE.mattpocock-skills`;
+- License: verbatim upstream `LICENSE` in `licenses/vendored/mattpocock-skills/LICENSE`;
   attribution and pin in `NOTICE.mattpocock-skills`.
 - Scope: the allowlist below is the approved selection.
 

@@ -141,7 +141,7 @@ if [ -n "${AIRGAP_REFDOCS_CACHE:-}" ] && [ ! -d "$AIRGAP_REFDOCS_CACHE" ]; then
     die "AIRGAP_REFDOCS_CACHE is not a directory: $AIRGAP_REFDOCS_CACHE"
 fi
 git archive --format=tar -o "$TASK_TMP/project-docs.tar" HEAD -- README.md AGENTS.md LICENSE docs \
-    ':(glob).agents/skills/qdrant-*/**' .agents/qdrant-skills-provenance.md LICENSE.qdrant-skills NOTICE.qdrant-skills \
+    ':(glob).agents/skills/qdrant-*/**' .agents/qdrant-skills-provenance.md licenses/vendored/qdrant-skills/LICENSE NOTICE.qdrant-skills \
     || die "cannot archive the project docs of the packed commit"
 python3 -I "$REPO_ROOT/scripts/airgap/reference_docs.py" build --manifest "$REPO_ROOT/scripts/airgap/reference-docs.json" \
     --project-tar "$TASK_TMP/project-docs.tar" --cache "$REFDOCS_CACHE" ${AIRGAP_REFDOCS_CACHE:+--offline} --work "$TASK_TMP" \

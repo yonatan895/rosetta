@@ -3,7 +3,7 @@
 - Source: https://github.com/cursor/plugins/tree/main/pstack (MIT).
 - Pinned upstream SHA: `7a583913eb1b8d1a0ee76753d1a2cf072e7b54f9`
   (upstream 2026-11-22, installed 2026-11-22; plugin version 0.15.46).
-- License: verbatim upstream `pstack/LICENSE` in `LICENSE.pstack-skills`;
+- License: verbatim upstream `pstack/LICENSE` in `licenses/vendored/pstack-skills/LICENSE`;
   attribution and pin in `NOTICE.pstack-skills`.
 - Scope: the allowlist below is the approved selection.
 

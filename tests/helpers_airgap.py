@@ -190,10 +190,8 @@ def copy_license_inputs(tmp_path: Path) -> None:
     )
     for relative in ("licenses/inventory.json", *notices, "scripts/license_inventory.py", "scripts/devkit_key.py",
                      "pyproject.toml", "LICENSE",
-                     "LICENSE.qdrant-skills", "NOTICE.qdrant-skills",
-                     "LICENSE.mattpocock-skills", "NOTICE.mattpocock-skills",
-                     ".agents/mattpocock-skills.sha256",
-                     "LICENSE.pstack-skills", "NOTICE.pstack-skills",
+                     "NOTICE.qdrant-skills", "NOTICE.mattpocock-skills",
+                     ".agents/mattpocock-skills.sha256", "NOTICE.pstack-skills",
                      ".agents/pstack-skills.sha256", "bm25-weights.sha256",
                      "scripts/airgap/reference-docs.json", "scripts/airgap/reference-docs-openshift.paths", *vendor):
         target = tmp_path / relative

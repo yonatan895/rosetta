@@ -560,9 +560,9 @@ def test_notices_carry_real_texts_and_open_decisions_and_refuse_a_missing_member
     next(e for e in inventory["python"] if e["name"] == "pymupdf")["status"] = "pending-owner-decision"
     text = li.render_notices(REPO, inventory, tmp_path)
     assert "Apache License" in text
-    assert "### skills:mattpocock: LICENSE.mattpocock-skills" in text
+    assert "### skills:mattpocock: licenses/vendored/mattpocock-skills/LICENSE" in text
     assert "Copyright (c) 2026 Matt Pocock" in text
-    assert "### skills:pstack: LICENSE.pstack-skills" in text
+    assert "### skills:pstack: licenses/vendored/pstack-skills/LICENSE" in text
     assert "Copyright (c) 2026 Lauren Tan" in text
     assert "### tool:task: task-LICENSE" in text and "Synthetic MIT task license" in text
     assert "### chart:qdrant-1.19.2: charts/qdrant-1.19.2.tgz:qdrant/LICENSE" in text
