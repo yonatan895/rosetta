@@ -26,9 +26,11 @@ searches, the stop reason and the counts, the ledger, the citations, and identif
 must or must not hold. No model judges, and no free wording is compared.
 
 The receipt (stdout) is the shared text-free probe receipt (`probe_receipt`): per row a verdict
-with counts of repeats, planning calls, tool calls, stop reasons and failed checks; the model,
-release and settings identities as digests; the run's duration; that the thresholds are
-proposed, and whether the run is the calibration. A row the run never reached is
+with counts of repeats, planning calls, tool calls, stop reasons and failed checks, and for a
+failed Splunk check the closed part that missed; the model (configured and as the upstream named
+it), release and settings identities as digests; the run's duration; that the thresholds are
+proposed, and whether the run is the calibration; beside the valid-action rate, the planning
+calls the stage budget cut. A row the run never reached is
 inconclusive, reason not_run. No question, answer, observation,
 query or model text is printed or stored. Exit codes: 0 every row met its threshold and the
 valid-action rate held; 1 a row failed or stayed inconclusive, or the rate fell short; 2 refused
@@ -41,6 +43,7 @@ The rows hold original synthetic text written for this command: no manual or sit
 from __future__ import annotations
 
 import argparse
+import asyncio
 import contextlib
 import hashlib
 import inspect
@@ -520,6 +523,34 @@ MODEL_FAULT_STOPS: Final = frozenset({
     "screen_unsearchable", "screen_trap", "screen_too_long", "duplicate_query", "path_with_space",
 })
 
+# The parts a failed `splunk` check can miss, closed labels for the receipt (never a name).
+SPLUNK_PARTS: Final = ("no_call", "template", "target", "outcome", "rows", "extra_call")
+
+
+def splunk_parts(expected: Sequence[tuple[str, str, str | None, int]],
+                 made: Sequence[tuple[str, str, Any, Any]]) -> set[str]:
+    """Which parts of the searches `made` differ from the `expected` ones, compared in order:
+    fewer searches (`no_call`), more (`extra_call`, a second search after the expected one
+    counts here alone), and of a search in an expected place another template (the target's
+    first word), the same template with another target, another outcome or code, or another
+    row count received."""
+    parts: set[str] = set()
+    for (want, want_outcome, want_code, want_rows), (got, outcome, code, rows) in zip(expected, made, strict=False):
+        if got.split(" ", 1)[0] != want.split(" ", 1)[0]:
+            parts.add("template")
+        elif got != want:
+            parts.add("target")
+        else:
+            if (outcome, code) != (want_outcome, want_code):
+                parts.add("outcome")
+            if rows != want_rows:
+                parts.add("rows")
+    if len(made) < len(expected):
+        parts.add("no_call")
+    if len(made) > len(expected):
+        parts.add("extra_call")
+    return parts
+
 
 def rows_for(catalogue: Sequence[str]) -> tuple[Scenario, ...]:
     """The rows a catalogue runs: those whose tools it lists. The step-ceiling row reads when
@@ -572,6 +603,7 @@ class Turn:
     spl: list[str] = field(default_factory=list)       # searches the fixture Splunk ran
     shown: list[str] = field(default_factory=list)     # the prompts the model was sent
     served: list[str] = field(default_factory=list)    # files and job logs the fixture GitLab saw
+    cancelled: list[bool] = field(default_factory=list)  # per planning call: cancelled, no reply
 
     @property
     def summary(self) -> dict[str, Any]:
@@ -621,6 +653,14 @@ class Turn:
     def splunk(self) -> list[tuple[str, str, Any, Any]]:   # target, outcome, code, rows
         return [(str(o.get("target")), str(o.get("outcome")), o.get("code"), o.get("rows_received"))
                 for o in self.observations if o.get("source") == "splunk"]
+
+    @property
+    def budget_cut(self) -> int:
+        """The planning calls the stage budget cut: cancelled before any reply came, in a turn
+        the stage budget ended. A call that failed or timed out on its own is not one."""
+        if self.summary.get("stop_reason") != "stage_budget":
+            return 0
+        return sum(self.cancelled)
 
     @property
     def searches(self) -> int:
@@ -1123,16 +1163,19 @@ class FixtureGitLab:
 
 class ModelRecorder:
     """The site's model client, unchanged, with each planning reply kept in memory (for the
-    valid-action count) and each answer call counted."""
+    valid-action count), each planning call that was cancelled before its reply marked, the model
+    names the planning replies reported kept, and each answer call counted."""
 
     def __init__(self, inner: Any, manuals: FixtureManuals) -> None:
         self._inner, self._manuals = inner, manuals
         self.plans: list[str] = []
+        self.cancelled: list[bool] = []
+        self.served: set[str] = set()
         self.shown: list[str] = []
         self.answers = 0
 
     def reset(self) -> None:
-        self.plans, self.shown, self.answers = [], [], 0
+        self.plans, self.cancelled, self.shown, self.answers = [], [], [], 0
 
     async def chat(self, messages: Sequence[Any], *args: Any, **kwargs: Any) -> Any:
         from mainframe_rag.agent.answer_tools import PLAN_SYSTEM_PROMPT
@@ -1142,11 +1185,20 @@ class ModelRecorder:
         if planning:
             self._manuals.stage_started()
             self.plans.append("")   # a call that fails is no valid action
-        result = self._inner.chat(messages, *args, **kwargs)
-        if inspect.isawaitable(result):
-            result = await result
+            self.cancelled.append(False)
+        try:
+            result = self._inner.chat(messages, *args, **kwargs)
+            if inspect.isawaitable(result):
+                result = await result
+        except asyncio.CancelledError:
+            if planning:   # the loop's timeout cancelled the call (the stage budget, when it stops on it)
+                self.cancelled[-1] = True
+            raise
         if planning and isinstance(getattr(result, "content", None), str):
             self.plans[-1] = result.content
+        name = getattr(result, "served_model", None)
+        if planning and isinstance(name, str) and name:
+            self.served.add(name)
         return result
 
     def chat_stream(self, messages: Sequence[Any], *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
@@ -1312,7 +1364,8 @@ def ask(agent: Agent, row: Scenario) -> Turn:
     finally:
         settings.tool_research_max_steps = steps
     turn = Turn(status=response.status_code, queries=agent.manuals.model_queries(),
-                plans=list(agent.model.plans), retrs=agent.zos.retrs(),
+                plans=list(agent.model.plans), cancelled=list(agent.model.cancelled),
+                retrs=agent.zos.retrs(),
                 gateway_calls=agent.splunk.calls, spl=list(agent.splunk.spl),
                 shown=list(agent.model.shown), served=list(agent.gitlab.served))
     if response.status_code != 200:
@@ -1346,6 +1399,7 @@ class Tally:
     answers: int = 0
     stops: Counter[str] = field(default_factory=Counter)
     misses: Counter[str] = field(default_factory=Counter)
+    splunk_parts: Counter[str] = field(default_factory=Counter)   # repeats per part a failed splunk check missed
 
     def status(self, thresholds: Thresholds = THRESHOLDS) -> Verdict:
         if self.repeats == 0:      # never ran (the run stopped first): never a pass
@@ -1365,6 +1419,8 @@ class Run:
     tallies: dict[str, Tally] = field(default_factory=dict)
     valid: int = 0
     plans: int = 0
+    budget_cut: int = 0                                  # planning calls the stage budget cut
+    served: set[str] = field(default_factory=set)        # model names the replies reported
 
 
 def run(agent: Agent, rows: Sequence[Scenario], repeats: int, into: Run,
@@ -1396,10 +1452,14 @@ def run(agent: Agent, rows: Sequence[Scenario], repeats: int, into: Run,
             stop = turn.summary.get("stop_reason")
             tally.stops[stop if stop in known else "other"] += 1
             tally.misses.update(name for name, held in checks.items() if not held)
+            if checks.get("splunk") is False:
+                tally.splunk_parts.update(splunk_parts(row.expect.splunk or (), turn.splunk))
             into.valid += sum(valid_action(plan, agent.catalogue, agent.app.splunk_offers,
                                            agent.app.gitlab_schemas)
                               for plan in turn.plans)
             into.plans += len(turn.plans)
+            into.budget_cut += turn.budget_cut
+            into.served |= agent.model.served
     return into
 
 
@@ -1417,6 +1477,14 @@ def identity(agent: Agent, pod_env: Mapping[str, str], repeats: int) -> dict[str
     }
 
 
+def _served_digest(names: set[str]) -> str:
+    """The model the upstream named in its planning replies, comparable with `model`: one name
+    digested as `model` digests the configured one; several, all of them sorted; none, unknown."""
+    if not names:
+        return "unknown"
+    return _digest(next(iter(names)) if len(names) == 1 else sorted(names))
+
+
 def receipt_of(result: Run, facts: Mapping[str, object], seconds: float,
                thresholds: Thresholds = THRESHOLDS) -> Receipt:
     receipt = Receipt(PROBE)
@@ -1424,7 +1492,8 @@ def receipt_of(result: Run, facts: Mapping[str, object], seconds: float,
                 rows=len(result.tallies),
                 turns=sum(t.repeats for t in result.tallies.values()),
                 model_calls=result.plans + sum(t.answers for t in result.tallies.values()),
-                seconds=round(seconds))
+                seconds=round(seconds), served_model=_served_digest(result.served),
+                served_names=len(result.served))
     for tally in result.tallies.values():
         rule = "every" if tally.row in thresholds.every_repeat else "most"
         if tally.repeats == 0:     # the run stopped before this row: counted nowhere
@@ -1441,6 +1510,8 @@ def receipt_of(result: Run, facts: Mapping[str, object], seconds: float,
             searches=tally.searches, answer_calls=tally.answers,
             **{f"stop_{reason}": count for reason, count in sorted(tally.stops.items())},
             **{f"miss_{name}": count for name, count in sorted(tally.misses.items())},
+            **{f"splunk_miss_{part}": tally.splunk_parts[part] for part in SPLUNK_PARTS
+               if tally.splunk_parts[part]},
         )
     permille = 1000 * result.valid // result.plans if result.plans else 0
     receipt.add(
@@ -1449,6 +1520,9 @@ def receipt_of(result: Run, facts: Mapping[str, object], seconds: float,
         else "pass" if permille >= thresholds.valid_actions_permille else "fail",
         valid=result.valid, planning_calls=result.plans, permille=permille,
         required_permille=thresholds.valid_actions_permille,
+        # The calls that were no valid action, apart: cut by the stage budget before any reply,
+        # and the rest (a reply that was no valid action, or a call that failed otherwise).
+        budget_cut=result.budget_cut, invalid=result.plans - result.valid - result.budget_cut,
     )
     return receipt
 

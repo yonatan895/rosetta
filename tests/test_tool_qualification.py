@@ -595,3 +595,125 @@ def test_the_other_rows_planning_prompt_offers_no_site_template(agent):
     """Kills: a site template offered to the rows of a site that marked none."""
     plain, _, _ = _turn(agent, "splunk_optional", *PLANNED["splunk_optional"])
     assert "Site templates" not in plain.shown[0] and "qq_tran_abends" not in plain.shown[0]
+
+
+
+# --- beside the verdicts: which part of a Splunk check missed, which planning calls the stage
+# budget cut, and which model the upstream named. New fields only; the existing ones and the
+# pass rule are unchanged. ---
+
+_SPLUNK_ANSWERS = {**PLANNED, **SITE_PLANNED}
+# One play per part a failed Splunk check can miss, through the real loop.
+SPLUNK_PART_PLAYS = {
+    "splunk_optional": ([_smf("failed-steps", job="QBMPAY5", days=3), DONE], "target"),
+    "splunk_empty": ([_smf("failed-steps", job="QBMPAY6", days=3), DONE], "template"),
+    "site_one_feed": ([DONE], "no_call"),
+    # The expected search, then a second one over another window.
+    "site_row_cap": ([SITE_PLANNED["site_row_cap"][0][0],
+                      _site("qq_tran_abends", tran="QQT6", earliest="-2h", latest="now"), DONE], "extra_call"),
+}
+
+
+def _splunk_parts(record: dict) -> dict:
+    return {key.removeprefix("splunk_miss_"): count for key, count in record.items()
+            if key.startswith("splunk_miss_")}
+
+
+def test_a_failed_splunk_check_names_the_part_that_missed_per_row():
+    plays = {**_SPLUNK_ANSWERS, **{row: (plans, _SPLUNK_ANSWERS[row][1])
+                                   for row, (plans, _) in SPLUNK_PART_PLAYS.items()}}
+    rows = [*SPLUNK_PART_PLAYS, "splunk_paced"]   # the last played as planned: no part named
+    out = io.StringIO()
+    tq.main(["--tools", ",".join(ALL), "--repeats", "1", "--rows", ",".join(rows)], environ=SPLUNK_ENV,
+            llm=Scripted(plays), tokenizer=_FALLBACK, out=out)
+    records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
+    assert {row: _splunk_parts(records[f"tools.{row}"]) for row in rows} == {
+        **{row: {part: 1} for row, (_, part) in SPLUNK_PART_PLAYS.items()}, "splunk_paced": {}}
+    assert all(records[f"tools.{row}"]["miss_splunk"] == 1 for row in SPLUNK_PART_PLAYS)
+    assert "qq_tran_abends" not in out.getvalue() and "failed-steps" not in out.getvalue()
+
+
+@pytest.mark.parametrize(("made", "parts"), [
+    ([("tmpl a=1", "unavailable", "rate_limited", 1)], {"outcome"}),
+    ([("tmpl a=1", "complete", None, 2)], {"rows"}),
+])
+def test_the_splunk_parts_the_loop_cannot_reach_with_one_fixture(made, parts):
+    assert tq.splunk_parts((("tmpl a=1", "complete", None, 1),), made) == parts
+
+
+class Stalled(Scripted):
+    """Holds the planning call of the `stalled` rows until the stage budget cuts it, and fails
+    the planning call of the `failing` rows."""
+
+    def __init__(self, plays, stalled=(), failing=()) -> None:
+        super().__init__(plays)
+        self.stalled = [ROWS[row].question for row in stalled]
+        self.failing = [ROWS[row].question for row in failing]
+
+    async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+        import asyncio
+
+        text = "\n".join(m.content for m in messages if isinstance(m.content, str))
+        if any(question in text for question in self.stalled):
+            await asyncio.sleep(60)
+        if any(question in text for question in self.failing):
+            raise RuntimeError("the planning call failed")
+        return await super().chat(messages, reasoning_effort, temperature, max_tokens)
+
+
+def test_planning_calls_the_stage_budget_cut_are_reported_apart_from_invalid_replies():
+    """One planning call cut by a 2 s stage budget (short, and still long enough for the call to
+    start on a loaded host), one malformed reply, one call that failed: the cut call is reported apart, the
+    other two together, and the valid-action figure and its rule are unchanged."""
+    plays = {"not_needed": PLANNED["not_needed"], "read_needed": PLANNED["read_needed"],
+             "search_needed": (["not an action"], PLANNED["search_needed"][1])}
+    out = io.StringIO()
+    code = tq.main(["--rows", "not_needed,search_needed,read_needed", "--repeats", "1"],
+                   environ={**ENV, "TOOL_RESEARCH_STAGE_BUDGET_S": "2"},
+                   llm=Stalled(plays, stalled=("not_needed",), failing=("read_needed",)),
+                   tokenizer=_FALLBACK, out=out)
+    records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
+    stops = {row: [k for k in records[f"tools.{row}"] if k.startswith("stop_")]
+             for row in ("not_needed", "search_needed", "read_needed")}
+    assert stops == {"not_needed": ["stop_stage_budget"], "search_needed": ["stop_malformed_reply"],
+                     "read_needed": ["stop_plan_error"]}
+    assert records["tools.valid_actions"] == {
+        "probe": "tools", "check": "tools.valid_actions", "status": "fail", "valid": 0,
+        "planning_calls": 3, "permille": 0, "required_permille": 900, "budget_cut": 1, "invalid": 2}
+    assert code == 1
+
+
+class Named(Scripted):
+    """Each planning reply names the model that answered, in turn from `names`."""
+
+    def __init__(self, plays, names) -> None:
+        super().__init__(plays)
+        self.names, self.calls = names, 0
+
+    async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+        result = await super().chat(messages, reasoning_effort, temperature, max_tokens)
+        name = self.names[self.calls % len(self.names)] if self.names else None
+        self.calls += 1
+        return result.model_copy(update={"served_model": name})
+
+
+def test_the_receipt_names_the_model_that_answered_beside_the_configured_one():
+    """Two models behind one configured name give two receipts that differ; a run whose replies
+    name none says unknown; replies naming two models say so."""
+    import hashlib
+
+    def run(names):
+        out = io.StringIO()
+        tq.main(["--rows", "read_needed", "--repeats", "1"], environ=ENV,
+                llm=Named(PLANNED, names), tokenizer=_FALLBACK, out=out)
+        assert not any(name in out.getvalue() for name in names)
+        return json.loads(out.getvalue().splitlines()[0])
+
+    first, second, none, both, same = (run(names) for names in (
+        ["served-a"], ["served-b"], [], ["served-a", "served-b"], [ENV["LLM_MODEL_REASONING"]]))
+    assert first["model"] == second["model"] == none["model"] == both["model"]
+    assert same["served_model"] == same["model"]   # the upstream named the configured model
+    assert (first["served_model"], first["served_names"]) == (hashlib.sha256(b'"served-a"').hexdigest()[:12], 1)
+    assert (second["served_model"], second["served_names"]) == (hashlib.sha256(b'"served-b"').hexdigest()[:12], 1)
+    assert (none["served_model"], none["served_names"]) == ("unknown", 0)
+    assert both["served_names"] == 2 and both["served_model"] not in (first["served_model"], second["served_model"])

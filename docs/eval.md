@@ -1768,11 +1768,27 @@ with the mode off: the module switches the mode on for its own process only.
   `tools.run`: `thresholds` (`proposed` until the maintainer approves them), `purpose`
   (`qualification`, or `calibration` with `--calibration`), release (`IMAGE_SHA`), digests of the model id, of the Settings away from default
   and of the scenario set, the tools, repeats, turns, planning plus answer calls (token-count
-  requests are not counted), seconds. Per row: status, rule, repeats, required, passed, failed,
+  requests are not counted), seconds, then `served_model`: the digest of the model name the
+  upstream reported in its planning replies, made as `model` is from the configured name (so
+  equal to it when the upstream names the configured model, and different for two models behind
+  one configured name), of all names sorted when the replies named several, `unknown` when none
+  named one; and `served_names`, how many distinct names. Per row: status, rule, repeats, required, passed, failed,
   inconclusive, pass rate per mille, planning calls, source calls, searches, answer calls, one
-  `stop_<reason>` count per stop reason and one `miss_<check>` count per failed check.
+  `stop_<reason>` count per stop reason and one `miss_<check>` count per failed check; then,
+  when the `splunk` check failed, one `splunk_miss_<part>` count of the repeats in which that
+  part missed, searches compared in order: `no_call` (fewer searches than expected),
+  `template` (another template), `target` (the same template, another target), `outcome`
+  (another outcome or code), `rows` (another row count received), `extra_call` (more searches;
+  the expected search followed by a second counts here alone).
   `tools.valid_actions`: planning replies that were a valid action (`{"done": true}` or a listed
-  tool with its own arguments), of all. Then the summary. No question, passage, member,
+  tool with its own arguments), of all; then `budget_cut`, the planning calls cancelled before
+  any reply in a turn that stopped `stage_budget`, and `invalid`, the others that were no valid
+  action (a reply that was none, or a call that failed or timed out on its own), so `valid`,
+  `budget_cut` and `invalid` add up to the planning calls. The rate and its threshold still
+  count every planning call: a cut call is reported beside the rate, not taken out of it. The
+  `served_*`, `splunk_miss_*`, `budget_cut` and `invalid` fields were added after the first
+  receipts, after every earlier field of their record; the earlier fields and the receipt's
+  `schema` (1) are unchanged. Then the summary. No question, passage, member,
   query, answer or model text. Exit 0 every record passed; 1 a row failed or stayed
   inconclusive, or the valid-action rate fell short; 2 refused (usage, or Settings that refuse
   the mode, as start-up would); 3 an unexpected error, with the finished rows kept and each row the run never reached
