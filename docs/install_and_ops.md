@@ -598,7 +598,7 @@ replaces the client's default bundle. Mounting this ConfigMap makes agent and
 ingest trust the gateway; node registry trust and browser ingress trust remain
 separate. Test correct CA, wrong CA and hostname mismatch from actual pods.
 
-`sh scripts/tools/run-task.sh airgap:validate` verifies the Secret exists (and, with `GATEWAY_API_KEY_SECRET` set, refuses a missing namespace; `airgap:deploy` creates a missing one) and refuses plaintext `*_API_KEY` values in `airgap.env`. Rotate by updating the Secret, then rollout-restart the agent (or re-run the ingest Job).
+`sh scripts/tools/run-task.sh airgap:validate` verifies the Secret exists (and, with `GATEWAY_API_KEY_SECRET` set, refuses a missing namespace; `airgap:deploy` first reads the Secrets and ConfigMaps it checks in the namespace, so with the defaults, Open WebUI on and bundled tracing, it refuses a missing namespace before its own create step: create the namespace first, as above) and refuses plaintext `*_API_KEY` values in `airgap.env`. Rotate by updating the Secret, then rollout-restart the agent (or re-run the ingest Job).
 
 With tracing on (the default, §4.4.1), also create the Secret `openobserve-credentials` with the keys `root-user-email`, `root-user-password`, `otlp-headers` and `metrics-auth`, in the formats given in [deploy.md](deploy.md#trace-backend): validate and deploy refuse without it (`E_OPENOBSERVE_CREDENTIALS`) and refuse a weak `root-user-password` (`E_OPENOBSERVE_WEAK_PASSWORD`).
 
@@ -982,6 +982,10 @@ Once the manual PDF corpus PVC is provisioned and populated:
 # Launch one-shot ingest Job against corpus PVC. The launcher waits INGEST_TIMEOUT
 # (default 3600 s), then exits 1 while the Job runs on (deadline 86400 s): for a
 # corpus that takes longer, set INGEST_TIMEOUT=86400 in airgap.env first.
+# A new airgap:ingest (or airgap:pipeline with CORPUS_PVC) deletes a job/ingest
+# that is still running before it starts its own: after the launcher exits on its
+# wait, follow the Job below and launch again only once
+# `oc -n "$NAMESPACE" get job ingest` shows it Complete or Failed.
 sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=mainframe-manuals-pvc
 ```
 
