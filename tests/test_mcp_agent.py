@@ -496,6 +496,9 @@ def test_tool_research_catalogue_is_set_by_the_real_lifespan(
     assert len(listed) == (2 if mode == "on" else 1)
     assert len(lines) == {("on", True): 1, ("on", False): 2, ("off", True): 0}[(mode, bridge_up)]
     assert all("127.0.0.1" not in line and "dataset_read" not in line for line in lines)
+    # A dead bridge empties the catalogue, and the line names that reason.
+    assert [json.loads(x[x.index("{"):]).get("reason") for x in lines if '"tools"' in x] == (
+        {("on", True): [None], ("on", False): ["bridge_tools_unreadable"], ("off", True): []}[(mode, bridge_up)])
 
 
 @pytest.mark.parametrize(("registered", "listed", "catalogue", "unreachable"), [
@@ -535,6 +538,7 @@ def test_the_agent_starts_against_a_bridge_with_or_without_the_listing(
     assert counted == unreachable
     (line,) = [json.loads(x[x.index("{"):]) for x in err if '"tool_research_catalogue"' in x]
     assert (line["tools"], line["listed"]) == (len(catalogue), len(listed.split(",")))
+    assert line.get("reason") == (None if catalogue else "zos_tool_not_registered")
 
 
 def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypatch) -> None:

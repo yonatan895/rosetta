@@ -299,6 +299,29 @@ def test_start_catalogue_is_the_operator_list_only_when_the_source_registers_all
     assert answer_tools.start_catalogue(off, ["dataset_read"]) == ()
 
 
+# One case per fail-closed condition of the catalogue (ADR-0017 D3), each with the one reason the
+# start-up line states; an offered catalogue, and the mode with nothing listed, have none.
+@pytest.mark.parametrize(("tools", "kwargs", "catalogue", "reason"), [
+    ("dataset_read", {"registered": ["dataset_read"]}, ("dataset_read",), None),
+    ("", {"registered": None}, (), None),
+    ("zq_write", {"registered": ["dataset_read"]}, (), "unknown_tool"),
+    ("dataset_read", {"registered": None}, (), "bridge_tools_unreadable"),
+    ("dataset_read,member_list", {"registered": ["dataset_read"]}, (), "zos_tool_not_registered"),
+    ("splunk_search", {"registered": None, "splunk_offers": ()}, (), "no_splunk_template"),
+    ("splunk_search", {"registered": None, "splunk_offers": None}, (), "no_splunk_template"),
+    ("read_file", {"registered": None, "gitlab_schemas": {"read_job_log": {}}}, (), "gitlab_tool_not_listed"),
+    ("read_file", {"registered": None, "gitlab_schemas": None}, (), "gitlab_tool_not_listed"),
+])
+def test_an_empty_start_catalogue_names_its_one_reason(tools, kwargs, catalogue, reason):
+    """The rule is start_catalogue's, unchanged; the reason is from a closed vocabulary and is
+    given only when the list names a tool and the catalogue is empty."""
+    settings = _settings(**{**_EVERY_SOURCE_MET, "tool_research_tools": "dataset_read"})
+    settings.tool_research_tools = tools  # an unknown name is refused by Settings; set it after
+    assert answer_tools.start_catalogue_with_reason(settings, **kwargs) == (catalogue, reason)
+    assert answer_tools.start_catalogue(settings, **kwargs) == catalogue
+    assert reason is None or reason in answer_tools.CATALOGUE_EMPTY_REASONS
+
+
 # --- ceilings are constants in code (ADR-0017 D2, G4) -------------------------------------
 
 

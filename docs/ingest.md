@@ -1901,7 +1901,7 @@ thread pool.
   snapshots remain until an operator deletes them with the guarded
   snapshot-only command below. The one supported re-point is going back across an
   extraction-rules change ([install_and_ops](install_and_ops.md#upgrade-across-a-rules-change)):
-  `retire_legacy.sh --rollback --to <generation>` points the alias, in one atomic call, only
+  `retire_legacy.sh --rollback --confirm mainframe_manuals --to <generation>` points the alias, in one atomic call, only
   at a generation published under it with a readable manifest, with no ingest running (the
   operator's precondition; it takes no publish lock), and the earlier release is deployed
   after it. Any other direct alias repointing is not a verified administrative rollback:

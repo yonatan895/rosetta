@@ -2551,7 +2551,12 @@ def test_tool_research_on_leaves_a_request_without_the_field_byte_identical(
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
     monkeypatch.setattr(app_mod, "tool_catalogue", ())
     off_a, off_b = run(), run()
-    noise = {k for k in off_a[1] if off_a[1][k] != off_b[1].get(k)}
+    # Read from the clock, so never compared: two off runs within one second say nothing about
+    # a third run in the next (created is int(time.time()) on the buffered body; the elapsed
+    # fields are time deltas wherever they appear). Every other field is noise only if the
+    # two off runs differed in it.
+    clock = {"created", "timings", "elapsed_ms", "llm_ms"}
+    noise = clock | {k for k in off_a[1] if off_a[1][k] != off_b[1].get(k)}
     assert noise <= {"request_id", "id", "created", "usage", "timings", "elapsed_ms", "llm_ms"}
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", True)
     monkeypatch.setattr(app_mod.settings, "tool_research_tools", ",".join(catalogue))
@@ -3056,6 +3061,41 @@ def test_tool_research_catalogue_is_fixed_at_start_from_the_bridges_own_tool_lis
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
     monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read")
     assert app_mod._start_tool_catalogue(app_mod.zowe_mcp) == ()
+
+
+# The start-up line of each empty-catalogue condition (ADR-0017 D3) and of an offered one. The
+# offered line is the one written before the reason existed, byte for byte.
+_LINE = '{"request_id": "lifespan", "action": "tool_research_catalogue", "tools": %d, "listed": %d%s}'
+
+
+@pytest.mark.parametrize(("listed", "bridge", "kwargs", "line"), [
+    ("dataset_read", ["dataset_read", "job_status"], {}, _LINE % (1, 1, "")),
+    ("dataset_read,manuals_search", ["dataset_read"], {}, _LINE % (2, 2, "")),
+    ("", ["dataset_read"], {}, _LINE % (0, 0, "")),
+    ("zq_write", ["dataset_read"], {}, _LINE % (0, 1, ', "reason": "unknown_tool"')),
+    ("dataset_read", None, {}, _LINE % (0, 1, ', "reason": "bridge_tools_unreadable"')),
+    ("dataset_read,member_list", ["dataset_read"], {}, _LINE % (0, 2, ', "reason": "zos_tool_not_registered"')),
+    ("splunk_search", [], {"offers": None}, _LINE % (0, 1, ', "reason": "no_splunk_template"')),
+    ("read_file", [], {"schemas": {}}, _LINE % (0, 1, ', "reason": "gitlab_tool_not_listed"')),
+], ids=["offered", "offered-two", "nothing-listed", "unknown_tool", "bridge_tools_unreadable",
+        "zos_tool_not_registered", "no_splunk_template", "gitlab_tool_not_listed"])
+def test_the_catalogue_start_up_line_names_why_it_is_empty(tools, monkeypatch, caplog, listed, bridge, kwargs, line):
+    """The line names the reason from a closed vocabulary only while the mode is on, a tool is
+    listed and the catalogue is empty; no tool, library or allowlist value appears in it."""
+    import logging
+    from types import SimpleNamespace
+
+    def unreadable():
+        raise RuntimeError("bridge down USER.JCL")
+
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", listed)
+    lister = SimpleNamespace(list_tools=unreadable if bridge is None else (lambda: list(bridge)))
+    with caplog.at_level(logging.INFO, logger=app_mod.log.name):
+        app_mod._start_tool_catalogue(lister, **kwargs)
+    (got,) = [r.getMessage() for r in caplog.records if '"tool_research_catalogue"' in r.getMessage()
+              and r.levelno == logging.INFO]
+    assert got == line
+    assert "USER.JCL" not in caplog.text and "zq_write" not in got and "dataset_read" not in got
 
 
 # Each place the stage can be slow, once; research mode and stream progress add frames, not
@@ -4468,3 +4508,54 @@ def test_an_ordinary_docs_turn_never_lists_whatever_the_bridge_registers(listing
     text, final = _ask(listing, "What does CLOCK in USER.JCL(IEASYS03) set?", True)
     assert _ftp_commands(listing) == ["RETR 'USER.JCL'(IEASYS03)"]
     assert "member list" not in text and "tool_research" not in final
+
+
+
+# The response's single `zos_observation` names z/OS reads only (docs/agent.md, Response D7): the
+# first read whose text reached the prompt, else the first read. A listing is in `observations`
+# only, whatever the order of the turn's calls.
+_LISTED_READ = {"target": "USER.JCL(IEASYS03)", "acquired_at": _ZOS_NOW, "observed_at": None,
+                "outcome": "complete", "code": None, "truncated": False, "bytes": len(b"CLOCK=03\n")}
+_REFUSED_READ = {"target": "SYS1.SECRET(IEASYS03)", "acquired_at": _ZOS_NOW, "observed_at": None,
+                 "outcome": "denied", "code": "denied", "truncated": False, "bytes": 0}
+
+
+@pytest.mark.parametrize(("plans", "calls", "single"), [
+    ((_list_ask("USER.JCL", prefix="IEASYS"), _tool_ask("USER.JCL(IEASYS03)")),
+     [("member_list", "complete"), ("dataset_read", "complete")], _LISTED_READ),
+    ((_tool_ask("USER.JCL(IEASYS03)"), _list_ask("USER.JCL", prefix="IEASYS")),
+     [("dataset_read", "complete"), ("member_list", "complete")], _LISTED_READ),
+    ((_list_ask("SYS1.PROCLIB"), _tool_ask("USER.JCL(IEASYS03)")),
+     [("member_list", "denied"), ("dataset_read", "complete")], _LISTED_READ),
+    ((_list_ask("SYS1.PROCLIB"), _tool_ask("SYS1.SECRET(IEASYS03)")),
+     [("member_list", "denied"), ("dataset_read", "denied")], _REFUSED_READ),
+], ids=["list-then-read", "read-then-list", "refused-list-then-read", "refused-list-then-refused-read"])
+def test_the_single_zos_field_names_a_read_never_a_listing(listing, plans, calls, single):
+    listing.plan(*plans)
+    _, final = _ask(listing, "What is IEA500I?", True, tool_research=True)
+    assert [(o["tool"], o["outcome"]) for o in final["observations"]] == calls
+    assert final["zos_observation"] == single
+
+
+def test_a_listing_only_turn_names_no_read_and_stays_a_live_zos_turn(listing, caplog):
+    """The listing is the turn's one z/OS call: no single read field (as on a Splunk-only turn),
+    while the ledger line, the observations entry, the audit line, the docs Pipe's status part and
+    the feedback suppression state it as live z/OS text."""
+    import logging
+
+    from tests.helpers_openwebui import docs_pipe
+
+    listing.plan(_list_ask("USER.JCL", prefix="IEASYS"), '{"done": true}')
+    with caplog.at_level(logging.INFO):
+        text, final = _ask(listing, "What is IEA500I?", True, tool_research=True)
+    assert "zos_observation" not in final
+    assert [(o["source"], o["tool"], o["target"], o["outcome"], o["rows"]) for o in final["observations"]] == [
+        ("zos", "member_list", "USER.JCL(IEASYS*)", "complete", 3)]
+    assert text.startswith(
+        f"{_TOOL_HEADER}\n1. [z/OS observation] USER.JCL(IEASYS*): member list read from z/OS, acquired_at "
+        f"{_ZOS_NOW}, outcome: complete (members: 3, with a changed date: 3).\n\nFollow the")
+    assert [(a["source"], a["tools"], a["targets"]) for a in _tool_audits(caplog)] == [
+        ("zos", ["member_list"], ["USER.JCL(IEASYS*)"])]
+    assert docs_pipe._status_text(final).endswith(
+        " · Includes a z/OS observation — live text, not a manual citation")
+    assert final["feedback_suppressed"] is True and listing.feedback.records == []

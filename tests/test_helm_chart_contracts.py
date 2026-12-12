@@ -4631,6 +4631,11 @@ TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals
                    "read_job_log, member_list (ADR-0017 D3); tool names are not shown")
 TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read or member_list without zosRead.enabled=true: the tools' render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
+TOOLS_NOT_REGISTERED = (
+    "toolResearch.tools names dataset_read or member_list that zosRead.enabledTools does not name: the agent "
+    "offers the whole list only when the bridge registers every z/OS tool on it, else no tool, and refuses every "
+    "tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to zosRead.enabledTools "
+    "(ZOS_READ_ENABLED_TOOLS in airgap.env), or remove it from TOOL_RESEARCH_TOOLS")
 TOOLS_NEED_SECRET = (
     "toolResearch.tools lists a tool without toolResearch.pipeSecret.secretName: the agent answers a "
     "tool-research request only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key "
@@ -4797,18 +4802,14 @@ def test_the_manuals_search_alone_takes_no_guard_of_the_zos_read(owui_chart, top
 
 
 def test_tool_research_entry_is_listed_only_while_the_agent_can_run_the_mode(zos_chart, owui_chart):
-    """The agent refuses every turn while its catalogue is empty (ADR-0017 D3): no tool
-    listed, or a listed tool its source does not register. The Pipe's switch is then not
-    rendered, with or without z/OS reads. With Open WebUI off (a dry run) only the agent's
-    variables render."""
+    """The agent refuses every turn while its catalogue is empty (ADR-0017 D3): with no tool
+    listed the Pipe's switch is not rendered, with or without z/OS reads (a listed z/OS tool
+    the bridge does not register is refused at render). With Open WebUI off (a dry run) only
+    the agent's variables render."""
     empty = run_new_template(_tools_values({"tools": []}), chart=zos_chart)
     agent = env_map(empty["Deployment", "rag-agent"])
     assert agent["TOOL_RESEARCH_ENABLED"]["value"] == "true" and "TOOL_RESEARCH_TOOLS" not in agent
     assert empty["Deployment", "rag-openwebui"] == _zos(zos_chart)["Deployment", "rag-openwebui"]
-    jes = {"enabledTools": ["job_status"], "jesJobnamePrefixes": ["TEAM"]}
-    unregistered = run_new_template(_tools_values(zos=jes), chart=zos_chart)
-    assert env_map(unregistered["Deployment", "rag-agent"])["TOOL_RESEARCH_TOOLS"]["value"] == "dataset_read"
-    assert unregistered["Deployment", "rag-openwebui"] == _zos(zos_chart, jes)["Deployment", "rag-openwebui"]
     alone = _owui(owui_chart, {"toolResearch": {"enabled": True}})
     plain = _owui(owui_chart)
     assert {key for key in plain if alone[key] != plain[key]} == {("Deployment", "rag-agent")}
@@ -4934,11 +4935,10 @@ def test_tool_research_chart_catalogue_is_the_agents():
     (bridged,) = re.findall(r'\$bridged := list((?: "[a-z_]+")+) -', helpers)
     assert tuple(re.findall(r'"([a-z_]+)"', bridged)) == tuple(
         name for name, source in SOURCE_TOOLS.items() if source == "zos")
-    # The listing rule names no tool beyond that list: it follows the lists, not one name.
+    # The listing rule names no tool: a listed z/OS tool the bridge does not register is
+    # refused before it, by the rule that follows that list.
     entry = helpers.split('define "mainframe-rag.toolResearchEntry"')[1].split("{{- end -}}\n{{- end -}}")[0]
-    assert [line for line in entry.splitlines()
-            if any(f'"{name}"' in line for name in TOOL_RESEARCH_TOOL_NAMES)] == [
-        next(line for line in entry.splitlines() if "$bridged :=" in line)]
+    assert not [line for line in entry.splitlines() if any(f'"{name}"' in line for name in TOOL_RESEARCH_TOOL_NAMES)]
 
 
 # Each source's render decisions (ADR-0017 D4, D6, D10): the refusals its tools get with a need
@@ -5340,16 +5340,23 @@ def test_gitlab_reads_refusals_are_fixed_messages(owui_chart, values, want):
 _BOTH_TOOLS = ["dataset_read", "manuals_search"]
 
 
-@pytest.mark.parametrize("tools", [[], ["dataset_read"], ["manuals_search"], _BOTH_TOOLS, _BOTH_TOOLS[::-1],
-                                   ["member_list"], ["dataset_read", "member_list"]])
-@pytest.mark.parametrize("registered", [["dataset_read"], ["job_status"], ["dataset_read", "job_status"],
-                                        ["dataset_read", "member_list"]])
+_ENTRY_TOOLS = [[], ["dataset_read"], ["manuals_search"], _BOTH_TOOLS, _BOTH_TOOLS[::-1], ["member_list"],
+                ["dataset_read", "member_list"]]
+_ENTRY_REGISTERED = [["dataset_read"], ["job_status"], ["dataset_read", "job_status"], ["dataset_read", "member_list"]]
+
+
+# The selections whose two lists agree: every listed z/OS tool is registered by the bridge
+# (the others are refused at render, test_tool_research_refuses_a_z_os_tool_the_bridge_does_not_register).
+@pytest.mark.parametrize(("tools", "registered"), [
+    (tools, registered) for registered in _ENTRY_REGISTERED for tools in _ENTRY_TOOLS
+    if all(tool in registered for tool in tools if tool != "manuals_search")])
 def test_tool_research_entry_is_listed_exactly_when_the_agents_catalogue_is_not_empty(
         zos_chart, tools, registered):
     """ADR-0017 D3, D10: the agent offers the operator's whole list when the bridge registers
-    every z/OS tool on it, else nothing, and it refuses every turn with nothing to offer. The
-    chart lists the docs Pipe's entry for exactly the selections the agent's own rule gives a
-    catalogue for, and hands the agent the list as written."""
+    every z/OS tool on it, else nothing, and it refuses every turn with nothing to offer. For
+    every selection the chart renders, it lists the docs Pipe's entry for exactly the
+    selections the agent's own rule gives a catalogue for, and hands the agent the list as
+    written."""
     from mainframe_rag.agent.answer_tools import start_catalogue
     from mainframe_rag.config import Settings
 
@@ -5366,7 +5373,25 @@ def test_tool_research_entry_is_listed_exactly_when_the_agents_catalogue_is_not_
     listed = TOOLS_OWUI_ENV in env_map(docs["Deployment", "rag-openwebui"], "openwebui")
     assert listed is bool(offered), (tools, registered, offered)
     # Written out as well, so the agent's rule cannot move both sides at once unseen.
-    assert listed is (bool(tools) and all(tool in registered for tool in tools if tool != "manuals_search"))
+    assert listed is bool(tools)
+
+
+@pytest.mark.parametrize(("tool", "zos"), [
+    ("dataset_read", {"enabledTools": ["job_status"], "jesJobnamePrefixes": ["TEAM"]}),
+    ("member_list", {"libraryAllowlist": ["USER.JCL"]}),  # zosRead.enabledTools unset: the chart's default
+])
+def test_tool_research_refuses_a_z_os_tool_the_bridge_does_not_register(zos_chart, tool, zos):
+    """ADR-0017 D3: a listed z/OS tool the bridge's list does not name would leave the agent's
+    catalogue empty and the mode refusing every turn, so each z/OS tool of the table is refused
+    at render, beside another tool, with Open WebUI on and in a dry run without it. No value is
+    echoed."""
+    for dry in (False, True):
+        values = _tools_values({"tools": ["manuals_search", tool]}, zos={**zos, **({"dryRun": True} if dry else {})},
+                               **({"openwebui": {"enabled": False}} if dry else {}))
+        stderr = _tools_fail(zos_chart, values)
+        assert TOOLS_NOT_REGISTERED in stderr, stderr
+        shown = stderr.split("execution error")[-1]
+        assert "job_status" not in shown and "USER.JCL" not in shown
 
 
 @pytest.mark.parametrize("block", [

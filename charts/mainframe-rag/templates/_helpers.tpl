@@ -632,6 +632,18 @@ entry's own key otherwise.
 {{- if and (or (has "dataset_read" $tools) (has "member_list" $tools)) (not (include "mainframe-rag.zosReadEnabled" .)) -}}
 {{- fail "toolResearch.tools names dataset_read or member_list without zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read and member_list from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
+{{- /* The agent offers the operator's whole list when the bridge registers every z/OS tool on it,
+     else nothing (D3, answer_tools.start_catalogue), and with nothing to offer it refuses every
+     turn; so every listed tool of $bridged must be among the bridge's tools. $bridged is the
+     catalogue's z/OS names (a test pins it to the agent's table); a tool added to the catalogue
+     with a bridge source adds its name there. */ -}}
+{{- $bridged := list "dataset_read" "member_list" -}}
+{{- $registered := (.Values.zosRead | default dict).enabledTools | default list -}}
+{{- range $tools -}}
+{{- if and (has (toString .) $bridged) (not (has (toString .) $registered)) -}}
+{{- fail "toolResearch.tools names dataset_read or member_list that zosRead.enabledTools does not name: the agent offers the whole list only when the bridge registers every z/OS tool on it, else no tool, and refuses every tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to zosRead.enabledTools (ZOS_READ_ENABLED_TOOLS in airgap.env), or remove it from TOOL_RESEARCH_TOOLS" -}}
+{{- end -}}
+{{- end -}}
 {{- if and $t.enabled $tools -}}
 {{- $z := .Values.zosRead | default dict -}}
 {{- $zosAudit := $z.auditKey | default dict -}}
@@ -848,24 +860,13 @@ true
 {{- end -}}
 
 {{/* The Open WebUI side of the tool-research switch (ADR-0017 D10): the docs Pipe lists its
-     entry only while the agent can run the mode. The agent offers the operator's whole list
-     when the bridge registers every z/OS tool on it, else nothing (D3,
-     answer_tools.start_catalogue), and with nothing to offer it refuses every turn; so the
-     entry needs the mode on, a tool listed, and every listed tool of $bridged among the
-     bridge's tools. The manuals search is the agent's own retrieval and needs no
-     registration. $bridged is the catalogue's z/OS names (a test pins it to the agent's
-     table); a tool added to the catalogue with a bridge source adds its name there. */}}
+     entry only while the agent can run the mode: the mode on and a tool listed. A listed z/OS
+     tool the bridge does not register, which would leave the agent nothing to offer (D3), is
+     refused by toolResearchEnabled before this; the manuals search is the agent's own
+     retrieval and needs no registration. */}}
 {{- define "mainframe-rag.toolResearchEntry" -}}
 {{- $tools := (.Values.toolResearch).tools | default list -}}
-{{- $bridged := list "dataset_read" "member_list" -}}
-{{- $registered := (.Values.zosRead).enabledTools | default list -}}
-{{- $offered := not (empty $tools) -}}
-{{- range $tools -}}
-{{- if and (has (toString .) $bridged) (not (has (toString .) $registered)) -}}
-{{- $offered = false -}}
-{{- end -}}
-{{- end -}}
-{{- if and .Values.openwebui.enabled (include "mainframe-rag.toolResearchEnabled" .) $offered -}}
+{{- if and .Values.openwebui.enabled (include "mainframe-rag.toolResearchEnabled" .) (not (empty $tools)) -}}
 true
 {{- end -}}
 {{- end -}}

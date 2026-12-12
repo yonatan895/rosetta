@@ -424,6 +424,45 @@ def validated_target(
     return tool, target
 
 
+# Why the start-up catalogue is empty while the mode is on and a tool is listed: one value per
+# fail-closed condition of `start_catalogue_with_reason`, in the order it checks them. Only the
+# start-up line carries it (app._start_tool_catalogue); a fixed word, never a tool or value.
+CATALOGUE_EMPTY_REASONS: Final[tuple[str, ...]] = (
+    "unknown_tool",  # a listed name outside the source table
+    "bridge_tools_unreadable",  # a z/OS tool listed and the bridge's tools/list not read
+    "zos_tool_not_registered",  # a listed z/OS tool the bridge does not register
+    "no_splunk_template",  # splunk_search listed and no template listed for the agent (or unread)
+    "gitlab_tool_not_listed",  # a listed GitLab tool the gateway does not list for the agent (or unread)
+)
+
+
+def start_catalogue_with_reason(
+    settings: Settings,
+    registered: Sequence[str] | None,
+    splunk_offers: Sequence[SplunkOffer] | None = None,
+    gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[tuple[str, ...], str | None]:
+    """`start_catalogue`'s rule, with the reason an empty catalogue is empty (one of
+    `CATALOGUE_EMPTY_REASONS`): None with the mode off, with nothing listed and with a
+    catalogue offered."""
+    if not settings.tool_research_enabled:
+        return (), None
+    listed = settings.tool_research_tool_names()
+    if any(name not in SOURCE_TOOLS for name in listed):
+        return (), "unknown_tool"
+    bridged = [name for name in listed if SOURCE_TOOLS[name] == "zos"]
+    if bridged and registered is None:
+        return (), "bridge_tools_unreadable"
+    if bridged and any(name not in (registered or ()) for name in bridged):
+        return (), "zos_tool_not_registered"
+    if any(SOURCE_TOOLS[name] == "splunk" for name in listed) and not splunk_offers:
+        return (), "no_splunk_template"
+    gitlab = [name for name in listed if SOURCE_TOOLS[name] == "gitlab"]
+    if gitlab and (gitlab_schemas is None or any(name not in gitlab_schemas for name in gitlab)):
+        return (), "gitlab_tool_not_listed"
+    return listed, None
+
+
 def start_catalogue(
     settings: Settings,
     registered: Sequence[str] | None,
@@ -438,20 +477,7 @@ def start_catalogue(
     the gateway lists, each None when it could not be read. The manuals search is the agent's
     own retrieval: it needs the operator's listing and no registration, and a server that
     registers its name does not offer it."""
-    if not settings.tool_research_enabled:
-        return ()
-    listed = settings.tool_research_tool_names()
-    if any(name not in SOURCE_TOOLS for name in listed):
-        return ()
-    bridged = [name for name in listed if SOURCE_TOOLS[name] == "zos"]
-    if bridged and (registered is None or any(name not in registered for name in bridged)):
-        return ()
-    if any(SOURCE_TOOLS[name] == "splunk" for name in listed) and not splunk_offers:
-        return ()
-    gitlab = [name for name in listed if SOURCE_TOOLS[name] == "gitlab"]
-    if gitlab and (gitlab_schemas is None or any(name not in gitlab_schemas for name in gitlab)):
-        return ()
-    return listed
+    return start_catalogue_with_reason(settings, registered, splunk_offers, gitlab_schemas)[0]
 
 
 def _neutralize(text: str) -> str:

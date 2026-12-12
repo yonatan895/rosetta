@@ -1179,3 +1179,93 @@ reads off now name both z/OS tools. The qualification receipt continues a tool l
 than one value in `tools_2` ([agent](agent.md#tool-directed-research)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-12 Tool research refuses a z/OS tool the bridge does not register
+
+Validate, deploy and the chart render now refuse a `TOOL_RESEARCH_TOOLS` (chart
+`toolResearch.tools`) that names `dataset_read` or `member_list` while the bridge's
+`ZOS_READ_ENABLED_TOOLS` (chart `zosRead.enabledTools`; `dataset_read` when unset) does not
+name it. Before, the pair was accepted, the docs Pipe's entry was silently not listed, and the
+agent offered no tool and refused every tool-research turn. The fixed message names both keys;
+add the tool to `ZOS_READ_ENABLED_TOOLS`, or remove it from `TOOL_RESEARCH_TOOLS`
+([deploy](deploy.md#owui-tool-research)). A selection whose two lists agree renders and
+validates as before. The agent's start-up line `tool_research_catalogue` adds `reason`, one
+fixed word, while its catalogue is empty with a tool listed; an offered catalogue's line is
+unchanged ([agent](agent.md#tool-directed-research)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-12 ZOS_READ_DATASET_ATTRIBUTES: the z/OS bridge confirms a data set on disk before a read, off by default
+
+A new z/OS read key, `ZOS_READ_DATASET_ATTRIBUTES` (chart
+`zosRead.datasetAttributes`, false by default), gives the bridge
+`MCP_DATASET_ATTRIBUTES=true`, rendered only when true. The bridge then reads
+the named data set's directory entry (`LIST '<DSN>'`) before each
+`dataset_read` and returns its `recfm`, `lrecl`, `blksize`, `dsorg` and
+`location` (closed values or `unknown`) with the read. Two new outcomes
+refuse a read before any `RETR`: a data set of undefined record format (a
+load library) is `not_text`, which the agent reports as `denied`, and one
+whose entry does not confirm it on disk is `not_online`, which the agent
+reports as `unavailable`; neither is read or recalled.
+
+The check fails closed, so it depends on one site input, the shape of the z/OS
+FTP server's reply to that `LIST`: a read is sent only when the whole reply,
+blank lines aside, is exactly one known directory header and one full row for
+the exact name with a volume serial. Any other shape makes every read
+`not_online`. Confirm the shape before users rely on the key: with the key
+true, `--site-probe --dataset <allowlisted member>` records
+`zos.dataset_entry` (closed values and reply codes only), which passes only
+when the entry confirms the data set on disk. When it does not, the probe
+makes no read and `zos.dataset_read_ascii` is inconclusive with
+`not_confirmed_on_disk`. The key is part of a proposed amendment of ADR-0012
+and ADR-0003, pending the maintainer
+([deploy](deploy.md#zos-read-deploy)). Unset or false, nothing new renders and
+every read is unchanged.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-12 The z/OS bridge's member listing; site probe --library and --prefix
+
+`ZOS_READ_ENABLED_TOOLS` (chart `zosRead.enabledTools`) may now name
+`member_list`, the bridge's listing of one library's members, registered only
+when named; it needs `ZOS_READ_LIBRARY_ALLOWLIST`, and validate and the chart
+render refuse it without one. Tool research's use of it is the `member_list`
+entry above. The bridge's site probe gains two options:
+`--site-probe --library <LIB> [--prefix <P>]`, with `<LIB>` an exact entry of
+the library list and `<P>` 1 to 8 member-name characters, records the new
+check `zos.member_list`: the library's entry (location and closed
+attributes) and, only when the library is on disk, the listing's form and its
+counts (`rows`, `rows_with_changed`, `rows_left_out`,
+`rows_outside_prefix`), never a member name. It passes only when the server's
+listing is in a form the bridge reads and keeps a row; an unrecognised form or
+an empty listing is inconclusive (`unrecognized_listing`, `empty_listing`).
+Run it before naming `member_list` in `ZOS_READ_ENABLED_TOOLS`. The
+probe's other new check is `zos.dataset_entry` (the entry above).
+`--prefix` without `--library` is refused, and `--library` or `--prefix`
+without `--site-probe` exits 2. Without `--library`, and with the key off,
+the receipt holds the checks it held before. The listing is part of the same proposed amendment of
+ADR-0012, ADR-0003 and ADR-0017, pending the maintainer
+([deploy](deploy.md#zos-read-deploy)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-12 Tool qualification receipt: what a Splunk check missed, cut planning calls, the model that answered
+
+`sh scripts/airgap/qualify_tools.sh` (`python -m
+mainframe_rag.eval.tool_qualification`) prints new receipt fields only; the
+pass rule, thresholds, rows, exit codes, every earlier field and the receipt's
+`schema` (1) are unchanged, and each new field follows every earlier field
+of its record. Per row, when its `splunk` check failed: one
+`splunk_miss_<part>` count per part that missed (`no_call`, `template`,
+`target`, `outcome`, `rows`, `extra_call`), searches compared in order.
+`tools.valid_actions` gains `budget_cut`, the planning calls cancelled
+before any reply in a turn that stopped `stage_budget`, and `invalid`, the
+other calls that were no valid action; the valid-action rate and its
+threshold still count every planning call. `tools.run` gains
+`served_model`, the digest of the model name the upstream reported in its
+planning replies, made as `model` is from the configured name (so equal to
+it when the upstream names the configured model; `unknown` when no reply
+named one), and `served_names`, how many distinct names
+([eval](eval.md#tool-research-qualification)).
+
+Nothing is removed from the extension surface.
