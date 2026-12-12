@@ -3056,8 +3056,9 @@ trap queries stay on the manuals path.
   `recfm`, `lrecl`, `blksize`, `dsorg` and `location` (closed values or
   `unknown`) in `structuredContent`; a data set of undefined record format is
   refused `not_text`, both before any `RETR`. The read fails closed: `RETR`
-  is sent only when the entry confirms the data set on disk (one full row for
-  the exact name, a volume serial); any other entry is `not_online`, and a
+  is sent only when the whole reply, blank lines aside, is exactly one known
+  header and one full row for the exact name with a volume serial; any other
+  reply is `not_online`, and a
   failed lookup is that command's own error, with no read. Both sit behind
   `mcp/directory.py`'s `DirectoryBackend` (`list_members`,
   `describe_dataset`), FTP first; `--site-probe --library <LIB> [--prefix <P>]`

@@ -181,42 +181,36 @@ def _location(volume: str) -> Location:
 
 
 def parse_dataset_entry(lines: Sequence[str], name: str) -> DatasetAttributes:
-    """The entry of the exact data set `name` in a data set listing, read by the header's
-    columns. Only a row that fills every column can show the data set on disk; a row of a
-    volume word and the name only (as a migrated entry is shown) gives "not_online" when the
-    word is not a volume serial and "unknown" otherwise. No documented header, no row naming
-    `name` (bare or quoted), more than one, or one that does not fit the columns, is
-    "unknown"."""
-    header: tuple[str, ...] | None = None
-    start = 0
-    for index, line in enumerate(lines):
-        if _words(line) in _DATASET_HEADERS:
-            header, start = _words(line), index + 1
-            break
-    if header is None:
+    """The entry of the exact data set `name`, judged over the whole reply. The data set is
+    "online" only when the reply's non-blank lines are exactly two: a known data set header,
+    then one row that fills every header column, names `name` (bare or quoted) and has a
+    volume serial in the volume column. Any other reply is not a confirmation: within that
+    same two-line shape, a row of a non-serial volume word and the name (as a migrated entry
+    is shown) or a full row on a non-serial volume is "not_online"; everything else is
+    "unknown". Nothing is skipped: a line before, between or after makes the reply "unknown".
+    The lines are the data-connection text only; ftplib reads the FTP status replies (125,
+    250) on the control connection, so they never reach this parser."""
+    content = [line for line in lines if line.strip()]
+    if len(content) != 2:
         return UNKNOWN_ENTRY
-    found: list[DatasetAttributes] = []
-    for line in lines[start:]:
-        tokens = line.split()
-        if len(tokens) < 2 or tokens[-1].strip("'").upper() != name:
-            continue
-        if len(tokens) == 2:
-            shown = _location(tokens[0])
-            found.append(DatasetAttributes(location="not_online" if shown == "not_online" else "unknown"))
-        elif len(tokens) == len(header):
-            column = dict(zip(header, tokens, strict=True))
-            found.append(
-                DatasetAttributes(
-                    location=_location(column["VOLUME"]),
-                    recfm=column["RECFM"],
-                    lrecl=_int_field(column["LRECL"]),
-                    blksize=_int_field(column["BLKSZ"]),
-                    dsorg=column["DSORG"],
-                )
-            )
-        else:
-            return UNKNOWN_ENTRY
-    return found[0] if len(found) == 1 else UNKNOWN_ENTRY
+    header = _words(content[0])
+    if header not in _DATASET_HEADERS:
+        return UNKNOWN_ENTRY
+    tokens = content[1].split()
+    if len(tokens) < 2 or tokens[-1].strip("'").upper() != name:
+        return UNKNOWN_ENTRY
+    if len(tokens) == 2:
+        return DatasetAttributes(location="not_online" if _location(tokens[0]) == "not_online" else "unknown")
+    if len(tokens) != len(header):
+        return UNKNOWN_ENTRY
+    column = dict(zip(header, tokens, strict=True))
+    return DatasetAttributes(
+        location=_location(column["VOLUME"]),
+        recfm=column["RECFM"],
+        lrecl=_int_field(column["LRECL"]),
+        blksize=_int_field(column["BLKSZ"]),
+        dsorg=column["DSORG"],
+    )
 
 
 class _LineCeiling(Exception):

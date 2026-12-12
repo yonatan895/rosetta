@@ -730,9 +730,11 @@ above with no open point remaining. The maintainer accepted this record on
      RECFM` documents), logical record length and block size (integers),
      organisation (`PS`, `PO`, `PO-E`, `HFS`) and location; anything else
      is `unknown`. The read fails closed: `RETR` is sent only when the entry
-     confirms the data set on disk (one full row for the exact name under a
-     known header, whose volume is a volume serial). Any other entry (no
-     serial, a row that does not fit, zero or several rows, no header) is
+     confirms the data set on disk: the whole reply, blank lines aside, is
+     exactly one known header and then one row that fills its columns, names
+     the exact data set and has a volume serial. Any other reply (no serial, a
+     row that does not fit, any other line before, between or after, no
+     header; the member listing uses the same rule for its library) is
      refused `not_online`, and a known undefined record format `not_text`,
      both before any `RETR`; other attributes may stay `unknown` on a
      confirmed entry. A lookup that fails at the FTP level is that command's

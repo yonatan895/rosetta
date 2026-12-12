@@ -3653,7 +3653,7 @@ def test_member_list_any_listing_text_gives_grammar_bound_rows_and_no_exception(
     LIB_ENTRY,
     [DS_HEADER_UNIT, "CPDLB1 3390   2026/11/11  1    2  FB      80  3120  PO  USER.JCL"],
     [DS_HEADER, "CPDLB1 2026/11/11      1         2  FB      80  3120  PO  'USER.JCL'"],
-    [DS_HEADER, "CPDLB1 2026/11/11      1         2  VB     255  3120  PS  USER.JCLX", *LIB_ENTRY[1:]],
+    ["", DS_HEADER, "   ", *LIB_ENTRY[1:], ""],  # blank lines are not lines of the reply
 ])
 def test_data_set_entry_is_read_by_its_header_columns(entry: list[str]) -> None:
     reply, _ = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
@@ -3705,6 +3705,17 @@ _NOT_ONLINE_RESULT = {"content": [{"type": "text", "text": (
     [DS_HEADER, "VOLUMEX7 2026/11/11  1  2  FB  80  3120  PO  USER.JCL"],
     [DS_HEADER, "cpdlb1 2026/11/11  1  2  FB  80  3120  PO  USER.JCL"],
     [DS_HEADER, "**NONE** 2026/11/11  1  2  FB  80  3120  PO  USER.JCL"],
+    # The whole reply is judged: nothing before the header, between, or after the one row.
+    ["Migrated                                                 USER.JCL", DS_HEADER, *LIB_ENTRY[1:]],
+    ["Volume Unit Referred Ext Used Recfm Lrecl BlkSz Dsorg Dsname Extra", "MIGRAT  USER.JCL", DS_HEADER,
+     *LIB_ENTRY[1:]],
+    ["a status line", DS_HEADER, *LIB_ENTRY[1:]],
+    [DS_HEADER, *LIB_ENTRY[1:], "Migrated                                                 USER.JCL (recall pending)"],
+    [DS_HEADER, *LIB_ENTRY[1:], "CPDLB1 2026/11/11      1         2  VB     255  3120  PS  USER.JCLX"],
+    [DS_HEADER, *LIB_ENTRY[1:], DS_HEADER],
+    [DS_HEADER, DS_HEADER, *LIB_ENTRY[1:]],
+    [DS_HEADER, *LIB_ENTRY[1:], "end of listing"],
+    [DS_HEADER, *LIB_ENTRY[1:], "  continued"],
     # More lines than one exact name's entry can hold.
     [DS_HEADER, *(f"CPDLB1 2026/11/11  1  2  FB  80  3120  PO  USER.JCL{i}" for i in range(70)), *LIB_ENTRY[1:]],
 ])
@@ -3731,35 +3742,47 @@ def test_dataset_read_with_attributes_failed_lookup_is_the_commands_own_error_an
     assert not any(cmd.startswith("RETR") for cmd in fakes[0].commands)
 
 
-_ENTRY_HEADERS = {tuple(DS_HEADER.split()), tuple(DS_HEADER_UNIT.split())}
-
-
 def _confirmed_on_disk_and_text(lines: list[str], name: str) -> bool:
-    """Independent oracle: the first known header, then exactly one row naming `name`; that row
-    fills every column, its volume is a volume serial (not a placeholder), its format not U."""
-    for index, line in enumerate(lines):
-        if tuple(line.upper().split()) in {tuple(h.upper() for h in header) for header in _ENTRY_HEADERS}:
-            width = len(line.split())
-            rows = [row.split() for row in lines[index + 1:]
-                    if len(row.split()) >= 2 and row.split()[-1].strip("'").upper() == name]
-            if len(lines) > 64 or len(rows) != 1 or len(rows[0]) != width:
-                return False
-            volume, recfm = rows[0][0], rows[0][-5]
-            return (re.fullmatch(r"[A-Z0-9#$@]{1,6}", volume) is not None
-                    and volume not in ("MIGRAT", "ARCIVE") and recfm not in ("U", "UA", "UM"))
-    return False
+    """Independent oracle over the whole reply: exactly two non-blank lines, the first one of the
+    two documented header spellings (any case), the second one row with one field per header
+    word, the last naming `name`, the first a volume serial that is not a placeholder, and a
+    record format that is not undefined. Shares no code with the parser."""
+    content = [line for line in lines if line.strip() != ""]
+    if len(content) != 2:
+        return False
+    header = content[0].upper().split()
+    if header not in ([word.upper() for word in DS_HEADER.split()], [word.upper() for word in DS_HEADER_UNIT.split()]):
+        return False
+    row = content[1].split()
+    if len(row) != len(header) or row[len(row) - 1].strip("'").upper() != name:
+        return False
+    volume, recfm = row[0], row[header.index("RECFM")]
+    serial = 1 <= len(volume) <= 6 and all(ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#$@" for ch in volume)
+    return serial and volume not in ("MIGRAT", "ARCIVE") and recfm not in ("U", "UA", "UM")
 
 
-@props.property_settings(max_examples=300)
-@given(st.lists(st.one_of(
+_ENTRY_LINES = st.one_of(
     st.text(max_size=70),
-    st.sampled_from([DS_HEADER, DS_HEADER_UNIT, STATS_HEADER, *LIB_ENTRY[1:],
+    st.sampled_from(["", "   ", DS_HEADER, DS_HEADER_UNIT, DS_HEADER.lower(), STATS_HEADER, *LIB_ENTRY[1:],
                      "CPDLB1 3390   2026/11/11  1    2  FB      80  3120  PO  USER.JCL",
                      "CPDLB1 2026/11/11      1         2  U    32760 32760  PO  USER.JCL",
                      "Migrated                                                 USER.JCL",
                      "MIGRAT 2026/11/11      1         2  FB      80  3120  PO  USER.JCL",
                      "MIGRAT  free text USER.JCL", "CPDLB1 USER.JCL", "cpdlb1 2026/11/11 1 2 FB 80 3120 PO 'user.jcl'",
-                     "CPDLB1 2026/11/11  1  FB  80  3120  PO  USER.JCL"])), max_size=8))
+                     "CPDLB1 2026/11/11  1  FB  80  3120  PO  USER.JCL",
+                     "CPDLB1 2026/11/11      1         2  FB      80  3120  PO  USER.OTHER"]))
+_ENTRY_REPLIES = st.one_of(
+    st.lists(_ENTRY_LINES, max_size=8),
+    # A well-formed entry with arbitrary lines before, between and after it.
+    st.tuples(st.lists(_ENTRY_LINES, max_size=3), st.sampled_from([DS_HEADER, DS_HEADER_UNIT]),
+              st.lists(_ENTRY_LINES, max_size=3),
+              st.sampled_from([*LIB_ENTRY[1:], "CPDLB1 3390   2026/11/11  1    2  FB      80  3120  PO  USER.JCL"]),
+              st.lists(_ENTRY_LINES, max_size=3)).map(
+        lambda parts: [*parts[0], parts[1], *parts[2], parts[3], *parts[4]]))
+
+
+@props.property_settings(max_examples=500)
+@given(_ENTRY_REPLIES)
 def test_dataset_read_with_attributes_issues_retr_only_for_an_entry_confirmed_on_disk(lines: list[str]) -> None:
     reply, fakes = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
                                 lists={"'USER.JCL'": lines}, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
