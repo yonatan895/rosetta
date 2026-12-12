@@ -599,42 +599,52 @@ decision 1); rendered chart output stays out of git.
 
 ### The count that withdrew the pilot (2026-12-12)
 
-One deploy of one release to one namespace, after `airgap:load` and
-`airgap:validate`, with no failure. The left column is
-`scripts/airgap/deploy.sh` on main; the right is D3 and D6's flow, steps 4
-to 9. N is the number of objects a release or a switched-off key drops:
-prune is off (D3), so each is deleted by name.
+The same work on both sides: one deploy of one release to one namespace,
+from after `airgap:load` and `airgap:validate` up to and including the
+smoke, with no failure. The left column is `scripts/airgap/deploy.sh` on
+main, then `airgap:smoke`, which `deploy.sh` names as the next task; the
+right is D3 and D6's flow, steps 4 to 9, whose step 8 runs the smoke. N is
+the number of objects a release or a switched-off key drops: prune is off
+(D3), so each is deleted by name.
 
-| | Today (`airgap:deploy`) | This record's D6 flow |
+| | Today (`airgap:deploy`, `airgap:smoke`) | This record's D6 flow |
 |---|---|---|
 | Commands that write to the cluster | 1 | 4 + N |
-| State records written or read | 3 | 7 |
+| State records written or read | 4 | 7 |
 | Files the operator edits or carries | 1 | 4 |
-| Points where a person must decide | 1 | 8 + N |
+| Points where a person must decide | 2 | 9 + N |
 | Places one value is written twice | 1 | 3 |
 
 - *Commands:* today `airgap:deploy` makes every write (namespace, Route
   removal, both `helm upgrade` statements, legacy cleanup, Pipe and
   prompts); D6 has the apply (step 6, with D3's Route removal), two syncs
   (step 7), the verify task with O6's post-apply writes (step 8), and one
-  delete per object offered for pruning (D3).
-- *State records* (stored records a step reads to decide or writes to say
-  what ran; `airgap.env` and working files in `dist/` are not counted on
-  either side): today the packed MANIFEST, the Helm release records and,
-  for a gap release, the promotion marker; D6 keeps those three (step 4
-  runs O6's bundle checks, and the two-writer refusal reads the Helm
-  records) and adds the committed manifests at the merged fork commit
-  (step 6), the live Application specs (steps 6 and 8), the Applications'
-  status that the controller writes (synced revision, objects to prune;
-  step 8 and D3) and the `gap/records/` entry (step 9).
+  delete per object offered for pruning (D3); the smoke only reads
+  (`exec` into the agent).
+- *State records* (records that a step reads to decide whether this release
+  may be deployed, or writes to say which release is or was deployed,
+  wherever they are stored; working files such as renders, values and
+  inventories are out because each run writes them afresh and reads them
+  back only within itself, and live workload objects are out on both sides
+  because they are the deployment, not a record of it): today the packed
+  MANIFEST, the Helm release records, for a gap release the promotion
+  marker, and the Qdrant publication record that `check_stored_layout`
+  reads; D6 keeps those four (step 4 runs O6's pre-apply checks, and the
+  two-writer refusal reads the Helm records) and adds the committed
+  manifests at the merged fork commit (step 6), the two Applications,
+  counted once as Helm's release records are (spec written in step 6,
+  status written by the controller, both read in step 8 and by D3), and
+  the `gap/records/` entry (step 9).
 - *Files:* today `airgap.env`; D6 adds the two Application manifests carried
   to the merge request (step 5) and the record carried to `gap/records/`
   (step 9), since the bastion pushes nothing.
 - *Decisions* (a step that waits until a person starts or approves it):
-  today starting `airgap:deploy`; D6 has prepare (step 4), the merge
-  request's author and its reviewer (step 5), the apply (step 6), each of the
-  two syncs, the second after Qdrant's rollout (step 7), verify (step 8),
-  the record (step 9), and each object offered for pruning.
+  today starting `airgap:deploy` and starting `airgap:smoke`; D6 has
+  prepare (step 4), the merge request's author and its reviewer (step 5),
+  the apply (step 6), each of the two syncs, the second after Qdrant's
+  rollout (step 7), verify with the smoke (step 8), the record's merge
+  request and the named approver's approval that every merge request under
+  `gap/records/` needs (step 9), and each object offered for pruning.
 - *Values written twice* (a value a person or the prepare step writes again
   where a check must find it equal to its source; copies made by bootstrap,
   load or apply, and hashes, are not counted): today the release identity
@@ -646,9 +656,12 @@ prune is off (D3), so each is deleted by name.
 
 Argo CD would replace the two `helm upgrade` statements of `deploy.sh`
 only: validation, image loading, Secrets and every day-2 task stay on the
-bastion (D7, D8). A variant in which the bastion applies the Applications
-directly ties the count, but needs a second form of each check that reads
-Helm's release records or ownership metadata: `scripts/airgap/prove.sh`
+bastion (D7, D8). A variant without step 5's commit and merge request, D2
+and D3 unchanged, still has 4 + N commands and 7 + N decisions (6 + N if
+prepare and apply become one task); reaching today's figures would also
+need automatic sync in one step and pruning, which reverses D2 and D3.
+Either form needs a second form of each check that reads Helm's release
+records or ownership metadata: `scripts/airgap/prove.sh`
 with `check_agent_rollout.py`, `check_app_ownership.py`, and the
 fresh-install checks `check_stored_layout` (`common.sh`) and
 `check_qdrant_volume_sizes` (`preflight.sh`). This record is revisited
