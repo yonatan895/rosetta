@@ -2,7 +2,11 @@
 
 `MockFTPSession` duck-types the ftplib surface `bridge.py` uses over a fixture
 tree built by scripts/init_mock_zos.py (datasets/, uss/, jobs/jobs.json,
-jobs/spool/). Unknown paths raise 550 like the wire; no write method exists."""
+jobs/spool/). Unknown paths raise 550 like the wire; no write method exists.
+Outside JES mode, `LIST` answers in the documented DIR listing forms (a data set
+entry; a member directory with statistics, or in load-library form) from a
+library's `_meta.json`. `MockDirectory` implements the bridge's directory
+interface directly, without FTP."""
 
 from __future__ import annotations
 
@@ -13,6 +17,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from mainframe_rag.mcp.bridge import FTPConfig
+from mainframe_rag.mcp.directory import DatasetAttributes, MemberListing, SourceNotFound
 
 _CHUNK = 8192
 
@@ -90,7 +95,9 @@ class MockFTPSession:
     def retrlines(self, cmd: str, callback) -> str:
         self.commands.append(cmd)
         if not self._jes_mode:
-            raise ftplib.error_perm("550 Not in JES mode")
+            for line in self._mvs_listing(cmd.partition(" ")[2].strip()):
+                callback(line)
+            return "226 done"
         _, _, arg = cmd.partition(" ")
         target_job_id = arg.strip().upper()
         callback("JOBNAME  JOBID    OWNER    STATUS CLASS")  # JESINTERFACELEVEL=2
@@ -120,6 +127,44 @@ class MockFTPSession:
 
     def _datasets(self) -> Path:
         return self._root / "datasets"
+
+    def _meta(self, name: str) -> dict[str, Any]:
+        path = self._datasets() / name / "_meta.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+    def _mvs_listing(self, arg: str) -> list[str]:
+        """DIR forms: `'NAME'` lists the data set's entry; `'LIB(PFX*)'` its member directory."""
+        quoted = arg.startswith("'") and arg.endswith("'")
+        name, _, pattern = arg.strip("'").partition("(")
+        name = name.upper()
+        target = self._datasets() / name
+        if not quoted or not target.exists():
+            raise ftplib.error_perm("550 No data sets found")
+        meta = self._meta(name) if target.is_dir() else {}
+        if not pattern:
+            header = "Volume Referred      Ext      Used Recfm Lrecl BlkSz Dsorg Dsname"
+            if meta.get("migrated"):
+                return [header, f"Migrated                                                 {name}"]
+            return [header, (f"{meta.get('volume', 'MOCK01')} 2026/03/01      1         1  "
+                             f"{meta.get('recfm', 'FB'):<4} {meta.get('lrecl', 80):>5} "
+                             f"{meta.get('blksize', 27920):>5}  {meta.get('dsorg', 'PS'):<4} {name}")]
+        prefix = pattern.removesuffix(")").removesuffix("*").upper()
+        members = sorted(p.name.removesuffix(".jcl") for p in target.iterdir()
+                         if p.is_file() and p.name != "_meta.json")
+        members = [m for m in members if m.startswith(prefix)]
+        if not members:
+            raise ftplib.error_perm("550 No members found")
+        if meta.get("form") == "load":
+            rows = [f"{m:<8}  000008 00010F          01 FO             RN RU            31    ANY"
+                    for m in members]
+            return [" Name      Size   TTR   Alias-of AC --------- Attributes --------- Amode Rmode", *rows]
+        stats = meta.get("members", {})
+        rows = []
+        for m in members:
+            s = stats.get(m)
+            rows.append(m if s is None else (
+                f"{m:<8}  01.01 {s['created']} {s['changed']} {s['lines']:>5} {s['lines']:>5}     0 MOCKUSR"))
+        return ["Name     VV.MM    Created       Changed     Size  Init   Mod   Id", *rows]
 
     def _read_bytes(self, arg: str) -> bytes:
         if self._jes_mode and "." in arg and "/" not in arg:
@@ -198,6 +243,32 @@ class MockFTPSession:
                         return target.read_bytes()
                 raise ftplib.error_perm("550 Spool file not found")
         raise ftplib.error_perm("550 Job not found")
+
+
+class MockDirectory:
+    """The bridge's directory interface over fixed answers, with no FTP: proves a second
+    backend needs nothing above the interface changed. Records each call."""
+
+    def __init__(
+        self,
+        listings: dict[str, MemberListing] | None = None,
+        datasets: dict[str, DatasetAttributes] | None = None,
+    ) -> None:
+        self._listings = dict(listings or {})
+        self._datasets = dict(datasets or {})
+        self.calls: list[tuple[str, ...] | tuple[str, str, str | None]] = []
+
+    def list_members(self, library: str, prefix: str | None) -> MemberListing:
+        self.calls.append(("list_members", library, prefix))
+        if library not in self._listings:
+            raise SourceNotFound("no such library")
+        return self._listings[library]
+
+    def describe_dataset(self, name: str) -> DatasetAttributes:
+        self.calls.append(("describe_dataset", name))
+        if name not in self._datasets:
+            raise SourceNotFound("no such data set")
+        return self._datasets[name]
 
 
 def mock_session_factory(root: str | Path) -> Callable[[FTPConfig], MockFTPSession]:

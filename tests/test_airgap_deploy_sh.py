@@ -3348,6 +3348,39 @@ def test_equal_sizes_in_another_unit_pass(tree):
     assert r.returncode == 0, r.stderr
 
 
+def _without_release_only_fields(rendered: str) -> list:
+    """The Qdrant render less what only the deploy's render sets (image, storage classes, pull
+    secret) and the chart's random API keys, which differ between any two renders."""
+    import yaml
+
+    def strip(node):
+        if isinstance(node, dict):
+            return {k: strip(v) for k, v in node.items()
+                    if k not in ("image", "imagePullSecrets", "storageClassName", "checksum/secret")}
+        return [strip(v) for v in node] if isinstance(node, list) else node
+
+    return [strip(d) for d in yaml.safe_load_all(rendered) if d and d.get("kind") != "Secret"]
+
+
+def test_the_size_check_renders_what_the_deploy_applies(tree):
+    """One list of chart overrides: with every override input set, the volume size check's
+    render equals the deploy's, except the fields only the deploy's render sets."""
+    vals = tree[0] / "extra.yaml"
+    vals.write_text("replicaCount: 1\n")
+    # The resource keys only: the size keys would hide QDRANT_STORAGE_SIZE, which they win over.
+    resources = {k: v for k, v in QDRANT_SIZING.items() if not k.endswith("_SIZE")}
+    r = _run(tree, ("CI_REHEARSAL", "1"), ("QDRANT_STORAGE_SIZE", "7Gi"), *resources.items(),
+             ("QDRANT_EXTRA_VALUES", str(vals)), ("PULL_SECRET", "ghcr-pull"))
+    assert r.returncode == 0, r.stderr
+    probe = (tree[0] / "dist" / "qdrant-size-probe.yaml").read_text()
+    applied = (tree[0] / "dist" / "qdrant-rendered.yaml").read_text()
+    sts = _qdrant_statefulset(applied)
+    assert sts["spec"]["replicas"] == 1, "the extra values file reached the render"
+    assert _sizing_projection(applied)["claims"] == {"qdrant-storage": "7Gi", "qdrant-snapshots": "7Gi"}
+    assert sts["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"] == {"cpu": "3", "memory": "7Gi"}
+    assert _without_release_only_fields(probe) == _without_release_only_fields(applied)
+
+
 def test_an_unreadable_statefulset_is_refused(tree):
     r = _run(tree, ("LIVE_STS_FAIL", "1"))
     assert r.returncode != 0
@@ -4721,9 +4754,9 @@ def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tr
     ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
      "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
     ({"TOOL_RESEARCH_TOOLS": "zq_write"},
-     ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log "
-      "(ADR-0017 D3); tool names are not shown")),
-    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+     ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log, "
+      "member_list (ADR-0017 D3); tool names are not shown")),
+    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true"),
     # What an operator of the read-only selection must add: the refusal names the key and the Secret's data key.
     ({"TOOL_RESEARCH_PIPE_SECRET": ""},
      ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers a tool-research request "
@@ -4923,9 +4956,9 @@ def test_the_manuals_search_alone_deploys_with_zos_reads_off_and_the_next_deploy
     ({"TOOL_RESEARCH_PIPE_SECRET": ""}, "TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET"),
     ({"TOOL_RESEARCH_AUDIT_SECRET": ""},
      "TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while ZOS_READ_ENABLED=false"),
-    ({"TOOL_RESEARCH_TOOLS": "dataset_read"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+    ({"TOOL_RESEARCH_TOOLS": "dataset_read"}, "TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true"),
     ({"TOOL_RESEARCH_TOOLS": "manuals_search,dataset_read"},
-     "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+     "TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true"),
 ])
 def test_an_unusable_entry_secret_refuses_before_any_mutation_without_showing_it(tree, env, message):
     """With z/OS reads off: the entry's Secret is checked like the read's Pipe secret, and the

@@ -94,6 +94,8 @@ def test_call_tool_failures_raise_stable_errors_and_never_echo_upstream_text() -
         ("tls_error: self-signed cert cn=internal", "tls_error", "cn=internal"),
         ("timeout: 10.0.0.5:21 hung", "timeout", "10.0.0.5"),
         ("jes_unavailable: SITE JES detail", "jes_unavailable", "SITE JES detail"),
+        ("not_text: SYS1.LINKLIB is a load library", "not_text", "SYS1.LINKLIB"),
+        ("not_online: USER.OLD migrated to ML2", "not_online", "ML2"),
         ("RAW STACK TRACE SECRET=xyz987", "tool_error", "RAW STACK TRACE"),
     ):
         def is_error(_request: httpx2.Request, body_text: str = raw_text) -> httpx2.Response:
@@ -310,10 +312,37 @@ def test_allowlist_is_the_bridge_registry_and_read_only() -> None:
     from mainframe_rag.agent.zowe_mcp import ALLOWLIST
     from mainframe_rag.mcp.server import TOOL_SCHEMAS
 
-    assert tuple(sorted(ALLOWLIST)) == tuple(sorted(TOOL_SCHEMAS))
-    assert all(re.fullmatch(r"[a-z_]+_(read|status)", name) for name in ALLOWLIST)
+    assert tuple(sorted(ALLOWLIST)) == tuple(sorted(TOOL_SCHEMAS)) == tuple(sorted(_FIVE))
+    # Each name reads, states or lists (the member listing, ADR-0012 D2 as proposed).
+    assert all(re.fullmatch(r"[a-z_]+_(read|status|list)", name) for name in ALLOWLIST)
     forbidden = re.compile(r"submit|write|put|delete|cancel|purge|hold|release|console|tso|command|issue|exec|spl|search")
     assert not [name for name in ALLOWLIST if forbidden.search(name)]
+
+
+_FIVE = ["dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list"]
+
+
+@pytest.mark.parametrize(("registered", "warning"), [
+    (["dataset_read"], None),
+    (_FIVE[:4], None),
+    (_FIVE, None),
+    (["dataset_read", "member_list"], None),
+    ([*_FIVE, "dataset_write"], "bridge registers non-allowlisted tools: ['dataset_write']"),
+    ([], "bridge registered zero tools"),
+])
+def test_the_start_up_check_accepts_the_closed_set_or_any_part_of_it_and_reports_any_other_tool(
+    registered, warning,
+) -> None:
+    """A bridge that registers the four reads, the listing too, or fewer, starts the agent with no
+    warning; a tool outside the closed set is reported (and never called: the client refuses any
+    name off its list before any request, test_call_tool_rejects_off_allowlist_without_http)."""
+
+    def bridge(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {
+            "tools": [{"name": name} for name in registered]}})
+
+    client = HttpZoweMCP(_settings(), client=httpx2.Client(transport=_transport(bridge)))
+    assert probe_zowe_mcp(client) == warning
 
 
 def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None:
@@ -469,6 +498,45 @@ def test_tool_research_catalogue_is_set_by_the_real_lifespan(
     assert all("127.0.0.1" not in line and "dataset_read" not in line for line in lines)
 
 
+@pytest.mark.parametrize(("registered", "listed", "catalogue", "unreachable"), [
+    (["dataset_read"], "dataset_read", ("dataset_read",), 0),
+    (_FIVE, "dataset_read", ("dataset_read",), 0),
+    (_FIVE, "dataset_read,member_list", ("dataset_read", "member_list"), 0),
+    (["dataset_read"], "dataset_read,member_list", (), 0),
+    (["dataset_read", "member_list", "dataset_write"], "dataset_read", ("dataset_read",), 1),
+])
+def test_the_agent_starts_against_a_bridge_with_or_without_the_listing(
+    monkeypatch, capsys, registered, listed, catalogue, unreachable,
+) -> None:
+    """Every combination of the bridge's registry and the stage's list starts the agent: a bridge
+    that registers member_list beside the reads is not reported, whether or not the stage lists
+    it; a listed tool the bridge does not register empties the catalogue, stated by the count-only
+    line (tools=0); a tool outside the closed set is still reported at start-up."""
+    from fastapi.testclient import TestClient
+
+    from mainframe_rag.agent import app as app_mod
+    from mainframe_rag.agent import zowe_mcp as zowe_mod
+
+    monkeypatch.setattr(zowe_mod.HttpZoweMCP, "list_tools", lambda self: list(registered))
+    for key, value in {
+        "QDRANT_URL": "http://localhost:6333", "EMBED_MODE": "hash", "ALLOW_HASH_MODE": "true",
+        "LLM_BASE_URL": "http://llm.internal/v1", "LLM_MODEL_REASONING": "test-reasoning-model",
+        "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": "http://127.0.0.1:9",
+        "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": listed, "REQUEST_DEADLINE_S": "270",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("stale",))
+    with TestClient(app_mod.app) as client:
+        assert client.get("/healthz").status_code == 503  # listening; only Qdrant is absent
+        assert app_mod.tool_catalogue == catalogue
+    err = capsys.readouterr().err.splitlines()
+    # Counted as the Open WebUI acceptance counts it for its zos-agent-env verdict.
+    counted = sum('"zowe_mcp_unreachable"' in line for line in err)
+    assert counted == unreachable
+    (line,) = [json.loads(x[x.index("{"):]) for x in err if '"tool_research_catalogue"' in x]
+    assert (line["tools"], line["listed"]) == (len(catalogue), len(listed.split(",")))
+
+
 def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypatch) -> None:
     # ADR-0012 D6.
     from types import SimpleNamespace
@@ -590,6 +658,8 @@ def test_docs_read_with_a_job_id_plans_the_dataset_only() -> None:
         ("logon_failed", "unavailable"),
         ("tls_error", "unavailable"),
         ("jes_unavailable", "unavailable"),
+        ("not_text", "denied"),
+        ("not_online", "unavailable"),
         ("unauthorized", "unavailable"),
         ("tool_error", "unavailable"),
         ("upstream_error", "unavailable"),
@@ -606,6 +676,57 @@ def test_every_client_code_maps_to_an_adr_outcome_with_fixed_text(code, outcome)
     assert notice.startswith("z/OS read of USER.TEST.DATA not used, acquired_at ")
     assert f"outcome: {outcome} ({code}): " in notice
     assert "secret-detail" not in notice and live_state.ZOS_OBSERVATION_MARKER not in notice
+
+
+@pytest.mark.parametrize(
+    ("target", "attributes", "code", "outcome", "message"),
+    [
+        ("USER.LOADLIB(IEFBR14)", True, "not_text", "denied", "the data set is not text, so it was not read"),
+        ("USER.OLDJCL(OLDCARD)", True, "not_online", "unavailable",
+         "the data set is not on disk, so it was not read or recalled"),
+        ("USER.LOADLIB(IEFBR14)", False, None, "complete", None),
+        ("USER.OLDJCL(OLDCARD)", False, None, "complete", None),
+    ],
+)
+def test_the_bridges_attribute_refusals_reach_the_answer_as_fixed_outcomes(
+    tmp_path, target, attributes, code, outcome, message
+) -> None:
+    # Producer to consumer: the real bridge over the mock tree, the real HTTP client, the real
+    # observation. With MCP_DATASET_ATTRIBUTES off the same reads go ahead as before.
+    from scripts.init_mock_zos import build_mock_tree
+
+    from mainframe_rag.mcp import bridge, server
+    from mainframe_rag.mcp.mock import mock_session_factory
+
+    build_mock_tree(tmp_path)
+    config = bridge.FTPConfig(
+        host="zos.mock.invalid", user="u", password="p", transport_mode="plain", plain_ftp_accepted=True,
+        library_allowlist=bridge.parse_library_allowlist("USER.LOADLIB,USER.OLDJCL"),
+        enabled_tools=bridge.parse_enabled_tools("dataset_read"), dataset_attributes=attributes)
+    connect = mock_session_factory(tmp_path)
+    sessions: list = []
+
+    def counting_connect(cfg):
+        sessions.append(connect(cfg))
+        return sessions[-1]
+
+    def bridge_endpoint(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=server.handle_request(json.loads(request.content), config, counting_connect))
+
+    client = HttpZoweMCP(_settings(), client=httpx2.Client(transport=_transport(bridge_endpoint)))
+    obs = live_state.observe_docs_question(_settings(), client, "req-1", f"Read {target}")
+    client.close()
+    assert obs is not None and (obs.outcome, obs.code) == (outcome, code)
+    library = target.split("(")[0]
+    if code is None:
+        assert obs.has_content and sessions[-1].commands[:1] != [f"LIST '{library}'"]
+        return
+    assert sessions[-1].commands == [f"LIST '{library}'", "QUIT"]  # refused before any RETR
+    assert (obs.body, obs.has_content) == ("", False)
+    assert obs.fields()["outcome"] == outcome and obs.fields()["code"] == code
+    assert obs.notice() == (
+        f"z/OS read of {target} not used, acquired_at {obs.acquired_at}, outcome: {outcome} ({code}): "
+        f"{message}. This answer uses the manuals only.")
 
 
 def test_unknown_and_unconfigured_failures_read_as_unavailable() -> None:

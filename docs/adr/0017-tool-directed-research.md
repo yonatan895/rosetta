@@ -36,6 +36,9 @@
   decision of this record changes.
   **Proposed amendment (pending the maintainer):** "Amendment: site search
   templates offered to the agent" at the end of this record (S13).
+  **Proposed amendment (pending the maintainer):** "Proposed amendment: the
+  member listing in the z/OS catalogue" at the end of this record; D3
+  stands as written until he accepts it.
   **Amended 2026-12-08 (maintainer):** D4's entry is the mode's own
   Pipe-held secret, not the z/OS read's, and that secret admits a read made
   in the mode; it is marked "Decided 2026-12-08" in D4. The build's
@@ -1329,3 +1332,35 @@ that caps rows per kind (rejected for now: the template's own pipeline can do it
 | X32 | This record, status note of 2026-12-10, and D3's row for the Splunk template search | "`splunk_search`: four fixed SMF templates through the Splunk gateway" | **Amended**: the fixed templates, and the site templates an operator marked. The row is otherwise confirmed: the model supplies a template name and typed parameters |
 | X33 | ADR-0015, status note of 2026-12-10 | "It is served only the four fixed SMF templates" | **Amended**: also the operator templates marked for it, each under D2, D3 and D9 unchanged |
 | X34 | This record, D3 | "Tool descriptions shown to the model are repository text or operator configuration, never source output." | **Confirmed** and relied on, with bounds added |
+
+
+## Proposed amendment: the member listing in the z/OS catalogue
+
+- **Status:** proposed 2026-12-12, pending the maintainer; decided in
+  [ADR-0012](0012-zos-dataset-read-pilot.md)'s "Amendment (proposed
+  2026-12-12)". The bridge operation is built and off; the stage offers it
+  only while `TOOL_RESEARCH_TOOLS` lists it (default empty).
+- **Declared for this stage (proposed):** `member_list` is a z/OS tool of D3's
+  table. Arguments exactly `{"library": <exact library name, no member>}` and
+  optionally `"prefix"` (1 to 8 member characters); anything else is
+  `invalid_arguments` with no call. Its target is `<LIBRARY>(<PREFIX>*)`, and
+  the bridge receives exactly the model's library and prefix. A listing is a
+  z/OS call of D2's ceilings, with no new ceiling. The agent keeps the first
+  `TOOL_RESEARCH_LISTING_ROWS` rows (default 50, 1..100, a measured site
+  tunable) that fit the planning head of an observation and states a cut list
+  as `truncated`. A name a listing shows is data: it is read only when the
+  planner asks for it by an ordinary `dataset_read`, which the bridge checks
+  against its own lists. The agent's closed bridge tool list is the bridge's
+  registry, so a bridge that registers the listing starts the agent whether or
+  not the stage lists it. D8 rows: `list_needed`, `list_refused`,
+  `list_wildcard`, `list_empty`, `list_cut`, `hostile_listing`.
+- **Sentence of D3 this amendment changes** (row 1, `dataset_read`, old,
+  then new):
+
+  | Today | Proposed |
+  |---|---|
+  | "The model is never shown the allowlist, and member listing stays excluded" | "The model is never shown the allowlist; a listing of the members of a library on the library list is allowed, as its own operation (`member_list`), once it is declared for this stage" |
+
+- **Confirmed:** the rejected alternative "showing the model the dataset
+  allowlist" stands: enumeration is confined to libraries the operator listed
+  whole, and the lists themselves are never shown.

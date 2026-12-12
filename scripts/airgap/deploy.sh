@@ -110,40 +110,17 @@ if [ "${OPENWEBUI_ROUTE_INCOMPATIBLE:-0}" = "1" ]; then
 fi
 
 echo "==> Helm: Qdrant from the vendored chart with PROD values"
-set -- -n "$NAMESPACE" \
-    -f charts/qdrant-openshift.values.yaml \
-    --set-string "image.repository=$INTERNAL_REGISTRY/qdrant/qdrant" \
-    --set-string "image.tag=$QDRANT_TAG" \
-    --set-string "persistence.storageClassName=$STORAGE_CLASS" \
-    --set-string "snapshotPersistence.storageClassName=$SNAPSHOT_STORAGE_CLASS"
-if [ -n "$QDRANT_STORAGE_SIZE" ]; then
-    set -- "$@" --set-string "persistence.size=$QDRANT_STORAGE_SIZE" \
-        --set-string "snapshotPersistence.size=$QDRANT_STORAGE_SIZE"
-fi
-# Site sizing keys (validated by validate_helm_inputs) win over
-# QDRANT_STORAGE_SIZE; unset keys add nothing.
-_sizing=$(python3 scripts/airgap/model_config.py --qdrant-sizing) || die "invalid Qdrant sizing"
-for _assignment in $_sizing; do
-    set -- "$@" --set-string "$_assignment"
-done
-unset _sizing _assignment
-if [ -n "$QDRANT_EXTRA_VALUES" ]; then
-    set -- "$@" -f "$QDRANT_EXTRA_VALUES"
-fi
-if [ -n "${PULL_SECRET:-}" ]; then
-    set -- "$@" --set-string "imagePullSecrets[0].name=$PULL_SECRET"
-else
-    # values.yaml ships a placeholder pull-secret name; without a real secret
-    # that placeholder must never reach the cluster (fail closed, not open).
-    set -- "$@" --set "imagePullSecrets=null"
-fi
-# Whatever the values files and flags produced, the Qdrant render must be
-# private and hardened (check_qdrant_render.py) before any apply.
-helm template "$QDRANT_RELEASE" "$CHART" -n "$NAMESPACE" "$@" > dist/qdrant-rendered.yaml ||
-    die "cannot render the Qdrant release for validation"
-python3 scripts/airgap/check_qdrant_render.py "$INTERNAL_REGISTRY/qdrant/qdrant:" "$QDRANT_RELEASE" < dist/qdrant-rendered.yaml ||
-    die "rendered Qdrant release refused (see above)"
-run helm upgrade -i "$QDRANT_RELEASE" "$CHART" "$@"
+# "$@" is the chart overrides (with_qdrant_overrides, preflight.sh). Whatever the values
+# files and flags produced, the Qdrant render must be private and hardened
+# (check_qdrant_render.py) before any apply.
+deploy_qdrant_release() {
+    helm template "$QDRANT_RELEASE" "$CHART" -n "$NAMESPACE" "$@" > dist/qdrant-rendered.yaml ||
+        die "cannot render the Qdrant release for validation"
+    python3 scripts/airgap/check_qdrant_render.py "$INTERNAL_REGISTRY/qdrant/qdrant:" "$QDRANT_RELEASE" < dist/qdrant-rendered.yaml ||
+        die "rendered Qdrant release refused (see above)"
+    run helm upgrade -i "$QDRANT_RELEASE" "$CHART" "$@"
+}
+with_qdrant_overrides release deploy_qdrant_release
 
 echo "==> Helm: mainframe-rag application release"
 run helm upgrade --install mainframe-rag charts/mainframe-rag \

@@ -32,7 +32,8 @@ EXAMPLE = Path("airgap.env.example")
 MODEL_CONFIG = Path("scripts/airgap/model_config.py")
 PACK = Path("scripts/airgap/pack.sh")
 GAP_RELEASE = Path("scripts/gap/release.py")
-DEPLOY = Path("scripts/airgap/deploy.sh")
+# The one function that lists the Qdrant chart overrides (with_qdrant_overrides).
+QDRANT_OVERRIDES = Path("scripts/airgap/preflight.sh")
 AIRGAP_TASKS = Path("taskfiles/airgap.yml")
 MAP_VALUES = Path("scripts/airgap/map_values.py")
 ROUTE_CA = Path("charts/mainframe-rag/ci/openwebui-route-ca.pem")
@@ -318,9 +319,9 @@ def chart_values(root: Path) -> list[str]:
                                 cwd=root, env=environment, capture_output=True, text=True, check=False)
         if sizing.returncode != 0:
             raise ValueError("model_config.py --qdrant-sizing refused the maximal input")
-    deploy = (root / DEPLOY).read_text(encoding="utf-8")
+    overrides = (root / QDRANT_OVERRIDES).read_text(encoding="utf-8")
     # --set and --set-string, with list indices (imagePullSecrets[0].name) and null forms.
-    qdrant = set(re.findall(r'--set(?:-string)? "?([A-Za-z][A-Za-z0-9_.\[\]]*)=', deploy))
+    qdrant = set(re.findall(r'--set(?:-string)? "?([A-Za-z][A-Za-z0-9_.\[\]]*)=', overrides))
     qdrant |= {line.split("=", 1)[0] for line in sizing.stdout.split()}
     return sorted([f"mainframe-rag:{path}" for path in app] + [f"qdrant:{path}" for path in qdrant])
 
@@ -416,7 +417,7 @@ def _owners(category: str, item: str) -> tuple[str, ...]:
     """The files that may hold a fixed refusal for an item that has no structural one."""
     scope, _name = _split(category, item)
     if category == "chart_values":
-        return (MAP_VALUES.as_posix(),) if scope == "mainframe-rag:" else (DEPLOY.as_posix(),)
+        return (MAP_VALUES.as_posix(),) if scope == "mainframe-rag:" else (QDRANT_OVERRIDES.as_posix(),)
     if category == "bundle_layout":
         return (*(f"scripts/airgap/{name}" for name in ("pack.sh", "bootstrap.sh", "load.sh", "common.sh")),
                 GAP_RELEASE.as_posix())

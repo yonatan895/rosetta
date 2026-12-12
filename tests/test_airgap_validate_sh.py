@@ -2779,6 +2779,11 @@ def test_validate_reports_the_zos_read_selection(tree):
     assert pinned.returncode == 0, pinned.stderr
     assert [line for line in pinned.stdout.splitlines() if "z/OS reads:" in line] == [
         line for line in on.stdout.splitlines() if "z/OS reads:" in line]
+    # The attributes key and the member listing (with a library list) are known and accepted.
+    listing = _zos_validate(tree, ZOS_READ_DATASET_ATTRIBUTES="true", ZOS_READ_LIBRARY_ALLOWLIST="TEAM.JCL",
+                            ZOS_READ_ENABLED_TOOLS="dataset_read,member_list")
+    assert listing.returncode == 0, listing.stderr
+    assert "tools dataset_read,member_list" in listing.stdout
 
 
 @pytest.mark.parametrize(("env", "message"), [
@@ -2796,6 +2801,10 @@ def test_validate_reports_the_zos_read_selection(tree):
     ({"ZOS_FTP_TRANSPORT_MODE": "ftps", "ZOS_FTP_CA_FILE": "/nonexistent/zq-site-ca.pem"},
      "ZOS_FTP_CA_FILE is unreadable"),
     ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_read"}, "ZOS_READ_ENABLED_TOOLS must be a subset"),
+    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list"},
+     "ZOS_READ_ENABLED_TOOLS names member_list but ZOS_READ_LIBRARY_ALLOWLIST is empty"),
+    ({"ZOS_READ_DATASET_ATTRIBUTES": "maybe"}, "ZOS_READ_DATASET_ATTRIBUTES must be true/false"),
+    ({"ZOS_READ_ENABLED": "false", "ZOS_READ_DATASET_ATTRIBUTES": "on"}, "ZOS_READ_DATASET_ATTRIBUTES must be true/false"),
     ({"ZOS_BRIDGE_NODES": "worker-a,zq-tools!"}, "ZOS_BRIDGE_NODES must hold node names, comma-separated"),
     ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET"),
     ({"ZOS_READ_PIPE_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
@@ -3195,9 +3204,9 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
     ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
      "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
     ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"},
-     ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log "
-      "(ADR-0017 D3); tool names are not shown")),
-    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+     ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log, "
+      "member_list (ADR-0017 D3); tool names are not shown")),
+    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true"),
     # What an operator of the read-only selection must add: validate names the key and the Secret's data key.
     ({"TOOL_RESEARCH_PIPE_SECRET": ""},
      ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers a tool-research request "

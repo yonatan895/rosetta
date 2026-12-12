@@ -4,6 +4,9 @@
   Amendment 2026-12-08 (maintainer's decision): this record stays proposed and
   is not on the delivery path; the delivery decisions in ADR-0009 do not
   depend on it.
+  Amendment 2026-12-12 (maintainer's decision): a reopening of the pilot was
+  considered and withdrawn the same day; this record stays proposed and off
+  the delivery path. The count under "Considered options" is the reason.
   Prerequisite pull requests are listed in D11. The coordinator's recommendation (central controller, one set of Applications
   per namespace, manual sync, prune off, pilot on a new namespace) was
   accepted in principle on 2026-11-25. Maintainer decisions 2026-11-25:
@@ -96,7 +99,10 @@
 - O5. `charts/mainframe-rag` uses only `app: <component>` labels and
   selectors, no `app.kubernetes.io/*` label, no `lookup`, no Helm hook, no
   `.Capabilities` and no Secret (no template holds `kind: Secret`). Three PVCs carry
-  `helm.sh/resource-policy: keep`. The Qdrant chart's only hooks are two
+  `helm.sh/resource-policy: keep`. *(Corrected 2026-12-12: main now has four
+  claims with it, the feedback, OpenObserve, Open WebUI and site evaluation
+  claims; the fourth came after this observation.)* The Qdrant chart's only
+  hooks are two
   `helm.sh/hook: test` objects.
 - O6. `deploy.sh` does more than apply. Before: bundle, chart and checkout
   checks, registry digests, Secret presence, ownership, Route exposure (it
@@ -219,9 +225,16 @@ source read for this record.
      pre-sync step keeps the Route removal (D6), and its post-sync step lists
      every object Argo CD reports as needing pruning; the operator deletes
      each by name. Later: prune may be chosen per sync, never automated, and
-     only after the three kept PVCs carry
-     `argocd.argoproj.io/sync-options: Prune=false,Delete=false` (Argo CD
-     ignores Helm's `resource-policy`).
+     only after the kept PVCs (four on main, O5) carry
+     `argocd.argoproj.io/sync-options: Prune=false,Delete=false`.
+     *(Corrected 2026-12-12: this said "the three kept PVCs" and gave as the
+     reason that Argo CD ignores Helm's `resource-policy`. Documented for
+     the release-3.1 line, read 2026-12-12: Argo CD supports
+     `helm.sh/resource-policy: keep` as equivalent to `Delete=false`
+     ([Helm][argo-3.1-helm]), which keeps an object when its Application is
+     deleted; the documentation names `Prune=false`, not `keep`, for an
+     object that must not be pruned ([sync options][argo-3.1-sync]). The
+     rule stands.)*
 4. **D4, no `lookup` in the Argo render; the Qdrant key Secret is
    pre-created.** Pre-creating the Secret alone is not enough (O1, O2): the
    chart would still render a Secret of that name. The Argo render therefore
@@ -584,6 +597,78 @@ decision 1); rendered chart output stays out of git.
 - **Ingest instead of restore for the pilot.** Rejected by the maintainer:
   the pilot should be a replica, and the restore rehearsal is owed anyway.
 
+### The count that withdrew the pilot (2026-12-12)
+
+The same work on both sides: one deploy of one release to one namespace,
+from after `airgap:load` and `airgap:validate` up to and including the
+smoke, with no failure. The left column is `scripts/airgap/deploy.sh` on
+main, then `airgap:smoke`, which `deploy.sh` names as the next task; the
+right is D3 and D6's flow, steps 4 to 9, whose step 8 runs the smoke. N is
+the number of objects a release or a switched-off key drops: prune is off
+(D3), so each is deleted by name.
+
+| | Today (`airgap:deploy`, `airgap:smoke`) | This record's D6 flow |
+|---|---|---|
+| Commands that write to the cluster | 1 | 4 + N |
+| State records written or read | 4 | 7 |
+| Files the operator edits or carries | 1 | 4 |
+| Points where a person must decide | 2 | 9 + N |
+| Places one value is written twice | 1 | 3 |
+
+- *Commands:* today `airgap:deploy` makes every write (namespace, Route
+  removal, both `helm upgrade` statements, legacy cleanup, Pipe and
+  prompts); D6 has the apply (step 6, with D3's Route removal), two syncs
+  (step 7), the verify task with O6's post-apply writes (step 8), and one
+  delete per object offered for pruning (D3); the smoke only reads
+  (`exec` into the agent).
+- *State records* (records that a step reads to decide whether this release
+  may be deployed, or writes to say which release is or was deployed,
+  wherever they are stored; working files such as renders, values and
+  inventories are out because each run writes them afresh and reads them
+  back only within itself, and live workload objects are out on both sides
+  because they are the deployment, not a record of it): today the packed
+  MANIFEST, the Helm release records, for a gap release the promotion
+  marker, and the Qdrant publication record that `check_stored_layout`
+  reads; D6 keeps those four (step 4 runs O6's pre-apply checks, and the
+  two-writer refusal reads the Helm records) and adds the committed
+  manifests at the merged fork commit (step 6), the two Applications,
+  counted once as Helm's release records are (spec written in step 6,
+  status written by the controller, both read in step 8 and by D3), and
+  the `gap/records/` entry (step 9).
+- *Files:* today `airgap.env`; D6 adds the two Application manifests carried
+  to the merge request (step 5) and the record carried to `gap/records/`
+  (step 9), since the bastion pushes nothing.
+- *Decisions* (a step that waits until a person starts or approves it):
+  today starting `airgap:deploy` and starting `airgap:smoke`; D6 has
+  prepare (step 4), the merge request's author and its reviewer (step 5),
+  the apply (step 6), each of the two syncs, the second after Qdrant's
+  rollout (step 7), verify with the smoke (step 8), the record's merge
+  request and the named approver's approval that every merge request under
+  `gap/records/` needs (step 9), and each object offered for pruning.
+- *Values written twice* (a value a person or the prepare step writes again
+  where a check must find it equal to its source; copies made by bootstrap,
+  load or apply, and hashes, are not counted): today the release identity
+  an operator writes into `GAP_PROMOTE_IDENTITY` to promote a gap release
+  (`check_gap_release_stage`); D6 keeps it and adds the MANIFEST sha and
+  image digests in each committed manifest (steps 6 and 8), and the
+  namespace's settings in `airgap.env` and again as the manifests' inline
+  values (step 6).
+
+Argo CD would replace the two `helm upgrade` statements of `deploy.sh`
+only: validation, image loading, Secrets and every day-2 task stay on the
+bastion (D7, D8). A variant without step 5's commit and merge request, D2
+and D3 unchanged, still has 4 + N commands and 7 + N decisions (6 + N if
+prepare and apply become one task); reaching today's figures would also
+need automatic sync in one step and pruning, which reverses D2 and D3.
+Either form needs a second form of each check that reads Helm's release
+records or ownership metadata: `scripts/airgap/prove.sh`
+with `check_agent_rollout.py`, `check_app_ownership.py`, and the
+fresh-install checks `check_stored_layout` (`common.sh`) and
+`check_qdrant_volume_sizes` (`preflight.sh`). This record is revisited
+when three site runs of the one deploy path exist, the platform enforces
+source integrity for our Applications (open site input 10), and the Helm
+path could be deleted everywhere.
+
 ## Consequences
 
 - The operator gains one place per cluster that shows the release and values
@@ -632,3 +717,6 @@ decision 1); rendered chart output stays out of git.
     bastion to the fork's merge request (D6 step 5), for example a copy
     through the operator's session. ADR-0009 §2 names none; if the route
     needs a new egress or credential, it is an ADR-0009 §2 amendment.
+
+[argo-3.1-helm]: https://argo-cd.readthedocs.io/en/release-3.1/user-guide/helm/
+[argo-3.1-sync]: https://argo-cd.readthedocs.io/en/release-3.1/user-guide/sync-options/

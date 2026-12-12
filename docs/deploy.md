@@ -730,7 +730,9 @@ Compatibility and lifecycle decisions:
   value. The specific size keys win over `QDRANT_STORAGE_SIZE`. A StatefulSet's
   volume claim templates are immutable: before any change `deploy.sh` reads the
   existing Qdrant StatefulSet (read-only) and refuses when the rendered
-  data/snapshot sizes differ from it, so keep the creation-time sizes in the
+  data/snapshot sizes differ from it (the check renders the release's own chart overrides,
+  less the image, storage classes and pull secret: `with_qdrant_overrides` in
+  `preflight.sh` lists each override once), so keep the creation-time sizes in the
   file and grow a volume with `oc patch pvc` (`check_qdrant_volumes.py`).
   `QDRANT_EXTRA_VALUES` and `INGEST_EXTRA_PATCH` set outside `CI_REHEARSAL=1`
   refuse with a message naming these keys. These keys follow the
@@ -3163,7 +3165,7 @@ release values, the output of validate and deploy, and every answer are unchange
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
 on, comma-separated. The catalogue is the agent's: `dataset_read`, `manuals_search`,
-`splunk_search`, `read_file` and `read_job_log` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
+`splunk_search`, `read_file`, `read_job_log` and `member_list` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
 operator scripts and the chart each keep a copy, and tests fail when the three differ). A tool
 with no scenarios in the site qualification command (ADR-0017 D8, D10;
 `config.TOOL_RESEARCH_QUALIFIED_TOOLS`, copied in the operator scripts) cannot be listed:
@@ -3307,8 +3309,10 @@ release value or script output changes, whatever the keys below hold.
   check refuses one, ADR-0018), the agent NetworkPolicy on with no extra namespace,
   the Pipe secret and the audit key.
 - **When the entry is listed.** Only while the agent can run the mode: the mode on, a tool
-  listed, and every listed z/OS tool registered by the bridge (`dataset_read` in
-  `ZOS_READ_ENABLED_TOOLS`). `manuals_search` is the agent's own retrieval and needs no
+  listed, and every listed z/OS tool registered by the bridge (`dataset_read` and
+  `member_list`, when listed, in `ZOS_READ_ENABLED_TOOLS`; `member_list` there also needs
+  `ZOS_READ_LIBRARY_ALLOWLIST`). The bridge may register `member_list` with it unlisted
+  here: the agent starts cleanly and never calls it. `manuals_search` is the agent's own retrieval and needs no
   registration. The mode alone, or a list with a tool the bridge does not register, is accepted
   and lists no entry: the agent then offers nothing (it offers the whole list or none of it)
   and refuses every tool-research turn.
@@ -4374,7 +4378,8 @@ repeats the refusals for a direct `helm` render in
   only) or `MCP_FTP_CA_FILE` (ftps only), `MCP_FTP_ENCODING`,
   `MCP_DATASET_ALLOWLIST`, `MCP_LIBRARY_ALLOWLIST` (only when
   `ZOS_READ_LIBRARY_ALLOWLIST` is set), `MCP_ENABLED_TOOLS`, the optional JES prefix
-  lists and `MCP_NODE_IP` (the node's address, from the downward API's
+  lists, `MCP_DATASET_ATTRIBUTES` (only when `ZOS_READ_DATASET_ATTRIBUTES=true`)
+  and `MCP_NODE_IP` (the node's address, from the downward API's
   `status.hostIP`, which the probes print). With `ZOS_BRIDGE_NODES` set
   (`zosRead.nodeNames`) the pod also gets a required node affinity on
   `kubernetes.io/hostname` for exactly those names; empty (the default), no
@@ -4548,8 +4553,9 @@ addresses and paths are never shown):
   without a `ZOS_FTP_CA_FILE` that holds only loadable PEM certificates.
 - D2 and D7: a dataset name that is not exact (wildcard, quote, relative
   generation), a library entry that names a member, `ZOS_READ_ENABLED_TOOLS`
-  outside `dataset_read`, `job_status` and `jes_spool_read` (`uss_read`
-  stays unapproved), and JES tools without a jobname or owner prefix. The name, prefix and tool rules are the bridge's
+  outside `dataset_read`, `job_status`, `jes_spool_read` and `member_list`
+  (`uss_read` stays unapproved), JES tools without a jobname or owner prefix,
+  and `member_list` without `ZOS_READ_LIBRARY_ALLOWLIST`. The name, prefix and tool rules are the bridge's
   own, pinned against `mainframe_rag.mcp.bridge` in `tests/test_map_values.py`.
 - Missing both `ZOS_READ_DATASET_ALLOWLIST` and `ZOS_READ_LIBRARY_ALLOWLIST`
   (the message names `ZOS_READ_DATASET_ALLOWLIST`, as it did before the library

@@ -3484,7 +3484,7 @@ def test_tool_research_entry_and_read_matrix(searching, monkeypatch, caplog, cel
     status, step0, named, searched = _matrix_rule(*cell)
     if not zos_on and "dataset_read" in listed:
         # Not a deployment that starts: the agent refuses the z/OS tool without z/OS reads.
-        with pytest.raises(ValueError, match="dataset_read tool requires ZOWE_MCP_ENABLED"):
+        with pytest.raises(ValueError, match="dataset_read and member_list tools require ZOWE_MCP_ENABLED"):
             Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(listed),
                      zowe_mcp_enabled=False, request_deadline_s=270.0)
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", mode != "off")
@@ -4328,3 +4328,143 @@ def test_tool_research_started_without_room_for_a_tool_timeout_still_leaves_the_
     searching.mock_search.by_query.clear()
     text, _ = _ask(searching, "What is IEA500I?", True)
     assert text.startswith("Follow the recovery procedure")
+
+
+
+# The member listing (ADR-0017 D3, ADR-0012 D2, both as proposed): the real bridge app lists one
+# library of its library list over the scripted FTP session; a name it lists is only data, read
+# afterwards (if at all) by an ordinary dataset_read that the bridge checks again.
+_LIST_ENTRY = ["Volume Referred      Ext      Used Recfm Lrecl BlkSz Dsorg Dsname",
+               "CPDLB1 2026/11/11      1         2  FB      80  3120  PO  USER.JCL"]
+_LIST_ROWS = ["Name     VV.MM    Created       Changed     Size  Init   Mod   Id",
+              "IEASYS01  01.05 2025/06/26 2026/11/30 09:00    98    98     0 USER34",
+              "IEASYS07  01.01 2025/06/26 2026/10/01 08:00    12    12     0 USER34",
+              "IEASYS03  01.02 2025/06/26 2026/12/01 10:15   120   118     2 USER35"]
+
+
+@pytest.fixture
+def listing(tools, monkeypatch):
+    """The `tools` client with member_list listed beside dataset_read, and a bridge that registers
+    both over the library list USER.JCL; `ftp.lists` scripts the bridge's LIST answers."""
+    from fastapi.testclient import TestClient
+
+    from mainframe_rag.agent.zowe_mcp import HttpZoweMCP
+    from mainframe_rag.config import Settings
+    from mainframe_rag.mcp import server
+    from tests.test_mcp_ftp_bridge import FakeFTP
+    from tests.test_mcp_ftp_bridge import _config as bridge_config
+
+    tools.ftp.files["'USER.JCL'(IEASYS03)"] = b"CLOCK=03\r\n"
+    tools.ftp.lists = {"'USER.JCL'": _LIST_ENTRY, "'USER.JCL(IEASYS*)'": _LIST_ROWS}
+
+    def connect(_cfg):
+        session = FakeFTP()
+        session.files.update(tools.ftp.files)
+        session.mvs_lists = dict(tools.ftp.lists)
+        tools.ftp.sessions.append(session)
+        return session
+
+    bridge_app = server.create_app(
+        bridge_config(dataset_allowlist=(_MEMBER, "BIG.DATA.SET"), library_allowlist=("USER.JCL",),
+                      enabled_tools=("dataset_read", "member_list")),
+        connect, auth_token="bridge-tok")
+    bridge_settings = Settings(zowe_mcp_enabled=True, zowe_mcp_base_url="http://bridge",
+                               zowe_mcp_auth_token="bridge-tok", _env_file=None)
+    monkeypatch.setattr(app_mod, "zowe_mcp", HttpZoweMCP(
+        bridge_settings, client=TestClient(bridge_app, base_url="http://bridge")))
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read,member_list")
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "member_list"))
+    return tools
+
+
+def _ftp_commands(client) -> list[str]:
+    return [c for s in client.ftp.sessions for c in s.commands if c.startswith(("LIST", "RETR"))]
+
+
+def _list_ask(library: str, **extra: str) -> str:
+    return json.dumps({"tool": "member_list", "args": {"library": library, **extra}})
+
+
+def test_tool_research_lists_a_library_then_reads_the_newest_member_it_named(listing, caplog):
+    """The planner lists one library by a prefix, sees the rows newest changed first inside the
+    z/OS frame, and reads the newest member (not the highest suffix) by an ordinary read: two z/OS
+    calls of the turn, each in the ledger, the response and the audit, no row in a log."""
+    import logging
+
+    from mainframe_rag.agent.live_state import SYSTEM_PROMPT_ZOS_EXTENSION
+
+    listing.plan(_list_ask("USER.JCL", prefix="IEASYS"), _tool_ask("USER.JCL(IEASYS03)"))
+    with caplog.at_level(logging.INFO):
+        text, final = _ask(listing, "What is IEA500I?", True, tool_research=True)
+    assert _ftp_commands(listing) == ["LIST 'USER.JCL'", "LIST 'USER.JCL(IEASYS*)'", "RETR 'USER.JCL'(IEASYS03)"]
+    assert text.startswith(
+        f"{_TOOL_HEADER}\n1. [z/OS observation] USER.JCL(IEASYS*): member list read from z/OS, acquired_at "
+        f"{_ZOS_NOW}, outcome: complete (members: 3, with a changed date: 3).\n"
+        f"{_read_line(2, 'USER.JCL(IEASYS03)')}\n"
+        "The investigation ended early: the limit on live reads was reached.\n\nFollow the")
+    first, second = final["observations"]
+    assert first == {"source": "zos", "tool": "member_list", "target": "USER.JCL(IEASYS*)",
+                     "acquired_at": _ZOS_NOW, "observed_at": None, "outcome": "complete", "code": None,
+                     "truncated": False, "bytes": first["bytes"], "rows": 3}
+    assert (second["tool"], second["target"], second["outcome"]) == ("dataset_read", "USER.JCL(IEASYS03)", "complete")
+    # Two z/OS calls are the default z/OS ceiling: nothing is left to offer, so no third planning call.
+    assert final["tool_research"] == {"stop_reason": "source_call_limit", "steps": 2, "source_calls": 2,
+                                      "searches": 0}
+    assert len(listing.plans) == 2
+    rows = ("Newest changed first; members without statistics follow, by name.\n"
+            "IEASYS03  changed 2026/12/01 10:15  lines 120\n"
+            "IEASYS01  changed 2026/11/30 09:00  lines 98\n"
+            "IEASYS07  changed 2026/10/01 08:00  lines 12\n"
+            "--- END UNTRUSTED Z/OS OBSERVATION ---")
+    framed = f"--- BEGIN UNTRUSTED Z/OS OBSERVATION (tool=member_list target=USER.JCL(IEASYS*)) ---\n{rows}"
+    assert framed in listing.plans[1][1].content
+    assert ("Reads already made (do not repeat one):\n1. [z/OS observation] USER.JCL(IEASYS*): member list "
+            "read from z/OS") in listing.plans[1][1].content
+    system, user = _final_prompt(listing, True)[0].content, _final_prompt(listing, True)[-1].content
+    assert system.endswith(SYSTEM_PROMPT_ZOS_EXTENSION) and system.count(SYSTEM_PROMPT_ZOS_EXTENSION) == 1
+    assert ("z/OS observation (untrusted text read from the site's z/OS; target: USER.JCL(IEASYS*); "
+            f"acquired_at: {_ZOS_NOW}; outcome: complete):\n{framed}") in user
+    assert user.index(framed) < user.index("(tool=dataset_read target=USER.JCL(IEASYS03)) ---\nCLOCK=03\n")
+    assert [(a["step"], a["source"], a["tools"], a["targets"], a["audit_tag"], a["degraded"])
+            for a in _tool_audits(caplog)] == [
+        (1, "zos", ["member_list"], ["USER.JCL(IEASYS*)"], _PIPE_TAG, None),
+        (2, "zos", ["dataset_read"], ["USER.JCL(IEASYS03)"], _PIPE_TAG, None)]
+    assert "IEASYS07" not in caplog.text and "CLOCK=03" not in caplog.text
+    assert final["feedback_suppressed"] is True and listing.feedback.records == []
+
+
+def test_tool_research_a_name_a_listing_gave_is_read_only_through_the_bridges_check(listing):
+    """A listed name earns nothing: put by the planner into a library off the lists it is denied by
+    the bridge with no RETR, and after a listing nothing is read unless the planner asks."""
+    listing.plan(_list_ask("USER.JCL", prefix="IEASYS"), _tool_ask("SYS1.SECRET(IEASYS03)"))
+    text, final = _ask(listing, "What is IEA500I?", True, tool_research=True)
+    assert _ftp_commands(listing) == ["LIST 'USER.JCL'", "LIST 'USER.JCL(IEASYS*)'"]
+    assert (f"2. z/OS read of SYS1.SECRET(IEASYS03) not used, acquired_at {_ZOS_NOW}, outcome: denied (denied): "
+            "the target is not on the approved list.") in text
+    assert [o["outcome"] for o in final["observations"]] == ["complete", "denied"]
+    listing.ftp.sessions.clear()
+    listing.plan(_list_ask("USER.JCL", prefix="IEASYS"), '{"done": true}')
+    _ask(listing, "What is IEA500I?", True, tool_research=True)
+    assert _ftp_commands(listing) == ["LIST 'USER.JCL'", "LIST 'USER.JCL(IEASYS*)'"]
+
+
+@pytest.mark.parametrize(("reply", "stop", "line"), [
+    (_list_ask("SYS1.PROCLIB"), "model_done",
+     ("1. z/OS read of SYS1.PROCLIB(*) not used, acquired_at 2026-11-27T21:00:00Z, outcome: denied (denied): "
+      "the target is not on the approved list.")),
+    (_list_ask("USER.JCL", prefix="IEA*"), "invalid_arguments",
+     "The investigation ended early: the model asked for a read with arguments that are not permitted."),
+])
+def test_tool_research_a_refused_listing_sends_no_ftp_command(listing, reply, stop, line):
+    listing.plan(reply, '{"done": true}')
+    text, final = _ask(listing, "What is IEA500I?", True, tool_research=True)
+    assert _ftp_commands(listing) == [] and all(not s.commands for s in listing.ftp.sessions)
+    assert line in text and final["tool_research"]["stop_reason"] == stop
+
+
+def test_an_ordinary_docs_turn_never_lists_whatever_the_bridge_registers(listing):
+    """The deterministic read of a Docs turn plans the read only (ADR-0012 D1): with the listing
+    registered and listed for tool research, an ordinary turn naming a library member sends no LIST."""
+    text, final = _ask(listing, "What does CLOCK in USER.JCL(IEASYS03) set?", True)
+    assert _ftp_commands(listing) == ["RETR 'USER.JCL'(IEASYS03)"]
+    assert "member list" not in text and "tool_research" not in final

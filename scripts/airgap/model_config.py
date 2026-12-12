@@ -158,7 +158,7 @@ OPERATOR_BOOL_KEYS = (
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
     "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED",
     "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED", "TOOL_RESEARCH_ENABLED",
-    "SITE_EVAL_ENABLED", "TOOL_RESEARCH_SPLUNK_PACED_CHECK",
+    "SITE_EVAL_ENABLED", "TOOL_RESEARCH_SPLUNK_PACED_CHECK", "ZOS_READ_DATASET_ATTRIBUTES",
 )
 
 # Agent ingress NetworkPolicy: default ON; the allow-list names
@@ -819,6 +819,8 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
 # name, prefix and tool rules are repeated here (pinned in tests/test_map_values.py).
 # Diagnostics name keys, never roles, dataset names, addresses or paths.
 ZOS_APPROVED_TOOLS = ("dataset_read", "job_status", "jes_spool_read")
+# The member listing (ADR-0012 D2 as amended): admitted beside the pilot subset, for a library list only.
+ZOS_LISTING_TOOLS = ("member_list",)
 ZOS_DEFAULT_TOOLS = ("dataset_read",)
 ZOS_JES_TOOLS = ("job_status", "jes_spool_read")
 ZOS_TRANSPORT_MODES = ("ftps", "plain")
@@ -923,6 +925,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     so an existing deployment renders what it did."""
     enabled = parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False)
     dry_run = parse_strict_bool("ZOS_READ_DRY_RUN", values.get("ZOS_READ_DRY_RUN", ""), False)
+    dataset_attributes = parse_strict_bool(
+        "ZOS_READ_DATASET_ATTRIBUTES", values.get("ZOS_READ_DATASET_ATTRIBUTES", ""), False)
     plain_accepted = parse_strict_bool("ZOS_FTP_PLAIN_ACCEPTED", values.get("ZOS_FTP_PLAIN_ACCEPTED", ""), False)
     secret = values.get("ZOS_READ_SECRET", "")
     if secret and (len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None):
@@ -946,10 +950,11 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     allowlist = zos_dataset_allowlist("ZOS_READ_DATASET_ALLOWLIST", values.get("ZOS_READ_DATASET_ALLOWLIST", ""))
     libraries = zos_library_allowlist("ZOS_READ_LIBRARY_ALLOWLIST", values.get("ZOS_READ_LIBRARY_ALLOWLIST", ""))
     tools_message = ("ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read "
-                     "(ADR-0012 D7); uss_read and any other tool stay unapproved")
+                     "(ADR-0012 D7) and member_list (ADR-0012 D2 as amended); uss_read and any other tool stay "
+                     "unapproved")
     raw_tools = values.get("ZOS_READ_ENABLED_TOOLS", "")
     tools = list(dict.fromkeys(_zos_items(raw_tools))) if raw_tools else list(ZOS_DEFAULT_TOOLS)
-    if not tools or any(tool not in ZOS_APPROVED_TOOLS for tool in tools):
+    if not tools or any(tool not in (*ZOS_APPROVED_TOOLS, *ZOS_LISTING_TOOLS) for tool in tools):
         raise ValueError(tools_message)
     job_prefixes = zos_jes_prefixes("ZOS_READ_JES_JOBNAME_PREFIXES", values.get("ZOS_READ_JES_JOBNAME_PREFIXES", ""))
     owner_prefixes = zos_jes_prefixes("ZOS_READ_JES_OWNER_PREFIXES", values.get("ZOS_READ_JES_OWNER_PREFIXES", ""))
@@ -1060,6 +1065,9 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     if set(tools) & set(ZOS_JES_TOOLS) and not job_prefixes and not owner_prefixes:
         raise ValueError("ZOS_READ_ENABLED_TOOLS names a JES tool but ZOS_READ_JES_JOBNAME_PREFIXES and "
                          "ZOS_READ_JES_OWNER_PREFIXES are both empty: the bridge would deny every job")
+    if set(tools) & set(ZOS_LISTING_TOOLS) and not libraries:
+        raise ValueError("ZOS_READ_ENABLED_TOOLS names member_list but ZOS_READ_LIBRARY_ALLOWLIST is empty: "
+                         "the bridge would deny every listing")
     return {
         "enabled": True,
         "dryRun": dry_run,
@@ -1071,6 +1079,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         "datasetAllowlist": allowlist,
         "libraryAllowlist": libraries,
         "enabledTools": tools,
+        # The chart renders MCP_DATASET_ATTRIBUTES only when true: false renders the bridge as before.
+        "datasetAttributes": dataset_attributes,
         "jesJobnamePrefixes": job_prefixes,
         "jesOwnerPrefixes": owner_prefixes,
         "ftp": {
@@ -1095,11 +1105,12 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
 # keeps a copy; tests fail when they differ. The guards below are per source, so a tool of a
 # source that has them is covered by them.
 TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-                              "read_file": "gitlab", "read_job_log": "gitlab"}
+                              "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos"}
 TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
-TOOL_RESEARCH_QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
+TOOL_RESEARCH_QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
+                                 "member_list")
 # Whether listing a tool of each source closes the agent's caller paths in the deploy decision
 # (map_values.observability: no agent ServiceMonitor; ADR-0017 D4). The Splunk and GitLab tools
 # read through a gateway as its second caller. A z/OS tool needs ZOS_READ_ENABLED=true, whose own
@@ -1393,9 +1404,9 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     sources = {TOOL_RESEARCH_TOOL_SOURCES[tool] for tool in tools}
     if "zos" in sources and not parse_strict_bool(
             "ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
-        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render "
-                         "guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, "
-                         "or remove dataset_read from TOOL_RESEARCH_TOOLS")
+        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true: the "
+                         "tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set "
+                         "ZOS_READ_ENABLED=true, or remove dataset_read and member_list from TOOL_RESEARCH_TOOLS")
     if not enabled:
         # The paced-check record lifts the mode deadline's range (tunables.py) whatever the
         # switch says, so the chart and the agent get it too: the ingest and generations

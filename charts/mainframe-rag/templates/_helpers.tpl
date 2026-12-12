@@ -590,12 +590,15 @@ code; without it reads would be unattributed. */ -}}
 {{- fail "zosRead.enabledTools must name at least one approved tool (ADR-0012 D7)" -}}
 {{- end -}}
 {{- range $tools -}}
-{{- if not (has . (list "dataset_read" "job_status" "jes_spool_read")) -}}
-{{- fail "zosRead.enabledTools must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7)" -}}
+{{- if not (has . (list "dataset_read" "job_status" "jes_spool_read" "member_list")) -}}
+{{- fail "zosRead.enabledTools must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7) and member_list (ADR-0012 D2 as amended)" -}}
 {{- end -}}
 {{- end -}}
 {{- if and (or (has "job_status" $tools) (has "jes_spool_read" $tools)) (not $z.jesJobnamePrefixes) (not $z.jesOwnerPrefixes) -}}
 {{- fail "zosRead.enabledTools names a JES tool but zosRead.jesJobnamePrefixes and zosRead.jesOwnerPrefixes are both empty: the bridge would deny every job" -}}
+{{- end -}}
+{{- if and (has "member_list" $tools) (not $z.libraryAllowlist) -}}
+{{- fail "zosRead.enabledTools names member_list but zosRead.libraryAllowlist is empty: the bridge would deny every listing" -}}
 {{- end -}}
 true
 {{- end -}}
@@ -605,7 +608,8 @@ true
 The one owner of the chart's tool-research render refusals (ADR-0017 D4, D10); messages name
 keys, never values. A tool switch is refused without the mode switch, without the entry's own
 Secret and without its source's render guards. dataset_read's guards (approved roles, closed
-caller paths, the read's own Secrets) are the z/OS read's, so this helper asks that owner
+caller paths, the read's own Secrets) are the z/OS read's, and so are member_list's (the
+bridge's library list as well), so this helper asks that owner
 instead of repeating them, and they are all a read in the mode needs beyond the mode's own
 secret; the manuals search is the agent's own retrieval and has none; splunk_search's are the
 gateway's caller rules (toolResearchSplunkGuards), and read_file's and read_job_log's the
@@ -616,7 +620,7 @@ entry's own key otherwise.
 {{- define "mainframe-rag.toolResearchEnabled" -}}
 {{- $t := .Values.toolResearch | default dict -}}
 {{- $tools := $t.tools | default list -}}
-{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" "read_file" "read_job_log" -}}
+{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" "read_file" "read_job_log" "member_list" -}}
 {{- range $tools -}}
 {{- if not (has (toString .) $catalogue) -}}
 {{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" (join ", " $catalogue)) -}}
@@ -625,8 +629,8 @@ entry's own key otherwise.
 {{- if and $tools (not $t.enabled) -}}
 {{- fail "toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true in airgap.env, or clear TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
-{{- if and (has "dataset_read" $tools) (not (include "mainframe-rag.zosReadEnabled" .)) -}}
-{{- fail "toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read from TOOL_RESEARCH_TOOLS" -}}
+{{- if and (or (has "dataset_read" $tools) (has "member_list" $tools)) (not (include "mainframe-rag.zosReadEnabled" .)) -}}
+{{- fail "toolResearch.tools names dataset_read or member_list without zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read and member_list from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- if and $t.enabled $tools -}}
 {{- $z := .Values.zosRead | default dict -}}
@@ -853,7 +857,7 @@ true
      table); a tool added to the catalogue with a bridge source adds its name there. */}}
 {{- define "mainframe-rag.toolResearchEntry" -}}
 {{- $tools := (.Values.toolResearch).tools | default list -}}
-{{- $bridged := list "dataset_read" -}}
+{{- $bridged := list "dataset_read" "member_list" -}}
 {{- $registered := (.Values.zosRead).enabledTools | default list -}}
 {{- $offered := not (empty $tools) -}}
 {{- range $tools -}}

@@ -133,21 +133,53 @@ require_openobserve_credentials() {
     unset _oo_pw _oo_len _oo_key _oo_present
 }
 
+# The Qdrant chart overrides, the one place that lists them: runs "$@" with them appended.
+# Scope release (the deploy's render and upgrade) takes every override; scope sizes (the
+# volume size check) leaves out the image, storage classes and pull secret: they set no field
+# the check reads, and the chart parses image.tag as a version, so they could refuse a render
+# the check must make. Both scopes keep one order.
+with_qdrant_overrides() {
+    _qo_scope=$1
+    shift
+    set -- "$@" -n "$NAMESPACE" -f charts/qdrant-openshift.values.yaml
+    if [ "$_qo_scope" = release ]; then
+        set -- "$@" --set-string "image.repository=$INTERNAL_REGISTRY/qdrant/qdrant" \
+            --set-string "image.tag=$QDRANT_TAG" \
+            --set-string "persistence.storageClassName=$STORAGE_CLASS" \
+            --set-string "snapshotPersistence.storageClassName=$SNAPSHOT_STORAGE_CLASS"
+    fi
+    if [ -n "$QDRANT_STORAGE_SIZE" ]; then
+        set -- "$@" --set-string "persistence.size=$QDRANT_STORAGE_SIZE" \
+            --set-string "snapshotPersistence.size=$QDRANT_STORAGE_SIZE"
+    fi
+    # Site sizing keys (validated by validate_helm_inputs) win over
+    # QDRANT_STORAGE_SIZE; unset keys add nothing.
+    # The size check renders on when this fails, as it always has; the release refuses.
+    _sizing=$(python3 scripts/airgap/model_config.py --qdrant-sizing) || [ "$_qo_scope" = sizes ] ||
+        die "invalid Qdrant sizing"
+    for _assignment in $_sizing; do
+        set -- "$@" --set-string "$_assignment"
+    done
+    [ -z "$QDRANT_EXTRA_VALUES" ] || set -- "$@" -f "$QDRANT_EXTRA_VALUES"
+    if [ "$_qo_scope" = release ]; then
+        if [ -n "${PULL_SECRET:-}" ]; then
+            set -- "$@" --set-string "imagePullSecrets[0].name=$PULL_SECRET"
+        else
+            # values.yaml ships a placeholder pull-secret name; without a real secret
+            # that placeholder must never reach the cluster (fail closed, not open).
+            set -- "$@" --set "imagePullSecrets=null"
+        fi
+    fi
+    unset _qo_scope _sizing _assignment
+    "$@"
+}
+
 # StatefulSet volume claim templates are immutable: the rendered sizes must equal the
 # existing StatefulSet's. Writes $1/qdrant-size-probe.yaml, $1/qdrant-live-statefulset.json.
 check_qdrant_volume_sizes() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
     _qv_dir=$1
-    set -- -n "$NAMESPACE" -f charts/qdrant-openshift.values.yaml
-    if [ -n "$QDRANT_STORAGE_SIZE" ]; then
-        set -- "$@" --set-string "persistence.size=$QDRANT_STORAGE_SIZE" \
-            --set-string "snapshotPersistence.size=$QDRANT_STORAGE_SIZE"
-    fi
-    for _assignment in $(python3 scripts/airgap/model_config.py --qdrant-sizing); do
-        set -- "$@" --set-string "$_assignment"
-    done
-    [ -z "$QDRANT_EXTRA_VALUES" ] || set -- "$@" -f "$QDRANT_EXTRA_VALUES"
-    helm template "$QDRANT_RELEASE" "$CHART" "$@" > "$_qv_dir/qdrant-size-probe.yaml" ||
+    with_qdrant_overrides sizes helm template "$QDRANT_RELEASE" "$CHART" > "$_qv_dir/qdrant-size-probe.yaml" ||
         die "cannot render the Qdrant release for the volume size check"
     _sts=$(python3 scripts/airgap/check_qdrant_volumes.py --name < "$_qv_dir/qdrant-size-probe.yaml") ||
         die "cannot determine the Qdrant StatefulSet name from the render"
@@ -162,7 +194,7 @@ check_qdrant_volume_sizes() {
     printf '%s' "$_live" > "$_qv_dir/qdrant-live-statefulset.json"
     python3 scripts/airgap/check_qdrant_volumes.py "$_qv_dir/qdrant-live-statefulset.json" < "$_qv_dir/qdrant-size-probe.yaml" ||
         die "requested Qdrant volume sizes differ from the existing StatefulSet"
-    unset _live _assignment _sts _rel _qv_dir
+    unset _live _sts _rel _qv_dir
 }
 
 # Cluster state read after the render: Secret keys, ownership of rendered and disabled

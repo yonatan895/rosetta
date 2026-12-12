@@ -115,6 +115,10 @@ spec:
             {{- end }}
             - name: MCP_ENABLED_TOOLS
               value: {{ join "," $z.enabledTools | quote }}
+            {{- if $z.datasetAttributes }}
+            - name: MCP_DATASET_ATTRIBUTES
+              value: "true"
+            {{- end }}
             {{- with $z.jesJobnamePrefixes }}
             - name: MCP_JES_JOBNAME_PREFIXES
               value: {{ join "," . | replace "$" "$$" | quote }}

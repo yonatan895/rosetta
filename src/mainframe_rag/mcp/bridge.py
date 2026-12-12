@@ -30,13 +30,28 @@ from mainframe_rag.agent.prompt_frames import (
     observation_begin,
     observation_end,
 )
+from mainframe_rag.mcp.directory import (
+    DatasetAttributes,
+    DirectoryBackend,
+    FtpDirectory,
+    MemberListing,
+    MemberRow,
+    SourceNotFound,
+)
 
-# Closed four-tool vocabulary (ADR-0003); adding a fifth tool requires a new ADR.
-CLOSED_TOOLS: tuple[str, ...] = ("dataset_read", "uss_read", "job_status", "jes_spool_read")
+# Closed tool vocabulary (ADR-0003 decision 2): the four reads, and member_list as the
+# proposed amendment of ADR-0003 and ADR-0012 adds it. Any other tool is a new decision record.
+CLOSED_TOOLS: tuple[str, ...] = (
+    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list"
+)
 
 # ADR-0012 D7: approved pilot subset; `uss_read` is not approved.
 PILOT_APPROVED_TOOLS: tuple[str, ...] = ("dataset_read", "job_status", "jes_spool_read")
 DEFAULT_ENABLED_TOOLS: tuple[str, ...] = ("dataset_read",)
+# The member listing (proposed amendment of ADR-0012 D2): registered only when
+# MCP_ENABLED_TOOLS names it. Kept apart from the pilot subset, which deployment
+# configuration repeats, until a release offers it there.
+LISTING_TOOLS: tuple[str, ...] = ("member_list",)
 
 # ADR-0012 D2: only JESMSGLG and JESYSMSG may be read from spool.
 ALLOWED_JES_DDS: frozenset[str] = frozenset({"JESMSGLG", "JESYSMSG"})
@@ -77,12 +92,43 @@ TIMEOUT = "timeout"
 UPSTREAM_ERROR = "upstream_error"
 INVALID_PARAMS = "invalid_params"
 NOT_CONFIGURED = "not_configured"
+NOT_TEXT = "not_text"
+NOT_ONLINE = "not_online"
+NOT_TEXT_MESSAGE = "z/OS data set is not text (undefined record format); it was not read"
+NOT_ONLINE_MESSAGE = "z/OS data set is not confirmed on disk; it was not read or recalled"
+
+# Closed forms of a data set's attributes (the record formats SITE RECFM documents, and the
+# organisations the DIR listing documents); any other value is reported as "unknown".
+UNKNOWN = "unknown"
+RECFM_VALUES: frozenset[str] = frozenset({
+    "F", "FA", "FB", "FBA", "FBM", "FBS", "FBSA", "FBSM", "FM", "FS", "FSA", "FSM",
+    "U", "UA", "UM",
+    "V", "VA", "VB", "VBA", "VBM", "VBS", "VBSA", "VBSM", "VM", "VS", "VSA", "VSM",
+})
+DSORG_VALUES: frozenset[str] = frozenset({"PS", "PO", "PO-E", "HFS"})
+RECORD_SIZE_MAX = 32767
+UNDEFINED_RECFM: frozenset[str] = frozenset({"U", "UA", "UM"})
+
+# Fixed lines inside a member listing (model-visible; counts are the only variable part).
+LISTING_ORDER_LINE = "Newest changed first; members without statistics follow, by name."
+LISTING_NO_DATES_LINE = (
+    "No member in this list has a changed date, so the latest member cannot be told from it. "
+    "Members are listed by name."
+)
+LISTING_EMPTY_LINE = "No member matches."
+LISTING_LEFT_OUT_LINE = "Directory lines left out because they could not be read as members: {n}."
+LISTING_NOT_SHOWN_LINE = "Members not shown: {n}. A longer prefix narrows the list."
+LISTING_LINE_CAP_LINE = (
+    "The bridge stopped reading the directory after {n} lines, so the newest members may be "
+    "missing. A longer prefix narrows the list."
+)
 
 _QUALIFIER_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@-]{0,7}$")
 _MEMBER_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@]{0,7}$")
 _JOB_ID_RE = re.compile(r"^JOB\d{5,7}$")
 _JES_IDENT_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@]{0,7}$")
 _SPOOL_ID_RE = re.compile(r"^\d{1,5}$")
+_CHANGED_RE = re.compile(r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}$")
 _COMPLETION_CODE_RE = re.compile(r"^[A-Z0-9]{1,8}$")
 _LEVEL2_HEADER = ("JOBNAME", "JOBID", "OWNER", "STATUS", "CLASS")
 _FORBIDDEN_NAME_CHARS = frozenset("'\"*?%/\\")
@@ -253,8 +299,9 @@ def parse_dataset_allowlist(raw: str | Sequence[str]) -> tuple[str, ...]:
 def parse_library_allowlist(raw: str | Sequence[str]) -> tuple[str, ...]:
     """Validate and canonicalize operator-configured whole-library entries (ADR-0012 D2 as
     amended): each an exact partitioned dataset name with no member, under the same name rule as
-    the exact list. An entry admits a request for one exact member of that library, never the
-    library itself, a listing, or any other name."""
+    the exact list. An entry admits a request for one exact member of that library, never a read
+    of the library itself or of any other name; while member_list is registered, it also admits
+    one bounded listing of that library's members (proposed amendment of ADR-0012 D2)."""
     entries: list[str] = []
     seen: set[str] = set()
     for item in _split_list(raw):
@@ -271,7 +318,8 @@ def parse_library_allowlist(raw: str | Sequence[str]) -> tuple[str, ...]:
 
 
 def parse_enabled_tools(raw: str | Sequence[str]) -> tuple[str, ...]:
-    """Validate `MCP_ENABLED_TOOLS` against the ADR-0012 pilot subset (non-empty)."""
+    """Validate `MCP_ENABLED_TOOLS` against the ADR-0012 pilot subset and the listing tool
+    (non-empty)."""
     items = _split_list(raw)
     if not items:
         raise ValueError("MCP_ENABLED_TOOLS must name at least one approved tool")
@@ -280,7 +328,7 @@ def parse_enabled_tools(raw: str | Sequence[str]) -> tuple[str, ...]:
     for name in items:
         if name == "uss_read":
             raise ValueError("uss_read is not approved for the ADR-0012 pilot")
-        if name not in PILOT_APPROVED_TOOLS:
+        if name not in PILOT_APPROVED_TOOLS and name not in LISTING_TOOLS:
             raise ValueError(f"tool is not in the approved pilot subset: {name}")
         if name not in seen:
             seen.add(name)
@@ -331,6 +379,8 @@ class FTPConfig:
     # jes_spool_read stream ceilings: past either, the read stops head-only.
     spool_stream_max_bytes: int = 16 * 1024 * 1024
     spool_stream_max_s: float = 8.0
+    # dataset_read asks for the data set's directory entry first (MCP_DATASET_ATTRIBUTES).
+    dataset_attributes: bool = False
 
     def __post_init__(self) -> None:
         if self.transport_mode not in ("ftps", "plain"):
@@ -1034,7 +1084,9 @@ def _classify_ftp_error(exc: Exception) -> tuple[str, str]:
         return TIMEOUT, "FTP operation timed out"
     if isinstance(exc, _JesUnavailable):
         return JES_UNAVAILABLE, "JES FTP interface refused the command"
-    if isinstance(exc, ftplib.error_perm) and str(exc).strip().startswith("550"):
+    if isinstance(exc, SourceNotFound) or (
+        isinstance(exc, ftplib.error_perm) and str(exc).strip().startswith("550")
+    ):
         return NOT_FOUND, "no such dataset, member, path, job, or spool file"
     return UPSTREAM_ERROR, "FTP request failed"
 
@@ -1203,6 +1255,8 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
                 args.get("job_id", ""),
                 args.get("spool_id", ""),
             )
+        elif name == "member_list":
+            _check_member_list_policy(config, args.get("library", ""), args.get("prefix"))
         elif name == "uss_read":
             raise _DeniedError("uss_read is not approved")
     except Exception as exc:  # noqa: BLE001
@@ -1211,9 +1265,22 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
     return None
 
 
-def dataset_read(session: FTPSession, dataset: str, member: str | None = None) -> dict:
+def dataset_read(
+    session: FTPSession,
+    dataset: str,
+    member: str | None = None,
+    *,
+    directory: DirectoryBackend | None = None,
+) -> dict:
     """Read an allowlisted sequential dataset or PDS member (TYPE A). A RETR 550 is
-    `not_found`; there is no PDS-without-member NLST fallback (ADR-0012 D2)."""
+    `not_found`; there is no PDS-without-member NLST fallback (ADR-0012 D2).
+
+    With `dataset_attributes` on, the data set's directory entry (`directory`, the FTP
+    backend by default) is read first and returned closed-form in `structuredContent`. The
+    read fails closed: RETR is sent only when the entry confirms the data set on disk (one
+    full row for the exact name whose volume is a volume serial); any other entry is
+    `not_online`, one of undefined record format `not_text`, both before any RETR. A lookup
+    that fails at the FTP level is that command's own error and reads nothing."""
     try:
         dsn, mem = _check_dataset_policy(session.config, dataset, member)
     except Exception as exc:  # noqa: BLE001
@@ -1223,9 +1290,190 @@ def dataset_read(session: FTPSession, dataset: str, member: str | None = None) -
     canonical = canonical_dataset_name(dsn, mem)
     quoted = f"'{dsn}'"
     try:
+        attributes: dict[str, str | int] | None = None
+        if session.config.dataset_attributes:
+            attributes = _attributes_for_read(directory or FtpDirectory(session.ftp), dsn)
+            if attributes["location"] != "online":
+                return _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
+            if attributes["recfm"] in UNDEFINED_RECFM:
+                return _tool_error(NOT_TEXT, NOT_TEXT_MESSAGE)
         cmd = f"RETR {quoted}({mem})" if mem else f"RETR {quoted}"
         text, truncated = session.read_text(cmd)
-        return _tool_result(text, truncated, frame_tool="dataset_read", frame_target=canonical)
+        result = _tool_result(text, truncated, frame_tool="dataset_read", frame_target=canonical)
+        if attributes is not None:
+            result["structuredContent"] = {"attributes": attributes}
+        return result
+    except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
+        code, message = _classify_ftp_error(exc)
+        return _tool_error(code, message)
+
+
+def closed_attributes(entry: DatasetAttributes) -> dict[str, str | int]:
+    """A directory entry in closed form: record format and organisation from their documented
+    sets, record length and block size as integers in range, the location; else "unknown"."""
+
+    def size(value: int | None) -> str | int:
+        if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= RECORD_SIZE_MAX:
+            return value
+        return UNKNOWN
+
+    location = entry.location if entry.location in ("online", "not_online") else UNKNOWN
+    return {
+        "recfm": entry.recfm if entry.recfm in RECFM_VALUES else UNKNOWN,
+        "lrecl": size(entry.lrecl),
+        "blksize": size(entry.blksize),
+        "dsorg": entry.dsorg if entry.dsorg in DSORG_VALUES else UNKNOWN,
+        "location": location,
+    }
+
+
+def _attributes_for_read(directory: DirectoryBackend, dsn: str) -> dict[str, str | int]:
+    """The entry for a read, closed-form. A failed lookup propagates and is classified like
+    any failed command (550 `not_found`, a timeout `timeout`, else `upstream_error`)."""
+    return closed_attributes(directory.describe_dataset(dsn))
+
+
+def _validate_member_prefix(prefix: object) -> str | None:
+    """None, or 1 to 8 characters of the member alphabet (first A-Z # $ @), upper-cased."""
+    if prefix is None or prefix == "":
+        return None
+    if not isinstance(prefix, str) or _has_disallowed_chars(prefix):
+        raise _InvalidParamsError("prefix contains invalid characters")
+    upper = prefix.strip(" ").upper()
+    if not _MEMBER_RE.fullmatch(upper):
+        raise _InvalidParamsError("prefix must be 1 to 8 member-name characters")
+    return upper
+
+
+def _check_member_list_policy(config: FTPConfig, library: object, prefix: object) -> tuple[str, str | None]:
+    """An exact library name with no member, equal to an entry of the library list, and an
+    optional member prefix. Shapes are checked first, so a malformed request is
+    `invalid_params` whatever its library; a library off the list is `denied`."""
+    if not isinstance(library, str) or "(" in library or ")" in library:
+        raise _InvalidParamsError("library must be one exact library name without a member")
+    dsn, _ = parse_dataset_target(library)
+    clean_prefix = _validate_member_prefix(prefix)
+    if dsn not in config.library_allowlist:
+        raise _DeniedError("library is not on the library list")
+    return dsn, clean_prefix
+
+
+def screen_member_rows(
+    listing: MemberListing, prefix: str | None
+) -> tuple[list[MemberRow], int, int]:
+    """(rows kept, rows left out, rows outside the prefix): a row is kept when its name is
+    in the member grammar, its date and line count are in their forms, it starts with
+    `prefix` and its name was not seen before. The prefix filter does not trust the server's
+    own pattern handling."""
+    kept: list[MemberRow] = []
+    seen: set[str] = set()
+    left_out = listing.left_out
+    outside = 0
+    for row in listing.rows:
+        lines_ok = row.lines is None or (
+            isinstance(row.lines, int) and not isinstance(row.lines, bool) and row.lines >= 0
+        )
+        changed_ok = row.changed is None or (
+            isinstance(row.changed, str) and _CHANGED_RE.fullmatch(row.changed) is not None
+        )
+        named = isinstance(row.name, str) and _MEMBER_RE.fullmatch(row.name) is not None
+        if not (named and changed_ok and lines_ok) or row.name in seen:
+            left_out += 1
+            continue
+        if prefix and not row.name.startswith(prefix):
+            outside += 1
+            continue
+        seen.add(row.name)
+        kept.append(row)
+    return kept, left_out, outside
+
+
+def _member_line(row: MemberRow) -> str:
+    if row.changed is None:
+        return f"{row.name:<8}  no statistics"
+    lines = "" if row.lines is None else f"  lines {row.lines}"
+    return f"{row.name:<8}  changed {row.changed}{lines}"
+
+
+def _render_member_list(listing: MemberListing, library: str, prefix: str | None, max_bytes: int) -> dict:
+    """The listing as bridge-written lines from typed fields only, newest changed first and
+    members without statistics after them by name, cut at a row end so the framed result
+    fits `max_bytes`; fixed lines state what is not shown. `structuredContent` holds counts
+    only: every name stays inside the untrusted frame."""
+    kept, left_out, _ = screen_member_rows(listing, prefix)
+    dated = sorted((row for row in kept if row.changed is not None), key=lambda row: row.name)
+    dated.sort(key=lambda row: row.changed or "", reverse=True)
+    undated = sorted((row for row in kept if row.changed is None), key=lambda row: row.name)
+    ordered = [*dated, *undated]
+    if not ordered:
+        head = [LISTING_EMPTY_LINE]
+    elif dated:
+        head = [LISTING_ORDER_LINE]
+    else:
+        head = [LISTING_NO_DATES_LINE]
+    rows = [_member_line(row) for row in ordered]
+
+    def tail(shown: int) -> list[str]:
+        lines: list[str] = []
+        if listing.stopped:
+            lines.append(LISTING_LINE_CAP_LINE.format(n=listing.lines_read))
+        if shown < len(rows):
+            lines.append(LISTING_NOT_SHOWN_LINE.format(n=len(rows) - shown))
+        if left_out:
+            lines.append(LISTING_LEFT_OUT_LINE.format(n=left_out))
+        return lines
+
+    def size(lines: list[str]) -> int:
+        return sum(_utf8_len(line) + 1 for line in lines)
+
+    budget = max_bytes - min(FRAME_RESERVE_BYTES, max_bytes // 2)
+    used = size(head)
+    shown = 0
+    for count in range(len(rows) + 1):
+        if count:
+            used += _utf8_len(rows[count - 1]) + 1
+        if used + size(tail(count)) <= budget:
+            shown = count
+        elif used > budget:
+            break
+    body = _keep_first_lines("\n".join([*head, *rows[:shown], *tail(shown)]), budget)
+    target = f"{library}({prefix or ''}*)"
+    truncation = "line_cap" if listing.stopped else ("byte_cap" if shown < len(rows) else None)
+    return {
+        "content": [
+            {
+                "type": "text",
+                "text": frame_untrusted_observation(body, tool="member_list", target=target),
+            }
+        ],
+        "structuredContent": {
+            "form": listing.form,
+            "members": len(rows),
+            "shown": shown,
+            "with_changed": len(dated),
+            "without_statistics": len(undated),
+            "left_out": left_out,
+            "truncated": truncation is not None,
+            "truncation": truncation,
+        },
+        "isError": False,
+    }
+
+
+def member_list(
+    directory: DirectoryBackend, config: FTPConfig, library: str, prefix: str | None = None
+) -> dict:
+    """List the members of one library on the library list (proposed amendment of ADR-0012 D2
+    and ADR-0003 decision 2): policy first, with no backend call on a refusal; then the
+    library's own directory entry, so a library not proven on disk is `not_online` and its
+    directory is never read (no recall); then one listing, with the one wildcard written here."""
+    try:
+        clean_library, clean_prefix = _check_member_list_policy(config, library, prefix)
+        entry = closed_attributes(directory.describe_dataset(clean_library))
+        if entry["location"] != "online":
+            return _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
+        listing = directory.list_members(clean_library, clean_prefix)
+        return _render_member_list(listing, clean_library, clean_prefix, config.max_bytes)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
         code, message = _classify_ftp_error(exc)
         return _tool_error(code, message)

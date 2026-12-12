@@ -390,6 +390,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_entry_secret": None,
     "tool_research_max_steps": 6,
     "tool_research_max_zos_calls": 2,
+    "tool_research_listing_rows": 50,
     "tool_research_max_searches": 2,
     "tool_research_splunk_url": None,
     "tool_research_splunk_secret": None,

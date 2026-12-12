@@ -1001,13 +1001,18 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_READ_LIBRARY_ALLOWLIST", _SEC_ZOS, "str", "",
-        "Comma-separated exact library (partitioned dataset) names; each admits a read of any one named member, never the bare library, a listing or a wildcard (ADR-0012 D2).",
+        "Comma-separated exact library (partitioned dataset) names; each admits a read of any one named member, never the bare library or a wildcard, and with member_list enabled one bounded listing of its members (ADR-0012 D2 as amended).",
         _EX_MAP, helm_path="zosRead.libraryAllowlist",
     ),
     OperatorKey(
         "ZOS_READ_ENABLED_TOOLS", _SEC_ZOS, "str", "dataset_read",
-        "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7).",
+        "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7) and member_list (needs ZOS_READ_LIBRARY_ALLOWLIST).",
         _EX_MAP, helm_path="zosRead.enabledTools",
+    ),
+    OperatorKey(
+        "ZOS_READ_DATASET_ATTRIBUTES", _SEC_ZOS, "bool", False,
+        "The bridge reads a data set's directory entry before each dataset_read, returns its record format, lengths and organisation, and refuses an undefined-format or not-on-disk data set before reading it.",
+        _EX_MAP, helm_path="zosRead.datasetAttributes",
     ),
     OperatorKey(
         "ZOS_READ_JES_JOBNAME_PREFIXES", _SEC_ZOS, "str", "",
@@ -1096,7 +1101,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     OperatorKey(
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
         "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search, splunk_search, read_file, "
-        "read_job_log (ADR-0017 D10).",
+        "read_job_log, member_list (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
     ),
     OperatorKey(

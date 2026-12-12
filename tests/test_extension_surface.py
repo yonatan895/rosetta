@@ -270,20 +270,20 @@ def test_an_import_input_rename_needs_a_refusal_in_the_import_script(tree):
     assert_refreshes(tree, "script_flags", "import-script R")
 
 
-# deploy.sh values with list indices and the null form are part of the surface.
+# Qdrant chart overrides with list indices and the null form are part of the surface.
 def test_renaming_an_indexed_qdrant_value_is_a_removal(tree):
-    edit(tree / surface.DEPLOY, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
+    edit(tree / surface.QDRANT_OVERRIDES, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
 
     assert_refused(tree, "chart_values", "qdrant:imagePullSecrets[0].name")
 
 
 def test_a_values_refusal_is_a_fixed_line_in_the_owner_naming_both_paths(tree):
-    edit(tree / surface.DEPLOY, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
-    edit(tree / surface.DEPLOY, "_sizing=$(",
+    edit(tree / surface.QDRANT_OVERRIDES, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
+    edit(tree / surface.QDRANT_OVERRIDES, "_sizing=$(",
          '[ -z "${QDRANT_VALUES_OLD:-}" ] || die "imagePullSecrets[0].name was renamed: use imagePullSecrets[0].ref"\n'
          "_sizing=$(")
     note(tree, "- removed `chart_values:qdrant:imagePullSecrets[0].name`; replaced by `imagePullSecrets[0].ref`; "
-               "migration: refusal in `scripts/airgap/deploy.sh`")
+               "migration: refusal in `scripts/airgap/preflight.sh`")
 
     assert_refreshes(tree, "chart_values", "qdrant:imagePullSecrets[0].name")
 
@@ -344,10 +344,10 @@ def test_a_values_refusal_in_map_values_must_be_executable(tree, anchor, evidenc
     '[ -z "${OLD:-}" ] || die "renamed" # imagePullSecrets[0].name, use imagePullSecrets[0].ref\n',
 ], ids=["comment line", "trailing comment", "names only in the comment"])
 def test_a_shell_comment_is_not_a_refusal(tree, evidence):
-    edit(tree / surface.DEPLOY, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
-    edit(tree / surface.DEPLOY, "_sizing=$(", evidence + "_sizing=$(")
+    edit(tree / surface.QDRANT_OVERRIDES, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
+    edit(tree / surface.QDRANT_OVERRIDES, "_sizing=$(", evidence + "_sizing=$(")
     note(tree, "- removed `chart_values:qdrant:imagePullSecrets[0].name`; replaced by `imagePullSecrets[0].ref`; "
-               "migration: refusal in `scripts/airgap/deploy.sh`")
+               "migration: refusal in `scripts/airgap/preflight.sh`")
 
     assert_refused(tree, "chart_values", "qdrant:imagePullSecrets[0].name")
 
@@ -389,12 +389,12 @@ def test_a_retirement_without_an_accepted_adr_naming_the_item_fails(tree, line):
 
 
 def _retire_pull_secret_value(root: Path) -> str:
-    edit(root / surface.DEPLOY, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
+    edit(root / surface.QDRANT_OVERRIDES, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
     return "imagePullSecrets[0].name"
 
 
 def _refuse_pull_secret_value(root: Path) -> None:
-    edit(root / surface.DEPLOY, "_sizing=$(",
+    edit(root / surface.QDRANT_OVERRIDES, "_sizing=$(",
          '[ -z "${QDRANT_VALUES_OLD:-}" ] || die "imagePullSecrets[0].name is retired"\n_sizing=$(')
 
 

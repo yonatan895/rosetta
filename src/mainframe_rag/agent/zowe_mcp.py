@@ -21,8 +21,12 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("agent")
 
-# Mirrors the bridge dispatch table; adding a tool needs a new ADR (ADR-0003).
-ALLOWLIST = ("dataset_read", "uss_read", "job_status", "jes_spool_read")
+# Mirrors the bridge's closed tool set (mcp/bridge.CLOSED_TOOLS, test-pinned): the four reads and
+# the member listing. A bridge that registers any subset of it starts the agent cleanly; a tool
+# outside it is reported at start-up and never called. Which tool is called is the caller's rule:
+# the ordinary read plans the reads only, and member_list is called only by tool research when the
+# operator lists it. Adding a tool needs a new decision record (ADR-0003).
+ALLOWLIST = ("dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list")
 
 _MCP_PATH = "/mcp"
 
@@ -33,6 +37,8 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "tls_error": ("tls_error", "z/OS FTPS verification failed"),
     "timeout": ("timeout", "z/OS bridge request timed out"),
     "jes_unavailable": ("jes_unavailable", "z/OS JES interface is unavailable"),
+    "not_text": ("not_text", "z/OS data set is not text"),
+    "not_online": ("not_online", "z/OS data set is not on disk"),
     "invalid_params": ("invalid_request", "z/OS bridge request parameters were invalid"),
     "not_configured": ("not_configured", "z/OS bridge is not configured"),
     "upstream_error": ("upstream_error", "z/OS bridge request failed"),

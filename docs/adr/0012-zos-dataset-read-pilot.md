@@ -52,7 +52,11 @@
   the worker nodes the bridge may run on, for a site that cannot get a
   dedicated egress address; see "Amendment (proposed 2026-12-11)" at the end.
   D4, D5, D8(b), E3, G2 and G5 stand as written until the maintainer accepts
-  it. *Wording only, 2026-12-11, no decision changed:* where this record
+  it. **Amendment PROPOSED 2026-12-12, not accepted:** a member listing of a
+  library on the library list, and a data set's attributes on a read; see
+  "Amendment (proposed 2026-12-12)" at the end. D1, D2, D7, G1, decided point 3
+  and follow-up 3 stand as written until the maintainer accepts it.
+  *Wording only, 2026-12-11, no decision changed:* where this record
   describes what the site does, it names the site's security product
   generically (RACF, ACF2 or Top Secret); RACF names (`JESSPOOL`, `JESJOBS`,
   terminal aliases) stay only as examples marked as such. The dated "Decided
@@ -666,3 +670,126 @@ above with no open point remaining. The maintainer accepted this record on
   `model_config.zos_bridge_nodes` (the key's refusal),
   `mainframe_rag.mcp.__main__` (the probe line);
   [docs/deploy.md](../deploy.md#zos-read-deploy) (site procedure).
+
+
+## Amendment (proposed 2026-12-12): member listing of a listed library, and data set attributes on a read
+
+- **Status:** PROPOSED. Not accepted; the maintainer accepts or rejects it at
+  the pull request (he confirmed the listing itself as a direction on
+  2026-12-11). D1, D2, D7, G1, decided point 3 and follow-up 3 stand as written
+  until he does. What is built is off: `member_list` is registered only when
+  `MCP_ENABLED_TOOLS` (`ZOS_READ_ENABLED_TOOLS`) names it, which deployment
+  configuration does not do in its default, and `MCP_DATASET_ATTRIBUTES`
+  (`ZOS_READ_DATASET_ATTRIBUTES`) is off by default. With both unset, the
+  four existing operations send the same FTP commands and return the same
+  results as before. The agent's client lists all five tools as the bridge's
+  closed set, so a bridge that registers the listing starts the agent as one
+  without it; the tool-research stage offers the listing only while the
+  operator lists `member_list` in `TOOL_RESEARCH_TOOLS` (ADR-0017's proposed
+  amendment), and nothing else calls it. The agent does not show the
+  attributes; declaring them for tool research is a later change.
+- **Context:** tool research cannot find a member whose name it was not
+  given ("the latest member of a kind in a library"), and a read tells the
+  model nothing about the data set's record format, so a load library comes
+  back as unreadable characters.
+- **Decision (proposed):**
+  1. **`member_list`, a fifth bridge operation.** Arguments: `library`, one
+     exact library name with no member, equal to an entry of the library list
+     (`ZOS_READ_LIBRARY_ALLOWLIST`); optional `prefix`, 1 to 8 characters of
+     the member alphabet. Anything else is refused with no FTP command:
+     `invalid_params` for a malformed name or prefix (member, wildcard, quote,
+     symbol, generation reference, control or non-ASCII character), `denied`
+     for a library off the list (the parent of an exact-name entry, a name one
+     qualifier longer or shorter, a name on the exact-name list only). The
+     bridge then reads the library's own directory entry (`LIST '<LIB>'`) and
+     lists nothing unless the entry shows a volume serial (`not_online`
+     otherwise), so a migrated library's directory is never read. Then one
+     `LIST '<LIB>(<PREFIX>*)'`, or `'<LIB>(*)'` with no prefix: the `*` is
+     written by the bridge, and the bridge filters the rows by the prefix
+     itself. No new FTP verb, no `CWD`, no `SITE` change.
+  2. **Rows are read, not passed through.** The bridge recognises the
+     member-directory header the z/OS Communications Server IP User's Guide
+     documents for the DIR subcommand (a text library with statistics, a load
+     library) and splits the rows by its columns. A row is kept only when its
+     name is in the member grammar and its fields in their forms; any other
+     row is left out and counted. A bare valid name is a member without
+     statistics; a load library gives names only. The bridge writes the rows
+     from these fields (name, changed date and time as the source states them,
+     line count; the user id column is dropped), newest changed first and
+     members without statistics after them by name, inside the z/OS frame;
+     fixed lines say when no member has a date, how many are not shown, and
+     how many lines were left out. It stops reading after 10,000 directory
+     lines and cuts at a row end so the framed result fits
+     `MCP_FTP_MAX_BYTES`. `structuredContent` carries counts only: every name
+     stays inside the frame. Outcomes are D2's: `complete`, `truncated`,
+     `denied`, `not_found` (a 550, existence not disclosed), `unavailable`.
+     After the entry has shown the library on disk, the reply `550 No members
+     found` to the member listing is a complete listing with no rows ("No
+     member matches."); any other 550 stays `not_found`. The guide shows no
+     reply for a pattern with no match, so the site probe confirms it.
+  3. **Data set attributes on a read** (`MCP_DATASET_ATTRIBUTES`, off by
+     default). `dataset_read` first reads the directory entry of the exact
+     data set name (`LIST '<DSN>'`, never a pattern) and returns closed-form
+     attributes in `structuredContent`: record format (the letters `SITE
+     RECFM` documents), logical record length and block size (integers),
+     organisation (`PS`, `PO`, `PO-E`, `HFS`) and location; anything else
+     is `unknown`. The read fails closed: `RETR` is sent only when the entry
+     confirms the data set on disk: the whole reply, blank lines aside, is
+     exactly one known header and then one row that fills its columns, names
+     the exact data set and has a volume serial. Any other reply (no serial, a
+     row that does not fit, any other line before, between or after, no
+     header; the member listing uses the same rule for its library) is
+     refused `not_online`, and a known undefined record format `not_text`,
+     both before any `RETR`; other attributes may stay `unknown` on a
+     confirmed entry. A lookup that fails at the FTP level is that command's
+     own error (`not_found` for a 550) and reads nothing. Because a server
+     that prints the entry in a shape the parser does not know gets every
+     read refused, `--site-probe --dataset` with the key on records
+     `zos.dataset_entry`: whether the named data set's entry is confirmed on
+     disk. The agent reads `not_text` as `denied`
+     and `not_online` as `unavailable`, each with a fixed line.
+  4. **One backend interface.** Both reads sit behind
+     `mcp/directory.py`'s `DirectoryBackend` (`list_members(library,
+     prefix)`, `describe_dataset(name)`), with FTP as its first
+     implementation. Policy, validation, the prefix filter, sorting, caps,
+     rendering, the frame and the error codes stay above it, so another
+     backend to the same system is one new implementation.
+  5. **Site probe.** `--site-probe --library <LIB> [--prefix <P>]` adds the
+     check `zos.member_list`: the entry's location and closed attributes, the
+     listing's form, rows kept, rows with a date, rows left out, rows the
+     server returned outside the prefix, and whether the line ceiling was
+     reached. Counts, closed values and reply codes only; never a name.
+- **Premise (E3, D3(a)):** whoever may read a library may read its
+  directory, so a listing adds the names and changed dates of members the
+  same people can already read. The source owner's written approval (D8(b))
+  covered reads; it is obtained again for listing before a site names
+  `member_list`.
+- **Sentences this amendment changes** (old, then new):
+
+  | Where | Today | Proposed |
+  |---|---|---|
+  | D2, `dataset_read` | "it admits neither the bare library nor any other dataset." | "it admits neither a read of the bare library nor any other dataset; while `member_list` is registered it also admits one bounded listing of that library's members." |
+  | D2, `dataset_read` | "Each read stays one `RETR` of one named dataset or member." | "Each read stays one `RETR` of one named dataset or member, preceded, while `MCP_DATASET_ATTRIBUTES` is on, by one `LIST` of the exact quoted data set name." |
+  | D2, PDS member listing | "a PDS name without an explicit member is refused (no `NLST` fallback); revisit after the dry run." | "a read of a PDS name without an explicit member is refused (no `NLST` fallback). A member listing is its own operation, `member_list`, on a library of the library list only, after its entry shows it on disk." |
+  | G1, required evidence | (the library-list bypass tests) | adds: "for the member listing, the same cases plus a member, wildcard, quote, symbol or generation reference in the library or the prefix, and a library not shown on disk, each with no listing command sent; for a read with `MCP_DATASET_ATTRIBUTES` on, arbitrary entry text sends `RETR` only when the entry confirms the data set on disk" |
+  | Follow-up 3 | "PDS member listing (`NLST`), revisited after the test-LPAR dry run (point 3)." | "Done by the 2026-12-12 amendment, as a `LIST` of a listed library (no `NLST`)." |
+  | ADR-0003 decision 6, codes | "`unavailable` (`timeout` / `jes_unavailable` / `upstream_error` / `not_configured`)" | "`unavailable` (`timeout` / `jes_unavailable` / `upstream_error` / `not_configured` / `not_online`)", and `denied` also covers `not_text` |
+  | D1 | "Three read-only operations are approved for this pilot only" | "Three read-only operations, and the member listing `member_list` (D2), are approved for this pilot only" |
+  | D7 | "a subset of the closed four" | "a subset of the closed four and `member_list`" |
+  | D7 | "The setting can only select within the approved pilot subset; a tool outside the closed four is still a new ADR." | "The setting can only select within the approved pilot subset and `member_list`, which is refused without a library list; any other tool is still a new ADR." |
+
+  Decided point 3 keeps its dated wording; this amendment is its revisit.
+- **Site inputs the probe confirms** (the guide shows none of these): whether
+  `LIST` of an exact library name returns the data set entry rather than the
+  member directory; the data set header the server prints (with a Unit
+  column, or the wider columns of `LISTLEVEL` 2, which the parser does not
+  read); how a migrated data set's entry is shown, and that
+  listing it does not recall it (the server's automatic recall setting); the
+  rows of members saved without statistics, and rows with seconds or a blank
+  user id; whether the server honours the `<PREFIX>*` member pattern, an
+  8-character prefix included, and its reply when nothing matches; the
+  organisation shown for other data set kinds.
+- **Owners:** `src/mainframe_rag/mcp/directory.py` (interface and FTP
+  parser), `bridge.py` (policy, rendering, codes), `server.py` (schema and
+  dispatch), `site_probe.py` (`zos.member_list`), `mock.py`;
+  [docs/agent.md](../agent.md) (the bridge's operations).
