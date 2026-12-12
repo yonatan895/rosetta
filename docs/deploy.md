@@ -730,7 +730,9 @@ Compatibility and lifecycle decisions:
   value. The specific size keys win over `QDRANT_STORAGE_SIZE`. A StatefulSet's
   volume claim templates are immutable: before any change `deploy.sh` reads the
   existing Qdrant StatefulSet (read-only) and refuses when the rendered
-  data/snapshot sizes differ from it, so keep the creation-time sizes in the
+  data/snapshot sizes differ from it (the check renders the release's own chart overrides,
+  less the image, storage classes and pull secret: `with_qdrant_overrides` in
+  `preflight.sh` lists each override once), so keep the creation-time sizes in the
   file and grow a volume with `oc patch pvc` (`check_qdrant_volumes.py`).
   `QDRANT_EXTRA_VALUES` and `INGEST_EXTRA_PATCH` set outside `CI_REHEARSAL=1`
   refuse with a message naming these keys. These keys follow the

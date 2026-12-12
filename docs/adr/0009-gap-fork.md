@@ -996,7 +996,7 @@ The names the gap builds on are a **public API**, limited to this list:
 | Category | Derived from |
 |---|---|
 | `airgap.env` keys | Every key `airgap.env.example` assigns or shows commented out, plus `RETIRED_KEYS` |
-| Chart values that site config sets | The value paths `map_values.py` writes when every optional block is selected, plus the Qdrant paths `deploy.sh` sets |
+| Chart values that site config sets | The value paths `map_values.py` writes when every optional block is selected, plus the Qdrant paths `with_qdrant_overrides` (`preflight.sh`) sets |
 | Task names and operator script flags | Every task `task --list` shows (all tasks are in scope); the flags each `airgap:` task's script parses; the import script's `INPUTS` (§4) |
 | `gap/` paths | The §3 table |
 | Release bundle layout | The tarball, member and MANIFEST field names `pack.sh` writes, which include everything the import script (§4) reads |
