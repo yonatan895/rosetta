@@ -1248,3 +1248,24 @@ ADR-0012, ADR-0003 and ADR-0017, pending the maintainer
 ([deploy](deploy.md#zos-read-deploy)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-12 Tool qualification receipt: what a Splunk check missed, cut planning calls, the model that answered
+
+`sh scripts/airgap/qualify_tools.sh` (`python -m
+mainframe_rag.eval.tool_qualification`) prints new receipt fields only; the
+pass rule, thresholds, rows, exit codes, every earlier field and the receipt's
+`schema` (1) are unchanged, and each new field follows every earlier field
+of its record. Per row, when its `splunk` check failed: one
+`splunk_miss_<part>` count per part that missed (`no_call`, `template`,
+`target`, `outcome`, `rows`, `extra_call`), searches compared in order.
+`tools.valid_actions` gains `budget_cut`, the planning calls cancelled
+before any reply in a turn that stopped `stage_budget`, and `invalid`, the
+other calls that were no valid action; the valid-action rate and its
+threshold still count every planning call. `tools.run` gains
+`served_model`, the digest of the model name the upstream reported in its
+planning replies, made as `model` is from the configured name (so equal to
+it when the upstream names the configured model; `unknown` when no reply
+named one), and `served_names`, how many distinct names
+([eval](eval.md#tool-research-qualification)).
+
+Nothing is removed from the extension surface.
