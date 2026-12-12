@@ -702,3 +702,16 @@ def test_a_hostile_tail_after_the_citations_is_read_in_one_pass_and_refused(tail
                                strip_zos=False, room_tokens=10**7)
     expected = ("SA22-0000-00 Guide, Ch 2 > X, p. 1-6",) if dropped else ()
     assert (draft.citations, draft.citations_dropped) == (expected, dropped)
+
+
+def test_a_member_listing_line_is_refused_with_the_strip_key_on_or_off():
+    """The strip takes out the agent's read lines only: a ledger holding its member-listing line,
+    whose rows named members, is refused either way, never shortened to a reading."""
+    listing = live_state.ZosListing(
+        target="SYS1.PROCLIB(IEA*)", outcome="complete", acquired_at="2026-12-10T02:15:00Z",
+        body="IEASYS01  no statistics", byte_count=23, members=1, dated=0).ledger_line()
+    chat = [ChatMessage(role="user", content="q"),
+            ChatMessage(role="assistant", content=f"Live reads for this answer:\n1. {listing}\n\nSTEP2 failed.")]
+    for strip in (False, True):
+        with pytest.raises(state_of_play.ObservationChat):
+            state_of_play.plan(chat, strip_zos=strip, room_tokens=10**6)

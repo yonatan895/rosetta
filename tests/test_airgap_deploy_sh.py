@@ -4721,9 +4721,9 @@ def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tr
     ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
      "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
     ({"TOOL_RESEARCH_TOOLS": "zq_write"},
-     ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log "
-      "(ADR-0017 D3); tool names are not shown")),
-    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+     ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log, "
+      "member_list (ADR-0017 D3); tool names are not shown")),
+    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true"),
     # What an operator of the read-only selection must add: the refusal names the key and the Secret's data key.
     ({"TOOL_RESEARCH_PIPE_SECRET": ""},
      ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers a tool-research request "
@@ -4923,9 +4923,9 @@ def test_the_manuals_search_alone_deploys_with_zos_reads_off_and_the_next_deploy
     ({"TOOL_RESEARCH_PIPE_SECRET": ""}, "TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET"),
     ({"TOOL_RESEARCH_AUDIT_SECRET": ""},
      "TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while ZOS_READ_ENABLED=false"),
-    ({"TOOL_RESEARCH_TOOLS": "dataset_read"}, "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+    ({"TOOL_RESEARCH_TOOLS": "dataset_read"}, "TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true"),
     ({"TOOL_RESEARCH_TOOLS": "manuals_search,dataset_read"},
-     "TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true"),
+     "TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true"),
 ])
 def test_an_unusable_entry_secret_refuses_before_any_mutation_without_showing_it(tree, env, message):
     """With z/OS reads off: the entry's Secret is checked like the read's Pipe secret, and the

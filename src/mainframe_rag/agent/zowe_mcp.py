@@ -21,8 +21,12 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("agent")
 
-# Mirrors the bridge dispatch table; adding a tool needs a new ADR (ADR-0003).
-ALLOWLIST = ("dataset_read", "uss_read", "job_status", "jes_spool_read")
+# Mirrors the bridge's closed tool set (mcp/bridge.CLOSED_TOOLS, test-pinned): the four reads and
+# the member listing. A bridge that registers any subset of it starts the agent cleanly; a tool
+# outside it is reported at start-up and never called. Which tool is called is the caller's rule:
+# the ordinary read plans the reads only, and member_list is called only by tool research when the
+# operator lists it. Adding a tool needs a new decision record (ADR-0003).
+ALLOWLIST = ("dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list")
 
 _MCP_PATH = "/mcp"
 

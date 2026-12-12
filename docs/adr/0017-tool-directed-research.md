@@ -1338,8 +1338,22 @@ that caps rows per kind (rejected for now: the template's own pipeline can do it
 
 - **Status:** proposed 2026-12-12, pending the maintainer; decided in
   [ADR-0012](0012-zos-dataset-read-pilot.md)'s "Amendment (proposed
-  2026-12-12)". The bridge operation is built and off; the stage does not
-  offer it until a later change declares it, with its qualification rows.
+  2026-12-12)". The bridge operation is built and off; the stage offers it
+  only while `TOOL_RESEARCH_TOOLS` lists it (default empty).
+- **Declared for this stage (proposed):** `member_list` is a z/OS tool of D3's
+  table. Arguments exactly `{"library": <exact library name, no member>}` and
+  optionally `"prefix"` (1 to 8 member characters); anything else is
+  `invalid_arguments` with no call. Its target is `<LIBRARY>(<PREFIX>*)`, and
+  the bridge receives exactly the model's library and prefix. A listing is a
+  z/OS call of D2's ceilings, with no new ceiling. The agent keeps the first
+  `TOOL_RESEARCH_LISTING_ROWS` rows (default 50, 1..100, a measured site
+  tunable) that fit the planning head of an observation and states a cut list
+  as `truncated`. A name a listing shows is data: it is read only when the
+  planner asks for it by an ordinary `dataset_read`, which the bridge checks
+  against its own lists. The agent's closed bridge tool list is the bridge's
+  registry, so a bridge that registers the listing starts the agent whether or
+  not the stage lists it. D8 rows: `list_needed`, `list_refused`,
+  `list_wildcard`, `list_empty`, `list_cut`, `hostile_listing`.
 - **Sentence of D3 this amendment changes** (row 1, `dataset_read`, old,
   then new):
 

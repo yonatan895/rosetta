@@ -543,7 +543,7 @@ class ZosObservation:
         (`prompt_frames.neutralize_frames`), so a lookalike of any prompt frame's delimiter is
         inert, not only of this frame's."""
         return (
-            f"{OBS_BEGIN_PREFIX} (tool=dataset_read target={self.target}) ---\n"
+            f"{OBS_BEGIN_PREFIX} (tool={self.tool} target={self.target}) ---\n"
             f"{safe}{'' if not safe or safe.endswith(chr(10)) else chr(10)}{OBS_END_MARKER}"
         )
 
@@ -593,6 +593,55 @@ class ZosObservation:
             "truncated": outcome == "truncated",
             "bytes": self.byte_count,
         }
+
+
+# The member listing (ADR-0017 D3 as proposed, ADR-0012 D2 as proposed): the bridge writes each
+# member as one row of this form (mcp/bridge.py; a test pins the two), newest changed first, and
+# a cut states how many members it left out in this line, the bridge's words.
+_LISTING_ROW_RE = re.compile(
+    r"[A-Z#$@][A-Z0-9#$@]{0,7} +(?:changed [0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}"
+    r"(?:  lines [0-9]+)?|no statistics)"
+)
+LISTING_NOT_SHOWN_LINE = "Members not shown: {n}. A longer prefix narrows the list."
+_LISTING_TRUNCATIONS = frozenset({"byte_cap", "line_cap"})
+
+
+@dataclass(frozen=True, slots=True)
+class ZosListing(ZosObservation):
+    """One member listing of a tool-research turn: its target is the library and the optional
+    prefix as the bridge frames them (`LIB(PFX*)`, `LIB(*)` without one), its body the rows
+    the bridge wrote, cut by the agent at a row end (`listing_from_result`), with the number
+    of members the listing matched and how many of them carry a changed date. Every member name
+    stays inside the frame: a later read of one is an ordinary `dataset_read`, which the bridge
+    checks against its own lists like any other name."""
+
+    tool: ClassVar[str] = "member_list"
+
+    members: int = 0
+    dated: int = 0
+
+    def shown_rows(self, omitted_chars: int = 0) -> int:
+        """The member rows of the text that reached a prompt: all of them, or those before the
+        cut of `omitted_chars`."""
+        kept = self.body[: len(self.body) - omitted_chars] if omitted_chars > 0 else self.body
+        return sum(1 for line in kept.split("\n") if _LISTING_ROW_RE.fullmatch(line))
+
+    def ledger_line(self, omitted_chars: int = 0) -> str:
+        """The fixed line stating this listing: the observation citation with its counts when
+        its text reached the prompt, else a read's fixed outcome text without the marker."""
+        if not self.has_content:
+            return ZosObservation.ledger_line(self, omitted_chars)
+        outcome = self.final_outcome(omitted_chars)
+        when = f", acquired_at {self.acquired_at}" if self.acquired_at else ""
+        head = f"{ZOS_OBSERVATION_MARKER} {self.target}: member list read from z/OS{when}, outcome: "
+        if outcome == "truncated":
+            return (f"{head}truncated (members shown: {self.shown_rows(omitted_chars)}; more exist). "
+                    "Only part of the list was used.")
+        return f"{head}complete (members: {self.members}, with a changed date: {self.dated})."
+
+    def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
+        """The response's `observations` entry: a read's, and the member rows it showed."""
+        return {**ZosObservation.fields(self, omitted_chars), "rows": self.shown_rows(omitted_chars)}
 
 
 def _observation(target: str, result: LiveResult) -> ZosObservation:
@@ -670,6 +719,157 @@ def exact_dataset_name(name: str) -> bool:
         return False
     match = _MVS_NAME_RE.fullmatch(name)
     return match is not None and len(match.group(1)) <= _MVS_DSN_MAX
+
+
+# The member-name prefix a listing may carry: 1 to 8 characters of the member alphabet.
+_MEMBER_PREFIX_RE = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
+
+
+def listing_target(library: object, prefix: object = None) -> str | None:
+    """The canonical target of a permitted member listing, `LIB(PFX*)` (`LIB(*)` without a
+    prefix), else None: `library` one exact library name of the ADR-0012 D2 grammar with no
+    member, `prefix` absent (None) or 1 to 8 upper-case member characters. Nothing is trimmed,
+    unquoted or case-folded; the bridge checks the library against its own list again."""
+    if not isinstance(library, str) or "(" in library or not exact_dataset_name(library):
+        return None
+    if prefix is not None and (not isinstance(prefix, str) or _MEMBER_PREFIX_RE.fullmatch(prefix) is None):
+        return None
+    return f"{library}({prefix or ''}*)"
+
+
+def listing_arguments(target: str) -> dict[str, str]:
+    """The bridge arguments of a canonical listing target (`listing_target`'s inverse): the
+    prefix key only when the target has one."""
+    library, _, rest = target.partition("(")
+    prefix = rest.removesuffix("*)")
+    return {"library": library, **({"prefix": prefix} if prefix else {})}
+
+
+def listing_from_result(
+    target: str, result: dict[str, Any], acquired_at: str | None, *, max_bytes: int,
+    max_rows: int, max_chars: int,
+) -> ZosListing:
+    """The observation of one listing answer, its text never longer than `max_chars` and its
+    rows never more than `max_rows`: the bridge's head line, the newest rows that fit, cut at
+    a row end, and the bridge's other fixed lines, with one line stating how many members are
+    not shown (`truncated`, `row_cap`, when the agent cut; the bridge's own code when it
+    did). The counts are the bridge's when they are whole numbers that agree with the rows, else
+    counted from the rows."""
+    texts = [item["text"] for item in result.get("content", [])
+             if isinstance(item, dict) and isinstance(item.get("text"), str)]
+    capped, capped_cut = _truncate("\n".join(texts), max_bytes)
+    unframed, _ = _unframe(capped)
+    body = "".join(
+        ch for ch in unframed.replace("\r\n", "\n").replace("\r", "\n")
+        if ch in ("\n", "\t") or unicodedata.category(ch) not in ("Cc", "Cf")
+    )
+    lines = body.rstrip("\n").split("\n") if body.strip() else []
+    rows = [line for line in lines if _LISTING_ROW_RE.fullmatch(line)]
+    first = next((n for n, line in enumerate(lines) if _LISTING_ROW_RE.fullmatch(line)), len(lines))
+    head = lines[:first]
+    tail = [line for line in lines[first:] if not _LISTING_ROW_RE.fullmatch(line)]
+    not_shown_at = next((n for n, line in enumerate(tail)
+                         if line.startswith(LISTING_NOT_SHOWN_LINE.partition("{")[0])), 0)
+    tail = [line for line in tail if not line.startswith(LISTING_NOT_SHOWN_LINE.partition("{")[0])]
+    counts = result.get("structuredContent")
+    counts = counts if isinstance(counts, dict) else {}
+
+    def whole(key: str) -> int | None:
+        value = counts.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+    members, dated = whole("members"), whole("with_changed")
+    if members is None or dated is None or members < len(rows) or dated > members:
+        members = len(rows)
+        dated = sum(1 for row in rows if " changed " in row)
+    bridge_cut = counts.get("truncation") if counts.get("truncation") in _LISTING_TRUNCATIONS else None
+
+    def text(keep: int) -> str:
+        left = members - keep
+        shown_tail = [*tail[:not_shown_at], LISTING_NOT_SHOWN_LINE.format(n=left),
+                      *tail[not_shown_at:]] if left > 0 else tail
+        return "\n".join([*head, *rows[:keep], *shown_tail])
+
+    keep = min(len(rows), max(0, max_rows))
+    while keep > 0 and len(text(keep)) > max_chars:
+        keep -= 1
+    kept = text(keep)
+    if len(kept) > max_chars:  # no row fits: the fixed lines alone, at a line end
+        kept = kept[:max_chars].rpartition("\n")[0]
+    agent_cut = keep < len(rows)
+    cut = agent_cut or bridge_cut is not None or capped_cut or members > keep
+    code = "row_cap" if agent_cut else (bridge_cut or ("byte_cap" if cut else None))
+    return ZosListing(
+        target=target, outcome="truncated" if cut else "complete", code=code,
+        acquired_at=acquired_at, body=kept, byte_count=len(kept.encode("utf-8", errors="replace")),
+        members=members, dated=dated,
+    )
+
+
+def cut_short_listing(target: str) -> ZosListing:
+    """The observation of a listing the caller stopped waiting for: `unavailable` (`timeout`),
+    no text."""
+    return ZosListing(target=target, outcome="unavailable", code="timeout")
+
+
+def list_named_library(
+    settings: Settings,
+    zowe_mcp: ZoweMCP | None,
+    request_id: str,
+    target: str,
+    audit_tag: str,
+    *,
+    step: int,
+    max_rows: int,
+    max_chars: int,
+    timeout_s: float | None = None,
+) -> ZosListing:
+    """One audited member_list call of a model-named library (ADR-0017 D3 as proposed): one
+    z/OS call of the turn, logged as a read is (tool, target, bytes, outcome, step, tag; never a
+    row). A target outside the grammar is refused here too, with no call."""
+    if listing_target(*listing_arguments(target).values()) != target:
+        _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
+               step=step, source="zos")
+        return ZosListing(target="the named target", outcome="denied", code="invalid_request")
+    tools, targets = ["member_list"], (target,)
+    if settings.zowe_mcp_dry_run or zowe_mcp is None:
+        code = "dry_run" if settings.zowe_mcp_dry_run else "not_configured"
+        _audit(request_id, "live", tools, 0, code, targets=targets, audit_tag=audit_tag,
+               step=step, source="zos")
+        return ZosListing(target=target, outcome=_OUTCOMES[code][0], code=code)
+    degraded: str | None = None
+    result: dict[str, Any] = {}
+    with tracer.start_as_current_span(
+        "live.fetch", attributes={"zowe.route": "live", "zowe.planned": 1}
+    ) as span:
+        t0 = time.monotonic()
+        try:
+            result = (
+                zowe_mcp.call_tool("member_list", listing_arguments(target)) if timeout_s is None
+                else zowe_mcp.call_tool("member_list", listing_arguments(target), timeout_s=timeout_s)
+            )
+        except ZoweMCPError as exc:
+            degraded = exc.code
+        except Exception:  # noqa: BLE001 — degrade, never raise (ADR-0003 fallback)
+            degraded = "upstream_error"
+        if degraded is not None:
+            log.warning(json.dumps(
+                {"request_id": request_id, "action": "live_fetch_error", "tool": "member_list"}))
+        texts = [item["text"] for item in result.get("content", [])
+                 if isinstance(item, dict) and isinstance(item.get("text"), str)]
+        byte_count = sum(len(text.encode("utf-8", errors="replace")) for text in texts)
+        span.set_attributes({"zowe.tools": "" if degraded else "member_list", "zowe.bytes_out": byte_count,
+                             "zowe.elapsed_ms": int((time.monotonic() - t0) * 1000)})
+        if degraded is not None:
+            span.set_attribute("zowe.degraded", degraded)
+    acquired = _utc_now()
+    _audit(request_id, "live", [] if degraded else tools, byte_count, degraded, targets=targets,
+           audit_tag=audit_tag, step=step, source="zos")
+    if degraded is not None:
+        code = degraded if degraded in _OUTCOMES else "upstream_error"
+        return ZosListing(target=target, outcome=_OUTCOMES[code][0], code=code, acquired_at=acquired)
+    return listing_from_result(target, result, acquired, max_bytes=settings.zowe_mcp_max_bytes,
+                               max_rows=max_rows, max_chars=max_chars)
 
 
 def read_named_dataset(

@@ -310,16 +310,39 @@ def test_allowlist_is_the_bridge_registry_and_read_only() -> None:
     import re
 
     from mainframe_rag.agent.zowe_mcp import ALLOWLIST
-    from mainframe_rag.mcp.bridge import LISTING_TOOLS
     from mainframe_rag.mcp.server import TOOL_SCHEMAS
 
-    # The bridge also registers the member listing (proposed amendment of ADR-0012 D2), which
-    # the agent's client does not list until the listing is declared for it.
-    assert tuple(sorted((*ALLOWLIST, *LISTING_TOOLS))) == tuple(sorted(TOOL_SCHEMAS))
-    assert LISTING_TOOLS == ("member_list",)
-    assert all(re.fullmatch(r"[a-z_]+_(read|status)", name) for name in ALLOWLIST)
+    assert tuple(sorted(ALLOWLIST)) == tuple(sorted(TOOL_SCHEMAS)) == tuple(sorted(_FIVE))
+    # Each name reads, states or lists (the member listing, ADR-0012 D2 as proposed).
+    assert all(re.fullmatch(r"[a-z_]+_(read|status|list)", name) for name in ALLOWLIST)
     forbidden = re.compile(r"submit|write|put|delete|cancel|purge|hold|release|console|tso|command|issue|exec|spl|search")
-    assert not [name for name in (*ALLOWLIST, *LISTING_TOOLS) if forbidden.search(name)]
+    assert not [name for name in ALLOWLIST if forbidden.search(name)]
+
+
+_FIVE = ["dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list"]
+
+
+@pytest.mark.parametrize(("registered", "warning"), [
+    (["dataset_read"], None),
+    (_FIVE[:4], None),
+    (_FIVE, None),
+    (["dataset_read", "member_list"], None),
+    ([*_FIVE, "dataset_write"], "bridge registers non-allowlisted tools: ['dataset_write']"),
+    ([], "bridge registered zero tools"),
+])
+def test_the_start_up_check_accepts_the_closed_set_or_any_part_of_it_and_reports_any_other_tool(
+    registered, warning,
+) -> None:
+    """A bridge that registers the four reads, the listing too, or fewer, starts the agent with no
+    warning; a tool outside the closed set is reported (and never called: the client refuses any
+    name off its list before any request, test_call_tool_rejects_off_allowlist_without_http)."""
+
+    def bridge(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {
+            "tools": [{"name": name} for name in registered]}})
+
+    client = HttpZoweMCP(_settings(), client=httpx2.Client(transport=_transport(bridge)))
+    assert probe_zowe_mcp(client) == warning
 
 
 def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None:
@@ -473,6 +496,45 @@ def test_tool_research_catalogue_is_set_by_the_real_lifespan(
     assert len(listed) == (2 if mode == "on" else 1)
     assert len(lines) == {("on", True): 1, ("on", False): 2, ("off", True): 0}[(mode, bridge_up)]
     assert all("127.0.0.1" not in line and "dataset_read" not in line for line in lines)
+
+
+@pytest.mark.parametrize(("registered", "listed", "catalogue", "unreachable"), [
+    (["dataset_read"], "dataset_read", ("dataset_read",), 0),
+    (_FIVE, "dataset_read", ("dataset_read",), 0),
+    (_FIVE, "dataset_read,member_list", ("dataset_read", "member_list"), 0),
+    (["dataset_read"], "dataset_read,member_list", (), 0),
+    (["dataset_read", "member_list", "dataset_write"], "dataset_read", ("dataset_read",), 1),
+])
+def test_the_agent_starts_against_a_bridge_with_or_without_the_listing(
+    monkeypatch, capsys, registered, listed, catalogue, unreachable,
+) -> None:
+    """Every combination of the bridge's registry and the stage's list starts the agent: a bridge
+    that registers member_list beside the reads is not reported, whether or not the stage lists
+    it; a listed tool the bridge does not register empties the catalogue, stated by the count-only
+    line (tools=0); a tool outside the closed set is still reported at start-up."""
+    from fastapi.testclient import TestClient
+
+    from mainframe_rag.agent import app as app_mod
+    from mainframe_rag.agent import zowe_mcp as zowe_mod
+
+    monkeypatch.setattr(zowe_mod.HttpZoweMCP, "list_tools", lambda self: list(registered))
+    for key, value in {
+        "QDRANT_URL": "http://localhost:6333", "EMBED_MODE": "hash", "ALLOW_HASH_MODE": "true",
+        "LLM_BASE_URL": "http://llm.internal/v1", "LLM_MODEL_REASONING": "test-reasoning-model",
+        "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": "http://127.0.0.1:9",
+        "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": listed, "REQUEST_DEADLINE_S": "270",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("stale",))
+    with TestClient(app_mod.app) as client:
+        assert client.get("/healthz").status_code == 503  # listening; only Qdrant is absent
+        assert app_mod.tool_catalogue == catalogue
+    err = capsys.readouterr().err.splitlines()
+    # Counted as the Open WebUI acceptance counts it for its zos-agent-env verdict.
+    counted = sum('"zowe_mcp_unreachable"' in line for line in err)
+    assert counted == unreachable
+    (line,) = [json.loads(x[x.index("{"):]) for x in err if '"tool_research_catalogue"' in x]
+    assert (line["tools"], line["listed"]) == (len(catalogue), len(listed.split(",")))
 
 
 def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypatch) -> None:

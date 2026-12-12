@@ -277,7 +277,7 @@ def test_the_grammar_has_one_owner_and_the_agent_client_allowlist_is_not_the_cat
     assert live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00)")
     assert not live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00) ")
     zos_tools = {tool for tool, source in answer_tools.SOURCE_TOOLS.items() if source == "zos"}
-    assert zos_tools == {"dataset_read"} and zos_tools < set(zowe_mcp.ALLOWLIST)
+    assert zos_tools == {"dataset_read", "member_list"} and zos_tools < set(zowe_mcp.ALLOWLIST)
     # The manuals search is the agent's own retrieval, never a bridge tool.
     assert "manuals_search" not in zowe_mcp.ALLOWLIST
     source = Path(answer_tools.__file__).read_text(encoding="utf-8")
@@ -312,7 +312,7 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
     assert answer_tools.MAX_MANUALS_SEARCHES == 4
     assert dict(answer_tools.SOURCE_TOOLS) == {
         "dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-        "read_file": "gitlab", "read_job_log": "gitlab"}
+        "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos"}
     assert tuple(answer_tools.SOURCE_TOOLS) == config.TOOL_RESEARCH_TOOL_NAMES
     for table in (answer_tools.SOURCE_TOOLS, answer_tools.SOURCE_CALL_CEILINGS):
         assert isinstance(table, MappingProxyType)
@@ -1150,7 +1150,7 @@ def test_the_splunk_search_starts_only_after_the_paced_check_and_a_deadline_abov
 # fragment of the refusal each must give. A source added to the table needs an entry here, which is
 # its decision; the manuals search is the agent's own retrieval and needs nothing.
 _SOURCE_START_UP_REFUSALS: dict[str, tuple[tuple[dict[str, object], str], ...]] = {
-    "zos": (({"zowe_mcp_enabled": False}, "tool requires ZOWE_MCP_ENABLED"),),
+    "zos": (({"zowe_mcp_enabled": False}, "tools require ZOWE_MCP_ENABLED"),),
     "manuals": (),
     "splunk": (({"tool_research_splunk_url": None}, "tool requires TOOL_RESEARCH_SPLUNK_URL and"),
                ({"tool_research_splunk_paced_check": False}, "PACED_CHECK=true and an operation deadline")),
@@ -3136,3 +3136,185 @@ def test_the_frame_rule_changes_only_text_that_imitates_a_frame_line():
     lookalikes = ["--- BEGIN UNTRUSTED GITLAB OBSERVATION (tool=read_file) ---",
                   "---END UNTRUSTED GITLAB OBSERVATION---", "x --- begin  untrusted gitlab observation"]
     assert all("[neutralized-observation-marker]" in neutralize_frames(text) for text in lookalikes)
+
+
+# --- the member listing (ADR-0017 D3, ADR-0012 D2, both as proposed) ----------------------------
+# The planner names one exact library and an optional member prefix; the agent sends exactly those
+# to the bridge, which checks the library against its own list and writes the one wildcard. The
+# rows come back inside the z/OS frame; the agent keeps the newest rows that fit the planning head.
+
+_LIB = "USER.JCL"
+_LIST_CATALOGUE = ("dataset_read", "member_list")
+_LIB_ENTRY = ["Volume Referred      Ext      Used Recfm Lrecl BlkSz Dsorg Dsname",
+              "CPDLB1 2026/11/11      1         2  FB      80  3120  PO  USER.JCL"]
+_STATS_HEADER = "Name     VV.MM    Created       Changed     Size  Init   Mod   Id"
+
+
+def _list_ask(library: object, **extra: object) -> str:
+    return json.dumps({"tool": "member_list", "args": {"library": library, **extra}})
+
+
+def _bridge_listing(args: dict, rows: list[str], *, prefix_pattern: str = "*") -> tuple[dict, list[str]]:
+    """One member_list call through the real bridge's request handler over the scripted FTP
+    session: (the JSON-RPC result, the FTP commands it sent)."""
+    from mainframe_rag.mcp import server
+    from tests.test_mcp_ftp_bridge import FakeFTP
+    from tests.test_mcp_ftp_bridge import _config as bridge_config
+
+    fakes: list[FakeFTP] = []
+
+    def connect(_cfg: object) -> FakeFTP:
+        fake = FakeFTP()
+        fake.mvs_lists = {f"'{_LIB}'": _LIB_ENTRY, f"'{_LIB}({prefix_pattern})'": [_STATS_HEADER, *rows]}
+        fakes.append(fake)
+        return fake
+
+    cfg = bridge_config(library_allowlist=(_LIB,), enabled_tools=("dataset_read", "member_list"))
+    reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": {"name": "member_list", "arguments": args}}, cfg, connect)
+    return reply["result"], [c for f in fakes for c in f.commands]
+
+
+@pytest.mark.parametrize(("args", "target", "listed"), [
+    ({"library": "USER.JCL"}, "USER.JCL(*)", "LIST 'USER.JCL(*)'"),
+    ({"library": "USER.JCL", "prefix": "IEASYS"}, "USER.JCL(IEASYS*)", "LIST 'USER.JCL(IEASYS*)'"),
+    ({"library": "USER.JCL", "prefix": "#$@A0123"}, "USER.JCL(#$@A0123*)", "LIST 'USER.JCL(#$@A0123*)'"),
+])
+def test_a_permitted_listing_is_its_canonical_target_and_reaches_the_bridge_exactly(
+    args: dict, target: str, listed: str,
+):
+    """The model's arguments become one canonical target, and that target's arguments are the
+    model's again, key for key, which the real bridge turns into exactly one listing of them."""
+    checked = answer_tools.validated_target(_action("member_list", args), _LIST_CATALOGUE)
+    assert checked == ("member_list", target)
+    assert live_state.listing_arguments(target) == args
+    pattern = target.partition("(")[2].removesuffix(")")
+    result, commands = _bridge_listing(live_state.listing_arguments(target), [], prefix_pattern=pattern)
+    assert commands == ["LIST 'USER.JCL'", listed, "QUIT"]
+    assert result["content"][0]["text"].startswith(
+        f"{live_state.OBS_BEGIN_PREFIX} (tool=member_list target={target}) ---\n")
+
+
+@pytest.mark.parametrize("args", [
+    {}, {"prefix": "IEA"}, {"library": "user.jcl"}, {"library": "USER.JCL(IEASYS01)"},
+    {"library": "USER.JCL()"}, {"library": "USER.*"}, {"library": "USER.JC%"}, {"library": "'USER.JCL'"},
+    {"library": "&SYSNAME.JCL"}, {"library": "USER.JCL "}, {"library": " USER.JCL"}, {"library": "USER..JCL"},
+    {"library": "USER.\u0408CL"}, {"library": 7}, {"library": None}, {"library": ["USER.JCL"]},
+    {"library": "USER.JCL", "prefix": ""}, {"library": "USER.JCL", "prefix": "*"},
+    {"library": "USER.JCL", "prefix": "IEA*"}, {"library": "USER.JCL", "prefix": "iea"},
+    {"library": "USER.JCL", "prefix": "ABCDEFGHI"}, {"library": "USER.JCL", "prefix": "1EA"},
+    {"library": "USER.JCL", "prefix": "IE A"}, {"library": "USER.JCL", "prefix": "&SYS"},
+    {"library": "USER.JCL", "prefix": " IEA"}, {"library": "USER.JCL", "prefix": None},
+    {"library": "USER.JCL", "prefix": 5}, {"library": "USER.JCL", "member": "IEASYS01"},
+    {"library": "USER.JCL", "start": "2"}, {"library": "USER.JCL", "recursive": True},
+    {"dataset": "USER.JCL"},
+])
+def test_any_other_listing_action_is_refused_before_any_call(args: dict):
+    """Nothing is trimmed, case-folded or repaired; no key but the library and the prefix."""
+    assert answer_tools.validated_target(_action("member_list", args), _LIST_CATALOGUE) == "invalid_arguments"
+    assert answer_tools.validated_target(_action("member_list", {"library": _LIB}), _CATALOGUE) == "unknown_tool"
+
+
+def test_the_agents_row_form_is_the_bridges_and_its_cut_line_the_bridges_words():
+    from mainframe_rag.mcp import bridge
+    from mainframe_rag.mcp.directory import MemberListing, MemberRow
+
+    assert live_state.LISTING_NOT_SHOWN_LINE == bridge.LISTING_NOT_SHOWN_LINE
+    rows = (MemberRow("IEASYS03", "2026/12/01 10:15", 120), MemberRow("A", "2026/12/01 08:00", None),
+            MemberRow("#$@B0123", None, None))
+    rendered = bridge._render_member_list(
+        MemberListing(form="statistics", rows=rows, left_out=0, stopped=False, lines_read=3), _LIB, None, 4096)
+    body = rendered["content"][0]["text"].split("\n")[1:-1]
+    assert [line for line in body if live_state._LISTING_ROW_RE.fullmatch(line)] == body[1:]
+
+
+def _listing_result(rows: list[str], **counts: object) -> dict:
+    """A bridge answer as the bridge frames it, with its counts."""
+    body = "\n".join(["Newest changed first; members without statistics follow, by name.", *rows])
+    text = (f"{live_state.OBS_BEGIN_PREFIX} (tool=member_list target=USER.JCL(*)) ---\n{body}\n"
+            f"{live_state.OBS_END_MARKER}")
+    return {"content": [{"type": "text", "text": text}], "structuredContent": counts, "isError": False}
+
+
+_ROWS = [f"IEASYS{n:02d}  changed 2026/12/{30 - n:02d} 10:00  lines {n}" for n in range(1, 31)]
+
+
+@pytest.mark.parametrize(("max_rows", "max_chars", "kept"), [(50, 4000, 30), (12, 4000, 12), (100, 600, 10)])
+def test_a_listing_keeps_the_newest_rows_that_fit_and_says_how_many_it_left_out(max_rows, max_chars, kept):
+    listing = live_state.listing_from_result(
+        "USER.JCL(*)", _listing_result(_ROWS, members=30, with_changed=30, shown=30, truncation=None),
+        _NOW, max_bytes=262144, max_rows=max_rows, max_chars=max_chars)
+    left = 30 - kept
+    assert listing.body == "\n".join([
+        "Newest changed first; members without statistics follow, by name.", *_ROWS[:kept],
+        *([f"Members not shown: {left}. A longer prefix narrows the list."] if left else [])])
+    assert len(listing.body) <= max_chars and (listing.members, listing.dated) == (30, 30)
+    assert (listing.outcome, listing.code) == (("truncated", "row_cap") if left else ("complete", None))
+    assert listing.shown_rows() == kept
+
+
+def test_a_listing_the_bridge_cut_keeps_its_count_and_code_and_unreadable_counts_are_recounted():
+    cut = live_state.listing_from_result(
+        "USER.JCL(*)", _listing_result([*_ROWS[:3], "Members not shown: 7. A longer prefix narrows the list."],
+                                       members=10, with_changed=10, shown=3, truncation="byte_cap"),
+        _NOW, max_bytes=262144, max_rows=50, max_chars=4000)
+    assert cut.body.endswith(f"{_ROWS[2]}\nMembers not shown: 7. A longer prefix narrows the list.")
+    assert (cut.outcome, cut.code, cut.members, cut.shown_rows()) == ("truncated", "byte_cap", 10, 3)
+    for counts in ({}, {"members": "30", "with_changed": 1}, {"members": True, "with_changed": 0},
+                   {"members": 1, "with_changed": 0}, {"members": 3, "with_changed": 4}):
+        recounted = live_state.listing_from_result(
+            "USER.JCL(*)", _listing_result([*_ROWS[:2], "IEASYS9   no statistics"], **counts),
+            _NOW, max_bytes=262144, max_rows=50, max_chars=4000)
+        assert (recounted.outcome, recounted.members, recounted.dated) == ("complete", 3, 2), counts
+
+
+def test_a_listings_ledger_line_states_its_counts_and_one_that_brought_no_text_its_fixed_outcome():
+    complete = live_state.listing_from_result(
+        "USER.JCL(IEA*)", _listing_result([_ROWS[0], "IEASYS9   no statistics"], members=2, with_changed=1),
+        _NOW, max_bytes=262144, max_rows=50, max_chars=4000)
+    assert complete.ledger_line() == (
+        f"[z/OS observation] USER.JCL(IEA*): member list read from z/OS, acquired_at {_NOW}, outcome: "
+        "complete (members: 2, with a changed date: 1).")
+    assert complete.ledger_line(len("IEASYS9   no statistics") + 1) == (
+        f"[z/OS observation] USER.JCL(IEA*): member list read from z/OS, acquired_at {_NOW}, outcome: "
+        "truncated (members shown: 1; more exist). Only part of the list was used.")
+    assert complete.fields() == {
+        "target": "USER.JCL(IEA*)", "acquired_at": _NOW, "observed_at": None, "outcome": "complete",
+        "code": None, "truncated": False, "bytes": complete.byte_count, "rows": 2}
+    denied = live_state.ZosListing(target="USER.SECRET(*)", outcome="denied", code="denied", acquired_at=_NOW)
+    assert denied.ledger_line() == (
+        f"z/OS read of USER.SECRET(*) not used, acquired_at {_NOW}, outcome: denied (denied): the target "
+        "is not on the approved list.")
+    assert live_state.cut_short_listing("USER.JCL(*)").ledger_line() == (
+        "z/OS read of USER.JCL(*) not used, outcome: unavailable (timeout): the z/OS bridge timed out.")
+
+
+def test_the_listing_tool_line_is_offered_only_while_listed_and_its_rows_stay_in_the_frame():
+    listing = live_state.listing_from_result(
+        "USER.JCL(IEA*)", _listing_result(_ROWS[:2], members=2, with_changed=2), _NOW,
+        max_bytes=262144, max_rows=50, max_chars=4000)
+    unlisted = answer_tools.build_plan_messages(searched=["Q"], catalogue=_CATALOGUE, observations=[],
+                                                hits=[_hit()])
+    assert "member_list" not in "".join(m.content for m in unlisted)
+    listed = answer_tools.build_plan_messages(searched=["Q"], catalogue=_LIST_CATALOGUE,
+                                              observations=[listing], hits=[_hit()])[1].content
+    assert answer_tools._TOOL_LINES["member_list"] in listed
+    assert (f"Reads already made (do not repeat one):\n1. {listing.ledger_line()}") in listed
+    framed = ("--- BEGIN UNTRUSTED Z/OS OBSERVATION (tool=member_list target=USER.JCL(IEA*)) ---\n"
+              "Newest changed first; members without statistics follow, by name.\n"
+              f"{_ROWS[0]}\n{_ROWS[1]}\n--- END UNTRUSTED Z/OS OBSERVATION ---")
+    assert framed in listed
+
+
+async def test_a_listing_is_one_zos_call_of_the_ceiling_and_a_repeated_one_ends_the_loop():
+    listing = live_state.ZosListing(target="USER.JCL(IEA*)", outcome="complete", acquired_at=_NOW,
+                                    body=_ROWS[0], byte_count=len(_ROWS[0]), members=1, dated=1)
+    reads = Reads({"USER.JCL(IEA*)": listing})
+    settings = _settings(tool_research_tools="dataset_read,member_list")
+    model = ScriptedModel(_list_ask(_LIB, prefix="IEA"), _ask("USER.JCL(IEASYS01)"), _ask("USER.JCL(IEASYS02)"))
+    ledger = await _run(model, reads, settings=settings, catalogue=_LIST_CATALOGUE)
+    assert reads.calls == [("member_list", "USER.JCL(IEA*)", 1), ("dataset_read", "USER.JCL(IEASYS01)", 2)]
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("source_call_limit", 2, 2)
+    repeated = await _run(ScriptedModel(_list_ask(_LIB), _list_ask(_LIB)), Reads(), settings=settings,
+                          catalogue=_LIST_CATALOGUE)
+    assert (repeated.stop_reason, [o.target for o in repeated.observations]) == ("repeated_action", ["USER.JCL(*)"])

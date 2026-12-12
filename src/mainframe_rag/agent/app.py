@@ -87,6 +87,7 @@ from mainframe_rag.agent.answer_core import (
     retrieve_for_answer,
 )
 from mainframe_rag.agent.answer_tools import (
+    PLAN_OBSERVATION_CHARS,
     SOURCE_TOOLS,
     Observation,
     carries_source_observation,
@@ -138,6 +139,7 @@ from mainframe_rag.agent.live_state import (
     cut_short_read,
     docs_question_target,
     docs_read_tag,
+    list_named_library,
     observe_docs_question,
     read_named_dataset,
     tool_research_entry_tag,
@@ -1081,6 +1083,14 @@ async def _attach_tool_research(
             return await _splunk_search(request, target, step, timeout_s, tag)
         if SOURCE_TOOLS[tool] == "gitlab":
             return await _gitlab_read(request, tool, target, step, timeout_s, tag)
+        if tool == "member_list":
+            with use_span(owner.span, end_on_exit=False):
+                return await asyncio.to_thread(
+                    partial(list_named_library, step=step, timeout_s=timeout_s,
+                            max_rows=settings.tool_research_listing_rows,
+                            max_chars=PLAN_OBSERVATION_CHARS),
+                    settings, zowe_mcp, request.state.request_id, target, tag,
+                )
         with use_span(owner.span, end_on_exit=False):
             return await asyncio.to_thread(
                 partial(read_named_dataset, step=step, timeout_s=timeout_s),

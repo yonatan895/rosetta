@@ -1165,3 +1165,17 @@ reading stay off by default, so their counts appear only when switched on. A
 client that rejects unknown response keys must accept these. No key changes.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-12 member_list for tool research; TOOL_RESEARCH_LISTING_ROWS
+
+`TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) accepts `member_list`, the
+bridge's member listing, beside the other tools; it needs `ZOS_READ_ENABLED=true` and, for
+the docs Pipe to list the entry, `member_list` in `ZOS_READ_ENABLED_TOOLS` with a library
+list. New optional measured key `TOOL_RESEARCH_LISTING_ROWS` (chart
+`tunables.agent.TOOL_RESEARCH_LISTING_ROWS`, default 50, 1..100): the member rows one
+listing shows the planning call. A bridge that registers `member_list` no longer makes the
+agent log `zowe_mcp_unreachable` at start-up. The refusals of a z/OS tool listed with z/OS
+reads off now name both z/OS tools. The qualification receipt continues a tool list longer
+than one value in `tools_2` ([agent](agent.md#tool-directed-research)).
+
+Nothing is removed from the extension surface.
