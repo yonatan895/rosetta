@@ -2,7 +2,7 @@ pstack skills
 Source: https://github.com/cursor/plugins/tree/main/pstack
 Pinned upstream commit: 7a583913eb1b8d1a0ee76753d1a2cf072e7b54f9
 Copyright (c) 2026 Lauren Tan
-License: MIT; the full upstream text (pstack/LICENSE) is in LICENSE.pstack-skills.
+License: MIT; the full upstream text (pstack/LICENSE) is in licenses/vendored/pstack-skills/LICENSE.
 
 The benchmark-checklist, blast-radius, principle-explain-the-number,
 principle-attack-the-premise, principle-make-operations-idempotent,

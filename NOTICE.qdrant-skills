@@ -10,4 +10,4 @@ These skills are Qdrant project documentation, not part of this project's
 product code. This repository's own rules (AGENTS.md) win wherever they
 disagree — e.g. unprivileged image pin, RWO block storage only, no Qdrant
 Cloud, EMBED_MODE=hash never in prod. Do not fetch skills.qdrant.tech or any
-online snippet source. Full license: LICENSE.qdrant-skills.
+online snippet source. Full license: licenses/vendored/qdrant-skills/LICENSE.

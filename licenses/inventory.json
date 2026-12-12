@@ -297,7 +297,7 @@
           {
             "notice": true,
             "path": "NOTICE.qdrant-skills",
-            "sha256": "d653c2a8d55a806445ae02fbda0594252d98577547c738a1de293b7efd04c08c"
+            "sha256": "1564e6f22d38b4b7dfd4d9bc1157eb7dd63177d2ce445f789cecd8502f9f6b87"
           }
         ]
       },
@@ -326,7 +326,7 @@
           {
             "notice": true,
             "path": "NOTICE.mattpocock-skills",
-            "sha256": "7e9a41c23fd0260747cca293e431f0f163f55a39dd89cf430c1e748492f28090"
+            "sha256": "b6409b4aad2fb25b446939f9aef89ed7a1e201142a755f5023b7cdc769e1e273"
           },
           {
             "path": ".agents/mattpocock-skills.sha256",
@@ -359,7 +359,7 @@
           {
             "notice": true,
             "path": "NOTICE.pstack-skills",
-            "sha256": "68b0ed7613030fa973e8358c6791ed8716ca147883d498e5c01f3fc99bb26268"
+            "sha256": "2d39a16a79526325a0f2e96365810fcba693090e6786a02d954cc37fb0403dc7"
           },
           {
             "path": ".agents/pstack-skills.sha256",
