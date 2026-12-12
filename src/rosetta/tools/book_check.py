@@ -5,7 +5,9 @@ ingest gate: ingest reads whatever is in the corpus folder, as before.
     python3 -m rosetta.tools.book_check FOLDER --listing FILE [--settings SITE.json]
 
 Every .md and .txt file under FOLDER is read with ingest's own reader (text_doc), so a header
-block counts exactly when ingest would store its fields. Per document: its owner, version and
+block counts exactly when ingest would store its fields; the Word tool's roles files
+(NAME.roles.txt, its ROLES_SUFFIX in any case) are its working files, not documents, and are
+skipped, so the check runs on the folder the tool converted into. Per document: its owner, version and
 status as the stored header will hold them, where the owner and the version came from (the
 Word tool's report beside the document says when a value came from a document property;
 otherwise a value the header states came from the header table; else it is missing), and its
@@ -47,7 +49,7 @@ from typing import Any
 from rosetta.ingest.text_doc import TextDocumentNotUtf8, read_header, text_document
 from rosetta.ingest.walk import MARKDOWN_SUFFIX, is_text_document
 from rosetta.tools.docx_unify.extract import Refused as SettingsRefused
-from rosetta.tools.docx_unify.structure import load_settings
+from rosetta.tools.docx_unify.structure import ROLES_SUFFIX, load_settings
 from rosetta.tools.text_check import header_block
 
 NOT_STATED = "not stated"
@@ -100,6 +102,11 @@ def _tool_report(path: Path) -> dict[str, Any]:
         return {}
     found = report.get("header_from") if isinstance(report, dict) else None
     return found if isinstance(found, dict) else {}
+
+
+def is_document(path: Path) -> bool:
+    """A file ingest reads as a text document, other than the Word tool's roles file."""
+    return is_text_document(path) and not path.name.lower().endswith(ROLES_SUFFIX)
 
 
 def read_document(path: Path, root: Path, mapping: dict[str, list[str]]) -> dict[str, Any]:
@@ -244,7 +251,7 @@ def run(folder: Path, listing: Path, settings: Path | None = None) -> dict[str, 
     except SettingsRefused as exc:
         raise Refused(str(exc)) from None
     try:
-        files = sorted(p for p in root.rglob("*") if p.is_file() and not p.is_symlink() and is_text_document(p))
+        files = sorted(p for p in root.rglob("*") if p.is_file() and not p.is_symlink() and is_document(p))
         entries = [read_document(p, root, mapping) for p in files]
     except OSError:
         raise Refused("a file under the folder cannot be read") from None

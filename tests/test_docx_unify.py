@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -275,6 +277,31 @@ def test_header_fields_come_from_flags_or_settings_never_from_the_document(tmp_p
     for bad in (["--status", "maybe"], ["--reviewed", "14/03/2026"], ["--owner", "a   b"]):
         assert cli(["render", str(lj), "--roles", str(rt), "--doc-id", "SITE-TEST-01", "--out-dir",
                     str(tmp_path), "--replace", *bad]) == 2
+
+
+def test_render_again_gives_an_owner_only_document_and_report_the_shared_mode_and_reads_unchanged(
+        tmp_path: Path, capsys) -> None:
+    """A document and report an earlier version left owner-only: the next render with the same
+    content changes no byte and leaves both readable by the ingest's user (umask 022: 0644)."""
+    docx = package(tmp_path / "in.docx", p(r("Restart the scheduler")), core_title="Runbook")
+    lj, rt = tmp_path / "in.lines.json", tmp_path / "in.roles.txt"
+    md, rep = tmp_path / "SITE-TEST-01.md", tmp_path / "SITE-TEST-01.report.json"
+    render = ["render", str(lj), "--roles", str(rt), "--doc-id", "SITE-TEST-01", "--out-dir", str(tmp_path)]
+    before = os.umask(0o022)
+    try:
+        assert cli(["extract", str(docx), "--out", str(lj)]) == 0
+        assert cli(["propose", str(lj), "--out", str(rt)]) == 0
+        assert cli(render) == 0
+        written = md.read_bytes(), rep.read_bytes()
+        md.chmod(0o600)
+        rep.chmod(0o600)
+        capsys.readouterr()
+        assert cli(render) == 0
+    finally:
+        os.umask(before)
+    assert json.loads(capsys.readouterr().out)["state"] == "unchanged"
+    assert (md.read_bytes(), rep.read_bytes()) == written
+    assert [stat.S_IMODE(f.stat().st_mode) for f in (md, rep)] == [0o644, 0o644]
 
 
 def _custom_properties(*pairs: tuple[str, str]) -> str:

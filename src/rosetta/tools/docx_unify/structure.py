@@ -362,6 +362,9 @@ def _title(lines: list[dict[str, Any]], cand: dict[int, tuple[float, str, bool, 
     return None
 
 
+# The roles file's name ends so (NAME.roles.txt): the name the tool's help and procedure give it,
+# and the rule by which the book check (tools/book_check.py) leaves it out of the documents.
+ROLES_SUFFIX = ".roles.txt"
 ROLES_HEADER = """# docx-unify roles 1
 # One line per source line: number, key, ROLE, explicit|inferred, rule | preview.
 # Change the ROLE (and write the rule that justifies it, e.g. "person" or "model"); keep the

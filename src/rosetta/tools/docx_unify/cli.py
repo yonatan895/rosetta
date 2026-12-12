@@ -7,8 +7,8 @@ import argparse
 import hashlib
 import json
 import os
+import secrets
 import sys
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -16,18 +16,38 @@ from typing import Any
 from rosetta.tools.docx_unify import structure, unified
 from rosetta.tools.docx_unify.extract import LINES_FORMAT, Refused, extract, shown_name
 
+# Modes of new files. A shared output (DOC-ID.md, which ingest reads as another user, and
+# DOC-ID.report.json, which the book check reads beside it) is created as any new file is,
+# 0666 less the umask, as text_to_pdf creates its PDFs. A working file (the lines and roles
+# files: the document's text for the operator converting it, never corpus input) is owner-only.
+SHARED_MODE = 0o666
+WORKING_MODE = 0o600
 
-def _write(path: Path, data: str, replace: bool) -> str:
-    """Write atomically. An existing file with other content is kept unless --replace: a
-    corrected roles file or an edited Markdown document is never overwritten by accident."""
+
+def _write(path: Path, data: str, replace: bool, mode: int = WORKING_MODE) -> str:
+    """Write atomically: a new file beside the target, created with `mode` (the umask applies),
+    then renamed over it; its name ends in random letters, so no reader takes it for a document.
+    An existing file with other content is kept unless --replace: a corrected roles file or an
+    edited Markdown document is never overwritten by accident. An existing shared output with
+    the same content is written again, so a file an earlier version left owner-only gets the
+    shared mode; it still reads "unchanged"."""
     raw = data.encode("utf-8")
+    state = "written"
     if path.exists():
         if path.read_bytes() == raw:
-            return "unchanged"
-        if not replace:
+            if mode != SHARED_MODE:
+                return "unchanged"
+            state = "unchanged"
+        elif not replace:
             raise Refused(f"{shown_name(path.name)}: exists with different content; pass --replace to overwrite")
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    while True:
+        tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+            break
+        except FileExistsError:
+            continue
     try:
         with os.fdopen(fd, "wb") as out:
             out.write(raw)
@@ -35,7 +55,7 @@ def _write(path: Path, data: str, replace: bool) -> str:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-    return "written"
+    return state
 
 
 def _json(value: Any) -> str:
@@ -146,8 +166,8 @@ def cmd_render(args: argparse.Namespace) -> dict[str, Any]:
     neighbours = unified.near_duplicates(doc, others, settings["near_duplicate_threshold"])
     rep = unified.report(doc, roles, args.doc_id, check, neighbours, header_from)
     md_path, rep_path = args.out_dir / md_name, args.out_dir / f"{args.doc_id}.report.json"
-    state = _write(md_path, markdown, args.replace)
-    _write(rep_path, _json(rep), args.replace)
+    state = _write(md_path, markdown, args.replace, SHARED_MODE)
+    _write(rep_path, _json(rep), args.replace, SHARED_MODE)
     return {"markdown": md_name, "report": rep_path.name, "state": state,
             "result": "pass" if doc["counts"]["census"]["balanced"] else "fail",
             "sha256": hashlib.sha256(markdown.encode("utf-8")).hexdigest(),
@@ -178,11 +198,11 @@ def _parser() -> argparse.ArgumentParser:
                     help="extract although lines look like literal credentials (after review)")
     pr = sub.add_parser("propose", parents=[settings, replace], help="lines -> roles file from the rules")
     pr.add_argument("lines", type=Path, help="NAME.lines.json")
-    pr.add_argument("--out", type=Path, required=True, help="NAME.roles.txt")
+    pr.add_argument("--out", type=Path, required=True, help=f"NAME{structure.ROLES_SUFFIX}")
     pr.add_argument("--keep", type=Path, help="an earlier roles file whose roles win for unchanged lines")
     re_ = sub.add_parser("render", parents=[settings, replace], help="lines + roles -> DOC-ID.md and DOC-ID.report.json")
     re_.add_argument("lines", type=Path, help="NAME.lines.json")
-    re_.add_argument("--roles", type=Path, required=True, help="NAME.roles.txt")
+    re_.add_argument("--roles", type=Path, required=True, help=f"NAME{structure.ROLES_SUFFIX}")
     re_.add_argument("--doc-id", required=True, help="ASCII file stem = doc id, e.g. SITE-PROC-BACKUP-2026")
     re_.add_argument("--out-dir", type=Path, required=True, help="where DOC-ID.md and DOC-ID.report.json go")
     re_.add_argument("--compare-dir", type=Path,
@@ -193,7 +213,7 @@ def _parser() -> argparse.ArgumentParser:
     ck = sub.add_parser("check", help="the word check of a rendered document; prints a text-free receipt")
     ck.add_argument("markdown", type=Path, help="DOC-ID.md")
     ck.add_argument("--lines", type=Path, required=True, help="NAME.lines.json it was rendered from")
-    ck.add_argument("--roles", type=Path, required=True, help="NAME.roles.txt it was rendered with")
+    ck.add_argument("--roles", type=Path, required=True, help=f"NAME{structure.ROLES_SUFFIX} it was rendered with")
     return parser
 
 

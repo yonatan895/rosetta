@@ -1166,6 +1166,26 @@ python3 -m rosetta.tools.docx_unify check $D/SITE-PROC-BACKUP-2026.md \
   --lines $D/backup.lines.json --roles $D/backup.roles.txt
 ```
 
+**Files, modes and order.** extract and propose write the operator's working
+files, `NAME.lines.json` and `NAME.roles.txt`: they hold the document's
+text, are never corpus input, and are created owner-only (0600). render
+writes `DOC-ID.md` and `DOC-ID.report.json` as any new file is created,
+0666 less the umask, as the text-to-PDF converter writes its PDFs: 0644
+under the usual umask 022, so the ingest Job, which runs as another user,
+reads the document, and the book check reads the report beside it. Under a
+umask such as 077 they are owner-only as well and ingest reports the
+document unreadable and publishes nothing: convert under umask 022, or
+`chmod a+r` both. Rendering again with the same content changes no byte and
+gives a document and report that an earlier version wrote owner-only this
+mode. Each file is written under a hidden temporary name beside it (random
+letters at the end, never `.md` or `.txt`) and renamed over it, so no
+reader sees half a file. The order per batch: extract, propose, correct the
+roles, render and check every document in `$D`; then run the
+[site book check](#site-book-check) on `$D` (it skips the roles files);
+then copy each `DOC-ID.md` with its `DOC-ID.report.json`, and nothing else,
+to `<corpus root>/site/docs/<year>/`. Ingest would read a roles file in the
+corpus as a plain text document.
+
 1. **extract** reads every text-bearing part into numbered lines with the
    author's signals: body, lists with the labels Word prints, tables, text
    boxes, content controls, footnotes and endnotes, running heads and feet,
@@ -1751,6 +1771,11 @@ needs no service; it is never an ingest gate:
 python3 -m rosetta.tools.book_check /work/corpus/site/procedures \
   --listing /work/book-listing.jsonl [--settings /work/migrate/site.json]
 ```
+
+The Word tool's roles files (names ending `.roles.txt`, in any case) are
+its working files, not documents: the check skips them, so it runs on the
+tool's batch folder as on the corpus folder. Ingest does not skip them, so
+never give a text document such a name.
 
 It prints one receipt of counts, never a title, name or value:
 `documents`; `form` (`in_form`, `near_form`, `not_recognised`,
