@@ -1201,6 +1201,42 @@ async def test_buffered_usage_absent_matches_the_buffered_payload_default():
     assert (base_usage.prompt_tokens, base_usage.completion_tokens, base_usage.total_tokens) == (0, 0, 0)
 
 
+# The model the upstream names in its response is kept on the result (a label the qualification
+# receipt digests), on every path a completion is read by; a missing or non-string name is no name
+# and never a malformed frame.
+_NAMED_LINES = [
+    'data: {"model": "served-x", "choices": [{"delta": {"content": "Complete answer"}}]}',
+    'data: {"model": "served-x", "choices": [{"delta": {}, "finish_reason": "stop"}]}',
+    _DONE_LINE,
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("path", "lines", "named"), [
+    ("buffered", _NAMED_LINES, "served-x"),
+    ("streamed", _NAMED_LINES, "served-x"),
+    ("streamed-sync", _NAMED_LINES, "served-x"),
+    ("json", None, "served-x"),
+    ("buffered", [line.replace('"served-x"', "7") for line in _NAMED_LINES], None),
+])
+async def test_the_model_the_upstream_names_is_kept_on_the_result(path, lines, named):
+    if path == "json":
+        posts: list = []
+        payload = {**_JSON_ANSWER, "model": named}
+        async with httpx2.AsyncClient(transport=_json_only_backend(payload, posts)) as http:
+            result = await HttpxLLMClient(Settings(**_settings_kwargs()), client=http).achat(_HI)
+    else:
+        fake = HttpxStreamFake(lines=lines, payload=_COMPLETE_PAYLOAD)
+        llm = HttpxLLMClient(Settings(**_settings_kwargs(llm_stream=path != "buffered")), client=fake)
+        if path == "streamed-sync":
+            fake.stream = fake.stream_sync
+            result = await asyncio.to_thread(llm.chat, _HI)
+        else:
+            result = await llm.achat(_HI)
+        assert fake.post_bodies == []
+    assert (result.content, result.finish_reason, result.served_model) == ("Complete answer", "stop", named)
+
+
 @pytest.mark.anyio
 async def test_json_only_backend_read_keeps_the_total_wait():
     async def slow(request):

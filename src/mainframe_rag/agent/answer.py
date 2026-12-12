@@ -2179,6 +2179,13 @@ def _token_usage_from_dict(usage_data: dict[str, Any]) -> TokenUsage:
     )
 
 
+def _served_model_of(payload: dict[str, Any]) -> str | None:
+    """The model name a response payload or stream frame reports; a missing or non-string
+    name is none, never a malformed payload."""
+    name = payload.get("model")
+    return name if isinstance(name, str) and name else None
+
+
 def _chat_result_from_response(data: dict[str, Any]) -> ChatResult:
     """Parse a non-streaming payload. An error, a missing finish_reason or non-string content is
     an incomplete completion, never a synthesized "stop"."""
@@ -2205,7 +2212,8 @@ def _chat_result_from_response(data: dict[str, Any]) -> ChatResult:
         raise TruncatedStreamError(0, REASON_MALFORMED_FRAME)
     content = raw_content or ""
     usage = _token_usage_from_dict(data.get("usage") or {})
-    return ChatResult(content=content, finish_reason=finish_reason, usage=usage)
+    return ChatResult(content=content, finish_reason=finish_reason, usage=usage,
+                      served_model=_served_model_of(data))
 
 
 def _chat_body(
@@ -2237,6 +2245,7 @@ class _SseStreamState:
     saw_done: bool = False
     error: str | None = None
     malformed: str | None = None
+    served_model: str | None = None
 
     def incomplete_reason(self) -> str | None:
         """Fixed label of the first failure; None only for [DONE] plus an explicit finish and
@@ -2273,6 +2282,7 @@ def _buffered_result_from_stream(state: _SseStreamState) -> ChatResult:
         content="".join(state.content_parts),
         finish_reason=_completed_finish_reason(state),
         usage=_token_usage_from_dict(state.usage_data),
+        served_model=state.served_model,
     )
 
 
@@ -2318,6 +2328,8 @@ def _feed_sse_line(state: _SseStreamState, line: str, t0: float) -> str | None:
         return None
     if chunk.get("usage"):
         state.usage_data = chunk["usage"]
+    if state.served_model is None:
+        state.served_model = _served_model_of(chunk)
     choices = chunk.get("choices")
     if choices is None:
         # No choices key: heartbeat frame, nothing to fold.
@@ -2528,7 +2540,8 @@ class HttpxLLMClient:
                 log.warning("streaming chat returned empty content; falling back to non-streaming POST")
             else:
                 usage = _token_usage_from_dict(state.usage_data)
-                return ChatResult(content=content, finish_reason=_completed_finish_reason(state), usage=usage, ttft_ms=state.ttft_ms)
+                return ChatResult(content=content, finish_reason=_completed_finish_reason(state), usage=usage, ttft_ms=state.ttft_ms,
+                                  served_model=state.served_model)
         except httpx2.TimeoutException:
             # Budget spent: a recovery POST would start a second full think.
             raise
@@ -2695,7 +2708,8 @@ class HttpxLLMClient:
                     log.warning("streaming chat returned empty content; falling back to non-streaming POST")
                 else:
                     usage = _token_usage_from_dict(state.usage_data)
-                    return ChatResult(content=content, finish_reason=_completed_finish_reason(state), usage=usage, ttft_ms=state.ttft_ms)
+                    return ChatResult(content=content, finish_reason=_completed_finish_reason(state), usage=usage, ttft_ms=state.ttft_ms,
+                                      served_model=state.served_model)
             except httpx2.TimeoutException:
                 # Budget spent: a recovery POST would start a second full think.
                 raise

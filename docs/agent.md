@@ -722,7 +722,9 @@ strict stream-end rule above is the upstream reasoning wire and the
   measurement on the first content token and the streaming recovery policy in
   the HTTP/model contract; the JSON paths still return one answer. The
   upstream wire is a stream either way: a buffered caller reads the stream
-  and assembles the same `ChatResult`, because a gateway forwards a client
+  and assembles the same `ChatResult` (its `served_model` is the model name the
+  upstream reported in its first frame or payload naming one, a label nothing
+  routes or retries on), because a gateway forwards a client
   disconnect to the engine for a stream but not for a buffered POST (live check
   2026-10-23: the buffered engine kept generating >112 s after `model_timeout`). `sh scripts/tools/run-task.sh local:agent` and `sh scripts/tools/run-task.sh local:stack` set
   it; client-visible SSE is requested per call (`stream=true`). The SSE

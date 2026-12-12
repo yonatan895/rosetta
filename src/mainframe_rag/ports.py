@@ -337,6 +337,9 @@ class ChatResult(BaseModel):
     finish_reason: str = "stop"
     usage: TokenUsage = Field(default_factory=TokenUsage)
     ttft_ms: int | None = None
+    # The model name the upstream reported in its response, when it reported one: a label only
+    # (the tool qualification's receipt digests it), never routed or retried on.
+    served_model: str | None = None
 
 
 @runtime_checkable
