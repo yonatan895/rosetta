@@ -1516,7 +1516,8 @@ thread pool.
    crash landed between swap and cleanup, so the rerun finalizes through
    the read-only steady-state path instead of rebuilding). Changed inputs
    address a new build, and a record for different inputs fails closed
-   (remove it explicitly to abandon the recorded build). A derived name
+   (remove it explicitly to abandon the recorded build; the abandoned staging
+   collection stays, listed as `NOT_MANAGED` by `generations.sh list`). A derived name
    equal to the live physical means "already published"
   (read-only re-verify, no clone, no swap — plus the representation
   read-only check for record-only drift and for a pending same-contract

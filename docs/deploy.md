@@ -36,7 +36,9 @@ ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#
   length-finished output fail.
 - The final banner differs: `PIPELINE STAGES COMPLETE: deployment, ingest and smoke passed`
   when ingestion ran, `PIPELINE STAGES COMPLETE: deployment and smoke passed; ingest NOT RUN`
-  when it did not.
+  when it did not. The second needs a published generation: before the first publish,
+  `/v1/search` answers `503 representation_unavailable` and the smoke stage fails, so a
+  first install runs the pipeline with `CORPUS_PVC`.
 
 Standalone `sh scripts/tools/run-task.sh airgap:deploy` only waits for workload readiness. The agent
 `/healthz` check covers Qdrant and embedding connectivity, the served
@@ -2525,7 +2527,9 @@ nothing. Mapping, the chart render and the init step each refuse an unreadable, 
 non-certificate or corrupted bundle with fixed text without printing the value, so a bad
 bundle cannot yield a Ready pod whose sign-ins fail. Token exchange stays disabled
 (`ENABLE_OAUTH_TOKEN_EXCHANGE=false`), and so does the ID-token cookie
-(`ENABLE_OAUTH_ID_TOKEN_COOKIE=false`, [below](#adfs-ldap-only-rule-form)).
+(`ENABLE_OAUTH_ID_TOKEN_COOKIE=false`, [below](#adfs-ldap-only-rule-form)). With the Splunk
+or GitLab gateway on and `GATEWAY_CA_CONFIGMAP` set, Open WebUI trusts that bundle instead:
+the IdP CA goes into it, and `OPENWEBUI_IDP_CA_FILE` left set makes the render refuse.
 
 **What the identity team registers.** One confidential OIDC client on the organisation's IdP
 (AD FS, or Keycloak in front of it):
@@ -2679,7 +2683,9 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
 
 4. **CA.** If the enterprise CA issued the AD FS TLS certificate, export that CA (root and any
    intermediate) as PEM and set `OPENWEBUI_IDP_CA_FILE`. Without it, Open WebUI cannot reach the
-   discovery URL.
+   discovery URL. With a Team gateway on and `GATEWAY_CA_CONFIGMAP` set, add the CA to that
+   bundle instead and leave `OPENWEBUI_IDP_CA_FILE` unset: the render refuses both
+   ([Splunk gateway](#splunk-gateway-deploy)).
 5. **Egress.** Set `OPENWEBUI_IDP_EGRESS_CIDRS` to the IPv4 addresses that `<adfs-host>` resolves
    to from the cluster, and `OPENWEBUI_IDP_EGRESS_PORT` (443). Open WebUI calls discovery, token,
    JWKS and, when needed, userinfo there.
@@ -3082,7 +3088,9 @@ release values, the output of validate and deploy, and every answer are unchange
     Nothing stored marks a converted library, so a library not listed is read as a manual (not
     whole); a manual listed here is read by top-level section.
   - `READ_WHOLE_COMPANIONS` (up to 16 names, comma-separated; `DOC_ID` for a text document,
-    `LIBRARY(MEMBER)` for a member, for example the members that define system symbols):
+    `LIBRARY(MEMBER)` for a member, for example the members that define system symbols; in
+    `airgap.env` single-quote a list that holds a member name, because `sh` sources the file
+    and an unquoted `(` stops every task):
     read after the hits' own documents when an answer read a member whole, from the budget left,
     each once; one already read with a hit is not read or counted again. Unset: none.
 - **Store requests per answer, worst case.** One identity read, then for each document tried
@@ -3206,7 +3214,7 @@ release value or script output changes, whatever the keys below hold.
   tool-research read. Switching z/OS reads off, or removing `dataset_read` from the tool
   list, does. In keys: changing or deleting the value of `ZOS_READ_PIPE_SECRET` stops the
   ordinary Docs read only; `ZOS_READ_ENABLED=false` (validate accepts it only once
-  `dataset_read` is off `TOOL_RESEARCH_TOOLS`) or `dataset_read` removed from
+  `dataset_read` and `member_list` are off `TOOL_RESEARCH_TOOLS`) or `dataset_read` removed from
   `TOOL_RESEARCH_TOOLS`, each followed by `airgap:deploy`, stops every z/OS read of the
   mode. Revoking the mode's own secret stops the whole entry, its searches included.
 - **The audit-tag key.** Every tool call's audit line carries one tag. With z/OS reads on the
@@ -4494,11 +4502,13 @@ by default; reads on need at least one.
 
 In `airgap.env`, write each of the two lists and the two JES prefix lists
 once, on one line (optionally `export` and leading blanks), as one literal:
-unquoted text without blanks, one single-quoted string or one double-quoted
+unquoted text without blanks or parentheses, one single-quoted string or one double-quoted
 string, followed by the line end or by blanks and an optional `#` comment
 (a `#` right after a closing quote is not a comment, so that line is refused).
-Single-quote a value that holds `$`, for example
-`ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'`. The file is sourced by `sh`,
+Single-quote a value that holds `$` or parentheses, for example
+`ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'` or
+`ZOS_READ_DATASET_ALLOWLIST='SYS1.PARMLIB(IEASYS00)'`: unquoted, `(` is a shell syntax
+error, so sourcing the file fails and every task stops. The file is sourced by `sh`,
 which would turn `$#` or `$$`, a backslash or a continued line into another
 name, so after sourcing, validate and deploy compare each of the four values
 the file set with its literal (quotes removed, nothing else interpreted) and
@@ -4682,7 +4692,10 @@ recorded, as with reads off. The order does not matter; keep the gap short.
 adds its `MCP_NODE_IP` variable (the node address the probes print), whether
 `ZOS_BRIDGE_NODES` is set or not; with reads off nothing about the bridge renders.
 
-**Rollback.** `ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
+**Rollback.** With tool research on, first remove `dataset_read` and `member_list` from
+`TOOL_RESEARCH_TOOLS`, or validate refuses; a tool left on the list then needs
+`TOOL_RESEARCH_AUDIT_SECRET` while Open WebUI is on ([tool-directed research](#owui-tool-research)). Then
+`ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
 prunes the bridge objects (four with ftps, three with plain; none holds data), the agent's `ZOWE_MCP_*`
 settings and Open WebUI's `RAG_ZOS_AUDIT_*` and `RAG_ZOS_PIPE_SECRET` settings. `ZOS_READ_DRY_RUN=true` stops live calls but keeps the bridge running
 for the probes.
