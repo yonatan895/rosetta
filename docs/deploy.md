@@ -1950,7 +1950,7 @@ containers, a writable host or cluster access.
 | GitLab | 17.0 or later, with every feature in the [17.0 feature audit](#gitlab-170-feature-audit); the site does not disclose its minor version and nothing here depends on it | all pipelines |
 | Runner | Tags `gate` (ready merge request and tag pipelines) and `wip` (branch and draft merge request pipelines), or one tag for all from the project variable `CI_RUNNER_TAG`; linux-amd64; an executor that starts job and service images from the approved registry with a service alias; reads `CI_TASK_ARCHIVE` and `CI_BM25_CACHE_DIR` from the runner; maximum job timeout at least 40 minutes; no route to PyPI, Docker Hub or GitHub | all GitLab jobs |
 | Python packages | none acquired: the dev kit job image holds the dev lock installed, and `prepare_python.py --kit` installs only the checkout, with no index | `.py-base` |
-| Quay | Release version recorded; Docker v2 API reachable by `skopeo`; a push identity for the seven runtime paths (five without the Open WebUI pair); pull access for cluster and runner; organization layout may differ from upstream paths | `load.sh`, runner |
+| Quay | Release version recorded; Docker v2 API reachable by `skopeo`; a push identity for the seven runtime paths (five without the Open WebUI pair); pull access for cluster and runner; the registry host and path prefix (`INTERNAL_REGISTRY`) may differ from upstream, the paths under it are fixed | `load.sh`, runner |
 | OpenShift | Namespace-scoped deployer; `restricted-v2` SCC with no `anyuid`; RWO block storage for Qdrant (NFS only for the read-only corpus); ClusterIP-only Qdrant; no Route to the agent or Qdrant | deploy, ingest |
 | Models | Platform-owned HTTP gateway and per-leg Secret references; no models hosted here | agent, ingest |
 
@@ -4623,7 +4623,7 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    setting fault (its `mcp bridge:` log line names the setting).
 4. In the bridge pod, run the logon-free transport probe
    (`python -m mainframe_rag.mcp --probe`), then the read-only site probe
-   (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`; with `member_list` in `ZOS_READ_ENABLED_TOOLS` add `--library <allowlisted library>`, with a JES tool `--job-id <allowlisted job>`).
+   (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`; with `member_list` in `ZOS_READ_ENABLED_TOOLS` add `--library <allowlisted library>`, with a JES tool `--job-id <JOBnnnnn>` of a job the JES prefix allowlists admit).
    The site probe makes one logon per run. Record the receipt (ids, codes and
    counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
    Before it connects, each probe prints the pod's node address to stderr, for

@@ -617,6 +617,9 @@ sh scripts/tools/run-task.sh airgap:dryrun
 
 Before loading, the registry administrator must configure authenticated TLS,
 install its CA for the loader and cluster nodes, and prove an uncached node pull.
+Create every repository `airgap:load` pushes, the fixed paths under
+`INTERNAL_REGISTRY` in [image roles](deploy.md#quay-image-roles), and give the
+push identity Write on them: no script creates a repository.
 Authenticate the loader into a protected `REGISTRY_AUTH_FILE` using the approved
 registry credentials and its installed CA. For example, set the real registry
 authority (without a repository suffix) and let Skopeo prompt:
