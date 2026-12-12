@@ -54,8 +54,8 @@
   D4, D5, D8(b), E3, G2 and G5 stand as written until the maintainer accepts
   it. **Amendment PROPOSED 2026-12-12, not accepted:** a member listing of a
   library on the library list, and a data set's attributes on a read; see
-  "Amendment (proposed 2026-12-12)" at the end. D2, G1, decided point 3 and
-  follow-up 3 stand as written until the maintainer accepts it.
+  "Amendment (proposed 2026-12-12)" at the end. D1, D2, D7, G1, decided point 3
+  and follow-up 3 stand as written until the maintainer accepts it.
   *Wording only, 2026-12-11, no decision changed:* where this record
   describes what the site does, it names the site's security product
   generically (RACF, ACF2 or Top Secret); RACF names (`JESSPOOL`, `JESJOBS`,
@@ -676,10 +676,11 @@ above with no open point remaining. The maintainer accepted this record on
 
 - **Status:** PROPOSED. Not accepted; the maintainer accepts or rejects it at
   the pull request (he confirmed the listing itself as a direction on
-  2026-12-11). D2, G1, decided point 3 and follow-up 3 stand as written until
-  he does. What is built is off: `member_list` is registered only when
-  `MCP_ENABLED_TOOLS` names it, which deployment configuration does not offer
-  yet, and `MCP_DATASET_ATTRIBUTES` is off by default. With both unset, the
+  2026-12-11). D1, D2, D7, G1, decided point 3 and follow-up 3 stand as written
+  until he does. What is built is off: `member_list` is registered only when
+  `MCP_ENABLED_TOOLS` (`ZOS_READ_ENABLED_TOOLS`) names it, which deployment
+  configuration does not do in its default, and `MCP_DATASET_ATTRIBUTES`
+  (`ZOS_READ_DATASET_ATTRIBUTES`) is off by default. With both unset, the
   four existing operations send the same FTP commands and return the same
   results as before. The agent does not call the listing and does not show the
   attributes; declaring them for tool research is a later change.
@@ -718,6 +719,10 @@ above with no open point remaining. The maintainer accepted this record on
      `MCP_FTP_MAX_BYTES`. `structuredContent` carries counts only: every name
      stays inside the frame. Outcomes are D2's: `complete`, `truncated`,
      `denied`, `not_found` (a 550, existence not disclosed), `unavailable`.
+     After the entry has shown the library on disk, the reply `550 No members
+     found` to the member listing is a complete listing with no rows ("No
+     member matches."); any other 550 stays `not_found`. The guide shows no
+     reply for a pattern with no match, so the site probe confirms it.
   3. **Data set attributes on a read** (`MCP_DATASET_ATTRIBUTES`, off by
      default). `dataset_read` first reads the directory entry of the exact
      data set name (`LIST '<DSN>'`, never a pattern) and returns closed-form
@@ -727,7 +732,8 @@ above with no open point remaining. The maintainer accepted this record on
      is `unknown`. A data set of undefined record format is refused
      `not_text`, and one whose entry shows no volume serial `not_online`,
      both before any `RETR`. An entry that cannot be read is `unknown` and
-     the read goes on as before.
+     the read goes on as before. The agent reads `not_text` as `denied`
+     and `not_online` as `unavailable`, each with a fixed line.
   4. **One backend interface.** Both reads sit behind
      `mcp/directory.py`'s `DirectoryBackend` (`list_members(library,
      prefix)`, `describe_dataset(name)`), with FTP as its first
@@ -753,6 +759,10 @@ above with no open point remaining. The maintainer accepted this record on
   | D2, PDS member listing | "a PDS name without an explicit member is refused (no `NLST` fallback); revisit after the dry run." | "a read of a PDS name without an explicit member is refused (no `NLST` fallback). A member listing is its own operation, `member_list`, on a library of the library list only, after its entry shows it on disk." |
   | G1, required evidence | (the library-list bypass tests) | adds: "for the member listing, the same cases plus a member, wildcard, quote, symbol or generation reference in the library or the prefix, and a library not shown on disk, each with no listing command sent" |
   | Follow-up 3 | "PDS member listing (`NLST`), revisited after the test-LPAR dry run (point 3)." | "Done by the 2026-12-12 amendment, as a `LIST` of a listed library (no `NLST`)." |
+  | ADR-0003 decision 6, codes | "`unavailable` (`timeout` / `jes_unavailable` / `upstream_error` / `not_configured`)" | "`unavailable` (`timeout` / `jes_unavailable` / `upstream_error` / `not_configured` / `not_online`)", and `denied` also covers `not_text` |
+  | D1 | "Three read-only operations are approved for this pilot only" | "Three read-only operations, and the member listing `member_list` (D2), are approved for this pilot only" |
+  | D7 | "a subset of the closed four" | "a subset of the closed four and `member_list`" |
+  | D7 | "The setting can only select within the approved pilot subset; a tool outside the closed four is still a new ADR." | "The setting can only select within the approved pilot subset and `member_list`, which is refused without a library list; any other tool is still a new ADR." |
 
   Decided point 3 keeps its dated wording; this amendment is its revisit.
 - **Site inputs the probe confirms** (the guide shows none of these): whether

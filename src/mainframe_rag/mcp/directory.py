@@ -24,13 +24,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-ListingForm = Literal["statistics", "load", "names", "unrecognized"]
+ListingForm = Literal["statistics", "load", "names", "unrecognized", "empty"]
 Location = Literal["online", "not_online", "unknown"]
 
 # The bridge stops reading a member directory after this many lines (header included).
 LISTING_MAX_LINES = 10_000
 # A data set entry is one row; a longer answer is not the entry of one exact name.
 DESCRIBE_MAX_LINES = 64
+# The server's reply when no member matches the pattern. The guide shows no such reply: it is
+# read only on the member listing, after the entry showed the library on disk, and only in
+# this exact form; any other 550 stays "not found" (absent and not permitted look alike).
+_NO_MEMBERS_REPLY = re.compile(r"550 no members found\.?", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +68,7 @@ class DatasetAttributes:
 
 
 UNKNOWN_ENTRY = DatasetAttributes(location="unknown")
+EMPTY_LISTING = MemberListing(form="empty", rows=(), lines_read=0, left_out=0, stopped=False)
 
 
 class SourceNotFound(Exception):
@@ -218,24 +223,36 @@ class _LineCeiling(Exception):
     pass
 
 
+class _NoMembers(Exception):
+    pass
+
+
 class FtpDirectory:
     """The FTP implementation: one `LIST` in the default (MVS) file type per read, on an exact
     quoted name or on the library with the one pattern this class writes. No CWD, no SITE, no
-    other verb. A 550 is `SourceNotFound`; other replies propagate."""
+    other verb. On the member listing the exact "no members found" reply is an empty listing;
+    any other 550 is `SourceNotFound`; other replies propagate."""
 
     def __init__(self, ftp: Any) -> None:
         self._ftp = ftp
 
     def list_members(self, library: str, prefix: str | None) -> MemberListing:
         pattern = f"{prefix}*" if prefix else "*"
-        lines, stopped = self._list(f"LIST '{library}({pattern})'", LISTING_MAX_LINES, stop=True)
+        try:
+            lines, stopped = self._list(
+                f"LIST '{library}({pattern})'", LISTING_MAX_LINES, stop=True, members=True
+            )
+        except _NoMembers:
+            return EMPTY_LISTING
         return parse_member_listing(lines, stopped=stopped)
 
     def describe_dataset(self, name: str) -> DatasetAttributes:
         lines, overflow = self._list(f"LIST '{name}'", DESCRIBE_MAX_LINES, stop=False)
         return UNKNOWN_ENTRY if overflow else parse_dataset_entry(lines, name)
 
-    def _list(self, command: str, cap: int, *, stop: bool) -> tuple[list[str], bool]:
+    def _list(
+        self, command: str, cap: int, *, stop: bool, members: bool = False
+    ) -> tuple[list[str], bool]:
         """At most `cap` lines of one listing. With `stop` a longer listing is aborted (the
         session ends after it); without, the rest is received and dropped, so the session
         stays in step for a read that follows."""
@@ -258,7 +275,10 @@ class FtpDirectory:
                 self._ftp.abort()
             return lines, True
         except ftplib.error_perm as exc:
-            if str(exc).strip().startswith("550"):
+            reply = str(exc).strip()
+            if members and _NO_MEMBERS_REPLY.fullmatch(reply):
+                raise _NoMembers from None
+            if reply.startswith("550"):
                 raise SourceNotFound("no such data set or member") from None
             raise
         return lines, overflow

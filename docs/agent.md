@@ -3030,9 +3030,12 @@ trap queries stay on the manuals path.
   `RETR`.
 - **Member listing and data set attributes (proposed amendment of ADR-0012
   D2, ADR-0003 decision 2 and ADR-0017 D3, pending the maintainer; off):**
-  `member_list` is registered only when `MCP_ENABLED_TOOLS` names it (the
-  chart does not offer it yet, and the agent neither declares nor calls it;
-  its start-up check warns that the bridge registers a tool it does not list).
+  `member_list` is registered only when `MCP_ENABLED_TOOLS` names it
+  (`ZOS_READ_ENABLED_TOOLS`, refused without a library list; the agent neither
+  declares nor calls it; until it does, its start-up check logs
+  `zowe_mcp_unreachable` for a tool it does not list, which the Open WebUI
+  acceptance check counts as a failure, so a site names `member_list` only
+  with the change that declares it).
   It takes `library`, one exact name equal to an `MCP_LIBRARY_ALLOWLIST`
   entry, and an optional `prefix` of 1 to 8 member characters; any other
   argument, a member, wildcard, quote or symbol is refused with no FTP command.
@@ -3044,8 +3047,11 @@ trap queries stay on the manuals path.
   member grammar and the prefix, then written by the bridge newest changed
   first (members without statistics after, by name; no user id) inside the
   z/OS frame, cut at a row end to `MCP_FTP_MAX_BYTES`, with reading stopped
-  after 10,000 directory lines; fixed lines state what is not shown.
-  `structuredContent` holds counts only. `MCP_DATASET_ATTRIBUTES=true` makes
+  after 10,000 directory lines; fixed lines state what is not shown. After the
+  entry showed the library on disk, the reply `550 No members found` is a
+  complete listing with no rows; any other 550 is `not_found`.
+  `structuredContent` holds counts only. `MCP_DATASET_ATTRIBUTES=true`
+  (`ZOS_READ_DATASET_ATTRIBUTES`, rendered only when true) makes
   `dataset_read` read the exact name's entry first (`LIST '<DSN>'`) and return
   `recfm`, `lrecl`, `blksize`, `dsorg` and `location` (closed values or
   `unknown`) in `structuredContent`; a data set of undefined record format is
@@ -3164,10 +3170,11 @@ trap queries stay on the manuals path.
     in the JSON body, the SSE `final` and the chat finish chunk.
   - *Outcomes:* `complete`; `truncated` (`byte_cap`: the bridge's cap,
     `zowe_mcp_max_bytes`, or the prompt share below); `not_found`; `denied`
-    (`denied`, `invalid_request`); `dry_run`; `unavailable` (`timeout`,
-    `logon_failed`, `tls_error`, `jes_unavailable`, `not_configured`,
+    (`denied`, `invalid_request`, `not_text`); `dry_run`; `unavailable` (`timeout`,
+    `logon_failed`, `tls_error`, `jes_unavailable`, `not_online`, `not_configured`,
     `unauthorized`, `tool_error`, `upstream_error`, and any unknown code as
-    `upstream_error`). `partial` and `no_target` are not produced by a
+    `upstream_error`). `not_text` and `not_online` come only from a bridge
+    with `MCP_DATASET_ATTRIBUTES` on. `partial` and `no_target` are not produced by a
     single planned read.
   - *Prompt:* a read that returned text adds the z/OS Observation Protocol to
     the system prompt and one context block before the question: a header

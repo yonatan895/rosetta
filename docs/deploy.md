@@ -4374,7 +4374,8 @@ repeats the refusals for a direct `helm` render in
   only) or `MCP_FTP_CA_FILE` (ftps only), `MCP_FTP_ENCODING`,
   `MCP_DATASET_ALLOWLIST`, `MCP_LIBRARY_ALLOWLIST` (only when
   `ZOS_READ_LIBRARY_ALLOWLIST` is set), `MCP_ENABLED_TOOLS`, the optional JES prefix
-  lists and `MCP_NODE_IP` (the node's address, from the downward API's
+  lists, `MCP_DATASET_ATTRIBUTES` (only when `ZOS_READ_DATASET_ATTRIBUTES=true`)
+  and `MCP_NODE_IP` (the node's address, from the downward API's
   `status.hostIP`, which the probes print). With `ZOS_BRIDGE_NODES` set
   (`zosRead.nodeNames`) the pod also gets a required node affinity on
   `kubernetes.io/hostname` for exactly those names; empty (the default), no
@@ -4548,8 +4549,9 @@ addresses and paths are never shown):
   without a `ZOS_FTP_CA_FILE` that holds only loadable PEM certificates.
 - D2 and D7: a dataset name that is not exact (wildcard, quote, relative
   generation), a library entry that names a member, `ZOS_READ_ENABLED_TOOLS`
-  outside `dataset_read`, `job_status` and `jes_spool_read` (`uss_read`
-  stays unapproved), and JES tools without a jobname or owner prefix. The name, prefix and tool rules are the bridge's
+  outside `dataset_read`, `job_status`, `jes_spool_read` and `member_list`
+  (`uss_read` stays unapproved), JES tools without a jobname or owner prefix,
+  and `member_list` without `ZOS_READ_LIBRARY_ALLOWLIST`. The name, prefix and tool rules are the bridge's
   own, pinned against `mainframe_rag.mcp.bridge` in `tests/test_map_values.py`.
 - Missing both `ZOS_READ_DATASET_ALLOWLIST` and `ZOS_READ_LIBRARY_ALLOWLIST`
   (the message names `ZOS_READ_DATASET_ALLOWLIST`, as it did before the library

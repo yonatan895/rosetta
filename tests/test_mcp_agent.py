@@ -94,6 +94,8 @@ def test_call_tool_failures_raise_stable_errors_and_never_echo_upstream_text() -
         ("tls_error: self-signed cert cn=internal", "tls_error", "cn=internal"),
         ("timeout: 10.0.0.5:21 hung", "timeout", "10.0.0.5"),
         ("jes_unavailable: SITE JES detail", "jes_unavailable", "SITE JES detail"),
+        ("not_text: SYS1.LINKLIB is a load library", "not_text", "SYS1.LINKLIB"),
+        ("not_online: USER.OLD migrated to ML2", "not_online", "ML2"),
         ("RAW STACK TRACE SECRET=xyz987", "tool_error", "RAW STACK TRACE"),
     ):
         def is_error(_request: httpx2.Request, body_text: str = raw_text) -> httpx2.Response:
@@ -594,6 +596,8 @@ def test_docs_read_with_a_job_id_plans_the_dataset_only() -> None:
         ("logon_failed", "unavailable"),
         ("tls_error", "unavailable"),
         ("jes_unavailable", "unavailable"),
+        ("not_text", "denied"),
+        ("not_online", "unavailable"),
         ("unauthorized", "unavailable"),
         ("tool_error", "unavailable"),
         ("upstream_error", "unavailable"),
@@ -610,6 +614,57 @@ def test_every_client_code_maps_to_an_adr_outcome_with_fixed_text(code, outcome)
     assert notice.startswith("z/OS read of USER.TEST.DATA not used, acquired_at ")
     assert f"outcome: {outcome} ({code}): " in notice
     assert "secret-detail" not in notice and live_state.ZOS_OBSERVATION_MARKER not in notice
+
+
+@pytest.mark.parametrize(
+    ("target", "attributes", "code", "outcome", "message"),
+    [
+        ("USER.LOADLIB(IEFBR14)", True, "not_text", "denied", "the data set is not text, so it was not read"),
+        ("USER.OLDJCL(OLDCARD)", True, "not_online", "unavailable",
+         "the data set is not on disk, so it was not read or recalled"),
+        ("USER.LOADLIB(IEFBR14)", False, None, "complete", None),
+        ("USER.OLDJCL(OLDCARD)", False, None, "complete", None),
+    ],
+)
+def test_the_bridges_attribute_refusals_reach_the_answer_as_fixed_outcomes(
+    tmp_path, target, attributes, code, outcome, message
+) -> None:
+    # Producer to consumer: the real bridge over the mock tree, the real HTTP client, the real
+    # observation. With MCP_DATASET_ATTRIBUTES off the same reads go ahead as before.
+    from scripts.init_mock_zos import build_mock_tree
+
+    from mainframe_rag.mcp import bridge, server
+    from mainframe_rag.mcp.mock import mock_session_factory
+
+    build_mock_tree(tmp_path)
+    config = bridge.FTPConfig(
+        host="zos.mock.invalid", user="u", password="p", transport_mode="plain", plain_ftp_accepted=True,
+        library_allowlist=bridge.parse_library_allowlist("USER.LOADLIB,USER.OLDJCL"),
+        enabled_tools=bridge.parse_enabled_tools("dataset_read"), dataset_attributes=attributes)
+    connect = mock_session_factory(tmp_path)
+    sessions: list = []
+
+    def counting_connect(cfg):
+        sessions.append(connect(cfg))
+        return sessions[-1]
+
+    def bridge_endpoint(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=server.handle_request(json.loads(request.content), config, counting_connect))
+
+    client = HttpZoweMCP(_settings(), client=httpx2.Client(transport=_transport(bridge_endpoint)))
+    obs = live_state.observe_docs_question(_settings(), client, "req-1", f"Read {target}")
+    client.close()
+    assert obs is not None and (obs.outcome, obs.code) == (outcome, code)
+    library = target.split("(")[0]
+    if code is None:
+        assert obs.has_content and sessions[-1].commands[:1] != [f"LIST '{library}'"]
+        return
+    assert sessions[-1].commands == [f"LIST '{library}'", "QUIT"]  # refused before any RETR
+    assert (obs.body, obs.has_content) == ("", False)
+    assert obs.fields()["outcome"] == outcome and obs.fields()["code"] == code
+    assert obs.notice() == (
+        f"z/OS read of {target} not used, acquired_at {obs.acquired_at}, outcome: {outcome} ({code}): "
+        f"{message}. This answer uses the manuals only.")
 
 
 def test_unknown_and_unconfigured_failures_read_as_unavailable() -> None:

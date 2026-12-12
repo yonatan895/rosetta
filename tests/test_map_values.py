@@ -45,7 +45,7 @@ ZOS_KEYS = (
     "ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_JES_OWNER_PREFIXES", "ZOS_FTP_HOST", "ZOS_FTP_PORT", "ZOS_FTP_HOST_IP", "ZOS_FTP_PASSIVE_PORTS",
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
-    "ZOS_BRIDGE_NODES",
+    "ZOS_BRIDGE_NODES", "ZOS_READ_DATASET_ATTRIBUTES",
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
@@ -3169,12 +3169,25 @@ def test_zos_reads_plain_selection_emits_the_exact_block(monkeypatch, mapper_env
         "approvedRoles": [*OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"].split(","),
                           *OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"].split(",")],
         "datasetAllowlist": ZOS_CANONICAL_ALLOWLIST, "libraryAllowlist": [],
-        "enabledTools": ["dataset_read"], "jesJobnamePrefixes": [], "jesOwnerPrefixes": [],
+        "enabledTools": ["dataset_read"], "datasetAttributes": False, "jesJobnamePrefixes": [], "jesOwnerPrefixes": [],
         "ftp": {"host": "192.0.2.44", "port": 21, "hostIp": "192.0.2.44",
                 "passivePorts": {"first": 50000, "last": 50100},
                 "transportMode": "plain", "plainAccepted": True, "caBundle": "", "encoding": "latin-1"},
         "resources": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
     }
+
+
+def test_zos_reads_member_listing_and_data_set_attributes_reach_the_values_only_when_set(
+        monkeypatch, mapper_env, tmp_path):
+    from mainframe_rag.mcp import bridge
+
+    _zos_env(monkeypatch, tmp_path, ZOS_READ_DATASET_ATTRIBUTES="false")
+    assert mapped(mapper_env)["zosRead"]["datasetAttributes"] is False  # the chart renders nothing for false
+    _zos_env(monkeypatch, tmp_path, ZOS_READ_LIBRARY_ALLOWLIST="user.jcl",
+             ZOS_READ_ENABLED_TOOLS="dataset_read, member_list", ZOS_READ_DATASET_ATTRIBUTES="true")
+    zos = mapped(mapper_env)["zosRead"]
+    assert zos["enabledTools"] == ["dataset_read", "member_list"] and zos["datasetAttributes"] is True
+    assert bridge.parse_enabled_tools(",".join(zos["enabledTools"])) == ("dataset_read", "member_list")
 
 
 def test_zos_reads_ftps_dry_run_jes_and_sizing_selection(monkeypatch, mapper_env, tmp_path):
@@ -3289,6 +3302,12 @@ _ZOS_REFUSALS = [
     ({"ZOS_READ_PIPE_SECRET": "Bad_Name"}, "ZOS_READ_PIPE_SECRET must be a DNS-subdomain Secret name"),
     ({"OPENWEBUI_ENABLED": "false", "ZOS_READ_AUDIT_SECRET": None},
      "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
+    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list"},
+     ("ZOS_READ_ENABLED_TOOLS names member_list but ZOS_READ_LIBRARY_ALLOWLIST is empty: the bridge would deny "
+      "every listing")),
+    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list,uss_read", "ZOS_READ_LIBRARY_ALLOWLIST": "USER.JCL"},
+     "ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7)"),
+    ({"ZOS_READ_DATASET_ATTRIBUTES": "maybe"}, "ZOS_READ_DATASET_ATTRIBUTES"),
 ]
 
 
@@ -3479,6 +3498,7 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
     from mainframe_rag.mcp import bridge
 
     assert model_config.ZOS_APPROVED_TOOLS == bridge.PILOT_APPROVED_TOOLS
+    assert model_config.ZOS_LISTING_TOOLS == bridge.LISTING_TOOLS
     assert model_config.ZOS_DEFAULT_TOOLS == bridge.DEFAULT_ENABLED_TOOLS
     for raw in ("TEAM", "team,$ops", "PAY*", "TOOLONGXX", "1A", "A B", ""):
         try:

@@ -4203,6 +4203,30 @@ def test_zos_library_list_renders_only_when_set_and_reaches_the_bridge_parser(zo
     assert parse_library_allowlist(_expand_k8s_env(raw, earlier)) == tuple(libraries)
 
 
+def test_zos_listing_and_attributes_render_only_when_set_and_reach_the_bridge(zos_chart, monkeypatch):
+    """Off (the default, or false) renders the bridge exactly as before; on, the bridge reads
+    MCP_DATASET_ATTRIBUTES=true and registers member_list from the rendered variables."""
+    from mainframe_rag.mcp import __main__ as bridge_main
+    from mainframe_rag.mcp.bridge import parse_enabled_tools
+
+    default = _zos(zos_chart)
+    assert _zos(zos_chart, {"datasetAttributes": False}) == default
+    assert "MCP_DATASET_ATTRIBUTES" not in env_map(default["Deployment", "rag-mcp-ftp"], "bridge")
+    docs = _zos(zos_chart, {"datasetAttributes": True, "libraryAllowlist": ["USER.JCL"],
+                            "enabledTools": ["dataset_read", "member_list"]})
+    env = env_map(docs["Deployment", "rag-mcp-ftp"], "bridge")
+    assert env["MCP_DATASET_ATTRIBUTES"] == {"name": "MCP_DATASET_ATTRIBUTES", "value": "true"}
+    assert parse_enabled_tools(env["MCP_ENABLED_TOOLS"]["value"]) == ("dataset_read", "member_list")
+    for name, entry in env.items():
+        if "value" in entry:
+            monkeypatch.setenv(name, entry["value"])
+    monkeypatch.setenv("MCP_FTP_USER", "u")
+    monkeypatch.setenv("MCP_FTP_PASSWORD", "p")
+    config = bridge_main._config_from_env()
+    assert config.dataset_attributes is True
+    assert config.enabled_tools == ("dataset_read", "member_list")
+
+
 def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
     docs = _zos(zos_chart)
     env = env_map(docs["Deployment", "rag-agent"])
@@ -4546,6 +4570,9 @@ ZOS_REFUSED = [
     ("jes-without-prefix", {"enabledTools": ["dataset_read", "job_status"]}, {},
      ("zosRead.enabledTools names a JES tool but zosRead.jesJobnamePrefixes and zosRead.jesOwnerPrefixes are both "
      "empty: the bridge would deny every job")),
+    ("listing-without-library", {"enabledTools": ["dataset_read", "member_list"]}, {},
+     "zosRead.enabledTools names member_list but zosRead.libraryAllowlist is empty: the bridge would deny every listing"),
+    ("attributes-not-bool", {"datasetAttributes": "true"}, {}, "at '/zosRead/datasetAttributes'"),
 ]
 
 

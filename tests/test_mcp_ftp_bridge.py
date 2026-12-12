@@ -3561,10 +3561,27 @@ def test_member_list_other_directory_forms_give_names_only_and_say_so(rows: list
     assert result["structuredContent"]["form"] == form
 
 
-def test_member_list_with_no_match_on_the_server_is_not_found() -> None:
+def test_member_list_with_no_member_on_the_server_is_a_complete_empty_listing() -> None:
+    # The entry has shown the library on disk, so the server's "no members found" reply is an
+    # empty listing. Every other 550 still reads as not_found: absent and not permitted look alike.
     reply, _ = _bridge_call("member_list", {"library": LIB, "prefix": "ZZ"}, _ml_config(),
                             lists={"'USER.JCL'": LIB_ENTRY,
                                    "'USER.JCL(ZZ*)'": ftplib.error_perm("550 No members found")})
+    result = reply["result"]
+    assert result.get("isError") is not True
+    assert result["content"][0]["text"] == _framed("USER.JCL(ZZ*)", "No member matches.")
+    assert result["structuredContent"] == {
+        "form": "empty", "members": 0, "shown": 0, "with_changed": 0, "without_statistics": 0,
+        "left_out": 0, "truncated": False, "truncation": None}
+    for other in ("550 Permission denied", "550 No data sets found", "550 No members found for TSO",
+                  "550 Member not found"):
+        reply, _ = _bridge_call("member_list", {"library": LIB, "prefix": "ZZ"}, _ml_config(),
+                                lists={"'USER.JCL'": LIB_ENTRY, "'USER.JCL(ZZ*)'": ftplib.error_perm(other)})
+        assert reply["result"]["content"][0]["text"] == (
+            "not_found: no such dataset, member, path, job, or spool file"), other
+    # The entry itself is never read as an empty listing: a 550 there is not_found.
+    reply, _ = _bridge_call("member_list", {"library": LIB}, _ml_config(),
+                            lists={"'USER.JCL'": ftplib.error_perm("550 No members found")})
     assert reply["result"]["content"][0]["text"] == (
         "not_found: no such dataset, member, path, job, or spool file")
 
