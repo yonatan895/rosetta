@@ -34,7 +34,13 @@ from mainframe_rag.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
 from mainframe_rag.agent.gitlab_tool import GitLabObservation
 from mainframe_rag.agent.gitlab_tool import cut_short as gitlab_cut_short
 from mainframe_rag.agent.gitlab_tool import validated_target as gitlab_target
-from mainframe_rag.agent.live_state import ZosObservation, cut_short_read, exact_dataset_name
+from mainframe_rag.agent.live_state import (
+    ZosObservation,
+    cut_short_listing,
+    cut_short_read,
+    exact_dataset_name,
+    listing_target,
+)
 from mainframe_rag.agent.prompt_frames import (
     DELIMITER_TEXT,
     EXCERPTS_DATA,
@@ -162,6 +168,15 @@ _TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
         '- dataset_read: reads one z/OS dataset or PDS member by its exact name. '
         'Arguments: {"dataset": "<exact upper-case name, for example HLQ.NAME.DATA or '
         'HLQ.NAME.PDS(MEMBER)>"}. No wildcards, quotes, generation references or member lists.'
+    ),
+    "member_list": (
+        "- member_list: lists the members of one z/OS library (partitioned dataset) by its exact "
+        "name, newest changed first, with each member's changed date and line count where the "
+        'library keeps them. Arguments: {"library": "<exact upper-case library name, for example '
+        'HLQ.NAME.PDS>"}, optionally "prefix": "<first 1 to 8 characters of the member names>". '
+        "Use it for a library named in the query, an excerpt or an observation when the exact "
+        "member name is not known. A list shows which members exist and when they changed, not "
+        "which one the system uses. No wildcards, quotes, members or names written with a symbol."
     ),
     "manuals_search": (
         "- manuals_search: searches the IBM manuals once more, in the scope of the question, "
@@ -374,7 +389,8 @@ def validated_target(
     The tool must be in this request's catalogue and in the source table; the arguments must
     be exactly the tool's own one string, unchanged: a dataset name inside the ADR-0012
     grammar, or the query of a manuals search (ADR-0013 D2: a query and nothing else; the
-    loop then applies the user-query screens)."""
+    loop then applies the user-query screens); a member listing takes one exact library and an
+    optional member prefix, as its canonical target `LIB(PFX*)`."""
     tool, args = action.tool, action.args
     if tool is None or args is None or tool not in catalogue or tool not in SOURCE_TOOLS:
         return "unknown_tool"
@@ -391,6 +407,14 @@ def validated_target(
             return tool, canonical
         path = args.get("file_path")
         return "path_with_space" if isinstance(path, str) and " " in path else "invalid_arguments"
+    if tool == "member_list":
+        # One exact library and an optional member prefix (live_state.listing_target), nothing
+        # else; the bridge checks the library against its own list and writes the one wildcard.
+        if not {"library"} <= set(args.keys()) <= {"library", "prefix"} or (
+                "prefix" in args and not isinstance(args["prefix"], str)):
+            return "invalid_arguments"
+        listing = listing_target(args["library"], args.get("prefix"))
+        return "invalid_arguments" if listing is None else (tool, listing)
     search = SOURCE_TOOLS[tool] == "manuals"
     if set(args.keys()) != {"query" if search else "dataset"}:
         return "invalid_arguments"
@@ -767,6 +791,7 @@ async def run_tool_research(
                 observation = (
                     splunk_cut_short(target) if source == "splunk"
                     else gitlab_cut_short(tool, target) if source == "gitlab"
+                    else cut_short_listing(target) if tool == "member_list"
                     else cut_short_read(target)
                 )
             notes.ended()

@@ -63,13 +63,13 @@ REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 # decision record.
 TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = MappingProxyType(
     {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-     "read_file": "gitlab", "read_job_log": "gitlab"}
+     "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos"}
 )
 TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
 # be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
 TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
-    "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log")
+    "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list")
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
 # strictly below the route timeout (chart route.timeoutSeconds; test-pinned).
 TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
@@ -424,6 +424,9 @@ class Settings(BaseSettings):
     tool_research_entry_secret: str | None = None
     tool_research_max_steps: int = Field(default=6, ge=1, le=12)
     tool_research_max_zos_calls: int = Field(default=2, ge=1, le=6)
+    # Member rows one member_list observation keeps, newest first; the planning prompt's head of
+    # an observation (answer_tools.PLAN_OBSERVATION_CHARS) bounds it too, whichever is smaller.
+    tool_research_listing_rows: int = Field(default=50, ge=1, le=100)
     # Model-written manuals searches per answer, apart from the first retrieval.
     tool_research_max_searches: int = Field(default=2, ge=1, le=4)
     tool_research_stage_budget_s: float = Field(default=20.0, gt=0.0, le=900.0, allow_inf_nan=False)
@@ -716,7 +719,7 @@ class Settings(BaseSettings):
         # Each guard is its source's, so it holds for every tool of that source (ADR-0017 D3, D4).
         sources = {TOOL_RESEARCH_TOOL_SOURCES[name] for name in names}
         if "zos" in sources and not self.zowe_mcp_enabled:
-            raise ValueError("the dataset_read tool requires ZOWE_MCP_ENABLED")
+            raise ValueError("the dataset_read and member_list tools require ZOWE_MCP_ENABLED")
         if "splunk" in sources and not (
             (self.tool_research_splunk_url or "").startswith(("http://", "https://"))
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_splunk_secret or "").strip())

@@ -383,6 +383,9 @@ TUNABLES: tuple[Tunable, ...] = (
             "Model-written manuals searches of a tool-research turn, apart from the first retrieval "
             "(ADR-0017 D2).",
             minimum=1, maximum=4),
+    Tunable("TOOL_RESEARCH_LISTING_ROWS", "int", 50, _AGENT, "measured",
+            "Member rows of one member_list result a tool-research planning call sees, newest changed first.",
+            minimum=1, maximum=100),
     Tunable("TOOL_RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of each tool-research planning call.",
             minimum=32, maximum=32768),

@@ -3517,11 +3517,11 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
 TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
 TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log (ADR-0017 D3); "
+                   "read_job_log, member_list (ADR-0017 D3); "
                    "tool names are not shown")
-TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read without ZOS_READ_ENABLED=true: the tool's render guards "
-                   "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove "
-                   "dataset_read from TOOL_RESEARCH_TOOLS")
+TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true: the "
+                   "tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set "
+                   "ZOS_READ_ENABLED=true, or remove dataset_read and member_list from TOOL_RESEARCH_TOOLS")
 TOOLS_NEED_SECRET = (
     "TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers a tool-research request "
     "only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key pipe-secret) and set it, or "
@@ -3704,6 +3704,24 @@ def test_the_manuals_search_alone_without_open_webui_needs_no_audit_key(monkeypa
     assert load_values(out)["toolResearch"] == {
         "enabled": True, "tools": ["manuals_search"], "pipeSecret": {"secretName": "tools-pipe"}}
     assert _rendered_secret_refs(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_ENTRY_SECRET"] == TOOLS_PIPE_REF
+
+
+@pytest.mark.parametrize(("registered", "entry"), [("dataset_read", False), ("dataset_read,member_list", True)])
+def test_tool_research_lists_the_listing_entry_only_while_the_bridge_registers_it(
+        monkeypatch, mapper_env, tmp_path, registered, entry):
+    """member_list listed for the mode is handed to the agent as written; the docs Pipe lists the
+    entry only while the bridge registers the listing too (else the agent offers nothing)."""
+    _zos_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("ZOS_READ_ENABLED_TOOLS", registered)
+    monkeypatch.setenv("ZOS_READ_LIBRARY_ALLOWLIST", "USER.JCL")
+    monkeypatch.setenv("TOOL_RESEARCH_ENABLED", "true")
+    monkeypatch.setenv("TOOL_RESEARCH_TOOLS", "member_list")
+    monkeypatch.setenv("TOOL_RESEARCH_PIPE_SECRET", "tools-pipe")
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert _rendered_deployment_env(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_TOOLS"] == "member_list"
+    owui = _rendered_deployment_env(out, "openwebui-deployment.yaml", "openwebui")
+    assert (owui.get("RAG_TOOL_RESEARCH") == "true") is entry
 
 
 def test_tool_research_mode_alone_sets_the_agent_and_lists_no_entry(monkeypatch, mapper_env, tmp_path):

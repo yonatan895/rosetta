@@ -4628,8 +4628,8 @@ TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_NEEDS_MODE = ("toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10)")
 TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log (ADR-0017 D3); tool names are not shown")
-TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read without zosRead.enabled=true: the tool's render guards "
+                   "read_job_log, member_list (ADR-0017 D3); tool names are not shown")
+TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read or member_list without zosRead.enabled=true: the tools' render guards "
                    "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
 TOOLS_NEED_SECRET = (
     "toolResearch.tools lists a tool without toolResearch.pipeSecret.secretName: the agent answers a "
@@ -4949,7 +4949,7 @@ def test_tool_research_chart_catalogue_is_the_agents():
 _METRICS_ON = {"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}
 _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object]] = {
     "zos": (((lambda tool: _tools_alone_values({"tools": [tool]}),
-              "toolResearch.tools names dataset_read without zosRead.enabled=true"),), None),
+              "toolResearch.tools names dataset_read or member_list without zosRead.enabled=true"),), None),
     "manuals": ((), None),
     "splunk": (((lambda tool: _tools_alone_values({"tools": [tool]}),
                  "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true"),
@@ -5008,7 +5008,7 @@ def test_a_second_tool_of_a_source_the_chart_guards_by_name_fails_naming_the_cha
     chart = tmp_path / "mainframe-rag"
     shutil.copytree(owui_chart, chart)
     helpers = chart / "templates" / "_helpers.tpl"
-    listed = '"splunk_search" "read_file" "read_job_log" -}}'
+    listed = '"splunk_search" "read_file" "read_job_log" "member_list" -}}'
     before = helpers.read_text(encoding="utf-8")
     helpers.write_text(before.replace(listed, listed.replace(" -}}", ' "splunk_stub" -}}'), 1), encoding="utf-8")
     assert helpers.read_text(encoding="utf-8") != before
@@ -5340,8 +5340,10 @@ def test_gitlab_reads_refusals_are_fixed_messages(owui_chart, values, want):
 _BOTH_TOOLS = ["dataset_read", "manuals_search"]
 
 
-@pytest.mark.parametrize("tools", [[], ["dataset_read"], ["manuals_search"], _BOTH_TOOLS, _BOTH_TOOLS[::-1]])
-@pytest.mark.parametrize("registered", [["dataset_read"], ["job_status"], ["dataset_read", "job_status"]])
+@pytest.mark.parametrize("tools", [[], ["dataset_read"], ["manuals_search"], _BOTH_TOOLS, _BOTH_TOOLS[::-1],
+                                   ["member_list"], ["dataset_read", "member_list"]])
+@pytest.mark.parametrize("registered", [["dataset_read"], ["job_status"], ["dataset_read", "job_status"],
+                                        ["dataset_read", "member_list"]])
 def test_tool_research_entry_is_listed_exactly_when_the_agents_catalogue_is_not_empty(
         zos_chart, tools, registered):
     """ADR-0017 D3, D10: the agent offers the operator's whole list when the bridge registers
@@ -5355,7 +5357,8 @@ def test_tool_research_entry_is_listed_exactly_when_the_agents_catalogue_is_not_
         Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(tools),
                  zowe_mcp_enabled=True, request_deadline_s=3600.0), registered)
     zos = {"enabledTools": registered,
-           **({"jesJobnamePrefixes": ["TEAM"]} if "job_status" in registered else {})}
+           **({"jesJobnamePrefixes": ["TEAM"]} if "job_status" in registered else {}),
+           **({"libraryAllowlist": ["USER.JCL"]} if "member_list" in registered else {})}
     docs = run_new_template(_tools_values({"tools": tools}, zos=zos), chart=zos_chart)
     agent = env_map(docs["Deployment", "rag-agent"])
     assert agent["TOOL_RESEARCH_ENABLED"]["value"] == "true"
@@ -5363,7 +5366,7 @@ def test_tool_research_entry_is_listed_exactly_when_the_agents_catalogue_is_not_
     listed = TOOLS_OWUI_ENV in env_map(docs["Deployment", "rag-openwebui"], "openwebui")
     assert listed is bool(offered), (tools, registered, offered)
     # Written out as well, so the agent's rule cannot move both sides at once unseen.
-    assert listed is (bool(tools) and ("dataset_read" not in tools or "dataset_read" in registered))
+    assert listed is (bool(tools) and all(tool in registered for tool in tools if tool != "manuals_search"))
 
 
 @pytest.mark.parametrize("block", [

@@ -3,7 +3,7 @@
 # before a tool of tool-directed research is switched on.
 #
 #   sh scripts/airgap/qualify_tools.sh [--tools TOOL[,TOOL...]] [--repeats N] [--calibration]
-#   (TOOL: dataset_read, manuals_search, splunk_search, read_file or read_job_log, each once)
+#   (TOOL: dataset_read, manuals_search, splunk_search, read_file, read_job_log or member_list, each once)
 #
 # It runs "python3 -m mainframe_rag.eval.tool_qualification" in one agent pod
 # (deploy/rag-agent, container agent) with the pod's own configuration, so the site's reasoning
@@ -30,7 +30,7 @@ set -eu
 # First, as in every stage: a retired key, or a tunable named on the Task command line.
 refuse_retired_keys
 
-usage="usage: $0 [--tools TOOL[,TOOL...]] [--repeats N] [--calibration] [--help|-h] (TOOL: dataset_read, manuals_search, splunk_search, read_file or read_job_log, each once)"
+usage="usage: $0 [--tools TOOL[,TOOL...]] [--repeats N] [--calibration] [--help|-h] (TOOL: dataset_read, manuals_search, splunk_search, read_file, read_job_log or member_list, each once)"
 TOOLS=""
 REPEATS=""
 CALIBRATION=""
@@ -56,7 +56,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 tools_refused() {
-    echo "FAIL: --tools lists dataset_read, manuals_search, splunk_search, read_file and read_job_log only, each once; $usage" >&2
+    echo "FAIL: --tools lists dataset_read, manuals_search, splunk_search, read_file, read_job_log and member_list only, each once; $usage" >&2
     exit 2
 }
 case "$TOOLS" in
@@ -64,7 +64,7 @@ case "$TOOLS" in
 esac
 seen=,
 for tool in $(printf '%s' "$TOOLS" | tr ',' ' '); do
-    case "$tool" in dataset_read|manuals_search|splunk_search|read_file|read_job_log) ;; *) tools_refused ;; esac
+    case "$tool" in dataset_read|manuals_search|splunk_search|read_file|read_job_log|member_list) ;; *) tools_refused ;; esac
     case "$seen" in *",$tool,"*) tools_refused ;; esac
     seen="$seen$tool,"
 done

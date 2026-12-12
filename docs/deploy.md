@@ -3165,7 +3165,7 @@ release values, the output of validate and deploy, and every answer are unchange
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
 on, comma-separated. The catalogue is the agent's: `dataset_read`, `manuals_search`,
-`splunk_search`, `read_file` and `read_job_log` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
+`splunk_search`, `read_file`, `read_job_log` and `member_list` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
 operator scripts and the chart each keep a copy, and tests fail when the three differ). A tool
 with no scenarios in the site qualification command (ADR-0017 D8, D10;
 `config.TOOL_RESEARCH_QUALIFIED_TOOLS`, copied in the operator scripts) cannot be listed:
@@ -3309,8 +3309,10 @@ release value or script output changes, whatever the keys below hold.
   check refuses one, ADR-0018), the agent NetworkPolicy on with no extra namespace,
   the Pipe secret and the audit key.
 - **When the entry is listed.** Only while the agent can run the mode: the mode on, a tool
-  listed, and every listed z/OS tool registered by the bridge (`dataset_read` in
-  `ZOS_READ_ENABLED_TOOLS`). `manuals_search` is the agent's own retrieval and needs no
+  listed, and every listed z/OS tool registered by the bridge (`dataset_read` and
+  `member_list`, when listed, in `ZOS_READ_ENABLED_TOOLS`; `member_list` there also needs
+  `ZOS_READ_LIBRARY_ALLOWLIST`). The bridge may register `member_list` with it unlisted
+  here: the agent starts cleanly and never calls it. `manuals_search` is the agent's own retrieval and needs no
   registration. The mode alone, or a list with a tool the bridge does not register, is accepted
   and lists no entry: the agent then offers nothing (it offers the whole list or none of it)
   and refuses every tool-research turn.
