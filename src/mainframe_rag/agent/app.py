@@ -93,7 +93,7 @@ from mainframe_rag.agent.answer_tools import (
     carries_source_observation,
     read_bound,
     run_tool_research,
-    start_catalogue,
+    start_catalogue_with_reason,
 )
 from mainframe_rag.agent.chat_turn import (
     InvalidChatTurn,
@@ -913,9 +913,10 @@ def _start_tool_catalogue(
             registered = list(list_tools())
         except Exception as exc:  # noqa: BLE001 — fail closed, never block startup
             log.warning(json_log("lifespan", "tool_research_catalogue", error=error_type(exc)))
-    catalogue = start_catalogue(settings, registered, offers, schemas)
+    catalogue, reason = start_catalogue_with_reason(settings, registered, offers, schemas)
+    # The reason only for an empty catalogue with a tool listed, so an offered line is unchanged.
     log.info(json_log("lifespan", "tool_research_catalogue", tools=len(catalogue),
-                      listed=len(settings.tool_research_tool_names())))
+                      listed=len(settings.tool_research_tool_names()), **({"reason": reason} if reason else {})))
     return catalogue
 
 

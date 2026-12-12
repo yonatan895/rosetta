@@ -3288,7 +3288,10 @@ release value or script output changes, whatever the keys below hold.
   refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
-  `dataset_read` without `ZOS_READ_ENABLED=true`; a tool without `TOOL_RESEARCH_PIPE_SECRET`;
+  `dataset_read` without `ZOS_READ_ENABLED=true`; `dataset_read` or `member_list` that the
+  bridge's `ZOS_READ_ENABLED_TOOLS` (`dataset_read` when unset) does not name, which would leave the
+  agent nothing to offer: add the tool to that list or remove it from `TOOL_RESEARCH_TOOLS`; a
+  tool without `TOOL_RESEARCH_PIPE_SECRET`;
   that Secret named as any z/OS read Secret or as the audit-key Secret; with z/OS reads on,
   a `TOOL_RESEARCH_AUDIT_SECRET` that is not the read's; with z/OS reads off and Open WebUI
   on, a tool without `TOOL_RESEARCH_AUDIT_SECRET`. Validate and deploy also read the Secrets
@@ -3313,9 +3316,9 @@ release value or script output changes, whatever the keys below hold.
   `member_list`, when listed, in `ZOS_READ_ENABLED_TOOLS`; `member_list` there also needs
   `ZOS_READ_LIBRARY_ALLOWLIST`). The bridge may register `member_list` with it unlisted
   here: the agent starts cleanly and never calls it. `manuals_search` is the agent's own retrieval and needs no
-  registration. The mode alone, or a list with a tool the bridge does not register, is accepted
-  and lists no entry: the agent then offers nothing (it offers the whole list or none of it)
-  and refuses every tool-research turn.
+  registration. The mode alone is accepted and lists no entry: the agent then offers nothing
+  and refuses every tool-research turn. A list with a z/OS tool the bridge's list does not name
+  is refused (above), because the agent offers the whole list or none of it.
 - **Before turning it on.** Each tool is switched on only after its qualification receipt
   (ADR-0017 D8): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>` (Task entry:
   `sh scripts/tools/run-task.sh airgap:qualify-tools -- --tools <the tools to be listed>`), read-only,
@@ -3391,8 +3394,10 @@ release value or script output changes, whatever the keys below hold.
      value), and the same command on `deploy/rag-openwebui` shows `RAG_TOOL_RESEARCH=true`
      and `RAG_TOOL_RESEARCH_ENTRY_SECRET` as the same reference.
   3. The agent's start-up log line `tool_research_catalogue` has `tools` equal to `listed`.
-     With a z/OS tool listed, `tools=0` means the bridge's tool list could not be read when
-     the agent started, or does not register a listed tool; the mode stays refused until the
+     With `tools=0` and a tool listed the line also carries `reason`, one fixed word
+     ([agent](agent.md#tool-directed-research)): `bridge_tools_unreadable` means the bridge's
+     tool list could not be read when the agent started, `zos_tool_not_registered` that it does
+     not register a listed tool (a deployment made outside validate); the mode stays refused until the
      agent restarts (`oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once `rag-mcp-ftp`
      is Ready). With `manuals_search` alone no bridge is asked.
   4. Grant the entry. Open WebUI shows a model only with its own read grant: an admin grants
@@ -4556,7 +4561,9 @@ addresses and paths are never shown):
   outside `dataset_read`, `job_status`, `jes_spool_read` and `member_list`
   (`uss_read` stays unapproved), JES tools without a jobname or owner prefix,
   and `member_list` without `ZOS_READ_LIBRARY_ALLOWLIST`. The name, prefix and tool rules are the bridge's
-  own, pinned against `mainframe_rag.mcp.bridge` in `tests/test_map_values.py`.
+  own, pinned against `mainframe_rag.mcp.bridge` in `tests/test_map_values.py`. With tool research
+  on, `TOOL_RESEARCH_TOOLS` may name only z/OS tools this list holds (its default set when unset);
+  any other is refused ([tool-directed research](#owui-tool-research)).
 - Missing both `ZOS_READ_DATASET_ALLOWLIST` and `ZOS_READ_LIBRARY_ALLOWLIST`
   (the message names `ZOS_READ_DATASET_ALLOWLIST`, as it did before the library
   list), or missing `ZOS_FTP_HOST`, `ZOS_FTP_HOST_IP` (it defaults to an

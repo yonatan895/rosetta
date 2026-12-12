@@ -1179,3 +1179,18 @@ reads off now name both z/OS tools. The qualification receipt continues a tool l
 than one value in `tools_2` ([agent](agent.md#tool-directed-research)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-12 Tool research refuses a z/OS tool the bridge does not register
+
+Validate, deploy and the chart render now refuse a `TOOL_RESEARCH_TOOLS` (chart
+`toolResearch.tools`) that names `dataset_read` or `member_list` while the bridge's
+`ZOS_READ_ENABLED_TOOLS` (chart `zosRead.enabledTools`; `dataset_read` when unset) does not
+name it. Before, the pair was accepted, the docs Pipe's entry was silently not listed, and the
+agent offered no tool and refused every tool-research turn. The fixed message names both keys;
+add the tool to `ZOS_READ_ENABLED_TOOLS`, or remove it from `TOOL_RESEARCH_TOOLS`
+([deploy](deploy.md#owui-tool-research)). A selection whose two lists agree renders and
+validates as before. The agent's start-up line `tool_research_catalogue` adds `reason`, one
+fixed word, while its catalogue is empty with a tool listed; an offered catalogue's line is
+unchanged ([agent](agent.md#tool-directed-research)).
+
+Nothing is removed from the extension surface.

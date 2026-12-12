@@ -3522,6 +3522,11 @@ TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manual
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true: the "
                    "tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set "
                    "ZOS_READ_ENABLED=true, or remove dataset_read and member_list from TOOL_RESEARCH_TOOLS")
+TOOLS_NOT_REGISTERED = (
+    "TOOL_RESEARCH_TOOLS names dataset_read or member_list that ZOS_READ_ENABLED_TOOLS does not name (dataset_read "
+    "when unset): the agent offers the whole list only when the bridge registers every z/OS tool on it, else no "
+    "tool, and refuses every tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to "
+    "ZOS_READ_ENABLED_TOOLS, or remove it from TOOL_RESEARCH_TOOLS")
 TOOLS_NEED_SECRET = (
     "TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers a tool-research request "
     "only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key pipe-secret) and set it, or "
@@ -3706,13 +3711,12 @@ def test_the_manuals_search_alone_without_open_webui_needs_no_audit_key(monkeypa
     assert _rendered_secret_refs(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_ENTRY_SECRET"] == TOOLS_PIPE_REF
 
 
-@pytest.mark.parametrize(("registered", "entry"), [("dataset_read", False), ("dataset_read,member_list", True)])
-def test_tool_research_lists_the_listing_entry_only_while_the_bridge_registers_it(
-        monkeypatch, mapper_env, tmp_path, registered, entry):
-    """member_list listed for the mode is handed to the agent as written; the docs Pipe lists the
-    entry only while the bridge registers the listing too (else the agent offers nothing)."""
+def test_tool_research_lists_the_listing_entry_while_the_bridge_registers_it(monkeypatch, mapper_env, tmp_path):
+    """member_list listed for the mode, and registered by the bridge, is handed to the agent as
+    written and the docs Pipe lists the entry (a list the bridge does not hold is refused,
+    _TOOLS_REFUSALS)."""
     _zos_env(monkeypatch, tmp_path)
-    monkeypatch.setenv("ZOS_READ_ENABLED_TOOLS", registered)
+    monkeypatch.setenv("ZOS_READ_ENABLED_TOOLS", "dataset_read,member_list")
     monkeypatch.setenv("ZOS_READ_LIBRARY_ALLOWLIST", "USER.JCL")
     monkeypatch.setenv("TOOL_RESEARCH_ENABLED", "true")
     monkeypatch.setenv("TOOL_RESEARCH_TOOLS", "member_list")
@@ -3721,12 +3725,12 @@ def test_tool_research_lists_the_listing_entry_only_while_the_bridge_registers_i
     assert r.returncode == 0, r.stderr
     assert _rendered_deployment_env(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_TOOLS"] == "member_list"
     owui = _rendered_deployment_env(out, "openwebui-deployment.yaml", "openwebui")
-    assert (owui.get("RAG_TOOL_RESEARCH") == "true") is entry
+    assert owui.get("RAG_TOOL_RESEARCH") == "true"
 
 
 def test_tool_research_mode_alone_sets_the_agent_and_lists_no_entry(monkeypatch, mapper_env, tmp_path):
-    """The mode switch with no tool is accepted, with or without z/OS reads: the agent's
-    catalogue is empty, so the docs Pipe's switch is not rendered."""
+    """The mode switch with no tool is accepted: the agent's catalogue is empty, so the docs
+    Pipe's switch is not rendered."""
     _owui_env(monkeypatch, tmp_path)
     monkeypatch.setenv("TOOL_RESEARCH_ENABLED", "true")
     r, out = mapper_env()
@@ -3734,13 +3738,6 @@ def test_tool_research_mode_alone_sets_the_agent_and_lists_no_entry(monkeypatch,
     assert load_values(out)["toolResearch"] == {"enabled": True, "tools": []}
     agent = _rendered_deployment_env(out, "agent-deployment.yaml", "agent")
     assert agent["TOOL_RESEARCH_ENABLED"] == "true" and "TOOL_RESEARCH_TOOLS" not in agent
-    assert "RAG_TOOL_RESEARCH" not in _rendered_deployment_env(out, "openwebui-deployment.yaml", "openwebui")
-    # A listed tool the bridge does not register: accepted, and still no entry.
-    _zos_env(monkeypatch, tmp_path, ZOS_READ_ENABLED_TOOLS="job_status", ZOS_READ_JES_JOBNAME_PREFIXES="TEAM",
-             TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read", TOOL_RESEARCH_PIPE_SECRET="tools-pipe")
-    r, out = mapper_env()
-    assert r.returncode == 0, r.stderr
-    assert _rendered_deployment_env(out, "agent-deployment.yaml", "agent")["TOOL_RESEARCH_TOOLS"] == "dataset_read"
     assert "RAG_TOOL_RESEARCH" not in _rendered_deployment_env(out, "openwebui-deployment.yaml", "openwebui")
 
 
@@ -3754,6 +3751,10 @@ _TOOLS_REFUSALS = [
     ({"ZOS_READ_ENABLED": "false"}, TOOLS_NEEDS_ZOS),
     ({"ZOS_READ_ENABLED": None}, TOOLS_NEEDS_ZOS),
     ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search,dataset_read"}, TOOLS_NEEDS_ZOS),
+    # Each z/OS tool of the table is listed only while the bridge's list holds it, the default
+    # set (dataset_read) when ZOS_READ_ENABLED_TOOLS is unset: else the agent offers nothing.
+    ({"TOOL_RESEARCH_TOOLS": "member_list", "ZOS_READ_LIBRARY_ALLOWLIST": "USER.JCL"}, TOOLS_NOT_REGISTERED),
+    ({"ZOS_READ_ENABLED_TOOLS": "job_status", "ZOS_READ_JES_JOBNAME_PREFIXES": "TEAM"}, TOOLS_NOT_REGISTERED),
     # Any listed tool needs the entry's own Secret, with z/OS reads on or off, in a Secret of
     # its own; the audit-tag key is the read's while reads are on and the entry's own otherwise.
     ({"TOOL_RESEARCH_PIPE_SECRET": None}, TOOLS_NEED_SECRET),
