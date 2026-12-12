@@ -282,7 +282,8 @@ def test_header_fields_come_from_flags_or_settings_never_from_the_document(tmp_p
 def test_render_again_gives_an_owner_only_document_and_report_the_shared_mode_and_reads_unchanged(
         tmp_path: Path, capsys) -> None:
     """A document and report an earlier version left owner-only: the next render with the same
-    content changes no byte and leaves both readable by the ingest's user (umask 022: 0644)."""
+    content changes no byte and leaves both readable by the ingest's user (umask 022: 0644); a
+    render after that finds them right and does not write them."""
     docx = package(tmp_path / "in.docx", p(r("Restart the scheduler")), core_title="Runbook")
     lj, rt = tmp_path / "in.lines.json", tmp_path / "in.roles.txt"
     md, rep = tmp_path / "SITE-TEST-01.md", tmp_path / "SITE-TEST-01.report.json"
@@ -297,11 +298,14 @@ def test_render_again_gives_an_owner_only_document_and_report_the_shared_mode_an
         rep.chmod(0o600)
         capsys.readouterr()
         assert cli(render) == 0
+        assert json.loads(capsys.readouterr().out)["state"] == "unchanged"
+        assert (md.read_bytes(), rep.read_bytes()) == written
+        assert [stat.S_IMODE(f.stat().st_mode) for f in (md, rep)] == [0o644, 0o644]
+        kept = [(f.stat().st_ino, f.stat().st_mtime_ns) for f in (md, rep)]
+        assert cli(render) == 0  # a third render: the files are right and left untouched
     finally:
         os.umask(before)
-    assert json.loads(capsys.readouterr().out)["state"] == "unchanged"
-    assert (md.read_bytes(), rep.read_bytes()) == written
-    assert [stat.S_IMODE(f.stat().st_mode) for f in (md, rep)] == [0o644, 0o644]
+    assert [(f.stat().st_ino, f.stat().st_mtime_ns) for f in (md, rep)] == kept
 
 
 def _custom_properties(*pairs: tuple[str, str]) -> str:

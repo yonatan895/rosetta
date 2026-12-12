@@ -1325,7 +1325,8 @@ owner-only (0600), so the ingest Job, running as another user, reported the
 document unreadable and published nothing. The lines and roles files stay
 owner-only. Rendering again with the same content changes no byte, reads
 `unchanged`, and gives a document and report an earlier version wrote
-owner-only the new mode; or run `chmod a+r` on them. Converted bytes are
+owner-only the new mode (a file already so is not written); or run
+`chmod a+r` on them. Converted bytes are
 unchanged. `python -m rosetta.tools.book_check` no longer counts the
 Word tool's roles files (names ending `.roles.txt`) as documents, so it runs
 on the tool's batch folder; its receipt for documents is unchanged. The

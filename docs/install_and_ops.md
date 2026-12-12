@@ -1177,14 +1177,16 @@ umask such as 077 they are owner-only as well and ingest reports the
 document unreadable and publishes nothing: convert under umask 022, or
 `chmod a+r` both. Rendering again with the same content changes no byte and
 gives a document and report that an earlier version wrote owner-only this
-mode. Each file is written under a hidden temporary name beside it (random
-letters at the end, never `.md` or `.txt`) and renamed over it, so no
-reader sees half a file. The order per batch: extract, propose, correct the
+mode; a render that finds them so leaves them untouched. Each file is
+written under a hidden temporary name beside it (random letters at the end,
+never `.md` or `.txt`) and renamed over it, so no reader sees half a file. The order per batch: extract, propose, correct the
 roles, render and check every document in `$D`; then run the
 [site book check](#site-book-check) on `$D` (it skips the roles files);
 then copy each `DOC-ID.md` with its `DOC-ID.report.json`, and nothing else,
-to `<corpus root>/site/docs/<year>/`. Ingest would read a roles file in the
-corpus as a plain text document.
+to `<corpus root>/site/docs/<year>/` (ingest skips the `.json`). A roles
+file in the corpus is read as a plain text document by a run that takes
+`.txt` files. The book check's listing holds titles, owners and versions
+for the operator alone and is written owner-only.
 
 1. **extract** reads every text-bearing part into numbered lines with the
    author's signals: body, lists with the labels Word prints, tables, text

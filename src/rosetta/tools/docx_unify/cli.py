@@ -29,13 +29,17 @@ def _write(path: Path, data: str, replace: bool, mode: int = WORKING_MODE) -> st
     then renamed over it; its name ends in random letters, so no reader takes it for a document.
     An existing file with other content is kept unless --replace: a corrected roles file or an
     edited Markdown document is never overwritten by accident. An existing shared output with
-    the same content is written again, so a file an earlier version left owner-only gets the
-    shared mode; it still reads "unchanged"."""
+    the same content is left untouched, unless it lacks a permission a new one would get (a file
+    an earlier version left owner-only): then it is written again with the same bytes. Either
+    way it reads "unchanged"."""
     raw = data.encode("utf-8")
     state = "written"
     if path.exists():
         if path.read_bytes() == raw:
-            if mode != SHARED_MODE:
+            umask = os.umask(0o077)
+            os.umask(umask)
+            wanted = mode & ~umask
+            if path.stat().st_mode & wanted == wanted:
                 return "unchanged"
             state = "unchanged"
         elif not replace:
