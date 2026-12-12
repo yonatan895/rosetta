@@ -10,7 +10,10 @@ reference: this file §7. Design overview: `docs/architecture.md` §3.
 
 `pipeline.sh` orchestrates five stages in order — validate → load → deploy
 → ingest → smoke — with `set -eu`, so a stage failure stops the run with
-no rollback:
+no rollback. When the live generation was built under other extraction rules,
+deploy's `E_RULES_CHANGED` refusal is not a stop: with `INGEST_REINGEST=true`,
+`CORPUS_PVC` and `INGEST_TIMEOUT` of at least 86400 the order is validate → load →
+ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)):
 
 - `--skip-load` / `--skip-ingest` skip their stage; `--dry-run` exports
   `AIRGAP_DRYRUN=1` (every script prints instead of executing).
@@ -53,7 +56,7 @@ answer checks in the operator runbook to verify the user experience.
 **After a deploy: `sh scripts/airgap/prove.sh`.** One read-only command answers whether the
 release that was applied is the release that is serving. It runs from the verified checkout
 (the [executing-checkout guard](#4-signing-and-provenance) first) and takes its settings from
-`airgap.env` alone. It writes nothing to the cluster, the registry or the checkout: no
+`airgap.env`, where an explicit environment value wins as for every stage. It writes nothing to the cluster, the registry or the checkout: no
 bytecode beside the programs it runs, and nothing left in the temporary directory.
 
 Credential: the namespace login that ran the deploy. prove reads Deployments, StatefulSets,
@@ -196,7 +199,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
 - Operator booleans `CONTEXTUAL_EMBED_ENABLED`,
   `INGEST_ALIAS_PUBLISH`, `INGEST_REINGEST`, `INGEST_AUTHORIZE_FROM_CATALOG`,
   `CHAT_CONDENSE_ENABLED`, `CHAT_FOLLOWUP_ANCHOR_ENABLED`, `LLM_STREAM`
-  `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, unlike the others)
+  `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, as are `OPENWEBUI_ENABLED` and `CHAT_FOLLOWUP_ANCHOR_ENABLED`)
   accept only `true/1/yes` or `false/0/no` (any case; unset keeps the
   default). `INGEST_ALIAS_PUBLISH` may only be unset or true: in-place ingest
   was retired and an explicit false fails closed.
@@ -392,7 +395,11 @@ restores the snapshot over whatever the file assigned; empty stays unset
   site inputs (`charts/mainframe-rag/ci/`), so Open WebUI renders on. Other operator keys still
   follow `common.sh`; inspect that owner before supplying private config.
   Task `--dry` only previews commands and is not rendering evidence. Render
-  custom values through `airgap:pipeline AIRGAP_DRYRUN=1` or the scripts with
+  custom values through
+  `ROUTE_DESTINATION_CA_FILE=charts/mainframe-rag/ci/openwebui-route-ca.pem sh scripts/tools/run-task.sh airgap:pipeline AIRGAP_DRYRUN=1`
+  (with Open WebUI on the CA path is needed, and only as a shell variable for that command:
+  it is not an operator key, so as a task argument it does not reach the scripts and in
+  `airgap.env` `airgap:config -- check` refuses it as unknown) or the scripts with
   explicit environment.
 
 ## 3. Render pipeline
@@ -757,7 +764,7 @@ Compatibility and lifecycle decisions:
   `QDRANT_STORAGE_SIZE`: positive quantity with a Ki/Mi/Gi/Ti unit, `INTERNAL_REGISTRY`:
   `host[:port][/path]`) and passes them with `--set-string`, so a comma or `=`
   can never become a second chart value.
-- Rollout waits remain Qdrant 600s, agent 300s and, with the bundled backend, OpenObserve and otelcol 120s each
+- Rollout waits remain Qdrant 600s, agent 300s and, with the bundled backend, OpenObserve and otelcol 120s each, Open WebUI (default on) 660s, the feedback StatefulSet 120s, the z/OS bridge 180s and the GitLab gateway 330s
   (the Splunk gateway, when enabled, 330s: its startup probe allows 300s for the start-up backend check), with bounded
   diagnostics on failure. Explicit ingest keeps its existing wait/diagnostics.
 
@@ -805,7 +812,7 @@ they do not authorize production promotion.
 ## 4. Signing and provenance
 
 The connected host packs one tarball: git bundle, Qdrant + OpenObserve
-+ otelcol-contrib + ingest + agent image archives ([image format](#bundle-image-format)), vendored chart, bootstrap script,
++ otelcol-contrib + ingest + agent image archives (plus the Open WebUI and proxy archives when their pins are recorded) ([image format](#bundle-image-format)), vendored chart, bootstrap script,
 `MANIFEST.txt`, `PACKING_RECORD.txt`, digest enumeration, `THIRD-PARTY-NOTICES.txt`
 ([licensing](licensing.md); pack fails closed on an unrecorded dependency, image
 digest or notice change, and bootstrap requires the member), the
@@ -872,8 +879,8 @@ checksums **after**.
   refuses before the first push unless that directory exists, is writable and
   has room for the largest member (at least 0.3 GB).
 - Bastion load, as run at the site on 2026-11-03 (release 2cd8f67d):
-  - Create every registry repository a release adds (compare its
-    `images.txt` with the registry) and give the push robot Write on it
+  - Create every registry repository a release adds (the paths `load.sh` pushes under `INTERNAL_REGISTRY`, listed in
+    [Quay image roles](#quay-image-roles): seven with the Open WebUI pair) and give the push robot Write on it
     before `airgap:load`; the push of a missing repository fails.
   - Set `SKOPEO_ARGS` uncommented in `airgap.env`, for example
     `SKOPEO_ARGS="--dest-cert-dir /work/registry-ca --dest-authfile /run/mfr-session/private/auth.json --tmpdir /work/tmp"`
@@ -917,11 +924,12 @@ checksums **after**.
   so load, deploy, ingest, validate and retire-legacy never run
   on TOFU alone outside the connected opt-out described there.
 - Load re-verifies the signature, then checksums, then the `IMAGE_SHA`
-  against the manifest, then all six base image digests — and pushes under fixed
+  against the manifest, then every packed image digest (five, seven with the Open WebUI pair) — and pushes under fixed
   names: `qdrant/qdrant:v1.19.2-unprivileged`,
   `openobserve/openobserve:v1.1.2`,
   `otel/opentelemetry-collector-contrib:0.160.0`,
-  `qdrant-pdf-rag-ingest:<SHA>`, and `qdrant-pdf-rag-agent:<SHA>`; an older bundle's
+  `qdrant-pdf-rag-ingest:<SHA>`, `qdrant-pdf-rag-agent:<SHA>`, and, when the bundle carries them,
+  `qdrant-pdf-rag-openwebui:v0.13.4-slim` and `nginxinc/nginx-unprivileged:1.30.6-alpine`; an older bundle's
   `oauth-proxy-image.tar` is never pushed. Full SHA only, never
   `latest` or short SHAs. `INSECURE_REGISTRY=true` disables TLS
   verify on the pack-pull side *or* the load-push side depending on which
@@ -1542,9 +1550,9 @@ cannot schedule on one node — proven).
   stages only), and deploy's `IMAGE_SHA`/MANIFEST check (validate runs its own,
   stricter comparison, in dry-run too). It probes no inference
   endpoint — a bad vLLM URL passes validation and fails later.
-  The current validator still contains legacy `anyuid` advice in its
-  no-extra-values branch. Do not follow that advice: the owning production
-  values remove fixed IDs and actual `restricted-v2` admission is required.
+  The validator's OpenShift advice is to keep `restricted-v2` admission and
+  never grant `anyuid`: the owning production values remove fixed IDs and
+  actual `restricted-v2` admission is required.
 - Smoke needs only a namespace: it execs into the agent pod (no Route or
   port-forward required), fails closed on degraded `/healthz`, treats empty
   search results as SKIP (infrastructure ready, corpus not ingested) rather
@@ -1568,7 +1576,8 @@ values; the three Qdrant peers each get their own claims):
 | Qdrant snapshots (RWO block, node-local) | 500Gi | 3 peers | 1500Gi |
 | Ingest scratch `ingest-work` (`INGEST_WORK_SIZE`) | 100Gi | 1 | 100Gi |
 | OpenObserve data (when tracing is on) | 10Gi | 1 | 10Gi |
-| **Provisioned PVC capacity** | | | **3110Gi = 3.04TiB** |
+| Open WebUI data `rag-openwebui-data` (`OPENWEBUI_STORAGE_SIZE`, Open WebUI is on by default) | 10Gi | 1 | 10Gi |
+| **Provisioned PVC capacity** | | | **3120Gi = 3.05TiB** |
 
 The optional feedback claim (`FEEDBACK_STORAGE_SIZE`, default 10Gi, unmeasured,
 only with `FEEDBACK_ENABLED`) is not in this total.
@@ -1899,8 +1908,8 @@ and CI tooling have different owners and pull credentials.
 | Agent | `qdrant-pdf-rag-agent:<IMAGE_SHA>` | packed config digest, then deployed by registry manifest digest | `load.sh` | cluster pods |
 | Ingest | `qdrant-pdf-rag-ingest:<IMAGE_SHA>` | as the agent | `load.sh` | ingest Job |
 | Qdrant | `qdrant/qdrant:v1.19.2-unprivileged` | tag (the vendored chart cannot render a digest); running `imageID` compared | `load.sh` | cluster pods |
-| OpenObserve OSS (ADR-0006) | `openobserve/openobserve:v1.1.2` | as the agent; the chart references it by digest only (`images.openobserve.digest`) | `load.sh` | cluster pods when tracing is on with an empty `tracing.endpoint` |
-| otelcol-contrib (ADR-0006) | `otel/opentelemetry-collector-contrib:0.160.0` | as the agent | `load.sh` | cluster pod (`Deployment/otelcol`, container `otelcol`) beside OpenObserve |
+| OpenObserve OSS (ADR-0006) | `openobserve/openobserve:v1.1.2` | packed config digest at its registry tag; the chart references it by tag and the running pod's `imageID` is compared with the verified registry digest | `load.sh` | cluster pods when tracing is on with an empty `tracing.endpoint` |
+| otelcol-contrib (ADR-0006) | `otel/opentelemetry-collector-contrib:0.160.0` | as OpenObserve | `load.sh` | cluster pod (`Deployment/otelcol`, container `otelcol`) beside OpenObserve when `METRICS_ENABLED=true` |
 | Open WebUI front end (default on, ADR-0007/ADR-0008) | `qdrant-pdf-rag-openwebui:v0.13.4-slim` | as the agent; absent while `images.txt` says `sha256:PENDING` (the factory records the pushed manifest digest of the image built from `images/openwebui/Containerfile`, the recipe the `scripts/openwebui/` dev environment and acceptance lane also build); the upstream `open-webui/open-webui:v0.13.4-slim` line is factory build provenance, never pushed | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `openwebui`) when `openwebui.enabled` |
 | Open WebUI allow-list proxy (ADR-0007 E1, **Verifier-owned** where the workflow builds or mirrors images) | `nginxinc/nginx-unprivileged:1.30.6-alpine` | pinned by digest in `images.txt`; bundled as `openwebui-proxy-image.tar` exactly when the Open WebUI member is | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `proxy`) when `openwebui.enabled` |
 | CI job image | `qdrant-pdf-rag-devkit@<kit pin digest>`: the dev workspace image (next row) | the default `CI_PYTHON_IMAGE` names the digest in `scripts/tools/devkit-pin.txt` (a unit test keeps them equal); leave the project variable unset | `scripts/devkit/install.sh`, as the next row | GitLab runner: every job. The former `ci/python:3.14` role is retired |
@@ -1947,7 +1956,7 @@ containers, a writable host or cluster access.
 | GitLab | 17.0 or later, with every feature in the [17.0 feature audit](#gitlab-170-feature-audit); the site does not disclose its minor version and nothing here depends on it | all pipelines |
 | Runner | Tags `gate` (ready merge request and tag pipelines) and `wip` (branch and draft merge request pipelines), or one tag for all from the project variable `CI_RUNNER_TAG`; linux-amd64; an executor that starts job and service images from the approved registry with a service alias; reads `CI_TASK_ARCHIVE` and `CI_BM25_CACHE_DIR` from the runner; maximum job timeout at least 40 minutes; no route to PyPI, Docker Hub or GitHub | all GitLab jobs |
 | Python packages | none acquired: the dev kit job image holds the dev lock installed, and `prepare_python.py --kit` installs only the checkout, with no index | `.py-base` |
-| Quay | Release version recorded; Docker v2 API reachable by `skopeo`; a push identity for the five runtime paths; pull access for cluster and runner; organization layout may differ from upstream paths | `load.sh`, runner |
+| Quay | Release version recorded; Docker v2 API reachable by `skopeo`; a push identity for the seven runtime paths (five without the Open WebUI pair); pull access for cluster and runner; the registry host and path prefix (`INTERNAL_REGISTRY`) may differ from upstream, the paths under it are fixed | `load.sh`, runner |
 | OpenShift | Namespace-scoped deployer; `restricted-v2` SCC with no `anyuid`; RWO block storage for Qdrant (NFS only for the read-only corpus); ClusterIP-only Qdrant; no Route to the agent or Qdrant | deploy, ingest |
 | Models | Platform-owned HTTP gateway and per-leg Secret references; no models hosted here | agent, ingest |
 
@@ -2253,10 +2262,10 @@ those manifest digests can differ. Verify the archive signature/checksums and
 its manifest against the bundle first, then verify identical image config/rootfs
 diffIDs across the load, and the running digest against the loaded registry.
 Do not compare an archive digest blindly to a registry digest or accept a tag
-alone. Capture all five images.
+alone. Capture every loaded image (seven with the Open WebUI pair).
 Implemented, as one chain bound to the signed MANIFEST:
 
-1. `pack.sh` records `<image>_config_digest` for all five images next to the
+1. `pack.sh` records `<image>_config_digest` for every bundled image (seven with the Open WebUI pair) next to the
    archive `<image>_digest`, both read from the verified OCI layout. `load.sh`
    re-reads every archive the same way and refuses one whose blobs, digest or
    config differ (before any push), then reads each pushed tag back and requires
@@ -2271,7 +2280,8 @@ Implemented, as one chain bound to the signed MANIFEST:
    `python3`. `image_manifest.py` owns config-digest and layer structure parsing
    for pack/load/deploy/ingest; load additionally binds the archive manifest
    checksum and compares layer counts across serialization.
-3. The first-party images (agent, ingest, OpenObserve, otelcol) are then rendered
+3. OpenObserve and otelcol stay tag-referenced and, like Qdrant (step 4), are compared with
+   the running pods. The agent, ingest, Open WebUI and proxy images are then rendered
    as `repository@sha256:<registry manifest digest>` (`IMAGE_DIGEST_<ROLE>` →
    `map_values.py` → `images.<name>.digest`; the chart keeps the SHA tag only as
    the informational release identity). The digest only ever comes from this
@@ -3109,7 +3119,7 @@ release values, the output of validate and deploy, and every answer are unchange
   summary line. No question, answer or document text. Exit 0 when read whole and finished
   `stop`, 1 otherwise, 2 for a refused name, 3 for a probe error.
 - **Trying it at a site.** The probe reads the pod's own `READ_WHOLE_*` values (only the
-  switch is forced on), and with the switch off no answer reads them. So first set the
+  switch is forced on; with `MEMBER` the named document is also read as a library), and with the switch off no answer reads them. So first set the
   budget, chunk ceiling and library list with `READ_WHOLE_ENABLED` unset, run
   `airgap:validate` (it names them as measured keys away from their default) and
   `airgap:deploy`: answers do not change. Then probe one long procedure, and only then set
@@ -3284,8 +3294,8 @@ release value or script output changes, whatever the keys below hold.
   validate: there a Secret that does not exist, or has no `agent-secret` key, leaves the one
   gateway pod unable to start, which takes the Team model's GitLab tools down too: create it
   before deploying. The agent reads the tools the gateway lists for it once at
-  start-up: restart the agent after the gateway is Ready, or the mode's GitLab reads stay
-  refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
+  start-up: restart the agent after the gateway is Ready, or its catalogue is empty and every
+  tool-research turn is refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
   `dataset_read` without `ZOS_READ_ENABLED=true`; `dataset_read` or `member_list` that the
@@ -3849,7 +3859,7 @@ is the site procedure for the service-account role.
    ClusterIP and Service port.
 4. **Secrets.** Create the Secret named by `SPLUNK_GATEWAY_SECRET` with
    `splunk-mcp-token` (step 1) and, in bearer mode, `bearer-secret` from
-   `openssl rand -hex 32` (it must match `[A-Za-z0-9_-]{32,}`; it is placed inside a
+   `openssl rand -hex 32` without its trailing newline (it must match `[A-Za-z0-9_-]{32,}`; it is placed inside a
    JSON string). To rotate the bearer secret, update it and restart both
    `deploy/rag-splunk-gateway` and `deploy/rag-openwebui`. The platform issues Open
    WebUI's own LiteLLM per-leg key (ADR-0010 go-live input 2); add it as
@@ -3923,7 +3933,7 @@ is the site procedure for the service-account role.
    `sh scripts/tools/run-task.sh airgap:deploy`. The gateway serves only after its
    start-up backend check passes. Exit 2 (configuration) or 3 (backend refused) makes
    the pod restart (`CrashLoopBackOff`), and it never becomes Ready. Read the reason
-   in the one log line `{"action": "splunk_gateway_start", "decision": ...}`
+   in the one log line `{"action":"splunk_gateway_start","decision":...}`
    (`oc logs deploy/rag-splunk-gateway`): exit 2 logs `config_error` with a detail
    that names keys and template positions, exit 3 a reason from the
    [start-up check](team-tools.md#splunk-gateway) table. `airgap:deploy` waits for the
@@ -4253,7 +4263,7 @@ validate, deploy and render enforce both:
    `TEAM_MODEL_EGRESS_*` are shared with Splunk. Policies match the address after Service
    translation, as in Splunk's step 3.
 4. **Secrets.** Create the Secret named by `GITLAB_GATEWAY_SECRET` with `gitlab-token`
-   (step 1) and, in bearer mode, `bearer-secret` from `openssl rand -hex 32`. To rotate
+   (step 1) and, in bearer mode, `bearer-secret` from `openssl rand -hex 32` without its trailing newline. To rotate
    the bearer secret, update it and restart both `deploy/rag-gitlab-gateway` and
    `deploy/rag-openwebui`. Open WebUI's own LiteLLM key `openwebui-llm-api-key` goes into
    the Secret named by `GATEWAY_API_KEY_SECRET`, as in Splunk's step 4. No value goes into
@@ -4284,7 +4294,7 @@ validate, deploy and render enforce both:
    `sh scripts/tools/run-task.sh airgap:deploy`. The gateway serves only after its
    start-up token check passes; exit 2 (configuration) or 3 (token refused) restarts the
    pod, and it never becomes Ready. Read the reason in the one log line
-   `{"action": "gitlab_gateway_start", "decision": ...}`
+   `{"action":"gitlab_gateway_start","decision":...}`
    (`oc logs deploy/rag-gitlab-gateway`). `airgap:deploy` waits for it after the docs
    Pipe, prompts and the Splunk gateway: not Ready within 330 s fails the deploy with a
    fixed message, the docs front end already deployed.
@@ -4604,7 +4614,7 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
 2. Create the Secrets (never in `airgap.env` or git):
    `oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-literal=ftp-password=...`;
    the bridge bearer in its own Secret:
-   `openssl rand -hex 32 | oc -n <ns> create secret generic zos-bridge --from-file=bridge-token=/dev/stdin`;
+   `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic zos-bridge --from-file=bridge-token=/dev/stdin`;
    and, for the docs Pipe's audit tag, a key of printable ASCII only (hex or base64 of at least
    32 random bytes; raw random bytes make the Pipe fail closed for every Docs answer), created so
    the value never appears in git, argv or shell history:
@@ -4619,7 +4629,7 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    setting fault (its `mcp bridge:` log line names the setting).
 4. In the bridge pod, run the logon-free transport probe
    (`python -m mainframe_rag.mcp --probe`), then the read-only site probe
-   (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`).
+   (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`; with `member_list` in `ZOS_READ_ENABLED_TOOLS` add `--library <allowlisted library>`, with a JES tool `--job-id <JOBnnnnn>` of a job the JES prefix allowlists admit).
    The site probe makes one logon per run. Record the receipt (ids, codes and
    counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
    Before it connects, each probe prints the pod's node address to stderr, for
@@ -5306,7 +5316,7 @@ talks only to the AD FS host, and checks `iss`, `aud`, `nonce`, `exp` and the cl
 expectations. It prints claim **names**, the roles claim's JSON type and value **count**, the ID
 token size in bytes, yes/no answers and, in role-list mode, the **configured** roles that
 matched. It never prints tokens, the secret, other claim values or identity, and
-every failure is one fixed line with a distinct exit code (3 TLS, 5 callback, 6 token, 7 ID
+every failure is one fixed line with a distinct exit code (2 usage, 3 TLS, 4 network, 5 callback, 6 token, 7 ID
 token, 8 claims, 10 access token). The ID token signature is **not** verified; this is a diagnostic only.
 
 Claim names are flags with the chart defaults: `--email-claim` (`email`), `--username-claim`
@@ -5326,7 +5336,7 @@ python3 -I scripts/openwebui/adfs_claims_check.py \
 Flags also read `ADFS_ISSUER`, `ADFS_CLIENT_ID`, `ADFS_CLIENT_SECRET_FILE`, `ADFS_CA_BUNDLE`,
 `ADFS_ROLES_CLAIM`, `ADFS_GROUP_CLAIM`, `ADFS_EMAIL_CLAIM`, `ADFS_USERNAME_CLAIM`,
 `ADFS_BASELINE_ROLE`, `ADFS_ALLOWED_ROLES`, `ADFS_ADMIN_ROLES`,
-`ADFS_SCOPES` (default `openid profile email allatclaims`) and `ADFS_CALLBACK_PORT` (8400).
+`ADFS_SCOPES` (default `openid profile email allatclaims`), `ADFS_CALLBACK_PORT` (8400), `ADFS_REDIRECT_URI` and `ADFS_TOTAL_TIMEOUT` (300).
 The secret is never an argument: without `--client-secret-file` it is prompted for. The
 script prints an authorize URL; open it in a browser that can reach AD FS and the bastion's
 loopback (for example through an SSH port forward of the callback port), sign in, and the
