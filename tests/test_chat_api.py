@@ -3058,6 +3058,41 @@ def test_tool_research_catalogue_is_fixed_at_start_from_the_bridges_own_tool_lis
     assert app_mod._start_tool_catalogue(app_mod.zowe_mcp) == ()
 
 
+# The start-up line of each empty-catalogue condition (ADR-0017 D3) and of an offered one. The
+# offered line is the one written before the reason existed, byte for byte.
+_LINE = '{"request_id": "lifespan", "action": "tool_research_catalogue", "tools": %d, "listed": %d%s}'
+
+
+@pytest.mark.parametrize(("listed", "bridge", "kwargs", "line"), [
+    ("dataset_read", ["dataset_read", "job_status"], {}, _LINE % (1, 1, "")),
+    ("dataset_read,manuals_search", ["dataset_read"], {}, _LINE % (2, 2, "")),
+    ("", ["dataset_read"], {}, _LINE % (0, 0, "")),
+    ("zq_write", ["dataset_read"], {}, _LINE % (0, 1, ', "reason": "unknown_tool"')),
+    ("dataset_read", None, {}, _LINE % (0, 1, ', "reason": "bridge_tools_unreadable"')),
+    ("dataset_read,member_list", ["dataset_read"], {}, _LINE % (0, 2, ', "reason": "zos_tool_not_registered"')),
+    ("splunk_search", [], {"offers": None}, _LINE % (0, 1, ', "reason": "no_splunk_template"')),
+    ("read_file", [], {"schemas": {}}, _LINE % (0, 1, ', "reason": "gitlab_tool_not_listed"')),
+], ids=["offered", "offered-two", "nothing-listed", "unknown_tool", "bridge_tools_unreadable",
+        "zos_tool_not_registered", "no_splunk_template", "gitlab_tool_not_listed"])
+def test_the_catalogue_start_up_line_names_why_it_is_empty(tools, monkeypatch, caplog, listed, bridge, kwargs, line):
+    """The line names the reason from a closed vocabulary only while the mode is on, a tool is
+    listed and the catalogue is empty; no tool, library or allowlist value appears in it."""
+    import logging
+    from types import SimpleNamespace
+
+    def unreadable():
+        raise RuntimeError("bridge down USER.JCL")
+
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", listed)
+    lister = SimpleNamespace(list_tools=unreadable if bridge is None else (lambda: list(bridge)))
+    with caplog.at_level(logging.INFO, logger=app_mod.log.name):
+        app_mod._start_tool_catalogue(lister, **kwargs)
+    (got,) = [r.getMessage() for r in caplog.records if '"tool_research_catalogue"' in r.getMessage()
+              and r.levelno == logging.INFO]
+    assert got == line
+    assert "USER.JCL" not in caplog.text and "zq_write" not in got and "dataset_read" not in got
+
+
 # Each place the stage can be slow, once; research mode and stream progress add frames, not
 # reserve arithmetic, so they are switched on once.
 _WHOLE_RESERVE_CASES = [

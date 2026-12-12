@@ -842,6 +842,14 @@ def _zos_items(raw: str) -> list[str]:
     return [item.strip() for item in re.split(r"[,\n]", raw) if item.strip()]
 
 
+def zos_bridge_tools(values: Mapping[str, str]) -> list[str]:
+    """The tools the bridge registers, as deployment writes them (`zosRead.enabledTools`): the
+    operator's ZOS_READ_ENABLED_TOOLS in order without duplicates, else the default set. Checked
+    against the approved tools by `zos_read_config`."""
+    raw = values.get("ZOS_READ_ENABLED_TOOLS", "")
+    return list(dict.fromkeys(_zos_items(raw))) if raw else list(ZOS_DEFAULT_TOOLS)
+
+
 def _zos_disallowed(text: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) >= 127 or ch in _ZOS_FORBIDDEN for ch in text)
 
@@ -952,8 +960,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     tools_message = ("ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read "
                      "(ADR-0012 D7) and member_list (ADR-0012 D2 as amended); uss_read and any other tool stay "
                      "unapproved")
-    raw_tools = values.get("ZOS_READ_ENABLED_TOOLS", "")
-    tools = list(dict.fromkeys(_zos_items(raw_tools))) if raw_tools else list(ZOS_DEFAULT_TOOLS)
+    tools = zos_bridge_tools(values)
     if not tools or any(tool not in (*ZOS_APPROVED_TOOLS, *ZOS_LISTING_TOOLS) for tool in tools):
         raise ValueError(tools_message)
     job_prefixes = zos_jes_prefixes("ZOS_READ_JES_JOBNAME_PREFIXES", values.get("ZOS_READ_JES_JOBNAME_PREFIXES", ""))
@@ -1407,6 +1414,17 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
         raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true: the "
                          "tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set "
                          "ZOS_READ_ENABLED=true, or remove dataset_read and member_list from TOOL_RESEARCH_TOOLS")
+    # The agent offers the whole list only when the bridge registers every z/OS tool on it, else
+    # nothing (ADR-0017 D3, answer_tools.start_catalogue): both lists are known here, so a list
+    # the bridge's would leave empty is refused instead of deployed as a mode that refuses
+    # every turn. The bridge's list is the effective one, its default set when the key is unset.
+    registered = zos_bridge_tools(values)
+    if any(TOOL_RESEARCH_TOOL_SOURCES[tool] == "zos" and tool not in registered for tool in tools):
+        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read or member_list that ZOS_READ_ENABLED_TOOLS does not "
+                         "name (dataset_read when unset): the agent offers the whole list only when the bridge "
+                         "registers every z/OS tool on it, else no tool, and refuses every tool-research turn "
+                         "(ADR-0017 D3); tool names are not shown. Add the tool to ZOS_READ_ENABLED_TOOLS, or "
+                         "remove it from TOOL_RESEARCH_TOOLS")
     if not enabled:
         # The paced-check record lifts the mode deadline's range (tunables.py) whatever the
         # switch says, so the chart and the agent get it too: the ingest and generations
