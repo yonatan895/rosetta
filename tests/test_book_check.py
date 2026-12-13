@@ -5,12 +5,16 @@ site text."""
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
 
 from rosetta.tools.book_check import main as book_check
 from rosetta.tools.book_check import version_key
+from tests.helpers_docx_gen import package
+from tests.helpers_docx_oracle import run_pipeline
 
 SHA = "a" * 64
 
@@ -135,3 +139,24 @@ def test_a_listing_inside_the_checked_folder_is_refused(tmp_path: Path, capsys) 
     unified(tmp_path, "SITE-PROC-A", "Tk a")
     assert book_check([str(tmp_path), "--listing", str(tmp_path / "listing.jsonl")]) == 2
     assert "outside the folder" in capsys.readouterr().err
+
+
+def test_the_word_tools_folder_is_readable_by_another_user_and_checks_as_one_document(tmp_path: Path, capsys) -> None:
+    """The documented order: the Word tool converts into one folder, the ingest (another user)
+    reads the document and its report, and the book check runs on that same folder, where the
+    tool's lines and roles files lie beside the document."""
+    work = tmp_path / "batch"
+    docx = package(tmp_path / "backup.docx", '<w:p><w:r><w:t>Tk restart the scheduler</w:t></w:r></w:p>',
+                   core_title="Tk backup")
+    before = os.umask(0o022)
+    try:
+        assert run_pipeline(docx, work, "SITE-PROC-BACKUP-2026")["codes"] == [0, 0, 0, 0]
+    finally:
+        os.umask(before)
+    capsys.readouterr()  # the tool's receipts
+    modes = {p.name: stat.S_IMODE(p.stat().st_mode) for p in work.iterdir()}
+    assert modes == {"SITE-PROC-BACKUP-2026.md": 0o644, "SITE-PROC-BACKUP-2026.report.json": 0o644,
+                     "backup.lines.json": 0o600, "backup.roles.txt": 0o600}
+    code, got, rows = run(work, tmp_path / "listing.jsonl", capsys)
+    assert (code, got["documents"], got["not_in_form"]) == (0, 1, 0)
+    assert [row["path"] for row in rows] == ["SITE-PROC-BACKUP-2026.md"]

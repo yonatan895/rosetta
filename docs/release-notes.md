@@ -1319,3 +1319,23 @@ inside the licence inventory. An in-flight branch is carried over by running `sc
 (ADR-0024).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-13 Word tool documents readable by ingest; the book check skips roles files
+
+`python -m rosetta.tools.docx_unify render` now creates `DOC-ID.md`
+and `DOC-ID.report.json` as any new file is created, 0666 less the umask
+(0644 under umask 022), as `text_to_pdf` creates its PDFs; they were
+owner-only (0600), so the ingest Job, running as another user, reported the
+document unreadable and published nothing. The lines and roles files stay
+owner-only. Rendering again with the same content changes no byte, reads
+`unchanged`, and gives a document and report an earlier version wrote
+owner-only the new mode (a file already so is not written); or run
+`chmod a+r` on them. Converted bytes are
+unchanged. `python -m rosetta.tools.book_check` no longer counts the
+Word tool's roles files (names ending `.roles.txt`) as documents, so it runs
+on the tool's batch folder; its receipt for documents is unchanged. The
+procedure's order: render and check in the batch folder, book check on it,
+then copy each document and its report into the corpus
+([install and ops](install_and_ops.md), "Word procedure documents").
+
+Nothing is removed from the extension surface.
