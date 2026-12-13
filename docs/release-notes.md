@@ -1315,3 +1315,18 @@ inside the licence inventory. An in-flight branch is carried over by running `sc
 (ADR-0024).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-13 A distributed collection policy without QDRANT_PEER_URLS is refused before the ingest starts
+
+With a collection distribution policy other than 1/1/1 (the 6/3/2 preset
+included) and `QDRANT_PEER_URLS` empty or holding only blanks,
+`airgap:validate` and `airgap:ingest` now refuse with one fixed message
+naming the key, before any render or cluster change, and the ingest itself
+refuses on the same condition before it walks the corpus, parses or embeds
+anything (it used to embed the whole corpus and then refuse to publish). Set
+`QDRANT_PEER_URLS` to every Qdrant peer's direct REST URL in `airgap.env`
+on a first install, in the form `airgap.env.example` shows; a one-node
+install selects 1/1/1. Configurations with the list set, 1/1/1, and dry runs
+of the ingest are unchanged ([deploy](deploy.md#collection-policy)).
+
+Nothing is removed from the extension surface.

@@ -256,6 +256,24 @@ validate_collection_policy() {
     unset _key _val _missing
 }
 
+# The ingest refuses, before it reads the corpus, a distribution policy other than 1/1/1
+# with no direct peer endpoint in QDRANT_PEER_URLS (run_ingest.placement_lacks_peer_endpoints):
+# publication certifies placement only through those endpoints. Refuse that input here
+# too, with one fixed message. Runs after validate_collection_policy required, so the
+# tuple is complete; compared as numbers (01 is 1). Blank entries are no endpoint.
+refuse_policy_without_peers() {
+    if [ "$QDRANT_SHARD_NUMBER" -eq 1 ] && [ "$QDRANT_REPLICATION_FACTOR" -eq 1 ] && \
+        [ "$QDRANT_WRITE_CONSISTENCY_FACTOR" -eq 1 ]; then
+        return 0
+    fi
+    _peers=$(printf '%s' "${QDRANT_PEER_URLS:-}" | tr -d ',[:space:]')
+    if [ -n "$_peers" ]; then
+        unset _peers
+        return 0
+    fi
+    die "QDRANT_PEER_URLS is empty but the collection distribution policy is not 1/1/1: an ingest would refuse to publish, because replica placement is certified only through direct peer endpoints. Set QDRANT_PEER_URLS to every Qdrant peer's direct REST URL, comma-separated (airgap.env.example shows the form), or select 1/1/1 for a one-node install (docs/deploy.md#collection-policy)"
+}
+
 # Strict boolean: empty = $2, true/1/yes or false/0/no, else die before render.
 # Prints true|false; the die in a substitution aborts the caller under set -e.
 bool_flag() {

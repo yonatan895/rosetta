@@ -1017,6 +1017,7 @@ def test_unchanged_airgap_env_renders_byte_identical_values_and_manifests(tmp_pa
             "QDRANT_SHARD_NUMBER": "6",
             "QDRANT_REPLICATION_FACTOR": "3",
             "QDRANT_WRITE_CONSISTENCY_FACTOR": "2",
+            "QDRANT_PEER_URLS": "http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333",
         }
         env = {"PATH": system_path(workdir / "bin"), "AIRGAP_DRYRUN": "1"}
         if via_file:
