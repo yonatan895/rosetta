@@ -657,6 +657,9 @@ sh scripts/tools/run-task.sh airgap:pipeline
 CORPUS_PVC=my-corpus-pvc sh scripts/tools/run-task.sh airgap:pipeline
 ```
 
+On a first install give it `CORPUS_PVC`: its smoke stage always searches, and until
+the first publish `/v1/search` answers `503 representation_unavailable`, so a run
+without ingest fails at smoke (`search request failed`).
 The pipeline probes configured legs before ingest, but its built-in probe does
 not request the stricter streaming check. For first production acceptance use
 the modular sequence below so `--require-reasoning --stream` passes before ingest.
@@ -728,7 +731,12 @@ oc -n "$NAMESPACE" get pvc
 Acceptance Criteria:
 - 3 Qdrant StatefulSet pods Running (`qdrant-0`, `qdrant-1`, `qdrant-2`).
 - 3 Agent pods Running (`rag-agent-...`).
-- All PVCs `Bound` with block storage class.
+- All PVCs `Bound` with block storage class. When the bastion runs in this
+  namespace ([dev kit runbook](runbooks/devkit-windows.md)), the list also holds its
+  `mfr-bastion-work` claim.
+- Before the first ingest the checks are these, the gateway probe and `/healthz`
+  (`200`, `"representation": "empty"`). `airgap:smoke` fails until the
+  first publish and belongs after `airgap:ingest`.
 - Security Context: running unprivileged under `restricted-v2` SCC.
 
 ### 4.4.1 Tracing (active by default)
@@ -758,7 +766,7 @@ pack; the optional Open WebUI pins are skipped while `sha256:PENDING`), so the
 default-on path works in a disconnected install. The endpoint may be given
 with or without the `/v1/traces` path — the agent accepts both.
 `sh scripts/tools/run-task.sh airgap:smoke` proves a `v1.search` span landed before reporting
-acceptance (an empty collection reports tracing `SKIPPED (nothing ingested — no request traced yet)`, so trace arrival is not verified). With no manual env, smoke queries `http://openobserve:5080` and reads
+acceptance (a published generation whose search finds no hits reports tracing `SKIPPED (nothing ingested — no request traced yet)`, so trace arrival is not verified; before the first publish the search is refused and smoke fails). With no manual env, smoke queries `http://openobserve:5080` and reads
 the credentials from the `openobserve-credentials` Secret at run time (never
 printed); `TRACE_QUERY_URL`, `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD` override.
 
@@ -975,6 +983,15 @@ answers — a gateway exposing both legs still gets `score_first`;
 recommendation in `airgap.env` and re-run `sh scripts/tools/run-task.sh airgap:deploy` before
 ingesting. A missing `/tokenize` is informational only — the agent pins
 its in-process estimator (expected behind LiteLLM).
+
+To fill the corpus claim from the bastion, go through a pod that mounts it. The agent
+and ingest images have no `tar`, so `oc cp` into a pod running either fails; stream
+the archive into the pod's Python instead (`/corpus` being the pod's mount of the claim):
+
+```sh
+tar -C /work/corpus -cf - . | oc -n "$NAMESPACE" exec -i <pod> -- python3 -c \
+  'import sys,tarfile; tarfile.open(fileobj=sys.stdin.buffer,mode="r|").extractall("/corpus",filter="data")'
+```
 
 Once the manual PDF corpus PVC is provisioned and populated:
 
@@ -1739,7 +1756,16 @@ not from the ingest Job: export the site's `INGEST_MAX_TEXT_BYTES` and
 corpus fails the whole run and nothing is published; after removing or renaming it, the failed build's recorded inputs
 no longer match, so remove that build's `publish-<alias>.json` as
 [ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy) describes and
-run again.
+run again. Do this only after that refusal (`publish state records staging …
+for different inputs`): a rerun with unchanged inputs resumes the recorded build,
+and a held build is lost with its file ([upgrade](#upgrade-across-a-rules-change)).
+The file is on the `ingest-work` claim (the Job's `/work`), which is
+ReadWriteOnce: delete `job/ingest`, start a pod that mounts `ingest-work`,
+remove `publish-<alias>.json` from that mount, delete the pod and run the
+ingest again. The abandoned staging collection stays: `generations.sh list`
+shows it as `NOT_MANAGED` (a reason such as `NO_RECEIPT`), no command of this release
+removes it, and deleting it and its `__completions` companion directly in
+Qdrant with the writer credentials is the only way.
 
 <a id="site-book-check"></a>
 **The site book check (read-only, before ingest).** Over a folder of unified
