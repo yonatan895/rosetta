@@ -3553,8 +3553,8 @@ def test_validate_refuses_a_distributed_policy_without_peer_endpoints_as_the_ing
 ):
     """Validation refuses exactly the operator input the ingest itself refuses before
     reading the corpus; every other row passes as before."""
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.run_ingest import placement_lacks_peer_endpoints
+    from rosetta.config import Settings
+    from rosetta.ingest.run_ingest import placement_lacks_peer_endpoints
 
     env = dict(zip(
         ("QDRANT_SHARD_NUMBER", "QDRANT_REPLICATION_FACTOR", "QDRANT_WRITE_CONSISTENCY_FACTOR"),

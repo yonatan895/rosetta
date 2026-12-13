@@ -6588,7 +6588,7 @@ def test_a_distributed_policy_without_peer_endpoints_refuses_before_any_parse_em
     """A run that publication's placement check would refuse after embedding everything
     refuses first: no Qdrant client, no parse, no embedder, no work-file or store change.
     The next ordinary run (no policy selected) publishes the waiting document."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
     _build_doc_with_id(corpus, "doc_b", DOC_B)
