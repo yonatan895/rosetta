@@ -1621,8 +1621,8 @@
   ],
   "devkit": {
     "approval": {
-      "approval_ref": "maintainer decision 2026-12-05, working session: \"Approve all four\" (kit digest ccc9ece4: agents-VM scripts and runbook, herdr-core 0.1.22 and herdr-app 0.1.20 for Windows added)",
-      "approved_digest": "ccc9ece411b0d4e0f6dbd5d109763ece90ddd96cb7a67d4ba30285d0eeb988b1"
+      "approval_ref": "maintainer decision 2026-12-13, working session: \"Yes go ahead\", answering the request to record the two licence approvals on the release branch for this cut (kit digest fd369f59: the rename to Rosetta; no kit component added or removed; the dev kit key is unchanged)",
+      "approved_digest": "fd369f59b94fb563532e85c53b11e3f51e40246bacebd1606388d1dab498ebe6"
     },
     "components": [
       {
@@ -4738,8 +4738,8 @@
     }
   ],
   "release_approval": {
-    "approval_ref": "maintainer decision 2026-12-09, working session: \"I approve the license fo A\" (release scope digest 3f4e49bf: the operator console's removal takes out the OpenShift oauth-proxy sidecar image, htmx and the IBM Plex fonts)",
-    "approved_digest": "3f4e49bf4bfa5e0f88ff70af19a048a49a11f7bd336e8a0fc049cd9f538182cf"
+    "approval_ref": "maintainer decision 2026-12-13, working session: \"Yes go ahead\", answering the request to record the two licence approvals on the release branch for this cut (release scope digest d692b0b1: the rename to Rosetta; no component added or removed; the Open WebUI image is the same digest under the name rosetta-openwebui, the three vendored skill licences move under licenses/vendored, and LICENSE is the published Apache-2.0 text)",
+    "approved_digest": "d692b0b1493f47983301c137663208de2f6b9fbfb7620447cc7fce4fd979ebf3"
   },
   "schema_version": 1
 }

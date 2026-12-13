@@ -593,12 +593,13 @@ AMBIGUOUS_RPMS = {"cracklib", "cracklib-dicts", "gzip", "less", "libcbor", "libd
                   "libfdisk", "libfido2", "libpwquality", "libseccomp", "libutempter", "openssh",
                   "openssh-clients", "pam", "shadow-utils-subid", "util-linux", "util-linux-core"}
 ALL_LICENCES_REF = "https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6543481300"
-# The kit scope approval in force: the maintainer's decision of 2026-12-05 after the agents-VM
-# scripts and the Windows herdr-core/herdr-app pins joined the kit; earlier kit approvals are superseded.
-KIT_SCOPE_APPROVAL_REF = ("maintainer decision 2026-12-05, working session: \"Approve all four\""
-                          " (kit digest ccc9ece4: agents-VM scripts and runbook, herdr-core 0.1.22 and"
-                          " herdr-app 0.1.20 for Windows added)")
-APPROVED_KIT_DIGEST = "ccc9ece411b0d4e0f6dbd5d109763ece90ddd96cb7a67d4ba30285d0eeb988b1"
+# The kit scope approval in force: recorded on 2026-12-13 for the rename to Rosetta under the
+# maintainer's delegation for that release cut; earlier kit approvals are superseded.
+KIT_SCOPE_APPROVAL_REF = ("maintainer decision 2026-12-13, working session: \"Yes go ahead\", answering the"
+                          " request to record the two licence approvals on the release branch for this cut"
+                          " (kit digest fd369f59: the rename to Rosetta; no kit component added or removed;"
+                          " the dev kit key is unchanged)")
+APPROVED_KIT_DIGEST = "fd369f59b94fb563532e85c53b11e3f51e40246bacebd1606388d1dab498ebe6"
 
 
 def test_repository_kit_record_passes_the_enforced_gate_at_the_approved_digest():
