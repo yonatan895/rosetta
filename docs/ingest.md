@@ -2324,7 +2324,13 @@ readiness, retrieval, answer/chat/console, recovery tools and evaluation.
   degraded, recovering, unverifiable and unservable all refuse with the
   alias untouched while the old generation keeps serving. Zero observations
   never certify (RF>1 without peer endpoints fails closed); the explicit
-  1/1/1 profile judges its single copy through its one endpoint. Moving
+  1/1/1 profile judges its single copy through its one endpoint. Because
+  that refusal would come only after the whole build, a real run checks the
+  same condition first (`run_ingest.placement_lacks_peer_endpoints`: an
+  explicit policy other than 1/1/1 and no endpoint in `QDRANT_PEER_URLS`)
+  and refuses before the corpus walk, any lock, parse, embedding request or
+  Qdrant call, with a fixed message naming the key; nothing is written. A
+  dry run publishes nothing and is not refused. Moving
   replicas to repair an under-replicated candidate remains the
   snapshot-gated migration slice, never automatic.
   Update staging preparation copies through the points API and is not
