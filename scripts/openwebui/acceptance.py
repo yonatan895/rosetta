@@ -54,10 +54,10 @@ ZOS_FIXTURE_KEYS = {ZOS_TARGET: "opsnote", ZOS_DENIED: "hidden"}
 ZOS_CHAT = os.path.join(HERE, "zos_chat.py")
 ZOS_CLIENT = "pod/zos-read-client"
 # kind-zos.yaml's read-only mount of Secret rag-zos-pipe in the client pod (the Pipe's secret).
-ZOS_PIPE_SECRET_FILE = "/etc/mainframe-rag/zos-pipe/pipe-secret"
+ZOS_PIPE_SECRET_FILE = "/etc/rosetta/zos-pipe/pipe-secret"
 # The same pod's mount of Secret rag-tools-pipe: tool research's own secret, which the Pipe's
 # tool-research entry sends in the read secret's header (ADR-0017 D4). Another value.
-TOOLS_PIPE_SECRET_FILE = "/etc/mainframe-rag/tools-pipe/pipe-secret"
+TOOLS_PIPE_SECRET_FILE = "/etc/rosetta/tools-pipe/pipe-secret"
 STREAM_PROBE = os.path.join(HERE, "stream_probe.py")
 # Inside the agent pod (the one pod the bridge admits): the bearer is read from the agent's own env.
 ZOS_AUTH_CODE = (
@@ -424,7 +424,7 @@ class Acceptance:
             "p = sys.argv[1]\nos.makedirs(os.path.dirname(p), exist_ok=True)\n"
             "open(p, 'wb').write(b'x' * 17)\nt = time.time() - 3 * 86400\nos.utime(p, (t, t))\n"), orphan)
         pod = pod_info()["name"]
-        kc("exec", pod, "-c", "chat-purge", "--", "python3", "/opt/mainframe-rag/openwebui/purge_chats.py",
+        kc("exec", pod, "-c", "chat-purge", "--", "python3", "/opt/rosetta/openwebui/purge_chats.py",
            "--days", str(RETENTION_DAYS), "--data-dir", DATA, "--once")
         status_text = kc("exec", pod, "-c", "chat-purge", "--", "cat", f"{DATA}/.mainframe-rag-purge.json").stdout.decode()
         orphan_left = kc("exec", pod, "-c", "chat-purge", "--", "ls", orphan).returncode == 0

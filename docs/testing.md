@@ -204,7 +204,7 @@ the known gap.
 ### Advisory branch coverage (`sh scripts/tools/run-task.sh qa:coverage`, `.github/workflows/coverage.yml`)
 
 Runs the unit selection under `coverage` with `branch = true` over the
-`mainframe_rag` package (`[tool.coverage.*]` in `pyproject.toml`; no `omit`, no
+`rosetta` package (`[tool.coverage.*]` in `pyproject.toml`; no `omit`, no
 `fail_under`, modules no test imports report at 0%). It writes a terminal
 summary, `coverage.json`, `coverage.xml` and the data file to `OUT`, which
 defaults to `${XDG_STATE_HOME:-$HOME/.local/state}/mainframe-rag/coverage`
@@ -219,7 +219,7 @@ can fail under tracing overhead; the task exits non-zero only when the
 measurement itself failed (no tests collected, interruption, usage or internal
 error, a missing report).
 
-What it measures: which branches of `src/mainframe_rag` executed in-process
+What it measures: which branches of `src/rosetta` executed in-process
 during the unit selection. What it does not: that any behavior is correct. A
 branch can run without an assertion about its outcome, and a covered branch is
 not a verified one. Python subprocesses the tests spawn are traced
@@ -233,7 +233,7 @@ for a behavior-discriminating test or a required check. Per-package ratchets
 or deltas are a maintainer decision after reviewing the baseline below.
 
 Per-package branch coverage from `coverage.json` (package = first directory
-under `src/mainframe_rag/`, top-level modules grouped as `(top level)`):
+under `src/rosetta/`, top-level modules grouped as `(top level)`):
 
 ```sh
 python3 -I - "$OUT/coverage.json" <<'PY'
@@ -241,7 +241,7 @@ import json, sys, collections
 files = json.load(open(sys.argv[1]))["files"]
 tot = collections.defaultdict(lambda: [0, 0])
 for path, f in files.items():
-    parts = path.split("/")[2:]  # drop src/mainframe_rag
+    parts = path.split("/")[2:]  # drop src/rosetta
     pkg = parts[0] if len(parts) > 1 else "(top level)"
     s = f["summary"]
     tot[pkg][0] += s["covered_branches"]
@@ -257,7 +257,7 @@ Run [39058640133](https://github.com/yonatan895/qdrant-pdf-rag/actions/runs/3905
 (`coverage.yml`) at `cb0b3f5098bb8970b885a59e7006d809fe2d9d87`;
 full unit selection on one `ubuntu-latest` runner, 37 minutes, subprocesses
 traced. **Overall: 4168 of 4844 branches, 86.0%** (statements 93.0%) over the
-90 files of `src/mainframe_rag`. Three timing-sensitive tests failed under
+90 files of `src/rosetta`. Three timing-sensitive tests failed under
 tracing and passed in the unit lane, so `serve/colab_*` and `ops` figures are
 slightly understated.
 
@@ -294,7 +294,7 @@ mock or an entry point, not a defect:
 <a id="reference-build"></a>
 ### Reference build (`sh scripts/build_reference.sh <site-root>/reference`, `.github/workflows/pages.yml` job `reference-build`)
 
-The script builds the whole project site into `<site-root>`: the hand-written pages and assets of `site/`, the pages `scripts/site_build.py` generates from the repository's own files (decision index from `docs/adr/`, operator settings from `scripts/airgap/operator_keys.py`, HTTP API read as source from `src/mainframe_rag/agent/app.py` and checked against `tests/fixtures/openapi-chat-body.json`, release notes from `docs/release-notes.md`; never committed, listed in `.gitignore`), and the warnings-as-errors Sphinx reference. A missing source fails the build with a fixed message and writes no page. It ends with `site_build.py check`: every internal link, anchor and asset resolves, nothing is loaded from another origin, the site's own pages are well-formed, and each page's weight is printed. Locally, build into a scratch directory with a scratch virtual environment from the docs lock (`--require-hashes`); CI passes `site/reference` and publishes `site/`. `tests/test_site_build.py` holds the generators' rules (deterministic output, fixed failures, no environment value or issue reference on a page, the shared header and footer of the hand-written pages).
+The script builds the whole project site into `<site-root>`: the hand-written pages and assets of `site/`, the pages `scripts/site_build.py` generates from the repository's own files (decision index from `docs/adr/`, operator settings from `scripts/airgap/operator_keys.py`, HTTP API read as source from `src/rosetta/agent/app.py` and checked against `tests/fixtures/openapi-chat-body.json`, release notes from `docs/release-notes.md`; never committed, listed in `.gitignore`), and the warnings-as-errors Sphinx reference. A missing source fails the build with a fixed message and writes no page. It ends with `site_build.py check`: every internal link, anchor and asset resolves, nothing is loaded from another origin, the site's own pages are well-formed, and each page's weight is printed. Locally, build into a scratch directory with a scratch virtual environment from the docs lock (`--require-hashes`); CI passes `site/reference` and publishes `site/`. `tests/test_site_build.py` holds the generators' rules (deterministic output, fixed failures, no environment value or issue reference on a page, the shared header and footer of the hand-written pages).
 
 Pull requests touching `src/`, `site-src/`, the script or the workflow run the build (docs-only hash lock, about a minute; GitHub-only, not an acceptance producer). Modules are imported with third-party dependencies mocked, so module import must not read attributes of a mocked class (for example `Settings.model_fields`).
 
@@ -308,7 +308,7 @@ The canonical 5-stage deployment pipeline (`airgap:validate` -> `airgap:load` ->
 
 ### Golden corpus (dev/holdout)
 
-`evals/golden.jsonl` is the dev set; `evals/holdout.jsonl` is **frozen** (sha256-pinned at `evals/holdout.jsonl.sha256`). Tune against dev only; `sh scripts/tools/run-task.sh eval:holdout` runs on release candidates only. Every eval/harness entry point defaults to the dev venue (`evals/golden.jsonl` only); the frozen holdout and the `real_manuals` collection fail closed with exit code 2 across all 8 eval and harness entry points (`scripts/eval_retrieval.py`, `mainframe_rag.eval.answers`, `mainframe_rag.eval.chat`, `scripts/harness.py`, `scripts/harness_l2.py`, `scripts/harness_l3.py`, `scripts/harness_l4.py`, `scripts/capture_pool.py`) unless `VENUE=rc` is declared in the environment (`mainframe_rag.eval.datasets`). Missing `VENUE=rc` prints `FAIL: ...` to stderr and terminates with exit 2 (`sh scripts/tools/run-task.sh eval:holdout` declares itself, harness tiers require `VENUE=rc` from the operator). Both files are mechanically verified by `sh scripts/tools/run-task.sh eval:verify-golden` (0 FAIL required; rebuild via `scripts/build_golden_corpus.py` from `evals/expert_golden_seed.jsonl` + payload mining). Entries carry `query_class` (message_id/doc_number/syntax/diagnostic/comparative/version/negative/table), `expected_behavior` (answer/abstain), `must_not_retrieve`/`must_not_message_ids` (gated hard-zero within top-5; a chunk co-carrying the query's own message id is the same documented page, not a violation — same sibling-allowance as the builder's trap assertion), `expected_page` (diagnostic), and answer-tier gold fields for the answer eval. Abstain entries carry no `expected_doc_ids` and stay out of recall/MRR denominators. Loading new vendor books (new domains/editions) triggers a re-bind: re-run `scripts/build_golden_corpus.py` (domain entries flip abstain→answer automatically when their identifiers bind), re-author for the new domains, `sh scripts/tools/run-task.sh eval:verify-golden` 0 FAIL, then re-freeze the holdout (new sha) and re-record baselines in one dedicated commit.
+`evals/golden.jsonl` is the dev set; `evals/holdout.jsonl` is **frozen** (sha256-pinned at `evals/holdout.jsonl.sha256`). Tune against dev only; `sh scripts/tools/run-task.sh eval:holdout` runs on release candidates only. Every eval/harness entry point defaults to the dev venue (`evals/golden.jsonl` only); the frozen holdout and the `real_manuals` collection fail closed with exit code 2 across all 8 eval and harness entry points (`scripts/eval_retrieval.py`, `rosetta.eval.answers`, `rosetta.eval.chat`, `scripts/harness.py`, `scripts/harness_l2.py`, `scripts/harness_l3.py`, `scripts/harness_l4.py`, `scripts/capture_pool.py`) unless `VENUE=rc` is declared in the environment (`rosetta.eval.datasets`). Missing `VENUE=rc` prints `FAIL: ...` to stderr and terminates with exit 2 (`sh scripts/tools/run-task.sh eval:holdout` declares itself, harness tiers require `VENUE=rc` from the operator). Both files are mechanically verified by `sh scripts/tools/run-task.sh eval:verify-golden` (0 FAIL required; rebuild via `scripts/build_golden_corpus.py` from `evals/expert_golden_seed.jsonl` + payload mining). Entries carry `query_class` (message_id/doc_number/syntax/diagnostic/comparative/version/negative/table), `expected_behavior` (answer/abstain), `must_not_retrieve`/`must_not_message_ids` (gated hard-zero within top-5; a chunk co-carrying the query's own message id is the same documented page, not a violation — same sibling-allowance as the builder's trap assertion), `expected_page` (diagnostic), and answer-tier gold fields for the answer eval. Abstain entries carry no `expected_doc_ids` and stay out of recall/MRR denominators. Loading new vendor books (new domains/editions) triggers a re-bind: re-run `scripts/build_golden_corpus.py` (domain entries flip abstain→answer automatically when their identifiers bind), re-author for the new domains, `sh scripts/tools/run-task.sh eval:verify-golden` 0 FAIL, then re-freeze the holdout (new sha) and re-record baselines in one dedicated commit.
 
 <a id="simulation-tier"></a>
 ### Simulation tier (marker `integration`, `sh scripts/tools/run-task.sh qa:sim`)
@@ -379,7 +379,7 @@ gate-l1/L1 checks stay the PR gate.
 
 ### Reports
 
-`python -m mainframe_rag.eval.reports` (`sh scripts/tools/run-task.sh eval:report` / `eval:html` / `eval:compare` / `eval:bench-report` / `eval:bench-html` / `eval:bench-compare`). `scripts/query_demo.py` (`sh scripts/tools/run-task.sh local:query`, `sh scripts/tools/run-task.sh local:ask`) is inspection, not a substitute for eval.
+`python -m rosetta.eval.reports` (`sh scripts/tools/run-task.sh eval:report` / `eval:html` / `eval:compare` / `eval:bench-report` / `eval:bench-html` / `eval:bench-compare`). `scripts/query_demo.py` (`sh scripts/tools/run-task.sh local:query`, `sh scripts/tools/run-task.sh local:ask`) is inspection, not a substitute for eval.
 
 <a id="evidence-design"></a>
 ## Counterexamples, evidence and consolidation
@@ -632,7 +632,11 @@ started against potentially live writers. The baseline must
 pass; an unapplied mutation, compile/import/setup error, timeout, skipped/zero
 tests, wrong test or unrelated assertion is not a kill. Only the selected
 behavioral assertion failing counts. Mutations never edit the working source,
-install dependencies, launch services or rewrite expected results.
+install dependencies, launch services or rewrite expected results. Catalogue
+targets keep the package's source root as approved (`CATALOGUE_SOURCE_ROOT` in
+`scripts/check_hazard_sensitivity.py`); the runner resolves a target under it to
+the package's directory (`PACKAGE_SOURCE_ROOT`), and the source-boundary refusal
+applies to the resolved path.
 
 The output directory must be new. It contains the candidate SHA, runner/catalogue
 hashes, expected tests/assertions, exit codes, observed classification, XML and

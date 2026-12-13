@@ -15,13 +15,13 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.agent import admission as admission_mod
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.agent import sse as sse_mod
-from mainframe_rag.agent.admission import AdmissionController, AdmissionRejected, BodyBudget
-from mainframe_rag.agent.tokenizer import FallbackTokenizer
-from mainframe_rag.ingest.bounds import EmbedInputTooLarge
-from mainframe_rag.ports import ChatResult, TokenUsage
+from rosetta.agent import admission as admission_mod
+from rosetta.agent import app as app_mod
+from rosetta.agent import sse as sse_mod
+from rosetta.agent.admission import AdmissionController, AdmissionRejected, BodyBudget
+from rosetta.agent.tokenizer import FallbackTokenizer
+from rosetta.ingest.bounds import EmbedInputTooLarge
+from rosetta.ports import ChatResult, TokenUsage
 from tests.helpers_agent_local import set_agent_env, sse_events
 from tests.test_agent_api import FakeLLM, _hit
 
@@ -595,7 +595,7 @@ def test_admission_metrics_are_bounded_and_fail_open(monkeypatch):
     from opentelemetry.sdk.metrics import MeterProvider
     from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
-    from mainframe_rag.agent import metrics as metrics_mod
+    from rosetta.agent import metrics as metrics_mod
 
     reader = InMemoryMetricReader()
     provider = MeterProvider(metric_readers=[reader])
@@ -1206,7 +1206,7 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
     import threading
     import time
 
-    from mainframe_rag.agent import answer_tools
+    from rosetta.agent import answer_tools
     from tests.test_chat_api import _ENTRY_SECRET, _PIPE_SECRET, _TOOL_HEADERS
 
     env.setenv("REQUEST_MAX_CONCURRENT", "1")
@@ -1698,7 +1698,7 @@ class _ModeLLM(FakeLLM):
         self.closed = asyncio.Event()
 
     def chat(self, messages, *args, **kwargs):
-        from mainframe_rag.agent import answer_tools
+        from rosetta.agent import answer_tools
 
         if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
             self.plans += 1
@@ -1876,7 +1876,7 @@ class _PacedToolLLM(FakeLLM):
         return ChatResult(content=self.script.pop(0), finish_reason="stop", usage=TokenUsage())
 
     def chat(self, messages, *args, **kwargs):
-        from mainframe_rag.agent import answer_tools
+        from rosetta.agent import answer_tools
 
         if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
             return self._plan()
@@ -2215,7 +2215,7 @@ class _ScriptLLM(FakeLLM):
         return ChatResult(content=reply, finish_reason="stop", usage=TokenUsage())
 
     def chat(self, messages, *args, **kwargs):
-        from mainframe_rag.agent import answer_tools
+        from rosetta.agent import answer_tools
 
         if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
             return self._plan()
@@ -2660,7 +2660,7 @@ class _StandInPlanner(_ScriptLLM):
         return ChatResult(content=content, finish_reason="stop", usage=TokenUsage())
 
     def chat(self, messages, *args, **kwargs):
-        from mainframe_rag.agent import answer_tools
+        from rosetta.agent import answer_tools
 
         if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
             return self._planned(messages)
@@ -2693,7 +2693,7 @@ def test_the_stand_ins_planner_makes_the_lanes_tool_turn_and_its_failing_query_r
     token in it, and the turn is the lane's failed turn. No planning call goes unscripted."""
     import importlib.util
 
-    from mainframe_rag.retrieve import query as retrieve_query
+    from rosetta.retrieve import query as retrieve_query
 
     env.setenv("REQUEST_DEADLINE_S", "30")
     for key, value in (("MOCK_PACED_MARKER", "ZQPACEDSTANDIN"), ("MOCK_PACED_FAULT_MARKER", "ZQFAILSEARCH"),
@@ -3300,7 +3300,7 @@ def test_a_streaming_chat_turn_is_an_answer_from_its_model_call_on(env, caplog, 
     written, the client left an answer: `answer_alert` and `generation_incomplete`. The
     /v1/answer stream, which shares the answer core, keeps its accounting: its response starts
     after retrieval, so the same moment is an aborted answer there. The next turn is served."""
-    from mainframe_rag.agent import answer_core
+    from rosetta.agent import answer_core
 
     env.setenv("REQUEST_MAX_CONCURRENT", "1")
 
@@ -3515,8 +3515,8 @@ def test_embed_bound_refusal_that_needs_no_model_call_stays_an_http_error_on_a_s
     record and the same log line, before any response stream starts and without a search. The
     retrieval double refuses as the embedder does, which is where the buffered request is
     refused."""
-    from mainframe_rag.agent.user_message import effective_retrieval_text
-    from mainframe_rag.ingest.bounds import require_embed_inputs_within
+    from rosetta.agent.user_message import effective_retrieval_text
+    from rosetta.ingest.bounds import require_embed_inputs_within
 
     class _BoundedSearch(InstantSearch):
         async def __call__(self, *args, **kwargs):
@@ -3604,9 +3604,9 @@ def test_streamed_chat_turn_is_refused_for_the_embed_bound_exactly_when_the_buff
     real search against a canned store with the remote embedder's own bound check in place of
     its POST, so the buffered request says what the search refuses. The same turn sent as a
     stream is refused before its headers in exactly those cases, and served in the others."""
-    from mainframe_rag.ingest.bounds import require_embed_inputs_within
-    from mainframe_rag.ports import AsyncReaderAdapter
-    from mainframe_rag.retrieve.query import async_search
+    from rosetta.ingest.bounds import require_embed_inputs_within
+    from rosetta.ports import AsyncReaderAdapter
+    from rosetta.retrieve.query import async_search
     from tests.conftest import FakeEmbedder, FakeQdrant, _point
 
     class _Bounded(FakeEmbedder):

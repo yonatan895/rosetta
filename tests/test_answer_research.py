@@ -12,13 +12,13 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from mainframe_rag.agent import answer_core, answer_research
-from mainframe_rag.agent.answer import (
+from rosetta.agent import answer_core, answer_research
+from rosetta.agent.answer import (
     build_chat_messages,
     build_messages,
     classify_query_complexity,
 )
-from mainframe_rag.agent.answer_core import (
+from rosetta.agent.answer_core import (
     AnswerCoreDeps,
     AnswerCoreInput,
     EvidenceBudgetExceeded,
@@ -26,12 +26,12 @@ from mainframe_rag.agent.answer_core import (
     execute_answer_core,
     execute_answer_core_stream,
 )
-from mainframe_rag.agent.core_ports import ModelDone, ModelToken, RetrievalResult
-from mainframe_rag.agent.images import ImageRead, TurnImage, TurnImages, image_count
-from mainframe_rag.agent.tokenizer import FallbackTokenizer, PromptWindowExceededError
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import ChatMessage, ChatResult, TokenUsage
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.agent.core_ports import ModelDone, ModelToken, RetrievalResult
+from rosetta.agent.images import ImageRead, TurnImage, TurnImages, image_count
+from rosetta.agent.tokenizer import FallbackTokenizer, PromptWindowExceededError
+from rosetta.config import Settings
+from rosetta.ports import ChatMessage, ChatResult, TokenUsage
+from rosetta.retrieve.query import SearchHit
 
 
 def _hit(

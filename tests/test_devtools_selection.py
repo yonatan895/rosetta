@@ -17,16 +17,16 @@ CONTEXT_MAP = """\
 <!-- context-map:start -->
 | Contract | Owner | Boundary | Evidence | Note |
 |---|---|---|---|---|
-| Thing | x | [b](../src/mainframe_rag/b.py) | [t](../tests/test_evidence.py) | y |
+| Thing | x | [b](../src/rosetta/b.py) | [t](../tests/test_evidence.py) | y |
 <!-- context-map:end -->
 """
 
 SYNTHETIC = {
-    'src/mainframe_rag/__init__.py': '',
-    'src/mainframe_rag/a.py': 'X = 1\n',
-    'src/mainframe_rag/b.py': 'from mainframe_rag import a\n',
-    'src/mainframe_rag/lonely.py': 'Y = 2\n',
-    'src/mainframe_rag/harnessed.py': 'Z = 3\n',
+    'src/rosetta/__init__.py': '',
+    'src/rosetta/a.py': 'X = 1\n',
+    'src/rosetta/b.py': 'from rosetta import a\n',
+    'src/rosetta/lonely.py': 'Y = 2\n',
+    'src/rosetta/harnessed.py': 'Z = 3\n',
     'scripts/__init__.py': '',
     'scripts/a.py': 'A = 1\n',
     'scripts/a/__init__.py': '',
@@ -34,11 +34,11 @@ SYNTHETIC = {
     'scripts/x/__init__.py': '',
     'scripts/x/foo.py': 'F = 3\n',
     'tests/__init__.py': '',
-    'tests/helpers_thing.py': 'from mainframe_rag import b\n',
+    'tests/helpers_thing.py': 'from rosetta import b\n',
     'tests/test_imports.py': 'from tests import helpers_thing\n',
     'tests/test_names.py': "PATHS = ['scripts/x/foo.py', 'scripts.a.b', 'see foo.py', 'scripts/a.py-x']\n",
     'tests/test_evidence.py': 'def test_e():\n    pass\n',
-    'tests/test_local_verify.py': "HARNESS = 'src/mainframe_rag/harnessed.py'\n",
+    'tests/test_local_verify.py': "HARNESS = 'src/rosetta/harnessed.py'\n",
     'docs/agent-workflow.md': CONTEXT_MAP,
 }
 
@@ -48,15 +48,15 @@ def test_the_one_pass_selection_equals_local_selection_on_overlapping_names(tmp_
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(text, encoding='utf-8')
     index = selection.build_index(tmp_path)
-    changed = ['src/mainframe_rag/a.py', 'src/mainframe_rag/b.py', 'scripts/a.py', 'scripts/a/b.py',
+    changed = ['src/rosetta/a.py', 'src/rosetta/b.py', 'scripts/a.py', 'scripts/a/b.py',
                'scripts/x/foo.py', 'tests/helpers_thing.py', 'tests/test_names.py',
-               'src/mainframe_rag/deleted.py', 'src/mainframe_rag/lonely.py',
-               'src/mainframe_rag/harnessed.py', 'docs/notes.md']
+               'src/rosetta/deleted.py', 'src/rosetta/lonely.py',
+               'src/rosetta/harnessed.py', 'docs/notes.md']
     for paths in [changed, *([p] for p in changed)]:
         assert selection.select(index, paths) == local_selection.select(paths, root=tmp_path)
     whole = selection.select(index, changed)
-    assert whole.unmapped == ('src/mainframe_rag/lonely.py',)
-    assert whole.harness == ('src/mainframe_rag/harnessed.py',)
+    assert whole.unmapped == ('src/rosetta/lonely.py',)
+    assert whole.harness == ('src/rosetta/harnessed.py',)
     assert set(whole.reasons['tests/test_names.py']) >= {'scripts/a/b.py', 'scripts/x/foo.py'}
 
 
@@ -73,10 +73,10 @@ def real_tree():
 
 
 @pytest.mark.parametrize(('changed', 'expected'), [
-    ('src/mainframe_rag/config.py', 'tests/test_config.py'),
+    ('src/rosetta/config.py', 'tests/test_config.py'),
     ('scripts/airgap/tunables.py', 'tests/test_tunables_registry.py'),
     ('scripts/airgap/tunables.py', 'tests/test_airgap_operator_config.py'),
-    ('charts/mainframe-rag/templates/agent-deployment.yaml', 'tests/test_helm_chart_contracts.py'),
+    ('charts/rosetta/templates/agent-deployment.yaml', 'tests/test_helm_chart_contracts.py'),
     ('tests/fixtures/planted/run.sh', 'tests/test_hygiene.py'),
     ('tests/conftest.py', 'tests/test_config.py'),
 ], ids=['default', 'tunable-registry', 'tunable-operator', 'chart-template', 'fixture-script',
@@ -226,11 +226,11 @@ def test_a_change_no_rule_maps_exits_non_zero(tmp_path, monkeypatch, capsys):
     tree = tmp_path / 'tree'
     tree.mkdir()
     base = _repository(tree, {**SYNTHETIC, 'tests/unit-durations.json': '{"ms": {}}'})
-    (tree / 'src/mainframe_rag/lonely.py').write_text('Y = 3\n', encoding='utf-8')
+    (tree / 'src/rosetta/lonely.py').write_text('Y = 3\n', encoding='utf-8')
     _git(tree, 'commit', '-qam', 'change')
     monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'state'))
     assert selection.main(['--base', base, '--budget', 'full'], root=tree) == 2
-    assert 'no rule maps: src/mainframe_rag/lonely.py' in capsys.readouterr().out.splitlines()
+    assert 'no rule maps: src/rosetta/lonely.py' in capsys.readouterr().out.splitlines()
 
 
 def test_a_run_started_with_sigint_ignored_is_refused(tmp_path):

@@ -49,9 +49,9 @@ def nested_python(tmp_path: Path) -> str:
     the worktree recipe (src first on PYTHONPATH), so local_verify's probe and child see a
     per-worktree venv's contract."""
     # Match local_verify's allowlisted probe: ambient PYTHONPATH is not evidence.
-    probe = subprocess.run([sys.executable, '-c', 'import mainframe_rag; print(mainframe_rag.__file__)'],
+    probe = subprocess.run([sys.executable, '-c', 'import rosetta; print(rosetta.__file__)'],
                            env={'PATH': os.defpath}, capture_output=True, text=True, check=False)
-    expected = (ROOT / 'src/mainframe_rag/__init__.py').resolve()
+    expected = (ROOT / 'src/rosetta/__init__.py').resolve()
     if probe.returncode == 0 and probe.stdout.strip() and Path(probe.stdout.strip()).resolve() == expected:
         return sys.executable
     launcher = tmp_path / 'python-with-worktree-src'
@@ -63,8 +63,8 @@ def nested_python(tmp_path: Path) -> str:
 
 
 def _fake_tree(root: Path, reported: Path) -> Path:
-    (root / 'src/mainframe_rag').mkdir(parents=True)
-    (root / 'src/mainframe_rag/__init__.py').write_text('')
+    (root / 'src/rosetta').mkdir(parents=True)
+    (root / 'src/rosetta/__init__.py').write_text('')
     python = root / '.venv/bin/python'
     python.parent.mkdir(parents=True)
     python.write_text(f'#!/bin/sh\necho {reported}\n')
@@ -74,11 +74,11 @@ def _fake_tree(root: Path, reported: Path) -> Path:
 
 def test_interpreter_importing_another_tree_refuses_then_own_tree_proceeds(tmp_path):
     root = tmp_path / 'wt'
-    python = _fake_tree(root, tmp_path / 'main/src/mainframe_rag/__init__.py')
+    python = _fake_tree(root, tmp_path / 'main/src/rosetta/__init__.py')
     env = {'PATH': os.defpath}
     with pytest.raises(lv.Refusal, match="does not import this worktree's src"):
         lv.check_interpreter(root, python, env)
-    python.write_text(f'#!/bin/sh\necho {root / "src/mainframe_rag/__init__.py"}\n')
+    python.write_text(f'#!/bin/sh\necho {root / "src/rosetta/__init__.py"}\n')
     with pytest.raises(lv.Refusal, match='pinned Task runner missing'):
         lv.check_interpreter(root, python, env)
     (root / '.tools/bin').mkdir(parents=True)
@@ -116,7 +116,7 @@ def test_pytest_running_from_this_tree_refuses_then_clears(tmp_path):
 
 @pytest.mark.parametrize('selector, reason', [
     ('-k', 'is an option'),
-    ('src/mainframe_rag/config.py', 'not a test path'),
+    ('src/rosetta/config.py', 'not a test path'),
     ('tests/test_absent_module.py', 'not a test path'),
     ('../outside/tests/test_x.py', 'not a test path'),
 ])
@@ -196,10 +196,10 @@ def test_run_writes_a_receipt_for_exactly_the_selection_and_drops_ambient_env(mo
 
 
 def test_t0_targets_follow_the_ci_lint_scope():
-    changed = ['scripts/kube_forward.py', 'scripts/review_tooling.py', 'src/mainframe_rag/config.py',
-               'tests/test_local_verify.py', 'docs/testing.md', 'src/mainframe_rag/deleted.py']
+    changed = ['scripts/kube_forward.py', 'scripts/review_tooling.py', 'src/rosetta/config.py',
+               'tests/test_local_verify.py', 'docs/testing.md', 'src/rosetta/deleted.py']
     assert lv.t0_targets(ROOT, changed) == {
-        'ruff': ['scripts/review_tooling.py', 'src/mainframe_rag/config.py', 'tests/test_local_verify.py'],
+        'ruff': ['scripts/review_tooling.py', 'src/rosetta/config.py', 'tests/test_local_verify.py'],
         'mypy_src': ['src'], 'mypy_scripts': ['scripts/review_tooling.py']}
     assert lv.t0_targets(ROOT, ['scripts/kube_forward.py']) == {'ruff': [], 'mypy_src': [], 'mypy_scripts': []}
 
@@ -256,7 +256,7 @@ def test_tree_state_keeps_unstaged_status_paths_and_dirty_rename_sides(tmp_path)
 
 def test_unmapped_change_refuses_then_a_select_override_runs_and_is_recorded(monkeypatch, tmp_path, capsys,
                                                                            disk_backed_tmp):
-    orphan = 'src/mainframe_rag/not_a_real_module.py'
+    orphan = 'src/rosetta/not_a_real_module.py'
     monkeypatch.setattr(lv, 'changed_paths', lambda root, state: [orphan])
     monkeypatch.setattr(local_selection, 'select', lambda changed, force_t2=False: local_selection.Selection(
         'T1', (), {}, (), (orphan,)))

@@ -72,9 +72,9 @@ class Storage:
         return self.names.index(name)
 
     def read(self) -> Proj:
-        from mainframe_rag.ingest.disposal import data_disposal_record_path
-        from mainframe_rag.ingest.publish import publication_metadata_point_id, publish_state_path
-        from mainframe_rag.ingest.retirement import tombstone_point_id
+        from rosetta.ingest.disposal import data_disposal_record_path
+        from rosetta.ingest.publish import publication_metadata_point_id, publish_state_path
+        from rosetta.ingest.retirement import tombstone_point_id
 
         present = self._collections()
         aliases = {a.alias_name: a.collection_name for a in self.client.get_aliases().aliases}
@@ -275,7 +275,7 @@ class Recorder:
                 monkeypatch.setattr(client, name, self._after(name, getattr(client, name)))
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from mainframe_rag.ingest import disposal, generations, run_ingest
+        from rosetta.ingest import disposal, generations, run_ingest
 
         for name in ("write_publish_state", "clear_publish_state"):
             monkeypatch.setattr(run_ingest, name, self._after(name, getattr(run_ingest, name)))

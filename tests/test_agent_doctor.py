@@ -51,8 +51,8 @@ class DoctorTests(TestCase):
             '.tools/cache/task_linux_amd64.tar.gz': 'archive',
             'bin/helm': 'helm-fixture',
             'scripts/tools/helm-pin.txt': 'version: v4.3.0\nbinary-sha256: ' + hashlib.sha256(b'helm-fixture').hexdigest() + '\n',
-            'charts/mainframe-rag/Chart.yaml': 'fixture',
-            'charts/mainframe-rag/values.schema.json': 'fixture',
+            'charts/rosetta/Chart.yaml': 'fixture',
+            'charts/rosetta/values.schema.json': 'fixture',
         }
         for name, value in files.items():
             path = self.root/name

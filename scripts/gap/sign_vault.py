@@ -350,7 +350,7 @@ def sign_with_encrypted_key(
 
 
 # --- vault-probe ---------------------------------------------------------------------
-# A copy of mainframe_rag.probe_receipt's rules (this file runs as one stdlib
+# A copy of rosetta.probe_receipt's rules (this file runs as one stdlib
 # script under python3 -I); tests/test_gap_sign_vault.py pins the two equal.
 PROBE_SCHEMA_VERSION = 1
 PROBE_STATUSES = ("pass", "fail", "inconclusive")
@@ -362,7 +362,7 @@ PROBE_ERROR = "probe_error"
 PROBE_EXIT_ERROR = 3
 # Signed by the probe: a fixed message that is not a SHA256SUMS file, so its
 # signature can never stand in for a release's.
-PROBE_MESSAGE = b"mainframe-rag vault-probe v1: test digest, not a release\n"
+PROBE_MESSAGE = b"rosetta vault-probe v1: test digest, not a release\n"
 VAULT_PROBE_CHECKS = (
     "vault.key_read",
     "vault.key_type",
@@ -372,7 +372,7 @@ VAULT_PROBE_CHECKS = (
 
 
 class ProbeReceipt:
-    """Text-free probe records (see mainframe_rag.probe_receipt.Receipt)."""
+    """Text-free probe records (see rosetta.probe_receipt.Receipt)."""
 
     def __init__(self, probe: str) -> None:
         if not _PROBE_FIELD_RE.fullmatch(probe):

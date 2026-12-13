@@ -28,12 +28,12 @@ registry.access.redhat.com/ubi9/python-314-minimal:9.9                 sha256:30
 # must push the image and record its digest, or opt out). Open WebUI License (BSD-3 plus branding).
 # The upstream slim line is the factory build base of the derived image (#1073
 # records it); like the UBI line it is provenance, never a bundle member. The
-# two needles are disjoint: open-webui:v0.13.4-slim vs qdrant-pdf-rag-openwebui.
+# two needles are disjoint: open-webui:v0.13.4-slim vs rosetta-openwebui.
 ghcr.io/open-webui/open-webui:v0.13.4-slim                             sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676
-ghcr.io/yonatan895/qdrant-pdf-rag-openwebui:v0.13.4-slim               sha256:43a12b28e82d975dd042a3bac07b3f7b8e25107a65e4258286430a3ef2ff13e2
+ghcr.io/yonatan895/rosetta-openwebui:v0.13.4-slim               sha256:43a12b28e82d975dd042a3bac07b3f7b8e25107a65e4258286430a3ef2ff13e2
 # ADR-0007 E1 (maintainer decision 2026-10-24): the allow-list proxy sidecar of
 # the Open WebUI pod (nginx, BSD-2-Clause; the unprivileged image is Apache-2.0
-# packaging). Config: charts/mainframe-rag/files/openwebui/proxy.nginx.conf.
+# packaging). Config: charts/rosetta/files/openwebui/proxy.nginx.conf.
 # Bundled only together with the Open WebUI image; Verifier-owned wherever the
 # workflow builds or mirrors it. Index digest of 1.30.6-alpine (2026-10-19).
 docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine                    sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03

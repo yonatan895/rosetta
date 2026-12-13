@@ -11,11 +11,11 @@ from scripts.query_demo import (
     resolve_runtime_settings,
 )
 
-from mainframe_rag.agent.answer import HttpxLLMClient
-from mainframe_rag.agent.tokenizer import VllmTokenizer
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import ChatResult, TokenUsage
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.agent.answer import HttpxLLMClient
+from rosetta.agent.tokenizer import VllmTokenizer
+from rosetta.config import Settings
+from rosetta.ports import ChatResult, TokenUsage
+from rosetta.retrieve.query import SearchHit
 from tests.fakes import embedding_mock, vllm_models_mock
 
 
@@ -47,7 +47,7 @@ def test_execute_answer_citation_only_uses_parsed_body_state(script):
     with (
         patch("scripts.query_demo.execute_query", return_value=([hit], "identifier", {})),
         patch("scripts.query_demo.build_tokenizer", return_value=None),
-        patch("mainframe_rag.agent.answer.HttpxLLMClient") as model_factory,
+        patch("rosetta.agent.answer.HttpxLLMClient") as model_factory,
     ):
         model_factory.return_value.chat.return_value = ChatResult(
             content=content, finish_reason="stop", usage=TokenUsage(),
@@ -105,7 +105,7 @@ def test_cli_answer_counts_the_same_effort_as_completion_near_window(effort, que
         patch("scripts.query_demo.execute_query", return_value=([hit], "identifier", {})),
         patch("scripts.query_demo.build_tokenizer", return_value=VllmTokenizer(
             "http://synthetic/v1", "reasoning", client=client)),
-        patch("mainframe_rag.agent.answer.HttpxLLMClient", side_effect=lambda values: HttpxLLMClient(values, client=client)),
+        patch("rosetta.agent.answer.HttpxLLMClient", side_effect=lambda values: HttpxLLMClient(values, client=client)),
     ):
         parsed, _hits, _kind, _timings = execute_answer(query, settings=settings)
     assert parsed.answer == "Original guidance."
@@ -119,7 +119,7 @@ def test_cli_answer_counts_the_same_effort_as_completion_near_window(effort, que
 
 @patch("scripts.query_demo.retrieve_search")
 @patch("scripts.query_demo.build_embedder")
-@patch("mainframe_rag.agent.answer.HttpxLLMClient.chat")
+@patch("rosetta.agent.answer.HttpxLLMClient.chat")
 @patch("qdrant_client.QdrantClient")
 def test_main_cli_answer_json_carries_verification_contract(
     mock_qdrant, mock_chat, mock_embed, mock_search, tmp_path: Path
@@ -127,7 +127,7 @@ def test_main_cli_answer_json_carries_verification_contract(
     # A fluent-no-cite answer exports as unverified_draft; a fenced script exports flagged.
     from scripts.query_demo import answer_export_payload, render_answer_text
 
-    from mainframe_rag.agent.answer import ParsedAnswer
+    from rosetta.agent.answer import ParsedAnswer
 
     mock_search.return_value = ([_sample_hit()], "identifier", {"embed_ms": 2, "qdrant_ms": 8})
     mock_chat.return_value = ChatResult(
@@ -174,7 +174,7 @@ def test_main_cli_answer_json_carries_verification_contract(
 
 @patch("scripts.query_demo.retrieve_search")
 @patch("scripts.query_demo.build_embedder")
-@patch("mainframe_rag.agent.answer.HttpxLLMClient.chat")
+@patch("rosetta.agent.answer.HttpxLLMClient.chat")
 @patch("qdrant_client.QdrantClient")
 def test_main_cli_answer_mode_zero_hits_renders_gracefully(
     mock_qdrant, mock_chat, mock_embed, mock_search, tmp_path: Path, capsys
@@ -341,7 +341,7 @@ def test_search_html_escapes_manual_text_and_query():
 def test_answer_text_says_whether_citations_were_explicit_or_inferred(inferred, indices, status):
     from scripts.query_demo import render_answer_text
 
-    from mainframe_rag.agent.answer import ParsedAnswer
+    from rosetta.agent.answer import ParsedAnswer
 
     cite = "SA22-0000-00 z/OS Messages, Chapter 1 > IEA Messages, p. 1-5"
     parsed = ParsedAnswer(
@@ -355,7 +355,7 @@ def test_answer_text_says_whether_citations_were_explicit_or_inferred(inferred, 
 def test_answer_html_escapes_model_answer_citations_and_draft_script():
     from scripts.query_demo import render_answer_html
 
-    from mainframe_rag.agent.answer import ParsedAnswer
+    from rosetta.agent.answer import ParsedAnswer
 
     parsed = ParsedAnswer(
         answer="<script>boom()</script>", citations=["<b>cite</b>"],

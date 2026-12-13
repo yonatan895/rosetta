@@ -1,0 +1,22 @@
+{{- if and (include "rosetta.feedbackEnabled" .) (include "rosetta.serviceMonitorEnabled" .) }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: rag-feedback
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rag-feedback
+spec:
+  selector:
+    matchLabels:
+      app: rag-feedback
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s
+      authorization:
+        credentials:
+          name: {{ .Values.feedback.secretName }}
+          key: service-token
+{{- end }}

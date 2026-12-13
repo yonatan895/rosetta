@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pymupdf
 
-from mainframe_rag.ingest.chrome import strip_chrome
-from mainframe_rag.ingest.chunk import Chunk, make_chunks
-from mainframe_rag.ingest.ibm_pdf import ParsedDoc, _extract_page_texts, parse_pdf
-from mainframe_rag.ingest.text_doc import read_text_document
-from mainframe_rag.tools import text_to_pdf as t2p
+from rosetta.ingest.chrome import strip_chrome
+from rosetta.ingest.chunk import Chunk, make_chunks
+from rosetta.ingest.ibm_pdf import ParsedDoc, _extract_page_texts, parse_pdf
+from rosetta.ingest.text_doc import read_text_document
+from rosetta.tools import text_to_pdf as t2p
 
 # Members of the converted library. None of them writes its own name.
 LIBRARY_MEMBERS = {

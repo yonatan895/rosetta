@@ -1,6 +1,6 @@
 # Connected-path E2E: build the real Containerfiles, push to GHCR on main, and smoke-test
 # synthetic PDFs (generated in-cluster; never upload or commit them) against a lab OpenShift
-# namespace. Images: ghcr.io/<owner-lowercase>/qdrant-pdf-rag-{ingest,agent}:<full-git-sha>.
+# namespace. Images: ghcr.io/<owner-lowercase>/rosetta-{ingest,agent}:<full-git-sha>.
 # Prereqs: README "Connected E2E"; curlimages/curl from Docker Hub is allowed on the lab only.
 # Deliberately no GitLab equivalent: no GHCR and no lab cluster from the gap.
 name: e2e
@@ -25,8 +25,8 @@ concurrency:
 env:
   # Exact package from the immutable resolute Release pocket of the pinned ubuntu-26.04 image.
   SKOPEO_APT_VERSION: 1.21.0~pre1-2build1
-  INGEST_IMAGE_LOCAL: mainframe-rag/ingest
-  AGENT_IMAGE_LOCAL: mainframe-rag/agent
+  INGEST_IMAGE_LOCAL: rosetta/ingest
+  AGENT_IMAGE_LOCAL: rosetta/agent
 
 jobs:
   select:
@@ -139,7 +139,7 @@ jobs:
       - name: Verify transferred bytes and build one image
         run: >-
           sh scripts/tools/run-task.sh artifacts:image
-          ROLE="$IMAGE_ROLE" IMAGE_NAME="mainframe-rag/$IMAGE_ROLE"
+          ROLE="$IMAGE_ROLE" IMAGE_NAME="rosetta/$IMAGE_ROLE"
           IMAGE_TAG="$GITHUB_SHA" PY="$(command -v python)"
 
       - name: Push to GHCR
@@ -151,8 +151,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           OWNER_LC="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')"
-          IMAGE="ghcr.io/${OWNER_LC}/qdrant-pdf-rag-${IMAGE_ROLE}:$GITHUB_SHA"
-          docker tag "mainframe-rag/${IMAGE_ROLE}:$GITHUB_SHA" "$IMAGE"
+          IMAGE="ghcr.io/${OWNER_LC}/rosetta-${IMAGE_ROLE}:$GITHUB_SHA"
+          docker tag "rosetta/${IMAGE_ROLE}:$GITHUB_SHA" "$IMAGE"
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker push "$IMAGE"
 
@@ -209,7 +209,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           OWNER_LC="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')"
-          IMAGE="ghcr.io/${OWNER_LC}/qdrant-pdf-rag-openwebui"
+          IMAGE="ghcr.io/${OWNER_LC}/rosetta-openwebui"
           VERSION_TAG=v0.13.4-slim
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           # Rebuilds of the same Containerfile aim at the same digest: the timestamp is the commit time
@@ -291,8 +291,8 @@ jobs:
         run: |
           OWNER_LC="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')"
           echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          echo "ingest=ghcr.io/${OWNER_LC}/qdrant-pdf-rag-ingest:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          echo "agent=ghcr.io/${OWNER_LC}/qdrant-pdf-rag-agent:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "ingest=ghcr.io/${OWNER_LC}/rosetta-ingest:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "agent=ghcr.io/${OWNER_LC}/rosetta-agent:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
   # Packs the bundle and every recorded-digest pinned image plus the transfer certificate into a
   # workflow artifact. No pinned image needs a Red Hat registry login.
@@ -487,6 +487,7 @@ jobs:
             -e 's|^GATEWAY_BASE_URL=.*|GATEWAY_BASE_URL=http://gateway:4000/v1|' \
             -e 's|^LLM_MODEL_REASONING=.*|LLM_MODEL_REASONING=code|' \
             -e 's|^CORPUS_PVC=.*|CORPUS_PVC=corpus|' \
+            -e 's|^QDRANT_PEER_URLS=.*|QDRANT_PEER_URLS=http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333,http://qdrant-2.qdrant-headless:6333|' \
             airgap.env
           AIRGAP_DRYRUN=1 sh scripts/tools/run-task.sh airgap:validate
           # Render the operator's standin values explicitly: `airgap:dryrun`
@@ -502,7 +503,7 @@ jobs:
             sh scripts/airgap/pipeline.sh --dry-run
           test -f dist/agent-rendered.yaml
           test -f dist/ingest-rendered.yaml
-          grep -q "ghcr.io/acceptance-standin/qdrant-pdf-rag-agent:${SHA}" dist/agent-rendered.yaml
+          grep -q "ghcr.io/acceptance-standin/rosetta-agent:${SHA}" dist/agent-rendered.yaml
           grep -q "imagePullSecrets: \[\]" dist/agent-rendered.yaml
           ! grep -Eq "__[A-Z][A-Z0-9_]*__" dist/agent-rendered.yaml
           ! grep -Eq "__[A-Z][A-Z0-9_]*__" dist/ingest-rendered.yaml
@@ -1032,7 +1033,7 @@ jobs:
                   - name: mock
                     # Tarball-faithful: loaded from the bundle, like the
                     # corpus-gen image below — never a GHCR pull.
-                    image: kind-registry:5000/qdrant-pdf-rag-ingest:${SHA}
+                    image: kind-registry:5000/rosetta-ingest:${SHA}
                     command: ["python3", "/cm/mock_vllm.py"]
                     env:
                       - {name: MOCK_DIM, value: "1024"}
@@ -1160,7 +1161,7 @@ jobs:
                   - name: gen
                     # Tarball-faithful: this image came out of the sneakernet
                     # bundle via airgap-load, not from GHCR.
-                    image: kind-registry:5000/qdrant-pdf-rag-ingest:${SHA}
+                    image: kind-registry:5000/rosetta-ingest:${SHA}
                     command: ["/bin/sh", "-ec"]
                     args:
                       - |
@@ -1255,7 +1256,7 @@ jobs:
           kubectl -n "$NS" rollout undo deploy/rag-agent
           kubectl -n "$NS" rollout status deploy/rag-agent --timeout=300s
           replaced "$RUNNER_TEMP/agent-other-template"
-          served=/app/src/mainframe_rag/__init__.py
+          served=/app/src/rosetta/__init__.py
           printf '# changed\n' > "$RUNNER_TEMP/changed.py"
           kubectl -n "$NS" create configmap prove-changed --from-file=changed.py="$RUNNER_TEMP/changed.py"
           kubectl -n "$NS" get pods -l app=rag-agent -o name > "$RUNNER_TEMP/agent-signed"
@@ -1835,7 +1836,7 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           sh scripts/tools/run-task.sh airgap:deploy
           test -f dist/agent-rendered.yaml
-          grep -q "ghcr.io/dryrun-standin/qdrant-pdf-rag-agent:${SHA}" dist/agent-rendered.yaml
+          grep -q "ghcr.io/dryrun-standin/rosetta-agent:${SHA}" dist/agent-rendered.yaml
           ! grep -Eq "__[A-Z][A-Z0-9_]*__" dist/agent-rendered.yaml
           # Tracing defaults ON: an unset endpoint resolves to the in-cluster
           # OpenObserve (issue #956, ADR-0006), so the default deploy renders it too.
@@ -1859,14 +1860,14 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           sh scripts/tools/run-task.sh artifacts:app-helm-lint
           sh scripts/tools/run-task.sh airgap:deploy
-          test -f dist/mainframe-rag-release-values.yaml
+          test -f dist/rosetta-release-values.yaml
           test -f dist/agent-rendered.yaml
-          grep -q "ghcr.io/dryrun-standin/qdrant-pdf-rag-agent:${SHA}" dist/agent-rendered.yaml
+          grep -q "ghcr.io/dryrun-standin/rosetta-agent:${SHA}" dist/agent-rendered.yaml
           grep -q "kind: Deployment" dist/agent-rendered.yaml
           grep -q "kind: Service" dist/agent-rendered.yaml
           # Steady-state release owns no one-shot Job (D3).
           ! grep -q "kind: Job" dist/agent-rendered.yaml
-          ! grep -Eq "__[A-Z][A-Z0-9_]*__" dist/mainframe-rag-release-values.yaml
+          ! grep -Eq "__[A-Z][A-Z0-9_]*__" dist/rosetta-release-values.yaml
           ! grep -Eq "__[A-Z][A-Z0-9_]*__" dist/agent-rendered.yaml
 
       - name: airgap-deploy dry-run with PULL_SECRET + extra values
@@ -1978,6 +1979,7 @@ jobs:
           DENSE_DIM: "768"
           EMBED_MODEL_REVISION: dryrun-rev-1
           EMBED_BASE_URL: http://vllm:8000/v1
+          QDRANT_PEER_URLS: http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333,http://qdrant-2.qdrant-headless:6333
           INGEST_WORK_SIZE: 2Gi
         run: |
           export PATH="/usr/local/bin:$PATH"
@@ -1988,13 +1990,13 @@ jobs:
           export CI_REHEARSAL=1
           sh scripts/tools/run-task.sh airgap:ingest
           test -f dist/ingest-rendered.yaml
-          grep -q "ghcr.io/dryrun-standin/qdrant-pdf-rag-ingest:${SHA}" dist/ingest-rendered.yaml
+          grep -q "ghcr.io/dryrun-standin/rosetta-ingest:${SHA}" dist/ingest-rendered.yaml
           grep -q "cpu: 250m" dist/ingest-rendered.yaml   # INGEST_EXTRA_PATCH applied
           ! grep -Eq "__[A-Z][A-Z0-9_]*__" dist/ingest-rendered.yaml
           # Explicit chart Job render (D3: show-only, never auto-installed).
           test -f dist/ingest-rendered.yaml
           grep -q "kind: Job" dist/ingest-rendered.yaml
-          grep -q "ghcr.io/dryrun-standin/qdrant-pdf-rag-ingest:${SHA}" dist/ingest-rendered.yaml
+          grep -q "ghcr.io/dryrun-standin/rosetta-ingest:${SHA}" dist/ingest-rendered.yaml
           ! grep -Eq "__[A-Z][A-Z0-9_]*__" dist/ingest-rendered.yaml
 
       - name: Task airgap:dryrun (full pipeline dry-run incl. validate/load/smoke)
@@ -2014,7 +2016,7 @@ jobs:
           sh scripts/tools/run-task.sh airgap:dryrun
           test -f dist/agent-rendered.yaml
           test -f dist/ingest-rendered.yaml
-          test -f dist/mainframe-rag-release-values.yaml
+          test -f dist/rosetta-release-values.yaml
           test -f dist/agent-rendered.yaml
           test -f dist/ingest-rendered.yaml
 
@@ -2305,6 +2307,7 @@ jobs:
           LLM_BASE_URL: http://vllm-mock:8000/v1
           LLM_MODEL_REASONING: mock-reasoning
           LLM_MAX_MODEL_LEN: "32768"
+          QDRANT_PEER_URLS: http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333,http://qdrant-2.qdrant-headless:6333
           INGEST_WORK_SIZE: 2Gi
           INGEST_TIMEOUT: "900"
         run: |

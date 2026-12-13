@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from mainframe_rag.ingest import run_ingest
+from rosetta.ingest import run_ingest
 
 
 def use_staging_builder(monkeypatch) -> None:

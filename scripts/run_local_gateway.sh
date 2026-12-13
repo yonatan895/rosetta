@@ -36,7 +36,7 @@ GATEWAY_DOCKER_BIN="${GATEWAY_DOCKER_BIN:-docker}"
 GATEWAY_TRANSPORT_NETWORK_ID="${GATEWAY_TRANSPORT_NETWORK_ID:-}"
 GATEWAY_TRANSPORT_NETWORK_CREATED="${GATEWAY_TRANSPORT_NETWORK_CREATED:-0}"
 GATEWAY_RUN_OWNER="${GATEWAY_RUN_OWNER:-}"
-GATEWAY_RUN_LABEL="io.mainframe-rag.gateway-run"
+GATEWAY_RUN_LABEL="io.rosetta.gateway-run"
 # Tried in order; the runtime's own pool can hold a backend address.
 GATEWAY_NETWORK_SUBNETS="10.213.17.0/24 10.213.18.0/24 172.29.217.0/24 192.168.217.0/24"
 GATEWAY_NETWORK_TARGET="$PG_NET"
@@ -174,13 +174,13 @@ release_owned_containers() {
         case "$_owned_id" in ''|*[!0-9a-f]*) return 1 ;; esac
         [ "${#_owned_id}" -eq 64 ] || return 1
         _owned_info="$(gateway_docker inspect "$_owned_id" --format \
-            '{{.Id}} {{index .Config.Labels "io.mainframe-rag.gateway-run"}}' 2>/dev/null)" || return 1
+            '{{.Id}} {{index .Config.Labels "io.rosetta.gateway-run"}}' 2>/dev/null)" || return 1
         [ "$_owned_info" = "$_owned_id $GATEWAY_RUN_OWNER" ] || return 1
     done
     for _owned_id in $_owned_ids; do
         # Recheck immediately before deletion: a changed label is not authority.
         _owned_info="$(gateway_docker inspect "$_owned_id" --format \
-            '{{.Id}} {{index .Config.Labels "io.mainframe-rag.gateway-run"}}' 2>/dev/null)" || return 1
+            '{{.Id}} {{index .Config.Labels "io.rosetta.gateway-run"}}' 2>/dev/null)" || return 1
         [ "$_owned_info" = "$_owned_id $GATEWAY_RUN_OWNER" ] || return 1
         gateway_docker rm -f "$_owned_id" >/dev/null 2>&1 || return 1
     done

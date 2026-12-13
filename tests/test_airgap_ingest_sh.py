@@ -107,7 +107,7 @@ def test_ingest_dryrun_renders_clean_manifest(ingest_tree):
     rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
     # Identical default runs share a render; every field oracle stays explicit.
     assert_no_placeholders(rendered)
-    assert "reg.internal:5000/qdrant-pdf-rag-ingest:" in rendered
+    assert "reg.internal:5000/rosetta-ingest:" in rendered
     assert "claimName: my-manuals-pvc" in rendered
     assert 'value: "4"' in rendered or "value: 4" in rendered
     assert 'value: "http://vllm:8000/v1"' in rendered
@@ -124,7 +124,7 @@ def test_ingest_dryrun_renders_clean_manifest(ingest_tree):
     assert '"--retire-doc"' not in rendered
     assert re.search(r'(?m)^\s*value: "false"$', rendered)
     assert 'value: "http://openobserve:5080/api/default"' in rendered
-    assert "value: mainframe-rag-ingest" in rendered
+    assert "value: rosetta-ingest" in rendered
     assert "imagePullSecrets: []" in rendered
     assert "name: custom-registry-secret" not in rendered
     # Qdrant writer key plus the OpenObserve OTLP auth header (bundled backend).
@@ -781,7 +781,7 @@ def test_ingest_qdrant_readonly_key_fails_closed(ingest_tree, copresent):
     """Ingest owns corpus mutation: a render wiring the read-only key must stop
     the run, and a co-present read-only key must not hide behind api-key."""
     tmp_path, _ = ingest_tree
-    stub = (tmp_path / "charts/mainframe-rag/templates/ingest-job.yaml")
+    stub = (tmp_path / "charts/rosetta/templates/ingest-job.yaml")
     text = stub.read_text()
     if not copresent:
         stub.write_text("\n".join(
@@ -866,9 +866,9 @@ def test_ingest_retire_docs_preserves_interior_spaces_in_product_label(ingest_tr
     the args validate against retirement planning."""
     import yaml
 
-    from mainframe_rag.ingest.identity import source_rev_key
-    from mainframe_rag.ingest.inventory import InventoryRecord
-    from mainframe_rag.ingest.publish import plan_approved_removals
+    from rosetta.ingest.identity import source_rev_key
+    from rosetta.ingest.inventory import InventoryRecord
+    from rosetta.ingest.publish import plan_approved_removals
 
     rev = source_rev_key("IBM", "z/OS communications server", "3.1", "a" * 64)
     assert "z/os communications server" in rev
@@ -913,6 +913,9 @@ def test_ingest_retire_docs_preserves_interior_spaces_in_product_label(ingest_tr
     assert plan["SA22-0000-00"]["whole"] is True
 
 
+PEERS = "http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333"
+
+
 def test_ingest_collection_policy_absent_fails_closed(ingest_tree):
     """No preset and no explicit selection: refuse before rendering, never a silent 1/1/1 downgrade."""
     r = _run_ingest(ingest_tree, policy=None)
@@ -925,7 +928,8 @@ def test_ingest_collection_policy_preset_supplies_production_tuple(ingest_tree):
     """The checked-in preset is the lowest-precedence default: an unset
     operator selection renders the production 6/3/2 tuple."""
     _copy_collection_preset(ingest_tree)
-    r = _run_ingest(ingest_tree, policy=None)
+    # A distributed policy needs its direct peers (refused without; see below).
+    r = _run_ingest(ingest_tree, ("QDRANT_PEER_URLS", PEERS), policy=None)
     assert r.returncode == 0, r.stderr
     rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
     assert re.search(r'(?m)^\s*- name: QDRANT_SHARD_NUMBER\n\s*value: "6"$', rendered)
@@ -942,14 +946,14 @@ def test_ingest_collection_policy_precedence_caller_over_file_over_preset(ingest
         "QDRANT_REPLICATION_FACTOR=2\n"
         "QDRANT_WRITE_CONSISTENCY_FACTOR=1\n"
     )
-    r = _run_ingest(ingest_tree, ('AIRGAP_ENV', str(env_file)), policy=None)
+    r = _run_ingest(ingest_tree, ('AIRGAP_ENV', str(env_file)), ("QDRANT_PEER_URLS", PEERS), policy=None)
     assert r.returncode == 0, r.stderr
     rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
     assert re.search(r'(?m)^\s*- name: QDRANT_SHARD_NUMBER\n\s*value: "2"$', rendered)
     assert re.search(r'(?m)^\s*- name: QDRANT_REPLICATION_FACTOR\n\s*value: "2"$', rendered)
     assert re.search('(?m)^\\s*- name: QDRANT_WRITE_CONSISTENCY_FACTOR\\n\\s*value: "1"$', rendered)
     # An explicit caller selection beats both the file and the preset.
-    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(env_file)), policy=("6", "3", "2"))
+    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(env_file)), ("QDRANT_PEER_URLS", PEERS), policy=("6", "3", "2"))
     assert r.returncode == 0, r.stderr
     rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
     assert re.search(r'(?m)^\s*- name: QDRANT_SHARD_NUMBER\n\s*value: "6"$', rendered)
@@ -1061,10 +1065,15 @@ def test_ingest_direct_peers_roundtrip_and_precedence(ingest_tree, override, via
 
 
 def test_ingest_does_not_infer_direct_peers(ingest_tree):
+    """With 6/3/2 and no peer list the launcher infers none: it refuses before rendering
+    the Job or touching the cluster, with the same text as validation."""
     result = _run_ingest(ingest_tree, ("INGEST_ALIAS_PUBLISH", "true"), policy=("6", "3", "2"))
-    assert result.returncode == 0, result.stderr
-    rendered = (ingest_tree[0] / "dist/ingest-rendered.yaml").read_text()
-    assert "QDRANT_PEER_URLS" not in rendered_env(rendered, "ingest")
+    assert result.returncode == 1
+    assert result.stderr.strip().splitlines()[-1].startswith(
+        "FAIL: QDRANT_PEER_URLS is empty but the collection distribution policy is not 1/1/1: "
+    )
+    assert not (ingest_tree[0] / "dist/ingest-rendered.yaml").exists()
+    assert not ingest_tree[1].exists() or "apply" not in ingest_tree[1].read_text()
 
 
 @pytest.mark.parametrize("via_task", [True])
@@ -1101,7 +1110,7 @@ def test_shared_gateway_ingest_and_context_refs(ingest_tree, via_task):
 
 # ------------------------------------------------- registry image identity
 
-INGEST_REF = f"reg.internal:5000/qdrant-pdf-rag-ingest:{IMAGE_SHA}"
+INGEST_REF = f"reg.internal:5000/rosetta-ingest:{IMAGE_SHA}"
 INGEST_CONFIG = "sha256:" + "c" * 64
 INGEST_STUB_SKOPEO = r"""#!/bin/sh
 printf 'skopeo %s\n' "$*" >> "$KC_LOG"
@@ -1138,8 +1147,8 @@ def test_ingest_release_renders_job_image_by_verified_digest(ingest_tree):
     r = _run_release_ingest(ingest_tree)
     assert r.returncode == 0, r.stderr
     rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
-    assert f"image: reg.internal:5000/qdrant-pdf-rag-ingest@{digest}" in rendered
-    assert f"qdrant-pdf-rag-ingest:{IMAGE_SHA}" not in rendered.replace("value:", "")
+    assert f"image: reg.internal:5000/rosetta-ingest@{digest}" in rendered
+    assert f"rosetta-ingest:{IMAGE_SHA}" not in rendered.replace("value:", "")
 
 
 @pytest.mark.parametrize(("damage", "needle"), [
@@ -1191,7 +1200,7 @@ INGEST_SIZING = {
 def _chart_ingest_resources():
     import yaml
 
-    return yaml.safe_load((REPO / "charts/mainframe-rag/values.yaml").read_text())["ingest"]["resources"]
+    return yaml.safe_load((REPO / "charts/rosetta/values.yaml").read_text())["ingest"]["resources"]
 
 
 def test_ingest_sizing_defaults_and_keys_reach_the_rendered_job(ingest_tree):
@@ -1326,7 +1335,7 @@ def test_ingest_render_opts_out_of_the_splunk_gateway(ingest_tree):
     r = _run_ingest(ingest_tree, ("SPLUNK_GATEWAY_ENABLED", "true"), ("SPLUNK_GATEWAY_SECRET", "splunk-gw"))
     assert r.returncode == 0, r.stderr
     dist = ingest_tree[0] / "dist"
-    assert "teamTools" not in (dist / "mainframe-rag-ingest-values.yaml").read_text()
+    assert "teamTools" not in (dist / "rosetta-ingest-values.yaml").read_text()
     assert "rag-splunk-gateway" not in (dist / "ingest-rendered.yaml").read_text()
 
 
@@ -1335,7 +1344,7 @@ def test_ingest_render_opts_out_of_the_gitlab_gateway(ingest_tree):
     r = _run_ingest(ingest_tree, ("GITLAB_GATEWAY_ENABLED", "true"), ("GITLAB_GATEWAY_SECRET", "gitlab-gw"))
     assert r.returncode == 0, r.stderr
     dist = ingest_tree[0] / "dist"
-    assert "teamTools" not in (dist / "mainframe-rag-ingest-values.yaml").read_text()
+    assert "teamTools" not in (dist / "rosetta-ingest-values.yaml").read_text()
     assert "rag-gitlab-gateway" not in (dist / "ingest-rendered.yaml").read_text()
 
 
@@ -1346,7 +1355,7 @@ def test_ingest_render_opts_out_of_zos_reads(ingest_tree):
                     ("ZOS_FTP_TRANSPORT_MODE", "ftps"), ("ZOS_FTP_CA_FILE", "/nonexistent/zq-site-ca.pem"))
     assert r.returncode == 0, r.stderr
     dist = ingest_tree[0] / "dist"
-    assert "zosRead" not in (dist / "mainframe-rag-ingest-values.yaml").read_text()
+    assert "zosRead" not in (dist / "rosetta-ingest-values.yaml").read_text()
     assert "rag-mcp-ftp" not in (dist / "ingest-rendered.yaml").read_text()
 
 def test_ingest_render_opts_out_of_tool_research(ingest_tree):
@@ -1358,4 +1367,4 @@ def test_ingest_render_opts_out_of_tool_research(ingest_tree):
                         "TOOL_RESEARCH_PIPE_SECRET=tool-research-pipe\n", encoding="utf-8")
     r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(env_file)))
     assert r.returncode == 0, r.stderr
-    assert "toolResearch" not in (ingest_tree[0] / "dist" / "mainframe-rag-ingest-values.yaml").read_text()
+    assert "toolResearch" not in (ingest_tree[0] / "dist" / "rosetta-ingest-values.yaml").read_text()

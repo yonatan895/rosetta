@@ -44,7 +44,7 @@ def set_openwebui_pin(tree: Path, digest: str) -> None:
     of the production pin, keeping its license record bound to the same state."""
     path = tree / "images.txt"
     updated, count = re.subn(
-        r"^(ghcr\.io/yonatan895/qdrant-pdf-rag-openwebui:\S+)[ \t]+\S+$",
+        r"^(ghcr\.io/yonatan895/rosetta-openwebui:\S+)[ \t]+\S+$",
         lambda match: f"{match[1]} {digest}", path.read_text(), flags=re.MULTILINE,
     )
     assert count == 1
@@ -74,14 +74,14 @@ def write_stub(path: Path, content: str) -> Path:
 
 
 def copy_rule_modules(tree: Path) -> None:
-    """src/mainframe_rag's rules_version.py and its rule modules, as a release checkout has them."""
-    from mainframe_rag.ingest.rules_version import rule_module_paths
+    """src/rosetta's rules_version.py and its rule modules, as a release checkout has them."""
+    from rosetta.ingest.rules_version import rule_module_paths
 
-    pkg = REPO / "src" / "mainframe_rag"
+    pkg = REPO / "src" / "rosetta"
     for path in (pkg / "ingest" / "rules_version.py", *rule_module_paths()):
         rel = Path(path).relative_to(pkg)
-        (tree / "src" / "mainframe_rag" / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(path, tree / "src" / "mainframe_rag" / rel)
+        (tree / "src" / "rosetta" / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(path, tree / "src" / "rosetta" / rel)
 
 
 def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
@@ -89,7 +89,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
     (tmp_path / "bin").mkdir(exist_ok=True)
     (tmp_path / "scripts" / "airgap").mkdir(parents=True, exist_ok=True)
     if any(name in scripts for name in ("deploy.sh", "ingest.sh", "validate.sh", "generations.sh")):
-        shutil.copytree(REPO / "charts/mainframe-rag", tmp_path / "charts/mainframe-rag", dirs_exist_ok=True)
+        shutil.copytree(REPO / "charts/rosetta", tmp_path / "charts/rosetta", dirs_exist_ok=True)
     if "deploy.sh" in scripts or "validate.sh" in scripts:
         # legacy_layout.py: the stored-layout preflight runs from both; it holds the live
         # generation to this checkout's extraction-rules version (the rule modules).
@@ -102,9 +102,9 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         scripts = [*scripts, "model_config.py", "map_values.py", "operator_keys.py", "config_tool.py",
                    "site_eval_arms.py", "tunables.py", "release_facts.py"]
         # site_eval_arms.py loads the arms grammar and allow-list from the package, by path.
-        (tmp_path / "src" / "mainframe_rag" / "eval").mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO / "src" / "mainframe_rag" / "eval" / "site_arms.py",
-                    tmp_path / "src" / "mainframe_rag" / "eval" / "site_arms.py")
+        (tmp_path / "src" / "rosetta" / "eval").mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / "src" / "rosetta" / "eval" / "site_arms.py",
+                    tmp_path / "src" / "rosetta" / "eval" / "site_arms.py")
     if "pack.sh" in scripts:
         scripts = [*scripts, "reference_docs.py"]
     if any(name in scripts for name in ("pack.sh", "load.sh", "deploy.sh", "ingest.sh", "generations.sh")):
@@ -190,10 +190,8 @@ def copy_license_inputs(tmp_path: Path) -> None:
     )
     for relative in ("licenses/inventory.json", *notices, "scripts/license_inventory.py", "scripts/devkit_key.py",
                      "pyproject.toml", "LICENSE",
-                     "LICENSE.qdrant-skills", "NOTICE.qdrant-skills",
-                     "LICENSE.mattpocock-skills", "NOTICE.mattpocock-skills",
-                     ".agents/mattpocock-skills.sha256",
-                     "LICENSE.pstack-skills", "NOTICE.pstack-skills",
+                     "NOTICE.qdrant-skills", "NOTICE.mattpocock-skills",
+                     ".agents/mattpocock-skills.sha256", "NOTICE.pstack-skills",
                      ".agents/pstack-skills.sha256", "bm25-weights.sha256",
                      "scripts/airgap/reference-docs.json", "scripts/airgap/reference-docs-openshift.paths", *vendor):
         target = tmp_path / relative
@@ -523,7 +521,7 @@ def install_rendering_helm(tree: Path) -> None:
     helm = shutil.which('helm')
     if not helm:
         raise RuntimeError('pinned Helm is required for deployment render tests')
-    shutil.copytree(REPO / 'charts/mainframe-rag', tree / 'charts/mainframe-rag', dirs_exist_ok=True)
+    shutil.copytree(REPO / 'charts/rosetta', tree / 'charts/rosetta', dirs_exist_ok=True)
     write_stub(tree / 'bin/helm', '''#!/bin/sh
 if [ -n "${HELM_LOG:-}" ]; then printf '%s\\n' "$@" >> "$HELM_LOG"; fi
 case "$1" in
@@ -786,7 +784,7 @@ RETIRED_ENV_VALUES = {key: f"sentinel-{key.lower().replace('_', '-')}" for key i
 # An airgap.env shaped like d53595e's example after an operator filled it in:
 # every legacy key uncommented next to keys that are still current.
 D53595E_SHAPED_ENV = """\
-INTERNAL_REGISTRY=registry.example.internal/mainframe-rag
+INTERNAL_REGISTRY=registry.example.internal/rosetta
 REGISTRY_INTERNAL=sentinel-registry-internal
 NAMESPACE=mainframe-rag              # legacy alias: OPENSHIFT_NAMESPACE
 OPENSHIFT_NAMESPACE=sentinel-openshift-namespace

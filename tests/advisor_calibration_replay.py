@@ -252,7 +252,7 @@ HINTED = [
 UNHINTED = [
     ("errors-a", ERRORS, "src/", "    return {\"error\": f\"upstream failed: {exc}\"}\n"),
     ("errors-b", ERRORS, "src/", "    raise RuntimeError(response.text)\n"),
-    ("console-a", CONSOLE, "src/mainframe_rag/console/", "def extend_console_route():\n    return 1\n"),
+    ("console-a", CONSOLE, "src/rosetta/console/", "def extend_console_route():\n    return 1\n"),
     ("console-b", CONSOLE, "docs/", "Add the retry flag to the operator console as well.\n"),
     ("colab", COLAB, "scripts/", "# Run this cell in Colab before the G4 session.\n"),
     ("citation", CITATIONS, "docs/", "This follows the fix tracked in " + "issue " + "1234.\n"),

@@ -1,4 +1,4 @@
-"""Sphinx configuration for the mainframe_rag API reference.
+"""Sphinx configuration for the rosetta API reference.
 
 Docs-only: Sphinx is installed from site-src/reference/requirements.docs.lock.txt
 and never from a product lock. The package is imported from the checked-out
@@ -16,8 +16,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
-project = "mainframe_rag API reference"
-author = "mainframe-rag contributors"
+project = "rosetta API reference"
+author = "rosetta contributors"
 copyright = "Apache-2.0"
 language = "en"
 
@@ -31,7 +31,7 @@ extensions = [
 # Module stubs are generated at build time from src/, so they cannot drift.
 apidoc_modules = [
     {
-        "path": str(REPO / "src" / "mainframe_rag"),
+        "path": str(REPO / "src" / "rosetta"),
         "destination": "api",
         "exclude_patterns": ["**/__main__.py"],
         "max_depth": 2,
@@ -69,7 +69,7 @@ autodoc_mock_imports = [
 
 exclude_patterns = ["_build"]
 html_theme = "furo"
-html_title = "mainframe_rag API reference"
+html_title = "rosetta API reference"
 html_show_sourcelink = False
 
 
@@ -87,7 +87,7 @@ def _build_commit():
 _COMMIT = _build_commit()
 rst_epilog = f"""
 .. |build_commit| replace:: ``{_COMMIT[:12]}``
-.. _build_commit: https://github.com/yonatan895/qdrant-pdf-rag/tree/{_COMMIT}
+.. _build_commit: https://github.com/yonatan895/rosetta/tree/{_COMMIT}
 """
 
 # The project site's look, within Furo's own options: system font stacks, the
@@ -135,12 +135,12 @@ suppress_warnings = ["docutils"]
 
 # Missing Python cross-references only warn when nitpicky. Turn that on so a
 # broken reference to this package fails -W, and ignore targets that cannot be
-# resolved offline: everything outside mainframe_rag (no intersphinx, so the
+# resolved offline: everything outside rosetta (no intersphinx, so the
 # stdlib and mocked third-party types have no inventory) and private
 # (underscore) names that are intentionally not documented.
 nitpicky = True
 nitpick_ignore_regex = [
-    (r"py:.*", r"(?!mainframe_rag\.).*"),
+    (r"py:.*", r"(?!rosetta\.).*"),
     (r"py:.*", r".*\._.*"),
 ]
 
@@ -159,11 +159,11 @@ def _skip_mock_artifacts(app, what, name, obj, skip, options):
 
 _KNOWN_AMBIGUOUS = (
     "more than one target found for cross-reference 'type': "
-    "mainframe_rag.agent.answer_core.CoreToken.type, "
-    "mainframe_rag.agent.answer_core.CoreFinal.type",
+    "rosetta.agent.answer_core.CoreToken.type, "
+    "rosetta.agent.answer_core.CoreFinal.type",
     "more than one target found for cross-reference 'Tool': "
-    "mainframe_rag.eval.page_image_arm.Tool, "
-    "mainframe_rag.gateways.common.Tool",
+    "rosetta.eval.page_image_arm.Tool, "
+    "rosetta.gateways.common.Tool",
 )
 
 

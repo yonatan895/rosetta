@@ -2,8 +2,8 @@
 
 import pytest
 
-from mainframe_rag.ingest.ibm_pdf import parse_pdf
-from mainframe_rag.ingest.walk import walk_pdfs
+from rosetta.ingest.ibm_pdf import parse_pdf
+from rosetta.ingest.walk import walk_pdfs
 
 
 def test_extracts_ibm_metadata_title_and_toc(synthetic_pdf):
@@ -19,7 +19,7 @@ def test_extracts_ibm_metadata_title_and_toc(synthetic_pdf):
 def test_doc_id_tie_break_is_lexicographic():
     """Set order depends on PYTHONHASHSEED (spawn workers differ), so an unbroken tie would
     change doc_id between runs and churn resume."""
-    from mainframe_rag.ingest.ibm_pdf import _doc_id_from_text
+    from rosetta.ingest.ibm_pdf import _doc_id_from_text
 
     text = "Cover: GC20-0001-00  Manual: SX26-3723-06\nGC20-0001-00 again\nSX26-3723-06 again"
     assert _doc_id_from_text(text) == "GC20-0001-00"
@@ -30,7 +30,7 @@ def test_doc_id_tie_break_is_lexicographic():
 
 def test_parse_pdf_sha256_override_and_fallback(synthetic_pdf):
     """Resume skip logic keys on ParsedDoc.sha256, so the caller's digest must land verbatim."""
-    from mainframe_rag.ingest.ibm_pdf import sha256_file
+    from rosetta.ingest.ibm_pdf import sha256_file
 
     assert parse_pdf(synthetic_pdf, sha256="ab" * 32).sha256 == "ab" * 32
     assert parse_pdf(synthetic_pdf).sha256 == sha256_file(synthetic_pdf)
@@ -78,7 +78,7 @@ def test_extract_page_texts_label_tree_starting_after_page_zero(tmp_path):
     labels are absent and the document is kept."""
     import pymupdf
 
-    from mainframe_rag.ingest.run_ingest import _extract_page_texts
+    from rosetta.ingest.run_ingest import _extract_page_texts
 
     path = tmp_path / "WX10-0002-00.pdf"
     doc = pymupdf.open()
@@ -101,7 +101,7 @@ def test_extract_page_texts_decodes_hex_string_label_prefixes(tmp_path):
     else PDFDocEncoding, keeps literal prefixes and drops undecodable labels, never guessing."""
     import pymupdf
 
-    from mainframe_rag.ingest.run_ingest import _extract_page_texts
+    from rosetta.ingest.run_ingest import _extract_page_texts
 
     path = tmp_path / "WX10-0003-00.pdf"
     doc = pymupdf.open()
@@ -125,8 +125,8 @@ def test_extract_page_texts_decodes_hex_string_label_prefixes(tmp_path):
 def test_extract_page_texts_lives_in_a_hashed_rule_module():
     from pathlib import Path
 
-    from mainframe_rag.ingest import ibm_pdf, run_ingest
-    from mainframe_rag.ingest.rules_version import rule_module_paths
+    from rosetta.ingest import ibm_pdf, run_ingest
+    from rosetta.ingest.rules_version import rule_module_paths
 
     assert run_ingest._extract_page_texts is ibm_pdf._extract_page_texts
     assert Path(ibm_pdf.__file__).resolve() in {p.resolve() for p in rule_module_paths()}

@@ -34,6 +34,7 @@ INGEST_TIMEOUT=${INGEST_TIMEOUT:-3600}
 INGEST_WORK_SIZE=${INGEST_WORK_SIZE:-100Gi}   # CI-rehearsal knob; default = prod size
 # Fails closed before rendering or any cluster mutation.
 validate_collection_policy required
+refuse_policy_without_peers
 mkdir -p dist
 
 # Maintenance flags go through this validated launcher, never ad-hoc applies. One Job
@@ -68,10 +69,10 @@ echo "==> Helm: explicit ingest Job (corpus PVC: $CORPUS_PVC)"
 # only deploy fetches), the Splunk and GitLab gateways (need Open WebUI), z/OS reads (live reads need it)
 # and tool research (an answer-path mode; its dataset_read needs z/OS reads).
 OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false GITLAB_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false \
-    TOOL_RESEARCH_ENABLED=false TOOL_RESEARCH_TOOLS= map_app_values --out dist/mainframe-rag-ingest-values.yaml
-helm template mainframe-rag charts/mainframe-rag -f dist/mainframe-rag-ingest-values.yaml \
+    TOOL_RESEARCH_ENABLED=false TOOL_RESEARCH_TOOLS= map_app_values --out dist/rosetta-ingest-values.yaml
+helm template mainframe-rag charts/rosetta -f dist/rosetta-ingest-values.yaml \
     --namespace "$NAMESPACE" --show-only templates/ingest-job.yaml > dist/ingest-rendered.yaml
-helm template mainframe-rag charts/mainframe-rag -f dist/mainframe-rag-ingest-values.yaml \
+helm template mainframe-rag charts/rosetta -f dist/rosetta-ingest-values.yaml \
     --namespace "$NAMESPACE" --show-only templates/ingest-work-pvc.yaml > dist/ingest-work-rendered.yaml
 fail_on_placeholders dist/ingest-rendered.yaml ingest
 # CI-rehearsal knob (never set in the air gap): client-side strategic-merge patch of the

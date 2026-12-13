@@ -28,11 +28,11 @@ from scripts.qdrant_cluster import (
 )
 from scripts.verify_placement import perform_verification
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.completion import completion_collection_for, publish_lock_path
-from mainframe_rag.ingest.publish import verify_staging_distribution, verify_staging_placement
-from mainframe_rag.ingest.qdrant_io import collection_vector_configs
-from mainframe_rag.ingest.run_ingest import _placement_clients
+from rosetta.config import Settings
+from rosetta.ingest.completion import completion_collection_for, publish_lock_path
+from rosetta.ingest.publish import verify_staging_distribution, verify_staging_placement
+from rosetta.ingest.qdrant_io import collection_vector_configs
+from rosetta.ingest.run_ingest import _placement_clients
 from tests import test_airgap_ingest_sh as ingest_shell
 from tests.helpers_airgap import rendered_env
 
@@ -545,6 +545,22 @@ def test_operator_job_peers_reach_real_placement_gate(cluster, seeded_pair, inge
                 ingest_tree, ("QDRANT_PEER_URLS", raw),
                 ("INGEST_ALIAS_PUBLISH", "true"), policy=("6", "3", "2"),
             )
+            if outcome == "missing":
+                # The launcher refuses an empty list before rendering; the gate, given the
+                # same input directly, still refuses it.
+                assert result.returncode == 1
+                assert "FAIL: QDRANT_PEER_URLS is empty" in result.stderr
+                settings = _settings(
+                    cluster.urls[0], seeded_pair.corpus, qdrant_peer_urls="",
+                    qdrant_shard_number=6, qdrant_replication_factor=3,
+                    qdrant_write_consistency_factor=2, qdrant_ingest_timeout_s=2,
+                )
+                with (
+                    pytest.raises(RuntimeError, match="no direct Qdrant peer endpoints"),
+                    _placement_clients(settings, main_client),
+                ):
+                    pytest.fail("missing peers must refuse")
+                continue
             assert result.returncode == 0, result.stderr
             rendered = (ingest_tree[0] / "dist/ingest-rendered.yaml").read_text()
             job_env = rendered_env(rendered, "ingest")
@@ -556,13 +572,6 @@ def test_operator_job_peers_reach_real_placement_gate(cluster, seeded_pair, inge
                 qdrant_write_consistency_factor=int(job_env["QDRANT_WRITE_CONSISTENCY_FACTOR"]),
                 qdrant_ingest_timeout_s=2,
             )
-            if outcome == "missing":
-                with (
-                    pytest.raises(RuntimeError, match="no direct Qdrant peer endpoints"),
-                    _placement_clients(settings, main_client),
-                ):
-                    pytest.fail("missing peers must refuse")
-                continue
             with _placement_clients(settings, main_client) as clients:
                 if outcome == "healthy":
                     assert job_env["QDRANT_PEER_URLS"] == healthy
@@ -583,7 +592,7 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
     import signal
     import sys
 
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest.publish import publish_state_path
     from tests.helpers_airgap import rendered_container
     from tests.helpers_publication_lifecycle import REPLACEMENT, TEXTS, _records, _write_source
 
@@ -606,7 +615,9 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
 
     launched = 0
 
-    def run_job(peers):
+    def run_job(peers, job_peers=None):
+        """Launch through the operator launcher with `peers`; `job_peers` replaces the
+        rendered list in the Job's environment (an input the launcher itself refuses)."""
         nonlocal launched
         result = ingest_shell._run_ingest(
             ingest_tree, ("QDRANT_PEER_URLS", peers), ("INGEST_ALIAS_PUBLISH", "true"),
@@ -627,7 +638,7 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
         entrypoint_line = next(line for line in (REPO / "images/Containerfile.ingest").read_text().splitlines()
                                if line.startswith("ENTRYPOINT "))
         entrypoint = json.loads(entrypoint_line.removeprefix("ENTRYPOINT "))
-        assert entrypoint == ["python3", "-m", "mainframe_rag.ingest.run_ingest"]
+        assert entrypoint == ["python3", "-m", "rosetta.ingest.run_ingest"]
         args = [str(corpus) if arg == "/corpus" else str(progress)
                 if arg == "/work/inventory.jsonl" else arg for arg in container["args"]]
         # Lab adaptations only; peer/policy inputs stay exactly as the operator launcher emitted.
@@ -636,6 +647,8 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
         env.update({key: value for key, value in job_env.items() if isinstance(value, str)})
         env.update(QDRANT_URL=cluster.urls[0], EMBED_MODE="hash", ALLOW_HASH_MODE="true",
                    INGEST_PARSE_TMP_DIR=str(tmp_path / "work" / "parse-tmp"))
+        if job_peers is not None:
+            env["QDRANT_PEER_URLS"] = job_peers
         env["PYTHONPATH"] = str(REPO / "src")
         launched += 1
         log = tmp_path / f"ingest-{launched}.log"
@@ -656,18 +669,29 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
     try:
         state_path = publish_state_path(progress, alias)
         recorded = None
+        healthy = " " + ",\n\t".join(cluster.urls) + " "
         if refuse_first:
-            # Missing peers cannot be repaired by replica counts or the healthy server.
-            refused = run_job("")
+            # Missing peers: the launcher refuses an empty list before rendering, and the
+            # Job given none refuses before it reads the corpus, so nothing is staged.
+            launcher = ingest_shell._run_ingest(
+                ingest_tree, ("QDRANT_PEER_URLS", ""), ("INGEST_ALIAS_PUBLISH", "true"),
+                policy=("6", "3", "2"), runner=task_runner,
+            )
+            assert launcher.returncode != 0
+            assert "FAIL: QDRANT_PEER_URLS is empty" in launcher.stderr
+            collections_before = sorted(c.name for c in clients[0].get_collections().collections)
+            refused = run_job(healthy, job_peers="")
             assert refused.returncode != 0
-            assert "no direct Qdrant peer endpoints" in refused.stdout
+            assert "ingest refuses to start" in refused.stdout
+            assert "Nothing was parsed, embedded or written." in refused.stdout
+            assert sorted(c.name for c in clients[0].get_collections().collections) == collections_before
+            assert not state_path.exists()
             assert not any(a.alias_name == alias for a in clients[0].get_aliases().aliases)
-            recorded = json.loads(state_path.read_text())["staging"]
+            # A peer list that cannot certify placement refuses only at the gate, keeping its build.
             duplicate = run_job(",".join([cluster.urls[0]] * 3))
             assert duplicate.returncode != 0
             assert not any(a.alias_name == alias for a in clients[0].get_aliases().aliases)
-            assert json.loads(state_path.read_text())["staging"] == recorded
-        healthy = " " + ",\n\t".join(cluster.urls) + " "
+            recorded = json.loads(state_path.read_text())["staging"]
         published = run_job(healthy)
         assert published.returncode == 0, published.stdout + published.stderr
         actual = next(a.collection_name for a in clients[0].get_aliases().aliases if a.alias_name == alias)
@@ -747,8 +771,8 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
 
 def _as_generation(client: QdrantClient, pair: SeededPair, logical: str, build_id: str, finished_at: float) -> None:
     """Bind a seeded pair as a published build of `logical` (schema-1 receipt, marker, aliases)."""
-    from mainframe_rag.ingest.build import build_aliases
-    from mainframe_rag.ingest.publish import publication_metadata_point_id
+    from rosetta.ingest.build import build_aliases
+    from rosetta.ingest.publish import publication_metadata_point_id
     from tests.test_ingest_generations import _marker
 
     receipt = {
@@ -775,7 +799,7 @@ def test_snapshot_disposal_lists_and_deletes_per_peer_and_refuses_a_missing_peer
     # Snapshots are node-local: a delete goes through the peer that stores it.
     import json
 
-    from mainframe_rag.ingest import generations
+    from rosetta.ingest import generations
 
     suffix = uuid.uuid4().hex[:8]
     logical = f"ha_gen_{suffix}"
@@ -868,9 +892,9 @@ def test_snapshot_disposal_lists_and_deletes_per_peer_and_refuses_a_missing_peer
 def _sealed_generation(client: QdrantClient, pair: SeededPair, logical: str, build_id: str,
                        finished_at: float) -> None:
     """A published schema-2 build with string ids; its receipt seal is read from the cluster."""
-    from mainframe_rag.ingest.build import build_aliases
-    from mainframe_rag.ingest.publish import publication_metadata_point_id
-    from mainframe_rag.ingest.seal import capture_content_seal
+    from rosetta.ingest.build import build_aliases
+    from rosetta.ingest.publish import publication_metadata_point_id
+    from rosetta.ingest.seal import capture_content_seal
     from tests.test_ingest_generations import _marker
 
     client.upsert(pair.corpus, points=[
@@ -902,10 +926,10 @@ def test_data_disposal_on_three_peers_deletes_every_peers_snapshots_before_the_c
     import json
     import tempfile
 
-    from mainframe_rag.ingest import generations
-    from mainframe_rag.ingest.build import build_aliases
-    from mainframe_rag.ingest.publish import verify_publication_seal
-    from mainframe_rag.ingest.retirement import tombstone_point_id
+    from rosetta.ingest import generations
+    from rosetta.ingest.build import build_aliases
+    from rosetta.ingest.publish import verify_publication_seal
+    from rosetta.ingest.retirement import tombstone_point_id
 
     suffix = uuid.uuid4().hex[:8]
     logical = f"ha_disp_{suffix}"

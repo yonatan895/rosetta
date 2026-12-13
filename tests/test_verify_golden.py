@@ -13,7 +13,7 @@ from scripts.verify_golden import (
     verify_entry,
 )
 
-from mainframe_rag.eval.datasets import GoldenEntry
+from rosetta.eval.datasets import GoldenEntry
 
 
 def _facts() -> CorpusFacts:

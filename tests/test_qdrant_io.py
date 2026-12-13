@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 from qdrant_client import models
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.qdrant_io import (
+from rosetta.config import Settings
+from rosetta.ingest.qdrant_io import (
     CollectionPolicyMismatchError,
     DimMismatchError,
     ensure_collection,
@@ -128,9 +128,9 @@ def test_ensure_collection_existing_mismatch_fails_closed_without_mutation():
 
 
 def test_upsert_chunks_payload_is_slimmed_without_embed_text():
-    from mainframe_rag.ingest.chunk import Chunk
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+    from rosetta.ingest.chunk import Chunk
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.qdrant_io import upsert_chunks
 
     class UpsertRecordingClient(RecordingClient):
         def __init__(self):
@@ -182,9 +182,9 @@ def test_every_point_stores_the_sha256_of_its_dense_embedding_input():
     """The field is the SHA-256 (64 hex) of the UTF-8 bytes the dense leg embeds: the header,
     title, heading path, the contextual prefix when one was used, and the body. The expected
     values were computed outside the code under test (printf ... | sha256sum)."""
-    from mainframe_rag.ingest.chunk import Chunk
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+    from rosetta.ingest.chunk import Chunk
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.qdrant_io import upsert_chunks
 
     class UpsertRecordingClient(RecordingClient):
         def __init__(self):
@@ -223,7 +223,7 @@ def test_every_point_stores_its_place_in_its_documents_reading_order(tmp_path):
     document, whatever its sections, pages, tables, messages or kind (PDF manual, member
     library, Markdown, plain text). The expected list is range(n), not read back from the code;
     the per-section ordinal of the chunk key is a different number and stays as it was."""
-    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+    from rosetta.ingest.qdrant_io import upsert_chunks
     from tests.helpers_generated_documents import generated_documents
 
     class UpsertRecordingClient(RecordingClient):
@@ -251,9 +251,9 @@ def test_every_point_stores_its_place_in_its_documents_reading_order(tmp_path):
 def test_a_chunk_built_outside_the_chunker_stores_no_reading_position():
     """Only make_chunks knows a chunk's place; a point without one is left to the expansion that
     needs no stored order (docs/agent.md, neighbour expansion)."""
-    from mainframe_rag.ingest.chunk import Chunk
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-    from mainframe_rag.ingest.payload import point_payload
+    from rosetta.ingest.chunk import Chunk
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.payload import point_payload
 
     parsed = ParsedDoc(path="manual.pdf", doc_id="SC14-7315-70", sha256="abc123", vendor="IBM",
                        product="z/OS", version="3.2", title="Sample Manual", page_count=10)
@@ -264,11 +264,11 @@ def test_a_chunk_built_outside_the_chunker_stores_no_reading_position():
 
 
 def test_physical_page_span_round_trips_payload_to_citation():
-    from mainframe_rag.agent.cites import valid_citations
-    from mainframe_rag.ingest.chunk import make_chunks
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-    from mainframe_rag.ingest.qdrant_io import upsert_chunks
-    from mainframe_rag.retrieve.query import _to_hit
+    from rosetta.agent.cites import valid_citations
+    from rosetta.ingest.chunk import make_chunks
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.qdrant_io import upsert_chunks
+    from rosetta.retrieve.query import _to_hit
 
     class UpsertRecordingClient(RecordingClient):
         def __init__(self):
@@ -302,10 +302,10 @@ def test_physical_page_span_round_trips_payload_to_citation():
 def test_completion_code_round_trips_ingest_to_query_filter():
     """Only this hop (chunk -> stored payload -> filter value) proves the code is transported:
     an indexed field never written to the payload matches nothing."""
-    from mainframe_rag.ingest.chunk import make_chunks
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-    from mainframe_rag.ingest.qdrant_io import upsert_chunks
-    from mainframe_rag.retrieve.filters import build_filter, parse_query, query_kind
+    from rosetta.ingest.chunk import make_chunks
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.qdrant_io import upsert_chunks
+    from rosetta.retrieve.filters import build_filter, parse_query, query_kind
 
     class UpsertRecordingClient(RecordingClient):
         def __init__(self):
@@ -391,7 +391,7 @@ def _request_bytes(batch: list[models.PointStruct]) -> int:
 
 @pytest.mark.parametrize("dim", [32, 1024, 4096])
 def test_point_estimate_bounds_the_client_request_body(dim):
-    from mainframe_rag.ingest.qdrant_io import estimate_point_bytes
+    from rosetta.ingest.qdrant_io import estimate_point_bytes
 
     points = [_worst_point(i, dim) for i in range(3)]
     for point in points:
@@ -401,7 +401,7 @@ def test_point_estimate_bounds_the_client_request_body(dim):
 
 @pytest.mark.parametrize("dim", [32, 1024, 4096])
 def test_byte_budget_batches_stay_under_budget_in_order(dim):
-    from mainframe_rag.ingest.qdrant_io import byte_bounded_batches, estimate_point_bytes
+    from rosetta.ingest.qdrant_io import byte_bounded_batches, estimate_point_bytes
 
     budget = 1024 * 1024
     points = [_worst_point(i, dim) for i in range(40)]
@@ -418,7 +418,7 @@ def test_byte_budget_batches_stay_under_budget_in_order(dim):
 def test_default_copy_budget_splits_a_4096_dim_scan_page_under_the_server_limit():
     """A 1000-point page at 4096 dimensions is ~52 MB of JSON; every request under the default
     budget stays below Qdrant's default 32 MiB limit with a margin."""
-    from mainframe_rag.ingest.qdrant_io import byte_bounded_batches, estimate_point_bytes
+    from rosetta.ingest.qdrant_io import byte_bounded_batches, estimate_point_bytes
 
     settings = _settings(dim=4096)
     assert settings.ingest_copy_request_bytes == 24 * 1024 * 1024
@@ -433,7 +433,7 @@ def test_default_copy_budget_splits_a_4096_dim_scan_page_under_the_server_limit(
 
 
 def test_a_point_over_the_copy_budget_fails_closed_before_any_batch():
-    from mainframe_rag.ingest.qdrant_io import PointTooLargeError, byte_bounded_batches
+    from rosetta.ingest.qdrant_io import PointTooLargeError, byte_bounded_batches
 
     small = _worst_point(0, 32)
     huge = models.PointStruct(id="00000000-0000-4000-8000-999999999999", vector={"dense": [0.0] * 32},
@@ -479,7 +479,7 @@ class _CopyClient:
 def test_clone_sizes_each_request_by_bytes_and_keeps_the_barrier(policy, count, trailing_empty_page):
     """1/1/1 pipelines all but the final barrier (also a single-point barrier after an empty
     trailing page); any other policy waits on every request."""
-    from mainframe_rag.ingest.qdrant_io import clone_collection
+    from rosetta.ingest.qdrant_io import clone_collection
 
     dim = 4096
     points = [
@@ -560,7 +560,7 @@ def test_the_real_client_in_local_mode_stores_and_reads_back_each_form(form):
 
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.ingest.qdrant_io import collection_vector_configs, dense_quantization_form
+    from rosetta.ingest.qdrant_io import collection_vector_configs, dense_quantization_form
 
     with closing(QdrantClient(":memory:")) as client:
         vectors, sparse = collection_vector_configs(8, form)
@@ -585,13 +585,13 @@ def _reader(quantization_config):
     models.ProductQuantization(product=models.ProductQuantizationConfig(compression=models.CompressionRatio.X16)),
 ], ids=["none", "binary", "turbo-bits2", "turbo-unset", "product"])
 def test_any_other_form_reads_as_unknown(config):
-    from mainframe_rag.ingest.qdrant_io import dense_quantization_form
+    from rosetta.ingest.qdrant_io import dense_quantization_form
 
     assert dense_quantization_form(_reader(config), "c") is None
 
 
 def test_an_unreadable_config_reads_as_unknown_and_int8_of_any_quantile_as_int8():
-    from mainframe_rag.ingest.qdrant_io import dense_quantization_form
+    from rosetta.ingest.qdrant_io import dense_quantization_form
 
     def down(_name):
         raise ConnectionError("peer down")

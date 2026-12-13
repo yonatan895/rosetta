@@ -51,7 +51,7 @@ class GitHub:
     or forwarded on cross-origin redirects. Only immutable 40-hex-SHA reads are memoized."""
 
     _API_VERSION = '2022-11-28'
-    _USER_AGENT = 'mainframe-rag-acceptance'
+    _USER_AGENT = 'rosetta-acceptance'
     _LOOPBACK = frozenset({'127.0.0.1', 'localhost'})
     _MAX_REDIRECTS = 5
     _TIMEOUT = 60

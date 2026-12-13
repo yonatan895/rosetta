@@ -16,12 +16,12 @@ import zlib
 import httpx2
 import pytest
 
-from mainframe_rag.agent import answer_core as core_mod
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.agent import images as img
-from mainframe_rag.agent.answer import HttpxLLMClient, build_chat_messages
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import ChatMessage, ChatResult, TokenUsage
+from rosetta.agent import answer_core as core_mod
+from rosetta.agent import app as app_mod
+from rosetta.agent import images as img
+from rosetta.agent.answer import HttpxLLMClient, build_chat_messages
+from rosetta.config import Settings
+from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from tests.helpers_agent_local import agent_client, agent_hit, answer_frames
 
 _FIXED_422 = {"code": "invalid_request", "message": "request body failed validation"}

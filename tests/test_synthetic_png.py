@@ -7,7 +7,7 @@ import zlib
 
 import pytest
 
-from mainframe_rag import synthetic_png as sp
+from rosetta import synthetic_png as sp
 
 GLYPH_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ .,:;-_/()'\"?!=+*#<>[]&%$@"
 

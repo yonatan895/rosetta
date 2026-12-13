@@ -2,8 +2,8 @@
 
 import pytest
 
-from mainframe_rag.retrieve.hebrew import DEFAULT_PREFIXES
-from mainframe_rag.retrieve.split import split_query, strip_identifiers
+from rosetta.retrieve.hebrew import DEFAULT_PREFIXES
+from rosetta.retrieve.split import split_query, strip_identifiers
 
 
 def _split(query: str) -> tuple[list[str], str]:

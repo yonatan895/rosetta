@@ -168,7 +168,7 @@ def harness(tmp_path, monkeypatch):
     (bindir / 'kubectl').chmod(0o755)
     chart = tmp_path / 'chart'
     chart.mkdir()
-    (chart / 'Chart.yaml').write_text('apiVersion: v2\nname: mainframe-rag\nversion: 0.1.0\n')
+    (chart / 'Chart.yaml').write_text('apiVersion: v2\nname: rosetta\nversion: 0.1.0\n')
     values_a = tmp_path / 'values-a.yaml'
     values_a.write_text('replicaCount: 1\n')
     values_b = tmp_path / 'values-b.yaml'
@@ -397,7 +397,7 @@ def test_published_bundle_entry_uses_resolved_operator_values(tmp_path):
         'test "$PULL_SECRET_SRC" = rehearsal-pull\n'
         'test "$B_MARKER" = chart-lifecycle-B\n'
         'test "$1" = cli-namespace-chart\n'
-        'test "$2" = charts/mainframe-rag\n'
+        'test "$2" = charts/rosetta\n'
         'test "$3" = dist/chart-lifecycle-a.yaml\n'
         'test "$4" = dist/chart-lifecycle-b.yaml\n'
         'touch lifecycle-invoked\n'

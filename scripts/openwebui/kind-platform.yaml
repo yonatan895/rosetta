@@ -13,7 +13,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   name: routes.route.openshift.io
-  labels: {mainframe-rag/rehearsal-stand-in: route-api}
+  labels: {rosetta/rehearsal-stand-in: route-api}
 spec:
   group: route.openshift.io
   scope: Namespaced
@@ -54,7 +54,7 @@ apiVersion: admissionregistration.k8s.io/v1alpha1
 kind: MutatingAdmissionPolicy
 metadata:
   name: rehearsal-restricted-v2-uid
-  labels: {mainframe-rag/rehearsal-stand-in: restricted-v2}
+  labels: {rosetta/rehearsal-stand-in: restricted-v2}
 spec:
   matchConstraints:
     resourceRules:
@@ -77,7 +77,7 @@ apiVersion: admissionregistration.k8s.io/v1alpha1
 kind: MutatingAdmissionPolicyBinding
 metadata:
   name: rehearsal-restricted-v2-uid
-  labels: {mainframe-rag/rehearsal-stand-in: restricted-v2}
+  labels: {rosetta/rehearsal-stand-in: restricted-v2}
 spec:
   policyName: rehearsal-restricted-v2-uid
   matchResources:

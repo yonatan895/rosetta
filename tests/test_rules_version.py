@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.ingest.inventory import InventoryRecord, should_skip
-from mainframe_rag.ingest.qdrant_io import upsert_chunks
-from mainframe_rag.ingest.rules_version import (
+from rosetta.ingest.inventory import InventoryRecord, should_skip
+from rosetta.ingest.qdrant_io import upsert_chunks
+from rosetta.ingest.rules_version import (
     extraction_rules_version,
     hash_rule_files,
     rule_module_paths,
@@ -28,7 +28,7 @@ def test_version_is_stable_and_covers_all_payload_producers() -> None:
     }
 
 
-RULES_VERSION_PIN = "17597786be351579"
+RULES_VERSION_PIN = "2a23a63d451c74ed"
 
 
 def test_rules_version_changes_only_deliberately() -> None:
@@ -44,10 +44,10 @@ def _package_imports(path) -> set[str]:
 
     found: set[str] = set()
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("mainframe_rag"):
+        if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("rosetta"):
             found.add(node.module)
         elif isinstance(node, ast.Import):
-            found.update(a.name for a in node.names if a.name.startswith("mainframe_rag"))
+            found.update(a.name for a in node.names if a.name.startswith("rosetta"))
     return found
 
 
@@ -69,8 +69,8 @@ def test_stored_payload_is_owned_by_a_rule_module(monkeypatch) -> None:
     import inspect
     from types import SimpleNamespace
 
-    from mainframe_rag.ingest import context, payload
-    from mainframe_rag.ingest.payload import normalize_context, point_payload
+    from rosetta.ingest import context, payload
+    from rosetta.ingest.payload import normalize_context, point_payload
 
     hashed = {p.resolve() for p in rule_module_paths()}
     assert Path(inspect.getfile(point_payload)).resolve() in hashed
@@ -85,7 +85,7 @@ def test_stored_payload_is_owned_by_a_rule_module(monkeypatch) -> None:
     wrapper.body = wrapper.body[1:]  # the docstring is free text
     delegation = ast.parse(
         "def normalize_context(text: str, max_chars: int) -> str:\n"
-        "    from mainframe_rag.ingest import payload\n"
+        "    from rosetta.ingest import payload\n"
         "    return payload.normalize_context(text, max_chars)\n"
     ).body[0]
     assert ast.dump(wrapper) == ast.dump(delegation)
@@ -100,7 +100,7 @@ def test_stored_payload_is_owned_by_a_rule_module(monkeypatch) -> None:
     reply = SimpleNamespace(raise_for_status=lambda: None,
                             json=lambda: {"choices": [{"message": {"content": " via  client "}}]})
     http = SimpleNamespace(post=lambda *a, **k: reply)
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     settings = Settings(_env_file=None, context_llm_base_url="http://ctx.internal/v1", context_llm_model="m")
     llm = context.ContextLLMClient(settings, client=http)
@@ -131,7 +131,7 @@ def test_the_embedded_string_is_owned_by_a_rule_module_and_unchanged_by_the_move
     and with or without a context, is byte-identical to the recipe as it was."""
     import inspect
 
-    from mainframe_rag.ingest import embed, embed_text
+    from rosetta.ingest import embed, embed_text
     from tests.helpers_generated_documents import generated_documents
 
     hashed = {p.resolve() for p in rule_module_paths()}
@@ -200,7 +200,7 @@ def test_should_skip_treats_latest_skipped_like_upserted() -> None:
 def _upsert_one(contexts=None):
     from types import SimpleNamespace
 
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.ibm_pdf import ParsedDoc
 
     class FakeClient:
         def __init__(self) -> None:
@@ -214,7 +214,7 @@ def _upsert_one(contexts=None):
         path=Path("x.pdf"), sha256="a" * 64, doc_id="SA22-0000-00", title="t",
         product="p", version="1", vendor="v", page_count=1,
     )
-    from mainframe_rag.ingest.chunk import Chunk
+    from rosetta.ingest.chunk import Chunk
 
     chunk = Chunk(
         chunk_id="c1", doc_id="SA22-0000-00", heading_path="h",
@@ -228,14 +228,14 @@ def _upsert_one(contexts=None):
 
 
 def _settings():
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     return Settings(_env_file=None)
 
 
 def _walked_source_rev(path) -> str:
-    from mainframe_rag.ingest.ibm_pdf import parse_pdf
-    from mainframe_rag.ingest.identity import source_rev_key
+    from rosetta.ingest.ibm_pdf import parse_pdf
+    from rosetta.ingest.identity import source_rev_key
 
     parsed = parse_pdf(path)
     return source_rev_key(parsed.vendor, parsed.product, parsed.version, parsed.sha256)
@@ -258,16 +258,16 @@ def _seed_stale_doc(fake, collection, doc_id, sha, rules_v, source_rev, n=3):
 
 
 def _main_collection():
-    from mainframe_rag.config import Settings as _Settings
+    from rosetta.config import Settings as _Settings
 
     return _Settings(_env_file=None).qdrant_collection
 
 
 def _seed_current_manifest(fake) -> None:
     """Without a current manifest the preflight refuses before the rules gate is reached."""
-    from mainframe_rag.config import Settings as _Settings
-    from mainframe_rag.ingest.completion import completion_collection_name
-    from mainframe_rag.ingest.representation import write_manifest
+    from rosetta.config import Settings as _Settings
+    from rosetta.ingest.completion import completion_collection_name
+    from rosetta.ingest.representation import write_manifest
 
     settings = _Settings(_env_file=None, embed_mode="hash")
     write_manifest(
@@ -275,8 +275,8 @@ def _seed_current_manifest(fake) -> None:
         extraction_rules_version(),
     )
 def test_reingest_flag_reextracts_matching_sha(tmp_path, synthetic_pdf, monkeypatch, capsys):
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.ibm_pdf import sha256_file
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.ibm_pdf import sha256_file
     from tests.test_run_ingest import _FakeQdrant
 
     monkeypatch.setenv("EMBED_MODE", "hash")
@@ -300,8 +300,8 @@ def test_reingest_flag_reextracts_matching_sha(tmp_path, synthetic_pdf, monkeypa
 
 
 def test_manifest_records_rules_version(tmp_path, monkeypatch) -> None:
-    from mainframe_rag.config import Settings
-    from mainframe_rag.manifest import write_run_manifest
+    from rosetta.config import Settings
+    from rosetta.manifest import write_run_manifest
 
     monkeypatch.chdir(tmp_path)
     manifest = write_run_manifest(
@@ -314,8 +314,8 @@ def test_manifest_records_rules_version(tmp_path, monkeypatch) -> None:
 
 
 def test_qdrant_skip_gates_on_rules_version(tmp_path, synthetic_pdf, monkeypatch, capsys) -> None:
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.ibm_pdf import sha256_file
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.ibm_pdf import sha256_file
     from tests.test_run_ingest import _FakeQdrant
 
     monkeypatch.setenv("EMBED_MODE", "hash")

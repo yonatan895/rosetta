@@ -43,7 +43,7 @@ esac
     die "GATEWAY_PROBE_MAX_TOKENS must be an integer from 1 to 4096"
 
 echo "================================================================================"
-echo "          MAINFRAME RAG — AIR-GAP PROMOTION PIPELINE ORCHESTRATOR"
+echo "          ROSETTA — AIR-GAP PROMOTION PIPELINE ORCHESTRATOR"
 echo "================================================================================"
 echo "Mode: $([ "${AIRGAP_DRYRUN:-0}" = "1" ] && echo "DRY-RUN (simulation)" || echo "LIVE PRODUCTION")"
 echo ""

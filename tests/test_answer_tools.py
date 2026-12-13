@@ -27,8 +27,8 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import ValidationError
 
-from mainframe_rag import config
-from mainframe_rag.agent import (
+from rosetta import config
+from rosetta.agent import (
     answer_research,
     answer_select,
     answer_tools,
@@ -38,18 +38,18 @@ from mainframe_rag.agent import (
     splunk_gateway,
     splunk_tool,
 )
-from mainframe_rag.agent.answer import build_chat_messages
-from mainframe_rag.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, SearchPlan
-from mainframe_rag.agent.core_ports import RetrievalResult
-from mainframe_rag.agent.images import ImageRead, TurnImages
-from mainframe_rag.agent.live_state import ZosObservation
-from mainframe_rag.agent.prompt_frames import neutralize_frames
-from mainframe_rag.agent.user_message import conservative_tokens, derive_retrieval_query
-from mainframe_rag.config import Settings
-from mainframe_rag.gateways import gitlab as gitlab_gw
-from mainframe_rag.gateways import splunk as splunk_gw
-from mainframe_rag.ports import ChatMessage, ChatResult
-from mainframe_rag.retrieve.query import NeighbourHit, SearchHit
+from rosetta.agent.answer import build_chat_messages
+from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, SearchPlan
+from rosetta.agent.core_ports import RetrievalResult
+from rosetta.agent.images import ImageRead, TurnImages
+from rosetta.agent.live_state import ZosObservation
+from rosetta.agent.prompt_frames import neutralize_frames
+from rosetta.agent.user_message import conservative_tokens, derive_retrieval_query
+from rosetta.config import Settings
+from rosetta.gateways import gitlab as gitlab_gw
+from rosetta.gateways import splunk as splunk_gw
+from rosetta.ports import ChatMessage, ChatResult
+from rosetta.retrieve.query import NeighbourHit, SearchHit
 from tests.fake_splunk_mcp import FakeSplunkMcp, _rows
 from tests.test_gateway_gitlab import FakeGitLab
 from tests.test_gateway_gitlab import _config_doc as _gitlab_config_doc
@@ -272,7 +272,7 @@ def test_a_tool_the_operator_did_not_list_is_refused_even_when_the_table_holds_i
 
 
 def test_the_grammar_has_one_owner_and_the_agent_client_allowlist_is_not_the_catalogue():
-    from mainframe_rag.agent import zowe_mcp
+    from rosetta.agent import zowe_mcp
 
     assert live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00)")
     assert not live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00) ")
@@ -982,9 +982,9 @@ def test_observations_share_one_window_share_in_acquisition_order():
 
 async def test_a_tool_turn_bypasses_candidate_selection_and_never_runs_research_mode():
     """ADR-0017 D1: the stage runs instead of candidate selection, with a fixed reason."""
-    from mainframe_rag.agent import answer_core
-    from mainframe_rag.agent.answer_core import AnswerCoreInput, SearchPlan
-    from mainframe_rag.agent.core_ports import RetrievalResult
+    from rosetta.agent import answer_core
+    from rosetta.agent.answer_core import AnswerCoreInput, SearchPlan
+    from rosetta.agent.core_ports import RetrievalResult
 
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
@@ -1030,12 +1030,12 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
     assert imported == {
         "__future__", "asyncio", "json", "logging", "re", "time", "collections.abc",
         "dataclasses", "types", "typing", "opentelemetry", "opentelemetry.trace",
-        "mainframe_rag.agent.answer", "mainframe_rag.agent.answer_research",
-        "mainframe_rag.agent.answer_core", "mainframe_rag.agent.core_ports",
-        "mainframe_rag.agent.live_state", "mainframe_rag.agent.prompt_frames",
-        "mainframe_rag.agent.splunk_tool", "mainframe_rag.agent.gitlab_tool",
-        "mainframe_rag.config", "mainframe_rag.logs", "mainframe_rag.ports",
-        "mainframe_rag.retrieve.query", "mainframe_rag.retrieve.screen", "mainframe_rag.tracing",
+        "rosetta.agent.answer", "rosetta.agent.answer_research",
+        "rosetta.agent.answer_core", "rosetta.agent.core_ports",
+        "rosetta.agent.live_state", "rosetta.agent.prompt_frames",
+        "rosetta.agent.splunk_tool", "rosetta.agent.gitlab_tool",
+        "rosetta.config", "rosetta.logs", "rosetta.ports",
+        "rosetta.retrieve.query", "rosetta.retrieve.screen", "rosetta.tracing",
     }  # no bridge, gateway, HTTP client, importlib or entry-point loading
     loops = [n for n in ast.walk(tree) if isinstance(n, (ast.While, ast.AsyncFor))]
     assert len(loops) == 1
@@ -2527,7 +2527,7 @@ async def test_every_template_the_gateway_accepts_at_its_bounds_is_offered_by_th
     """Kills: the agent's copy of a bound (template count, parameters, enum values, description
     lengths, window, rows, lag, integer range) narrower than the gateway's, which would leave a
     template the gateway accepted silently not offered."""
-    from mainframe_rag.gateways import splunk as gw
+    from rosetta.gateways import splunk as gw
 
     values = [f"V{n:02d}" for n in range(gw.AGENT_MAX_ENUM_VALUES)]
 
@@ -3180,7 +3180,7 @@ def _list_ask(library: object, **extra: object) -> str:
 def _bridge_listing(args: dict, rows: list[str], *, prefix_pattern: str = "*") -> tuple[dict, list[str]]:
     """One member_list call through the real bridge's request handler over the scripted FTP
     session: (the JSON-RPC result, the FTP commands it sent)."""
-    from mainframe_rag.mcp import server
+    from rosetta.mcp import server
     from tests.test_mcp_ftp_bridge import FakeFTP
     from tests.test_mcp_ftp_bridge import _config as bridge_config
 
@@ -3239,8 +3239,8 @@ def test_any_other_listing_action_is_refused_before_any_call(args: dict):
 
 
 def test_the_agents_row_form_is_the_bridges_and_its_cut_line_the_bridges_words():
-    from mainframe_rag.mcp import bridge
-    from mainframe_rag.mcp.directory import MemberListing, MemberRow
+    from rosetta.mcp import bridge
+    from rosetta.mcp.directory import MemberListing, MemberRow
 
     assert live_state.LISTING_NOT_SHOWN_LINE == bridge.LISTING_NOT_SHOWN_LINE
     rows = (MemberRow("IEASYS03", "2026/12/01 10:15", 120), MemberRow("A", "2026/12/01 08:00", None),

@@ -91,13 +91,13 @@ class ContextCheckTests(TestCase):
         self.assertTrue(any('context-map: expected one start/end marker pair' in e for e in check(self.root)[0]))
 
     def test_template_canonical_url_valid(self):
-        canonical = "https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/owner.md#contract"
+        canonical = "https://github.com/yonatan895/rosetta/blob/main/docs/owner.md#contract"
         (self.root/".github/pull_request_template.md").write_text(f'[Owner]({canonical})')
         (self.root/".github/ISSUE_TEMPLATE/task.yml").write_text(f'[Owner]({canonical})')
         self.assertEqual(check(self.root)[0], [])
 
     def test_template_canonical_missing_file_and_anchor(self):
-        base = "https://github.com/yonatan895/qdrant-pdf-rag/blob/main/"
+        base = "https://github.com/yonatan895/rosetta/blob/main/"
         (self.root/".github/pull_request_template.md").write_text(f'[Missing]({base}missing.md)')
         self.assertTrue(any("broken canonical reference" in e for e in check(self.root)[0]))
         (self.root/".github/pull_request_template.md").write_text(
@@ -110,7 +110,7 @@ class ContextCheckTests(TestCase):
         (self.root/".github/pull_request_template.md").write_text('[Owner](../docs/owner.md#contract)')
         errors = check(self.root)[0]
         self.assertTrue(any("template links must use canonical" in e for e in errors))
-        evil = "https://github.com/yonatan895/qdrant-pdf-rag/blob/main/../outside.md"
+        evil = "https://github.com/yonatan895/rosetta/blob/main/../outside.md"
         (self.root/".github/pull_request_template.md").write_text(f'[Evil]({evil})')
         self.assertTrue(any("stay inside" in e for e in check(self.root)[0]))
         # External links in templates are skipped, without network.
@@ -126,17 +126,17 @@ class ContextCheckTests(TestCase):
 
     def test_template_repository_urls_require_expected_host_repo_ref_and_scheme(self):
         for target in (
-            'https://example.org/yonatan895/qdrant-pdf-rag/blob/main/docs/owner.md#contract',
+            'https://example.org/yonatan895/rosetta/blob/main/docs/owner.md#contract',
             'https://github.com/yonatan895/other/blob/main/docs/owner.md#contract',
-            'https://github.com/yonatan895/qdrant-pdf-rag/blob/other/docs/owner.md#contract',
-            'http://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/owner.md#contract',
-            'https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/owner.md?raw=1#contract',
+            'https://github.com/yonatan895/rosetta/blob/other/docs/owner.md#contract',
+            'http://github.com/yonatan895/rosetta/blob/main/docs/owner.md#contract',
+            'https://github.com/yonatan895/rosetta/blob/main/docs/owner.md?raw=1#contract',
         ):
             with self.subTest(target=target):
                 (self.root/'.github/pull_request_template.md').write_text(f'[Guide]({target})')
                 self.assertTrue(any('expected canonical repository URL' in e for e in check(self.root)[0]))
         (self.root/'.github/pull_request_template.md').write_text(
-            '[Empty](https://github.com/yonatan895/qdrant-pdf-rag/blob/main/)')
+            '[Empty](https://github.com/yonatan895/rosetta/blob/main/)')
         self.assertTrue(any('must name a repository-relative file' in e for e in check(self.root)[0]))
 
     def test_canonical_urls_cannot_read_outside_repository(self):
@@ -154,7 +154,7 @@ class ContextCheckTests(TestCase):
                 for target in ('docs/link.md#private', '../outside.md', '%2e%2e/outside.md'):
                     with self.subTest(target=target):
                         (self.root/'.github/pull_request_template.md').write_text(
-                            '[Guide](https://github.com/yonatan895/qdrant-pdf-rag/blob/main/'+target+')')
+                            '[Guide](https://github.com/yonatan895/rosetta/blob/main/'+target+')')
                         errors = check(self.root)[0]
                         self.assertTrue(any('stay inside' in e for e in errors))
                         self.assertFalse(any('PRIVATE-CONTENT' in e for e in errors))
@@ -215,7 +215,8 @@ class VendoredSkillsTests(TestCase):
         (self.root/".agents/qdrant-skills-provenance.md").write_text(
             f"pin `{SHA}`\n<!-- skills-allowlist:start -->\n- qdrant-sizing\n<!-- skills-allowlist:end -->\n")
         (self.root/"NOTICE.qdrant-skills").write_text(f"commit {SHA}\n")
-        (self.root/"LICENSE.qdrant-skills").write_text("Apache-2.0\n")
+        (self.root/"licenses/vendored/qdrant-skills").mkdir(parents=True)
+        (self.root/"licenses/vendored/qdrant-skills/LICENSE").write_text("Apache-2.0\n")
 
     def register(self, skill, description, name=None):
         """A Claude Code registration wrapper pointing at the entry point."""
@@ -286,14 +287,15 @@ class VendoredSkillsTests(TestCase):
     def test_pin_notice_and_license_must_agree(self):
         (self.root/"NOTICE.qdrant-skills").write_text("commit "+"b"*40+"\n")
         self.assertTrue(any("same pinned SHA" in e for e in check(self.root)[0]))
-        (self.root/"LICENSE.qdrant-skills").unlink()
-        self.assertTrue(any("LICENSE.qdrant-skills" in e for e in check(self.root)[0]))
+        (self.root/"licenses/vendored/qdrant-skills/LICENSE").unlink()
+        self.assertTrue(any("licenses/vendored/qdrant-skills/LICENSE: missing" in e for e in check(self.root)[0]))
 
     def add_engineering_provider(self, provider="mattpocock-skills", skill="tdd", pin="b" * 40):
         (self.root/f".agents/{provider}-provenance.md").write_text(
             f"pin `{pin}`\n<!-- skills-allowlist:start -->\n- {skill}\n<!-- skills-allowlist:end -->\n")
         (self.root/f"NOTICE.{provider}").write_text(f"commit {pin}\n")
-        (self.root/f"LICENSE.{provider}").write_text("MIT\n")
+        (self.root/f"licenses/vendored/{provider}").mkdir(parents=True)
+        (self.root/f"licenses/vendored/{provider}/LICENSE").write_text("MIT\n")
         wrapper = self.root/f".agents/skills/{skill}/SKILL.md"
         wrapper.parent.mkdir()
         wrapper.write_text(f"---\nname: {skill}\ndescription: Do it.\n---\n"
@@ -316,10 +318,10 @@ class VendoredSkillsTests(TestCase):
     def test_provider_pin_and_license_checks_remain_independent(self):
         self.add_engineering_provider()
         (self.root/"NOTICE.mattpocock-skills").write_text(f"commit {SHA}\n")
-        (self.root/"LICENSE.mattpocock-skills").unlink()
+        (self.root/"licenses/vendored/mattpocock-skills/LICENSE").unlink()
         errors = check(self.root)[0]
         self.assertTrue(any("mattpocock-skills" in e and "same pinned SHA" in e for e in errors))
-        self.assertTrue(any("LICENSE.mattpocock-skills" in e for e in errors))
+        self.assertTrue(any("licenses/vendored/mattpocock-skills/LICENSE: missing" in e for e in errors))
         self.assertFalse(any("NOTICE.qdrant-skills" in e for e in errors))
 
     def test_provider_allowlists_cannot_claim_the_same_skill(self):

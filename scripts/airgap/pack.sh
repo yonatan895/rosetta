@@ -73,8 +73,8 @@ if [ -z "$APP_REGISTRY" ]; then
     APP_REGISTRY="ghcr.io/${GHCR_OWNER}"
 fi
 
-INGEST_IMAGE="${APP_REGISTRY}/qdrant-pdf-rag-ingest:${IMAGE_SHA}"
-AGENT_IMAGE="${APP_REGISTRY}/qdrant-pdf-rag-agent:${IMAGE_SHA}"
+INGEST_IMAGE="${APP_REGISTRY}/rosetta-ingest:${IMAGE_SHA}"
+AGENT_IMAGE="${APP_REGISTRY}/rosetta-agent:${IMAGE_SHA}"
 
 QDRANT_REF=$(pin_from_images_txt qdrant)
 OPENOBSERVE_REF=$(pin_from_images_txt openobserve)
@@ -85,8 +85,8 @@ OTELCOL_REF=$(pin_from_images_txt opentelemetry-collector-contrib)
 # closed until the digest is recorded and packed.
 OPENWEBUI_REF=""
 OPENWEBUI_TAR=""
-if pin_recorded qdrant-pdf-rag-openwebui; then
-    OPENWEBUI_REF=$(pin_from_images_txt qdrant-pdf-rag-openwebui)
+if pin_recorded rosetta-openwebui; then
+    OPENWEBUI_REF=$(pin_from_images_txt rosetta-openwebui)
     OPENWEBUI_TAR="openwebui-image.tar"
 else
     echo "==> Open WebUI pin is sha256:PENDING: not bundled (OPENWEBUI_ENABLED stays unavailable until recorded)"
@@ -141,7 +141,7 @@ if [ -n "${AIRGAP_REFDOCS_CACHE:-}" ] && [ ! -d "$AIRGAP_REFDOCS_CACHE" ]; then
     die "AIRGAP_REFDOCS_CACHE is not a directory: $AIRGAP_REFDOCS_CACHE"
 fi
 git archive --format=tar -o "$TASK_TMP/project-docs.tar" HEAD -- README.md AGENTS.md LICENSE docs \
-    ':(glob).agents/skills/qdrant-*/**' .agents/qdrant-skills-provenance.md LICENSE.qdrant-skills NOTICE.qdrant-skills \
+    ':(glob).agents/skills/qdrant-*/**' .agents/qdrant-skills-provenance.md licenses/vendored/qdrant-skills/LICENSE NOTICE.qdrant-skills \
     || die "cannot archive the project docs of the packed commit"
 python3 -I "$REPO_ROOT/scripts/airgap/reference_docs.py" build --manifest "$REPO_ROOT/scripts/airgap/reference-docs.json" \
     --project-tar "$TASK_TMP/project-docs.tar" --cache "$REFDOCS_CACHE" ${AIRGAP_REFDOCS_CACHE:+--offline} --work "$TASK_TMP" \
@@ -362,7 +362,7 @@ cp "$REPO_ROOT/scripts/airgap/bootstrap.sh" "$DIST/bootstrap.sh"
 chmod +x "$DIST/bootstrap.sh"
 {
     echo "================================================================================"
-    echo "                   MAINFRAME RAG — AIR-GAP PACKING RECORD"
+    echo "                   ROSETTA — AIR-GAP PACKING RECORD"
     echo "================================================================================"
     echo "Commit SHA:     $IMAGE_SHA"
     echo "Build Date:     $(date -u +%Y-%m-%dT%H:%M:%SZ)"

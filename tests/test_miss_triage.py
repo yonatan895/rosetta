@@ -14,7 +14,7 @@ from scripts.answer_taxonomy import _gold_gaps
 from scripts.capture_pool import legs_to_record
 from scripts.packing_diagnostic import NOT_RETRIEVED as DIAGNOSTIC_NOT_RETRIEVED
 
-from mainframe_rag.eval import miss_triage as mt
+from rosetta.eval import miss_triage as mt
 from tests.helpers_eval_local import eval_settings
 from tests.helpers_eval_local import point as scored_point
 
@@ -358,7 +358,7 @@ def test_show_prints_the_embedded_text_to_the_console_only(monkeypatch, capsys):
 def test_real_client_entry_keeps_the_venue_rule_and_constructs_the_client(monkeypatch, capsys):
     # limits= is pinned src-wide by test_timeouts; this runs the real entry once.
     # Construction may probe the server version (a read, failing offline); nothing is written.
-    from mainframe_rag import config
+    from rosetta import config
 
     monkeypatch.delenv("VENUE", raising=False)
     monkeypatch.setattr(config, "load_settings", lambda: eval_settings(qdrant_collection="real_manuals"))

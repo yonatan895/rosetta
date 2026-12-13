@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from mainframe_rag.agent.evidence import (
+from rosetta.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_PUBLIC_FAILURES,
     AccessGrant,
@@ -30,13 +30,13 @@ from mainframe_rag.agent.evidence import (
     encode_reference,
     parse_reference,
 )
-from mainframe_rag.agent.metrics import endpoint_for_path
-from mainframe_rag.agent.serving import ServingGeneration
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.build import BuildBinding, build_aliases, decode_build_binding
-from mainframe_rag.ingest.chunk import make_chunk_id
-from mainframe_rag.ingest.publish import publication_metadata_point_id
-from mainframe_rag.ingest.retirement import decode_tombstone, tombstone_point_id
+from rosetta.agent.metrics import endpoint_for_path
+from rosetta.agent.serving import ServingGeneration
+from rosetta.config import Settings
+from rosetta.ingest.build import BuildBinding, build_aliases, decode_build_binding
+from rosetta.ingest.chunk import make_chunk_id
+from rosetta.ingest.publish import publication_metadata_point_id
+from rosetta.ingest.retirement import decode_tombstone, tombstone_point_id
 from tests.fakes import settings_kw
 from tests.helpers_agent_local import set_agent_env
 
@@ -98,7 +98,7 @@ def _control_payload(build_id: str, physical: str, catalog: list | None = None) 
                          "control": {"count": 1, "sha256": digest}},
     }
     if catalog is not None:  # schema 3 binds the catalog summary
-        from mainframe_rag.ingest.catalog import catalog_summary
+        from rosetta.ingest.catalog import catalog_summary
 
         payload.update(build_schema=3, source_catalog=catalog_summary(catalog))
     return payload
@@ -602,7 +602,7 @@ async def test_a_sources_cursor_of_a_tombstoned_build_is_unavailable(step):
 async def test_data_disposal_is_executable_only_with_a_reader_that_refuses_a_retiring_build():
     """While `build.READERS_REFUSE_TOMBSTONED_BUILDS` lets `dispose --execute` run, this reader
     must refuse a `retiring` build that still has both immutable aliases."""
-    from mainframe_rag.ingest import build
+    from rosetta.ingest import build
 
     assert build.READERS_REFUSE_TOMBSTONED_BUILDS is True
     qd, ref_a, _ = await _two_builds()
@@ -959,7 +959,7 @@ async def test_malformed_cursors_refuse_before_any_storage_contact(cursor):
 
 
 def test_cursor_roundtrip_is_canonical():
-    from mainframe_rag.agent.evidence import encode_sources_cursor, parse_sources_cursor
+    from rosetta.agent.evidence import encode_sources_cursor, parse_sources_cursor
 
     point = _catalog_id(PHYS, REV)
     token = encode_sources_cursor(BUILD_A, point)
@@ -1034,8 +1034,8 @@ def test_sources_failure_table_is_fixed_and_leaks_nothing():
 def http(monkeypatch, synthetic_pdf, servable_representation_gate):
     from fastapi.testclient import TestClient
 
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.retrieve.query import SearchHit
+    from rosetta.agent import app as app_mod
+    from rosetta.retrieve.query import SearchHit
 
     set_agent_env(monkeypatch, QDRANT_COLLECTION=LOGICAL)
 
@@ -1239,7 +1239,7 @@ def test_http_sources_bounds_and_cursor_envelopes(http):
     calls = len(http.qd.calls)
     _sources_error(_sources(http, cursor="ls1.not-a-cursor"), 400, "invalid_sources_cursor")
     assert len(http.qd.calls) == calls  # refused before any storage contact
-    from mainframe_rag.agent.evidence import encode_sources_cursor
+    from rosetta.agent.evidence import encode_sources_cursor
 
     unknown = encode_sources_cursor(BUILD_B, _catalog_id(PHYS, REV))
     _sources_error(_sources(http, cursor=unknown), 404, "sources_unavailable")

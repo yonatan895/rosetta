@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from qdrant_client import models
 
-from mainframe_rag.ingest.completion import (
+from rosetta.ingest.completion import (
     UnsupportedLegacyDataError,
     completion_collection_name,
     completion_point_id,
@@ -23,9 +23,9 @@ from mainframe_rag.ingest.completion import (
     is_revision_committed,
     read_completion,
 )
-from mainframe_rag.ingest.identity import source_rev_key
-from mainframe_rag.ingest.qdrant_io import delete_by_revision, stored_doc_revisions
-from mainframe_rag.ingest.rules_version import extraction_rules_version
+from rosetta.ingest.identity import source_rev_key
+from rosetta.ingest.qdrant_io import delete_by_revision, stored_doc_revisions
+from rosetta.ingest.rules_version import extraction_rules_version
 from tests.helpers_ingest_local import PointStore, chunks, parsed_doc, settings, vectors
 
 _settings = partial(settings, batch_size=16)
@@ -56,8 +56,8 @@ class RevisionFake(PointStore):
 
 def _upsert_one(monkeypatch, fake, parsed, chunks, settings=None,
                 src_labels="||", lineage_rev=None, ancestor=None):
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.run_ingest import _DocLocks, _upsert_one
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.run_ingest import _DocLocks, _upsert_one
 
     settings = settings or _settings()
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda s: fake)
@@ -260,7 +260,7 @@ def test_inherited_committed_sibling_is_left_alone(monkeypatch):
 def test_crash_residue_without_completion_is_swept(monkeypatch):
     """Points without a marker are residue, never a revision: a later
     refresh deletes them without lineage."""
-    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+    from rosetta.ingest.qdrant_io import upsert_chunks
 
     settings = _settings()
     fake = RevisionFake()
@@ -312,7 +312,7 @@ def _legacy_points(doc_id, sha, rules_v, n=3, tag="legacy"):
 
 
 def _sourceless_marker(settings, chunks, sha):
-    from mainframe_rag.ingest.completion import expected_digests
+    from rosetta.ingest.completion import expected_digests
 
     n, ids_d, content_d = expected_digests(chunks)
     return models.PointStruct(
@@ -376,7 +376,7 @@ def test_stored_doc_revisions_and_delete_by_revision(monkeypatch):
 
 
 def test_plan_refresh_deletes_matrix(monkeypatch):
-    from mainframe_rag.ingest.completion import plan_refresh_deletes
+    from rosetta.ingest.completion import plan_refresh_deletes
 
     settings = _settings()
     fake = RevisionFake()
@@ -394,7 +394,7 @@ def test_plan_refresh_deletes_matrix(monkeypatch):
 def test_plan_refresh_deletes_replaces_every_stored_lineage_revision(monkeypatch):
     """Lineage is a set. Every stored lineage revision other than
     the walked one is replaced; a lineage revision stored nowhere is not."""
-    from mainframe_rag.ingest.completion import plan_refresh_deletes
+    from rosetta.ingest.completion import plan_refresh_deletes
 
     settings = _settings()
     fake = RevisionFake()
@@ -410,7 +410,7 @@ def test_plan_refresh_deletes_replaces_every_stored_lineage_revision(monkeypatch
 
 
 def _record(path, sha, status, source_rev=None, doc_id="DOC"):
-    from mainframe_rag.ingest.inventory import InventoryRecord
+    from rosetta.ingest.inventory import InventoryRecord
 
     return InventoryRecord(path=path, sha256=sha, doc_id=doc_id, status=status,
                            source_rev=source_rev)
@@ -420,7 +420,7 @@ def test_lineage_covers_every_complete_revision_plus_the_latest(tmp_path):
     """A failed, empty or dry latest record does not erase the
     revisions the path's complete records stamped. Older ledger lines (no
     source_rev field) and a torn line are read as they are."""
-    from mainframe_rag.ingest.inventory import (
+    from rosetta.ingest.inventory import (
         append_record,
         complete_revision_history,
         load_inventory,
@@ -457,7 +457,7 @@ def test_lineage_covers_every_complete_revision_plus_the_latest(tmp_path):
 def test_a_path_without_a_complete_record_keeps_its_previous_lineage(tmp_path, latest):
     """With no complete record the lineage is exactly the older
     latest-record-only value, the latest record's source_rev (or none)."""
-    from mainframe_rag.ingest.inventory import (
+    from rosetta.ingest.inventory import (
         append_record,
         complete_revision_history,
         load_inventory,
@@ -479,7 +479,7 @@ def test_history_lineage_never_names_a_revision_another_path_claims(tmp_path, cl
     """Cross-path guard: one path's history never replaces a
     revision another path names or walks the same bytes for. The latest
     record's own revision keeps its latest-record-only meaning."""
-    from mainframe_rag.ingest.inventory import (
+    from rosetta.ingest.inventory import (
         append_record,
         complete_revision_history,
         load_inventory,
@@ -506,7 +506,7 @@ def test_history_lineage_never_names_a_revision_another_path_claims(tmp_path, cl
 def test_foreign_target_marker_never_certifies_a_revision(monkeypatch):
     """A marker whose target_collection is another collection must not
     certify this target's points; refresh still plans the delete."""
-    from mainframe_rag.ingest.completion import plan_refresh_deletes
+    from rosetta.ingest.completion import plan_refresh_deletes
 
     settings = _settings()
     fake = RevisionFake()
@@ -528,7 +528,7 @@ def test_triple_variant_refresh_retires_old_marker(monkeypatch):
     """Same bytes+labels under another CLI triple re-certify the same revision
     (same chunk ids) and retire the previous triple's marker, so exactly one
     marker certifies the revision at any time."""
-    from mainframe_rag.ingest.completion import source_labels
+    from rosetta.ingest.completion import source_labels
 
     settings = _settings()
     fake = RevisionFake()
@@ -555,7 +555,7 @@ def test_marker_listing_paginates_past_old_cap():
     """Marker reads paginate to exhaustion: 150 markers under one doc_id are
     all visible with a 100-point page, and a revision delete removes exactly
     its own marker."""
-    from mainframe_rag.ingest.completion import (
+    from rosetta.ingest.completion import (
         _doc_markers,
         delete_completion,
         write_completion,
@@ -604,9 +604,9 @@ def test_coexisting_revisions_filter_by_exact_product_version(monkeypatch):
     """Two editions sharing one printed form identifier are each retrievable by
     exact product/version filters, the family filter sees both, and a stored
     payload formats to a valid family citation."""
-    from mainframe_rag.agent.cites import CITATION_LINE_RE
-    from mainframe_rag.retrieve.filters import build_filter, parse_query
-    from mainframe_rag.retrieve.query import format_citation
+    from rosetta.agent.cites import CITATION_LINE_RE
+    from rosetta.retrieve.filters import build_filter, parse_query
+    from rosetta.retrieve.query import format_citation
 
     family = "SA22-7592-05"
     settings = _settings()
@@ -652,7 +652,7 @@ def test_revision_locks_serialize_same_revision_only():
     different locks and never block each other. Event-ordered — no sleeps."""
     import threading
 
-    from mainframe_rag.ingest.run_ingest import _DocLocks
+    from rosetta.ingest.run_ingest import _DocLocks
 
     locks = _DocLocks()
     held = threading.Event()
@@ -701,9 +701,9 @@ def _planned_and_published_revs(
     """Return (doc_id, source revision) the build path stores for `pdf`, read from
     its real producers, after proving publication derives the same key (retiring it
     while walked conflicts). `labels`: CLI vendor/product/version overrides."""
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.inventory import append_record
-    from mainframe_rag.ingest.payload import point_payload
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.inventory import append_record
+    from rosetta.ingest.payload import point_payload
 
     vendor, product, version = labels
     settings = _settings()
@@ -754,7 +754,7 @@ def test_retirement_check_derives_the_revision_the_build_path_stores(
     not from the code under test."""
     import shutil
 
-    from mainframe_rag.ingest.ibm_pdf import sha256_file
+    from rosetta.ingest.ibm_pdf import sha256_file
 
     rel, labels = {
         "cli_override": ("manuals/guide.pdf", ("Acme", "Widget", "1.0")),
@@ -804,9 +804,9 @@ def test_retirement_check_keys_a_pipe_labelled_walked_file_by_its_escaped_revisi
     inventory record stays untouched."""
     import shutil
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.ibm_pdf import sha256_file
-    from mainframe_rag.ingest.inventory import InventoryRecord, append_record, load_inventory
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.ibm_pdf import sha256_file
+    from rosetta.ingest.inventory import InventoryRecord, append_record, load_inventory
 
     root = tmp_path / "corpus"
     pdf = root / "IBM" / "zOS|x" / "2.5" / "guide.pdf"

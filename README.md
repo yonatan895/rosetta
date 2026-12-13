@@ -1,6 +1,6 @@
-# Mainframe RAG
+# Rosetta
 
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/yonatan895/qdrant-pdf-rag)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/yonatan895/rosetta)
 
 Citation-first expert mainframe agent: hybrid retrieval over ~100 GB of IBM-style manuals (IBM, Broadcom/CA, BMC, Precisely) on **air-gapped OpenShift**, answering operational questions with exact citations — document number, title, heading path, printed page label — plus optional JCL/REXX/operator steps from a reasoning model.
 
@@ -17,14 +17,14 @@ Models (reasoning, dense embed, reranker) are served by the **platform team's in
 |---|---|
 | `charts/qdrant-*.tgz` | Vendored Qdrant Helm chart (Apache-2.0); never `helm repo add` in the air-gap |
 | `charts/qdrant-openshift.values.yaml` | Qdrant OpenShift values: 3-replica StatefulSet, unprivileged, RWO block, ClusterIP only |
-| `charts/mainframe-rag/` | 2-replica agent Deployment, one-shot ingest Job, OpenObserve (tracing on by default); no Route reaches the agent (ADR-0018) |
-| `src/mainframe_rag/ingest/` | PDF walk, IBM-style parse, chrome strip, chunk, classify, embed, Qdrant IO |
-| `src/mainframe_rag/retrieve/` | Hybrid search (dense + BM25 prefetch, batched query, weighted RRF), query-class screen, optional cross-encoder rerank (`RERANK_ENDPOINT_ORDER`), diversification, filters |
-| `src/mainframe_rag/agent/` | Async FastAPI `/healthz` + `/livez`, `/v1/search`, `/v1/answer`, multi-turn `/v1/chat` + `/v1/chat/completions` (shared `answer_core`, optional SSE streaming), exact-evidence `GET /v1/evidence/{reference}` and `GET /v1/sources` (contract: `docs/evidence-contract.md`), opt-in `GET /metrics` |
-| `src/mainframe_rag/feedback/` | Answer-feedback store, single-writer service and agent-side client (ADR-0005); default off; the service is an optional chart StatefulSet (`FEEDBACK_ENABLED`) |
-| `src/mainframe_rag/mcp/` | Read-only Zowe live-state bridge (default off; mock backend for sim; serve via `python -m mainframe_rag.mcp`) |
-| `src/mainframe_rag/ops/` | Read-only operations CLI (`mainframe-rag-ops health, search, answer`; HTTP consumer of `/healthz`, `/v1/search`, `/v1/answer` only; contract: `docs/agent.md` Operations CLI) |
-| `src/mainframe_rag/serve/` | Local vLLM VRAM budget profiles (`LOCAL_RT_8GB`, …) + `resolve` CLI (`python -m mainframe_rag.serve resolve …`) |
+| `charts/rosetta/` | 2-replica agent Deployment, one-shot ingest Job, OpenObserve (tracing on by default); no Route reaches the agent (ADR-0018) |
+| `src/rosetta/ingest/` | PDF walk, IBM-style parse, chrome strip, chunk, classify, embed, Qdrant IO |
+| `src/rosetta/retrieve/` | Hybrid search (dense + BM25 prefetch, batched query, weighted RRF), query-class screen, optional cross-encoder rerank (`RERANK_ENDPOINT_ORDER`), diversification, filters |
+| `src/rosetta/agent/` | Async FastAPI `/healthz` + `/livez`, `/v1/search`, `/v1/answer`, multi-turn `/v1/chat` + `/v1/chat/completions` (shared `answer_core`, optional SSE streaming), exact-evidence `GET /v1/evidence/{reference}` and `GET /v1/sources` (contract: `docs/evidence-contract.md`), opt-in `GET /metrics` |
+| `src/rosetta/feedback/` | Answer-feedback store, single-writer service and agent-side client (ADR-0005); default off; the service is an optional chart StatefulSet (`FEEDBACK_ENABLED`) |
+| `src/rosetta/mcp/` | Read-only Zowe live-state bridge (default off; mock backend for sim; serve via `python -m rosetta.mcp`) |
+| `src/rosetta/ops/` | Read-only operations CLI (`rosetta-ops health, search, answer`; HTTP consumer of `/healthz`, `/v1/search`, `/v1/answer` only; contract: `docs/agent.md` Operations CLI) |
+| `src/rosetta/serve/` | Local vLLM VRAM budget profiles (`LOCAL_RT_8GB`, …) + `resolve` CLI (`python -m rosetta.serve resolve …`) |
 | `scripts/` | Benchmark suite, golden set eval, report renderer, query demo, gateway readiness probe (`probe_gateway.py`), air-gap ops |
 | `images/` | UBI Containerfiles (non-root, locked wheels installed, BM25 weights baked in) |
 | `tests/` | Unit, hygiene, regression gates, and Docker simulation integration tests |
@@ -109,7 +109,7 @@ sh scripts/tools/run-task.sh qa:sim
 sh scripts/tools/run-task.sh local:qdrant:up   # local Qdrant on 127.0.0.1:6333 (or reuse QDRANT_SIM_URL)
 QDRANT_URL=http://127.0.0.1:6333 QDRANT_COLLECTION=dev-corpus \
   EMBED_MODE=hash ALLOW_HASH_MODE=true \
-  .venv/bin/python -m mainframe_rag.ingest.run_ingest \
+  .venv/bin/python -m rosetta.ingest.run_ingest \
   --src <dir-with-pdfs> --progress /tmp/dev-corpus/inventory.jsonl --workers 2
 ```
 

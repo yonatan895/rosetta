@@ -4,8 +4,8 @@ before any Qdrant/vLLM client is built."""
 import pytest
 from fastapi.testclient import TestClient
 
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.ingest.embed import HashEmbedder
+from rosetta.agent import app as app_mod
+from rosetta.ingest.embed import HashEmbedder
 
 
 def _clean_embed_env(monkeypatch):
@@ -83,10 +83,10 @@ def _hash_env(monkeypatch):
 
 
 def test_lifespan_refuses_drifted_store(monkeypatch):
-    from mainframe_rag.agent.serving import ServingGate
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.completion import completion_collection_name
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.agent.serving import ServingGate
+    from rosetta.config import Settings
+    from rosetta.ingest.completion import completion_collection_name
+    from rosetta.ingest.rules_version import extraction_rules_version
     from tests.fakes import ServingManifestQdrant, manifest_envelope
 
     _hash_env(monkeypatch)
@@ -103,7 +103,7 @@ def test_lifespan_refuses_drifted_store(monkeypatch):
 
 
 def test_lifespan_refuses_legacy_store(monkeypatch):
-    from mainframe_rag.agent.serving import ServingGate
+    from rosetta.agent.serving import ServingGate
     from tests.fakes import ServingManifestQdrant
 
     _hash_env(monkeypatch)
@@ -115,7 +115,7 @@ def test_lifespan_refuses_legacy_store(monkeypatch):
 
 def test_lifespan_unreachable_store_warns_but_listens(monkeypatch):
     """Nothing can be served wrong from an unreadable store; /healthz stays the live signal."""
-    from mainframe_rag.agent.serving import ServingGate
+    from rosetta.agent.serving import ServingGate
     from tests.fakes import ServingManifestQdrant
 
     _hash_env(monkeypatch)

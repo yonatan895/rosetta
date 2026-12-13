@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from scripts.gap import sign_vault
 
-from mainframe_rag import probe_receipt
+from rosetta import probe_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -167,7 +167,7 @@ def test_vault_http_sign_and_pubkey_round_trip(tmp_path: Path, rsa3072_pair: tup
         def do_GET(self) -> None:
             tok = self.headers.get("X-Vault-Token")
             seen_requests.append(("GET", self.path, None, tok))
-            if tok != expected_token or self.path != "/v1/transit/keys/mfr-gap-release":
+            if tok != expected_token or self.path != "/v1/transit/keys/rosetta-gap-release":
                 self.send_response(403)
                 self.end_headers()
                 return
@@ -187,7 +187,7 @@ def test_vault_http_sign_and_pubkey_round_trip(tmp_path: Path, rsa3072_pair: tup
             length = int(self.headers.get("Content-Length", "0"))
             req_body = json.loads(self.rfile.read(length).decode("utf-8"))
             seen_requests.append(("POST", self.path, req_body, tok))
-            if tok != expected_token or self.path != "/v1/transit/sign/mfr-gap-release":
+            if tok != expected_token or self.path != "/v1/transit/sign/rosetta-gap-release":
                 self.send_response(403)
                 self.end_headers()
                 return
@@ -213,7 +213,7 @@ def test_vault_http_sign_and_pubkey_round_trip(tmp_path: Path, rsa3072_pair: tup
             vault_addr=addr,
             vault_token=expected_token,
             transit_mount="transit",
-            key_name="mfr-gap-release",
+            key_name="rosetta-gap-release",
             out_pub=exported_pub,
         )
         assert pub_info["version"] == "2"
@@ -231,7 +231,7 @@ def test_vault_http_sign_and_pubkey_round_trip(tmp_path: Path, rsa3072_pair: tup
                 vault_addr=addr,
                 vault_token=expected_token,
                 transit_mount="transit",
-                key_name="mfr-gap-release",
+                key_name="rosetta-gap-release",
                 out_sig=tmp_path / "bad.sig",
                 expected_identity="0" * 64,
             )
@@ -252,7 +252,7 @@ def test_vault_http_sign_and_pubkey_round_trip(tmp_path: Path, rsa3072_pair: tup
                 "--vault-addr",
                 addr,
                 "--key-name",
-                "mfr-gap-release",
+                "rosetta-gap-release",
                 "--expected-identity",
                 identity,
                 "--verify-pub",

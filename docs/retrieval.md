@@ -707,7 +707,7 @@ The BM25 leg reads `PROD.PAY.MASTER` as three qualifiers, so a JCL chunk holding
 holds the name. With `RETRIEVE_NAME_PHRASE_ENABLED=true` (`retrieve_name_phrase_enabled`),
 `name_phrase_filter` (`retrieve/name_phrase.py`) takes the data set names of the
 operator's question, in the ADR-0012 grammar the docs-path read uses
-(`mainframe_rag/zos_names.py`): ASCII letters folded to upper case (only ASCII, so no other
+(`rosetta/zos_names.py`): ASCII letters folded to upper case (only ASCII, so no other
 character becomes a name letter), three or more qualifiers, at most 44 characters,
 standing alone (a full stop, comma or quote ends it; `&HLQ..X` is not a name; a hyphen
 before it ends it only after a Hebrew letter, so `ב-PROD.PAY.MASTER` is read, the junction
@@ -820,7 +820,7 @@ model, embedding, rerank or score. Nothing is extracted at ingest and no graph o
 store is built: this is not the closed cross-reference graph (ROADMAP PR-20), and it reads
 only the stored chunk text that search already serves.
 
-**The name.** One data set name in the ADR-0012 grammar (`mainframe_rag/zos_names.py`: two
+**The name.** One data set name in the ADR-0012 grammar (`rosetta/zos_names.py`: two
 or more qualifiers, at most 44 characters, no member), or one member, procedure or program
 name of one to eight characters (`MVS_MEMBER`). ASCII letters are folded to upper case;
 nothing is trimmed; `NAME(MEMBER)`, a generation suffix or a second name is refused, and so
@@ -904,7 +904,7 @@ answers `MatchPhrase` without an index, which is not proven.
 
 **Entry points.** `POST /v1/where-used` on the agent while `NAME_SWEEP_ENABLED` is on
 ([agent.md](agent.md) section 1), and the read-only count check
-`python -m mainframe_rag.tools.name_sweep_count NAME [--doc-id ID] [--product P]
+`python -m rosetta.tools.name_sweep_count NAME [--doc-id ID] [--product P]
 [--version V]` in the agent pod, which needs no `NAME_SWEEP_ENABLED` and prints one JSON object
 of counts and states only (documents, members or sections, chunks, mentions, candidates, pages,
 cut, seconds; never the name or any text). Exit codes: 0 swept (complete or cut, see `cut`),

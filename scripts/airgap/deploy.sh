@@ -77,10 +77,10 @@ preflight_render dist
 describe_tunables "==> "
 rm -f dist/openobserve-rendered.yaml dist/servicemonitor-rendered.yaml
 if [ "$OTEL_BUNDLED" = "1" ]; then
-    cat dist/app-helm-render/mainframe-rag/templates/openobserve-*.yaml > dist/openobserve-rendered.yaml
+    cat dist/app-helm-render/rosetta/templates/openobserve-*.yaml > dist/openobserve-rendered.yaml
 fi
 if [ "$SERVICEMONITOR_DEPLOY" = "1" ]; then
-    cp dist/app-helm-render/mainframe-rag/templates/servicemonitor.yaml dist/servicemonitor-rendered.yaml
+    cp dist/app-helm-render/rosetta/templates/servicemonitor.yaml dist/servicemonitor-rendered.yaml
 fi
 preflight_cluster_state dist
 refuse_rules_change dist
@@ -123,8 +123,8 @@ deploy_qdrant_release() {
 with_qdrant_overrides release deploy_qdrant_release
 
 echo "==> Helm: mainframe-rag application release"
-run helm upgrade --install mainframe-rag charts/mainframe-rag \
-    --namespace "$NAMESPACE" -f dist/mainframe-rag-release-values.yaml --take-ownership --server-side=false
+run helm upgrade --install mainframe-rag charts/rosetta \
+    --namespace "$NAMESPACE" -f dist/rosetta-release-values.yaml --take-ownership --server-side=false
 [ "$OPENWEBUI_ENABLED" != "true" ] || verify_openwebui_route "${ROUTE_DESTINATION_CA_FILE:-}"
 [ "${METRICS_ENABLED:-false}" = "true" ] || echo "==> Metrics off: ServiceMonitor not deployed"
 [ "$OTEL_BUNDLED" = "1" ] || echo "==> OpenObserve not deployed (tracing off or external OTLP endpoint)"
@@ -146,7 +146,7 @@ wait_rollout() {
 
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] workloads would be checked for readiness"
-    echo "[dryrun] chart values kept at dist/mainframe-rag-release-values.yaml"
+    echo "[dryrun] chart values kept at dist/rosetta-release-values.yaml"
     echo "[dryrun] rendered manifest kept at dist/agent-rendered.yaml"
 else
     wait_rollout "statefulset/$QDRANT_RELEASE" 600

@@ -298,7 +298,7 @@ def test_pipeline_dryrun_with_the_seven_openwebui_inputs_needs_the_ca_only_to_re
 
     shutil.copy(REPO / "images.txt", pipe_tree / "images.txt")
     set_openwebui_pin(pipe_tree, "sha256:" + "b" * 64)
-    pipe = pipe_tree / "charts" / "mainframe-rag" / "files" / "openwebui" / "docs_pipe.py"
+    pipe = pipe_tree / "charts" / "rosetta" / "files" / "openwebui" / "docs_pipe.py"
     pipe.write_text("class Pipe:\n    pass\n")
     inputs = {
         "OPENWEBUI_ENABLED": "true", "OPENWEBUI_SECRET": "owui-secrets",
@@ -382,6 +382,10 @@ def test_pipeline_refuses_a_d53595e_shaped_env_before_stage_one(pipe_tree):
 # --- the Task dry-run renders the default-on Open WebUI from the
 # documented fake site inputs; the operator path keeps failing closed.
 
+# The direct peer endpoints a replicated (6/3/2 preset) run needs: validation refuses it without.
+PEERS = {"QDRANT_PEER_URLS": "http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333,http://qdrant-2.qdrant-headless:6333"}
+
+
 def _task_tree(pipe_tree):
     from tests.test_taskfile_contracts import find_task
 
@@ -424,12 +428,12 @@ def test_task_dryrun_renders_open_webui_from_the_site_fixture(pipe_tree):
     r = _run_task(pipe_tree, task, "airgap:dryrun", extra_env={"OPENWEBUI_ENABLED": "false"})
     assert r.returncode == 0, r.stdout + r.stderr
     assert "PIPELINE DRY-RUN COMPLETE: rendering passed; live acceptance NOT RUN" in r.stdout
-    fixture = yaml.safe_load((REPO / "charts/mainframe-rag/ci/openwebui-site-values.yaml").read_text())
-    values = yaml.safe_load((pipe_tree / "dist/mainframe-rag-release-values.yaml").read_text())
+    fixture = yaml.safe_load((REPO / "charts/rosetta/ci/openwebui-site-values.yaml").read_text())
+    values = yaml.safe_load((pipe_tree / "dist/rosetta-release-values.yaml").read_text())
     assert values["openwebui"]["enabled"] is True
     _subset(fixture["openwebui"], values["openwebui"])
     assert values["route"]["destinationCA"] == fixture["route"]["destinationCA"]
-    assert (REPO / "charts/mainframe-rag/ci/openwebui-route-ca.pem").read_text() == fixture["route"]["destinationCA"]
+    assert (REPO / "charts/rosetta/ci/openwebui-route-ca.pem").read_text() == fixture["route"]["destinationCA"]
     docs = [d for d in yaml.safe_load_all((pipe_tree / "dist/agent-rendered.yaml").read_text()) if d]
     kinds = {(d["kind"], d["metadata"]["name"]) for d in docs}
     assert {("Deployment", "rag-openwebui"), ("Route", "rag-openwebui")} <= kinds
@@ -444,7 +448,7 @@ def test_operator_path_without_site_inputs_still_refuses_with_the_opt_out(pipe_t
     operator = {"AIRGAP_ENV": str(empty_env), "IMAGE_SHA": IMAGE_SHA, "INTERNAL_REGISTRY": "reg.internal:5000",
                 "STORAGE_CLASS": "standard", "EMBED_MODEL": "embed-v1", "DENSE_DIM": "768",
                 "EMBED_MODEL_REVISION": "rev-1", "EMBED_BASE_URL": "http://vllm:8000/v1",
-                "HELM_LOG": str(helm_log)}
+                "HELM_LOG": str(helm_log), **PEERS}
     if stage == "preview":
         r = _run_task(pipe_tree, task, "airgap:pipeline", "AIRGAP_DRYRUN=1", extra_env=operator)
     else:
@@ -525,13 +529,13 @@ def test_release_gate_kind_recipe_runs_as_documented(pipe_tree):
     owui_state = _release_gate_owui_site_env(airgap_env.parent)
     assert "OPENWEBUI_ENABLED=false" not in airgap_env.read_text()
     # A live deploy reads the namespace service CA `$OWUI prepare` created; a dry run takes the fixture.
-    route_ca = {"ROUTE_DESTINATION_CA_FILE": str(REPO / "charts/mainframe-rag/ci/openwebui-route-ca.pem")}
+    route_ca = {"ROUTE_DESTINATION_CA_FILE": str(REPO / "charts/rosetta/ci/openwebui-route-ca.pem")}
     r = _run_task(pipe_tree, task, "airgap:pipeline", "AIRGAP_DRYRUN=1",
                   extra_env={"AIRGAP_ENV": str(airgap_env), **exports, **route_ca})
     assert r.returncode == 0, r.stdout + r.stderr
     assert "PIPELINE DRY-RUN COMPLETE: rendering passed; live acceptance NOT RUN" in r.stdout
     # Stored render: the one-peer lab gets 1/1/1 over the 6/3/2 preset, and a non-root OpenObserve.
-    values = yaml.safe_load((pipe_tree / "dist/mainframe-rag-release-values.yaml").read_text())
+    values = yaml.safe_load((pipe_tree / "dist/rosetta-release-values.yaml").read_text())
     assert values["openwebui"]["enabled"] is True
     assert values["openwebui"]["host"] == "owui.localhost"
     assert values["openwebui"]["oidc"]["caBundle"] == (owui_state / "pki" / "ca.crt").read_text()
@@ -712,25 +716,25 @@ def test_task_pipeline_carries_the_gap_rehearsal_declaration_to_every_writing_st
     write_stub(pipe_tree / "bin" / "kubectl",
                "#!/bin/sh\n[ \"$*\" = 'config current-context' ] && echo rehearsal-ctx\nexit 0\n")
     write_signed_manifest(pipe_tree / "dist", f"sha: {IMAGE_SHA}\n", origin="gap", key=gap_release_key())
-    namespace = "mfr-reh" if target == "rehearsal" else "mfr-prod"
+    namespace = "rosetta-reh" if target == "rehearsal" else "rosetta-prod"
     (pipe_tree / "airgap.env").write_text(f"NAMESPACE='{namespace}'\nINTERNAL_REGISTRY='reg.internal:5000'\n")
-    installed = installed_workspace(pipe_tree, "NAMESPACE='mfr-prod'\nINTERNAL_REGISTRY='reg.live'\n")
+    installed = installed_workspace(pipe_tree, "NAMESPACE='rosetta-prod'\nINTERNAL_REGISTRY='reg.live'\n")
     operator = {"IMAGE_SHA": IMAGE_SHA, "STORAGE_CLASS": "standard", "EMBED_MODEL": "embed-v1",
                 "DENSE_DIM": "768", "EMBED_MODEL_REVISION": "rev-1", "EMBED_BASE_URL": "http://vllm:8000/v1",
                 "OPENWEBUI_ENABLED": "false", "CORPUS_PVC": "corpus-pvc",
                 "GAP_REHEARSAL_INSTALLED_WORKSPACE": str(installed),
-                "GAP_REHEARSAL_KUBE_CONTEXT": "rehearsal-ctx"}
+                "GAP_REHEARSAL_KUBE_CONTEXT": "rehearsal-ctx", **PEERS}
     r = _run_task(pipe_tree, task, "airgap:pipeline", "AIRGAP_DRYRUN=1", extra_env=operator)
     if target == "rehearsal":
         assert r.returncode == 0, r.stdout + r.stderr
-        guarded = "==> Gap release rehearsal: namespace=mfr-reh registry=reg.internal:5000 context=rehearsal-ctx"
+        guarded = "==> Gap release rehearsal: namespace=rosetta-reh registry=reg.internal:5000 context=rehearsal-ctx"
         assert r.stdout.count(guarded) == 2, r.stdout  # deploy and ingest
         assert "PIPELINE DRY-RUN COMPLETE" in r.stdout
-        assert "-n mfr-prod" not in r.stdout
+        assert "-n rosetta-prod" not in r.stdout
     else:
         assert r.returncode != 0
         assert "the rehearsal deploy would target the installed release's namespace" in r.stderr
-        assert "STAGE 4/5" not in r.stdout and "-n mfr-prod" not in r.stdout
+        assert "STAGE 4/5" not in r.stdout and "-n rosetta-prod" not in r.stdout
 
 
 # --- an airgap.env export never declares a gap release stage -----------------
@@ -794,11 +798,11 @@ def _gap_pipeline_tree(pipe_tree, airgap_env: str, *, dryrun: bool):
                 "HELM_LOG": str(log), "SKOPEO_LOG": str(log), "SKOPEO_STATE": str(pipe_tree / "skopeo-state"),
                 "AIRGAP_DRYRUN": "1" if dryrun else "0",
                 "SNEAKERNET_TRUSTED_PUB": str(release_anchor()),
-                "SNEAKERNET_GAP_TRUSTED_PUB": str(gap_release_anchor())}
+                "SNEAKERNET_GAP_TRUSTED_PUB": str(gap_release_anchor()), **PEERS}
     return task, log, operator
 
 
-_LIVE_WORKSPACE_ENV = "NAMESPACE='mfr-prod'\nINTERNAL_REGISTRY='reg.live'\n"
+_LIVE_WORKSPACE_ENV = "NAMESPACE='rosetta-prod'\nINTERNAL_REGISTRY='reg.live'\n"
 _FILE_DECLARATIONS = {
     # An airgap.env copied from the promoted (live) workspace, whose runbook
     # step 8 shell line was pasted into the file as an export.
@@ -819,13 +823,13 @@ def test_task_pipeline_ignores_a_gap_stage_exported_from_airgap_env(pipe_tree, d
 
     task, log, operator = _gap_pipeline_tree(pipe_tree, _LIVE_WORKSPACE_ENV + _FILE_DECLARATIONS[declared],
                                              dryrun=dryrun)
-    installed_workspace(pipe_tree, "NAMESPACE='mfr-old'\nINTERNAL_REGISTRY='reg.old'\n")
+    installed_workspace(pipe_tree, "NAMESPACE='rosetta-old'\nINTERNAL_REGISTRY='reg.old'\n")
     r = _run_task(pipe_tree, task, "airgap:pipeline", extra_env=operator)
     assert r.returncode != 0, r.stdout + r.stderr
     assert "this checkout is a gap release (origin: gap): it runs only as a declared" in r.stderr, r.stderr
     assert "Gap release promotion" not in r.stdout and "Gap release rehearsal" not in r.stdout
     # Dry-run load previews before its guard; deploy (stage 3) then refuses.
-    assert "-n mfr-prod" not in r.stdout and "STAGE 4/5" not in r.stdout
+    assert "-n rosetta-prod" not in r.stdout and "STAGE 4/5" not in r.stdout
     assert "PIPELINE DRY-RUN COMPLETE" not in r.stdout
     calls = log.read_text().splitlines() if log.exists() else []
     # The registry stub logs "copy ..."; the cluster stubs log "<client> <args>";
@@ -841,7 +845,7 @@ def test_task_pipeline_operator_rehearsal_wins_over_a_promotion_exported_from_ai
     from tests.helpers_airgap import installed_workspace
 
     task, _log, operator = _gap_pipeline_tree(
-        pipe_tree, "NAMESPACE='mfr-reh'\nINTERNAL_REGISTRY='reg.internal:5000'\n" + _FILE_DECLARATIONS["promotion"],
+        pipe_tree, "NAMESPACE='rosetta-reh'\nINTERNAL_REGISTRY='reg.internal:5000'\n" + _FILE_DECLARATIONS["promotion"],
         dryrun=True)
     # A space in the declared path survives the restore and the re-export.
     installed = installed_workspace(pipe_tree / "live workspace", _LIVE_WORKSPACE_ENV)
@@ -849,10 +853,10 @@ def test_task_pipeline_operator_rehearsal_wins_over_a_promotion_exported_from_ai
                      "GAP_REHEARSAL_KUBE_CONTEXT": "rehearsal-ctx"})
     r = _run_task(pipe_tree, task, "airgap:pipeline", extra_env=operator)
     assert r.returncode == 0, r.stdout + r.stderr
-    guarded = "==> Gap release rehearsal: namespace=mfr-reh registry=reg.internal:5000 context=rehearsal-ctx"
+    guarded = "==> Gap release rehearsal: namespace=rosetta-reh registry=reg.internal:5000 context=rehearsal-ctx"
     assert r.stdout.count(guarded) == 2, r.stdout  # deploy and ingest
     assert "declares both" not in r.stderr and "Gap release promotion" not in r.stdout
-    assert "-n mfr-prod" not in r.stdout
+    assert "-n rosetta-prod" not in r.stdout
 
 
 def test_task_pipeline_runs_a_recorded_promotion_without_the_export(pipe_tree):
@@ -879,7 +883,7 @@ def test_task_pipeline_runs_a_recorded_promotion_without_the_export(pipe_tree):
     assert "this checkout is a gap release (origin: gap)" in refused.stderr
     assert copies() == []
 
-    record_gap_promotion(pipe_tree, identity, "mfr-prod", "reg.live")
+    record_gap_promotion(pipe_tree, identity, "rosetta-prod", "reg.live")
     second = _run_task(pipe_tree, task, "airgap:pipeline", extra_env=operator)
     assert "this checkout is a gap release (origin: gap)" not in second.stderr, second.stdout + second.stderr
     recorded = (f"==> Gap release promotion: release identity {identity} (recorded at promotion in "
@@ -889,7 +893,7 @@ def test_task_pipeline_runs_a_recorded_promotion_without_the_export(pipe_tree):
     assert copies(), "the recorded promotion loads without the export"
     # Counterexample: the workspace now names another target; refused at stage 2.
     log.unlink(missing_ok=True)
-    (pipe_tree / "airgap.env").write_text("NAMESPACE='mfr-other'\nINTERNAL_REGISTRY='reg.live'\n")
+    (pipe_tree / "airgap.env").write_text("NAMESPACE='rosetta-other'\nINTERNAL_REGISTRY='reg.live'\n")
     moved = _run_task(pipe_tree, task, "airgap:pipeline", extra_env=operator)
     assert moved.returncode != 0
     assert "the gap promotion marker (dist/gap-promotion.txt) does not hold here (namespace differs)" in moved.stderr

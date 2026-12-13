@@ -13,18 +13,18 @@ import re
 import pytest
 from qdrant_client import models
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest import build, disposal
-from mainframe_rag.ingest import generations as gen
-from mainframe_rag.ingest.build import build_aliases
-from mainframe_rag.ingest.completion import (
+from rosetta.config import Settings
+from rosetta.ingest import build, disposal
+from rosetta.ingest import generations as gen
+from rosetta.ingest.build import build_aliases
+from rosetta.ingest.completion import (
     acquire_publish_lock,
     publish_lock_path,
     release_run_lock,
 )
-from mainframe_rag.ingest.publish import publication_metadata_point_id, write_publish_state
-from mainframe_rag.ingest.retirement import InvalidTombstone, decode_tombstone, tombstone_point_id
-from mainframe_rag.ingest.seal import capture_content_seal
+from rosetta.ingest.publish import publication_metadata_point_id, write_publish_state
+from rosetta.ingest.retirement import InvalidTombstone, decode_tombstone, tombstone_point_id
+from rosetta.ingest.seal import capture_content_seal
 from tests.test_ingest_generations import (
     ALIAS,
     G1,
@@ -598,7 +598,7 @@ def test_a_retiring_tombstone_left_on_the_serving_build_has_a_documented_recover
     import sys
     from pathlib import Path
 
-    from mainframe_rag.ingest.publish import verify_publication_seal
+    from rosetta.ingest.publish import verify_publication_seal
 
     store = world()
     digest = digest_of(dry(store, tmp_path, G1)[1])
@@ -1080,7 +1080,7 @@ def _module(tmp_path, *argv):
     root = Path(__file__).resolve().parents[1]
     env = {k: v for k, v in os.environ.items() if not k.startswith(("QDRANT_", "INGEST_"))}
     env.update(PYTHONPATH=str(root / "src"), QDRANT_URL="http://127.0.0.1:9", QDRANT_COLLECTION=ALIAS)
-    return subprocess.run([sys.executable, "-m", "mainframe_rag.ingest.generations", *argv], cwd=tmp_path,
+    return subprocess.run([sys.executable, "-m", "rosetta.ingest.generations", *argv], cwd=tmp_path,
                           env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
                           check=False)
 
@@ -1111,7 +1111,7 @@ def test_the_module_run_with_dash_m_reports_each_refusal_with_its_own_code_and_e
 
 
 def test_refusals_and_exit_codes_are_one_set_of_classes_however_the_module_is_loaded():
-    from mainframe_rag.ingest import generation_errors
+    from rosetta.ingest import generation_errors
 
     assert gen.Refused is generation_errors.Refused is disposal.Refused
     assert gen.Unreadable is generation_errors.Unreadable is disposal.Unreadable

@@ -59,7 +59,7 @@ def _points(n, *, size=4, prefix=""):
 
 def _legacy_site(qdrant: FakeQdrant, n: int = 600) -> None:
     """The d53595e layout: L, LC with its manifest and completion markers."""
-    from mainframe_rag.ingest.representation import manifest_point_id
+    from rosetta.ingest.representation import manifest_point_id
 
     qdrant.add_collection(L, _points(n), schema={"doc_id": {"data_type": "keyword"}})
     markers = [{"id": 900 + i, "vector": {"dense": [0.0] * 4}, "payload": {"doc_id": f"doc-{i}"}}
@@ -127,9 +127,9 @@ def _two_generations(qdrant):
     """Two generations published under L, each with its publication record, manifest and immutable
     build aliases (an upgrade across an extraction-rules change: A, then B, live), and a third, C,
     built and sealed but never switched to (a held build): its record and manifest, no build aliases."""
-    from mainframe_rag.ingest.build import build_aliases
-    from mainframe_rag.ingest.publish import publication_metadata_point_id
-    from mainframe_rag.ingest.representation import manifest_point_id
+    from rosetta.ingest.build import build_aliases
+    from rosetta.ingest.publish import publication_metadata_point_id
+    from rosetta.ingest.representation import manifest_point_id
 
     for gen, rules, build_id, published in (
             (GEN_A, "a" * 16, "0a6e5c6e-0000-4000-8000-00000000000a", True),
@@ -312,7 +312,7 @@ def test_going_back_refuses_a_generation_that_was_never_published(tree, qdrant):
 
 
 def test_going_back_refuses_a_generation_whose_build_aliases_name_another(tree, qdrant):
-    from mainframe_rag.ingest.build import build_aliases
+    from rosetta.ingest.build import build_aliases
 
     _two_generations(qdrant)
     data, _ = build_aliases(L, "0a6e5c6e-0000-4000-8000-00000000000a")
@@ -349,8 +349,8 @@ def test_in_pod_ids_match_the_package_derivations():
     derivations, pinned here to the package owners."""
     import importlib.util
 
-    from mainframe_rag.ingest.publish import publication_metadata_point_id
-    from mainframe_rag.ingest.representation import manifest_point_id
+    from rosetta.ingest.publish import publication_metadata_point_id
+    from rosetta.ingest.representation import manifest_point_id
     from tests.helpers_airgap import REPO
 
     spec = importlib.util.spec_from_file_location("legacy_layout", REPO / "scripts/airgap/legacy_layout.py")
@@ -360,7 +360,7 @@ def test_in_pod_ids_match_the_package_derivations():
         assert module.manifest_point_id(name) == manifest_point_id(name)
         assert module.publication_point_id(name) == publication_metadata_point_id(name)
     assert json.dumps(module.BUILD_FIELDS)  # the binding fields stay a fixed tuple
-    from mainframe_rag.ingest.build import build_aliases
+    from rosetta.ingest.build import build_aliases
 
     for build_id in ("0a6e5c6e-0000-4000-8000-00000000000a", "7f3c2b9e-1d4a-4c8b-9e0f-123456789abc"):
         assert module.build_alias_names(L, build_id) == build_aliases(L, build_id)

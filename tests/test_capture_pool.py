@@ -237,8 +237,8 @@ def in_process_capture(tmp_path, monkeypatch):
 
     import qdrant_client
 
-    from mainframe_rag import config
-    from mainframe_rag.ingest import embed
+    from rosetta import config
+    from rosetta.ingest import embed
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("VENUE", "dev")
@@ -315,8 +315,8 @@ def capture_workspace(tmp_path):
 import importlib.util, json, sys
 from pathlib import Path
 sys.path[:0] = [str(Path(repo) / 'src'), repo]
-from mainframe_rag import config
-from mainframe_rag.ingest import embed
+from rosetta import config
+from rosetta.ingest import embed
 from tests.fakes import QdrantFake, EmbedderFake, make_point
 import qdrant_client
 
@@ -442,7 +442,7 @@ def test_capture_retry_records_the_pool_search_prefetches():
 
     from qdrant_client.local.payload_filters import check_filter
 
-    from mainframe_rag.retrieve.query import search
+    from rosetta.retrieve.query import search
     from tests.fakes import batch_via_query_points
 
     points = []
@@ -532,7 +532,7 @@ def test_capture_of_a_generated_set_refuses_a_pool_path_inside_a_git_work_tree(
     refused inside a work tree before any client starts, and never an overwrite."""
     import qdrant_client
 
-    from mainframe_rag.eval.datasets import GENERATED_REPORT_OUTPUT_REFUSAL
+    from rosetta.eval.datasets import GENERATED_REPORT_OUTPUT_REFUSAL
 
     root, _ = in_process_capture
     golden = _generated_golden(root / "promoted.jsonl")

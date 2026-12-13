@@ -1,54 +1,54 @@
 # Evaluation, harness, and benchmark reference
 
 Retrieval scoring and measured execution are owned by
-`mainframe_rag.eval.retrieval`: `evaluate` constructs the configured clients,
+`rosetta.eval.retrieval`: `evaluate` constructs the configured clients,
 measures each selected query and reports query failures; `collect_rows` uses
 the caller's clients for L1 and propagates query failures. The retrieval CLI, simulator gate and
 promotion harness consume the canonical operations directly. Client imports occur when an
 operation is called. CLI handling, label drafting, simulator lifecycle and
 snapshot/restore orchestration remain in their operational scripts.
 
-Answer-tier measurement is owned by `mainframe_rag.eval.answers`: deterministic
+Answer-tier measurement is owned by `rosetta.eval.answers`: deterministic
 sampling, request-attributed `AnswerCapture`, structural judging, aggregation,
 and report writing share that import identity with L2. The supported
-`python -m mainframe_rag.eval.answers` command calls `main(argv)` in a prepared
+`python -m rosetta.eval.answers` command calls `main(argv)` in a prepared
 installation. Supply explicit `--golden`, `--out`, and `--summary` paths outside
 a workspace; default datasets remain relative to the working directory and
 missing files fail without acquisition. Venue guards apply before live work.
 
 L2 judge prompts, citation mapping, label parsing and judge-call parameters live in
-`mainframe_rag.eval.judging`; the judge's evidence (which passages, the window bound, the cut
-marker and the rule's recorded identity) lives in `mainframe_rag.eval.judge_evidence`. L2 orchestration and
+`rosetta.eval.judging`; the judge's evidence (which passages, the window bound, the cut
+marker and the rule's recorded identity) lives in `rosetta.eval.judge_evidence`. L2 orchestration and
 L4 repeated quality gates remain distinct; both consume the canonical labels.
 L2 row enrichment, request-attributed alert capture, aggregation, structural
-verdicts and measured execution live in `mainframe_rag.eval.answer_tier`.
+verdicts and measured execution live in `rosetta.eval.answer_tier`.
 L4 imports this runner directly. Importing the measurement package does not
 start the app or connect to model/storage services. L2's CLI retains dataset/venue resolution and
 output/manifest composition. The synthetic HTTP runner test covers per-run search
 caching, judge-leg order/eligibility, request attribution, cleanup and the next run.
 
 L4 threshold validation, repeat aggregation, quality verdicts and recorded
-reports are owned by `mainframe_rag.eval.quality`, with explicit inputs and
+reports are owned by `rosetta.eval.quality`, with explicit inputs and
 paths. `scripts/harness_l4.py` retains live repeat execution, CLI defaults,
 venue checks and the explicit record-versus-check operation. It consumes the
 quality owner directly; moving ownership does not change
 rate thresholds, structural failure gates, sampling or repeat counts.
 
-Seeded bootstrap intervals are owned by `mainframe_rag.eval.statistics`.
+Seeded bootstrap intervals are owned by `rosetta.eval.statistics`.
 The promotion policy imports that owner directly.
 
 Pure promotion verdicts and their metric/floor constants are owned by
-`mainframe_rag.eval.promotion`. The harness calls that owner; baseline persistence,
+`rosetta.eval.promotion`. The harness calls that owner; baseline persistence,
 snapshots and CLI execution stay in `scripts/harness.py`.
 
-Multi-turn condensation A/B measurement is owned by `mainframe_rag.eval.chat`,
-using the shared dataset and retrieval scorers. `python -m mainframe_rag.eval.chat`
+Multi-turn condensation A/B measurement is owned by `rosetta.eval.chat`,
+using the shared dataset and retrieval scorers. `python -m rosetta.eval.chat`
 runs its `main` in a prepared installation.  Outside a workspace, supply explicit golden/output paths; the default
 `evals/golden.jsonl` stays relative to the working directory. Importing the module does not
 execute a session.
 
 Reusable concurrent HTTP load measurement, Server-Timing parsing, percentiles
-and optional GPU observations are owned by `mainframe_rag.eval.load`. The L3
+and optional GPU observations are owned by `rosetta.eval.load`. The L3
 harness, ingestion benchmark and load integration tier consume that owner.
 `scripts/loadtest.py` retains CLI dispatch and baseline persistence, including
 reserved CI-baseline protection.
@@ -60,7 +60,7 @@ selects the base interpreter and no model-mode or venue defaults are exported.
 Relative URLs retain the existing diagnostic behavior: request errors
 appear in the report; an ordinary run without baseline export still exits zero.
 Query load and ingestion benchmark workloads remain distinct. L3 verdicts and
-report formatting live in `mainframe_rag.eval.performance`.
+report formatting live in `rosetta.eval.performance`.
 Its `default_baseline_path(workspace_root, embed_mode)` takes explicit inputs;
 the CLI supplies its existing workspace root and reads `EMBED_MODE` on each
 invocation. This replaces the script's import-time `EMBED_MODE` and
@@ -76,8 +76,8 @@ Case-insensitive mode selection therefore agrees between Task and direct
 Python. Gate runs never record baselines; recording remains explicit.
 
 Rendering and comparison of recorded retrieval/benchmark JSON are owned by
-`mainframe_rag.eval.reports`. The L1 gate imports this renderer directly;
-`python -m mainframe_rag.eval.reports` runs its `main` in a prepared installation.
+`rosetta.eval.reports`. The L1 gate imports this renderer directly;
+`python -m rosetta.eval.reports` runs its `main` in a prepared installation.
 The renderer consumes supplied files and never reruns evaluation.
 Explicit report/baseline/output paths remain authoritative. The opt-in
 `--bundle-dir DIR` selects the existing Task defaults: `DIR/eval-report.json`
@@ -131,14 +131,14 @@ mix (see `testing.md` harness invariants):
 | Retrieval eval | `eval_retrieval.py` | How accurate is retrieval on real data? | Live Qdrant, golden or holdout |
 | Paraphrase | `eval_retrieval.py --golden evals/paraphrase.jsonl` | Do semantic changes move non-verbatim queries? | Dedicated collection, manual runbook |
 | Section probes | `eval_retrieval.py --golden evals/sections.jsonl`; record-replay §6.1 | Does retrieval reach the right section of the right manual, not only the right manual? | Real-corpus collections only (no synthetic pages exist for it); dev-only, never part of golden/holdout |
-| Answer eval | `python -m mainframe_rag.eval.answers` | Are answers grounded and abstentions honest? | Live GPU stack, in-process client |
-| Page-image A/B | `python -m mainframe_rag.eval.page_image_arm` | Does a rendered page image on a packed table/syntax hit improve the answer? | Running agent + image-capable reasoning model + local corpus copy; stand-in is a relative signal, the site run decides |
+| Answer eval | `python -m rosetta.eval.answers` | Are answers grounded and abstentions honest? | Live GPU stack, in-process client |
+| Page-image A/B | `python -m rosetta.eval.page_image_arm` | Does a rendered page image on a packed table/syntax hit improve the answer? | Running agent + image-capable reasoning model + local corpus copy; stand-in is a relative signal, the site run decides |
 | Layered harness | `harness.py` + `harness_l2/l3/l4.py` (`eval.retrieval` owns L1, `eval.quality` owns L4) | Promote to release candidacy? | Snapshot-pinned live index (RC only) |
 | Bench | `benchmark.py` | Do resources/latencies regress? | CI runner env, mock LLM |
 | Load | `loadtest.py` / `test_load_tier.py` | Do absolute contracts hold under concurrency? | Sim composition + real uvicorn agent |
 | Release acceptance | `eval_acceptance.py` | Does the production profile meet the pre-registered absolute criteria on the independent SME set? | `VENUE=rc`, sha-pinned `release_set.jsonl`, adjudicated outcomes; stand-in or proposed criteria never certify (§11) |
 | Corpus hygiene | `verify_golden.py` / `build_golden_corpus.py` | Is the golden set sound? | Live collection facts |
-| Tool qualification | `python -m mainframe_rag.eval.tool_qualification` ([below](#tool-research-qualification)) | Does this deployment's model use the tool-research tools inside the bounds, and stop and refuse as it must? | An agent pod on a development or site namespace (in-process agent, fixture sources, the deployment's model); the unit lane with a scripted model |
+| Tool qualification | `python -m rosetta.eval.tool_qualification` ([below](#tool-research-qualification)) | Does this deployment's model use the tool-research tools inside the bounds, and stop and refuse as it must? | An agent pod on a development or site namespace (in-process agent, fixture sources, the deployment's model); the unit lane with a scripted model |
 
 Supporting cast: `eval.reports` (text/md/HTML renders and comparators),
 `eval.statistics` (paired-bootstrap CIs), `qdrant_sim.py` + `qdrant_pin.py`
@@ -247,7 +247,7 @@ while `diagnostic_dualpath_enabled` remains default-off.
   collection was built with) still prints trend numbers with a warning, but a
   requested gate is skipped with exit 2 and `--update-baseline` refuses (exit 2);
   `scripts/gate_l1.py` fails the same way, and the chat eval
-  (`mainframe_rag.eval.chat`) records and binds to the same verdict. Omitting both
+  (`rosetta.eval.chat`) records and binds to the same verdict. Omitting both
   retains the legacy implicit check only when the default exists.
   Task `eval:retrieval`, `eval:paraphrase`, and `eval:baseline` pass suite and
   operation intent to this owner, so Task and Settings agree for
@@ -423,7 +423,7 @@ verdict.
   cross-tier "p95" values are incomparable by construction.
 
 <a id="answer-eval"></a>
-## 5. Answer eval (`python -m mainframe_rag.eval.answers`)
+## 5. Answer eval (`python -m rosetta.eval.answers`)
 
 Sample/repeat defaults belong to the Python parsers: answers and L2/L4 use
 24 queries, chat uses 12 sessions, and L4 uses 3 repeats. Task transports
@@ -444,7 +444,7 @@ The default executes the local app through FastAPI TestClient and its live
 lifespan-built clients. For an already deployed agent, pass `--agent-url`:
 
 ```bash
-VENUE=rc .venv/bin/python -m mainframe_rag.eval.answers \
+VENUE=rc .venv/bin/python -m rosetta.eval.answers \
   --agent-url http://127.0.0.1:8087 \
   --golden "$PRODUCTION_GOLDEN_PATH" --all \
   --out "$LAB_STATE/answer-report.json" \
@@ -666,12 +666,12 @@ pass or do not claim it.
 # One arm of a sweep: 24 interleaved rows, three passes, counts from the stream.
 # The explicit non-holdout --golden is mandatory: --subset/--repeats refuse a
 # resolved set that contains the frozen holdout (exit 2, before any request).
-VENUE=rc .venv/bin/python -m mainframe_rag.eval.answers \
+VENUE=rc .venv/bin/python -m rosetta.eval.answers \
   --agent-url http://127.0.0.1:8087 --golden "$PRODUCTION_GOLDEN_PATH" \
   --stream --subset 24 --repeats 3 \
   --out "$LAB_STATE/arm-a.json" --summary "$LAB_STATE/arm-a.md"
 # Confirm the winner: one full pass.
-VENUE=rc .venv/bin/python -m mainframe_rag.eval.answers \
+VENUE=rc .venv/bin/python -m rosetta.eval.answers \
   --agent-url http://127.0.0.1:8087 --golden "$PRODUCTION_GOLDEN_PATH" \
   --stream --all --out "$LAB_STATE/confirm.json" --summary "$LAB_STATE/confirm.md"
 ```
@@ -736,7 +736,7 @@ the flag every output is byte for byte what it was.
   `not_reproduced`, `lines`, `by_class` and `by_counter` (the classes per
   counter). Numbers only; the summary prints one line of them. Progress lines,
   report rows and export rows do not change.
-- **Report mode.** `python -m mainframe_rag.eval.citation_classes CAPTURE`
+- **Report mode.** `python -m rosetta.eval.citation_classes CAPTURE`
   prints the same counts as JSON, recomputed from the file's rows. A file that is
   not a capture exits 2 with `refused: the file is not a citation capture`.
 - **Limits.** A line the parser does not count (left in the body, or in a form it
@@ -784,7 +784,7 @@ typed. Each run asks one arm; run each arm over the same rows (the same
   what do I do?" (draft wording, for maintainer review), then the same image.
 
 The image is drawn at run time from the row's question by
-`mainframe_rag/synthetic_png.py` (stdlib only, an original 5x7 font, no
+`rosetta/synthetic_png.py` (stdlib only, an original 5x7 font, no
 Pillow). It is the question wrapped and padded to 80 columns, green on
 black. Images are never written to disk or committed. Like
 `--subset`, the flag refuses a resolved set that contains the frozen holdout
@@ -840,7 +840,7 @@ model is not known to accept images.
 
 ```bash
 for arm in text image image+ask; do
-  python -m mainframe_rag.eval.answers --agent-url "$AGENT_URL" \
+  python -m rosetta.eval.answers --agent-url "$AGENT_URL" \
     --golden evals/golden.jsonl --all --endpoint chat --stream --image-arm "$arm" \
     --out "img-$arm.json" --export "img-$arm.export.json"
 done
@@ -922,7 +922,7 @@ WS=/work/<candidate>/qdrant-pdf-rag                  # the candidate workspace
 mkdir -p /work/site-eval && cd /work/site-eval
 run() {  # $1 = session label, $2 = endpoint, then extra flags
   label=$1 endpoint=$2; shift 2
-  PYTHONPATH="$WS/src" python3 -m mainframe_rag.eval.answers \
+  PYTHONPATH="$WS/src" python3 -m rosetta.eval.answers \
     --agent-url http://127.0.0.1:8087 --golden "$WS/evals/golden.jsonl" \
     --stream --temperature 0 --request-timeout 600 --coverage \
     --endpoint "$endpoint" \
@@ -979,7 +979,7 @@ skipped, since doc ids may leave):
 ```sh
 PYTHONPATH="$WS/src" python3 - "$WS/evals/golden.jsonl" A1-answer.export.json <<'PY'
 import json, sys
-from mainframe_rag.eval.follow_up import every_follow_up_text
+from rosetta.eval.follow_up import every_follow_up_text
 rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
 ids = " ".join(d for row in rows for d in row.get("expected_doc_ids") or [])
 text = open(sys.argv[2]).read()
@@ -994,11 +994,11 @@ hold questions, answers, citations and failure text.
 **Follow-up answers.** `--turns 2` (needs `--endpoint chat
 --stream` and `--arm`) adds a second turn after every answer row that has
 expected docs; trap and gold-less rows end after turn 1. Turn 2 is the class
-follow-up from `mainframe_rag/eval/follow_up.py` (one owner, shared with
+follow-up from `rosetta/eval/follow_up.py` (one owner, shared with
 `eval.chat`; none names a message id, member or abend code, so
 `condense_query` never bypasses the rewrite), sent with the history the Open
 WebUI Pipe would send. The evaluator runs its own checkout's
-`charts/mainframe-rag/files/openwebui/docs_pipe.py` on the recorded turn-1 frames: the kept
+`charts/rosetta/files/openwebui/docs_pipe.py` on the recorded turn-1 frames: the kept
 answer is the model prose without its own citations section, followed by the
 agent's validated `**Citations:**` list (source events are not part of the
 message). The turn-2 body is the Pipe's `build_request`/`fit_request` plus
@@ -1449,7 +1449,7 @@ connected side from the exports and is not part of this tool.
 <a id="scheduled-evaluation-at-a-site"></a>
 ### Scheduled evaluation at a site
 
-`python -m mainframe_rag.eval.site_night --root /lab` runs in the pod the chart renders
+`python -m rosetta.eval.site_night --root /lab` runs in the pod the chart renders
 with `SITE_EVAL_ENABLED` ([ADR-0020](adr/0020-scheduled-site-evaluation.md), proposed;
 keys, the status and rehearse commands and the claim:
 [deploy](deploy.md#scheduled-site-evaluation)). It asks generated questions of the site's
@@ -1663,7 +1663,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
 <a id="tool-research-qualification"></a>
 ### Tool-research qualification
 
-`python -m mainframe_rag.eval.tool_qualification` qualifies tool-directed research
+`python -m rosetta.eval.tool_qualification` qualifies tool-directed research
 ([ADR-0017](adr/0017-tool-directed-research.md) D8, D9) against one deployment's own reasoning
 model before a tool is switched on there. At a site it is one read-only command,
 `sh scripts/airgap/qualify_tools.sh [--tools TOOL[,TOOL...]] [--repeats N] [--calibration]` (each of `dataset_read`, `manuals_search`, `splunk_search`, `read_file`, `read_job_log` and `member_list` at most once;
@@ -1771,7 +1771,7 @@ with the mode off: the module switches the mode on for its own process only.
   row), `shown` (fixed lines a prompt to the model held), `spl` (terms of the search the
   fixture ran). A repeat whose model said done before the call that reaches the row's
   behaviour is `inconclusive`, never a pass.
-- **Receipt** (stdout): the [probe receipt](../src/mainframe_rag/probe_receipt.py) form.
+- **Receipt** (stdout): the [probe receipt](../src/rosetta/probe_receipt.py) form.
   `tools.run`: `thresholds` (`proposed` until the maintainer approves them), `purpose`
   (`qualification`, or `calibration` with `--calibration`), release (`IMAGE_SHA`), digests of the model id, of the Settings away from default
   and of the scenario set, the tools (continued in `tools_2` when the names are longer than one receipt value), repeats, turns, planning plus answer calls (token-count
@@ -1853,7 +1853,7 @@ the bastion pod through the same port-forward as above:
 ```sh
 oc -n "$NS" port-forward svc/rag-agent 8087:8080 &   # keep it running
 WS=/work/<candidate>/qdrant-pdf-rag                  # any workspace with this tool
-PYTHONPATH="$WS/src" python3 -m mainframe_rag.eval.coverage \
+PYTHONPATH="$WS/src" python3 -m rosetta.eval.coverage \
   --agent-url http://127.0.0.1:8087 \
   --wishlist "$WS/evals/corpus-wishlist.json" --out coverage.json
 ```
@@ -1890,7 +1890,7 @@ PYTHONPATH="$WS/src" python3 -m mainframe_rag.eval.coverage \
 <a id="failure-taxonomy-830"></a>
 ### Identifier coverage of a pasted message
 
-`mainframe_rag.eval.identifier_coverage` counts, for one message and the excerpts supplied to
+`rosetta.eval.identifier_coverage` counts, for one message and the excerpts supplied to
 the model, three numbers and nothing else: the distinct identifiers in the message
 (`user_message.pasted_identifiers`, the derived retrieval query's patterns, dump lines
 skipped), those an excerpt begins with (a line of its stored text begins with the identifier,
@@ -1945,7 +1945,7 @@ missing (currently DIA-17 and DIA-23).
 
 ### Retrieval-miss triage
 
-`python -m mainframe_rag.eval.miss_triage` asks where each retrieval miss
+`python -m rosetta.eval.miss_triage` asks where each retrieval miss
 lost its gold chunk, and whether that chunk names its own subject. It is
 read-only: it scrolls and retrieves points, nothing else. It has three
 steps:
@@ -2029,7 +2029,7 @@ the run's pre-registration, outside this tool.
 
 ### Page-image A/B
 
-`python -m mainframe_rag.eval.page_image_arm` is a read-only decision aid: does
+`python -m rosetta.eval.page_image_arm` is a read-only decision aid: does
 attaching the rendered page of a packed gold-document hit to the answer call
 improve answers on `table` and `syntax` rows? It runs before any store, mount
 or agent change is built and changes no agent behaviour.
@@ -2189,7 +2189,7 @@ citation membership claims that a claim follows from the evidence.
   `not comparable`), the other metrics gate as before, and a verdict that
   would pass is `hold` with the reason naming both rules. A reference
   re-recorded under the run's rule compares normally.
-- `python -m mainframe_rag.eval.judge_rule_compare --report REPORT`
+- `python -m rosetta.eval.judge_rule_compare --report REPORT`
   re-judges the answers of an answer-eval report written with
   `--keep-evidence-text` under both rules (same answer, same cited
   excerpts, the judge and window from the environment's settings) and
@@ -2215,7 +2215,7 @@ citation membership claims that a claim follows from the evidence.
 
 ### Key-point grading
 
-`python -m mainframe_rag.eval.keypoints` grades one answer-eval report against
+`python -m rosetta.eval.keypoints` grades one answer-eval report against
 a private graded set: key points per dev row, each `essential` or
 `supporting`, with optional `anchors` and contradiction cues. It reads the
 report's `id`, `query`, `answer`, `expected_behavior`,
@@ -2223,11 +2223,11 @@ report's `id`, `query`, `answer`, `expected_behavior`,
 and calls nothing except the optional judge.
 
 ```bash
-python -m mainframe_rag.eval.keypoints grade \
+python -m rosetta.eval.keypoints grade \
   --graded-set "$PRIVATE/graded_set.jsonl" --report "$RUN/answers.json" \
   --out "$RUN/grades.json" --summary "$RUN/grades-summary.json" \
   [--judge-url URL --judge-model ID (--judge-key-file PATH | --judge-key-env NAME)]
-python -m mainframe_rag.eval.keypoints compare --a A/grades.json --b B/grades.json
+python -m rosetta.eval.keypoints compare --a A/grades.json --b B/grades.json
 ```
 
 - **Private and public.** The graded set, the report and the grade record
@@ -2537,7 +2537,7 @@ scratch checkout and compare only the holdout sha with its pin.
 
 ### 7.1 Generated gold candidates
 
-`python -m mainframe_rag.eval.gold_candidates --out PATH --count N --seed S
+`python -m rosetta.eval.gold_candidates --out PATH --count N --seed S
 --model-label LABEL [--collection NAME] [--classes a,b]` samples stored points
 of one collection through the read-only Qdrant port, has the reasoning model
 write one question per sampled passage, filters the result and writes
@@ -2679,7 +2679,7 @@ release set and writes no baseline.
   1 with none, and then no file is written (the counts are on stdout), so the
   same path serves the next run; 2 on a refusal.
 
-- **Human spot-check and adjudication (`python -m mainframe_rag.eval.spot_check`).**
+- **Human spot-check and adjudication (`python -m rosetta.eval.spot_check`).**
   Four subcommands turn a private candidate file into a reviewed private eval
   set:
   1. `export --candidates PATH --out REVIEW --sample N --seed S [--with-passages --collection NAME]`:
@@ -2825,7 +2825,7 @@ holdout (`evals/holdout.jsonl`) and the real-corpus collection
 recipe itself, and by operators for the harness tiers
 (`VENUE=rc sh scripts/tools/run-task.sh eval:harness:l2`). Without the declaration the scripts exit 2
 ("frozen holdout … requires VENUE=rc"), so a truncated venue is never
-scored. `mainframe_rag.eval.datasets` owns the rule.
+scored. `rosetta.eval.datasets` owns the rule.
 
 **Triggers** — run the battery when any of these fires:
 
@@ -2884,7 +2884,7 @@ the dated record under `docs/records/`.
 
 ### Protected holdout acquisition
 
-`mainframe_rag.eval.datasets.read_golden_text` owns protected input access.
+`rosetta.eval.datasets.read_golden_text` owns protected input access.
 The retrieval, answer, chat, L1/L2/L4 harness, L1 gate, capture and replay
 entry points use it before model/storage work. The Task holdout command
 retains its explicit RC venue and argument transport. Direct Python entry points enforce the same pin.
@@ -2920,8 +2920,8 @@ every result is non-certifying. A later change needs a new `criteria_id` and a
 new set binding; never edit criteria after seeing scores.
 
 **What this repository provides.** The schema, validator, venue protection and
-scorer in `mainframe_rag.eval.acceptance` (`python scripts/eval_acceptance.py`,
-`python -m mainframe_rag.eval.acceptance`). **What it cannot provide:** SME
+scorer in `rosetta.eval.acceptance` (`python scripts/eval_acceptance.py`,
+`python -m rosetta.eval.acceptance`). **What it cannot provide:** SME
 authoring, independent adjudication, and the production-profile run (see
 "External work"). The code refuses to certify without them.
 
@@ -3095,8 +3095,8 @@ precedes any scored run. Dated; amend by a new dated record, not in place.
 
 Tooling and rules for the maintainer; agents never write, read or run it on
 real rows. It reuses the registered `release_set.jsonl` schema and loaders in
-`mainframe_rag.eval.acceptance` (no second format); `scripts/release_kit.py`
-(`mainframe_rag.eval.release_kit`) adds authoring-time checks. Tests:
+`rosetta.eval.acceptance` (no second format); `scripts/release_kit.py`
+(`rosetta.eval.release_kit`) adds authoring-time checks. Tests:
 `tests/test_release_kit.py`, `tests/test_acceptance.py`, synthetic only.
 
 - **Private storage.** `~/.config/mainframe-rag/release-set/` (mode 700, outside

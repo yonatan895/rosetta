@@ -222,7 +222,7 @@ def test_smoke_openobserve_arrival_found(smoke_tree):
         "POST", "/api/default/_search", {"type": ["traces"]})
     assert request["body"]["query"]["sql"] == (
         "SELECT trace_id FROM \"default\" WHERE operation_name = 'v1.search'"
-        " AND service_name = 'mainframe-rag-agent'")
+        " AND service_name = 'rosetta-agent'")
     assert OO_PASSWORD not in r.stdout + r.stderr
 
 

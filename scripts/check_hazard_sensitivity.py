@@ -23,6 +23,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOGUE = 'tests/hazards/critical.json'
+# Catalogue targets are fixed policy (docs/acceptance.md) and name the package by the source
+# root it had when they were approved; a target under that root resolves to the package's
+# directory. The two are equal until the package moves.
+CATALOGUE_SOURCE_ROOT = 'src/mainframe_rag/'
+PACKAGE_SOURCE_ROOT = 'src/rosetta/'
 
 
 class HazardError(ValueError):
@@ -34,8 +39,15 @@ def file_hash(path: Path) -> str:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def resolve_target(target: str) -> Path:
+    """The tree path of a catalogue target."""
+    if target.startswith(CATALOGUE_SOURCE_ROOT):
+        target = PACKAGE_SOURCE_ROOT + target.removeprefix(CATALOGUE_SOURCE_ROOT)
+    return Path(target)
+
+
 def apply_mutation(root: Path, hazard: dict) -> None:
-    relative = Path(hazard['target'])
+    relative = resolve_target(hazard['target'])
     if relative.is_absolute() or '..' in relative.parts or relative.parts[0] not in ('src', 'scripts', 'tests'):
         raise HazardError('mutation target is outside the approved source boundaries')
     path = root / relative

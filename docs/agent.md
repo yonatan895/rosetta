@@ -65,7 +65,7 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   through the serving gate (an old retained build stays readable). A whole
   chunk or an explicit refusal, never a prefix. Contract, outcome mapping and
   limits: [stored-payload profile](evidence-contract.md#stored-payload-profile).
-  The downstream MCP consumer is `python -m mainframe_rag.mcp.knowledge`
+  The downstream MCP consumer is `python -m rosetta.mcp.knowledge`
   (tools `knowledge_search`, `evidence_read`, `sources_list`) over this HTTP surface;
   its HTTP transport bounds sessions by `KNOWLEDGE_MCP_MAX_SESSIONS` (default 128)
   and idle `KNOWLEDGE_MCP_SESSION_TTL_S` (default 1800 s), and propagates W3C
@@ -379,7 +379,7 @@ retention: [observability](observability.md#data-tiers).
   rating Action posts to it ([Open WebUI ratings](#openwebui-ratings)). The
   rating contract (the `UiFeedbackRequest` body, the outcome-to-status mapping
   and the fixed texts) lives in
-  [`feedback/rating.py`](../src/mainframe_rag/feedback/rating.py).
+  [`feedback/rating.py`](../src/rosetta/feedback/rating.py).
   - `request_id` must be the 12-hex server id; extra fields, such as an answer
     text, are refused with 422.
   - The store attaches the rating to its own record and refuses unknown ids:
@@ -400,7 +400,7 @@ retention: [observability](observability.md#data-tiers).
     provenance from the deployment (PR B).
   - `rag.feedback.ratings` counts accepted submissions, re-ratings included;
     the store (latest rating per answer) is the authority on rated answers.
-- **Store and service** (`mainframe_rag.feedback`): SQLite in WAL mode, owned
+- **Store and service** (`rosetta.feedback`): SQLite in WAL mode, owned
   by one process. The first record per `request_id` wins, so a rated answer is
   never rewritten. Configuration comes from `Settings`: `FEEDBACK_STORE_PATH`,
   `FEEDBACK_SERVICE_TOKEN` (the agents' `FEEDBACK_API_KEY` value; both sides
@@ -433,10 +433,10 @@ retention: [observability](observability.md#data-tiers).
   `time() - rag_feedback_purge_last_success_timestamp_seconds > 2 * 86400`.
   Single replica, single uvicorn worker only (one SQLite writer, one
   scheduler, one per-process registry). The service entry point is
-  `python -m uvicorn --factory mainframe_rag.feedback.service:app_from_env`;
+  `python -m uvicorn --factory rosetta.feedback.service:app_from_env`;
   `tests/test_feedback_store.py` launches that command.
   **Export and import** (ADR-0005; operator CLI, no HTTP route):
-  `python -m mainframe_rag.feedback.exchange export --db P --out FILE|-` and
+  `python -m rosetta.feedback.exchange export --db P --out FILE|-` and
   `import --in FILE|- --db P [--merge] [--keep-existing]`. The file is canonical
   JSONL v1: a `header` (format, version, store_schema, `exported_at`,
   `retention_days`), `answer` lines then `rating` lines in request_id order
@@ -466,7 +466,7 @@ retention: [observability](observability.md#data-tiers).
   fixed code on stderr and exit 2 (never row text); the header's `retention_days` is informational, import uses the importer's own; success prints counts
   (`inserted`, `duplicate`, `conflict`, `superseded`, `expired`; `expired` rows
   are removed by the next purge). Tests: `tests/test_feedback_exchange.py`. Local tasks: `feedback:export DB= OUT=`, `feedback:import IN= DB= [MERGE=1] [KEEP_EXISTING=1]`.
-  **Report** (`python -m mainframe_rag.feedback.report --in FILE|- [--out FILE|-] [--format md|json]`,
+  **Report** (`python -m rosetta.feedback.report --in FILE|- [--out FILE|-] [--format md|json]`,
   task `feedback:report IN= [OUT=] [FORMAT=]`, D5): reads an export file only, never the live store, through
   the same `parse_export` as import (so it refuses what import refuses, same codes, plus `dangling_rating`
   for a rating whose answer is not in the file), and calls no model. It prints counts and bounded labels:
@@ -1751,8 +1751,8 @@ other Setting (a text, a URL, a path, a secret) is named without its value. A po
 with no variable of its own logs an empty list.
 `configure_logging` also takes over uvicorn's `uvicorn`, `uvicorn.error` and
 `uvicorn.access` loggers, so the agent, the feedback service and
-both MCP HTTP transports (`python -m mainframe_rag.mcp` and
-`python -m mainframe_rag.mcp.knowledge`) print JSON for server lines too; the
+both MCP HTTP transports (`python -m rosetta.mcp` and
+`python -m rosetta.mcp.knowledge`) print JSON for server lines too; the
 MCP stdio transports never configure logging and keep stdout for JSON-RPC
 frames. The crash uvicorn logs after an unhandled
 fault (`"logger":"uvicorn.error"`) carries `error_type` and frame locations
@@ -1801,13 +1801,13 @@ raises one `answer_alert` log (no counters — multi-worker unsafe) that the
 L2 harness joins by `request_id`.
 
 <a id="ops-cli"></a>
-## Operations CLI (`mainframe-rag-ops`)
+## Operations CLI (`rosetta-ops`)
 
 **Status:** implemented with evidence. **Authority:**
 [ADR-0003](adr/0003-zowe-mcp-read.md) (the operator HTTP
 client is a separate consumer of health/search/answer and never exposes live
-tools). **Decision owner:** `mainframe_rag.ops.cli`
-(`mainframe-rag-ops`, or `python -m mainframe_rag.ops`); stdlib `argparse` plus
+tools). **Decision owner:** `rosetta.ops.cli`
+(`rosetta-ops`, or `python -m rosetta.ops`); stdlib `argparse` plus
 the repository's `httpx2` client and `config.bearer_auth_headers`, no new
 dependency. `scripts/query_demo.py` stays an internal demo and is not this
 contract.
@@ -1819,13 +1819,20 @@ embedder or model fallback, and the agent gains no endpoint for it. Search
 never calls an LLM. Filters are `--product`/`--version`; `--limit` (1-40),
 `--temperature` (0-2) mirror the request models.
 
+**Former names** ([ADR-0024](adr/0024-one-name-rosetta.md)): `rosetta-ops` was
+formerly `mainframe-rag-ops`, `ROSETTA_URL` formerly `MAINFRAME_RAG_URL` and
+`ROSETTA_API_KEY` formerly `MAINFRAME_RAG_API_KEY`. In this release each former name still
+works and prints one fixed line to stderr, `<former> is retired; use <new>. It stops working in
+the next release.`; when a former and a new key are both set, the new one wins. The next release
+refuses a former name with the same line. `rosetta.ops.retired_names` is the only reader.
+
 **Connection and secrets:** the base URL is explicit (`--base-url` or
-`MAINFRAME_RAG_URL`, no default; userinfo, query and fragment are refused).
+`ROSETTA_URL`, no default; userinfo, query and fragment are refused).
 TLS verification cannot be disabled: `--ca-file` supplies a complete PEM bundle
 (it replaces the default roots, like `SSL_CERT_FILE`), otherwise the client
 default applies, including `SSL_CERT_FILE` (the gateway-CA convention in
 [deploy](deploy.md#deployment-policy)). The optional bearer key comes only from
-`MAINFRAME_RAG_API_KEY` or `--api-key-file` (there is no key argument, so it
+`ROSETTA_API_KEY` or `--api-key-file` (there is no key argument, so it
 never reaches shell history), must be printable ASCII without whitespace, is
 sent only over https or to a loopback host, and is never printed or logged.
 The server does not authenticate `/v1/*` itself today; the
@@ -2530,7 +2537,7 @@ included.
 
 A request with `state_of_play: true` on a streaming `/v1/chat*` turn, while
 `STATE_OF_PLAY_ENABLED` is on, writes an unverified draft of where the chat stands, from the
-chat text alone (`src/mainframe_rag/agent/state_of_play.py`; the branch in `_chat_response`).
+chat text alone (`src/rosetta/agent/state_of_play.py`; the branch in `_chat_response`).
 Off by default; with the field absent every request, prompt, response, stream frame and log line
 is unchanged, and a request carrying no `state_of_play` never reads either key.
 
@@ -2588,7 +2595,7 @@ generation flags; this change does not establish effort-dependent token counts.
 
 The served model and its chat template are platform-owned and can change, so
 the request is configured, not assumed. `ModelRequestArgs`
-(`mainframe_rag.model_args`) is the one value the body builder and the
+(`rosetta.model_args`) is the one value the body builder and the
 tokenizer share; a later named profile can carry its own instance.
 
 - **`LLM_EXTRA_BODY`** (default empty) is one JSON object of extra
@@ -2842,7 +2849,7 @@ Pasted screenshots on `/v1/chat` and `/v1/chat/completions` only;
 `/v1/answer`, `/v1/search` and MCP take no images. Off by default
 (`CHAT_IMAGES_ENABLED`) until the site's
 `probe_gateway.py --probe-image` passes ([deploy](deploy.md)). Owner:
-`src/mainframe_rag/agent/images.py`.
+`src/rosetta/agent/images.py`.
 
 | Concern | Contract |
 |---|---|
@@ -2865,7 +2872,7 @@ amends it; the image is `images/openwebui/Containerfile` and the offline Kind
 acceptance lane is `scripts/openwebui/acceptance.sh` ([openwebui-dev](openwebui-dev.md)).
 There is no UI fallback: while Open WebUI is down, users have no chat UI
 ([ADR-0018](adr/0018-retire-operator-console.md)). **Decision owner:**
-[`charts/mainframe-rag/files/openwebui/docs_pipe.py`](../charts/mainframe-rag/files/openwebui/docs_pipe.py)
+[`charts/rosetta/files/openwebui/docs_pipe.py`](../charts/rosetta/files/openwebui/docs_pipe.py)
 (the only copy; the chart ships it).
 **Evidence:** [Pipe tests](../tests/test_openwebui_docs_pipe.py), which drive
 the documented Pipe interface against a fake agent built from the agent's own
@@ -2920,7 +2927,7 @@ secret identifies the Pipe, not a user).
 **Install (admin; verify each step on the pinned version).**
 
 1. Review the file at a merged commit and record `sha256sum
-   charts/mainframe-rag/files/openwebui/docs_pipe.py`.
+   charts/rosetta/files/openwebui/docs_pipe.py`.
 2. Admin Panel → Functions → new function: id `docs`, name `Docs`, content =
    the file. The API equivalent is `POST /api/v1/functions/create` with
    `{"id": "docs", "name": "Docs", "content": <file>, "meta": {...}}` and an
@@ -2951,7 +2958,7 @@ wherever the feedback store is on.
 **Decision owners:**
 [ADR-0005](adr/0005-answer-feedback-data-boundary.md) (store, D5) and
 [ADR-0007 V2](adr/0007-open-webui-docs-front-end.md). **Code:**
-[`charts/mainframe-rag/files/openwebui/rating_action.py`](../charts/mainframe-rag/files/openwebui/rating_action.py)
+[`charts/rosetta/files/openwebui/rating_action.py`](../charts/rosetta/files/openwebui/rating_action.py)
 (the only copy; the chart ships it). **Evidence:**
 [Action tests](../tests/test_openwebui_rating_action.py), including a round trip from the Pipe
 through the real `/v1/chat` and `/v1/feedback`.
@@ -2984,7 +2991,7 @@ through the real `/v1/chat` and `/v1/feedback`.
   `__event_call__`; a test pins the signature (ADR-0007 V2).
 - **Install.** Ratings are on when `openwebui.ratings.enabled` is true (requires
   `feedback.enabled`) or, unset, when `feedback.enabled` is true (one chart helper,
-  `mainframe-rag.openwebuiRatings`, decides for every template). `airgap.env`
+  `rosetta.openwebuiRatings`, decides for every template). `airgap.env`
   `OPENWEBUI_RATINGS_ENABLED` maps to the chart value; unset writes none. On, the chart mounts the Action and
   sets `RAG_ANSWER_REFERENCE=true`. The installer (`provision_pipe.py`) converges the Function
   set to the docs Pipe plus the Action: hash-checked against `ACTION_SHA256`, active and global
@@ -3014,7 +3021,7 @@ trap queries stay on the manuals path.
   the answer and chat routes (never `/v1/search`). The source port is
   separate from manual evidence and is not a query/command proxy.
 - **Approved pilot operations (ADR-0012):** the FTP bridge
-  (`python -m mainframe_rag.mcp`) registers `MCP_ENABLED_TOOLS` (default
+  (`python -m rosetta.mcp`) registers `MCP_ENABLED_TOOLS` (default
   `dataset_read` only; opt-in `dataset_read,job_status,jes_spool_read`;
   `uss_read` remains unapproved and is refused even if named). `dataset_read`
   enforces an operator-configured exact-name allowlist (`MCP_DATASET_ALLOWLIST`)

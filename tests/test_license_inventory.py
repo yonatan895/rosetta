@@ -143,7 +143,7 @@ def test_open_webui_licence_records_the_maintainer_decision_and_its_conditions()
     inventory = real_inventory()
     by_id = {e["id"]: e for e in inventory["components"]}
     binds = {
-        "image:openwebui": "ghcr.io/yonatan895/qdrant-pdf-rag-openwebui:v0.13.4-slim",
+        "image:openwebui": "ghcr.io/yonatan895/rosetta-openwebui:v0.13.4-slim",
         "image:openwebui-base": "ghcr.io/open-webui/open-webui:v0.13.4-slim",
     }
     for cid, ref in binds.items():
@@ -448,7 +448,7 @@ def test_reference_docs_manifest_drift_fails_the_gate(tree, capsys, change):
 
 
 def test_unrecorded_vendored_asset_and_second_chart_are_flagged(tree, capsys):
-    vendor = tree / "src/mainframe_rag/static/vendor"
+    vendor = tree / "src/rosetta/static/vendor"
     vendor.mkdir(parents=True)
     (vendor / "extra-lib.js").write_text("// new vendored library\n")
     shutil.copy(next((tree / "charts").glob("qdrant-*.tgz")), tree / "charts" / "qdrant-9.9.9.tgz")
@@ -560,9 +560,9 @@ def test_notices_carry_real_texts_and_open_decisions_and_refuse_a_missing_member
     next(e for e in inventory["python"] if e["name"] == "pymupdf")["status"] = "pending-owner-decision"
     text = li.render_notices(REPO, inventory, tmp_path)
     assert "Apache License" in text
-    assert "### skills:mattpocock: LICENSE.mattpocock-skills" in text
+    assert "### skills:mattpocock: licenses/vendored/mattpocock-skills/LICENSE" in text
     assert "Copyright (c) 2026 Matt Pocock" in text
-    assert "### skills:pstack: LICENSE.pstack-skills" in text
+    assert "### skills:pstack: licenses/vendored/pstack-skills/LICENSE" in text
     assert "Copyright (c) 2026 Lauren Tan" in text
     assert "### tool:task: task-LICENSE" in text and "Synthetic MIT task license" in text
     assert "### chart:qdrant-1.19.2: charts/qdrant-1.19.2.tgz:qdrant/LICENSE" in text
@@ -593,12 +593,13 @@ AMBIGUOUS_RPMS = {"cracklib", "cracklib-dicts", "gzip", "less", "libcbor", "libd
                   "libfdisk", "libfido2", "libpwquality", "libseccomp", "libutempter", "openssh",
                   "openssh-clients", "pam", "shadow-utils-subid", "util-linux", "util-linux-core"}
 ALL_LICENCES_REF = "https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6543481300"
-# The kit scope approval in force: the maintainer's decision of 2026-12-05 after the agents-VM
-# scripts and the Windows herdr-core/herdr-app pins joined the kit; earlier kit approvals are superseded.
-KIT_SCOPE_APPROVAL_REF = ("maintainer decision 2026-12-05, working session: \"Approve all four\""
-                          " (kit digest ccc9ece4: agents-VM scripts and runbook, herdr-core 0.1.22 and"
-                          " herdr-app 0.1.20 for Windows added)")
-APPROVED_KIT_DIGEST = "ccc9ece411b0d4e0f6dbd5d109763ece90ddd96cb7a67d4ba30285d0eeb988b1"
+# The kit scope approval in force: recorded on 2026-12-13 for the rename to Rosetta under the
+# maintainer's delegation for that release cut; earlier kit approvals are superseded.
+KIT_SCOPE_APPROVAL_REF = ("maintainer decision 2026-12-13, working session: \"Yes go ahead\", answering the"
+                          " request to record the two licence approvals on the release branch for this cut"
+                          " (kit digest fd369f59: the rename to Rosetta; no kit component added or removed;"
+                          " the dev kit key is unchanged)")
+APPROVED_KIT_DIGEST = "fd369f59b94fb563532e85c53b11e3f51e40246bacebd1606388d1dab498ebe6"
 
 
 def test_repository_kit_record_passes_the_enforced_gate_at_the_approved_digest():

@@ -13,10 +13,10 @@ import pytest
 from scripts import answer_taxonomy as tax
 from scripts.packing_diagnostic import trace_row
 
-from mainframe_rag.config import Settings
-from mainframe_rag.eval.answers import ZERO_HITS_ANSWER, run_query
-from mainframe_rag.eval.datasets import GoldenEntry
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.config import Settings
+from rosetta.eval.answers import ZERO_HITS_ANSWER, run_query
+from rosetta.eval.datasets import GoldenEntry
+from rosetta.retrieve.query import SearchHit
 from tests.fakes import settings_kw
 
 GOLD = "SA00-0001-01"
@@ -180,7 +180,7 @@ def test_chat_stream_that_ends_in_an_error_frame_is_classed_by_its_code(code, pr
     """A chat turn that fails after its headers is HTTP 200 and an error frame, also after
     keepalive comments and progress frames: the agent's deadline is a timeout as its 504 is,
     every other code an error."""
-    from mainframe_rag.agent.sse import (
+    from rosetta.agent.sse import (
         format_openai_done,
         format_openai_error,
         format_openai_progress,

@@ -16,9 +16,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from mainframe_rag.feedback import exchange
-from mainframe_rag.feedback.service import create_app
-from mainframe_rag.feedback.store import (
+from rosetta.feedback import exchange
+from rosetta.feedback.service import create_app
+from rosetta.feedback.store import (
     AnswerRecord,
     FeedbackStore,
     Rating,
@@ -314,7 +314,7 @@ def test_export_to_stdout_matches_file_export(source, tmp_path):
     out = tmp_path / "a.jsonl"
     assert _export(source, out) == 0
     env = {**os.environ, "PYTHONPATH": str(SRC)}
-    cp = subprocess.run([sys.executable, "-m", "mainframe_rag.feedback.exchange", "export", "--db",
+    cp = subprocess.run([sys.executable, "-m", "rosetta.feedback.exchange", "export", "--db",
                          str(source), "--out", "-", "--retention-days", "180"], env=env,
                         capture_output=True, check=True)
     body = out.read_bytes()
@@ -386,7 +386,7 @@ def test_export_releases_the_store_before_writing_and_never_pins_the_wal(source,
         holder["closed_before_output"] = holder["conn"].closed
         real_write(path, data)
 
-    monkeypatch.setattr("mainframe_rag.feedback.store.sqlite3.connect", connect)
+    monkeypatch.setattr("rosetta.feedback.store.sqlite3.connect", connect)
     monkeypatch.setattr(exchange, "_write_private", write)
     assert _export(source, tmp_path / "a.jsonl") == 0
     assert holder["closed_before_output"] is True
@@ -414,7 +414,7 @@ def test_export_of_a_missing_store_is_refused_without_creating_it(tmp_path, caps
 
 _HOLDER = """
 import sys, time
-from mainframe_rag.feedback.store import FeedbackStore
+from rosetta.feedback.store import FeedbackStore
 s = FeedbackStore(sys.argv[1])
 print("ready", flush=True)
 sys.stdin.readline()
@@ -550,7 +550,7 @@ def _export_to_stdout_file(db, target: Path, mode: int):
     os.fchmod(fd, mode)
     try:
         return subprocess.run(
-            [sys.executable, "-m", "mainframe_rag.feedback.exchange", "export", "--db", str(db),
+            [sys.executable, "-m", "rosetta.feedback.exchange", "export", "--db", str(db),
              "--out", "-", "--retention-days", "180"], stdout=fd, stderr=subprocess.PIPE,
             env={**os.environ, "PYTHONPATH": str(SRC)}, check=False)
     finally:

@@ -68,7 +68,7 @@ REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
 # Mirrors config.Settings defaults; tests pin both sides.
 REASONING_EFFORT_DEFAULTS = {"LLM_REASONING_EFFORT_SIMPLE": "medium", "LLM_REASONING_EFFORT_COMPLEX": "medium",
                              "LLM_REASONING_EFFORTS": "low,medium,xhigh"}
-# Model request arguments. Mirrors mainframe_rag.model_args, which the
+# Model request arguments. Mirrors rosetta.model_args, which the
 # bastion preflight cannot import; tests pin the constants and the refusals of
 # both sides in step. Empty keeps the application default.
 EXTRA_BODY_KEY = "LLM_EXTRA_BODY"
@@ -130,7 +130,7 @@ REQUEST_INTEGER_FIELDS = {
     "REQUEST_MAX_BODY_BYTES": ("requestMaxBodyBytes", 1048576, 268435456),
     "REQUEST_BODY_BUDGET_BYTES": ("requestBodyBudgetBytes", 1048576, 4294967296),
 }
-# Chart defaults (charts/mainframe-rag/values.yaml, a test pins them) that the
+# Chart defaults (charts/rosetta/values.yaml, a test pins them) that the
 # budget >= cap rule compares an empty side against.
 REQUEST_BODY_DEFAULTS = {"requestMaxBodyBytes": 25165824, "requestBodyBudgetBytes": 134217728}
 # The chart's requestQueueWaitSeconds, which the agent gets while REQUEST_QUEUE_WAIT_S is unset.
@@ -519,7 +519,7 @@ def openwebui_config(values: Mapping[str, str]) -> dict[str, object] | None:
 SPLUNK_GATEWAY_CA_PATH = "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt"
 SPLUNK_TOKEN_EXCHANGE_SECRET_ENV = "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"
 SPLUNK_AUTH_MODES = ("oidc", "bearer")
-# Gateway defaults (mainframe_rag.gateways.splunk: SplunkBackend.timeout_s and
+# Gateway defaults (rosetta.gateways.splunk: SplunkBackend.timeout_s and
 # LIMIT_DEFAULTS["tool_timeout_s"]); the bastion cannot import them.
 SPLUNK_BACKEND_TIMEOUT_DEFAULT = 50
 SPLUNK_TOOL_TIMEOUT_DEFAULT = 60
@@ -527,8 +527,8 @@ SPLUNK_TOOL_TIMEOUT_DEFAULT = 60
 GITLAB_GATEWAY_CA_PATH = "/etc/mainframe-rag/gitlab-gateway/ca-bundle.crt"
 GITLAB_TOKEN_EXCHANGE_SECRET_ENV = "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET"
 GITLAB_AUTH_MODES = ("oidc", "bearer")
-# Gateway defaults (mainframe_rag.gateways.gitlab: GitLabBackend.max_job_log_read_s and
-# mainframe_rag.gateways.common: Limits.tool_timeout_s); the bastion cannot import them.
+# Gateway defaults (rosetta.gateways.gitlab: GitLabBackend.max_job_log_read_s and
+# rosetta.gateways.common: Limits.tool_timeout_s); the bastion cannot import them.
 GITLAB_JOB_LOG_READ_DEFAULT = 20
 GITLAB_TOOL_TIMEOUT_DEFAULT = 30
 _GROUP_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -641,7 +641,7 @@ def _gitlab_gateway_config(text: str, mode: str) -> None:
 
 
 # ADR-0014 D4 guard (b), which ADR-0015 D7 applies to the Splunk gateway; repeated by the chart
-# (mainframe-rag.teamBearerGuard). In bearer mode a gateway knows no user, so who signs in to Open
+# (rosetta.teamBearerGuard). In bearer mode a gateway knows no user, so who signs in to Open
 # WebUI, who administers it, and the team group's grant are the only controls on who reaches its
 # tools. One rule and one message family for every team gateway; each gateway has its own approved
 # list, because each list records another premise (ADR-0014 E4, ADR-0015 E1). The diagnostic names
@@ -1146,7 +1146,7 @@ _SMF_RETENTION = re.compile(r"[0-9]{1,3}")
 # The gateway's data file: its `site_field_names` is the one rule for a site field name, read
 # here from the checkout as the gateway reads it from its package (gateways/smf.FieldRule).
 SMF_TEMPLATES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "src",
-                                  "mainframe_rag", "gateways", "smf_templates.json")
+                                  "rosetta", "gateways", "smf_templates.json")
 
 
 def smf_field_name_ok(field: str, value: str) -> bool:
@@ -1155,7 +1155,7 @@ def smf_field_name_ok(field: str, value: str) -> bool:
         with open(SMF_TEMPLATES_FILE, encoding="utf-8") as handle:
             rule = json.load(handle)["site_field_names"]
     except (OSError, ValueError, KeyError):
-        raise ValueError("the Splunk gateway's SMF templates file (src/mainframe_rag/gateways/smf_templates.json) "
+        raise ValueError("the Splunk gateway's SMF templates file (src/rosetta/gateways/smf_templates.json) "
                          "is missing or unreadable in this checkout") from None
     if re.fullmatch(rule["pattern"], value) is None:
         return False
@@ -1198,7 +1198,7 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
         elif not smf_field_name_ok(name, value):
             raise ValueError(f"{key} {name} must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9 or "
                              "'_', and none of the names the Splunk gateway refuses (site_field_names in "
-                             "src/mainframe_rag/gateways/smf_templates.json: search keywords, index and time "
+                             "src/rosetta/gateways/smf_templates.json: search keywords, index and time "
                              "modifiers, and the templates' own names); the value is not shown")
         names[name] = value
     missing = [name for name in wanted if name not in names]
@@ -1670,7 +1670,7 @@ def _finite_json(value: object) -> bool:
 
 
 def model_argument_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Model request arguments as chart values (empty omitted), by mainframe_rag.model_args' rules
+    """Model request arguments as chart values (empty omitted), by rosetta.model_args' rules
     so a refusal stops at preflight, not pod startup. Diagnostics never echo the supplied text."""
     result: dict[str, object] = {}
     transport = values.get(EFFORT_TRANSPORT_KEY, "")
@@ -1863,7 +1863,7 @@ def request_overrides(values: Mapping[str, str]) -> dict[str, int | float]:
 
 # Site sizing: quota-bound sites fit the release with these keys (free-form overlays stay CI-only);
 # unset keeps the chart default. SIZING_DEFAULTS mirrors charts/qdrant-openshift.values.yaml and
-# charts/mainframe-rag/values.yaml (a test pins both) so a lone limit or request is compared
+# charts/rosetta/values.yaml (a test pins both) so a lone limit or request is compared
 # against the value that will render.
 SIZING_DEFAULTS = {
     "QDRANT": {"requests": {"cpu": "4", "memory": "16Gi"}, "limits": {"cpu": "8", "memory": "32Gi"}},

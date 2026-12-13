@@ -905,7 +905,7 @@ def check_team_network(probes: dict[str, int]) -> Verdict:
 
 
 ZOS_MARKER = "[z/OS observation]"  # live_state.ZOS_OBSERVATION_MARKER (pinned equal by test)
-ZOS_MOCK_DIR = "/etc/mainframe-rag/zos-mock"  # acceptance.sh's lane-only fixture mount
+ZOS_MOCK_DIR = "/etc/rosetta/zos-mock"  # acceptance.sh's lane-only fixture mount
 ZOS_AGENT_ENV = ("ZOWE_MCP_ENABLED", "ZOWE_MCP_BASE_URL", "ZOWE_MCP_AUTH_TOKEN", "ZOWE_MCP_DRY_RUN",
                  "ZOWE_MCP_PIPE_SECRET")
 ZOS_DENIED_TEXT = "the target is not on the approved list. This answer uses the manuals only."

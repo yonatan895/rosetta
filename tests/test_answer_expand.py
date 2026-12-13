@@ -9,19 +9,19 @@ import logging
 
 import pytest
 
-from mainframe_rag.agent.answer_core import (
+from rosetta.agent.answer_core import (
     AnswerCoreDeps,
     AnswerCoreInput,
     SearchPlan,
     execute_answer_core,
     retrieve_for_answer,
 )
-from mainframe_rag.agent.core_ports import RetrievalResult
-from mainframe_rag.agent.model_adapter import ModelAdapter
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.chunk import make_chunk_id
-from mainframe_rag.ports import ChatResult, TokenUsage
-from mainframe_rag.retrieve.query import NeighbourHit, SearchHit, hit_from_payload, window_slot
+from rosetta.agent.core_ports import RetrievalResult
+from rosetta.agent.model_adapter import ModelAdapter
+from rosetta.config import Settings
+from rosetta.ingest.chunk import make_chunk_id
+from rosetta.ports import ChatResult, TokenUsage
+from rosetta.retrieve.query import NeighbourHit, SearchHit, hit_from_payload, window_slot
 from tests.fakes import StoredChunksFake
 
 REV = "rev-a"
@@ -367,7 +367,7 @@ async def test_the_identifier_rule_reads_the_three_stored_fields_with_retrievals
 
 
 def test_the_identifier_rule_is_one_function_over_the_searched_texts():
-    from mainframe_rag.agent.answer_expand import named_identifiers
+    from rosetta.agent.answer_expand import named_identifiers
 
     assert named_identifiers(PLAIN_Q, None) is None
     assert named_identifiers(PLAIN_Q, PLAIN_Q) is None
@@ -551,7 +551,7 @@ class _Untouchable:
 @pytest.mark.anyio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_the_packed_prompt_labels_retrieved_hits_first_then_neighbours(stream):
-    from mainframe_rag.agent.answer_core import execute_answer_core_stream
+    from rosetta.agent.answer_core import execute_answer_core_stream
 
     corpus = Corpus().add([("A", [(3, 3)] * 3)])
     retrieved = [corpus.hit("A#1")]
@@ -580,7 +580,7 @@ def _single(query: str) -> AnswerCoreInput:
 
 
 def _follow_up(query: str) -> AnswerCoreInput:
-    from mainframe_rag.ports import ChatMessage
+    from rosetta.ports import ChatMessage
 
     return AnswerCoreInput(query=query, is_chat=True, messages=[
         ChatMessage(role="user", content="What does IEA500I mean?"),
@@ -595,7 +595,7 @@ def _follow_up(query: str) -> AnswerCoreInput:
 async def test_expansion_off_never_reads_stored_chunks_and_changes_nothing(
     select, query, source, monkeypatch
 ):
-    from mainframe_rag.agent import answer_expand
+    from rosetta.agent import answer_expand
 
     async def never(*args, **kwargs):
         raise AssertionError("neighbour expansion entered with the stage off")
@@ -647,9 +647,9 @@ def stored_manual():
 
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.ingest.chunk import make_chunks
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+    from rosetta.ingest.chunk import make_chunks
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.qdrant_io import upsert_chunks
 
     toc = [[1, "Widget guide", 1], [2, "Long procedure", 2], [2, "Messages", 5],
            [3, "WID101E", 5], [3, "WID102E", 5], [3, "WID103E", 5], [3, "WID104E", 6]]
@@ -671,7 +671,7 @@ def stored_manual():
 
 
 async def _expand_stored(stored_manual, position: int, **overrides):
-    from mainframe_rag.ports import AsyncReaderAdapter
+    from rosetta.ports import AsyncReaderAdapter
 
     chunks, client = stored_manual
     [record] = client.retrieve("expand", ids=[chunks[position].chunk_id], with_payload=True)
@@ -736,9 +736,9 @@ async def test_recovered_order_never_disagrees_with_the_chunkers_own_order(store
 async def test_on_the_real_chunker_only_chunks_whose_text_or_heading_names_the_id_are_packed():
     from pathlib import Path
 
-    from mainframe_rag.ingest.chunk import make_chunks
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-    from mainframe_rag.ingest.payload import point_payload
+    from rosetta.ingest.chunk import make_chunks
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.payload import point_payload
 
     toc = [[1, "Messages", 1], [2, "WID200E", 1], [2, "WID201E", 3]]
     pages = ["Messages\nWID200E\nWIDGET VALVE STUCK\nExplanation: The valve is stuck.\n\n"
@@ -1063,8 +1063,8 @@ async def test_at_a_32k_window_the_reading_window_never_displaces_a_retrieved_hi
     """The budget binds: eight hits each with 16 window chunks of about 800 tokens. The retrieved
     hits are packed exactly as with the window off; the window chunks packed are the nearest
     (a prefix of their slots), and the span counts the ones the budget left out."""
-    from mainframe_rag.agent.answer_core import execute_answer_core_stream
-    from mainframe_rag.agent.tokenizer import FallbackTokenizer
+    from rosetta.agent.answer_core import execute_answer_core_stream
+    from rosetta.agent.tokenizer import FallbackTokenizer
 
     corpus = Corpus()
     for d in range(8):

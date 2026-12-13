@@ -512,7 +512,7 @@ def test_validate_clean_env_emits_no_config_check_warning(tmp_path):
 def test_registry_chart_env_declarations_exist_in_chart_templates():
     from scripts.airgap.operator_keys import OPERATOR_KEYS
 
-    templates = REPO / "charts" / "mainframe-rag" / "templates"
+    templates = REPO / "charts" / "rosetta" / "templates"
     templates_text = "\n".join(
         p.read_text(encoding="utf-8") for p in sorted([*templates.glob("*.yaml"), *templates.glob("*.tpl")])
     )
@@ -532,7 +532,7 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
         "taskfiles/airgap.yml",
         "airgap.env.example",
         "tests/fixtures/extension-surface.json",
-        "charts/mainframe-rag/values.schema.json",
+        "charts/rosetta/values.schema.json",
     ):
         dst = tmp_path / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -566,7 +566,7 @@ def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):
                 "tests/fixtures/extension-surface.json"):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / rel, tmp_path / rel)
-    schema_rel = "charts/mainframe-rag/values.schema.json"
+    schema_rel = "charts/rosetta/values.schema.json"
     (tmp_path / schema_rel).parent.mkdir(parents=True)
     schema = (REPO / schema_rel).read_text(encoding="utf-8")
     drifted = '"maxInputChars": { "type": "integer", "minimum": 999, "maximum": 1000000 }'
@@ -1005,7 +1005,7 @@ def test_unchanged_airgap_env_renders_byte_identical_values_and_manifests(tmp_pa
             shutil.copy2(tgz, workdir / "charts" / tgz.name)
         cfg = {
             "IMAGE_SHA": "a" * 40,
-            "INTERNAL_REGISTRY": "registry.example.internal/mainframe-rag",
+            "INTERNAL_REGISTRY": "registry.example.internal/rosetta",
             "NAMESPACE": "mainframe-rag",
             "STORAGE_CLASS": "gp3-csi",
             "CORPUS_PVC": "corpus-pvc",
@@ -1017,6 +1017,7 @@ def test_unchanged_airgap_env_renders_byte_identical_values_and_manifests(tmp_pa
             "QDRANT_SHARD_NUMBER": "6",
             "QDRANT_REPLICATION_FACTOR": "3",
             "QDRANT_WRITE_CONSISTENCY_FACTOR": "2",
+            "QDRANT_PEER_URLS": "http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333",
         }
         env = {"PATH": system_path(workdir / "bin"), "AIRGAP_DRYRUN": "1"}
         if via_file:
@@ -1035,8 +1036,8 @@ def test_unchanged_airgap_env_renders_byte_identical_values_and_manifests(tmp_pa
         return {
             name: (workdir / "dist" / name).read_bytes()
             for name in (
-                "mainframe-rag-release-values.yaml",
-                "mainframe-rag-ingest-values.yaml",
+                "rosetta-release-values.yaml",
+                "rosetta-ingest-values.yaml",
                 "agent-rendered.yaml",
                 "ingest-rendered.yaml",
                 "ingest-work-rendered.yaml",
@@ -1054,10 +1055,10 @@ def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
     import yaml
     from scripts.airgap.operator_keys import OPERATOR_KEYS, OPERATOR_KEYS_BY_NAME
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     settings = Settings()
-    values = yaml.safe_load((REPO / "charts" / "mainframe-rag" / "values.yaml").read_text(encoding="utf-8"))
+    values = yaml.safe_load((REPO / "charts" / "rosetta" / "values.yaml").read_text(encoding="utf-8"))
 
     # Required/placeholder or list-encoded env keys whose values.yaml placeholder
     # is not a runtime default.
@@ -1184,7 +1185,7 @@ def _copies_not_naming(names: tuple[str, ...]) -> list[str]:
 def test_the_tool_list_help_and_the_example_catalogue_name_every_declared_tool():
     """TOOL_RESEARCH_TOOLS's help and the example file's catalogue comment copy the agent's tool
     table for the operator: a tool added to the table (a stub here) fails here, naming each copy."""
-    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES
+    from rosetta.config import TOOL_RESEARCH_TOOL_NAMES
 
     assert _copies_not_naming(TOOL_RESEARCH_TOOL_NAMES) == []
     assert _copies_not_naming((*TOOL_RESEARCH_TOOL_NAMES, "splunk_stub")) == [

@@ -8,14 +8,14 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.chunk import Chunk
-from mainframe_rag.ingest.inventory import (
+from rosetta.config import Settings
+from rosetta.ingest.chunk import Chunk
+from rosetta.ingest.inventory import (
     InventoryRecord,
     append_record,
     load_inventory,
 )
-from mainframe_rag.ingest.qdrant_io import ensure_collection, upsert_chunks
+from rosetta.ingest.qdrant_io import ensure_collection, upsert_chunks
 from tests.test_qdrant_io import RecordingClient, _settings
 
 _INDEXED_FIELDS = {
@@ -73,7 +73,7 @@ class UpsertRecordingClient:
 
 def test_upsert_is_batched():
     parsed = None
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.ibm_pdf import ParsedDoc
 
     parsed = ParsedDoc(
         path=Path("x.pdf"), sha256="0" * 64, doc_id="D", title="T",
@@ -89,7 +89,7 @@ def test_upsert_is_batched():
 
 def test_payload_indexes_precede_load_and_cover_every_filter_field():
     """In Qdrant an unindexed filter field silently degrades to a full scan."""
-    from mainframe_rag.retrieve import filters as filters_mod
+    from rosetta.retrieve import filters as filters_mod
 
     existing = RecordingClient(exists=True, vector_size=768)
     ensure_collection(existing, _settings(768))
@@ -106,11 +106,11 @@ def test_payload_indexes_precede_load_and_cover_every_filter_field():
 def test_models_ipc_pickle_round_trip():
     import pickle
 
-    from mainframe_rag.agent.answer import ParsedAnswer
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-    from mainframe_rag.ports import ChatMessage
-    from mainframe_rag.retrieve.filters import QueryIdentifiers
-    from mainframe_rag.retrieve.query import SearchHit
+    from rosetta.agent.answer import ParsedAnswer
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ports import ChatMessage
+    from rosetta.retrieve.filters import QueryIdentifiers
+    from rosetta.retrieve.query import SearchHit
 
     doc = ParsedDoc(
         path=Path("docs/manual.pdf"),

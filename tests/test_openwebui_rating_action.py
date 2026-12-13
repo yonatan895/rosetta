@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
-from mainframe_rag.feedback.store import COMMENT_MAX_CHARS, Rating
+from rosetta.feedback.store import COMMENT_MAX_CHARS, Rating
 from tests.helpers_openwebui import docs_pipe, rating_action
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -263,7 +263,7 @@ def test_no_reason_or_answer_text_is_logged(caplog):
 def test_pipe_reference_rates_the_recorded_answer_through_the_real_agent(
         monkeypatch, synthetic_pdf, servable_representation_gate):
     """The rating names exactly the request id of the answer record the agent stored."""
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
     from tests.test_feedback_agent import RecordingFeedback, _client
 
     monkeypatch.setenv("FEEDBACK_ENABLED", "true")

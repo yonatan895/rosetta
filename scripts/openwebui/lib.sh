@@ -16,11 +16,11 @@ nginx_pin() {  # the allow-list proxy image digest, from the working tree's imag
 }
 
 owui_pinned() {  # the pushed derived image by digest, from images.txt (the only owner); fails closed while PENDING
-    row=$(awk '$1 ~ /\/qdrant-pdf-rag-openwebui:/ {print $1 " " $2; exit}' "$REPO/images.txt")
+    row=$(awk '$1 ~ /\/rosetta-openwebui:/ {print $1 " " $2; exit}' "$REPO/images.txt")
     repo=${row%%:*}; rest=${row#* }
     case "$rest" in
         sha256:????????????????????????????????????????????????????????????????) echo "$repo@$rest" ;;
-        *) echo "images.txt does not pin the qdrant-pdf-rag-openwebui digest yet (${rest:-no row}); pin it, or set OWUI_BUILD=1 to build locally (dev only)" >&2
+        *) echo "images.txt does not pin the rosetta-openwebui digest yet (${rest:-no row}); pin it, or set OWUI_BUILD=1 to build locally (dev only)" >&2
            return 1 ;;
     esac
 }
@@ -116,7 +116,7 @@ pki() {
     mkdir -p "$d"; chmod 700 "$d"
     # Loopback and in-cluster names only, so importing it into a browser cannot be abused.
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 90 \
-        -subj "/CN=mainframe-rag openwebui dev local CA" -keyout "$d/ca.key" -out "$d/ca.crt" \
+        -subj "/CN=rosetta openwebui dev local CA" -keyout "$d/ca.key" -out "$d/ca.crt" \
         -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
         -addext "nameConstraints=critical,permitted;DNS:localhost,permitted;DNS:.localhost,permitted;DNS:.svc,permitted;DNS:.svc.cluster.local" 2>/dev/null
     for spec in "router:$OWUI_HOST" "dex:$DEX_HOST" \
@@ -154,8 +154,8 @@ render_chart() {  # render_chart OUTDIR VALUES_TEMPLATE
     src="$out/src"
     rm -rf "$src"
     mkdir -p "$src" "$out/kustomize"
-    cp -R "$REPO/charts/mainframe-rag" "$src/mainframe-rag"
-    chart="$src/mainframe-rag"
+    cp -R "$REPO/charts/rosetta" "$src/rosetta"
+    chart="$src/rosetta"
     # The Pipe is the working tree's chart file (its one copy); check_render binds the ConfigMap to this hash.
     sha256sum "$chart/files/openwebui/docs_pipe.py" | cut -d' ' -f1 > "$out/pipe.sha256"
     render_values "$out/values.yaml"
@@ -258,7 +258,7 @@ assert env["SSL_CERT_FILE"] and env["OPENID_PROVIDER_URL"].startswith("https://d
 pipe = next(x for x in chart if x["metadata"]["name"] == "rag-openwebui-pipe")
 sha = open(f"{d}/pipe.sha256").read().strip()
 assert hashlib.sha256(pipe["data"]["docs_pipe.py"].encode()).hexdigest() == sha
-assert pipe["metadata"]["annotations"]["mainframe-rag/docs-pipe-sha256"] == sha
+assert pipe["metadata"]["annotations"]["rosetta/docs-pipe-sha256"] == sha
 np = next(x for x in chart if x["kind"] == "NetworkPolicy")
 print(f"render: chart objects {len(chart)} ({', '.join(kinds)}); support objects {len(support)}")
 print(f"render: Pipe sha256 {sha} in the ConfigMap; NetworkPolicy egress rules {len(np['spec']['egress'])}; "
@@ -308,7 +308,7 @@ for line in sys.stdin.read().split():
 provision_live() {  # admin API key, the chart's Pipe installer, groups, Rosetta model (answer depth) grants, both users sign in
     $PYH api-key "$STATE"
     k -n "$APP_NS" exec -i deploy/rag-openwebui -c openwebui -- \
-        python3 /opt/mainframe-rag/openwebui/provision_pipe.py "$(cat "$STATE/render/pipe.sha256")" < "$STATE/admin-api-key"
+        python3 /opt/rosetta/openwebui/provision_pipe.py "$(cat "$STATE/render/pipe.sha256")" < "$STATE/admin-api-key"
     $PYH access "$STATE"
     for u in team-user docs-user; do $PYH login "$STATE" "$u"; done
 }

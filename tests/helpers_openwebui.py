@@ -10,11 +10,11 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
-OPENWEBUI_FILES = Path(__file__).resolve().parents[1] / "charts" / "mainframe-rag" / "files" / "openwebui"
+OPENWEBUI_FILES = Path(__file__).resolve().parents[1] / "charts" / "rosetta" / "files" / "openwebui"
 
 
 def _load(name: str) -> ModuleType:
-    key = f"mfr_chart_openwebui_{name}"
+    key = f"rosetta_chart_openwebui_{name}"
     if key in sys.modules:
         return sys.modules[key]
     spec = importlib.util.spec_from_file_location(key, OPENWEBUI_FILES / f"{name}.py")

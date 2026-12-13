@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 from scripts.loadtest import export_to_baseline
 
-from mainframe_rag.eval.load import (
+from rosetta.eval.load import (
     parse_server_timing,
     run_load,
 )
@@ -86,7 +86,7 @@ def test_export_to_baseline_preserves_existing_keys(tmp_path: Path):
 
 
 def test_query_gpu_name_success_and_fail(monkeypatch):
-    from mainframe_rag.eval.load import query_gpu_name
+    from rosetta.eval.load import query_gpu_name
 
     mock_run = MagicMock(
         return_value=subprocess.CompletedProcess(
@@ -148,7 +148,7 @@ def test_task_load_defaults_and_literal_url_reach_actual_measurement(tmp_path):
     import shutil
     import sys
 
-    from mainframe_rag.eval.load import DEFAULT_QUERIES
+    from rosetta.eval.load import DEFAULT_QUERIES
 
     repo = Path(__file__).resolve().parents[1]
     task = repo / '.tools/bin/task'
@@ -162,7 +162,7 @@ import importlib.util, itertools, json, os, sys
 from pathlib import Path
 from types import SimpleNamespace
 sys.path.insert(0, str(Path(repo) / 'src'))
-from mainframe_rag.eval import load
+from rosetta.eval import load
 spec = importlib.util.spec_from_file_location('actual_load_cli', Path(repo) / 'scripts/loadtest.py')
 cli = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cli)

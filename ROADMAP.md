@@ -1,4 +1,4 @@
-# qdrant-pdf-rag — SOTA Roadmap (Agent-Ready, v2)
+# Rosetta — SOTA Roadmap (Agent-Ready, v2)
 
 > Sections below map to issues #75–#94. Start with [AGENTS.md](AGENTS.md)
 > and the assigned issue; use [context routing](docs/agent-workflow.md#context-map)
@@ -40,7 +40,7 @@ rejection or its reopening gate.
    and the A/B evidence owed in the PR. [docs/eval.md](docs/eval.md) owns the
    dev/RC venue rules; the layered harness is RC-only, not a blanket PR requirement.
 2. **Feature flags, not rewrites.** New capabilities land behind a `Settings` flag
-   (`src/mainframe_rag/config.py`), default-off where behavior changes.
+   (`src/rosetta/config.py`), default-off where behavior changes.
 3. **Air-gap vendoring.** Any new model/binary: pinned version + sha256 + offline load
    path, following the `images.txt` / `bm25-weights.sha256` pattern. No runtime downloads.
 4. **One PR = one capability.** Dependencies listed per PR. Check the linked issue for
@@ -208,7 +208,7 @@ Decision evidence and reopening conditions: [docs/retrieval.md](docs/retrieval.m
 ### PR-16 (issue #90): ADR 0003 — agent-initiated live-state retrieval (rescoped)
 > **Status: PARTIAL — ADR proposed (`docs/adr/0003-zowe-mcp-read.md`) and a
 > read-only Zowe bridge + agent wiring + mock backend shipped behind
-> `zowe_mcp_enabled=false` (PRs #228–#231: `src/mainframe_rag/mcp/`,
+> `zowe_mcp_enabled=false` (PRs #228–#231: `src/rosetta/mcp/`,
 > routing/fetch orchestration, sim-tier mock).** Prompt wiring for the
 > ADR-0012 dataset-read pilot is in (#1294 PR 2, default off); its deployment
 > (#1294 PR 3) and any Splunk-connector work remain open.
@@ -301,7 +301,7 @@ issue first — this section records what exists so agents stop re-proposing it.
 - **Explicit rerank URL in hash mode (issue #193, PR #195):** `RERANK_BASE_URL` opts a
   hash-mode stack into the live cross-encoder.
 - **Serving profiles:** `LOCAL_RT_8GB` / `TRIPLE_8GB` / `RANK_EMBED_8GB`
-  VRAM budgets + `serve resolve` CLI (`src/mainframe_rag/serve/`).
+  VRAM budgets + `serve resolve` CLI (`src/rosetta/serve/`).
 - **Colab G4 pipeline retirement (ADR-0019, accepted 2026-12-03):**
   [ADR-0019](docs/adr/0019-retire-colab-pipeline.md) retires the Colab lane,
   its production admission and its tests in ordered removal steps. Do not

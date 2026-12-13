@@ -6,7 +6,7 @@ from functools import cache
 
 import pytest
 
-from mainframe_rag.agent.serving import SERVABLE_OUTCOMES
+from rosetta.agent.serving import SERVABLE_OUTCOMES
 from tests.specs import publication, serving_gate
 from tests.specs.checker import ENV, Report, check
 from tests.specs.serving_gate import (

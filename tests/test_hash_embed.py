@@ -3,9 +3,9 @@ only), vLLM dispatch, BM25 query/document encoders and request bounds."""
 
 import math
 
-from mainframe_rag.config import HASH_EMBED_DIM, Settings
-from mainframe_rag.ingest.embed import build_embedder, hash_dense_embed, hash_sparse_embed
-from mainframe_rag.ports import Embedder
+from rosetta.config import HASH_EMBED_DIM, Settings
+from rosetta.ingest.embed import build_embedder, hash_dense_embed, hash_sparse_embed
+from rosetta.ports import Embedder
 
 
 def _hash_settings() -> Settings:
@@ -35,7 +35,7 @@ def test_hash_embedder_is_deterministic_normalized_and_offline():
 
 def test_vllm_mode_with_base_url_dispatches_to_vllm_embedder_not_hash():
     """Construction needs no network even with embed_base_url set."""
-    from mainframe_rag.ingest.embed import HashEmbedder, VllmEmbedder
+    from rosetta.ingest.embed import HashEmbedder, VllmEmbedder
 
     s = Settings(embed_mode="vllm", embed_base_url="http://embed.invalid/v1",
                  embed_model="m", dense_dim=1024, _env_file=None)
@@ -61,7 +61,7 @@ def test_vllm_embedder_encodes_queries_and_documents_with_their_own_bm25_encoder
 
     import numpy as np
 
-    from mainframe_rag.ingest import embed as embed_mod
+    from rosetta.ingest import embed as embed_mod
 
     calls: list[tuple[str, list[str]]] = []
 
@@ -97,7 +97,7 @@ def test_hash_sparse_query_matches_sparse_so_hash_baselines_hold():
 def _header_capturing_embedder(api_key):
     from types import SimpleNamespace
 
-    from mainframe_rag.ingest.embed import VllmEmbedder
+    from rosetta.ingest.embed import VllmEmbedder
 
     seen: dict = {}
 
@@ -135,7 +135,7 @@ def test_vllm_embedder_auth_header_present_only_when_key_set():
 def _counting_vllm_embedder(**overrides):
     from types import SimpleNamespace
 
-    from mainframe_rag.ingest.embed import VllmEmbedder
+    from rosetta.ingest.embed import VllmEmbedder
 
     posts: list[list[str]] = []
 
@@ -166,7 +166,7 @@ def test_embed_bound_refuses_before_the_post_and_never_truncates():
     members) and nothing is truncated. The bound counts the query prefix."""
     import pytest
 
-    from mainframe_rag.ingest.bounds import EmbedInputTooLarge
+    from rosetta.ingest.bounds import EmbedInputTooLarge
 
     embedder, posts = _counting_vllm_embedder(embed_max_input_chars=50)
     with pytest.raises(EmbedInputTooLarge) as caught:
@@ -198,7 +198,7 @@ def _recording_vllm_embedder(**overrides):
     re-sorts by index and keeps results aligned to inputs."""
     from types import SimpleNamespace
 
-    from mainframe_rag.ingest.embed import VllmEmbedder
+    from rosetta.ingest.embed import VllmEmbedder
 
     posts: list[list[str]] = []
 
@@ -294,7 +294,7 @@ def test_failed_and_slow_embed_requests_warn_with_shape_and_status(caplog):
     import httpx2
     import pytest
 
-    from mainframe_rag.ingest.embed import VllmEmbedder
+    from rosetta.ingest.embed import VllmEmbedder
 
     caplog.set_level(logging.INFO, logger="embed")
 
@@ -326,7 +326,7 @@ def _streaming_vllm_embedder(post, **overrides):
 
     import httpx2
 
-    from mainframe_rag.ingest.embed import VllmEmbedder
+    from rosetta.ingest.embed import VllmEmbedder
 
     lock = threading.Lock()
     seen = {"started": [], "in_flight": 0, "max_in_flight": 0}

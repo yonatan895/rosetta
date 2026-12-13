@@ -14,16 +14,16 @@ import pytest
 from qdrant_client import models
 from qdrant_client.http.exceptions import UnexpectedResponse
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest import generations as gen
-from mainframe_rag.ingest.build import build_aliases
-from mainframe_rag.ingest.completion import acquire_publish_lock, release_run_lock
-from mainframe_rag.ingest.publish import (
+from rosetta.config import Settings
+from rosetta.ingest import generations as gen
+from rosetta.ingest.build import build_aliases
+from rosetta.ingest.completion import acquire_publish_lock, release_run_lock
+from rosetta.ingest.publish import (
     publication_metadata_point_id,
     publish_state_path,
     write_publish_state,
 )
-from mainframe_rag.ports import QdrantSnapshotAdmin
+from rosetta.ports import QdrantSnapshotAdmin
 
 ALIAS = "corp"
 G1, G2, G3 = (f"{c * 8}-0000-4000-8000-00000000000{n}" for c, n in (("a", 1), ("b", 2), ("c", 3)))
@@ -199,7 +199,7 @@ def run(store: Store, tmp_path, *argv: str, peer_urls: bool | None = None, api_k
 
 def progress(tmp_path):
     """Disposal refuses an inventory without its publish lock beside it."""
-    from mainframe_rag.ingest.completion import publish_lock_path
+    from rosetta.ingest.completion import publish_lock_path
 
     path = tmp_path / "inventory.jsonl"
     path.touch()

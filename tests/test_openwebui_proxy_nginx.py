@@ -21,7 +21,7 @@ import pytest
 pytestmark = pytest.mark.integration
 
 REPO = Path(__file__).resolve().parents[1]
-CONF = REPO / "charts" / "mainframe-rag" / "files" / "openwebui" / "proxy.nginx.conf"
+CONF = REPO / "charts" / "rosetta" / "files" / "openwebui" / "proxy.nginx.conf"
 
 STUB_CONF = """\
 pid /tmp/stub.pid;

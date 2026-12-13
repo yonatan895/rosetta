@@ -15,10 +15,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from mainframe_rag.eval import datasets as ds
-from mainframe_rag.eval import gold_candidates as gc
-from mainframe_rag.eval.datasets import GoldenEntry, parse_golden_text
-from mainframe_rag.eval.retrieval import is_relevant_hit
+from rosetta.eval import datasets as ds
+from rosetta.eval import gold_candidates as gc
+from rosetta.eval.datasets import GoldenEntry, parse_golden_text
+from rosetta.eval.retrieval import is_relevant_hit
 
 ROOT = Path(__file__).resolve().parents[1]
 RULES = "rules-synthetic-1"
@@ -369,7 +369,7 @@ class _ChatDouble:
 
 
 def test_the_reasoning_client_adapter_sends_system_then_user_at_temperature_zero():
-    from mainframe_rag.ports import ChatResult
+    from rosetta.ports import ChatResult
 
     chat = _ChatDouble(ChatResult(content="A question?"))
     assert gc._LLMModel(chat).complete("sys", "usr") == "A question?"
@@ -378,10 +378,10 @@ def test_the_reasoning_client_adapter_sends_system_then_user_at_temperature_zero
 
 def test_the_cli_model_asks_at_the_configured_simple_effort_like_the_answer_path(tmp_path, monkeypatch):
     """Without an effort the model writes its reasoning into the reply (malformed_question)."""
-    from mainframe_rag import config
-    from mainframe_rag.agent import answer
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ports import ChatResult
+    from rosetta import config
+    from rosetta.agent import answer
+    from rosetta.config import Settings
+    from rosetta.ports import ChatResult
 
     settings = Settings(embed_mode="hash", qdrant_collection="synthetic", _env_file=None,
                         llm_reasoning_effort_simple="low", llm_reasoning_effort_complex="high",
@@ -560,7 +560,7 @@ def test_a_physical_collection_records_no_alias():
 )
 def test_the_source_chunk_as_a_search_hit_is_relevant_to_its_row(heading, page_label):
     """Producer to consumer: the row's heading and page are what the eval reads off the hit."""
-    from mainframe_rag.retrieve.query import _to_hit
+    from rosetta.retrieve.query import _to_hit
 
     point = _point("A", 4)
     point.payload.update(heading_path=heading, page_label=page_label)
@@ -929,8 +929,8 @@ def test_ordinary_rows_still_load_through_every_reader(tmp_path, monkeypatch):
 
 
 def _forbid_external_work(monkeypatch, module, tmp_path):
-    from mainframe_rag import config
-    from mainframe_rag.config import Settings
+    from rosetta import config
+    from rosetta.config import Settings
 
     monkeypatch.delenv("VENUE", raising=False)
     monkeypatch.chdir(tmp_path)
@@ -944,7 +944,7 @@ def _forbid_external_work(monkeypatch, module, tmp_path):
 
     import qdrant_client
 
-    from mainframe_rag.ingest import embed
+    from rosetta.ingest import embed
     monkeypatch.setattr(qdrant_client, "QdrantClient", forbidden)
     monkeypatch.setattr(embed, "build_embedder", forbidden)
     for name in ("evaluate", "update_baseline", "run_l2", "run_query", "start_simulator",
@@ -960,10 +960,10 @@ def _forbid_external_work(monkeypatch, module, tmp_path):
         ("scripts.eval_retrieval", ["--update-baseline"]),
         ("scripts.eval_retrieval", ["--update-baseline", "must-not-create.json"]),
         ("scripts.eval_retrieval", ["--check"]),
-        ("mainframe_rag.eval.answers", []),
-        ("mainframe_rag.eval.answers", ["--subset", "4"]),
-        ("mainframe_rag.eval.answers", ["--repeats", "2"]),
-        ("mainframe_rag.eval.chat", []),
+        ("rosetta.eval.answers", []),
+        ("rosetta.eval.answers", ["--subset", "4"]),
+        ("rosetta.eval.answers", ["--repeats", "2"]),
+        ("rosetta.eval.chat", []),
         ("scripts.harness", []),
         ("scripts.harness", ["--update-baseline"]),
         ("scripts.harness_l2", []),
@@ -991,7 +991,7 @@ def test_every_golden_entry_point_refuses_a_generated_file_before_any_effect(
 
 
 def test_the_sessions_reader_refuses_a_generated_file(generated, tmp_path, monkeypatch, capfd):
-    import mainframe_rag.eval.answers as ea
+    import rosetta.eval.answers as ea
 
     _forbid_external_work(monkeypatch, ea, tmp_path)
     monkeypatch.setattr(ea, "load_pipe", lambda *a, **k: (None, "0" * 64), raising=False)
@@ -1040,10 +1040,10 @@ def test_scan_holds_one_compact_record_per_point_and_shares_repeated_identity_va
 # ------------------------------------- request provenance and difficulty
 def _cli_run(tmp_path, monkeypatch, name, **setting_overrides):
     """Returns (manifest, rows, efforts passed to the client)."""
-    from mainframe_rag import config
-    from mainframe_rag.agent import answer
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ports import ChatResult
+    from rosetta import config
+    from rosetta.agent import answer
+    from rosetta.config import Settings
+    from rosetta.ports import ChatResult
 
     settings = Settings(embed_mode="hash", qdrant_collection="synthetic", _env_file=None,
                         llm_reasoning_efforts="low,medium,high", **setting_overrides)
@@ -1119,7 +1119,7 @@ def test_the_served_model_id_is_what_the_endpoint_lists_and_a_failed_listing_is_
         monkeypatch, reply, expected):
     import httpx2
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     calls: list[tuple] = []
 

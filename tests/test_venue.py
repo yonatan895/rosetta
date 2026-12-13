@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.eval.datasets import (
+from rosetta.eval.datasets import (
     DEV,
     DEV_GOLDEN_PATH,
     HOLDOUT_PATH,
@@ -65,8 +65,8 @@ def test_real_corpus_allowed_in_rc_and_dev_collections_without():
 
 
 def test_eval_answers_refuses_holdout_without_rc(monkeypatch, capfd):
-    import mainframe_rag.eval.answers as ea
-    from mainframe_rag.config import Settings
+    import rosetta.eval.answers as ea
+    from rosetta.config import Settings
 
     monkeypatch.delenv("VENUE", raising=False)
     monkeypatch.setattr(
@@ -78,8 +78,8 @@ def test_eval_answers_refuses_holdout_without_rc(monkeypatch, capfd):
 
 
 def test_eval_chat_refuses_holdout_without_rc(monkeypatch, capfd):
-    import mainframe_rag.eval.chat as ec
-    from mainframe_rag.config import Settings
+    import rosetta.eval.chat as ec
+    from rosetta.config import Settings
 
     monkeypatch.delenv("VENUE", raising=False)
     monkeypatch.setattr(
@@ -93,8 +93,8 @@ def test_eval_chat_refuses_holdout_without_rc(monkeypatch, capfd):
 def test_harness_l2_refuses_real_corpus_without_rc(monkeypatch, capfd):
     from scripts.harness_l2 import main as l2_main
 
-    from mainframe_rag import config
-    from mainframe_rag.config import Settings
+    from rosetta import config
+    from rosetta.config import Settings
 
     monkeypatch.delenv("VENUE", raising=False)
     monkeypatch.setattr(
@@ -160,7 +160,7 @@ def _synthetic_holdout(tmp_path, data=b'{"query":"Synthetic?","expected_doc_ids"
 
 @pytest.mark.parametrize("fault", ["missing", "digest", "target", "missing_data"])
 def test_holdout_pin_fails_closed(tmp_path, monkeypatch, fault):
-    from mainframe_rag.eval.datasets import DatasetPinError, load_golden
+    from rosetta.eval.datasets import DatasetPinError, load_golden
 
     monkeypatch.setenv("VENUE", "rc")
     path, pin = _synthetic_holdout(tmp_path)
@@ -177,7 +177,7 @@ def test_holdout_pin_fails_closed(tmp_path, monkeypatch, fault):
 
 
 def test_holdout_venue_refuses_before_read(tmp_path, monkeypatch):
-    from mainframe_rag.eval.datasets import read_golden_text
+    from rosetta.eval.datasets import read_golden_text
 
     monkeypatch.setenv("VENUE", "dev")
     path, _ = _synthetic_holdout(tmp_path)
@@ -191,7 +191,7 @@ def test_holdout_venue_refuses_before_read(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("alias", [False, True])
 def test_holdout_verified_bytes_are_the_parsed_bytes_and_next_read_revalidates(tmp_path, monkeypatch, alias):
-    from mainframe_rag.eval.datasets import DatasetPinError, load_golden
+    from rosetta.eval.datasets import DatasetPinError, load_golden
 
     monkeypatch.setenv("VENUE", "rc")
     target, _ = _synthetic_holdout(tmp_path)
@@ -218,8 +218,8 @@ def test_holdout_verified_bytes_are_the_parsed_bytes_and_next_read_revalidates(t
 
 @pytest.mark.parametrize("module_name,extra", [
     ("scripts.eval_retrieval", ["--no-check"]),
-    ("mainframe_rag.eval.answers", []),
-    ("mainframe_rag.eval.chat", []),
+    ("rosetta.eval.answers", []),
+    ("rosetta.eval.chat", []),
     ("scripts.harness", []),
     ("scripts.harness_l2", []),
     ("scripts.harness_l4", []),
@@ -230,8 +230,8 @@ def test_holdout_verified_bytes_are_the_parsed_bytes_and_next_read_revalidates(t
 def test_all_holdout_entry_points_refuse_bad_pin_before_effects(tmp_path, monkeypatch, capfd, module_name, extra):
     import importlib
 
-    from mainframe_rag import config
-    from mainframe_rag.config import Settings
+    from rosetta import config
+    from rosetta.config import Settings
 
     module = importlib.import_module(module_name)
     path, pin = _synthetic_holdout(tmp_path)
@@ -246,7 +246,7 @@ def test_all_holdout_entry_points_refuse_bad_pin_before_effects(tmp_path, monkey
         pytest.fail("external work before pin validation")
     import qdrant_client
 
-    from mainframe_rag.ingest import embed
+    from rosetta.ingest import embed
     monkeypatch.setattr(qdrant_client, "QdrantClient", forbidden)
     monkeypatch.setattr(embed, "build_embedder", forbidden)
     for name in ("evaluate", "run_l2", "run_query", "start_simulator"):

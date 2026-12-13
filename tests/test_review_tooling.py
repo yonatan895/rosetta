@@ -96,7 +96,7 @@ from scripts.verifier_approval import (
     validated_decision,
 )
 
-from mainframe_rag.ingest.rules_version import _RULE_MODULES
+from rosetta.ingest.rules_version import _RULE_MODULES
 from tests.helpers_tooling_local import CI_UNIT_SOURCE, approved_repository, pack_archive
 
 
@@ -119,22 +119,22 @@ class TestProfileClassification(unittest.TestCase):
             (["scripts/gate_l1.py", "benchmarks/harness.json", ".gitlab-ci.yml"], offline, []),
             (["tests/test_config.py"], offline, []),
             (["Dockerfile", "images/Containerfile.agent", "pyproject.toml", "requirements.lock.txt",
-              "scripts/airgap/deploy.sh", "charts/mainframe-rag/templates/agent-deployment.yaml",
+              "scripts/airgap/deploy.sh", "charts/rosetta/templates/agent-deployment.yaml",
               "docker-compose.ci.yml", "airgap.env.example", "tests/test_airgap_deploy_sh.py"], deploy, []),
             (["taskfiles/airgap.yml", "scripts/tools/run-task.sh", "scripts/tools/task-pin.txt"], deploy, []),
             (["tests/helpers_helm.py", "tests/helpers_image_inventory.py"], deploy, []),
             (["docs/testing.md", "Dockerfile"], deploy, []),
-            (["src/mainframe_rag/ingest/publish.py", "scripts/qdrant_pin.py"], ProfileName.STORAGE, ["qdrant"]),
-            (["src/mainframe_rag/retrieve/query.py"], ProfileName.STORAGE, ["qdrant"]),
-            (["docs/testing.md", "src/mainframe_rag/ingest/publish.py"], ProfileName.STORAGE, ["qdrant"]),
-            (["src/mainframe_rag/agent/app.py", "scripts/mock_vllm.py"], ProfileName.HTTP,
+            (["src/rosetta/ingest/publish.py", "scripts/qdrant_pin.py"], ProfileName.STORAGE, ["qdrant"]),
+            (["src/rosetta/retrieve/query.py"], ProfileName.STORAGE, ["qdrant"]),
+            (["docs/testing.md", "src/rosetta/ingest/publish.py"], ProfileName.STORAGE, ["qdrant"]),
+            (["src/rosetta/agent/app.py", "scripts/mock_vllm.py"], ProfileName.HTTP,
              ["agent", "qdrant", "vllm"]),
-            (["src/mainframe_rag/tracing.py", "scripts/run_local_openobserve.sh"], ProfileName.TRACING, ["openobserve"]),
-            (["src/mainframe_rag/ingest/publish.py", "src/mainframe_rag/agent/app.py"], ProfileName.FULL,
+            (["src/rosetta/tracing.py", "scripts/run_local_openobserve.sh"], ProfileName.TRACING, ["openobserve"]),
+            (["src/rosetta/ingest/publish.py", "src/rosetta/agent/app.py"], ProfileName.FULL,
              ["agent", "qdrant", "vllm"]),
-            (["src/mainframe_rag/ingest/publish.py", "src/mainframe_rag/agent/app.py",
-              "src/mainframe_rag/tracing.py"], ProfileName.FULL, ["agent", "openobserve", "qdrant", "vllm"]),
-            (["pyproject.toml", "src/mainframe_rag/ingest/publish.py"], ProfileName.FULL, ["qdrant"]),
+            (["src/rosetta/ingest/publish.py", "src/rosetta/agent/app.py",
+              "src/rosetta/tracing.py"], ProfileName.FULL, ["agent", "openobserve", "qdrant", "vllm"]),
+            (["pyproject.toml", "src/rosetta/ingest/publish.py"], ProfileName.FULL, ["qdrant"]),
         ]
         for paths, profile, services in cases:
             with self.subTest(paths=paths):
@@ -149,7 +149,7 @@ class TestProfileClassification(unittest.TestCase):
         # An empty change set means the diff could not be read (bad SHA, shallow
         # checkout); it must not silently downgrade to a docs review.
         for paths, category in (([], "unclassified_empty"), (["mystery.bin"], "unclassified"),
-                                (["src/mainframe_rag/new_module.py"], None),
+                                (["src/rosetta/new_module.py"], None),
                                 (["docs/generated.json"], None), (["docs/example.sh"], None)):
             with self.subTest(paths=paths):
                 decision = classify_paths(paths)
@@ -170,7 +170,7 @@ class TestProfileClassification(unittest.TestCase):
 
     def test_markdown_is_prose_unless_it_is_an_instruction_or_under_tests(self):
         # The prose resource boundary is strictly offline even under a service-owned tree.
-        for path in ("evals/README.md", "src/mainframe_rag/ingest/README.md", "docs/explanation.md"):
+        for path in ("evals/README.md", "src/rosetta/ingest/README.md", "docs/explanation.md"):
             decision = classify_paths([path])
             self.assertEqual((decision.profile, decision.services, decision.matched_categories),
                              (ProfileName.OFFLINE, [], ["prose"]))
@@ -188,7 +188,7 @@ class TestProfileClassification(unittest.TestCase):
 
         self.assertGreaterEqual(len(_RULE_MODULES), 8)
         for rel in _RULE_MODULES:
-            path = f"src/mainframe_rag/{rel}"
+            path = f"src/rosetta/{rel}"
             with self.subTest(path=path):
                 self.assertTrue((pathlib.Path(__file__).resolve().parents[1] / path).is_file())
                 _, lanes = self._required([path])
@@ -207,13 +207,13 @@ class TestProfileClassification(unittest.TestCase):
     def test_real_nginx_proxy_inputs_select_the_simulation_lane(self):
         """The real-nginx battery runs only in the sim lane, though a chart change alone is `deploy`."""
         for path in ("tests/test_openwebui_proxy_nginx.py",
-                     "charts/mainframe-rag/files/openwebui/proxy.nginx.conf"):
+                     "charts/rosetta/files/openwebui/proxy.nginx.conf"):
             with self.subTest(path=path):
                 self.assertTrue((pathlib.Path(__file__).resolve().parents[1] / path).is_file())
                 _, lanes = self._required([path])
                 self.assertIn("simulation", lanes)
         # Another chart helper keeps the deploy profile without the sim lane.
-        decision, lanes = self._required(["charts/mainframe-rag/files/openwebui/ca_trust.py"])
+        decision, lanes = self._required(["charts/rosetta/files/openwebui/ca_trust.py"])
         self.assertEqual(decision.profile, ProfileName.DEPLOY)
         self.assertNotIn("simulation", lanes)
 
@@ -232,9 +232,9 @@ class TestProfileClassification(unittest.TestCase):
 
         expected = {"context_check", "lint_and_types", "unit_tests", "hazards",
                     "simulation", "gate_l1"}
-        for path in ("src/mainframe_rag/eval/__init__.py",
-                     "src/mainframe_rag/eval/datasets.py",
-                     "src/mainframe_rag/eval/retrieval.py",
+        for path in ("src/rosetta/eval/__init__.py",
+                     "src/rosetta/eval/datasets.py",
+                     "src/rosetta/eval/retrieval.py",
                      "scripts/eval_retrieval.py"):
             with self.subTest(path=path):
                 decision = classify_paths([path])
@@ -257,14 +257,14 @@ class TestProfileClassification(unittest.TestCase):
     def test_moved_evaluation_and_relocated_contracts_keep_every_obligation(self):
         # Both rename names are supplied by changed_pr_paths; retain the old
         # instrument and new package obligations in the same decision.
-        moved = ["scripts/eval_retrieval.py", "src/mainframe_rag/eval/retrieval.py",
-                 "src/mainframe_rag/eval/datasets.py", "tests/test_eval_scoring.py"]
+        moved = ["scripts/eval_retrieval.py", "src/rosetta/eval/retrieval.py",
+                 "src/rosetta/eval/datasets.py", "tests/test_eval_scoring.py"]
         for extra, required in (
             ([], {"simulation", "gate_l1", "unit_tests", "hazards"}),
-            (["src/mainframe_rag/retrieve/query.py"], {"eval_retrieval", "simulation", "gate_l1"}),
+            (["src/rosetta/retrieve/query.py"], {"eval_retrieval", "simulation", "gate_l1"}),
             (["images/Containerfile.agent"], {"packaging", "simulation", "gate_l1"}),
-            (["src/mainframe_rag/agent/app.py"], {"agent_probes", "simulation", "gate_l1"}),
-            (["src/mainframe_rag/new_module.py"], {"eval_retrieval", "packaging", "agent_probes"}),
+            (["src/rosetta/agent/app.py"], {"agent_probes", "simulation", "gate_l1"}),
+            (["src/rosetta/new_module.py"], {"eval_retrieval", "packaging", "agent_probes"}),
         ):
             with self.subTest(extra=extra):
                 decision, lanes = self._required(moved + extra)
@@ -273,7 +273,7 @@ class TestProfileClassification(unittest.TestCase):
                     self.assertNotIn("eval_retrieval", lanes)
                     self.assertNotIn("unclassified", decision.matched_categories)
         # Evaluation documentation never selects service lanes.
-        decision, lanes = self._required(["src/mainframe_rag/eval/README.md"])
+        decision, lanes = self._required(["src/rosetta/eval/README.md"])
         self.assertEqual(decision.profile, ProfileName.OFFLINE)
         self.assertFalse({"simulation", "gate_l1", "eval_retrieval"} & lanes)
         for path in ("charts/qdrant-openshift.values.yaml", "scripts/airgap/collection-policy.env"):
@@ -289,7 +289,7 @@ class TestProfileClassification(unittest.TestCase):
                 return subprocess.check_output(["git", "-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.invalid",
                                                 "-c", "commit.gpgsign=false", *args], cwd=root, text=True).strip()
             git("init", "-q")
-            old = "src/mainframe_rag/ingest/old name\r\n.py"
+            old = "src/rosetta/ingest/old name\r\n.py"
             new = "docs/moved name\r\n.md"
             (root / old).parent.mkdir(parents=True)
             (root / old).write_text("unchanged synthetic contents\n")
@@ -530,7 +530,7 @@ class TestReviewToolingCLI(unittest.TestCase):
             self.assertIn("needs_qdrant=false", gh_text)
 
             res = self._run("profile", "--files", "scripts/eval_retrieval.py",
-                            "src/mainframe_rag/eval/retrieval.py", "src/mainframe_rag/eval/datasets.py",
+                            "src/rosetta/eval/retrieval.py", "src/rosetta/eval/datasets.py",
                             "tests/test_eval_scoring.py", "--out", str(out_file),
                             "--github-output", str(gh_out_file))
             self.assertEqual(res.returncode, 0, res.stderr)
@@ -3099,7 +3099,7 @@ class TestVerifierUpdateDecision(unittest.TestCase):
                 if endpoint.endswith('/pulls/3'):
                     return {**original_get(endpoint), 'changed_files': 1}
                 if '/pulls/3/files?' in endpoint:
-                    return [{'filename': 'src/mainframe_rag/retrieve/query.py', 'status': 'modified'}]
+                    return [{'filename': 'src/rosetta/retrieve/query.py', 'status': 'modified'}]
                 if 'actions/runs?event=pull_request' in endpoint:
                     return {'total_count': 1, 'workflow_runs': [native['run']]}
                 if endpoint.endswith('/123'):
@@ -4161,7 +4161,7 @@ class TestRerunAttemptEvidence(unittest.TestCase):
                 if endpoint.endswith("pulls/3"):
                     return self.pr
                 if "/pulls/3/files?" in endpoint:
-                    return [{"filename": "src/mainframe_rag/retrieve/query.py", "status": "modified"}]
+                    return [{"filename": "src/rosetta/retrieve/query.py", "status": "modified"}]
                 if "actions/workflows/verifier-update.yml/runs?" in endpoint:
                     return {"total_count": 0, "workflow_runs": []}
                 if "actions/runs?" in endpoint:

@@ -30,7 +30,7 @@ def _first_publication(tmp_path, monkeypatch, client):
 
 
 def test_a_publish_that_skips_its_sidecar_does_not_conform(tmp_path, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     client = PublishFake()
     with recording(monkeypatch, client, ALIAS, tmp_path / "trace.jsonl"):
@@ -40,7 +40,7 @@ def test_a_publish_that_skips_its_sidecar_does_not_conform(tmp_path, monkeypatch
 
 
 def test_a_cutover_that_clears_the_sidecar_before_the_swap_does_not_conform(tmp_path, monkeypatch):
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     client = PublishFake()
     with recording(monkeypatch, client, ALIAS, tmp_path / "trace.jsonl"):
@@ -56,7 +56,7 @@ def test_a_cutover_that_clears_the_sidecar_before_the_swap_does_not_conform(tmp_
 
 
 def test_a_cutover_without_the_safety_snapshot_does_not_conform(tmp_path, monkeypatch):
-    from mainframe_rag.ingest import qdrant_io
+    from rosetta.ingest import qdrant_io
 
     client = PublishFake()
     with recording(monkeypatch, client, ALIAS, tmp_path / "trace.jsonl"):
@@ -75,7 +75,7 @@ def _disposal_world(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("stop", [None, *STEPS])
 def test_data_disposal_conforms_to_the_model(tmp_path, monkeypatch, stop):
-    from mainframe_rag.ingest import disposal
+    from rosetta.ingest import disposal
 
     td, store, recorded = _disposal_world(tmp_path, monkeypatch)
     with recorded as conformance:
@@ -101,7 +101,7 @@ def test_data_disposal_conforms_to_the_model(tmp_path, monkeypatch, stop):
 
 def test_a_hand_alias_move_onto_the_planned_target_before_s1_conforms(tmp_path, monkeypatch):
     # Without S1's serving-alias re-read the tombstone upsert has no model step.
-    from mainframe_rag.ingest import disposal
+    from rosetta.ingest import disposal
 
     td, store, recorded = _disposal_world(tmp_path, monkeypatch)
     with recorded as conformance:
@@ -126,7 +126,7 @@ def test_a_hand_alias_move_onto_the_planned_target_before_s1_conforms(tmp_path, 
 
 def test_a_disposal_that_audits_before_the_retired_tombstone_does_not_conform(tmp_path, monkeypatch):
     # A reorder no product guard refuses (an S1/S2 swap is refused by delete_safe).
-    from mainframe_rag.ingest import disposal
+    from rosetta.ingest import disposal
 
     td, store, recorded = _disposal_world(tmp_path, monkeypatch)
     with recorded:

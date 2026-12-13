@@ -13,7 +13,7 @@
 # test pins this FROM digest to the ghcr.io/open-webui line of images.txt.
 # Build on the connected host only, never in the air gap; no build contexts:
 #   docker build -f images/openwebui/Containerfile \
-#     -t ghcr.io/<owner>/qdrant-pdf-rag-openwebui:v0.13.4-slim images/openwebui
+#     -t ghcr.io/<owner>/rosetta-openwebui:v0.13.4-slim images/openwebui
 # The pushed manifest digest is then recorded in images.txt (the pin).
 #
 # Base: ghcr.io/open-webui/open-webui:v0.13.4-slim, image index digest below

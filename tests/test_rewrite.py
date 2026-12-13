@@ -10,9 +10,9 @@ from typing import Any
 import pytest
 from qdrant_client import models
 
-from mainframe_rag.config import Settings
-from mainframe_rag.retrieve.query import search
-from mainframe_rag.retrieve.rewrite import (
+from rosetta.config import Settings
+from rosetta.retrieve.query import search
+from rosetta.retrieve.rewrite import (
     TWO_LETTER,
     expand_query,
     should_rewrite,
@@ -21,13 +21,13 @@ from tests.fakes import batch_via_query_points, iter_golden_queries
 
 
 def _glossary() -> dict[str, str]:
-    from mainframe_rag.retrieve.rewrite import _glossary as load
+    from rosetta.retrieve.rewrite import _glossary as load
 
     return load()
 
 
 def test_glossary_keys_sorted_uppercase_unique() -> None:
-    path = Path(__file__).resolve().parent.parent / "src" / "mainframe_rag" / "retrieve" / "acronyms_v1.json"
+    path = Path(__file__).resolve().parent.parent / "src" / "rosetta" / "retrieve" / "acronyms_v1.json"
     raw = path.read_text(encoding="utf-8")
     data = json.loads(raw)
     keys = list(data.keys())
@@ -92,7 +92,7 @@ def test_should_rewrite_refuses_trap_queries() -> None:
 
 def test_golden_sweep_identifiers_byte_identical() -> None:
     # The exact-code path cannot be diluted, with or without the call-site bypass.
-    from mainframe_rag.retrieve.filters import parse_query
+    from rosetta.retrieve.filters import parse_query
 
     identified = 0
     for name, query in iter_golden_queries():

@@ -11,15 +11,15 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from mainframe_rag.agent.answer import (
+from rosetta.agent.answer import (
     REASON_MALFORMED_FRAME,
     REASON_MISSING_FINISH,
     REASON_UPSTREAM_ERROR,
     HttpxLLMClient,
     TruncatedStreamError,
 )
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import ChatMessage
+from rosetta.config import Settings
+from rosetta.ports import ChatMessage
 from tests.fakes import HttpxStreamFake, PostResp, StreamResp, settings_kw
 
 

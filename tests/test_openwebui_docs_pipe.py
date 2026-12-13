@@ -23,8 +23,8 @@ from typing import Any, get_args
 import httpx
 import pytest
 
-from mainframe_rag.agent.answer import SuppliedExcerpt
-from mainframe_rag.agent.sse import format_openai_chunk, format_openai_done, format_openai_error
+from rosetta.agent.answer import SuppliedExcerpt
+from rosetta.agent.sse import format_openai_chunk, format_openai_done, format_openai_error
 from tests.helpers_openwebui import docs_pipe
 
 QUESTION = "How do I recover from IEA500I?"
@@ -205,8 +205,8 @@ def _sources(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def chat_request(monkeypatch) -> Any:
     """The agent's real strict ChatRequest model, with the settings its
     bounds validator reads (normally bound by the app lifespan)."""
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.config import load_settings
+    from rosetta.agent import app as app_mod
+    from rosetta.config import load_settings
 
     monkeypatch.setattr(app_mod, "settings", load_settings(), raising=False)
     return app_mod.ChatRequest
@@ -279,15 +279,15 @@ def _history(turns: int, size: int) -> list[dict[str, Any]]:
 
 def _body_chars(body: dict[str, Any]) -> int:
     """The agent's own count (chat_body_chars), not a re-implementation."""
-    from mainframe_rag.agent.app import ChatMessage
-    from mainframe_rag.agent.chat_turn import chat_body_chars
+    from rosetta.agent.app import ChatMessage
+    from rosetta.agent.chat_turn import chat_body_chars
 
     return chat_body_chars([ChatMessage(**m) for m in body["messages"]], None,
                            body.get("product"), body.get("version"))
 
 
 def test_max_body_chars_valve_defaults_to_the_agents_default():
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     assert Settings.model_fields["chat_max_body_chars"].default == docs_pipe.Pipe.Valves().MAX_BODY_CHARS
 
@@ -652,7 +652,7 @@ def test_stream_passes_deltas_through_and_reads_the_final_metadata_frame():
 def test_stream_skips_the_agents_keepalive_and_progress_frames():
     """An opted-in agent stream: comment frames and empty-choices progress frames, as the agent
     writes them, are neither content nor a failure."""
-    from mainframe_rag.agent import sse
+    from rosetta.agent import sse
 
     progress = [sse.format_openai_progress("chatcmpl-x", "m", 1, "search", "done"),
                 sse.format_openai_progress("chatcmpl-x", "m", 2, "planning", "done"),
@@ -741,9 +741,9 @@ def test_validated_citations_become_source_events_with_supplied_excerpts():
 
 def test_depth_16_source_events_keep_every_label_and_the_wire_bound():
     """Labels 9 and 16 keep two digits and their whole text: evidence scales with the hit limit."""
-    from mainframe_rag.agent.answer import build_messages
-    from mainframe_rag.agent.tokenizer import FallbackTokenizer
-    from mainframe_rag.config import Settings
+    from rosetta.agent.answer import build_messages
+    from rosetta.agent.tokenizer import FallbackTokenizer
+    from rosetta.config import Settings
     from tests.fakes import settings_kw
     from tests.helpers_agent_local import agent_hit
 
@@ -1135,7 +1135,7 @@ def test_an_unfinished_last_line_that_starts_like_a_header_is_kept():
 
 def test_header_and_marker_patterns_equal_the_agents():
     """The Pipe cannot import the agent inside Open WebUI, so it copies the cites.py patterns."""
-    from mainframe_rag.agent import cites
+    from rosetta.agent import cites
 
     for copied, owner in ((docs_pipe._CITATIONS_HEADER, cites.CITATIONS_HEADER_RE),
                           (docs_pipe._ALIAS_HEADER, cites._CITATION_ALIAS_HEADER_RE),
@@ -1157,7 +1157,7 @@ SECTION_CASES = {
 
 @pytest.mark.parametrize("text", SECTION_CASES.values(), ids=SECTION_CASES.keys())
 def test_section_boundaries_match_the_agents_body(text: str):
-    from mainframe_rag.agent.cites import extract_body_and_citations
+    from rosetta.agent.cites import extract_body_and_citations
 
     body, _cites = extract_body_and_citations(text)
     content, _events = run_pipe(FakeAgent(_frames(text, meta=UNVERIFIED)))
@@ -1397,10 +1397,10 @@ def real_agent(monkeypatch, servable_representation_gate):
     that forwards the Pipe's request unchanged."""
     from fastapi.testclient import TestClient
 
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.agent.tokenizer import FallbackTokenizer
-    from mainframe_rag.ports import ChatResult, TokenUsage
-    from mainframe_rag.retrieve.query import SearchHit
+    from rosetta.agent import app as app_mod
+    from rosetta.agent.tokenizer import FallbackTokenizer
+    from rosetta.ports import ChatResult, TokenUsage
+    from rosetta.retrieve.query import SearchHit
 
     monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
     monkeypatch.setenv("EMBED_MODE", "hash")
@@ -1517,7 +1517,7 @@ def test_round_trip_a_long_chat_is_200_where_the_untrimmed_body_is_422(real_agen
 def test_round_trip_a_long_paste_reaches_the_model_exactly(real_agent, monkeypatch):
     """The reasoning prompt holds the pasted turn byte for byte (tabs, CRLF, space runs, a fence,
     non-ASCII); retrieval gets the bounded derived query."""
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
 
     transport, searches = real_agent
     inner, seen = app_mod.llm, []
@@ -1553,7 +1553,7 @@ def test_round_trip_a_paste_over_the_window_share_shows_the_fixed_shortened_note
     real_agent, monkeypatch
 ):
     """The final banner shows one fixed note for `message_omitted_chars`: no count, no text."""
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
 
     transport, _searches = real_agent
     inner, seen = app_mod.llm, []
@@ -1621,7 +1621,7 @@ def test_round_trip_each_depth_reaches_the_model_at_its_effort(real_agent, monke
                                                                model: str, effort: str):
     """The bare Function id is defensive only: v0.13.4 refuses an unlisted id before any Pipe call,
     and a pre-upgrade chat arrives through the frontend's DEFAULT_MODELS fallback."""
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
 
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_efforts", efforts)
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_effort_simple", "medium")
@@ -1639,7 +1639,7 @@ def test_round_trip_each_depth_reaches_the_model_at_its_effort(real_agent, monke
 def test_round_trip_every_entry_answers_where_xhigh_is_not_offered(real_agent, monkeypatch,
                                                                   entry: str, effort: str):
     """LLM_REASONING_EFFORTS=low,medium,high: thorough answers at high, with no repackage."""
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
 
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_efforts", "low,medium,high")
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_effort_simple", "medium")
@@ -1791,8 +1791,8 @@ def test_round_trip_research_entry_reports_the_agents_search_count(real_agent, r
                                                                    monkeypatch):
     """The agent plans one follow-up at the lowest effort, searches it in the user's scope and
     answers at the standard effort; the banner shows the two searches, not the query."""
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.ports import ChatResult, TokenUsage
+    from rosetta.agent import app as app_mod
+    from rosetta.ports import ChatResult, TokenUsage
 
     monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
     monkeypatch.setattr(app_mod.settings, "request_deadline_s", 270.0)
@@ -1832,8 +1832,8 @@ def test_round_trip_research_entry_streams_through_keepalive_and_progress(real_a
     in content or events."""
     import time
 
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.ports import ChatResult, TokenUsage
+    from rosetta.agent import app as app_mod
+    from rosetta.ports import ChatResult, TokenUsage
 
     for name, value in {"research_mode_enabled": True, "chat_stream_progress_enabled": True,
                         "request_deadline_s": 270.0, "llm_reasoning_efforts": "low,medium,high",
@@ -1936,7 +1936,7 @@ def images_on(monkeypatch):
 
 
 def test_image_valves_default_to_the_agents_defaults():
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     valves = docs_pipe.Pipe.Valves()
     assert Settings.model_fields["chat_image_max_bytes"].default == valves.MAX_IMAGE_BYTES
@@ -1944,7 +1944,7 @@ def test_image_valves_default_to_the_agents_defaults():
 
 
 def test_an_image_only_turn_is_counted_as_the_agents_fixed_question():
-    from mainframe_rag.agent.images import IMAGE_ONLY_QUESTION
+    from rosetta.agent.images import IMAGE_ONLY_QUESTION
 
     assert len(IMAGE_ONLY_QUESTION) == docs_pipe.IMAGE_ONLY_QUESTION_CHARS
 
@@ -1952,7 +1952,7 @@ def test_an_image_only_turn_is_counted_as_the_agents_fixed_question():
 def test_images_on_forwards_the_last_turns_images_and_drops_attached_files(images_on,
                                                                            chat_request,
                                                                            monkeypatch):
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
 
     fake = FakeAgent()
     run_pipe(fake, messages=[
@@ -2250,7 +2250,7 @@ def test_fit_request_counts_only_the_text_of_an_image_turn():
 
 def test_round_trip_a_refused_image_is_the_fixed_unsupported_image_text(real_agent, monkeypatch,
                                                                          images_on):
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
 
     monkeypatch.setattr(app_mod.settings, "chat_images_enabled", True)
     transport, searches = real_agent
@@ -2271,7 +2271,7 @@ def test_round_trip_an_image_turn_reads_at_the_lowest_effort_and_answers_at_the_
         real_agent, monkeypatch, images_on, efforts, entry, read_effort, answer_effort):
     """The transcription call takes the lowest offered effort and the answer the entry's,
     also where `low` is not offered or only one effort is."""
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
 
     monkeypatch.setattr(app_mod.settings, "chat_images_enabled", True)
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_efforts", efforts)
@@ -2497,8 +2497,8 @@ def _read(outcome: str, **extra: Any) -> dict[str, Any]:
 
 def _splunk(outcome: str, code: str | None = None) -> dict[str, Any]:
     """One Splunk entry of a tool-research turn's `observations`, as the agent's ledger writes it."""
-    from mainframe_rag.agent.answer_tools import ToolLedger
-    from mainframe_rag.agent.splunk_tool import SplunkObservation
+    from rosetta.agent.answer_tools import ToolLedger
+    from rosetta.agent.splunk_tool import SplunkObservation
 
     rows = "JOB1\nJOB2\n" if outcome in ("complete", "truncated") else ""
     search = SplunkObservation(target="smf30 JOBNAME=PAYROLL", days=1, outcome=outcome, code=code,
@@ -2560,7 +2560,7 @@ def test_every_observation_source_the_agent_has_shows_its_own_status_part():
     """ADR-0017 G7 for every observation kind the agent has, read from the agent and never
     listed here: an observation that reached the prompt changes the final status, and a source
     shows under its own label, not the one a source the Pipe does not know gets."""
-    from mainframe_rag.agent.answer_tools import SOURCE_CALL_CEILINGS, SOURCE_TOOLS, Observation
+    from rosetta.agent.answer_tools import SOURCE_CALL_CEILINGS, SOURCE_TOOLS, Observation
 
     def status(observations: list[dict[str, Any]]) -> str:
         meta = _final_meta(observations=observations)
@@ -2894,7 +2894,7 @@ def test_tool_research_refused_by_the_agent_is_a_fixed_text_after_one_call(tools
 
 
 def _progress_frames() -> list[str]:
-    from mainframe_rag.agent import sse
+    from rosetta.agent import sse
 
     return [sse.KEEPALIVE_FRAME,
             sse.format_openai_progress("chatcmpl-x", "m", 1, "search", "started"),
@@ -2986,7 +2986,7 @@ def test_progress_texts_cover_exactly_the_agents_closed_vocabulary():
     agent fails here until the Pipe has a text for it, and a pair the agent no longer sends
     fails here until the Pipe drops it. Each pair has its own text, so two steps of a turn
     never read the same."""
-    from mainframe_rag.agent import sse
+    from rosetta.agent import sse
 
     assert set(docs_pipe.PROGRESS_TEXTS) == {
         (kind, state) for kind in sse.PROGRESS_KINDS for state in sse.PROGRESS_STATES}
@@ -3017,7 +3017,7 @@ def test_a_live_read_frame_shows_its_fixed_text(tools_on):
 def _stage_frames(*steps: str) -> list[str]:
     """The agent's own frames for a tool-research turn whose steps are `steps`, in order, the
     last one started and not ended (the step in flight when the turn ended)."""
-    from mainframe_rag.agent import sse
+    from rosetta.agent import sse
 
     frames = []
     for number, kind in enumerate(steps, start=1):
@@ -3048,7 +3048,7 @@ def test_tool_research_stream_that_fails_before_the_answer_is_a_failed_request(
     already started: the Pipe shows each step once as it was stated, then its own fixed text
     for the frame's code (never the frame's message) and "Request failed", not the cut-off
     label, and sends one request (no retry)."""
-    from mainframe_rag.agent import sse
+    from rosetta.agent import sse
 
     fake = FakeAgent([*_stage_frames(*steps), sse.format_openai_error(code, message)])
     content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
@@ -3063,7 +3063,7 @@ def test_tool_research_stream_that_fails_before_the_answer_is_a_failed_request(
 
 def test_tool_research_stream_that_fails_after_answer_text_keeps_the_cut_off_label(tools_on):
     """A failure once answer text was shown (here the ledger) is output that was cut off."""
-    from mainframe_rag.agent import sse
+    from rosetta.agent import sse
 
     frames = _frames(LEDGER, "Follow the", done=False)[:2]
     fake = FakeAgent([*_stage_frames("search", "answering"), *frames, sse.format_openai_error()])
@@ -3161,9 +3161,9 @@ def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_
     last. The keepalive is what it was: comments while the model is silent before its first
     token and none after. An Open WebUI request that does not stream gets the same ledger,
     statuses and stop reason."""
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.agent import live_state
-    from mainframe_rag.ports import ChatResult, TokenUsage
+    from rosetta.agent import app as app_mod
+    from rosetta.agent import live_state
+    from rosetta.ports import ChatResult, TokenUsage
 
     catalogue, lowered, replies, made, ledger = CEILING_TURNS[ceiling]
     monkeypatch.setattr(live_state, "_utc_now", lambda: "2026-12-08T10:00:00Z")
@@ -3281,7 +3281,7 @@ def test_state_of_play_sends_the_whole_chat_and_passes_the_agents_text_unchanged
     """The field at the standard depth, every turn, no searching status; the label, the
     coverage line and the carried-over block pass the citations filter unchanged, and a draft
     gets no answer reference (it cannot be rated)."""
-    from mainframe_rag.agent import state_of_play
+    from rosetta.agent import state_of_play
 
     monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
     closing = ("Latest state: ok (Noa).\n\nEstablished\n- p. 3 of the listing (Noa)\n\n"

@@ -5,7 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from mainframe_rag.config import CHAT_FOLLOWUP_MODES_CONFLICT, Settings
+from rosetta.config import CHAT_FOLLOWUP_MODES_CONFLICT, Settings
 
 
 def test_reasoning_model_required():
@@ -225,7 +225,7 @@ def test_answer_depth_bounds_are_enforced(field, low, high):
 
 def test_bearer_auth_headers_matrix():
     """Blank keys yield no header (never `Bearer None`); a pasted key is stripped."""
-    from mainframe_rag.config import bearer_auth_headers
+    from rosetta.config import bearer_auth_headers
 
     assert bearer_auth_headers(None) == {}
     assert bearer_auth_headers("") == {}
@@ -604,7 +604,7 @@ def test_unknown_token_count_source_stops_startup(monkeypatch):
 def test_every_setting_default_is_pinned(tmp_path, monkeypatch):
     import os
 
-    from mainframe_rag import config
+    from rosetta import config
 
     fields = Settings.model_fields
     factory_fields = {name for name, f in fields.items() if f.default_factory is not None}
@@ -656,7 +656,7 @@ def test_available_cpus_takes_the_lowest_of_quota_and_affinity(
 ):
     import os
 
-    from mainframe_rag.config import available_cpus
+    from rosetta.config import available_cpus
 
     monkeypatch.setattr(os, "process_cpu_count", lambda: affinity)
     root = _cgroup(tmp_path / "cgroup", {k: v for k, v in files.items() if k != "proc"})
@@ -671,8 +671,8 @@ def test_two_cpu_quota_bounds_the_default_not_an_explicit_count(tmp_path, monkey
     import multiprocessing
     import os
 
-    from mainframe_rag import config
-    from mainframe_rag.ingest.run_ingest import resolve_workers
+    from rosetta import config
+    from rosetta.ingest.run_ingest import resolve_workers
 
     monkeypatch.setattr(config, "_CGROUP_ROOT", _cgroup(tmp_path, {"cpu.max": "200000 100000\n"}))
     monkeypatch.setattr(config, "_PROC_CGROUP", tmp_path / "absent")

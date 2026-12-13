@@ -1,0 +1,253 @@
+"""Read-only GitLab site probe (ADR-0014): `python -m rosetta.gateways.gitlab
+--site-probe [--job PROJECT:JOB_ID] [--issue PROJECT:IID] [--receipt FILE]` in the gateway
+pod, with the gateway's own configuration, client and checks. Nothing from a response but
+counts, booleans, version integers and fixed codes reaches the receipt (checks: ADR-0014);
+job and issue checks run only for operator-named targets. An unexpected exception leaves
+the receipt whole (exit 3)."""
+
+from __future__ import annotations
+
+import contextlib
+import re
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from rosetta.gateways.common import GatewayError, ToolContext
+from rosetta.gateways.gitlab import (
+    _PROJECT_RE,
+    GATEWAY,
+    Gateway,
+    GitLabTools,
+    TokenScopeError,
+    check_token_scopes,
+)
+from rosetta.mcp.tool_auth import Principal
+from rosetta.probe_receipt import Receipt
+
+PROBE = "gitlab"
+CHECKS: tuple[str, ...] = (
+    "gitlab.version",
+    "gitlab.token_scopes",
+    "gitlab.job_trace_stream",
+    "gitlab.issue_notes_filter",
+)
+EXPECTED_MAJOR = 17
+_VERSION_RE = re.compile(r"^(\d{1,4})\.(\d{1,4})\.(\d{1,4})")
+# Bytes held during the read, then dropped: the probe never keeps log text.
+JOB_TAIL_KEEP_BYTES = 1024
+NOTES_PAGE_ROWS = 100
+_PRINCIPAL = Principal(sub="site-probe", groups=frozenset())
+
+
+@dataclass(frozen=True, slots=True)
+class Target:
+    """An operator-named project path and a positive id (job id or issue iid)."""
+
+    project: str
+    number: int
+
+
+def parse_target(raw: str, backend_allows: Callable[[str], bool], label: str) -> Target:
+    """`PROJECT:NUMBER` inside the allowlists; ValueError with a fixed message."""
+    project, sep, number = raw.rpartition(":")
+    if (
+        not sep
+        or not _PROJECT_RE.fullmatch(project)
+        or not number.isascii()
+        or not number.isdigit()
+        or int(number) < 1
+    ):
+        raise ValueError(f"--{label} must be PROJECT_PATH:NUMBER")
+    if not backend_allows(project):
+        raise ValueError(f"--{label} names a project outside the gateway allowlists")
+    return Target(project=project, number=int(number))
+
+
+class _Probe:
+    def __init__(self, gateway: Gateway, clock: Callable[[], float]) -> None:
+        self.gateway = gateway
+        self.client = gateway.client
+        self.tools = GitLabTools(gateway.client)
+        self.clock = clock
+        self.ctx = ToolContext(
+            gateway=GATEWAY,
+            principal=_PRINCIPAL,
+            request_id="site-probe",
+            sub_hash="site-probe",
+            limits=gateway.limits,
+        )
+        self.receipt = Receipt(PROBE)
+
+    async def version(self) -> None:
+        check = "gitlab.version"
+        try:
+            doc = await self.client.get_json(_PRINCIPAL, "/version")
+        except GatewayError as exc:
+            self.receipt.add(check, "fail", reason=exc.code)
+            return
+        raw = doc.get("version") if isinstance(doc, dict) else None
+        match = _VERSION_RE.match(raw) if isinstance(raw, str) else None
+        if match is None:
+            self.receipt.add(check, "inconclusive", reason="unparsed")
+            return
+        major, minor, patch = (int(part) for part in match.groups())
+        facts = {"major": major, "minor": minor, "patch": patch}
+        if major == EXPECTED_MAJOR:
+            self.receipt.add(check, "pass", **facts)
+        else:
+            self.receipt.add(check, "inconclusive", reason="other_major", **facts)
+
+    async def token_scopes(self) -> None:
+        check = "gitlab.token_scopes"
+        try:
+            scopes = await check_token_scopes(self.client, self.gateway.token)
+        except TokenScopeError as exc:
+            self.receipt.add(check, "fail", reason=exc.reason)
+            return
+        held = frozenset(scopes)
+        facts = {
+            "read_api": "read_api" in held,
+            "read_repository": "read_repository" in held,
+            "scope_count": len(held),
+        }
+        if held == {"read_api"}:
+            self.receipt.add(check, "pass", **facts)
+        else:
+            self.receipt.add(check, "fail", reason="wider_than_read_api", **facts)
+
+    async def _project_id(self, check: str, target: Target) -> int | None:
+        try:
+            project_id, _ = await self.tools._project(self.ctx, target.project)
+        except GatewayError as exc:
+            self.receipt.add(check, "inconclusive", reason=f"project_{exc.code}")
+            return None
+        return project_id
+
+    async def job_trace(self, target: Target | None) -> None:
+        check = "gitlab.job_trace_stream"
+        if target is None:
+            self.receipt.add(check, "inconclusive", reason="no_job_named")
+            return
+        project_id = await self._project_id(check, target)
+        if project_id is None:
+            return
+        backend = self.client.backend
+        chunks = 0
+
+        def count(chunk: bytes) -> None:
+            nonlocal chunks
+            if chunk:
+                chunks += 1
+
+        started = self.clock()
+        try:
+            read = await self.client.get_tail(
+                _PRINCIPAL,
+                f"/projects/{project_id}/jobs/{target.number}/trace",
+                keep_bytes=JOB_TAIL_KEEP_BYTES,
+                max_read_bytes=backend.max_job_log_read_bytes,
+                deadline_s=backend.max_job_log_read_s,
+                observe=count,
+            )
+        except GatewayError as exc:
+            if exc.code == "not_found":
+                self.receipt.add(check, "inconclusive", reason="job_not_found")
+            else:
+                self.receipt.add(check, "fail", reason=exc.code)
+            return
+        facts: dict[str, Any] = {
+            "read_bytes": read.total,
+            "chunks": chunks,
+            "complete": read.complete,
+            "elapsed_ms": int((self.clock() - started) * 1000),
+            "max_read_bytes": backend.max_job_log_read_bytes,
+        }
+        if read.complete:
+            self.receipt.add(check, "pass", **facts)
+        else:
+            self.receipt.add(check, "fail", reason="stopped_at_ceiling", **facts)
+
+    async def _notes(self, project_id: int, iid: int, *, filtered: bool) -> list[Any]:
+        params: dict[str, str | int] = {
+            "sort": "asc",
+            "order_by": "created_at",
+            "per_page": NOTES_PAGE_ROWS,
+            "page": 1,
+        }
+        if filtered:
+            params["activity_filter"] = "only_comments"
+        rows, _, _ = await self.client.get_json_page(
+            _PRINCIPAL, f"/projects/{project_id}/issues/{iid}/notes", params
+        )
+        if not isinstance(rows, list):
+            raise GatewayError("upstream_error")
+        return rows
+
+    async def notes_filter(self, target: Target | None) -> None:
+        check = "gitlab.issue_notes_filter"
+        if target is None:
+            self.receipt.add(check, "inconclusive", reason="no_issue_named")
+            return
+        project_id = await self._project_id(check, target)
+        if project_id is None:
+            return
+        try:
+            plain = await self._notes(project_id, target.number, filtered=False)
+        except GatewayError as exc:
+            reason = "issue_not_found" if exc.code == "not_found" else exc.code
+            self.receipt.add(check, "inconclusive", reason=reason)
+            return
+        try:
+            filtered = await self._notes(project_id, target.number, filtered=True)
+        except GatewayError as exc:
+            if exc.code == "upstream_error":
+                # The control request worked and this one got a 4xx other
+                # than 401/403/404: the parameter itself was refused.
+                self.receipt.add(check, "fail", reason="filter_refused")
+            else:
+                self.receipt.add(check, "inconclusive", reason=exc.code)
+            return
+
+        def system(rows: list[Any]) -> int:
+            return sum(1 for row in rows if isinstance(row, dict) and row.get("system") is True)
+
+        facts = {
+            "rows_unfiltered": len(plain),
+            "rows_filtered": len(filtered),
+            "system_notes_unfiltered": system(plain),
+            "system_notes_filtered": system(filtered),
+        }
+        if facts["system_notes_filtered"]:
+            self.receipt.add(check, "inconclusive", reason="filter_ignored", honoured=False, **facts)
+        elif not facts["system_notes_unfiltered"]:
+            self.receipt.add(check, "inconclusive", reason="no_system_notes", **facts)
+        else:
+            self.receipt.add(check, "pass", honoured=True, **facts)
+
+
+async def run_gitlab_probe(
+    gateway: Gateway,
+    *,
+    job: Target | None = None,
+    issue: Target | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> Receipt:
+    """The four checks in `CHECKS` order on the gateway's own client (closed
+    after). Always returns the whole receipt: an unexpected exception is
+    recorded as `probe_error` (class name only), never raised."""
+    receipt = Receipt(PROBE)
+    try:
+        probe = _Probe(gateway, clock)
+        receipt = probe.receipt
+        await probe.version()
+        await probe.token_scopes()
+        await probe.job_trace(job)
+        await probe.notes_filter(issue)
+    except Exception as exc:  # noqa: BLE001 — recorded by class name only
+        receipt.abort(exc, CHECKS)
+    finally:
+        with contextlib.suppress(Exception):
+            await gateway.client.aclose()
+    return receipt

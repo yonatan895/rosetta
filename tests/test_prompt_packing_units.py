@@ -11,7 +11,7 @@ import json
 import httpx2
 import pytest
 
-from mainframe_rag.agent.answer import (
+from rosetta.agent.answer import (
     _LEADING_MARKER,
     _TRUNCATED_SUFFIX,
     PromptBudgetExceeded,
@@ -19,11 +19,11 @@ from mainframe_rag.agent.answer import (
     build_messages,
     parse_answer,
 )
-from mainframe_rag.agent.tokenizer import FallbackTokenizer, VllmTokenizer
-from mainframe_rag.ingest.chunk import UnitSpan, units_for_text
-from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-from mainframe_rag.ports import ChatMessage
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.agent.tokenizer import FallbackTokenizer, VllmTokenizer
+from rosetta.ingest.chunk import UnitSpan, units_for_text
+from rosetta.ingest.ibm_pdf import ParsedDoc
+from rosetta.ports import ChatMessage
+from rosetta.retrieve.query import SearchHit
 from tests.fakes import settings_kw
 from tests.helpers_agent_local import agent_client
 
@@ -214,7 +214,7 @@ _MECHANICS_BUDGET = {
 
 
 def _tokenizer_settings(**overrides):
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     return Settings(**settings_kw(**{**_MECHANICS_BUDGET, **overrides}))
 
@@ -243,7 +243,7 @@ def test_final_recount_keeps_the_selected_reasoning_template(chat, order):
 
 
 def test_budget_verification_resumes_after_a_transient_tokenize_failure():
-    from mainframe_rag.agent.tokenizer import TOKENIZE_RETRY_AFTER_S
+    from rosetta.agent.tokenizer import TOKENIZE_RETRY_AFTER_S
 
     now = [0.0]
     outage = [True]
@@ -454,7 +454,7 @@ def test_budget_overflow_reports_the_fixed_contract_per_surface(budget_client, s
 
 
 def test_make_chunks_emits_unit_spans_for_structured_and_prose():
-    from mainframe_rag.ingest.chunk import UNIT_ATOMIC, make_chunks
+    from rosetta.ingest.chunk import UNIT_ATOMIC, make_chunks
 
     parsed = ParsedDoc(
         path="manual.pdf",
@@ -479,9 +479,9 @@ def test_make_chunks_emits_unit_spans_for_structured_and_prose():
 
 
 def test_upsert_chunks_persists_units_only_when_present():
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.chunk import Chunk, UnitSpan
-    from mainframe_rag.ingest.qdrant_io import upsert_chunks
+    from rosetta.config import Settings
+    from rosetta.ingest.chunk import Chunk, UnitSpan
+    from rosetta.ingest.qdrant_io import upsert_chunks
 
     class _Recorder:
         def __init__(self):
@@ -541,7 +541,7 @@ def test_upsert_chunks_persists_units_only_when_present():
 
 
 def test_parse_unit_spans_fail_closed():
-    from mainframe_rag.retrieve.query import _parse_unit_spans
+    from rosetta.retrieve.query import _parse_unit_spans
 
     assert _parse_unit_spans(None) is None
     assert _parse_unit_spans("not a list") is None
@@ -605,7 +605,7 @@ _WIDEST = {"llm_max_model_len": 1_048_576, "llm_reserved_output_tokens": 65_536,
 def test_the_budget_at_the_window_and_reserve_ceilings_fills_the_window_exactly():
     """1,048,576 - 65,536 - 65,536 - 1,024 = 916,480 prompt tokens; the cap sent beside a
     verified prompt of that size ends the request at the window minus the margin."""
-    from mainframe_rag.agent.answer_core import _output_cap
+    from rosetta.agent.answer_core import _output_cap
 
     settings = _tokenizer_settings(**_WIDEST)
     prepared = build_messages("q", [_hit(JCL_TEXT)], tokenizer=_FixedTokenizer(916_480),
@@ -650,7 +650,7 @@ class _SequenceTokenizer:
 def test_a_count_that_never_falls_ends_after_three_rounds_that_did_not_fall():
     """The first count, three that are not lower, then the one confirming count of a loop
     whose rounds ran out, and its refusal; the bound (4 + 2n rounds) is not reached."""
-    from mainframe_rag.agent.answer import _trim_round_limit
+    from rosetta.agent.answer import _trim_round_limit
 
     settings = _tokenizer_settings()
     tokenizer = _FixedTokenizer(_verify_limit(settings) + 1)
@@ -664,7 +664,7 @@ def test_a_count_that_rises_once_then_falls_packs_what_the_loop_packed_without_t
 ):
     """One count-source switch can raise a count once; the loop still converges, to the
     prompt it reaches with the early exit switched off."""
-    from mainframe_rag.agent import answer
+    from rosetta.agent import answer
 
     settings = _tokenizer_settings()
     limit = _verify_limit(settings)
@@ -881,7 +881,7 @@ def test_malformed_unit_spans_fall_back_without_inventing_anchors():
 def _chunker_hits(text: str, heading: str) -> list[SearchHit]:
     from pathlib import Path
 
-    from mainframe_rag.ingest.chunk import make_chunks
+    from rosetta.ingest.chunk import make_chunks
 
     parsed = ParsedDoc(
         path=Path("synthetic.pdf"),
@@ -965,7 +965,7 @@ def _depth_hits(n: int, per_doc: int, chars: int) -> list[SearchHit]:
 def test_depth_16_by_5_packs_every_excerpt_under_the_default_window(chat, complexity, window):
     """Worst case: sixteen 4,000-character excerpts under the 32,768-token and default windows
     pack whole in label order 1..16 inside the verify limit; a two-digit label cites normally."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     settings = Settings(**settings_kw(llm_max_model_len=window))
     assert (settings.answer_hit_limit, settings.retrieve_max_chunks_per_doc) == (16, 5)
@@ -1007,7 +1007,7 @@ def test_depth_16_by_5_packs_every_excerpt_under_the_default_window(chat, comple
 def test_supplied_evidence_total_scales_with_the_hit_limit(hit_limit, total):
     """The supplied-evidence text total is max(48000, 6000 x answer_hit_limit);
     48,000 up to 8 hits."""
-    from mainframe_rag.agent.answer import supplied_evidence_max_chars
+    from rosetta.agent.answer import supplied_evidence_max_chars
 
     assert supplied_evidence_max_chars(hit_limit) == total
 
@@ -1016,8 +1016,8 @@ def test_supplied_evidence_total_scales_with_the_hit_limit(hit_limit, total):
 def test_the_projection_total_follows_the_bound_hit_limit(hit_limit, kept_whole):
     """With 8,000-character excerpts, 48,000 keeps six whole at hit limit 8 and 96,000 twelve at
     16; past the total entries stay with empty, flagged text. Neighbour expansion is off here."""
-    from mainframe_rag.agent.answer import SUPPLIED_EXCERPT_MAX_CHARS
-    from mainframe_rag.config import Settings
+    from rosetta.agent.answer import SUPPLIED_EXCERPT_MAX_CHARS
+    from rosetta.config import Settings
 
     settings = Settings(**settings_kw(answer_hit_limit=hit_limit, llm_max_model_len=131072,
                                       answer_expand_enabled=False))
@@ -1045,7 +1045,7 @@ class _DenseTokenizer:
 def test_depth_16_trims_the_tail_when_the_server_counts_denser(chat):
     """Trims drop from the tail only: kept labels stay contiguous from 1, each dropped label is
     listed as omitted, and nothing is refused."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     settings = Settings(**settings_kw(llm_max_model_len=32768))
     chunk = settings.prompt_max_chunk_chars
@@ -1066,7 +1066,7 @@ def test_depth_16_trims_the_tail_when_the_server_counts_denser(chat):
 
 def _with_neighbours(hits: list[SearchHit], count: int, chars: int) -> list[SearchHit]:
     """'hits' then 'count' neighbour hits, as the expansion stage appends them."""
-    from mainframe_rag.retrieve.query import NeighbourHit
+    from rosetta.retrieve.query import NeighbourHit
 
     extra = _depth_hits(len(hits) + count, 5, chars)[len(hits):]
     return hits + [NeighbourHit(**hit.model_dump(), neighbour_of=hits[n % len(hits)].chunk_id)
@@ -1082,8 +1082,8 @@ def test_the_projection_total_follows_the_offered_count_with_expansion_on(
 ):
     """On, the total is sized from the hits offered when they exceed answer_hit_limit (20 offered:
     120,000 chars keep fifteen 8,000-char excerpts); off, max(48000, 6000 x answer_hit_limit)."""
-    from mainframe_rag.agent.answer import SUPPLIED_EXCERPT_MAX_CHARS
-    from mainframe_rag.config import Settings
+    from rosetta.agent.answer import SUPPLIED_EXCERPT_MAX_CHARS
+    from rosetta.config import Settings
 
     settings = Settings(**settings_kw(answer_hit_limit=hit_limit, answer_expand_enabled=expand,
                                       llm_max_model_len=262144))
@@ -1112,7 +1112,7 @@ def test_one_rule_sizes_the_projection_for_every_stage_that_appends_hits(switche
     """Neighbour expansion, research mode and tool research each size the supplied-evidence
     total from the hits offered to packing; with none on it is the answer hit limit. Forty
     6,000-character excerpts keep their text under any of the three and sixteen with none."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     settings = Settings(**settings_kw(llm_max_model_len=262144,
                                       **{"answer_expand_enabled": False, **switches}))
@@ -1143,7 +1143,7 @@ def test_hits_a_search_stage_appended_keep_their_text_in_the_projection(cap, win
     packing. With the packed cap at any accepted value and excerpts at the 4,000-character
     packing cap, every supplied entry keeps its whole text; what the window trims is listed
     as omitted. No entry is supplied with empty text. Only the stage under test is on."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     mode = ({"research_mode_enabled": True} if stage == "research_mode" else
             {"tool_research_enabled": True, "tool_research_tools": "manuals_search"})
@@ -1182,7 +1182,7 @@ def test_hits_a_search_stage_appended_keep_their_text_in_the_projection(cap, win
 def test_a_window_trim_removes_neighbours_before_any_retrieved_hit(chat, question, order):
     """Neighbours are the list tail, cut first: every retrieved hit keeps its label 1..16, in
     either prompt order and on an identifier question."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     settings = Settings(**settings_kw(llm_max_model_len=49152, answer_expand_enabled=True))
     chunk = settings.prompt_max_chunk_chars
@@ -1199,7 +1199,7 @@ def test_a_window_trim_removes_neighbours_before_any_retrieved_hit(chat, questio
 
 
 def test_projection_text_is_clipped_and_flagged_at_wire_bound():
-    from mainframe_rag.agent.answer import SUPPLIED_EXCERPT_MAX_CHARS
+    from rosetta.agent.answer import SUPPLIED_EXCERPT_MAX_CHARS
 
     big = "word " * (SUPPLIED_EXCERPT_MAX_CHARS // 2)
     prepared = build_messages(
@@ -1227,7 +1227,7 @@ def test_source_metadata_unknown_stays_unknown_and_is_one_line():
 def test_stored_spans_past_the_cap_are_not_persisted():
     """An oversize atomic-span list is dropped (None) so pack redetects with
     the shared detectors instead of shipping an unbounded payload."""
-    from mainframe_rag.ingest.chunk import UNIT_ATOMIC, UnitSpan, _stored_spans
+    from rosetta.ingest.chunk import UNIT_ATOMIC, UnitSpan, _stored_spans
 
     spans = tuple(UnitSpan(i * 10, i * 10 + 5, UNIT_ATOMIC) for i in range(600))
     assert _stored_spans(spans) is None
@@ -1239,7 +1239,7 @@ def test_build_messages_tokenizer_requires_settings():
 
 
 def test_forged_excerpt_body_is_dropped_at_the_verification_trim():
-    from mainframe_rag.agent.answer import PackedExcerpt, _verify_trim_last
+    from rosetta.agent.answer import PackedExcerpt, _verify_trim_last
 
     lines = [f"//S{i:02d} EXEC PGM=P{i:02d},PARM=ABCDEFGHIJ" for i in range(12)]
     text = "\n".join(lines)
@@ -1265,7 +1265,7 @@ def _site_usage_gateway(
 ):
     """Fake site gateway without /tokenize: counts real characters at
     ``tokens_per_char`` and returns HTTP 400 when prompt + 1 > window_tokens."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     calls: list[dict] = []
 
@@ -1316,7 +1316,7 @@ def _site_usage_gateway(
 def test_completion_usage_over_window_400_trims_and_keeps_next_request_verified(include_counts):
     """Trims in <=3 remote calls instead of falling back to the estimator; the next ordinary
     request stays budget_verified (the 400 does not start the 600 s cooldown)."""
-    from mainframe_rag.agent.tokenizer import build_tokenizer
+    from rosetta.agent.tokenizer import build_tokenizer
 
     # Configured window exceeds the gateway's served one, so the first prompt gets HTTP 400.
     settings, calls, client = _site_usage_gateway(
@@ -1356,7 +1356,7 @@ def test_completion_usage_over_window_400_trims_and_keeps_next_request_verified(
 
 
 def test_completion_usage_untrimmable_over_window_400_raises_422_without_cooldown():
-    from mainframe_rag.agent.tokenizer import build_tokenizer
+    from rosetta.agent.tokenizer import build_tokenizer
 
     secret = "UPSTREAM-SECRET-NEVER-LEAK"
     settings, calls, client = _site_usage_gateway(
@@ -1384,7 +1384,7 @@ def test_completion_usage_untrimmable_over_window_400_raises_422_without_cooldow
 @pytest.mark.parametrize("chat", [False, True])
 def test_multi_excerpt_overshoot_converges_in_at_most_three_remote_calls(chat):
     """Proportional multi-excerpt trimming, not 10-36 single-excerpt rounds."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     class _CountingDenseTokenizer:
         remote_confirmed = True
@@ -1425,7 +1425,7 @@ def test_multi_excerpt_overshoot_converges_in_at_most_three_remote_calls(chat):
 def test_dense_hex_planning_avoids_initial_over_window_400():
     """Dense spaced-hex prices at 0.85 tokens/char: conservative planning keeps the first count
     under model_len, so no initial 400, and converges in <=2 calls."""
-    from mainframe_rag.agent.tokenizer import build_tokenizer
+    from rosetta.agent.tokenizer import build_tokenizer
 
     settings, calls, client = _site_usage_gateway(window_tokens=32768, tokens_per_char=0.85)
     hits = [
@@ -1450,7 +1450,7 @@ def test_dense_hex_planning_avoids_initial_over_window_400():
 
 
 def test_chat_over_window_400_drops_older_turns_before_touching_evidence():
-    from mainframe_rag.agent.tokenizer import build_tokenizer
+    from rosetta.agent.tokenizer import build_tokenizer
 
     settings, calls, client = _site_usage_gateway(
         window_tokens=6000, include_counts_in_400=False
@@ -1498,7 +1498,7 @@ def _prose(name: str) -> SearchHit:
 
 
 def _window_chunk(name: str, slot: int):
-    from mainframe_rag.retrieve.query import NeighbourHit
+    from rosetta.retrieve.query import NeighbourHit
 
     return NeighbourHit(**_prose(name).model_dump(), neighbour_of="p0").in_window(slot)
 

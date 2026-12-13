@@ -67,9 +67,9 @@ def check_interpreter(root: Path, python: Path, env: dict[str, str]) -> None:
     """G1: subprocesses spawned by tests import exactly this worktree's source."""
     if not os.access(python, os.X_OK):
         raise Refusal(f'{python} is missing; run: sh scripts/tools/run-task.sh dev:setup')
-    probe = subprocess.run([str(python), '-c', 'import mainframe_rag; print(mainframe_rag.__file__)'],
+    probe = subprocess.run([str(python), '-c', 'import rosetta; print(rosetta.__file__)'],
                            cwd=root, env=env, capture_output=True, text=True, timeout=60, check=False)
-    expected = (root / 'src/mainframe_rag/__init__.py').resolve()
+    expected = (root / 'src/rosetta/__init__.py').resolve()
     found = probe.stdout.strip()
     if probe.returncode != 0 or not found or Path(found).resolve() != expected:
         raise Refusal('the prepared interpreter does not import this worktree\'s src '

@@ -139,7 +139,7 @@ def ingest_report(tmp_path_factory):
     """Two one-page documents through the real ingest control path, parsing in a thread (a
     spawned pool and its imports would cost seconds); the stage frames are the same. The
     parent's run summary is planted with a sleep no stage times."""
-    from mainframe_rag.ingest import embed, run_ingest
+    from rosetta.ingest import embed, run_ingest
 
     out = tmp_path_factory.mktemp("profile-ingest")
     args = argparse.Namespace(out=out / "run", docs=2, pages=1, workers=1, gateway_delay_ms=0.0,

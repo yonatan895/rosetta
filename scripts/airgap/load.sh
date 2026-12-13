@@ -75,10 +75,10 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] skopeo copy oci-archive:$ARTDIR/qdrant-image.tar docker://$INTERNAL_REGISTRY/qdrant/qdrant:v1.19.2-unprivileged"
     echo "[dryrun] skopeo copy oci-archive:$ARTDIR/openobserve-image.tar docker://$INTERNAL_REGISTRY/openobserve/openobserve:v1.1.2"
     echo "[dryrun] skopeo copy oci-archive:$ARTDIR/otelcol-image.tar docker://$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:0.160.0"
-    echo "[dryrun] skopeo copy oci-archive:$ARTDIR/app-ingest-$IMAGE_SHA.tar docker://$INTERNAL_REGISTRY/qdrant-pdf-rag-ingest:$IMAGE_SHA"
-    echo "[dryrun] skopeo copy oci-archive:$ARTDIR/app-agent-$IMAGE_SHA.tar docker://$INTERNAL_REGISTRY/qdrant-pdf-rag-agent:$IMAGE_SHA"
+    echo "[dryrun] skopeo copy oci-archive:$ARTDIR/app-ingest-$IMAGE_SHA.tar docker://$INTERNAL_REGISTRY/rosetta-ingest:$IMAGE_SHA"
+    echo "[dryrun] skopeo copy oci-archive:$ARTDIR/app-agent-$IMAGE_SHA.tar docker://$INTERNAL_REGISTRY/rosetta-agent:$IMAGE_SHA"
     if [ -n "$OPENWEBUI_TAR" ]; then
-        echo "[dryrun] skopeo copy oci-archive:$ARTDIR/$OPENWEBUI_TAR docker://$INTERNAL_REGISTRY/qdrant-pdf-rag-openwebui:v0.13.4-slim"
+        echo "[dryrun] skopeo copy oci-archive:$ARTDIR/$OPENWEBUI_TAR docker://$INTERNAL_REGISTRY/rosetta-openwebui:v0.13.4-slim"
     fi
     if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
         echo "[dryrun] skopeo copy oci-archive:$ARTDIR/$OPENWEBUI_PROXY_TAR docker://$INTERNAL_REGISTRY/nginxinc/nginx-unprivileged:1.30.6-alpine"
@@ -254,11 +254,11 @@ load qdrant-image.tar "$INTERNAL_REGISTRY/qdrant/qdrant:v1.19.2-unprivileged" qd
 # On the release path deploy renders OpenObserve by its verified digest (ADR-0006); the tag is a readable retag.
 load openobserve-image.tar "$INTERNAL_REGISTRY/openobserve/openobserve:v1.1.2" openobserve_digest
 load otelcol-image.tar "$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:0.160.0" otelcol_digest
-load "app-ingest-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/qdrant-pdf-rag-ingest:$IMAGE_SHA" ingest_digest
-load "app-agent-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/qdrant-pdf-rag-agent:$IMAGE_SHA" agent_digest
+load "app-ingest-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/rosetta-ingest:$IMAGE_SHA" ingest_digest
+load "app-agent-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/rosetta-agent:$IMAGE_SHA" agent_digest
 # Optional images: the tags the chart's images.* values render.
 if [ -n "$OPENWEBUI_TAR" ]; then
-    load "$OPENWEBUI_TAR" "$INTERNAL_REGISTRY/qdrant-pdf-rag-openwebui:v0.13.4-slim" openwebui_digest
+    load "$OPENWEBUI_TAR" "$INTERNAL_REGISTRY/rosetta-openwebui:v0.13.4-slim" openwebui_digest
 fi
 if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
     load "$OPENWEBUI_PROXY_TAR" "$INTERNAL_REGISTRY/nginxinc/nginx-unprivileged:1.30.6-alpine" openwebui_proxy_digest

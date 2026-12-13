@@ -7,7 +7,7 @@
           {
             "notice": true,
             "path": "LICENSE",
-            "sha256": "4a7fe72d4cf9881da7e2f067cac70371df5c867e3daea118e4d9a7ade0b49a4b"
+            "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
           }
         ],
         "project_license_text": "Apache-2.0"
@@ -163,7 +163,7 @@
       "approval_ref": "gh:yonatan895/qdrant-pdf-rag#1070 issuecomment-6420326886 (ADR-0008 direction, 2026-10-26) and issuecomment-6420723791 (fail-closed); ADR-0007 L1 (accepted 2026-10-24, relay gh:yonatan895/qdrant-pdf-rag#1085 issuecomment-6388915196); ADR-0008 (accepted 2026-10-26)",
       "bind": {
         "digest": "sha256:43a12b28e82d975dd042a3bac07b3f7b8e25107a65e4258286430a3ef2ff13e2",
-        "images_txt": "ghcr.io/yonatan895/qdrant-pdf-rag-openwebui:v0.13.4-slim"
+        "images_txt": "ghcr.io/yonatan895/rosetta-openwebui:v0.13.4-slim"
       },
       "class": "proprietary",
       "decision": {
@@ -291,13 +291,13 @@
         "files": [
           {
             "notice": true,
-            "path": "LICENSE.qdrant-skills",
+            "path": "licenses/vendored/qdrant-skills/LICENSE",
             "sha256": "210b508429e913d9de5301f90508bc2cbf5b2281de5b45e607c04d58f0f3bd8f"
           },
           {
             "notice": true,
             "path": "NOTICE.qdrant-skills",
-            "sha256": "d653c2a8d55a806445ae02fbda0594252d98577547c738a1de293b7efd04c08c"
+            "sha256": "1564e6f22d38b4b7dfd4d9bc1157eb7dd63177d2ce445f789cecd8502f9f6b87"
           }
         ]
       },
@@ -305,7 +305,7 @@
       "distributed_by_repo": true,
       "id": "skills:qdrant",
       "kind": "vendored-docs",
-      "license_declared": "Apache-2.0 (LICENSE.qdrant-skills, attribution in NOTICE.qdrant-skills)",
+      "license_declared": "Apache-2.0 (licenses/vendored/qdrant-skills/LICENSE, attribution in NOTICE.qdrant-skills)",
       "license_spdx": "Apache-2.0",
       "name": "Vendored Qdrant skills (.agents/skills subset)",
       "ships_in": [
@@ -320,13 +320,13 @@
         "files": [
           {
             "notice": true,
-            "path": "LICENSE.mattpocock-skills",
+            "path": "licenses/vendored/mattpocock-skills/LICENSE",
             "sha256": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5"
           },
           {
             "notice": true,
             "path": "NOTICE.mattpocock-skills",
-            "sha256": "7e9a41c23fd0260747cca293e431f0f163f55a39dd89cf430c1e748492f28090"
+            "sha256": "b6409b4aad2fb25b446939f9aef89ed7a1e201142a755f5023b7cdc769e1e273"
           },
           {
             "path": ".agents/mattpocock-skills.sha256",
@@ -338,7 +338,7 @@
       "distributed_by_repo": true,
       "id": "skills:mattpocock",
       "kind": "vendored-docs",
-      "license_declared": "MIT (LICENSE.mattpocock-skills, attribution in NOTICE.mattpocock-skills)",
+      "license_declared": "MIT (licenses/vendored/mattpocock-skills/LICENSE, attribution in NOTICE.mattpocock-skills)",
       "license_spdx": "MIT",
       "name": "Matt Pocock engineering skills (seven pinned upstream subtrees)",
       "ships_in": [
@@ -353,13 +353,13 @@
         "files": [
           {
             "notice": true,
-            "path": "LICENSE.pstack-skills",
+            "path": "licenses/vendored/pstack-skills/LICENSE",
             "sha256": "bc957ca6bee02792566a1a028d105e02e247c6e77cf057061674273da77b200e"
           },
           {
             "notice": true,
             "path": "NOTICE.pstack-skills",
-            "sha256": "68b0ed7613030fa973e8358c6791ed8716ca147883d498e5c01f3fc99bb26268"
+            "sha256": "2d39a16a79526325a0f2e96365810fcba693090e6786a02d954cc37fb0403dc7"
           },
           {
             "path": ".agents/pstack-skills.sha256",
@@ -371,7 +371,7 @@
       "distributed_by_repo": true,
       "id": "skills:pstack",
       "kind": "vendored-docs",
-      "license_declared": "MIT (LICENSE.pstack-skills, attribution in NOTICE.pstack-skills)",
+      "license_declared": "MIT (licenses/vendored/pstack-skills/LICENSE, attribution in NOTICE.pstack-skills)",
       "license_spdx": "MIT",
       "name": "pstack skills (fifteen pinned upstream subtrees)",
       "ships_in": [
@@ -1621,8 +1621,8 @@
   ],
   "devkit": {
     "approval": {
-      "approval_ref": "maintainer decision 2026-12-05, working session: \"Approve all four\" (kit digest ccc9ece4: agents-VM scripts and runbook, herdr-core 0.1.22 and herdr-app 0.1.20 for Windows added)",
-      "approved_digest": "ccc9ece411b0d4e0f6dbd5d109763ece90ddd96cb7a67d4ba30285d0eeb988b1"
+      "approval_ref": "maintainer decision 2026-12-13, working session: \"Yes go ahead\", answering the request to record the two licence approvals on the release branch for this cut (kit digest fd369f59: the rename to Rosetta; no kit component added or removed; the dev kit key is unchanged)",
+      "approved_digest": "fd369f59b94fb563532e85c53b11e3f51e40246bacebd1606388d1dab498ebe6"
     },
     "components": [
       {
@@ -4738,8 +4738,8 @@
     }
   ],
   "release_approval": {
-    "approval_ref": "maintainer decision 2026-12-09, working session: \"I approve the license fo A\" (release scope digest 3f4e49bf: the operator console's removal takes out the OpenShift oauth-proxy sidecar image, htmx and the IBM Plex fonts)",
-    "approved_digest": "3f4e49bf4bfa5e0f88ff70af19a048a49a11f7bd336e8a0fc049cd9f538182cf"
+    "approval_ref": "maintainer decision 2026-12-13, working session: \"Yes go ahead\", answering the request to record the two licence approvals on the release branch for this cut (release scope digest d692b0b1: the rename to Rosetta; no component added or removed; the Open WebUI image is the same digest under the name rosetta-openwebui, the three vendored skill licences move under licenses/vendored, and LICENSE is the published Apache-2.0 text)",
+    "approved_digest": "d692b0b1493f47983301c137663208de2f6b9fbfb7620447cc7fce4fd979ebf3"
   },
   "schema_version": 1
 }

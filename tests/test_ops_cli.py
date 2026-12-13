@@ -1,4 +1,4 @@
-"""Operations CLI: `mainframe-rag-ops health|search|answer`.
+"""Operations CLI: `rosetta-ops health|search|answer`.
 
 The real httpx2 client talks to a loopback HTTP(S) server replaying payloads built from the
 agent's own response models and SSE builders, so the CLI is pinned to the server contract; after
@@ -22,11 +22,11 @@ from typing import Any
 
 import pytest
 
-from mainframe_rag.agent import sse
-from mainframe_rag.agent.app import AnswerResponse, HealthzResponse, SearchResponse
-from mainframe_rag.ops import cli
-from mainframe_rag.ports import TokenUsage
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.agent import sse
+from rosetta.agent.app import AnswerResponse, HealthzResponse, SearchResponse
+from rosetta.ops import cli
+from rosetta.ports import TokenUsage
+from rosetta.retrieve.query import SearchHit
 
 KEY = "sk-test-ops-secret-0123456789"
 REPO = Path(__file__).resolve().parents[1]
@@ -196,7 +196,7 @@ def jrun(agent: FakeAgent, *argv: str, env: dict[str, str] | None = None):
 def cli_process(*argv: str) -> subprocess.CompletedProcess:
     """Run the installed module entry in a real process against the fake server."""
     return subprocess.run(
-        [sys.executable, "-m", "mainframe_rag.ops", *argv],
+        [sys.executable, "-m", "rosetta.ops", *argv],
         capture_output=True, text=True, timeout=120, check=False,
         env={**os.environ, "PYTHONPATH": str(Path(cli.__file__).resolve().parents[2])},
     )
@@ -773,7 +773,7 @@ def test_cli_only_reaches_the_three_supported_routes(agent):
                 "urllib",
                 "httpx2",
             }
-            or mod == "mainframe_rag.config"
+            or mod in {"rosetta.config", "rosetta.ops.retired_names"}
         ), mod
     paths = {
         n.value
@@ -877,7 +877,7 @@ def test_tls_verification_is_enforced_and_ca_file_is_honoured(tmp_path):
 
 def test_entry_point_is_declared_and_module_runs():
     pyproject = (REPO / "pyproject.toml").read_text()
-    assert '[project.scripts]\nmainframe-rag-ops = "mainframe_rag.ops.cli:main"' in pyproject
+    assert '[project.scripts]\nrosetta-ops = "rosetta.ops.cli:main"' in pyproject
     proc = cli_process("--help")
     assert proc.returncode == 0 and "Exit codes" in proc.stdout
 

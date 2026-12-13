@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.eval.reports import (
+from rosetta.eval.reports import (
     compare_bench,
     compare_eval,
     main,
@@ -254,7 +254,7 @@ def report_workspace(tmp_path):
 def test_module_tasks_execute_checkout_with_foreign_editable(report_workspace, operation, module, inherited_source):
     root, run, _paths, values = report_workspace
     foreign = root / "foreign-src"
-    package = foreign / "mainframe_rag"
+    package = foreign / "rosetta"
     (package / "eval").mkdir(parents=True)
     (package / "__init__.py").write_text("")
     (package / "eval/__init__.py").write_text("")
@@ -285,7 +285,7 @@ if 'IMPORT_TRACE' in os.environ:
     (site / "foreign-editable.pth").write_text(
         f"{foreign}\n" + "".join(f"{path}\n" for path in installed) + "import trace_hook\n")
     probe = subprocess.run([str(environment / "bin/python"), "-c",
-                            "import mainframe_rag; print(mainframe_rag.__file__)"],
+                            "import rosetta; print(rosetta.__file__)"],
                            env={"PATH": os.defpath}, capture_output=True, text=True, check=True)
     assert Path(probe.stdout.strip()) == package / "__init__.py"
     trace = root / "import-trace.json"
@@ -310,8 +310,8 @@ if 'IMPORT_TRACE' in os.environ:
             result = renderer(baseline, current, "text")[0] if operation.endswith("compare") else renderer(current, baseline, "text")
             assert proc.stdout == result + "\n"
     assert json.loads(trace.read_text()) == {
-        "module": f"mainframe_rag.eval.{module}",
-        "file": str(root / f"src/mainframe_rag/eval/{module}.py"),
+        "module": f"rosetta.eval.{module}",
+        "file": str(root / f"src/rosetta/eval/{module}.py"),
     }
 
 
@@ -422,7 +422,7 @@ def test_report_bundle_defaults_require_explicit_opt_in(tmp_path, monkeypatch, c
 
 @pytest.mark.parametrize("command", ["eval", "compare-bench"])
 def test_empty_report_bundle_preserves_root_relative_read_contract(monkeypatch, command):
-    from mainframe_rag.eval import reports
+    from rosetta.eval import reports
 
     family = "bench" if command.endswith("bench") else "eval"
     seen = []

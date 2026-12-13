@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from mainframe_rag.eval import citation_classes as cc
+from rosetta.eval import citation_classes as cc
 
 E1 = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
 E2 = "SA22-0000-00 Synthetic Reference, Chapter 3 > IEA501I, p. 7"
@@ -85,7 +85,7 @@ RAW_ZERO = ("IEA500I reports a rejected command.\n\n"
 
 def test_rejected_lines_reconcile_with_the_agents_counters():
     """Every line parse_answer counts, in its order, with the counter that counted it."""
-    from mainframe_rag.agent.answer import parse_answer
+    from rosetta.agent.answer import parse_answer
 
     row = cc.capture_row(RAW_EACH, {"citations": [E1], "supplied_evidence": SUPPLIED})
     assert cc.rejected_lines(RAW_EACH, SUPPLIED) == [

@@ -28,11 +28,11 @@ from fastapi.testclient import TestClient
 from hypothesis import assume, given
 from hypothesis import strategies as st
 
-from mainframe_rag.agent import live_state
-from mainframe_rag.mcp import __main__ as mcp_main
-from mainframe_rag.mcp import bridge, server, site_probe
-from mainframe_rag.mcp.bridge import FTPConfig, LogonBreaker
-from mainframe_rag.probe_receipt import Receipt, ReceiptError
+from rosetta.agent import live_state
+from rosetta.mcp import __main__ as mcp_main
+from rosetta.mcp import bridge, server, site_probe
+from rosetta.mcp.bridge import FTPConfig, LogonBreaker
+from rosetta.probe_receipt import Receipt, ReceiptError
 from tests import helpers_redaction_props as props
 
 
@@ -551,7 +551,7 @@ def test_site_probe_takes_a_library_member_and_refuses_the_bare_library() -> Non
 
 
 def test_library_allowlist_is_read_from_its_own_variable(monkeypatch) -> None:
-    from mainframe_rag.mcp.__main__ import _config_from_env
+    from rosetta.mcp.__main__ import _config_from_env
 
     monkeypatch.setenv("MCP_DATASET_ALLOWLIST", "")
     monkeypatch.setenv("MCP_LIBRARY_ALLOWLIST", " site.parmlib ,TEAM.A$B.LIB")
@@ -779,7 +779,7 @@ def test_text_reads_pin_notrailingblanks_before_type_a() -> None:
 def test_site_strip_unconfirmed_reply_proceeds_and_is_marked(reply: list[str], monkeypatch, capsys) -> None:
     # An unconfirmed strip is a capacity loss, not a security failure: the read proceeds,
     # the reply code is logged, the span names the SITE operand, and no reply text leaks.
-    from mainframe_rag.mcp import server as server_mod
+    from rosetta.mcp import server as server_mod
 
     provider, exporter = _test_tracer()
     monkeypatch.setattr(server_mod, "tracer", provider.get_tracer("test"))
@@ -1759,8 +1759,8 @@ def test_dataset_read_stays_head_only() -> None:
 
 def test_spool_stream_settings_are_validated_and_read_from_env(monkeypatch) -> None:
     # The time budget must stay below the agent's default per-call timeout; byte ceiling >= cap.
-    from mainframe_rag.config import Settings
-    from mainframe_rag.mcp.__main__ import _config_from_env
+    from rosetta.config import Settings
+    from rosetta.mcp.__main__ import _config_from_env
 
     assert Settings.model_fields["zowe_mcp_timeout_s"].default == bridge.AGENT_CALL_TIMEOUT_DEFAULT_S
     cfg = _config()
@@ -2465,7 +2465,7 @@ def test_http_transport_bad_json() -> None:
 
 
 def test_main_fail_closed_gates_and_probe_cli(monkeypatch, capsys) -> None:
-    from mainframe_rag.mcp.__main__ import main
+    from rosetta.mcp.__main__ import main
 
     for key in (
         "MCP_FTP_HOST", "MCP_FTP_USER", "MCP_FTP_PASSWORD",
@@ -2497,7 +2497,7 @@ def test_main_fail_closed_gates_and_probe_cli(monkeypatch, capsys) -> None:
     monkeypatch.delenv("MCP_FTP_USER", raising=False)
     monkeypatch.delenv("MCP_FTP_PASSWORD", raising=False)
     monkeypatch.setattr(
-        "mainframe_rag.mcp.__main__.probe_transport",
+        "rosetta.mcp.__main__.probe_transport",
         lambda host, port, **kw: bridge.TransportProbeResult(
             host=host, port=port, outcome="ftps_verified", recommended_mode="ftps"
         ),
@@ -2531,7 +2531,7 @@ def _test_tracer():
 def test_tools_call_span_joins_parent_and_carries_bounded_attrs(monkeypatch) -> None:
     from opentelemetry import trace
 
-    from mainframe_rag.mcp import server as server_mod
+    from rosetta.mcp import server as server_mod
 
     provider, exporter = _test_tracer()
     test_tracer = provider.get_tracer("test")
@@ -2567,8 +2567,8 @@ def test_tools_call_span_joins_parent_and_carries_bounded_attrs(monkeypatch) -> 
 
 
 def test_lifespan_wires_tracer_setup_and_shutdown(monkeypatch) -> None:
-    from mainframe_rag import tracing as tracing_mod
-    from mainframe_rag.mcp import server as server_mod
+    from rosetta import tracing as tracing_mod
+    from rosetta.mcp import server as server_mod
 
     calls: dict = {}
     monkeypatch.setattr(
@@ -2585,7 +2585,7 @@ def test_lifespan_wires_tracer_setup_and_shutdown(monkeypatch) -> None:
 
 
 def test_sample_ratio_from_env_clamps_and_falls_back(monkeypatch) -> None:
-    from mainframe_rag.mcp.server import sample_ratio_from_env
+    from rosetta.mcp.server import sample_ratio_from_env
 
     monkeypatch.setenv("OTEL_SAMPLE_RATIO", "0.25")
     assert sample_ratio_from_env() == 0.25
@@ -3829,8 +3829,8 @@ def test_dataset_read_with_attributes_refuses_before_retr(row: str, code: str, m
 
 
 def test_a_second_directory_backend_needs_no_change_above_the_interface() -> None:
-    from mainframe_rag.mcp.directory import DatasetAttributes, MemberListing, MemberRow
-    from mainframe_rag.mcp.mock import MockDirectory
+    from rosetta.mcp.directory import DatasetAttributes, MemberListing, MemberRow
+    from rosetta.mcp.mock import MockDirectory
 
     listing = MemberListing(form="statistics", lines_read=7, left_out=1, stopped=False, rows=(
         MemberRow("IEASYS01", "2026/11/30 09:00", 98), MemberRow("IEASYS03", "2026/12/01 10:15", 120),
@@ -3877,7 +3877,7 @@ def test_member_list_is_registered_only_when_named_and_sends_only_pinned_verbs()
 def test_mock_bridge_serves_the_documented_listing_forms(tmp_path: Path) -> None:
     from scripts.init_mock_zos import build_mock_tree
 
-    from mainframe_rag.mcp.mock import mock_session_factory
+    from rosetta.mcp.mock import mock_session_factory
 
     root = tmp_path / "tree"
     build_mock_tree(root)

@@ -68,7 +68,7 @@ from tests.devtools.offpath_driver import (
 
 TOOL_DIR = Path(__file__).resolve().parent
 DRIVER = TOOL_DIR / "offpath_driver.py"
-CHART_REL = Path("charts/mainframe-rag")
+CHART_REL = Path("charts/rosetta")
 DRIVER_SURFACES = ("routes", "responses", "outbound", "qdrant", "logs", "openapi")
 SURFACES = (*DRIVER_SURFACES, "stdio", "chart")
 FAKE_FILES = ("tests/fakes.py", "tests/helpers_helm.py")
@@ -415,7 +415,7 @@ def render_chart(helm: Path, tree: Path, profiles: dict[str, dict], cache: dict 
         target = chart
         cmd = [str(helm), "template", "offpath"]
         if spec.get("pipe") is not None:
-            copy = scratch / f"chart-{len(list(scratch.glob('chart-*')))}" / "mainframe-rag"
+            copy = scratch / f"chart-{len(list(scratch.glob('chart-*')))}" / "rosetta"
             shutil.copytree(chart, copy)
             (copy / PIPE_REL).write_text(spec["pipe"], encoding="utf-8")
             target = copy
@@ -467,7 +467,7 @@ def build_report(base_side: dict, head_side: dict, captures: dict[str, dict],
                  surfaces: dict[str, dict], extra: dict) -> dict[str, Any]:
     for side, info in (("base", base_side), ("head", head_side)):
         cap = captures.get(side, {})
-        info["mainframe_rag"] = cap.get("mainframe_rag")
+        info["rosetta"] = cap.get("rosetta")
         info["driver_exit"] = cap.get("exit")
         for key in ("refused", "unavailable"):
             if key in cap:
@@ -613,8 +613,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         sets = parse_sets(args.set)
         head = Path(args.head).resolve()
-        if not (head / "src" / "mainframe_rag").is_dir():
-            raise OffpathError(f"--head {head} has no src/mainframe_rag")
+        if not (head / "src" / "rosetta").is_dir():
+            raise OffpathError(f"--head {head} has no src/rosetta")
         if args.self_check:
             out = prepare_out(Path(args.out), [head])
             return self_check(head, out, sets)
@@ -673,51 +673,51 @@ def main(argv: list[str] | None = None) -> int:
 # with the surfaces it must be reported on. Where an edit truthfully reaches a second surface
 # the set says so: the HTTP client logs every request it sends at INFO.
 PLANTS: list[dict[str, Any]] = [
-    {"name": "one byte in the system prompt", "file": "src/mainframe_rag/agent/answer.py",
+    {"name": "one byte in the system prompt", "file": "src/rosetta/agent/answer.py",
      "pattern": r'^(SYSTEM_PROMPT = \(\n\s*")(\w)',
      "repl": lambda m: m.group(1) + m.group(2).swapcase(), "expect": {"outbound"}},
-    {"name": "one extra Qdrant call on the search path", "file": "src/mainframe_rag/retrieve/query.py",
+    {"name": "one extra Qdrant call on the search path", "file": "src/rosetta/retrieve/query.py",
      "pattern": r"^( +)(responses = await client\.query_batch_points\(collection, "
                 r"requests=\[dense_req, sparse_req\]\))$",
      "repl": r"\1await client.collection_exists(collection)\n\1\2", "expect": {"qdrant"}},
-    {"name": "one extra token-count request", "file": "src/mainframe_rag/agent/tokenizer.py",
+    {"name": "one extra token-count request", "file": "src/rosetta/agent/tokenizer.py",
      "pattern": r'^( +)(count = self\._remote_count\(f"\{self\._origin\}/tokenize", payload, '
                 r"_tokenize_count\))$",
      "repl": r'\1self._remote_count(f"{self._origin}/tokenize", payload, _tokenize_count)\n\1\2',
      "expect": {"outbound", "logs", "stdio"}},
-    {"name": "one new log line on the chat path", "file": "src/mainframe_rag/agent/app.py",
+    {"name": "one new log line on the chat path", "file": "src/rosetta/agent/app.py",
      "pattern": r"^( +)(req = await _read_chat_request\(request, owner\))$",
      "repl": r'\1\2\n\1log.info("offpath planted line")', "expect": {"logs", "stdio"}},
-    {"name": "one changed error message", "file": "src/mainframe_rag/agent/app.py",
+    {"name": "one changed error message", "file": "src/rosetta/agent/app.py",
      "pattern": r'^(    return "invalid_request", )"request body failed validation"$',
      "repl": r'\1"request body failed validatioN"',
      "expect": {"responses"}},
     {"name": "one added environment variable in the agent Deployment",
-     "file": "charts/mainframe-rag/templates/agent-deployment.yaml",
-     "pattern": r'^( +)(\{\{- include "mainframe-rag\.agentEnv" \. \| nindent 12 \}\})$',
+     "file": "charts/rosetta/templates/agent-deployment.yaml",
+     "pattern": r'^( +)(\{\{- include "rosetta\.agentEnv" \. \| nindent 12 \}\})$',
      "repl": r'\1\2\n\1- name: OFFPATH_PLANTED\n\1  value: "1"', "expect": {"chart"}},
-    {"name": "a route added without a recipe", "file": "src/mainframe_rag/agent/app.py",
+    {"name": "a route added without a recipe", "file": "src/rosetta/agent/app.py",
      "pattern": r"\Z",
      "repl": '\n\n@app.get("/v1/offpath-planted")\nasync def offpath_planted() -> dict:\n    return {}\n',
      # GET /openapi.json serves the document, so its response changes with it.
      "expect": {"routes", "openapi", "responses"}, "not_exercised": "GET /v1/offpath-planted"},
 ]
 PLANTS += [
-    {"name": "one stream event boundary (a chunk ends in one newline)", "file": "src/mainframe_rag/agent/sse.py",
+    {"name": "one stream event boundary (a chunk ends in one newline)", "file": "src/rosetta/agent/sse.py",
      "pattern": r'(def format_openai_chunk\((?:.*\n)*?    return f"data: \{json\.dumps\(payload, '
                 r'allow_nan=False\)\}\\n)\\n"',
      "repl": r'\1"', "expect": {"responses"}},
-    {"name": "one extra SSE comment frame", "file": "src/mainframe_rag/agent/sse.py",
+    {"name": "one extra SSE comment frame", "file": "src/rosetta/agent/sse.py",
      "pattern": r'^(    return )"data: \[DONE\]\\n\\n"$',
      "repl": r'\1": offpath\\n\\ndata: [DONE]\\n\\n"', "expect": {"responses"}},
-    {"name": "one outbound request header", "file": "src/mainframe_rag/agent/answer.py",
+    {"name": "one outbound request header", "file": "src/rosetta/agent/answer.py",
      "pattern": r"^( +)(transport=httpx2\.AsyncHTTPTransport\(retries=0, limits=self\._pool_limits\(\)\),)$",
      "repl": r'\1\2\n\1headers={"Accept-Encoding": "identity"},', "expect": {"outbound"}},
     {"name": "one template change rendered only with feedback on",
-     "file": "charts/mainframe-rag/templates/feedback-networkpolicy.yaml",
+     "file": "charts/rosetta/templates/feedback-networkpolicy.yaml",
      "pattern": r"^(  name: rag-feedback-ingress\n(?:.*\n)*?  labels:\n)",
      "repl": r'\1    offpath: "1"\n', "expect": {"chart"}},
-    {"name": "one print to stdout", "file": "src/mainframe_rag/agent/app.py",
+    {"name": "one print to stdout", "file": "src/rosetta/agent/app.py",
      "pattern": r"^(    body, code = await evaluate_healthz\(\)\n)",
      "repl": r'\1    print("offpath planted print")\n', "expect": {"stdio"}},
 ]

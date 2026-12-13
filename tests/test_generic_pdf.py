@@ -5,10 +5,10 @@ import re
 import time
 from typing import Any
 
-from mainframe_rag.ingest.chrome import strip_chrome
-from mainframe_rag.ingest.chunk import make_chunks
-from mainframe_rag.ingest.ibm_pdf import parse_pdf
-from mainframe_rag.ingest.walk import detect_vendor, infer_from_path
+from rosetta.ingest.chrome import strip_chrome
+from rosetta.ingest.chunk import make_chunks
+from rosetta.ingest.ibm_pdf import parse_pdf
+from rosetta.ingest.walk import detect_vendor, infer_from_path
 
 
 def test_plain_pdf_uses_filename_stem_and_chunks_without_outline(plain_pdf):
@@ -88,7 +88,7 @@ def _vr_matches(pattern: re.Pattern[str], text: str) -> list[tuple[tuple[int, in
 def test_the_version_pattern_matches_every_text_as_the_pattern_it_replaces():
     from itertools import product
 
-    from mainframe_rag.ingest.ibm_pdf import GENERIC_VR_RE
+    from rosetta.ingest.ibm_pdf import GENERIC_VR_RE
 
     alphabet = ("V", "v", "R", "1", "\N{ARABIC-INDIC DIGIT THREE}", " ", "\n", "\N{NO-BREAK SPACE}", ".", "x")
     checked = 0
@@ -109,7 +109,7 @@ def test_the_version_pattern_matches_every_text_as_the_pattern_it_replaces():
 def test_a_long_blank_run_after_a_version_start_is_scanned_in_linear_time():
     """The replaced pattern took about five seconds on these runs; the scan now takes a few
     milliseconds."""
-    from mainframe_rag.ingest.ibm_pdf import GENERIC_VR_RE
+    from rosetta.ingest.ibm_pdf import GENERIC_VR_RE
 
     texts = ["V1" + " " * 100_000 + "x", "V1" + " " * 50_000 + "." + " " * 50_000 + "x"]
     started = time.perf_counter()

@@ -23,7 +23,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from jwt.algorithms import RSAAlgorithm
 
-from mainframe_rag.gateways import common, splunk, splunk_probe
+from rosetta.gateways import common, splunk, splunk_probe
 from tests.fake_splunk_mcp import (
     CANARY,
     EVENT_TEXT,
@@ -813,7 +813,7 @@ def test_main_refuses_to_serve_on_a_failed_check_and_never_logs_the_token(
     served: list[object] = []
     monkeypatch.setattr(splunk, "build_gateway", build)
     monkeypatch.setattr(common, "serve", served.append)
-    monkeypatch.setattr("mainframe_rag.logs.configure_logging", lambda level: None)
+    monkeypatch.setattr("rosetta.logs.configure_logging", lambda level: None)
     with caplog.at_level(logging.INFO, logger="gateway.splunk"):
         assert splunk.main([]) == 3
     assert served == [] and '"decision": "tool_missing"' in caplog.text and TOKEN not in caplog.text
@@ -833,7 +833,7 @@ def test_main_names_configuration_keys_never_template_values(
     env = _env(tmp_path, "bearer", _config_doc(tmp_path, templates=templates))
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr("mainframe_rag.logs.configure_logging", lambda level: None)
+    monkeypatch.setattr("rosetta.logs.configure_logging", lambda level: None)
     with caplog.at_level(logging.INFO, logger="gateway.splunk"):
         assert splunk.main([]) == 2
     assert "backend.templates[0].search uses a refused command" in caplog.text
@@ -1223,7 +1223,7 @@ def test_main_names_the_refused_macro_never_its_definition(
     env = _env(tmp_path, "bearer", doc)
     monkeypatch.setattr(splunk, "build_gateway", lambda: _REAL_BUILD(env, transport=fake.transport()))
     monkeypatch.setattr(common, "serve", lambda app: None)
-    monkeypatch.setattr("mainframe_rag.logs.configure_logging", lambda level: None)
+    monkeypatch.setattr("rosetta.logs.configure_logging", lambda level: None)
     with caplog.at_level(logging.INFO, logger="gateway.splunk"):
         assert splunk.main([]) == 3
     assert '"decision": "macro_refused_command"' in caplog.text and '"macro": "app_errors"' in caplog.text
@@ -1859,7 +1859,7 @@ def test_main_exits_2_on_a_marked_template_outside_the_bounds(
     """Kills: the gateway serving with a template its marked bounds refuse."""
     for name, value in _site_env(tmp_path, site=_marked(description="Rows [x].")).items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr("mainframe_rag.logs.configure_logging", lambda level: None)
+    monkeypatch.setattr("rosetta.logs.configure_logging", lambda level: None)
     with caplog.at_level(logging.INFO, logger="gateway.splunk"):
         assert splunk.main([]) == 2
     assert '"decision": "config_error"' in caplog.text

@@ -1,0 +1,678 @@
+{{- /*
+Open WebUI docs front end (ADR-0007; the V/R/S/E ids below are its conditions).
+One replica, Recreate, one uvicorn worker: SQLite has one writer and a rollout
+must never run two. Variable names follow Open WebUI v0.13.4, re-qualified on
+every pin import; ENABLE_PERSISTENT_CONFIG=false keeps this environment
+authoritative over admin-UI edits. Open WebUI listens on 127.0.0.1:8080 only:
+the nginx allow-list sidecar `proxy` (8443) is the pod's one listener.
+*/ -}}
+{{- if include "rosetta.openwebuiEnabled" . }}
+{{- $o := .Values.openwebui }}
+{{- $idpCA := $o.oidc.caBundle }}
+{{- $teamGateways := include "rosetta.teamGateways" . | fromJsonArray }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-openwebui
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rag-openwebui
+  annotations:
+    rosetta/chat-retention-days: {{ $o.retentionDays | int | toString | quote }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: rag-openwebui
+  template:
+    metadata:
+      labels:
+        app: rag-openwebui
+      annotations:
+        checksum/proxy-config: {{ include "rosetta.openwebuiProxyConf" . | sha256sum | quote }}
+        {{- if $idpCA }}
+        checksum/idp-ca: {{ printf "%s%s" $idpCA (.Files.Get "files/openwebui/ca_trust.py") | sha256sum | quote }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if .Values.pullSecret.name }}
+      imagePullSecrets:
+        - name: {{ .Values.pullSecret.name }}
+      {{- else }}
+      imagePullSecrets: []
+      {{- end }}
+      {{- if $idpCA }}
+      # Optional IdP CA. v0.13.4 signs in (httpx), refreshes (aiohttp) and uses
+      # requests with SSL_CERT_FILE/REQUESTS_CA_BUNDLE; the IdP CA alone would drop
+      # the public stores, so ca_trust.py writes both into one bundle. A bundle that
+      # does not load fails the step: not Ready rather than every sign-in failing.
+      initContainers:
+        - name: ca-trust
+          image: {{ include "rosetta.image" (dict "name" "openwebui" "image" .Values.images.openwebui) }}
+          imagePullPolicy: {{ .Values.images.openwebui.pullPolicy | default "IfNotPresent" }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          command: [python3, -I, /etc/rosetta/idp-ca/ca_trust.py]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: idp-ca
+              mountPath: /etc/rosetta/idp-ca
+              readOnly: true
+            - name: ca-trust
+              mountPath: /etc/rosetta/ca-trust
+      {{- end }}
+      containers:
+        - name: openwebui
+          image: {{ include "rosetta.image" (dict "name" "openwebui" "image" .Values.images.openwebui) }}
+          imagePullPolicy: {{ .Values.images.openwebui.pullPolicy | default "IfNotPresent" }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          workingDir: /app/backend
+          command: [python3, -m, uvicorn]
+          args:
+            - open_webui.main:app
+            - --host
+            - 127.0.0.1
+            - --port
+            - "8080"
+            - --workers
+            - "1"
+          env:
+            # Storage (S1): SQLite on the RWO claim, one worker.
+            - name: DATA_DIR
+              value: /app/backend/data
+            - name: HOME
+              value: /tmp
+            - name: UVICORN_WORKERS
+              value: "1"
+            - name: ENABLE_PERSISTENT_CONFIG
+              value: "false"
+            - name: WEBUI_URL
+              value: {{ printf "https://%s" $o.host | quote }}
+            - name: CORS_ALLOW_ORIGIN
+              value: {{ printf "https://%s" $o.host | quote }}
+            # Offline, no telemetry, no downloads (R2).
+            - name: OFFLINE_MODE
+              value: "true"
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            - name: ENABLE_VERSION_UPDATE_CHECK
+              value: "false"
+            - name: ENABLE_COMMUNITY_SHARING
+              value: "false"
+            - name: SCARF_NO_ANALYTICS
+              value: "true"
+            - name: DO_NOT_TRACK
+              value: "true"
+            - name: ANONYMIZED_TELEMETRY
+              value: "false"
+            # onnxruntime's usage-telemetry opt-out, in case the image's own copy loads.
+            - name: ORT_DISABLE_TELEMETRY
+              value: "1"
+            - name: ENABLE_OTEL
+              value: "false"
+            - name: ENABLE_PIP_INSTALL_FRONTMATTER_REQUIREMENTS
+              value: "false"
+            - name: RAG_EMBEDDING_MODEL_AUTO_UPDATE
+              value: "false"
+            - name: RAG_RERANKING_MODEL_AUTO_UPDATE
+              value: "false"
+            - name: WHISPER_MODEL_AUTO_UPDATE
+              value: "false"
+            - name: RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE
+              value: "false"
+            - name: RAG_RERANKING_MODEL_TRUST_REMOTE_CODE
+              value: "false"
+            # No second vector store (V1): slim lazy client with no URL, embedding off.
+            - name: VECTOR_DB
+              value: pgvector
+            - name: BYPASS_EMBEDDING_AND_RETRIEVAL
+              value: "true"
+            - name: ENABLE_WEB_SEARCH
+              value: "false"
+            - name: ENABLE_MEMORIES
+              value: "false"
+            - name: ENABLE_NOTES
+              value: "false"
+            - name: ENABLE_CHANNELS
+              value: "false"
+            # Folders stay inert: the Pipe drops their system prompt and nothing can
+            # create knowledge (V1, E1). No folder sharing; the proxy refuses it (S2).
+            - name: ENABLE_FOLDERS
+              value: "true"
+            - name: USER_PERMISSIONS_FEATURES_FOLDERS
+              value: "true"
+            - name: USER_PERMISSIONS_FOLDERS_ALLOW_SHARING
+              value: "false"
+            - name: ENABLE_CODE_INTERPRETER
+              value: "false"
+            - name: ENABLE_CODE_EXECUTION
+              value: "false"
+            - name: ENABLE_IMAGE_GENERATION
+              value: "false"
+            - name: USER_PERMISSIONS_CHAT_FILE_UPLOAD
+              value: "false"
+            - name: USER_PERMISSIONS_WORKSPACE_KNOWLEDGE_ACCESS
+              value: "false"
+            - name: USER_PERMISSIONS_WORKSPACE_MODELS_ACCESS
+              value: "false"
+            - name: USER_PERMISSIONS_WORKSPACE_TOOLS_ACCESS
+              value: "false"
+            # Prompts are repository-owned: v0.13.4 lets a user create one with either
+            # permission (stored XSS through prompts was CVE-2025-64495).
+            - name: USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS
+              value: "false"
+            - name: USER_PERMISSIONS_WORKSPACE_PROMPTS_IMPORT
+              value: "false"
+            - name: USER_PERMISSIONS_FEATURES_MEMORIES
+              value: "false"
+            - name: USER_PERMISSIONS_FEATURES_WEB_SEARCH
+              value: "false"
+            - name: USER_PERMISSIONS_FEATURES_CODE_INTERPRETER
+              value: "false"
+            - name: USER_PERMISSIONS_FEATURES_NOTES
+              value: "false"
+            - name: USER_PERMISSIONS_FEATURES_IMAGE_GENERATION
+              value: "false"
+            # Audio (STT/TTS/call) is off for users; the proxy refuses the audio API.
+            - name: USER_PERMISSIONS_CHAT_STT
+              value: "false"
+            - name: USER_PERMISSIONS_CHAT_TTS
+              value: "false"
+            - name: USER_PERMISSIONS_CHAT_CALL
+              value: "false"
+            # Answers only through the agent (V2): no model connections, no
+            # user tools, the Pipe Function is the only extension.
+            {{- /* Team tools (below) add one connection and their tool servers,
+            for Team models only; a template comment keeps the default render unchanged. */}}
+            - name: ENABLE_OPENAI_API
+              value: {{ ternary "true" "false" (not (empty $teamGateways)) | quote }}
+            - name: ENABLE_OLLAMA_API
+              value: "false"
+            # v0.13.4 probes host.docker.internal:11434/12434 at first start unless the
+            # base URL is explicit: a loopback discard port fails locally.
+            - name: OLLAMA_BASE_URL
+              value: "http://127.0.0.1:9"
+            # v0.13.4 dropped the direct-connection switches; their successor Tether has
+            # none, so the proxy refuses /api/v1/tether and /api/v1/auths/sessions (E1).
+            - name: ENABLE_TOOL_SERVERS
+              value: {{ ternary "true" "false" (not (empty $teamGateways)) | quote }}
+            - name: ENABLE_TOOLS
+              value: "false"
+            # v0.13.x features pinned off: auto tool permissions and tool search call an
+            # external endpoint (default api.openai.com); notifications and comments
+            # keep chat rows the retention purge does not know (the proxy refuses them).
+            - name: ENABLE_TOOL_PERMISSIONS_AUTO
+              value: "false"
+            - name: ENABLE_TOOL_SEARCH
+              value: "false"
+            - name: ENABLE_VIDEO_GENERATION
+              value: "false"
+            - name: ENABLE_NOTIFICATIONS
+              value: "false"
+            - name: ENABLE_COMMENTS
+              value: "false"
+            - name: BYPASS_MODEL_ACCESS_CONTROL
+              value: "false"
+            - name: ENABLE_EVALUATION_ARENA_MODELS
+              value: "false"
+            - name: ENABLE_MESSAGE_RATING
+              value: "false"
+            {{- if include "rosetta.openwebuiRatings" . }}
+            # Ratings go to the agent's feedback store only (ADR-0005): the docs
+            # Pipe adds the answer reference the rating Action reads.
+            - name: RAG_ANSWER_REFERENCE
+              value: "true"
+            {{- end }}
+            {{- if include "rosetta.zosReadEnabled" . }}
+            # z/OS reads (ADR-0012 D3(d)): the Pipe adds a keyed, non-authorizing audit
+            # tag of the user id to every agent call; the key only by Secret reference.
+            - name: RAG_ZOS_AUDIT_TAG
+              value: "true"
+            - name: RAG_ZOS_AUDIT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.zosRead.auditKey.secretName }}
+                  key: {{ .Values.zosRead.auditKey.key }}
+            # The secret the Pipe sends as X-Zos-Pipe-Secret; the agent
+            # plans no read without it (the same Secret the agent references).
+            - name: RAG_ZOS_PIPE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.zosRead.pipeSecret.secretName }}
+                  key: pipe-secret
+            {{- end }}
+            {{- if include "rosetta.chatImages" . }}
+            # Pasted images in temporary chats (V1/V2): inline data URLs, nothing stored,
+            # forwarded by the Pipe. Caps equal the agent's Settings defaults (a chart
+            # test pins them): 5 MiB, 3 per message, 2048 px downscale.
+            - name: RAG_CHAT_IMAGES
+              value: "true"
+            - name: RAG_FILE_MAX_SIZE
+              value: "5"
+            - name: RAG_FILE_MAX_COUNT
+              value: "3"
+            - name: FILE_IMAGE_COMPRESSION_WIDTH
+              value: "2048"
+            - name: FILE_IMAGE_COMPRESSION_HEIGHT
+              value: "2048"
+            # One dismissible notice with a fixed id and timestamp: the browser
+            # remembers a dismissal by id.
+            - name: WEBUI_BANNERS
+              value: {{ list (dict "id" "rosetta-chat-images" "type" "info" "content" "Paste screenshots in a temporary chat. Images go to the reasoning model: do not paste screens that show passwords or personal data." "dismissible" true "timestamp" 1794873600) | toJson | quote }}
+            {{- else }}
+            # Chat images off: every model is declared not image-capable, so Open WebUI
+            # refuses a paste up front instead of the Pipe dropping it.
+            - name: DEFAULT_MODEL_METADATA
+              value: {{ dict "capabilities" (dict "vision" false) | toJson | quote }}
+            {{- end }}
+            {{- if include "rosetta.researchMode" . }}
+            # Research mode (ADR-0013 D5): the docs Pipe lists its research entry. The
+            # agent's RESEARCH_MODE_ENABLED comes from the same chart value.
+            - name: RAG_RESEARCH_MODE
+              value: "true"
+            {{- end }}
+            {{- if eq (toString (dig "agent" "STATE_OF_PLAY_ENABLED" false (.Values.tunables | default dict))) "true" }}
+            # State of play (docs/agent.md#state-of-play): the docs Pipe lists its entry. The
+            # agent's STATE_OF_PLAY_ENABLED is the same site tunable.
+            - name: RAG_STATE_OF_PLAY
+              value: "true"
+            {{- end }}
+            {{- if include "rosetta.toolResearchEntry" . }}
+            # Tool-directed research (ADR-0017 D4, D10): the docs Pipe lists its tool-research
+            # entry. The agent's TOOL_RESEARCH_ENABLED and tool list come from the same
+            # chart values, and both pods reference the mode's own secret, which the
+            # Pipe sends as X-Zos-Pipe-Secret on that entry's calls only, in the z/OS
+            # read's place.
+            - name: RAG_TOOL_RESEARCH
+              value: "true"
+            - name: RAG_TOOL_RESEARCH_ENTRY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.toolResearch.pipeSecret.secretName }}
+                  key: pipe-secret
+            {{- if not (include "rosetta.zosReadEnabled" .) }}
+            # With z/OS reads off the entry's audit tag has its own key; with them on
+            # it is the read's tag, above, so a user has one tag.
+            - name: RAG_TOOL_RESEARCH_AUDIT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.toolResearch.auditKey.secretName }}
+                  key: {{ .Values.toolResearch.auditKey.key }}
+            {{- end }}
+            {{- end }}
+            # The docs Pipe's default answer depth (docs_pipe.py DEPTHS, first
+            # entry): new chats and chats whose stored model id is gone use it.
+            - name: DEFAULT_MODELS
+              value: "mainframe_rag_docs.standard"
+            {{- if $teamGateways }}
+            {{- if eq (len $teamGateways) 1 }}
+            # Team tools (ADR-0010 TD1/TD3): one LiteLLM connection limited to the
+            # reasoning model (admin-only until granted) with Open WebUI's own key, and
+            # the gateways as MCP tool servers. The Docs models stay tool-free.
+            - name: OPENAI_API_BASE_URLS
+              value: {{ .Values.models.reasoning.baseUrl | quote }}
+            - name: OPENAI_API_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.gateway.apiKeySecretName }}
+                  key: {{ .Values.teamTools.model.apiKeySecretKey | quote }}
+            - name: OPENAI_API_CONFIGS
+              value: {{ dict "0" (dict "enable" true "model_ids" (list .Values.models.reasoning.model) "prefix_id" "team") | toJson | quote }}
+            {{- else }}
+            {{- /* Several gateways: one connection entry per gateway, so each tool set has
+            its own Team model id (team-<gateway>.<reasoning model>). v0.13.4 pairs keys
+            with URLs by position and gives a missing key the empty string, so the one
+            Secret key is repeated through a dependent variable. */}}
+            {{- $teamUrls := list }}
+            {{- $teamKeys := list }}
+            {{- $teamConfigs := dict }}
+            {{- range $i, $g := $teamGateways }}
+            {{- $teamUrls = append $teamUrls $.Values.models.reasoning.baseUrl }}
+            {{- $teamKeys = append $teamKeys "$(ROSETTA_TEAM_MODEL_KEY)" }}
+            {{- $_ := set $teamConfigs (toString $i) (dict "enable" true "model_ids" (list $.Values.models.reasoning.model) "prefix_id" (printf "team-%s" $g.name)) }}
+            {{- end }}
+            # Team tools (ADR-0010 TD1/TD3, ADR-0011 D4): one Team model per tool set. Each
+            # gateway has its own connection entry to the same LiteLLM endpoint, limited to
+            # the reasoning model (admin-only until granted) with Open WebUI's own key, and
+            # the gateways are MCP tool servers. The Docs models stay tool-free.
+            - name: ROSETTA_TEAM_MODEL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.gateway.apiKeySecretName }}
+                  key: {{ .Values.teamTools.model.apiKeySecretKey | quote }}
+            - name: OPENAI_API_BASE_URLS
+              value: {{ join ";" $teamUrls | quote }}
+            - name: OPENAI_API_KEYS
+              value: {{ join ";" $teamKeys | quote }}
+            - name: OPENAI_API_CONFIGS
+              value: {{ $teamConfigs | toJson | quote }}
+            {{- end }}
+            {{- range $g := $teamGateways }}
+            {{- if eq $g.authMode "bearer" }}
+            # The gateway's bearer secret ({{ ternary "ADR-0014 B1" "ADR-0015 B2" (eq $g.name "gitlab") }}): referenced below as $(...)
+            # inside TOOL_SERVER_CONNECTIONS, which v0.13.4 reads only inline.
+            - name: {{ printf "ROSETTA_%s_GATEWAY_KEY" (upper $g.name) }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $g.secretName }}
+                  key: bearer-secret
+            {{- end }}
+            {{- end }}
+            - name: TOOL_SERVER_CONNECTIONS
+              value: {{ include "rosetta.teamToolServerConnections" . | quote }}
+            # ADR-0010 TD8: the task model for external connections stays empty too.
+            - name: TASK_MODEL_EXTERNAL
+              value: ""
+            {{- if .Values.gateway.caConfigMapName }}
+            # LiteLLM behind the site CA; the render refuses it together with the IdP CA
+            # bundle, which then belongs inside this one.
+            - name: SSL_CERT_FILE
+              value: /etc/gateway-ca/ca-bundle.crt
+            - name: REQUESTS_CA_BUNDLE
+              value: /etc/gateway-ca/ca-bundle.crt
+            {{- end }}
+            {{- end }}
+            # Task calls off: the docs model is never a task model (V2).
+            - name: TASK_MODEL
+              value: ""
+            - name: ENABLE_TITLE_GENERATION
+              value: "false"
+            - name: ENABLE_TAGS_GENERATION
+              value: "false"
+            - name: ENABLE_FOLLOW_UP_GENERATION
+              value: "false"
+            - name: ENABLE_AUTOCOMPLETE_GENERATION
+              value: "false"
+            - name: ENABLE_SEARCH_QUERY_GENERATION
+              value: "false"
+            - name: ENABLE_RETRIEVAL_QUERY_GENERATION
+              value: "false"
+            # Chat history bounds (S2, S3): no admin chat access or export.
+            - name: ENABLE_ADMIN_CHAT_ACCESS
+              value: "false"
+            - name: ENABLE_ADMIN_EXPORT
+              value: "false"
+            # Share links (S2) stay inside the instance; no "anyone" grant (R3). The
+            # purge removes snapshots with their chat or past the window.
+            - name: USER_PERMISSIONS_CHAT_SHARE
+              value: {{ $o.chats.share | toString | quote }}
+            - name: USER_PERMISSIONS_CHAT_ALLOW_PUBLIC_SHARING
+              value: {{ $o.chats.shareWithAllUsers | toString | quote }}
+            - name: USER_PERMISSIONS_CHAT_ALLOW_OPEN_SHARING
+              value: "false"
+            # Temporary chats are never saved; enforcing them is a site value.
+            - name: USER_PERMISSIONS_CHAT_TEMPORARY
+              value: "true"
+            - name: USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED
+              value: {{ $o.chats.temporaryEnforced | toString | quote }}
+            # No content in logs (S4).
+            - name: GLOBAL_LOG_LEVEL
+              value: INFO
+            - name: AUDIT_LOG_LEVEL
+              value: METADATA
+            # Identity (R3): OIDC only, roles and groups from the IdP claims.
+            - name: WEBUI_AUTH
+              value: "true"
+            - name: ENABLE_SIGNUP
+              value: "false"
+            - name: ENABLE_LOGIN_FORM
+              value: "false"
+            - name: ENABLE_PASSWORD_AUTH
+              value: "false"
+            - name: ENABLE_INITIAL_ADMIN_SIGNUP
+              value: "false"
+            - name: ENABLE_OAUTH_SIGNUP
+              value: "true"
+            - name: OAUTH_MERGE_ACCOUNTS_BY_EMAIL
+              value: "false"
+            - name: ENABLE_OAUTH_TOKEN_EXCHANGE
+              value: "false"
+            - name: ENABLE_OAUTH_PERSISTENT_CONFIG
+              value: "false"
+            # No raw ID token cookie: v0.13.4 never reads it back, and on the callback it
+            # counts against the proxy's 4 KiB header buffer (large group claims: 502).
+            - name: ENABLE_OAUTH_ID_TOKEN_COOKIE
+              value: "false"
+            - name: JWT_EXPIRES_IN
+              value: 8h
+            # v0.13.x refresh-token sessions (/api/v1/auths/sessions): the proxy refuses
+            # their API; as a second layer the chart also sets this to 8h, like JWT_EXPIRES_IN.
+            - name: SESSION_EXPIRES_IN
+              value: 8h
+            - name: OPENID_PROVIDER_URL
+              value: {{ $o.oidc.providerUrl | quote }}
+            - name: OPENID_REDIRECT_URI
+              value: {{ printf "https://%s/oauth/oidc/callback" $o.host | quote }}
+            - name: OAUTH_CLIENT_ID
+              value: {{ $o.oidc.clientId | quote }}
+            # Scopes and claims are site inputs (docs/deploy.md, AD FS). v0.13.4 reads the
+            # ID token and calls userinfo when e-mail or username is missing (userinfo wins).
+            - name: OAUTH_SCOPES
+              value: {{ $o.oidc.scopes | quote }}
+            - name: OAUTH_EMAIL_CLAIM
+              value: {{ $o.oidc.emailClaim | quote }}
+            - name: OAUTH_USERNAME_CLAIM
+              value: {{ $o.oidc.usernameClaim | quote }}
+            - name: ENABLE_OAUTH_GROUP_MANAGEMENT
+              value: "true"
+            - name: ENABLE_OAUTH_GROUP_CREATION
+              value: "false"
+            - name: OAUTH_GROUP_CLAIM
+              value: {{ $o.oidc.groupClaim | quote }}
+            - name: ENABLE_OAUTH_ROLE_MANAGEMENT
+              value: "true"
+            - name: OAUTH_ROLES_CLAIM
+              value: {{ $o.oidc.rolesClaim | quote }}
+            - name: OAUTH_ALLOWED_ROLES
+              value: {{ $o.oidc.allowedRoles | quote }}
+            - name: OAUTH_ADMIN_ROLES
+              value: {{ $o.oidc.adminRoles | quote }}
+            # The installers need one admin API key (docs/deploy.md): users cannot create
+            # keys, and a key works only on /api/v1/functions and /api/v1/prompts.
+            - name: ENABLE_API_KEYS
+              value: "true"
+            - name: USER_PERMISSIONS_FEATURES_API_KEYS
+              value: "false"
+            - name: ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS
+              value: "true"
+            - name: API_KEYS_ALLOWED_ENDPOINTS
+              value: /api/v1/functions,/api/v1/prompts
+            - name: OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $o.secretName }}
+                  key: oidc-client-secret
+            - name: WEBUI_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $o.secretName }}
+                  key: webui-secret-key
+            {{- if $idpCA }}
+            # Public stores plus the IdP CA, written by the ca-trust init step.
+            - name: SSL_CERT_FILE
+              value: /etc/rosetta/ca-trust/ca-bundle.crt
+            - name: REQUESTS_CA_BUNDLE
+              value: /etc/rosetta/ca-trust/ca-bundle.crt
+            {{- end }}
+          # Loopback-only listener: kubelet cannot reach it, so the probes run
+          # inside the container; the proxy's own probes cover the Service path.
+          readinessProbe:
+            exec:
+              command: [python3, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health/db', timeout=4)"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          # Schema migrations run at startup: allow a slow first start before
+          # a restart interrupts them.
+          startupProbe:
+            exec:
+              command: [python3, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            exec:
+              command: [python3, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.resources.openwebui | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /app/backend/data
+            - name: tmp
+              mountPath: /tmp
+            - name: static
+              mountPath: /app/backend/open_webui/static
+            - name: home
+              mountPath: /root
+            - name: tls
+              mountPath: /etc/tls/private
+              readOnly: true
+            - name: pipe
+              mountPath: /opt/rosetta/openwebui
+              readOnly: true
+            {{- if $idpCA }}
+            - name: ca-trust
+              mountPath: /etc/rosetta/ca-trust
+              readOnly: true
+            {{- end }}
+            {{- if and $teamGateways .Values.gateway.caConfigMapName }}
+            - name: gateway-ca
+              mountPath: /etc/gateway-ca
+              readOnly: true
+            {{- end }}
+        # Allow-list proxy (ADR-0007 E1): the only listener of the pod.
+        - name: proxy
+          image: {{ include "rosetta.image" (dict "name" "openwebuiProxy" "image" .Values.images.openwebuiProxy) }}
+          imagePullPolicy: {{ .Values.images.openwebuiProxy.pullPolicy | default "IfNotPresent" }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          args: [nginx, -c, /etc/nginx/proxy/nginx.conf, -g, "daemon off;"]
+          ports:
+            - containerPort: 8443
+              name: https
+          readinessProbe:
+            httpGet:
+              path: /health/db
+              port: https
+              scheme: HTTPS
+            periodSeconds: 10
+          startupProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          volumeMounts:
+            - name: proxy-conf
+              mountPath: /etc/nginx/proxy
+              readOnly: true
+            - name: tls
+              mountPath: /etc/tls/private
+              readOnly: true
+            - name: proxy-tmp
+              mountPath: /tmp
+        # Retention purge (S2): a sidecar because a separate CronJob could not mount
+        # the RWO claim reliably. Hourly; failures are counted in
+        # /app/backend/data/.mainframe-rag-purge.json and retried.
+        - name: chat-purge
+          image: {{ include "rosetta.image" (dict "name" "openwebui" "image" .Values.images.openwebui) }}
+          imagePullPolicy: {{ .Values.images.openwebui.pullPolicy | default "IfNotPresent" }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          command: [python3, /opt/rosetta/openwebui/purge_chats.py]
+          args:
+            - --days
+            - {{ $o.retentionDays | int | toString | quote }}
+            - --data-dir
+            - /app/backend/data
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: data
+              mountPath: /app/backend/data
+            - name: tmp
+              mountPath: /tmp
+            - name: pipe
+              mountPath: /opt/rosetta/openwebui
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: rag-openwebui-data
+        - name: tmp
+          emptyDir: {}
+        - name: static
+          emptyDir: {}
+        - name: home
+          emptyDir: {}
+        - name: proxy-tmp
+          emptyDir: {}
+        - name: proxy-conf
+          configMap:
+            name: rag-openwebui-proxy
+        - name: tls
+          secret:
+            secretName: rag-openwebui-tls
+        - name: pipe
+          configMap:
+            name: rag-openwebui-pipe
+        {{- if $idpCA }}
+        - name: idp-ca
+          configMap:
+            name: rag-openwebui-idp-ca
+        - name: ca-trust
+          emptyDir: {}
+        {{- end }}
+        {{- if and $teamGateways .Values.gateway.caConfigMapName }}
+        - name: gateway-ca
+          configMap:
+            name: {{ .Values.gateway.caConfigMapName }}
+            items:
+              - key: ca-bundle.crt
+                path: ca-bundle.crt
+        {{- end }}
+{{- end }}

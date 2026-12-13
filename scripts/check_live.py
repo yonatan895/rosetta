@@ -19,9 +19,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))  # direct script entry imports its sibling helper
 
-from mainframe_rag.agent.answer import is_abstention
-from mainframe_rag.agent.sse import PROGRESS_KINDS, PROGRESS_STATES
-from mainframe_rag.eval.answers import supplied_sets
+from rosetta.agent.answer import is_abstention
+from rosetta.agent.sse import PROGRESS_KINDS, PROGRESS_STATES
+from rosetta.eval.answers import supplied_sets
 from scripts import trace_arrival
 
 

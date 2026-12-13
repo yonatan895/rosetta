@@ -14,7 +14,7 @@ import json, os, sys, time, urllib.parse
 import httpx2
 header = urllib.parse.unquote(os.environ["OTEL_EXPORTER_OTLP_HEADERS"]).split("Authorization=", 1)[1]
 now = int(time.time() * 1_000_000)
-where = "trace_id = \x27%s\x27" % sys.argv[1] if len(sys.argv) > 1 else "service_name = \x27mainframe-rag-agent\x27 AND operation_name = \x27v1.search\x27"
+where = "trace_id = \x27%s\x27" % sys.argv[1] if len(sys.argv) > 1 else "service_name = \x27rosetta-agent\x27 AND operation_name = \x27v1.search\x27"
 sql = "SELECT trace_id FROM \"default\" WHERE " + where + " ORDER BY _timestamp DESC"
 body = {"query": {"sql": sql, "start_time": now - 3600 * 1_000_000, "end_time": now + 60_000_000, "from": 0, "size": 1}}
 r = httpx2.post("http://openobserve:5080/api/default/_search", params={"type": "traces"}, json=body, headers={"Authorization": header}, timeout=30)

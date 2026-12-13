@@ -22,7 +22,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from mainframe_rag.tools.docx_unify import extract as ex
+from rosetta.tools.docx_unify import extract as ex
 from tests.helpers_docx_oracle import run_pipeline
 
 FIXTURES = Path(__file__).parent / "fixtures" / "docx_unify"

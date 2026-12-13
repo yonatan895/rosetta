@@ -1123,7 +1123,7 @@ def cmd_classify(
     """Classify the cumulative delta base_sha..target against the allow-list."""
     if not _HEX40.fullmatch(base_sha):
         raise ReleaseStop("--base-sha must be a 40-hex commit SHA")
-    with tempfile.TemporaryDirectory(prefix="mfr-gap-classify-") as td:
+    with tempfile.TemporaryDirectory(prefix="rosetta-gap-classify-") as td:
         tmp = Path(td)
         bare = tmp / "repo.git"
         bare.mkdir()
@@ -1530,7 +1530,7 @@ def cmd_verify(
         ),
     )
 
-    with tempfile.TemporaryDirectory(prefix="mfr-gap-verify-", dir=scratch_dir) as td:
+    with tempfile.TemporaryDirectory(prefix="rosetta-gap-verify-", dir=scratch_dir) as td:
         scratch = Path(td)
         # Step 2: Member inventory (regular files only, plain names, no links/duplicates).
         if bundle.is_file():
@@ -1712,18 +1712,18 @@ def cmd_verify(
 # find_manifest's. NUL-separated so values round-trip exactly.
 _RESOLVE_DEPLOY_TARGET_SH = r"""
 . "$1"
-_mfr_raw_namespace=${NAMESPACE:-}
+_rosetta_raw_namespace=${NAMESPACE:-}
 resolve_aliases
 KC=${KC:-$(kc)}
-_mfr_context=$($KC config current-context 2>/dev/null) || _mfr_context=""
-_mfr_helm_context=$(printenv HELM_KUBECONTEXT) || _mfr_helm_context=""
-_mfr_kubeconfig_set=1
-_mfr_kubeconfig=$(printenv KUBECONFIG) || { _mfr_kubeconfig=""; _mfr_kubeconfig_set=0; }
-_mfr_manifest=$(find_manifest)
+_rosetta_context=$($KC config current-context 2>/dev/null) || _rosetta_context=""
+_rosetta_helm_context=$(printenv HELM_KUBECONTEXT) || _rosetta_helm_context=""
+_rosetta_kubeconfig_set=1
+_rosetta_kubeconfig=$(printenv KUBECONFIG) || { _rosetta_kubeconfig=""; _rosetta_kubeconfig_set=0; }
+_rosetta_manifest=$(find_manifest)
 printf 'raw_namespace=%s\0namespace=%s\0registry=%s\0qdrant_release=%s\0kc=%s\0context=%s\0' \
-    "$_mfr_raw_namespace" "$NAMESPACE" "$INTERNAL_REGISTRY" "$QDRANT_RELEASE" "$KC" "$_mfr_context"
+    "$_rosetta_raw_namespace" "$NAMESPACE" "$INTERNAL_REGISTRY" "$QDRANT_RELEASE" "$KC" "$_rosetta_context"
 printf 'helm_kubecontext=%s\0kubeconfig=%s\0kubeconfig_set=%s\0manifest=%s\0' \
-    "$_mfr_helm_context" "$_mfr_kubeconfig" "$_mfr_kubeconfig_set" "$_mfr_manifest"
+    "$_rosetta_helm_context" "$_rosetta_kubeconfig" "$_rosetta_kubeconfig_set" "$_rosetta_manifest"
 """
 # deploy.sh installs the application chart under this literal release name.
 APP_RELEASE = "mainframe-rag"

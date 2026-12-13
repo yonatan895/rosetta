@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.eval.quality import (
+from rosetta.eval.quality import (
     ThresholdError,
     build_review_queue,
     gate_l4,
@@ -165,7 +165,7 @@ def test_save_thresholds_records_mode_and_rounds(tmp_path: Path):
 def test_l4_reports_record_the_citation_pool_depth(tmp_path: Path):
     """Report-only: never gated, recorded in a new reference's _meta, and an older reference
     without it (depth 8) still loads."""
-    from mainframe_rag.eval.quality import write_summary
+    from rosetta.eval.quality import write_summary
 
     summary = summarize_l4([_run(pool_depth=16), _run(pool_depth=16)])
     assert summary["pool_depth"] == 16
@@ -199,7 +199,7 @@ def test_l4_reports_record_the_citation_pool_depth(tmp_path: Path):
 def test_l4_reports_record_the_judge_evidence_rule(tmp_path: Path):
     """Report-only like the pool depth: one rule for every repeat or none, recorded in a new
     reference's _meta; a reference without it is named as the older 6,000-character cut."""
-    from mainframe_rag.eval.quality import write_summary
+    from rosetta.eval.quality import write_summary
 
     rule = {"version": "2", "sha256": "ab" * 32}
     summary = summarize_l4([_run(judge_evidence_rule=rule), _run(judge_evidence_rule=rule)])
@@ -232,7 +232,7 @@ def test_l4_does_not_compare_faithfulness_judged_under_another_evidence_rule(tmp
     """A run judged under the new evidence rule against a reference with no recorded rule (the
     old 6,000-character prefix): faithfulness is not compared, so those rates can neither pass
     nor fail the gate; the other metrics gate as before and the verdict holds, never passes."""
-    from mainframe_rag.eval.quality import write_summary
+    from rosetta.eval.quality import write_summary
 
     rule = {"version": "2", "sha256": "ab" * 32}
     faith = {"judge_errors": 0, "entailed": entailed, "neutral": 0.1, "contradiction": 0.1}
@@ -313,8 +313,8 @@ def test_review_queue_selects_weak_rows_only():
 def test_main_exit_2_when_reference_missing(tmp_path: Path, monkeypatch, capfd):
     from scripts.harness_l4 import main as l4_main
 
-    from mainframe_rag import config
-    from mainframe_rag.config import Settings
+    from rosetta import config
+    from rosetta.config import Settings
 
     monkeypatch.delenv("VENUE", raising=False)
     monkeypatch.setattr(
@@ -384,7 +384,7 @@ def test_l4_judge_reads_a_cited_neighbour_that_expansion_added(monkeypatch):
 def test_classify_max_direction_has_a_borderline_band_before_fail():
     """A lower-is-better metric slightly over its reference is borderline (a
     reviewer's call), clearly over is fail, at or under is pass."""
-    from mainframe_rag.eval.quality import classify
+    from rosetta.eval.quality import classify
 
     assert classify(0.10, 0.10, 0.05, "max") == "pass"
     assert classify(0.13, 0.10, 0.05, "max") == "borderline"

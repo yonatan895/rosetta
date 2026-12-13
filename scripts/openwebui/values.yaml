@@ -3,8 +3,8 @@
 # No secret is a value: the Secret (secretName) is created at run time.
 replicaCount: 1
 images:
-  agent: {repository: unused.local/qdrant-pdf-rag-agent, tag: "0000000000000000000000000000000000000000", pullPolicy: Never}
-  ingest: {repository: unused.local/qdrant-pdf-rag-ingest, tag: "0000000000000000000000000000000000000000", pullPolicy: Never}
+  agent: {repository: unused.local/rosetta-agent, tag: "0000000000000000000000000000000000000000", pullPolicy: Never}
+  ingest: {repository: unused.local/rosetta-ingest, tag: "0000000000000000000000000000000000000000", pullPolicy: Never}
   openobserve: {repository: unused.local/openobserve, tag: v0, pullPolicy: Never}
   otelcol: {repository: unused.local/otelcol, tag: v0, pullPolicy: Never}
   # Loaded into the node under these local tags; digests are checked at load.

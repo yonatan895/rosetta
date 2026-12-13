@@ -1,4 +1,4 @@
-"""Unit tests for the answer-tier eval helpers (mainframe_rag.eval.answers).
+"""Unit tests for the answer-tier eval helpers (rosetta.eval.answers).
 
 Hermetic: no Qdrant, no vLLM, no TestClient; HTTP mode uses an inert transport or a
 loopback HTTP producer. The live tier runs via `sh scripts/tools/run-task.sh eval:answers`."""
@@ -11,8 +11,8 @@ import logging
 
 import pytest
 
-from mainframe_rag.agent.answer import is_abstention, is_refusal
-from mainframe_rag.eval.answers import (
+from rosetta.agent.answer import is_abstention, is_refusal
+from rosetta.eval.answers import (
     ZERO_HITS_ANSWER,
     AnswerCapture,
     answer_completeness,
@@ -55,7 +55,7 @@ def http_answer_eval(tmp_path, monkeypatch):
     """Run the actual CLI and HTTP client against an inert HTTP boundary."""
     import httpx2
 
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     monkeypatch.chdir(tmp_path)
     real_client = httpx2.Client
@@ -330,8 +330,8 @@ def test_http_answer_eval_uses_a_real_http_agent_and_preserves_query_bytes(tmp_p
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    from mainframe_rag import manifest
-    from mainframe_rag.eval import answers
+    from rosetta import manifest
+    from rosetta.eval import answers
 
     query = "Original question אב; $(touch SENTINEL) 'quoted'\nwith a second line"
     observed = []
@@ -416,7 +416,7 @@ def test_http_answer_eval_uses_a_real_http_agent_and_preserves_query_bytes(tmp_p
 
 @pytest.mark.parametrize("value", ["0", "1801", "nan", "inf"])
 def test_http_answer_eval_rejects_invalid_timeout_before_io(monkeypatch, value):
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     monkeypatch.setattr(answers, "resolve_golden_paths", lambda *a: pytest.fail("invalid input reached dataset IO"))
     with pytest.raises(SystemExit) as exc:
@@ -427,7 +427,7 @@ def test_http_answer_eval_rejects_invalid_timeout_before_io(monkeypatch, value):
 @pytest.mark.parametrize(("raw", "expected"), [("1", 1.0), ("300", 300.0), ("950", 950.0), ("1800", 1800.0)])
 def test_http_answer_eval_accepts_long_generation_timeout(raw, expected):
     """A client waiting out a 16384-token thinking reserve at ~22 tok/s needs more than 600 s."""
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     assert answers._request_timeout(raw) == expected
 
@@ -437,7 +437,7 @@ def test_http_answer_eval_accepts_long_generation_timeout(raw, expected):
     "http://agent?private=secret", "http://agent:bad",
 ])
 def test_http_answer_eval_rejects_unsafe_target_before_io(monkeypatch, value):
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     monkeypatch.setattr(answers, "resolve_golden_paths", lambda *a: pytest.fail("invalid input reached dataset IO"))
     with pytest.raises(SystemExit) as exc:
@@ -449,7 +449,7 @@ def test_http_answer_eval_rejects_unsafe_target_before_io(monkeypatch, value):
 def test_refusal_marker_battery() -> None:
     """Shared by the eval's refusal verdicts and the agent's zero-citation rule: a missed
     phrasing ships citations of real-but-unsupporting chunks."""
-    import mainframe_rag.eval.answers as ea
+    import rosetta.eval.answers as ea
 
     assert ea.is_refusal is is_refusal
     assert ea.is_abstention is is_abstention
@@ -515,7 +515,7 @@ def test_judge_verdict_table(case):
 # the prefix, the coverage note and the quoting forms are
 # the contract, so these stay explicit beside the verdict table.
 def test_structured_decline_with_coverage_note_is_judged_as_a_decline() -> None:
-    from mainframe_rag.agent.answer import DECLINE_PREFIX
+    from rosetta.agent.answer import DECLINE_PREFIX
 
     body = f"{DECLINE_PREFIX} the LFAREA retry limit. The excerpts describe LFAREA syntax for IEASYSxx only."
     verdict, fails, warns = judge(_entry(expected_behavior="abstain"), body, [])
@@ -526,7 +526,7 @@ def test_structured_decline_with_coverage_note_is_judged_as_a_decline() -> None:
 
 
 def test_decline_edge_cases_are_scored_by_the_shared_predicate() -> None:
-    from mainframe_rag.agent.answer import DECLINE_PREFIX
+    from rosetta.agent.answer import DECLINE_PREFIX
 
     cited = f"{DECLINE_PREFIX} IEA500I.\n[1] Set RETRY=5 in IEASYSxx."
     assert is_abstention(cited) is False
@@ -543,7 +543,7 @@ def test_decline_edge_cases_are_scored_by_the_shared_predicate() -> None:
 def test_structured_decline_naming_the_identifier_meets_identifier_abstention_rows(row_id: str) -> None:
     from pathlib import Path
 
-    from mainframe_rag.agent.answer import DECLINE_PREFIX, verification_state_for
+    from rosetta.agent.answer import DECLINE_PREFIX, verification_state_for
 
     golden = Path(__file__).resolve().parents[1] / "evals" / "golden.jsonl"
     entry = next(json.loads(line) for line in golden.read_text().splitlines()
@@ -820,7 +820,7 @@ def test_summarize_leaves_the_existing_metrics_unchanged() -> None:
         {"verdict": "pass", "expected_behavior": "abstain", "query_class": "negative", "citations": [], "warns": ["w"]},
         {"verdict": "error", "expected_behavior": "answer", "query_class": "syntax", "failures": ["HTTP 502 (upstream_error)"]},
     ]
-    # Recorded from mainframe_rag.eval.answers before the coverage fields existed.
+    # Recorded from rosetta.eval.answers before the coverage fields existed.
     before = {
         "abstain_n": 1,
         "abstain_pass_rate": 1.0,
@@ -875,7 +875,7 @@ def test_coding_breakdown_counts_only_coding_questions_with_their_denominators()
         {"query_class": "syntax", "query": "What is the JCL DISP parameter?", "verdict": "fail",
          "expected_behavior": "answer", "failures": [refusal]},
     ]
-    from mainframe_rag.eval.answers import summarize
+    from rosetta.eval.answers import summarize
 
     coding = summarize(rows)["coding"]
     assert coding == {
@@ -910,7 +910,7 @@ def test_spl_breakdown_counts_only_spl_questions_with_their_denominators() -> No
         {"query_class": "syntax", "query": "Write a REXX exec that lists members", "verdict": "fail",
          "expected_behavior": "answer", "failures": [refusal]},
     ]
-    from mainframe_rag.eval.answers import summarize
+    from rosetta.eval.answers import summarize
 
     spl = summarize(rows)["spl"]
     assert spl == {
@@ -1095,7 +1095,7 @@ def test_run_query_flags_cited_then_zeroed_abstention() -> None:
 
 # --------------------------------------------- citation WHY modes
 def test_why_mode_precedence_and_branches() -> None:
-    from mainframe_rag.eval.answers import why_mode
+    from rosetta.eval.answers import why_mode
 
     assert why_mode({"verdict": "error"}) == "error"
     assert why_mode({"verdict": "pass", "path": "zero_hits"}) == "zero_hits"
@@ -1126,7 +1126,7 @@ def test_why_mode_precedence_and_branches() -> None:
 
 
 def test_inferred_index_off_gold_maps_indices_to_pool_order() -> None:
-    from mainframe_rag.eval.answers import inferred_index_off_gold
+    from rosetta.eval.answers import inferred_index_off_gold
 
     gold_pool = {"verdict": "pass", "inferred_indices": [2],
                  "expected_doc_ids": ["SA23-1380-09"],
@@ -1174,7 +1174,7 @@ def test_summarize_by_why_and_off_gold() -> None:
 
 # ------------------------------------------------------- verification states
 def test_judge_expected_verification_state_opt_in() -> None:
-    from mainframe_rag.eval.answers import judge
+    from rosetta.eval.answers import judge
 
     grounded = (
         "LFAREA reserves frames above the bar.\n"
@@ -1199,7 +1199,7 @@ def test_judge_expected_verification_state_opt_in() -> None:
 
 
 def test_summarize_splits_false_refusal_and_unsafe_rates() -> None:
-    from mainframe_rag.eval.answers import summarize
+    from rosetta.eval.answers import summarize
 
     results = [
         {"verdict": "pass", "expected_behavior": "answer", "query_class": "message_id",
@@ -1269,7 +1269,7 @@ def test_dev_refusal_rows_judge_refusal_structurally_not_by_wording(row_id: str)
     """The served state is derived as the agent does: is_abstention -> verification_state_for."""
     from pathlib import Path
 
-    from mainframe_rag.agent.answer import verification_state_for
+    from rosetta.agent.answer import verification_state_for
 
     golden = Path(__file__).resolve().parents[1] / "evals" / "golden.jsonl"
     entry = next(json.loads(line) for line in golden.read_text().splitlines() if line.strip() and json.loads(line)["id"] == row_id)
@@ -1318,7 +1318,7 @@ def test_run_query_non_200_records_envelope_code(body, code) -> None:
 
 def test_apply_pool_join_makes_completeness_computable() -> None:
     """Complete = cites cover every expected doc; a refusal over retrieved gold is not."""
-    from mainframe_rag.eval.answers import apply_pool_join
+    from rosetta.eval.answers import apply_pool_join
 
     entry = _entry(expected_doc_ids=["SA1-0000-00", "SA2-0000-00"])
     pool = [
@@ -1340,7 +1340,7 @@ def test_apply_pool_join_makes_completeness_computable() -> None:
 
 
 def test_apply_pool_join_never_fails_or_touches_other_rows() -> None:
-    from mainframe_rag.eval.answers import apply_pool_join
+    from rosetta.eval.answers import apply_pool_join
 
     abstain = {"verdict": "pass", "expected_behavior": "abstain", "citations": []}
     errored = {"verdict": "error", "expected_behavior": "answer"}
@@ -1358,7 +1358,7 @@ def test_apply_pool_join_never_fails_or_touches_other_rows() -> None:
 def test_error_code_of_an_unstructured_error_body_is_unknown_and_never_the_body():
     import httpx2
 
-    from mainframe_rag.eval.answers import error_code
+    from rosetta.eval.answers import error_code
 
     assert error_code(httpx2.Response(502, content=b"<html>upstream said SECRET</html>")) == "?"
     assert error_code(httpx2.Response(502, content=b'["SECRET"]')) == "?"
@@ -1409,7 +1409,7 @@ def test_stream_eval_records_counts_and_first_token_over_a_real_stream(tmp_path,
     import time
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     bodies = []
 
@@ -1545,7 +1545,7 @@ def test_stream_eval_counts_a_length_finish_as_truncated(http_answer_eval):
 
 
 def test_stream_needs_an_http_agent(monkeypatch):
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     monkeypatch.setattr(answers, "load_settings", lambda: pytest.fail("usage error touched Settings"))
     with pytest.raises(SystemExit) as refused:
@@ -1595,7 +1595,7 @@ def test_buffered_row_derives_decode_rate_from_server_legs_and_the_log_join():
 
 
 def test_measurement_summary_groups_use_nearest_rank_over_known_model_rows():
-    from mainframe_rag.eval.measurement import measurement_summary, percentile
+    from rosetta.eval.measurement import measurement_summary, percentile
 
     assert percentile([], 95) is None
     assert percentile([5], 95) == 5
@@ -1659,7 +1659,7 @@ def test_zero_prompt_tokens_on_a_model_row_is_unknown_never_a_known_zero():
 
 
 def test_decode_rate_is_absent_unless_every_input_is_known_and_positive():
-    from mainframe_rag.eval.measurement import decode_tps
+    from rosetta.eval.measurement import decode_tps
 
     assert decode_tps(300, 100, 2000) == 100.0
     for completion, reasoning, span in [
@@ -1679,8 +1679,8 @@ def _sweep_entries() -> list[dict]:
 
 
 def test_subset_is_the_interleaved_sampler_and_refuses_to_drop_a_class():
-    from mainframe_rag.eval.answers import select_subset
-    from mainframe_rag.eval.measurement import sample_identity
+    from rosetta.eval.answers import select_subset
+    from rosetta.eval.measurement import sample_identity
 
     entries = _sweep_entries()
     # Every cutoff of the subset order at or above the class count keeps
@@ -1702,7 +1702,7 @@ def _run_sweep(tmp_path, monkeypatch, respond, args, *, golden=True):
     """The real CLI over an inert HTTP boundary, without the fixture's --all."""
     import httpx2
 
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     real_client = httpx2.Client
     monkeypatch.setattr(httpx2, "Client",
@@ -1752,7 +1752,7 @@ def test_tuning_sweep_refuses_the_resolved_holdout_before_any_request(
     """`VENUE=rc --subset` without --golden would draw holdout rows; refused at resolution."""
     import httpx2
 
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     _rc_workspace(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)
@@ -1858,7 +1858,7 @@ def test_default_sample_is_unchanged_by_the_sweep_flags(tmp_path, monkeypatch):
 def test_repeats_run_whole_passes_and_report_spread_and_flips(tmp_path, monkeypatch):
     import httpx2
 
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     seen: list[str] = []
 
@@ -1910,7 +1910,7 @@ def test_repeats_run_whole_passes_and_report_spread_and_flips(tmp_path, monkeypa
 
 @pytest.mark.parametrize("value", ["0", "11", "two"])
 def test_repeats_outside_the_declared_range_are_refused(value):
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     with pytest.raises(SystemExit) as refused:
         answers.main(["--agent-url", "http://deployed-agent:8087", "--repeats", value])
@@ -2035,8 +2035,8 @@ def _held_rows() -> tuple[list[dict], dict[str, tuple[float, object]]]:
 
 
 def _held_run(tmp_path, monkeypatch, capsys, concurrency: int):
-    from mainframe_rag import manifest
-    from mainframe_rag.eval import answers
+    from rosetta import manifest
+    from rosetta.eval import answers
 
     entries, rows = _held_rows()
     agent = _HeldAgent(rows)
@@ -2131,7 +2131,7 @@ def test_an_interrupted_concurrent_run_writes_nothing_and_does_not_wait(http_ans
 def test_rows_in_flight_need_an_http_agent(monkeypatch, capsys):
     """The in-process client joins its answer log lines through one shared handler: refused
     before any read or request."""
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     monkeypatch.setattr(answers, "load_settings", lambda: pytest.fail("refusal read Settings"))
     with pytest.raises(SystemExit) as refused:
@@ -2188,7 +2188,7 @@ def test_an_interrupted_process_exits_without_waiting_for_rows_in_flight(tmp_pat
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from pathlib import Path
 
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     arrived = threading.Semaphore(0)
     released = threading.Event()
@@ -2227,7 +2227,7 @@ def test_an_interrupted_process_exits_without_waiting_for_rows_in_flight(tmp_pat
     src = str(Path(answers.__file__).resolve().parents[2])
     env = {**os.environ, "PYTHONPATH": src, "ORT_DISABLE_TELEMETRY": "1"}
     process = subprocess.Popen(
-        [sys.executable, "-m", "mainframe_rag.eval.answers", "--agent-url",
+        [sys.executable, "-m", "rosetta.eval.answers", "--agent-url",
          f"http://127.0.0.1:{server.server_port}", "--golden", str(golden), "--all",
          "--concurrency", "2", "--out", str(tmp_path / "report.json")],
         cwd=tmp_path, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -2251,7 +2251,7 @@ def test_an_interrupted_process_exits_without_waiting_for_rows_in_flight(tmp_pat
 
 @pytest.mark.parametrize("value", ["0", "17", "two"])
 def test_rows_in_flight_outside_the_declared_range_are_refused(value):
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     with pytest.raises(SystemExit) as refused:
         answers.main(["--agent-url", "http://deployed-agent:8087", "--concurrency", value])
@@ -2263,7 +2263,7 @@ def test_rows_in_flight_outside_the_declared_range_are_refused(value):
 
 def test_only_neighbour_hits_show_that_expansion_ran() -> None:
     """The buffered body has no 'hits' however many excerpts it packed, so it keeps the pool."""
-    from mainframe_rag.eval.answers import expanded_response_hits
+    from rosetta.eval.answers import expanded_response_hits
 
     retrieved = [{"doc_id": "D1", "cite": "D1 Ref, p. 1", "text": "p1"},
                  {"doc_id": "D2", "cite": "D2 Ref, p. 2", "text": "p2"}]

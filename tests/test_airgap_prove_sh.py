@@ -65,8 +65,8 @@ SERVED_FILES = 3
 REGISTRY = "reg.internal"
 REFS = {
     "qdrant": f"{REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged",
-    "agent": f"{REGISTRY}/qdrant-pdf-rag-agent:{{sha}}",
-    "ingest": f"{REGISTRY}/qdrant-pdf-rag-ingest:{{sha}}",
+    "agent": f"{REGISTRY}/rosetta-agent:{{sha}}",
+    "ingest": f"{REGISTRY}/rosetta-ingest:{{sha}}",
     "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.1.2",
 }
 # role -> (kind, workload name, container, image role)
@@ -84,13 +84,13 @@ REVISION = "deployment.kubernetes.io/revision"
 # object. {image} is the agent image reference.
 RECORDED = """\
 ---
-# Source: mainframe-rag/templates/agent-service.yaml
+# Source: rosetta/templates/agent-service.yaml
 apiVersion: v1
 kind: Service
 metadata:
   name: rag-agent
 ---
-# Source: mainframe-rag/templates/agent-deployment.yaml
+# Source: rosetta/templates/agent-deployment.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:

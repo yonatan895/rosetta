@@ -1,6 +1,6 @@
 """Process-wide logging state a test may change, put back for the next test.
 
-``mainframe_rag.logs.configure_logging`` (run by every agent lifespan) replaces the root
+``rosetta.logs.configure_logging`` (run by every agent lifespan) replaces the root
 handlers with one bound to the ``sys.stderr`` of that moment and lowers the root level.
 Under capsys that stream is a capture file closed when the test ends, so a later test's
 INFO record (an httpx2 request line) would print a "Logging error" report, with the
@@ -13,7 +13,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-# The server loggers configure_logging reroutes (mainframe_rag.logs._SERVER_LOGGERS);
+# The server loggers configure_logging reroutes (rosetta.logs._SERVER_LOGGERS);
 # named here so tests that never start a server do not import the tracing stack.
 SERVER_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
 

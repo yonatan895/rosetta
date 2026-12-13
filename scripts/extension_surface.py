@@ -36,7 +36,7 @@ GAP_RELEASE = Path("scripts/gap/release.py")
 QDRANT_OVERRIDES = Path("scripts/airgap/preflight.sh")
 AIRGAP_TASKS = Path("taskfiles/airgap.yml")
 MAP_VALUES = Path("scripts/airgap/map_values.py")
-ROUTE_CA = Path("charts/mainframe-rag/ci/openwebui-route-ca.pem")
+ROUTE_CA = Path("charts/rosetta/ci/openwebui-route-ca.pem")
 IDP_CA = Path("tests/fixtures/extension-surface-idp-ca.pem")  # A loadable certificate; no key exists.
 SPLUNK_CONFIG = Path("tests/fixtures/extension-surface-splunk-gateway.json")
 GITLAB_CONFIG = Path("tests/fixtures/extension-surface-gitlab-gateway.json")
@@ -44,9 +44,9 @@ INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Ta
           Path("taskfiles"), ADR_DIR, IMPORT_SCRIPT, GAP_RELEASE, ROUTE_CA, IDP_CA, SPLUNK_CONFIG, GITLAB_CONFIG,
           RELEASE_NOTES, SNAPSHOT,
           # validate's allow-list of keys a site evaluation arm may set, shared with the night.
-          Path("src/mainframe_rag/eval/site_arms.py"),
+          Path("src/rosetta/eval/site_arms.py"),
           # The deploy mapper reads the Splunk gateway's site field-name rule from this data file.
-          Path("src/mainframe_rag/gateways/smf_templates.json"))
+          Path("src/rosetta/gateways/smf_templates.json"))
 CATEGORIES = ("airgap_env_keys", "retired_env_keys", "task_names", "chart_values",
               "script_flags", "gap_paths", "bundle_layout")
 REFRESH = ".venv/bin/python scripts/extension_surface.py --write"

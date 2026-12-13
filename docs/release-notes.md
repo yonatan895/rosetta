@@ -1269,3 +1269,104 @@ named one), and `served_names`, how many distinct names
 ([eval](eval.md#tool-research-qualification)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-12 One name: Rosetta (package, chart, images, operations CLI)
+
+The project is renamed to Rosetta wherever a name is written and read inside one release
+([ADR-0024](adr/0024-one-name-rosetta.md), which maps every former name to the new one and
+lists the kept names with their reasons). The Python package is `rosetta`, the chart
+`charts/rosetta`, the images `rosetta-agent`, `rosetta-ingest` and `rosetta-openwebui`
+(formerly `qdrant-pdf-rag-agent`, `qdrant-pdf-rag-ingest` and `qdrant-pdf-rag-openwebui`; the
+Open WebUI image keeps its digest), and the repository address
+`github.com/yonatan895/rosetta`. Kept: the Helm release name and the `NAMESPACE` default, the
+Open WebUI ids, the bundle file name, the `AIRGAP_WORKSPACE` default directory, the
+gateway CA paths and every other name ADR-0024 lists. No operator key is renamed.
+
+What the operator does:
+
+- Before `airgap:load`, create the registry repositories `rosetta-agent`, `rosetta-ingest`
+  and `rosetta-openwebui` under `INTERNAL_REGISTRY` and give the push account Write on them. Keep
+  the former repositories: `helm rollback` pulls the previous images from them. A missing
+  repository fails the push before anything is deployed.
+- Leave `NAMESPACE` and the Helm release alone: the deploy upgrades the same release in the
+  same namespace.
+- The extraction-rules version moves once, because six rule modules import the package by
+  name; chunk ids and payloads are otherwise unchanged. Ingest and publish a generation with
+  this release before its agent serves; until then the agent reports `reembed_required`.
+- The `OTEL_SERVICE_NAME` defaults are now `rosetta-agent` and `rosetta-ingest` (formerly
+  `mainframe-rag-agent` and `mainframe-rag-ingest`), the tracer and meter scope (the metric
+  label `otel_scope_name`) is `rosetta`, and logger names start with `rosetta.`. A saved
+  search or dashboard that filters on a former name stops matching new data; change it. A site
+  that sets `OTEL_SERVICE_NAME` itself keeps its value.
+- The operations CLI is `rosetta-ops` with `ROSETTA_URL` and `ROSETTA_API_KEY` (formerly
+  `mainframe-rag-ops`, `MAINFRAME_RAG_URL` and `MAINFRAME_RAG_API_KEY`). This release still
+  accepts each former name and prints one fixed line to stderr; the next release refuses it
+  with the same line ([agent](agent.md#operations-cli-rosetta-ops)).
+- Open WebUI needs nothing beyond its new repository: its ids are unchanged and the installer updates the Function's
+  content in place; the chat-images notice shows once more to people who had dismissed it.
+- Fixed operator-facing refusal texts that name a moved path now name `charts/rosetta/...`
+  or `src/rosetta/...`: among them the layout refusal of `scripts/airgap/common.sh`
+  (`E_LAYOUT_UNVERIFIED`), the Splunk SMF-templates refusal of `scripts/airgap/model_config.py`
+  and the `SITE_EVAL_ARMS` refusal of `scripts/airgap/site_eval_arms.py`.
+
+For developers: reinstall each existing virtualenv once (`pip install -e .`; the installed
+distribution was named `mainframe-rag`). The judge identity moves once: the two judge pins and the judge evidence rule digest
+(`JUDGE_EVIDENCE_RULE`, sha256 `73249387…` to `71fed519…`, recorded in every L2 metrics block
+and L4 reference) each hash renamed module bytes, so evaluation records graded before this
+change do not compare with records graded after it, and `eval.quality` reports faithfulness
+not compared against a reference recorded under the former digest (a baseline break). The release licence approval is recorded again, because the Open WebUI image name is
+inside the licence inventory. An in-flight branch is carried over by running `scripts/rename_to_rosetta.py` on it
+(ADR-0024).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-13 Word tool documents readable by ingest; the book check skips roles files
+
+`python -m rosetta.tools.docx_unify render` now creates `DOC-ID.md`
+and `DOC-ID.report.json` as any new file is created, 0666 less the umask
+(0644 under umask 022), as `text_to_pdf` creates its PDFs; they were
+owner-only (0600), so the ingest Job, running as another user, reported the
+document unreadable and published nothing. The lines and roles files stay
+owner-only. Rendering again with the same content changes no byte, reads
+`unchanged`, and gives a document and report an earlier version wrote
+owner-only the new mode (a file already so is not written); or run
+`chmod a+r` on them. Converted bytes are
+unchanged. `python -m rosetta.tools.book_check` no longer counts the
+Word tool's roles files (names ending `.roles.txt`) as documents, so it runs
+on the tool's batch folder; its receipt for documents is unchanged. The
+procedure's order: render and check in the batch folder, book check on it,
+then copy each document and its report into the corpus
+([install and ops](install_and_ops.md), "Word procedure documents").
+
+## 2026-12-13 Ingest stops before staging when a corpus file is unreadable
+
+A publish run whose corpus scan finds any file it cannot read now logs the
+fixed `UnreadableFile` error line for each such file and exits 1, and writes
+nothing: no inventory record, publish state, staging generation or embedding
+request. Before, only a corpus with no readable file stopped there: otherwise the
+run embedded and staged the readable files, did not publish, and after the file
+was fixed the next run, `--reingest` too, was refused for different inputs until
+the state file was removed by hand. Make the file readable, or remove it (with
+`--retire-doc` when it was published), and run again: the ordinary run publishes.
+The inventory no longer receives an `UnreadableFile` record from a publish run,
+also when every file is unreadable: that record replaced a published file's
+approved record, so the next run failed live verification, or refused
+`--retire-doc`, although the file was back unchanged. A build left by an earlier release in that state still needs the
+`publish-<alias>.json` removal ([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)).
+A dry run is unchanged. A corpus without unreadable files publishes exactly as
+before.
+
+## 2026-12-13 A distributed collection policy without QDRANT_PEER_URLS is refused before the ingest starts
+
+With a collection distribution policy other than 1/1/1 (the 6/3/2 preset
+included) and `QDRANT_PEER_URLS` empty or holding only blanks,
+`airgap:validate` and `airgap:ingest` now refuse with one fixed message
+naming the key, before any render or cluster change, and the ingest itself
+refuses on the same condition before it walks the corpus, parses or embeds
+anything (it used to embed the whole corpus and then refuse to publish). Set
+`QDRANT_PEER_URLS` to every Qdrant peer's direct REST URL in `airgap.env`
+on a first install, in the form `airgap.env.example` shows; a one-node
+install selects 1/1/1. Configurations with the list set, 1/1/1, and dry runs
+of the ingest are unchanged ([deploy](deploy.md#collection-policy)).
+
+Nothing is removed from the extension surface.

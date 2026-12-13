@@ -22,8 +22,8 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "src") not in sys.path:
     sys.path.insert(0, str(REPO / "src"))
 
-from mainframe_rag.eval.dotted import dotted_set as _set_nested
-from mainframe_rag.eval.load import DEFAULT_QUERIES, query_gpu_name, run_load
+from rosetta.eval.dotted import dotted_set as _set_nested
+from rosetta.eval.load import DEFAULT_QUERIES, query_gpu_name, run_load
 
 
 def export_to_baseline(

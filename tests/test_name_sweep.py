@@ -11,9 +11,9 @@ from types import SimpleNamespace
 import pytest
 from qdrant_client import QdrantClient, models
 
-from mainframe_rag.ingest.qdrant_io import _KEYWORD_INDEXES, TEXT_PHRASE_INDEX
-from mainframe_rag.retrieve import name_sweep
-from mainframe_rag.retrieve.name_sweep import (
+from rosetta.ingest.qdrant_io import _KEYWORD_INDEXES, TEXT_PHRASE_INDEX
+from rosetta.retrieve import name_sweep
+from rosetta.retrieve.name_sweep import (
     SweepLimits,
     coverage_line,
     mentions,
@@ -220,7 +220,7 @@ def _schema(text_index):
 def agent(monkeypatch, store, servable_representation_gate):
     from fastapi.testclient import TestClient
 
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
     from tests.helpers_agent_local import set_agent_env
 
     def start(enabled, schema=None):
@@ -275,7 +275,7 @@ def test_the_route_returns_the_grouped_matches_and_logs_counts_only(agent, capsy
 ])
 def test_without_a_phrase_index_as_ingest_builds_it_the_route_refuses_and_scans_nothing(
         agent, schema, status, refusal):
-    from mainframe_rag.agent import where_used
+    from rosetta.agent import where_used
 
     client, served = agent(True, schema)
     response = client.post("/v1/where-used", json={"name": "IEFBR14"})
@@ -296,8 +296,8 @@ def test_a_name_outside_the_grammar_is_the_fixed_validation_refusal(agent):
 
 
 def test_the_site_check_prints_counts_and_states_only(store):
-    from mainframe_rag.config import Settings
-    from mainframe_rag.tools.name_sweep_count import counts
+    from rosetta.config import Settings
+    from rosetta.tools.name_sweep_count import counts
     from tests.fakes import ServingGateFake
 
     code, out = asyncio.run(counts(_Served(store, _schema(True)), Settings(_env_file=None),
@@ -309,7 +309,7 @@ def test_the_site_check_prints_counts_and_states_only(store):
 
 
 def test_the_site_check_gives_a_usage_error_and_a_wrong_name_their_own_exit_codes(capsys):
-    from mainframe_rag.tools.name_sweep_count import main
+    from rosetta.tools.name_sweep_count import main
 
     with pytest.raises(SystemExit) as usage:
         main(["IEFBR14", "--no-such-option"])

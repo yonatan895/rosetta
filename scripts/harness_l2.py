@@ -13,8 +13,8 @@ _SOURCE = Path(__file__).resolve().parents[1] / "src"
 if str(_SOURCE) not in sys.path:
     sys.path.insert(0, str(_SOURCE))
 
-from mainframe_rag.eval.answer_tier import gate_l2, run_l2, write_summary
-from mainframe_rag.eval.datasets import (
+from rosetta.eval.answer_tier import gate_l2, run_l2, write_summary
+from rosetta.eval.datasets import (
     DatasetError,
     load_golden_records,
     require_rc_for_collection,
@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--summary", type=Path, default=None, help="markdown summary path")
     args = parser.parse_args(argv)
 
-    from mainframe_rag.config import load_settings
+    from rosetta.config import load_settings
 
     try:
         golden_paths = resolve_golden_paths(args.golden)
@@ -61,8 +61,8 @@ def main(argv: list[str] | None = None) -> int:
         write_summary(args.summary, results, metrics)
 
     try:
-        from mainframe_rag.config import load_settings
-        from mainframe_rag.manifest import write_run_manifest
+        from rosetta.config import load_settings
+        from rosetta.manifest import write_run_manifest
 
         manifest = write_run_manifest("harness_l2", load_settings(), metrics)
         print(f"run manifest appended ({manifest['git_sha'][:8]})", file=sys.stderr)

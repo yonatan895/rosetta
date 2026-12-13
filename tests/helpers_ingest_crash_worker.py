@@ -15,7 +15,7 @@ from pathlib import Path
 
 
 def main():
-    from mainframe_rag.ingest import inventory, qdrant_io, representation, run_ingest
+    from rosetta.ingest import inventory, qdrant_io, representation, run_ingest
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--boundary", required=True)
@@ -95,7 +95,7 @@ CRASH_PARSE_STEMS_ENV = "TEST_CRASH_PARSE_STEMS"
 def crashing_parse_one(task):
     """Spawn-worker stand-in for run_ingest._parse_one: exits abruptly for a listed stem, as an
     OOM kill would, and parses everything else for real."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     stems = os.environ.get(CRASH_PARSE_STEMS_ENV, "").split(",")
     if Path(task.path).stem in stems:
@@ -115,7 +115,7 @@ def served_embed_parse_one(task):
     TEST_EMBED_FAIL_STEMS every dense POST answers 503."""
     import httpx2
 
-    from mainframe_rag.ingest import embed, run_ingest
+    from rosetta.ingest import embed, run_ingest
 
     stem = Path(task.path).stem
     if stem in os.environ.get(CRASH_PARSE_STEMS_ENV, "").split(","):
@@ -202,7 +202,7 @@ HANG_PARSE_DIR_ENV = "TEST_HANG_PARSE_DIR"
 def hanging_parse_one(task):
     """Spawn-worker stand-in for run_ingest._parse_one: blocks forever for a listed stem (only a
     signal ends it) and parses everything else for real."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     if Path(task.path).stem in os.environ.get(HANG_PARSE_STEMS_ENV, "").split(","):
         marker = Path(os.environ[HANG_PARSE_DIR_ENV]) / f"{os.getpid()}.parsing"
@@ -215,7 +215,7 @@ def hanging_parse_one(task):
 def hang_parse_main(ingest_args):
     """`python -m tests.helpers_ingest_crash_worker hang-parse -- <ingest args>`:
     the real ingest CLI with hanging_parse_one in its parse pool."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     if ingest_args[:1] == ["--"]:
         ingest_args = ingest_args[1:]
@@ -227,7 +227,7 @@ def generations_crash_main(argv):
     """`python -m tests.helpers_ingest_crash_worker generations-crash --receipt R -- <args>`:
     the real generations CLI, killed (no cleanup) right after its first
     acknowledged snapshot delete."""
-    from mainframe_rag.ingest import generations
+    from rosetta.ingest import generations
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--receipt", required=True, type=Path)
@@ -252,7 +252,7 @@ def disposal_crash_main(argv):
     """`python -m tests.helpers_ingest_crash_worker disposal-crash --step S --receipt R -- <args>`:
     the real generations CLI, killed (no cleanup) right after step S returns; `--step none` runs to
     the end. Nothing else is patched: the release's reader-awareness constant gates the disposal."""
-    from mainframe_rag.ingest import disposal, generations
+    from rosetta.ingest import disposal, generations
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--step", required=True)

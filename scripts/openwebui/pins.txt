@@ -1,6 +1,6 @@
 # Pins for the Open WebUI dev environment and acceptance lane. Plain
 # KEY=VALUE, read with sed (never sourced). Product pins stay in images.txt and
-# charts/mainframe-rag/values.yaml; these are the dev/CI-only stand-ins.
+# charts/rosetta/values.yaml; these are the dev/CI-only stand-ins.
 # Kind node for the local dev cluster (the e2e lanes pin their own node image).
 NODE_IMAGE=kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 # Test IdP, linux/amd64 manifest digest of dexidp/dex v2.46.0-distroless.

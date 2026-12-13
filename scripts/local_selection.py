@@ -20,8 +20,8 @@ if str(ROOT) not in sys.path:
 
 from scripts.review_tooling import SHARED_TEST_INPUTS, _match_any
 
-SOURCE_TREES = ('src/mainframe_rag', 'scripts', 'tests')
-INTERNAL_ROOTS = ('mainframe_rag', 'scripts', 'tests')
+SOURCE_TREES = ('src/rosetta', 'scripts', 'tests')
+INTERNAL_ROOTS = ('rosetta', 'scripts', 'tests')
 BROAD_PATTERNS = sorted(SHARED_TEST_INPUTS) + [
     'pyproject.toml', 'requirements*.txt', 'locks/**', 'Taskfile.yml', 'taskfiles/**', 'scripts/tools/**']
 # A slow unit module; it runs only when affected.

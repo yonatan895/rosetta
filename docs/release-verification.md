@@ -663,7 +663,7 @@ spec:
       imagePullSecrets: [{name: rag-kind-registry-pull}]
       containers:
       - name: generator
-        image: rag-kind.test:5000/qdrant-pdf-rag-ingest:$IMAGE_SHA
+        image: rag-kind.test:5000/rosetta-ingest:$IMAGE_SHA
         command: [/bin/sh, -ec]
         args:
         - |
@@ -702,7 +702,7 @@ spec:
   imagePullSecrets: [{name: rag-kind-registry-pull}]
   containers:
   - name: probe
-    image: rag-kind.test:5000/qdrant-pdf-rag-agent:$IMAGE_SHA
+    image: rag-kind.test:5000/rosetta-agent:$IMAGE_SHA
     command: [python3, /app/scripts/probe_gateway.py, --require-reasoning, --stream]
     env:
     - {name: EMBED_MODE, value: vllm}
@@ -853,7 +853,7 @@ application request deadlines. Run it while the interactive client is idle:
 export TEST_NAMESPACE="$KIND_NAMESPACE"
 kubectl -n "$TEST_NAMESPACE" exec -i deploy/rag-agent -c agent -- python3 - <<'PY_TLS'
 import json,os,socket,ssl,subprocess,sys,urllib.parse
-from mainframe_rag.config import load_settings
+from rosetta.config import load_settings
 s=load_settings()
 base=s.embed_base_url.rstrip('/')
 url=base+'/models'
@@ -910,7 +910,7 @@ with urllib.request.urlopen(request, timeout=10) as response:
 assert 3900 <= tokens < 4096, tokens
 code = 'INPUT_TEXT=' + repr(text) + '\n' + '''
 import httpx2
-from mainframe_rag.config import load_settings, bearer_auth_headers
+from rosetta.config import load_settings, bearer_auth_headers
 s = load_settings()
 with httpx2.Client(timeout=s.embed_timeout_s) as client:
     r = client.post(s.embed_base_url.rstrip('/') + '/embeddings',

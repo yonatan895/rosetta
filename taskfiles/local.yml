@@ -319,7 +319,7 @@ tasks:
       - 'test -x .venv/bin/python || { echo "missing development environment: .venv/bin/python absent; run: task dev:setup (verification never installs)" >&2; exit 1; }'
       - >-
         PORT="${TASK_PORT:-${PORT:-8080}}";
-        LLM_STREAM=true .venv/bin/python -m uvicorn mainframe_rag.agent.app:app --host 0.0.0.0 --port "$PORT"
+        LLM_STREAM=true .venv/bin/python -m uvicorn rosetta.agent.app:app --host 0.0.0.0 --port "$PORT"
 
   check:
     desc: Require grounded answers, a completed chat follow-up and a fresh trace

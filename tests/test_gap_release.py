@@ -164,8 +164,8 @@ def _build_fixture(
     (remote / "airgap.env.example").write_text("INTERNAL_REGISTRY=example\n", encoding="utf-8")
     (remote / "docs").mkdir(exist_ok=True)
     (remote / "docs/deploy.md").write_text("# Deploy\nbase\n", encoding="utf-8")
-    (remote / "charts/mainframe-rag").mkdir(parents=True, exist_ok=True)
-    (remote / "charts/mainframe-rag/values.yaml").write_text("replicas: 2\n", encoding="utf-8")
+    (remote / "charts/rosetta").mkdir(parents=True, exist_ok=True)
+    (remote / "charts/rosetta/values.yaml").write_text("replicas: 2\n", encoding="utf-8")
     (remote / "src").mkdir(exist_ok=True)
     (remote / "src/app.py").write_text("X = 1\n", encoding="utf-8")
     (remote / "requirements.lock.txt").write_text("pkg==1.0\n", encoding="utf-8")
@@ -223,10 +223,10 @@ def _build_fixture(
         "reference_docs: reference-docs.tar.gz",
         f"reference_docs_sha256: {refdocs_sha}",
         "reference_docs_sets: 0",
-        f"ingest: ghcr.io/example/qdrant-pdf-rag-ingest:{base_sha}",
+        f"ingest: ghcr.io/example/rosetta-ingest:{base_sha}",
         f"ingest_digest: {ingd}",
         f"ingest_config_digest: {ingcfg}",
-        f"agent: ghcr.io/example/qdrant-pdf-rag-agent:{base_sha}",
+        f"agent: ghcr.io/example/rosetta-agent:{base_sha}",
         f"agent_digest: {agd}",
         f"agent_config_digest: {agcfg}",
         "app_registry: ghcr.io/example",
@@ -240,8 +240,8 @@ def _build_fixture(
         "image_sha": base_sha,
         "images": [
             {"name": "qdrant", "ref": "docker.io/qdrant/qdrant:v1.19.2-unprivileged", "digest": qd},
-            {"name": "app-ingest", "ref": f"ghcr.io/example/qdrant-pdf-rag-ingest:{base_sha}", "digest": ingd},
-            {"name": "app-agent", "ref": f"ghcr.io/example/qdrant-pdf-rag-agent:{base_sha}", "digest": agd},
+            {"name": "app-ingest", "ref": f"ghcr.io/example/rosetta-ingest:{base_sha}", "digest": ingd},
+            {"name": "app-agent", "ref": f"ghcr.io/example/rosetta-agent:{base_sha}", "digest": agd},
         ],
     }
     if factory_images:
@@ -276,12 +276,12 @@ def _build_fixture(
 
     # Create a feature branch with an allowed no-layer chart patch + ledger entry, then merge --no-ff!
     _git(remote, "checkout", "-b", "feat/chart-tuning")
-    (remote / "charts/mainframe-rag/values.yaml").write_text("replicas: 3\n", encoding="utf-8")
-    _git(remote, "add", "charts/mainframe-rag/values.yaml")
+    (remote / "charts/rosetta/values.yaml").write_text("replicas: 3\n", encoding="utf-8")
+    _git(remote, "add", "charts/rosetta/values.yaml")
     _git(remote, "commit", "-m", "Tune replicas\n\nGap-Patch: GL#42")
     patch_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
     (remote / "gap/patches.md").write_text(
-        f"# Gap patches\n\n## GL#42 {patch_sha}\n- path: charts/mainframe-rag/values.yaml\n",
+        f"# Gap patches\n\n## GL#42 {patch_sha}\n- path: charts/rosetta/values.yaml\n",
         encoding="utf-8",
     )
     _git(remote, "add", "gap/patches.md")
@@ -389,7 +389,7 @@ def test_full_end_to_end_classify_pack_vault_sign_assemble_verify_and_bootstrap(
     )
     assert verified["sha"] == merge_sha
     assert verified["release_identity"] == packed["release_identity"]
-    assert verified["changed_upstream_paths"] == ["charts/mainframe-rag/values.yaml"]
+    assert verified["changed_upstream_paths"] == ["charts/rosetta/values.yaml"]
 
     # 5. Unchanged bootstrap.sh accepts the assembled gap bundle with both anchors!
     boot_dir = tmp_path / "boot"
@@ -404,7 +404,7 @@ def test_full_end_to_end_classify_pack_vault_sign_assemble_verify_and_bootstrap(
     }
     proc = subprocess.run(["sh", "bootstrap.sh"], cwd=boot_dir, env=boot_env, capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert (boot_dir / "qdrant-pdf-rag" / "charts/mainframe-rag/values.yaml").read_text() == "replicas: 3\n"
+    assert (boot_dir / "qdrant-pdf-rag" / "charts/rosetta/values.yaml").read_text() == "replicas: 3\n"
 
 
 def test_crash_recovery_rerun_converges_to_identical_release_identity(tmp_path: Path, keypairs: dict[str, Path]):
@@ -904,20 +904,20 @@ def test_one_release_identity_per_tag_refuses_a_second_signed_bundle(tmp_path: P
 def test_vendored_subchart_in_candidate_is_refused_by_pack_and_by_verify(
     tmp_path: Path, keypairs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ):
-    """A ledgered .tgz under charts/mainframe-rag/charts/ is refused by pack,
+    """A ledgered .tgz under charts/rosetta/charts/ is refused by pack,
     and verify refuses a signed bundle whose repo.bundle carries one."""
     fx = _build_fixture(tmp_path, keypairs)
     remote = Path(fx["remote"])
     base_tar = Path(fx["base_tar"])
     _git(remote, "checkout", "-b", "feat/subchart")
-    (remote / "charts/mainframe-rag/charts").mkdir()
-    (remote / "charts/mainframe-rag/charts/thirdparty-1.0.0.tgz").write_bytes(b"not-a-real-chart")
-    _git(remote, "add", "charts/mainframe-rag/charts/thirdparty-1.0.0.tgz")
+    (remote / "charts/rosetta/charts").mkdir()
+    (remote / "charts/rosetta/charts/thirdparty-1.0.0.tgz").write_bytes(b"not-a-real-chart")
+    _git(remote, "add", "charts/rosetta/charts/thirdparty-1.0.0.tgz")
     _git(remote, "commit", "-m", "Vendor subchart\n\nGap-Patch: GL#50")
     patch_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
     ledger = (remote / "gap/patches.md").read_text(encoding="utf-8")
     (remote / "gap/patches.md").write_text(
-        ledger + f"\n## GL#50 {patch_sha}\n- path: charts/mainframe-rag/charts/thirdparty-1.0.0.tgz\n",
+        ledger + f"\n## GL#50 {patch_sha}\n- path: charts/rosetta/charts/thirdparty-1.0.0.tgz\n",
         encoding="utf-8",
     )
     _git(remote, "add", "gap/patches.md")
@@ -1046,9 +1046,9 @@ if [ -f "$FAKE_KUBE_DIR/$2.json" ]; then cat "$FAKE_KUBE_DIR/$2.json"; else echo
 """
 _DIGEST_A = "sha256:" + "a" * 64
 _DIGEST_C = "sha256:" + "c" * 64
-LIVE_NS, REH_NS = "mfr-prod", "mfr-reh"
-LIVE_REG, REH_REG = "reg.example/mfr", "reg.example/mfr-reh"
-CTX = "mfr/api-site-example:6443/operator"
+LIVE_NS, REH_NS = "rosetta-prod", "rosetta-reh"
+LIVE_REG, REH_REG = "reg.example/rosetta", "reg.example/rosetta-reh"
+CTX = "rosetta/api-site-example:6443/operator"
 
 
 class RehearsalSites:
@@ -1184,10 +1184,10 @@ def test_rehearse_check_refuses_an_unset_namespace_that_deploy_would_default(sit
 
 
 def test_rehearse_check_refuses_typed_values_that_disagree_with_effective_ones(sites: RehearsalSites):
-    sites.write_env(sites.rehearsal, NAMESPACE="mfr-reh-2", INTERNAL_REGISTRY=REH_REG)
+    sites.write_env(sites.rehearsal, NAMESPACE="rosetta-reh-2", INTERNAL_REGISTRY=REH_REG)
     _refused(sites.run(), "--rehearsal-namespace does not match")
     sites.write_env(sites.rehearsal, NAMESPACE=REH_NS, INTERNAL_REGISTRY=REH_REG)
-    _refused(sites.run(prod_namespace="mfr-other"), "--prod-namespace does not match")
+    _refused(sites.run(prod_namespace="rosetta-other"), "--prod-namespace does not match")
     _refused(sites.run(rehearsal_registry="reg.example/other"), "--rehearsal-registry does not match")
     _refused(sites.run(prod_registry="reg.example/other"), "--prod-registry does not match")
     _refused(sites.run(kube_context="other-context"), "--kube-context does not match")
@@ -1231,7 +1231,7 @@ def test_rehearse_check_lists_with_the_kubeconfig_exported_from_airgap_env(sites
 
 
 @pytest.mark.parametrize(
-    "rehearsal_registry", [LIVE_REG, "REG.example/mfr", "reg.example:443/mfr", "reg.example/mfr/"]
+    "rehearsal_registry", [LIVE_REG, "REG.example/rosetta", "reg.example:443/rosetta", "reg.example/rosetta/"]
 )
 def test_rehearse_check_refuses_a_shared_registry_when_a_fixed_tag_changes(
     sites: RehearsalSites, rehearsal_registry: str
@@ -1807,7 +1807,7 @@ _LANE_RELEASE_FILES = ("scripts/airgap/common.sh", "scripts/airgap/image_identit
                        "scripts/airgap/model_config.py", "scripts/airgap/collection-policy.env", "scripts/gap/release.sh",
                        "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
                        "scripts/gap/image_layers.py")
-_AGENT_APP = "src/mainframe_rag/agent/app.py"
+_AGENT_APP = "src/rosetta/agent/app.py"
 # The fixture release's runner: a stage proves its checkout and passes the release's own stage
 # guard, as load.sh and deploy.sh do before any write, and then only records itself; a deploy
 # ends as deploy.sh ends, by recording a declared promotion (FAKE_UNRECORDED_PROMOTION: as a
@@ -2195,7 +2195,7 @@ def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deplo
                                "layers": [{"digest": "sha256:" + "5" * 64}]}).encode()
         digests[commit] = hashlib.sha256(manifest).hexdigest()
         (registry / digests[commit]).write_bytes(manifest)
-        images[commit] = f"kind-registry:5000/qdrant-pdf-rag-agent@sha256:{digests[commit]}"
+        images[commit] = f"kind-registry:5000/rosetta-agent@sha256:{digests[commit]}"
     releases = {base_sha: {"image": images[base_sha], "version": "0.1.0"}, sha: {"image": images[sha], "version": version}}
     smoke = [line.format(namespace=live) for line in _SMOKE_REPORT]
 
@@ -2522,8 +2522,8 @@ def test_rehearsal_lane_marker_changes_exactly_the_agents_served_version():
 
     assert version == f"{base}+gap-rehearsal.0123456789ab"
     changed = [(a, b) for a, b in zip(source.splitlines(), marked.splitlines(), strict=True) if a != b]
-    assert changed == [(f'app = FastAPI(title="mainframe-rag agent", version="{base}", lifespan=lifespan)',
-                        f'app = FastAPI(title="mainframe-rag agent", version="{version}", lifespan=lifespan)')]
+    assert changed == [(f'app = FastAPI(title="rosetta agent", version="{base}", lifespan=lifespan)',
+                        f'app = FastAPI(title="rosetta agent", version="{version}", lifespan=lifespan)')]
     assert checks.openapi_version({"info": {"version": version}}) == version
     for nonce in ("", "0123456789AB", "0123456789abc", "../../etc"):
         with pytest.raises(checks.CheckFailed, match="12 lowercase hex"):
@@ -2728,7 +2728,7 @@ def _agent_listing(*pods: dict, replicas: int = 3, selector: dict | None = None)
         # Another workload on the agent image (the job's model stand-in is one) is not an agent pod.
         {"kind": "Pod", "metadata": {"name": "vllm-mock-1", "uid": "m-1", "labels": {"app": "vllm-mock"}},
          "status": {"phase": "Running", "containerStatuses": [
-             {"name": "mock", "ready": True, "imageID": "kind-registry:5000/qdrant-pdf-rag-agent@sha256:" + "9" * 64}]}},
+             {"name": "mock", "ready": True, "imageID": "kind-registry:5000/rosetta-agent@sha256:" + "9" * 64}]}},
         *pods]}
 
 
@@ -2742,8 +2742,8 @@ def _agent_pod(name: str, image: str, **changes: object) -> dict:
         "containerStatuses": [{"name": "sidecar", "ready": True, "imageID": "r/proxy@sha256:" + "8" * 64}, status]}}
 
 
-_BASE_IMAGE = "kind-registry:5000/qdrant-pdf-rag-agent@sha256:" + "a" * 64
-_GAP_IMAGE = "kind-registry:5000/qdrant-pdf-rag-agent@sha256:" + "b" * 64
+_BASE_IMAGE = "kind-registry:5000/rosetta-agent@sha256:" + "a" * 64
+_GAP_IMAGE = "kind-registry:5000/rosetta-agent@sha256:" + "b" * 64
 
 
 def test_rehearsal_lane_judges_only_the_ready_pods_of_one_settled_agent_rollout():
@@ -2766,7 +2766,7 @@ def test_rehearsal_lane_judges_only_the_ready_pods_of_one_settled_agent_rollout(
         ([*three[:2], _agent_pod("rag-agent-1", _BASE_IMAGE, ready=False)], "agent container of pod rag-agent-1 is not ready"),
         ([*three[:2], _agent_pod("rag-agent-1", _BASE_IMAGE, phase="Pending")], "agent pod rag-agent-1 is not Running"),
         ([*three[:2], _agent_pod("rag-agent-1", "")], "pod rag-agent-1 reports no image id"),
-        ([*three[:2], _agent_pod("rag-agent-1", "kind-registry:5000/qdrant-pdf-rag-agent:tag")], "reports no image id"),
+        ([*three[:2], _agent_pod("rag-agent-1", "kind-registry:5000/rosetta-agent:tag")], "reports no image id"),
         ([*three[:2], _agent_pod("Not A Name", _BASE_IMAGE)], "no usable name"),
     ):
         with pytest.raises(checks.CheckFailed, match=message) as failed:
@@ -2832,7 +2832,7 @@ def test_rehearsal_lane_binds_the_running_agent_image_to_the_releases_own_archiv
 
     def pushed(path: Path) -> tuple[bytes, str]:
         manifest = json.dumps({"schemaVersion": 2, "config": {"digest": configs[path]}, "layers": []}).encode()
-        return manifest, "kind-registry:5000/qdrant-pdf-rag-agent@sha256:" + hashlib.sha256(manifest).hexdigest()
+        return manifest, "kind-registry:5000/rosetta-agent@sha256:" + hashlib.sha256(manifest).hexdigest()
 
     (base_manifest, base_image), (gap_manifest, gap_image) = pushed(base), pushed(gap)
     before = _agent_listing(*[_agent_pod(f"rag-agent-old-{i}", base_image) for i in range(3)])

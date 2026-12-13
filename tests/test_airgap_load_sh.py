@@ -716,8 +716,8 @@ REF = {
     "qdrant": f"{REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged",
     "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.1.2",
     "otelcol": f"{REGISTRY}/otel/opentelemetry-collector-contrib:0.160.0",
-    "ingest": f"{REGISTRY}/qdrant-pdf-rag-ingest:{IMAGE_SHA}",
-    "agent": f"{REGISTRY}/qdrant-pdf-rag-agent:{IMAGE_SHA}",
+    "ingest": f"{REGISTRY}/rosetta-ingest:{IMAGE_SHA}",
+    "agent": f"{REGISTRY}/rosetta-agent:{IMAGE_SHA}",
 }
 TAR = {
     "qdrant": "qdrant-image.tar",
@@ -941,7 +941,7 @@ def test_load_dryrun_is_hermetic_and_not_release_verified(load_tree):
     assert not (root / "skopeo-state").exists()
 
 
-OPENWEBUI_REF = f"{REGISTRY}/qdrant-pdf-rag-openwebui:v0.13.4-slim"
+OPENWEBUI_REF = f"{REGISTRY}/rosetta-openwebui:v0.13.4-slim"
 OPENWEBUI_PROXY_REF = f"{REGISTRY}/nginxinc/nginx-unprivileged:1.30.6-alpine"
 
 
@@ -1032,8 +1032,8 @@ def _gap_load(tree, rehearsal_registry: str):
                                                                 "origin: gap\n" + GAP_MANIFEST_LINES))
     copy_gap_tools(tmp_path)
     write_stub(tmp_path / "bin" / "kubectl", "#!/bin/sh\n[ \"$*\" = 'config current-context' ] && echo rehearsal-ctx\n")
-    (tmp_path / "airgap.env").write_text(f"NAMESPACE='mfr-reh'\nINTERNAL_REGISTRY='{rehearsal_registry}'\n")
-    installed_workspace(tmp_path, "NAMESPACE='mfr-prod'\nINTERNAL_REGISTRY='reg.internal:5000'\n",
+    (tmp_path / "airgap.env").write_text(f"NAMESPACE='rosetta-reh'\nINTERNAL_REGISTRY='{rehearsal_registry}'\n")
+    installed_workspace(tmp_path, "NAMESPACE='rosetta-prod'\nINTERNAL_REGISTRY='reg.internal:5000'\n",
                         "qdrant_digest: sha256:" + "0" * 64 + "\n")
     return (("INTERNAL_REGISTRY", ""), ("SNEAKERNET_GAP_TRUSTED_PUB", str(gap_release_anchor())),
             ("GAP_REHEARSAL_INSTALLED_WORKSPACE", str(tmp_path / "installed")),
@@ -1054,7 +1054,7 @@ def test_gap_rehearsal_load_refuses_a_changed_fixed_tag_on_the_live_registry(loa
     assert undeclared.returncode == 1
     assert "this checkout is a gap release (origin: gap)" in undeclared.stderr
     assert not _copies(log)
-    (tmp_path / "airgap.env").write_text("NAMESPACE='mfr-reh'\nINTERNAL_REGISTRY='reg.internal:5000/rehearsal'\n")
+    (tmp_path / "airgap.env").write_text("NAMESPACE='rosetta-reh'\nINTERNAL_REGISTRY='reg.internal:5000/rehearsal'\n")
     ok = _run_load(load_tree, *env)
     assert ok.returncode == 0, ok.stderr
     assert _copies(log)

@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
-from mainframe_rag.mcp.tool_auth import (
+from rosetta.mcp.tool_auth import (
     AuthError,
     GatewayAuthConfig,
     GatewayAuthMiddleware,
@@ -971,7 +971,7 @@ def test_decision_log_carries_only_sub_gateway_and_decision(caplog: pytest.LogCa
 # --- the shared gateway runtime (ADR-0010) ---------------------------------------------------
 # Expected frames, codes and messages are written from docs/team-tools.md, not read back.
 
-from mainframe_rag.gateways import common as gw
+from rosetta.gateways import common as gw
 
 CANARY = "CANARY-ARG-4f1e"
 TOOL_SCHEMA = {

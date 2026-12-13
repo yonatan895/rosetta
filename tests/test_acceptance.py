@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.eval import acceptance as acc
-from mainframe_rag.eval.datasets import (
+from rosetta.eval import acceptance as acc
+from rosetta.eval.datasets import (
     DatasetError,
     VenueError,
     parse_golden_text,

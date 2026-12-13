@@ -19,10 +19,10 @@ from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "scripts") not in sys.path:
-    # No import in this module needs scripts/ on sys.path (the venue checks live in mainframe_rag.eval.datasets).
+    # No import in this module needs scripts/ on sys.path (the venue checks live in rosetta.eval.datasets).
     sys.path.insert(0, str(REPO / "scripts"))
 
-from mainframe_rag.eval.datasets import (
+from rosetta.eval.datasets import (
     DEV_GOLDEN_PATH,
     DatasetError,
     is_generated_source,
@@ -271,9 +271,9 @@ def capture_query(
     """
     import asyncio
 
-    from mainframe_rag.ports import AsyncReaderAdapter
-    from mainframe_rag.retrieve.filters import parse_query, query_kind
-    from mainframe_rag.retrieve.query import (
+    from rosetta.ports import AsyncReaderAdapter
+    from rosetta.retrieve.filters import parse_query, query_kind
+    from rosetta.retrieve.query import (
         _dense_search_params,
         _effective_query,
         _prefetch_leg_points,
@@ -284,7 +284,7 @@ def capture_query(
         _to_hit,
         sparse_query_text,
     )
-    from mainframe_rag.retrieve.rerank import format_rerank_text
+    from rosetta.retrieve.rerank import format_rerank_text
 
     identifiers = parse_query(query)
     kind = query_kind(identifiers)
@@ -412,8 +412,8 @@ def main(argv: list[str] | None = None) -> int:
     import httpx2
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.config import load_settings
-    from mainframe_rag.ingest.embed import build_embedder
+    from rosetta.config import load_settings
+    from rosetta.ingest.embed import build_embedder
 
     settings = load_settings()
     try:
@@ -427,7 +427,7 @@ def main(argv: list[str] | None = None) -> int:
     if generated:
         # Pools hold query text and generated questions derive from manual text, so the set's report
         # rule applies; checked before the bundle directory or any client exists.
-        from mainframe_rag.eval.retrieval import refuse_generated_report_path
+        from rosetta.eval.retrieval import refuse_generated_report_path
 
         refusal = refuse_generated_report_path(Path(args.out))
         if refusal is not None:

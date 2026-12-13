@@ -20,16 +20,16 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-from mainframe_rag.agent.answer import build_messages
-from mainframe_rag.agent.app import EvidenceSearchHit, SearchResponse
-from mainframe_rag.agent.evidence import encode_reference
-from mainframe_rag.agent.images import wire_messages
-from mainframe_rag.config import Settings
-from mainframe_rag.eval import page_image_arm as pia
-from mainframe_rag.eval.answers import judge
-from mainframe_rag.ingest.ibm_pdf import sha256_file as ingest_sha256_file
-from mainframe_rag.ports import ChatResult, TokenUsage
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.agent.answer import build_messages
+from rosetta.agent.app import EvidenceSearchHit, SearchResponse
+from rosetta.agent.evidence import encode_reference
+from rosetta.agent.images import wire_messages
+from rosetta.config import Settings
+from rosetta.eval import page_image_arm as pia
+from rosetta.eval.answers import judge
+from rosetta.ingest.ibm_pdf import sha256_file as ingest_sha256_file
+from rosetta.ports import ChatResult, TokenUsage
+from rosetta.retrieve.query import SearchHit
 from tests.fakes import settings_kw
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1138,7 +1138,7 @@ def test_pymupdf_not_importable_refuses_before_the_probe_and_any_call(
 def test_importing_and_scoring_never_load_pymupdf_only_rendering_does(tmp_path):
     code = (
         "import sys\n"
-        "from mainframe_rag.eval import page_image_arm as pia\n"
+        "from rosetta.eval import page_image_arm as pia\n"
         "pia.stop_rule({'fixed': 6}, pia.Incomplete()); pia.select_rows(b'', ['table'])\n"
         "assert pia.scored_outcome((True, False), (False, False)) == 'fixed'\n"
         "assert 'pymupdf' not in sys.modules and 'fitz' not in sys.modules\n"
@@ -1146,7 +1146,7 @@ def test_importing_and_scoring_never_load_pymupdf_only_rendering_does(tmp_path):
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           env={"PYTHONPATH": str(ROOT / "src"), "PATH": "/usr/bin:/bin"}, check=False)
     assert done.returncode == 0, done.stderr[-400:]
-    source = (ROOT / "src/mainframe_rag/eval/page_image_arm.py").read_text(encoding="utf-8")
+    source = (ROOT / "src/rosetta/eval/page_image_arm.py").read_text(encoding="utf-8")
     assert source.count("import pymupdf") == 1
     assert source.index("def render_page_png") < source.index("import pymupdf") < source.index(
         "def sha256_file")

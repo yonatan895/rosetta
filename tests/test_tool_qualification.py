@@ -12,9 +12,9 @@ import os
 
 import pytest
 
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.eval import tool_qualification as tq
-from mainframe_rag.ports import ChatResult, TokenUsage
+from rosetta.agent import app as app_mod
+from rosetta.eval import tool_qualification as tq
+from rosetta.ports import ChatResult, TokenUsage
 from tests.helpers_agent_local import _AGENT_ENV, _FALLBACK
 
 ENV = {**_AGENT_ENV, "REQUEST_DEADLINE_S": "270", "LLM_TOKEN_COUNT_SOURCE": "estimate",
@@ -376,7 +376,7 @@ def test_the_qualified_tools_are_exactly_the_tools_with_scenarios():
     agent's list, the mapper's copy, the command's --tools and the rows name one set."""
     from scripts.airgap import model_config
 
-    from mainframe_rag import config
+    from rosetta import config
 
     with_rows = {tool for row in tq.SCENARIOS for tool in row.tools}
     assert set(config.TOOL_RESEARCH_QUALIFIED_TOOLS) == with_rows == set(tq.TOOLS_ON_MAIN)
@@ -390,10 +390,10 @@ def test_the_ledger_counts_the_lines_of_every_declared_source(monkeypatch):
     for a source with no read fails ledger_intact (a stub source here)."""
     from types import MappingProxyType
 
-    from mainframe_rag.agent.answer_tools import SOURCE_TOOLS
-    from mainframe_rag.agent.gitlab_tool import GITLAB_OBSERVATION_MARKER
-    from mainframe_rag.agent.live_state import ZOS_OBSERVATION_MARKER
-    from mainframe_rag.agent.splunk_tool import SPLUNK_OBSERVATION_MARKER
+    from rosetta.agent.answer_tools import SOURCE_TOOLS
+    from rosetta.agent.gitlab_tool import GITLAB_OBSERVATION_MARKER
+    from rosetta.agent.live_state import ZOS_OBSERVATION_MARKER
+    from rosetta.agent.splunk_tool import SPLUNK_OBSERVATION_MARKER
 
     monkeypatch.setattr(tq, "LEDGER_MARKS", MappingProxyType(
         {**getattr(tq, "LEDGER_MARKS", {}), "memo": "[Memo observation]"}), raising=False)

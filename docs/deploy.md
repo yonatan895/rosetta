@@ -36,7 +36,9 @@ ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#
   length-finished output fail.
 - The final banner differs: `PIPELINE STAGES COMPLETE: deployment, ingest and smoke passed`
   when ingestion ran, `PIPELINE STAGES COMPLETE: deployment and smoke passed; ingest NOT RUN`
-  when it did not.
+  when it did not. The second needs a published generation: before the first publish,
+  `/v1/search` answers `503 representation_unavailable` and the smoke stage fails, so a
+  first install runs the pipeline with `CORPUS_PVC`.
 
 Standalone `sh scripts/tools/run-task.sh airgap:deploy` only waits for workload readiness. The agent
 `/healthz` check covers Qdrant and embedding connectivity, the served
@@ -392,11 +394,11 @@ restores the snapshot over whatever the file assigned; empty stays unset
   caller environment before that script applies its precedence rule.
   `sh scripts/tools/run-task.sh airgap:dryrun` executes the pipeline with
   fixed stand-ins for its declared dry-run inputs, including the fake Open WebUI
-  site inputs (`charts/mainframe-rag/ci/`), so Open WebUI renders on. Other operator keys still
+  site inputs (`charts/rosetta/ci/`), so Open WebUI renders on. Other operator keys still
   follow `common.sh`; inspect that owner before supplying private config.
   Task `--dry` only previews commands and is not rendering evidence. Render
   custom values through
-  `ROUTE_DESTINATION_CA_FILE=charts/mainframe-rag/ci/openwebui-route-ca.pem sh scripts/tools/run-task.sh airgap:pipeline AIRGAP_DRYRUN=1`
+  `ROUTE_DESTINATION_CA_FILE=charts/rosetta/ci/openwebui-route-ca.pem sh scripts/tools/run-task.sh airgap:pipeline AIRGAP_DRYRUN=1`
   (with Open WebUI on the CA path is needed, and only as a shell variable for that command:
   it is not an operator key, so as a task argument it does not reach the scripts and in
   `airgap.env` `airgap:config -- check` refuses it as unknown) or the scripts with
@@ -423,7 +425,7 @@ executing-checkout guard below), report "not release-verified".
 resolves precedence and validates inputs, `map_app_values` exports the declared
 non-secret inputs to the deterministic serializer in `map_values.py`.
 
-`airgap:deploy` writes `dist/mainframe-rag-release-values.yaml`, runs Helm
+`airgap:deploy` writes `dist/rosetta-release-values.yaml`, runs Helm
 schema/lint/template checks, checks the rendered read-only serving credential,
 and verifies selected Secret keys and resource ownership before either release
 is mutated. It then upgrades Qdrant and the application separately. The app
@@ -434,7 +436,7 @@ SHAs and revisions containing YAML-significant characters. The schema preserves
 positive operator dimensions and worker counts without introducing the shadow
 chart's former 4096-dimension or 32-worker ceilings.
 
-`airgap:ingest` writes `dist/mainframe-rag-ingest-values.yaml` and explicitly
+`airgap:ingest` writes `dist/rosetta-ingest-values.yaml` and explicitly
 renders the Job and external ingest-work PVC using `--show-only`. The scratch
 claim is created only if absent; failed reads stop the operation. The existing
 Job is deliberately deleted/replaced, waited for, and diagnosed by shell.
@@ -524,7 +526,7 @@ Compatibility and lifecycle decisions:
 - Answer-feedback service (ADR-0005, **default off**). With
   `FEEDBACK_ENABLED=true` the application release renders `StatefulSet/rag-feedback`
   (one replica, the agent image started as
-  `python3 -m uvicorn --factory mainframe_rag.feedback.service:app_from_env`, one
+  `python3 -m uvicorn --factory rosetta.feedback.service:app_from_env`, one
   worker; no Qdrant, model, gateway or OTLP settings and no ServiceAccount token),
   the standalone claim `PersistentVolumeClaim/rag-feedback-data`
   (`FEEDBACK_STORAGE_SIZE`, default 10Gi, RWO on `STORAGE_CLASS`, never NFS,
@@ -928,8 +930,8 @@ checksums **after**.
   names: `qdrant/qdrant:v1.19.2-unprivileged`,
   `openobserve/openobserve:v1.1.2`,
   `otel/opentelemetry-collector-contrib:0.160.0`,
-  `qdrant-pdf-rag-ingest:<SHA>`, `qdrant-pdf-rag-agent:<SHA>`, and, when the bundle carries them,
-  `qdrant-pdf-rag-openwebui:v0.13.4-slim` and `nginxinc/nginx-unprivileged:1.30.6-alpine`; an older bundle's
+  `rosetta-ingest:<SHA>`, `rosetta-agent:<SHA>`, and, when the bundle carries them,
+  `rosetta-openwebui:v0.13.4-slim` and `nginxinc/nginx-unprivileged:1.30.6-alpine`; an older bundle's
   `oauth-proxy-image.tar` is never pushed. Full SHA only, never
   `latest` or short SHAs. `INSECURE_REGISTRY=true` disables TLS
   verify on the pack-pull side *or* the load-push side depending on which
@@ -1405,7 +1407,7 @@ cannot schedule on one node — proven).
     MANIFEST (without one it refuses: nothing would be proven), verifies the
     ingest and agent images in the registry, and refuses unless the agent
     container of `deployment/rag-agent` is exactly
-    `<registry>/qdrant-pdf-rag-agent@<the verified digest>`, the Deployment is
+    `<registry>/rosetta-agent@<the verified digest>`, the Deployment is
     not paused and, when it has replicas, every current replica runs that
     digest (`check_pod_images.py`). That digest is the agent of the same
     signed release as the Job's image, whose module refuses `--execute`
@@ -1544,7 +1546,7 @@ cannot schedule on one node — proven).
   Secret there, since deploy reads those Secrets before it creates anything. The preflight writes only to a
   temporary directory removed on exit, never `dist/`. Dry-run runs the static
   part and renders a selected Route with `ROUTE_DESTINATION_CA_FILE` or the
-  dry-run stand-in `charts/mainframe-rag/ci/openwebui-route-ca.pem`.
+  dry-run stand-in `charts/rosetta/ci/openwebui-route-ca.pem`.
   Deploy-only checks, which validate does not run: the registry image read-back
   (`airgap:load` runs after validate), the gap release stage guard (writing
   stages only), and deploy's `IMAGE_SHA`/MANIFEST check (validate runs its own,
@@ -1597,7 +1599,7 @@ capacity, not usable logical capacity:
 - Each node-local snapshot of a generation is about `S` on that peer's snapshot
   claim: the retained snapshots (pre-change, pre-upgrade, safety) satisfy
   `retained * S` below 500Gi. Off-cluster copies do not free the claim until the
-  snapshot is deleted. `python -m mainframe_rag.ingest.generations list` shows
+  snapshot is deleted. `python -m rosetta.ingest.generations list` shows
   every peer's snapshots with exact sizes; snapshots of retained generations
   are deleted only by its guarded snapshot-only disposal
   ([retained generations](ingest.md#retained-generations)), which frees the
@@ -1723,6 +1725,18 @@ shard on the staging pair through direct peer endpoints (`QDRANT_PEER_URLS`,
 [publication contract](ingest.md#publication-contract)) and refuses while
 degraded. `QDRANT_PEER_URLS` flows operator -> mapper -> chart
 `ingest.peerUrls` -> ingest Job environment.
+
+**Peer endpoints are set with the policy:** any policy other than 1/1/1,
+the 6/3/2 preset included, needs `QDRANT_PEER_URLS` (every peer's direct
+REST URL, comma-separated; `airgap.env.example` shows the form for the
+vendored chart's headless Service) in the same `airgap.env` that selects
+it, on a first install as on every later one. With the list empty or
+holding only blanks, `airgap:validate` and `airgap:ingest` refuse with one
+fixed message before any render or cluster change, and the ingest refuses
+on the same condition before it walks the corpus, parses or embeds
+anything ([publication contract](ingest.md#publication-contract)); without
+that refusal the run would embed the whole corpus and then refuse at the
+placement gate. A one-node install selects 1/1/1 and needs no list.
 
 **Disposable local proof:** `scripts/qdrant_cluster.py` starts the pinned
 image as three loopback peers and `tests/test_ha_cluster.py`
@@ -1905,12 +1919,12 @@ and CI tooling have different owners and pull credentials.
 
 | Role | Path under the registry | Identity | Written by | Read by |
 |---|---|---|---|---|
-| Agent | `qdrant-pdf-rag-agent:<IMAGE_SHA>` | packed config digest, then deployed by registry manifest digest | `load.sh` | cluster pods |
-| Ingest | `qdrant-pdf-rag-ingest:<IMAGE_SHA>` | as the agent | `load.sh` | ingest Job |
+| Agent | `rosetta-agent:<IMAGE_SHA>` | packed config digest, then deployed by registry manifest digest | `load.sh` | cluster pods |
+| Ingest | `rosetta-ingest:<IMAGE_SHA>` | as the agent | `load.sh` | ingest Job |
 | Qdrant | `qdrant/qdrant:v1.19.2-unprivileged` | tag (the vendored chart cannot render a digest); running `imageID` compared | `load.sh` | cluster pods |
 | OpenObserve OSS (ADR-0006) | `openobserve/openobserve:v1.1.2` | packed config digest at its registry tag; the chart references it by tag and the running pod's `imageID` is compared with the verified registry digest | `load.sh` | cluster pods when tracing is on with an empty `tracing.endpoint` |
 | otelcol-contrib (ADR-0006) | `otel/opentelemetry-collector-contrib:0.160.0` | as OpenObserve | `load.sh` | cluster pod (`Deployment/otelcol`, container `otelcol`) beside OpenObserve when `METRICS_ENABLED=true` |
-| Open WebUI front end (default on, ADR-0007/ADR-0008) | `qdrant-pdf-rag-openwebui:v0.13.4-slim` | as the agent; absent while `images.txt` says `sha256:PENDING` (the factory records the pushed manifest digest of the image built from `images/openwebui/Containerfile`, the recipe the `scripts/openwebui/` dev environment and acceptance lane also build); the upstream `open-webui/open-webui:v0.13.4-slim` line is factory build provenance, never pushed | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `openwebui`) when `openwebui.enabled` |
+| Open WebUI front end (default on, ADR-0007/ADR-0008) | `rosetta-openwebui:v0.13.4-slim` | as the agent; absent while `images.txt` says `sha256:PENDING` (the factory records the pushed manifest digest of the image built from `images/openwebui/Containerfile`, the recipe the `scripts/openwebui/` dev environment and acceptance lane also build); the upstream `open-webui/open-webui:v0.13.4-slim` line is factory build provenance, never pushed | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `openwebui`) when `openwebui.enabled` |
 | Open WebUI allow-list proxy (ADR-0007 E1, **Verifier-owned** where the workflow builds or mirrors images) | `nginxinc/nginx-unprivileged:1.30.6-alpine` | pinned by digest in `images.txt`; bundled as `openwebui-proxy-image.tar` exactly when the Open WebUI member is | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `proxy`) when `openwebui.enabled` |
 | CI job image | `qdrant-pdf-rag-devkit@<kit pin digest>`: the dev workspace image (next row) | the default `CI_PYTHON_IMAGE` names the digest in `scripts/tools/devkit-pin.txt` (a unit test keeps them equal); leave the project variable unset | `scripts/devkit/install.sh`, as the next row | GitLab runner: every job. The former `ci/python:3.14` role is retired |
 | Dev workspace image (ADR-0009 §8) | `qdrant-pdf-rag-devkit:<kit key>` | manifest digest in `scripts/tools/devkit-pin.txt`, recorded with its key in one pin PR after the factory pushes the image for that key (a kit-input change merges with the pin untouched; kit packing and the release gate refuse a stale pin; `sha256:PENDING` is refused); built from `images/Containerfile.devkit` by `.github/workflows/devkit.yml`; carried by the separate dev kit, never a release-bundle member or an `images.txt` line | the first push from Windows ([`docs/runbooks/devkit-windows.md`](runbooks/devkit-windows.md)), then `scripts/devkit/install.sh` in the bastion | bastion, dev pod and runner jobs, from the templates and runner configurations in `deploy/workspace/` (contract: `deploy/workspace/contract.json`); the coding agents on the gap orchestration VM under rootless Podman ([agents VM](agents-vm.md)) |
@@ -2085,7 +2099,7 @@ live in `.github/workflows/e2e.yml`.
   sha256-verified.
 - The local vLLM launcher resolves (never probes) flags from the `serve` Budget
   profile; values are owned by `install_and_ops.md` §3.6 and
-  `src/mainframe_rag/serve/`.
+  `src/rosetta/serve/`.
 
 ### Release rehearsal lanes and fixes
 
@@ -2317,8 +2331,8 @@ registry-side tag immutability (a platform control).
 Hard boundaries from the root guide remain binding. CPython is 3.14 GIL;
 Qdrant server and chart track 1.19.2 (client 1.19.0; server and client agree on major.minor, the chart matches the server; maintainer, 2026-10-23) and the unprivileged image. The connected
 main factory is the only product image builder. App references use one exact
-`ghcr.io/<owner-lowercase>/qdrant-pdf-rag-{ingest,agent}:<full-git-sha>` across tag,
-push, render, pack and load (retag local `mainframe-rag/*` images before push).
+`ghcr.io/<owner-lowercase>/rosetta-{ingest,agent}:<full-git-sha>` across tag,
+push, render, pack and load (retag local `rosetta/*` images before push).
 Never short SHAs, latest product tags, `helm repo add` or builds in the gap.
 Tests explicitly supply pending/recorded Open WebUI pins; do not assume the
 production pin is pending. Lockfile/pin bumps are dedicated changes; refresh wheelhouse/BM25 on CPython 3.14
@@ -2338,8 +2352,8 @@ read-only caller corpus and three agent replicas. Qdrant chart IDs are explicitl
 null; OpenObserve uses project-assigned IDs and `Recreate` for its single local-mode writer.
 Agent and ingest image roots (source and baked BM25 snapshot included) are
 read-only; only `/tmp` and ingest's existing `/work` mount accept writes.
-The embedding runtime's usage telemetry is forced off: importing `mainframe_rag`
-sets `ORT_DISABLE_TELEMETRY=1` (`src/mainframe_rag/__init__.py`) before onnxruntime
+The embedding runtime's usage telemetry is forced off: importing `rosetta`
+sets `ORT_DISABLE_TELEMETRY=1` (`src/rosetta/__init__.py`) before onnxruntime
 can load, whatever the environment says, so no agent, ingest or tool process writes
 its device id or usage-event queue and none is sent. That holds for every process
 that imports the package first (`python -m`, the console script, the scripts that
@@ -2449,11 +2463,14 @@ PrometheusRule (it would depend on user-workload monitoring, which ADR-0006 repl
 <a id="docs-front-end"></a>
 ## Docs front end: Open WebUI (ADR-0007)
 
-**Naming.** *Rosetta* is the site-facing name of the docs
-assistant: the Open WebUI model users pick, the Route host (suggested example
-`rosetta.apps.<cluster-domain>`, a placeholder), the AD FS client name and the user docs. Code
-identifiers stay `mainframe_rag`, `mainframe-rag` and the Pipe (Function) ID `mainframe_rag_docs`; Open
-WebUI's own branding stays unmodified (ADR-0007 L1).
+**Naming.** *Rosetta* is the project's one name
+([ADR-0024](adr/0024-one-name-rosetta.md)): the Open WebUI model users pick, the Route host
+(suggested example `rosetta.apps.<cluster-domain>`, a placeholder), the AD FS client name, the
+user docs, the Python package, the chart, the images and the operations CLI. Identifiers stored or read
+outside one release keep their former names, among them the Pipe (Function) ID
+`mainframe_rag_docs`, the Helm release name, the namespace default and the bundle file name;
+ADR-0024 lists each with its reason. Open WebUI's own
+branding stays unmodified (ADR-0007 L1).
 
 Open WebUI is the main docs platform and is **on by default**
 (ADR-0008), the only front end: there is no UI fallback (ADR-0018). It is a front end for the docs corpus and a
@@ -2490,7 +2507,7 @@ refuses until the site supplies every required input. Both layers refuse before 
 - Opt out: `OPENWEBUI_ENABLED=false` in `airgap.env` (the mapper writes `openwebui.enabled: false`)
   or `--set openwebui.enabled=false`. The opt-out render is byte-identical to a chart without Open
   WebUI (tested).
-- Test inputs: `charts/mainframe-rag/ci/openwebui-site-values.yaml` holds obviously fake values
+- Test inputs: `charts/rosetta/ci/openwebui-site-values.yaml` holds obviously fake values
   (`example.invalid`, TEST-NET CIDR) for lint and render tests, `artifacts:app-helm-*` and the
   `airgap:dryrun` stand-ins (with `openwebui-route-ca.pem` as the route CA). Never use them at a site.
 
@@ -2522,7 +2539,9 @@ nothing. Mapping, the chart render and the init step each refuse an unreadable, 
 non-certificate or corrupted bundle with fixed text without printing the value, so a bad
 bundle cannot yield a Ready pod whose sign-ins fail. Token exchange stays disabled
 (`ENABLE_OAUTH_TOKEN_EXCHANGE=false`), and so does the ID-token cookie
-(`ENABLE_OAUTH_ID_TOKEN_COOKIE=false`, [below](#adfs-ldap-only-rule-form)).
+(`ENABLE_OAUTH_ID_TOKEN_COOKIE=false`, [below](#adfs-ldap-only-rule-form)). With the Splunk
+or GitLab gateway on and `GATEWAY_CA_CONFIGMAP` set, Open WebUI trusts that bundle instead:
+the IdP CA goes into it, and `OPENWEBUI_IDP_CA_FILE` left set makes the render refuse.
 
 **What the identity team registers.** One confidential OIDC client on the organisation's IdP
 (AD FS, or Keycloak in front of it):
@@ -2676,7 +2695,9 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
 
 4. **CA.** If the enterprise CA issued the AD FS TLS certificate, export that CA (root and any
    intermediate) as PEM and set `OPENWEBUI_IDP_CA_FILE`. Without it, Open WebUI cannot reach the
-   discovery URL.
+   discovery URL. With a Team gateway on and `GATEWAY_CA_CONFIGMAP` set, add the CA to that
+   bundle instead and leave `OPENWEBUI_IDP_CA_FILE` unset: the render refuses both
+   ([Splunk gateway](#splunk-gateway-deploy)).
 5. **Egress.** Set `OPENWEBUI_IDP_EGRESS_CIDRS` to the IPv4 addresses that `<adfs-host>` resolves
    to from the cluster, and `OPENWEBUI_IDP_EGRESS_PORT` (443). Open WebUI calls discovery, token,
    JWKS and, when needed, userinfo there.
@@ -3079,7 +3100,9 @@ release values, the output of validate and deploy, and every answer are unchange
     Nothing stored marks a converted library, so a library not listed is read as a manual (not
     whole); a manual listed here is read by top-level section.
   - `READ_WHOLE_COMPANIONS` (up to 16 names, comma-separated; `DOC_ID` for a text document,
-    `LIBRARY(MEMBER)` for a member, for example the members that define system symbols):
+    `LIBRARY(MEMBER)` for a member, for example the members that define system symbols; in
+    `airgap.env` single-quote a list that holds a member name, because `sh` sources the file
+    and an unquoted `(` stops every task):
     read after the hits' own documents when an answer read a member whole, from the budget left,
     each once; one already read with a hit is not read or counted again. Unset: none.
 - **Store requests per answer, worst case.** One identity read, then for each document tried
@@ -3106,7 +3129,7 @@ release values, the output of validate and deploy, and every answer are unchange
   behaviour to measure). The tests prove the packing, the order, the bounds and the line on
   generated documents with a scripted model.
 - **The site probe (one document, read-only).** In the agent pod:
-  `python -m mainframe_rag.eval.read_whole_probe --document <doc id> [--member <MEMBER>]`;
+  `python -m rosetta.eval.read_whole_probe --document <doc id> [--member <MEMBER>]`;
   from the operator host, `DOCUMENT=<doc id> [MEMBER=<MEMBER>] sh scripts/airgap/read_whole_probe.sh`
   runs that once through `exec` (Task entry: `sh scripts/tools/run-task.sh airgap:read-whole-probe
   DOCUMENT=<doc id> [MEMBER=<MEMBER>]`). It reads the serving generation with the pod's read-only key,
@@ -3203,7 +3226,7 @@ release value or script output changes, whatever the keys below hold.
   tool-research read. Switching z/OS reads off, or removing `dataset_read` from the tool
   list, does. In keys: changing or deleting the value of `ZOS_READ_PIPE_SECRET` stops the
   ordinary Docs read only; `ZOS_READ_ENABLED=false` (validate accepts it only once
-  `dataset_read` is off `TOOL_RESEARCH_TOOLS`) or `dataset_read` removed from
+  `dataset_read` and `member_list` are off `TOOL_RESEARCH_TOOLS`) or `dataset_read` removed from
   `TOOL_RESEARCH_TOOLS`, each followed by `airgap:deploy`, stops every z/OS read of the
   mode. Revoking the mode's own secret stops the whole entry, its searches included.
 - **The audit-tag key.** Every tool call's audit line carries one tag. With z/OS reads on the
@@ -3258,7 +3281,7 @@ release value or script output changes, whatever the keys below hold.
   [qualification](eval.md#tool-research-qualification) with the tool; then add
   `splunk_search` to `TOOL_RESEARCH_TOOLS`, validate and deploy. Without the record the keys
   above can be set and are written, and render nothing. Field names in the SMF keys follow the gateway's one rule
-  (`site_field_names` in `src/mainframe_rag/gateways/smf_templates.json`): validate and deploy
+  (`site_field_names` in `src/rosetta/gateways/smf_templates.json`): validate and deploy
   refuse exactly the names the gateway refuses (search keywords, index and time modifiers, the
   templates' own names except a field's own output name); the chart checks the shape only, so on a
   helm-direct install a refused name renders and the gateway then refuses to start. The agent reads the
@@ -3572,7 +3595,7 @@ raw-path Route cannot block `/api/v1/%66iles/` or `/api/v1%2Ffiles/`. The pod th
 an `nginx-unprivileged` sidecar (`proxy`, pinned in `images.txt`, bundled with the Open WebUI
 image as `openwebui-proxy-image.tar`) as its only listener. Open WebUI listens on
 `127.0.0.1:8080`. The Service, Route and probes target the proxy on 8443; the config is
-`charts/mainframe-rag/files/openwebui/proxy.nginx.conf`, shipped verbatim in
+`charts/rosetta/files/openwebui/proxy.nginx.conf`, shipped verbatim in
 `ConfigMap/rag-openwebui-proxy`. It decides on nginx's decoded, normalised `$uri`
 (`merge_slashes on`), forwards the original request line, and answers `403 denied` for
 everything outside the allow-list. Access logs are off.
@@ -3641,7 +3664,7 @@ prints the explicit not-done notices without it. The settings are pending run-2 
 qualification.
 
 **Shared prompts.** The chat `/` commands are repository-owned templates in
-`charts/mainframe-rag/files/openwebui/prompts.json` (`{"prompts": [{"command", "name",
+`charts/rosetta/files/openwebui/prompts.json` (`{"prompts": [{"command", "name",
 "content"}]}`; commands are lowercase words joined by hyphens, plain text only). To change them,
 edit the file and re-run `airgap:deploy`; an empty list removes them all. After the docs Pipe,
 deploy runs `provision_prompts.py` in the pod with the admin key on stdin and the repository
@@ -3678,7 +3701,7 @@ without them.
 - `ConfigMap/rag-splunk-gateway` with `config.json` (the site's gateway
   configuration, step 5) and `ca-bundle.crt` (step 2), mounted read-only at
   `/etc/mainframe-rag/splunk-gateway`. A change to either rolls the pod.
-- `Deployment/rag-splunk-gateway`: `python3 -m mainframe_rag.gateways.splunk` on the
+- `Deployment/rag-splunk-gateway`: `python3 -m rosetta.gateways.splunk` on the
   agent image (TD2), port 8080, `/healthz` probes, hardened like the agent
   (`restricted-v2`, read-only root, no service-account token, `/tmp` emptyDir).
   Environment: `GATEWAY_CONFIG_FILE`, `SPLUNK_AUTH_MODE`, `SPLUNK_MCP_TOKEN` (Secret
@@ -3716,7 +3739,7 @@ without them.
   - `ENABLE_TOOL_SERVERS=true` and `TOOL_SERVER_CONNECTIONS` with one MCP entry,
     `http://rag-splunk-gateway:8080/mcp`, id `splunk` (tool id `server:mcp:splunk`).
     In bearer mode it sends the bearer secret, which the chart fills in from the
-    Secret through a dependent environment variable (`$(MFR_SPLUNK_GATEWAY_KEY)`), so
+    Secret through a dependent environment variable (`$(ROSETTA_SPLUNK_GATEWAY_KEY)`), so
     the rendered manifest holds no secret. In oidc mode it is `system_oauth`: the
     signed-in user's access token. The entry grants read to the group
     `TEAM_TOOLS_GROUP_ID` (step 6); empty means admin-only. `ENABLE_TOOLS`
@@ -3762,7 +3785,7 @@ message that names keys and never values:
   form established. `airgap:validate`, `airgap:config check`, `map_values.py` and so
   `airgap:deploy` refuse it before any cluster change
   (`model_config.team_tools_config`); the chart repeats the refusal for a direct
-  `helm` render (`mainframe-rag.teamBearerGuard`). The message names the keys, never a
+  `helm` render (`rosetta.teamBearerGuard`). The message names the keys, never a
   role or the group id.
 
 **Caller mode (`SPLUNK_GATEWAY_AUTH_MODE`, default `oidc`).** The default stays `oidc`;
@@ -3944,7 +3967,7 @@ is the site procedure for the service-account role.
 8. **Site probe.** In a running pod:
 
    ```sh
-   oc exec deploy/rag-splunk-gateway -- python3 -m mainframe_rag.gateways.splunk \
+   oc exec deploy/rag-splunk-gateway -- python3 -m rosetta.gateways.splunk \
      --site-probe --receipt /tmp/splunk-probe.json
    ```
 
@@ -3954,7 +3977,7 @@ is the site procedure for the service-account role.
 
    ```sh
    oc debug deploy/rag-splunk-gateway --keep-labels=true -- \
-     python3 -m mainframe_rag.gateways.splunk --site-probe
+     python3 -m rosetta.gateways.splunk --site-probe
    ```
 
    Each check prints `pass`, `fail` or `inconclusive` with a reason
@@ -4094,7 +4117,7 @@ for this gateway:
 - `ConfigMap/rag-gitlab-gateway` with `config.json` (step 5) and `ca-bundle.crt`
   (step 2), mounted read-only at `/etc/mainframe-rag/gitlab-gateway`. A change to either
   rolls the pod.
-- `Deployment/rag-gitlab-gateway`: `python3 -m mainframe_rag.gateways.gitlab` on the agent
+- `Deployment/rag-gitlab-gateway`: `python3 -m rosetta.gateways.gitlab` on the agent
   image, port 8080, `/healthz` probes, `restricted-v2` hardening, one replica with
   `Recreate` (its per-caller limits live in process memory). Environment:
   `GATEWAY_CONFIG_FILE`, `GITLAB_AUTH_MODE`, `GITLAB_TOKEN` (Secret key `gitlab-token`),
@@ -4110,7 +4133,7 @@ for this gateway:
   settings that the Splunk gateway has alone ([above](#splunk-gateway-deploy)), and this
   gateway's `TOOL_SERVER_CONNECTIONS` entry,
   `http://rag-gitlab-gateway:8080/mcp`, id `gitlab` (tool id `server:mcp:gitlab`). In bearer
-  mode its key is `$(MFR_GITLAB_GATEWAY_KEY)`, filled from the Secret by the kubelet; in
+  mode its key is `$(ROSETTA_GITLAB_GATEWAY_KEY)`, filled from the Secret by the kubelet; in
   oidc mode it is `system_oauth`. `NetworkPolicy/rag-openwebui` adds egress to the gateway
   pods on 8080.
 
@@ -4124,7 +4147,7 @@ with that model's tools only, which is a default and not a lock (below).
   endpoint (`OPENAI_API_BASE_URLS` names it twice) with the same own key
   `openwebui-llm-api-key`, each limited to `LLM_MODEL_REASONING`. v0.13.4 pairs keys with
   URLs by position and gives a missing key the empty string, so the one Secret key is
-  repeated through the dependent variable `MFR_TEAM_MODEL_KEY`; a key that held `;`
+  repeated through the dependent variable `ROSETTA_TEAM_MODEL_KEY`; a key that held `;`
   would be split and LiteLLM would refuse it. The model ids are
   `team-splunk.<LLM_MODEL_REASONING>` (the Splunk Team model) and
   `team-gitlab.<LLM_MODEL_REASONING>` (the GitLab Team model);
@@ -4196,7 +4219,7 @@ fixed messages that name keys, never values:
   form established. `airgap:validate`, `airgap:config check`,
   `map_values.py` and so `airgap:deploy` refuse it before any cluster change
   (`model_config.team_tools_config`); the chart repeats the refusal for a direct `helm`
-  render (`mainframe-rag.gitlabGatewayEnabled`). The message names the keys, never a
+  render (`rosetta.gitlabGatewayEnabled`). The message names the keys, never a
   role or the group id.
 
 **Caller mode (`GITLAB_GATEWAY_AUTH_MODE`, default `oidc`).** The modes are Splunk's.
@@ -4301,7 +4324,7 @@ validate, deploy and render enforce both:
 8. **Site probe.** In the running pod, with the gateway's own configuration and token:
 
    ```sh
-   oc exec deploy/rag-gitlab-gateway -- python3 -m mainframe_rag.gateways.gitlab \
+   oc exec deploy/rag-gitlab-gateway -- python3 -m rosetta.gateways.gitlab \
      --site-probe --job <allowlisted project>:<job id with a long log> \
      --issue <allowlisted project>:<iid with label or state changes> \
      --receipt /tmp/gitlab-probe.json
@@ -4310,7 +4333,7 @@ validate, deploy and render enforce both:
    When the pod crash-loops, run it in a debug copy that keeps the pod label, so the
    gateway NetworkPolicy admits its egress *(not yet run at a site)*:
    `oc debug deploy/rag-gitlab-gateway --keep-labels=true -- python3 -m
-   mainframe_rag.gateways.gitlab --site-probe`. The receipt holds one line per check with
+   rosetta.gateways.gitlab --site-probe`. The receipt holds one line per check with
    counts and fixed reasons, never paths, ids, text or the token. What to change
    ([ADR-0014 open site checks](adr/0014-gitlab-team-token-gateway.md#open-site-checks-before-go-live)):
    - `gitlab.token_scopes` fail: issue the token again with `read_api` only (step 1).
@@ -4377,11 +4400,11 @@ render, and every other object is byte-identical to a render without them.
 One owner validates the keys and refusals for `validate.sh`, `airgap:config
 check` and `map_values.py`: `model_config.zos_read_config`. The chart
 repeats the refusals for a direct `helm` render in
-`mainframe-rag.zosReadEnabled` (`_helpers.tpl`).
+`rosetta.zosReadEnabled` (`_helpers.tpl`).
 
 **What `ZOS_READ_ENABLED=true` renders** (`templates/zos-bridge.yaml`).
 - `Deployment/rag-mcp-ftp` (label `app: rag-mcp-ftp`, container `bridge`). It runs
-  `python3 -m mainframe_rag.mcp --transport http --host 0.0.0.0 --port 8081`
+  `python3 -m rosetta.mcp --transport http --host 0.0.0.0 --port 8081`
   on the **agent image**, so it adds no image and no pin, and `deploy.sh` checks
   that its pod runs the verified agent digest (role `zos_bridge`). It has
   `/healthz` probes and is hardened like the agent (`restricted-v2`, read-only
@@ -4404,7 +4427,7 @@ repeats the refusals for a direct `helm` render in
   `bridge-token` of its own Secret, `ZOS_BRIDGE_TOKEN_SECRET`). The chart
   never renders `--mock` or `MCP_MOCK_DIR`.
 - `ConfigMap/rag-mcp-ftp` (ftps only): the site CA (`ZOS_FTP_CA_FILE`'s
-  content), mounted read-only at `/etc/mainframe-rag/mcp-ftp`. A change rolls the pod.
+  content), mounted read-only at `/etc/rosetta/mcp-ftp`. A change rolls the pod.
 - `Service/rag-mcp-ftp`: ClusterIP on 8081. There is no Route.
 - `NetworkPolicy/rag-mcp-ftp`, rendered whenever the bridge is. Ingress comes
   only from agent pods (`app: rag-agent`) on 8081, and callers also present the
@@ -4491,11 +4514,13 @@ by default; reads on need at least one.
 
 In `airgap.env`, write each of the two lists and the two JES prefix lists
 once, on one line (optionally `export` and leading blanks), as one literal:
-unquoted text without blanks, one single-quoted string or one double-quoted
+unquoted text without blanks or parentheses, one single-quoted string or one double-quoted
 string, followed by the line end or by blanks and an optional `#` comment
 (a `#` right after a closing quote is not a comment, so that line is refused).
-Single-quote a value that holds `$`, for example
-`ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'`. The file is sourced by `sh`,
+Single-quote a value that holds `$` or parentheses, for example
+`ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'` or
+`ZOS_READ_DATASET_ALLOWLIST='SYS1.PARMLIB(IEASYS00)'`: unquoted, `(` is a shell syntax
+error, so sourcing the file fails and every task stops. The file is sourced by `sh`,
 which would turn `$#` or `$$`, a backslash or a continued line into another
 name, so after sourcing, validate and deploy compare each of the four values
 the file set with its literal (quotes removed, nothing else interpreted) and
@@ -4571,7 +4596,7 @@ addresses and paths are never shown):
   outside `dataset_read`, `job_status`, `jes_spool_read` and `member_list`
   (`uss_read` stays unapproved), JES tools without a jobname or owner prefix,
   and `member_list` without `ZOS_READ_LIBRARY_ALLOWLIST`. The name, prefix and tool rules are the bridge's
-  own, pinned against `mainframe_rag.mcp.bridge` in `tests/test_map_values.py`. With tool research
+  own, pinned against `rosetta.mcp.bridge` in `tests/test_map_values.py`. With tool research
   on, `TOOL_RESEARCH_TOOLS` may name only z/OS tools this list holds (its default set when unset);
   any other is refused ([tool-directed research](#owui-tool-research)).
 - Missing both `ZOS_READ_DATASET_ALLOWLIST` and `ZOS_READ_LIBRARY_ALLOWLIST`
@@ -4628,7 +4653,7 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    to z/OS per call, never at start, so a bridge that is not Ready is a pod or
    setting fault (its `mcp bridge:` log line names the setting).
 4. In the bridge pod, run the logon-free transport probe
-   (`python -m mainframe_rag.mcp --probe`), then the read-only site probe
+   (`python -m rosetta.mcp --probe`), then the read-only site probe
    (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`; with `member_list` in `ZOS_READ_ENABLED_TOOLS` add `--library <allowlisted library>`, with a JES tool `--job-id <JOBnnnnn>` of a job the JES prefix allowlists admit).
    The site probe makes one logon per run. Record the receipt (ids, codes and
    counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
@@ -4679,7 +4704,10 @@ recorded, as with reads off. The order does not matter; keep the gap short.
 adds its `MCP_NODE_IP` variable (the node address the probes print), whether
 `ZOS_BRIDGE_NODES` is set or not; with reads off nothing about the bridge renders.
 
-**Rollback.** `ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
+**Rollback.** With tool research on, first remove `dataset_read` and `member_list` from
+`TOOL_RESEARCH_TOOLS`, or validate refuses; a tool left on the list then needs
+`TOOL_RESEARCH_AUDIT_SECRET` while Open WebUI is on ([tool-directed research](#owui-tool-research)). Then
+`ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
 prunes the bridge objects (four with ftps, three with plain; none holds data), the agent's `ZOWE_MCP_*`
 settings and Open WebUI's `RAG_ZOS_AUDIT_*` and `RAG_ZOS_PIPE_SECRET` settings. `ZOS_READ_DRY_RUN=true` stops live calls but keeps the bridge running
 for the probes.
@@ -4747,7 +4775,7 @@ else follows from the entry.
   followed by the shape it takes (`QUERY_HEBREW_PREFIXES must be one to 40 prefixes of one
   or two Hebrew letters, separated by commas`). The mapper writes
   `tunables.<pod>.<KEY>` only for a key that is set, and one block shared by the pod templates
-  (`mainframe-rag.tunablesEnv`) renders the variable into each pod the entry lists: the agent
+  (`rosetta.tunablesEnv`) renders the variable into each pod the entry lists: the agent
   Deployment, the ingest Job, or both. A generations Job gets none. With no tunable set, no
   values file, no manifest and no output of validate, deploy, ingest or the dry run differs;
   `airgap:config -- show` gains one row per key with its default, and prints a set value as
@@ -4832,7 +4860,7 @@ memory and build time on a production-size collection are not measured).
 ([retrieval](retrieval.md#name-sweep) §7d): publish an ingest run with
 `INGEST_TEXT_PHRASE_INDEX_ENABLED=true` as above; without the index the route refuses with
 `name_sweep_index_missing` and scans nothing. Before turning the route on, compare counts in
-the agent pod with `python -m mainframe_rag.tools.name_sweep_count NAME --doc-id <the
+the agent pod with `python -m rosetta.tools.name_sweep_count NAME --doc-id <the
 converted library>` against the operator's own ISPF search of that library (counts and states
 only; it needs no route key; exit codes in retrieval §7d). The sweep also finds each
 `QUERY_HEBREW_PREFIXES` prefix written straight onto the name. Then set `NAME_SWEEP_ENABLED=true` and deploy;
@@ -4894,7 +4922,8 @@ caller-over-file precedence and the exact string through mapper
 the existing placement gate requires distinct, reachable peers with the
 required ACTIVE copies on both collections. No peer endpoints are inferred
 from the Service or replica count. An unset list remains unconfigured and
-cannot certify RF>1 placement. Peer clients use the existing ingest credential;
+cannot certify RF>1 placement, so validation and the ingest refuse it up
+front (above). Peer clients use the existing ingest credential;
 the serving Deployment does not receive this writer-side setting.
 
 **Agent ingress policy:** `AGENT_NETWORK_POLICY` (default true) and
@@ -4988,10 +5017,10 @@ a value outside its range with a fixed message that does not show the value. Cha
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
 | `SITE_EVAL_CONCURRENCY` | int 1..4 | 1 | answers in flight at once, never more than the stop allows; question generation stays one call at a time; above `REQUEST_MAX_CONCURRENT` (when that is set) validate refuses it |
 | `SITE_EVAL_STOP_AFTER_FAILURES` | int 1..10 | 3 | failed calls in a row (generator calls and answers, every step) that end the night as `endpoint_pressure`; no more are started |
-| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual, selection, `ANSWER_SELECT_CANDIDATES` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/mainframe_rag/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/mainframe_rag/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL`, a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
+| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual, selection, `ANSWER_SELECT_CANDIDATES` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL`, a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
 
 **The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
-`python -m mainframe_rag.eval.site_night --root /lab` in the agent image, container
+`python -m rosetta.eval.site_night --root /lab` in the agent image, container
 `site-eval`, with the agent Deployment's environment (one shared template), the
 `SITE_EVAL_*` entries and no API token, the ingest Job's
 restricted security context and read-only root, `/tmp` as emptyDir and the agent's

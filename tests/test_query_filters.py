@@ -12,10 +12,10 @@ import pytest
 from qdrant_client import models
 from qdrant_client.http.exceptions import UnexpectedResponse
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import AsyncReaderAdapter, Embedder
-from mainframe_rag.retrieve.filters import build_filter, build_scope_filter, parse_query
-from mainframe_rag.retrieve.query import entry_headed, format_citation, rrf_fuse, search
+from rosetta.config import Settings
+from rosetta.ports import AsyncReaderAdapter, Embedder
+from rosetta.retrieve.filters import build_filter, build_scope_filter, parse_query
+from rosetta.retrieve.query import entry_headed, format_citation, rrf_fuse, search
 from tests.conftest import FakeEmbedder, FakeQdrant, _point, _typed_point
 from tests.fakes import batch_via_query_points
 from tests.helpers_eval_local import eval_settings as _settings
@@ -100,7 +100,7 @@ def test_filters_carry_exactly_the_requested_identifier_and_scope_keys():
 
 def test_format_citation_round_trips_through_citation_line_re():
     # CITATION_LINE_RE validates LLM output: a drift would make every valid citation unvalidatable.
-    from mainframe_rag.agent.cites import CITATION_LINE_RE
+    from rosetta.agent.cites import CITATION_LINE_RE
 
     cite = format_citation("SA22-7592-05", "z/OS MVS Init", "IEASYSxx > LFAREA", "1-17")
     assert cite == "SA22-7592-05 z/OS MVS Init, IEASYSxx > LFAREA, p. 1-17"
@@ -116,7 +116,7 @@ def embedder() -> Embedder:
 
 
 def test_search_uses_query_batch_points_with_field_include_list(embedder):
-    from mainframe_rag.retrieve.query import RETRIEVE_PAYLOAD_FIELDS
+    from rosetta.retrieve.query import RETRIEVE_PAYLOAD_FIELDS
 
     fake = FakeQdrant(dense=[_point("d1")], sparse=[_point("s1")])
     hits, _kind, _timings = search(fake, embedder, "mainframe_manuals", "sample query", limit=5)
@@ -275,7 +275,7 @@ def test_search_syntax_boost_setting_reaches_ranking(extra, winner):
 
 
 def test_diversify_hits_prevents_page_monopoly():
-    from mainframe_rag.retrieve.query import diversify_hits
+    from rosetta.retrieve.query import diversify_hits
 
     raw = [
         _hit("c1", "doc1", 0.9, page_label="1"),
@@ -294,7 +294,7 @@ def test_diversify_hits_prevents_page_monopoly():
 async def test_async_search_offloads_blocking_embed_from_event_loop():
     import threading
 
-    from mainframe_rag.retrieve.query import async_search
+    from rosetta.retrieve.query import async_search
 
     loop_thread = threading.get_ident()
     seen: dict[str, int] = {}
@@ -392,7 +392,7 @@ def test_default_settings_pin_the_measured_dense_search_params(embedder):
 
 
 def test_dense_search_params_are_sent_by_the_async_core(embedder):
-    from mainframe_rag.retrieve.query import async_search
+    from rosetta.retrieve.query import async_search
 
     fake = FakeQdrant(dense=[_point("d1")], sparse=[_point("s1")])
     asyncio.run(async_search(AsyncReaderAdapter(fake), embedder, "mainframe_manuals",
@@ -424,7 +424,7 @@ def test_embedded_texts_are_what_a_search_hands_its_embedder(embedder, query, ac
     """`embedded_texts` names, without a model call, the texts a search of the query embeds:
     the chat route checks them against the embed-input bound before a stream starts, so it
     must be exactly what `async_search` sends, split paths and acronym expansion included."""
-    from mainframe_rag.retrieve.query import async_search, embedded_texts
+    from rosetta.retrieve.query import async_search, embedded_texts
 
     settings = _settings(acronym_expansion_enabled=acronyms)
     sent: list[list[str]] = []
@@ -501,7 +501,7 @@ def test_empty_code_lookup_excludes_annotated_sibling_before_prefetch(
     # The pinned client's real filter semantics drive both entry points.
     from qdrant_client.local.payload_filters import check_filter
 
-    from mainframe_rag.retrieve.query import async_search
+    from rosetta.retrieve.query import async_search
 
     points = []
     for pid, metadata in (
@@ -550,7 +550,7 @@ def test_empty_code_lookup_excludes_annotated_sibling_before_prefetch(
 def test_code_fallback_retains_matching_and_multi_code_context(query, field, wanted, sibling):
     from qdrant_client.local.payload_filters import check_filter
 
-    from mainframe_rag.retrieve.filters import build_fallback_filter, build_scope_filter
+    from rosetta.retrieve.filters import build_fallback_filter, build_scope_filter
 
     ids = parse_query(f"{query} in SA00-9999-99")
     primary = build_filter(ids, product="z/OS", version="3.1")
@@ -571,7 +571,7 @@ def test_code_fallback_retains_matching_and_multi_code_context(query, field, wan
 def test_code_fallback_requires_compatibility_in_each_requested_field(messages, codes, eligible):
     from qdrant_client.local.payload_filters import check_filter
 
-    from mainframe_rag.retrieve.filters import build_fallback_filter
+    from rosetta.retrieve.filters import build_fallback_filter
 
     fallback = build_fallback_filter(parse_query("IEC072I and S0C4"))
     payload = {"message_ids": messages, "system_codes": codes}
@@ -604,7 +604,7 @@ def test_search_fails_closed_inside_running_loop():
     # asyncio.run cannot nest in a running loop: search() raises a directing error instead.
     import pytest
 
-    from mainframe_rag.retrieve.query import search
+    from rosetta.retrieve.query import search
 
     async def main():
         with pytest.raises(RuntimeError, match="await async_search"):
@@ -743,7 +743,7 @@ def _page_point(pid: str, doc_id: str, page_label: str, page_start: int | None,
     ],
 )
 def test_format_citation_physical_page_fallback(page_label, page_start, page_end, tail):
-    from mainframe_rag.agent.cites import CITATION_LINE_RE, valid_citations
+    from rosetta.agent.cites import CITATION_LINE_RE, valid_citations
 
     cite = format_citation("WX10-0001-00", "Widget Guide", "Chapter 1. Widgets", page_label, page_start, page_end)
     assert cite == "WX10-0001-00 Widget Guide, Chapter 1. Widgets" + tail
@@ -756,7 +756,7 @@ def test_format_citation_physical_page_fallback(page_label, page_start, page_end
 
 
 def test_to_hit_projects_physical_page_span():
-    from mainframe_rag.retrieve.query import _to_hit
+    from rosetta.retrieve.query import _to_hit
 
     spanning = _to_hit(_page_point("a", "WX10-0001-00", "", 2, 4), 1.0)
     assert (spanning.page_start, spanning.page_end) == (2, 4)
@@ -800,8 +800,8 @@ def _stored_point(title: str, heading: str, label: str, page_start: int = 5):
     ],
 )
 def test_crafted_metadata_cannot_fabricate_a_doc_number_or_page(title, heading, label):
-    from mainframe_rag.agent.cites import CITATION_LINE_RE, valid_citations
-    from mainframe_rag.retrieve.query import _to_hit
+    from rosetta.agent.cites import CITATION_LINE_RE, valid_citations
+    from rosetta.retrieve.query import _to_hit
 
     hit = _to_hit(_stored_point(title, heading, label), 1.0)
     # One doc number (the ingested doc_id) and one page: the crafted label is not a
@@ -820,8 +820,8 @@ def test_crafted_metadata_cannot_fabricate_a_doc_number_or_page(title, heading, 
 def test_stored_metadata_whitespace_controls_and_length_are_bounded():
     # A newline/control/bidi character would make the cite unmatchable by any model copy;
     # a 60 KB title would make a 120 KB cite.
-    from mainframe_rag.agent.cites import valid_citations
-    from mainframe_rag.retrieve.query import (
+    from rosetta.agent.cites import valid_citations
+    from rosetta.retrieve.query import (
         CITE_HEADING_MAX_CHARS,
         CITE_LABEL_MAX_CHARS,
         CITE_TITLE_MAX_CHARS,
@@ -849,7 +849,7 @@ def test_stored_metadata_whitespace_controls_and_length_are_bounded():
 def test_diversify_buckets_by_physical_page_not_printed_label():
     # Label buckets would merge unlabeled ('') and repeated ('A-') folios, turning
     # max_per_page into max_per_doc; hits without a physical page keep the label bucket.
-    from mainframe_rag.retrieve.query import _to_hit, diversify_hits
+    from rosetta.retrieve.query import _to_hit, diversify_hits
 
     hits = [
         _to_hit(_page_point("u0", "WX10-0001-00", "", 0, 0), 0.9),
@@ -869,7 +869,7 @@ def test_diversify_buckets_by_physical_page_not_printed_label():
 
 
 def test_search_cites_physical_pages_for_unlabeled_manual():
-    from mainframe_rag.retrieve.query import RETRIEVE_PAYLOAD_FIELDS
+    from rosetta.retrieve.query import RETRIEVE_PAYLOAD_FIELDS
 
     assert {"page_start", "page_end"} <= set(RETRIEVE_PAYLOAD_FIELDS)
     points = [
@@ -950,7 +950,7 @@ def test_scope_retention_against_real_local_qdrant_filter_semantics(embedder):
 def test_async_scope_retention_against_real_local_qdrant(embedder):
     from qdrant_client.async_qdrant_client import AsyncQdrantClient
 
-    from mainframe_rag.retrieve.query import async_search
+    from rosetta.retrieve.query import async_search
 
     async def run():
         client = AsyncQdrantClient(":memory:")
@@ -1042,8 +1042,8 @@ def test_search_other_ids_of_the_chapter_keep_their_order(embedder):
 async def test_async_search_embeds_dense_and_sparse_concurrently_in_batch():
     import threading
 
-    from mainframe_rag.ingest.embed import HashEmbedder
-    from mainframe_rag.retrieve.query import async_search
+    from rosetta.ingest.embed import HashEmbedder
+    from rosetta.retrieve.query import async_search
 
     comp_query = "Compare documented JES2 versus JES3 spool concepts for the job."
     settings = _settings(comparative_split_enabled=True)
@@ -1113,7 +1113,7 @@ async def test_async_search_embeds_dense_and_sparse_concurrently_in_batch():
 async def test_async_search_prefetches_split_legs_concurrently_preserving_order(query, settings_kw):
     import asyncio
 
-    from mainframe_rag.retrieve.query import async_search
+    from rosetta.retrieve.query import async_search
 
     settings = _settings(**settings_kw)
 
@@ -1209,9 +1209,9 @@ async def test_async_search_prefetches_split_legs_concurrently_preserving_order(
 
 @pytest.mark.anyio
 async def test_async_search_batch_dense_preserves_embed_max_input_chars_refusal():
-    from mainframe_rag.ingest.bounds import EmbedInputTooLarge
-    from mainframe_rag.ingest.embed import VllmEmbedder
-    from mainframe_rag.retrieve.query import async_search
+    from rosetta.ingest.bounds import EmbedInputTooLarge
+    from rosetta.ingest.embed import VllmEmbedder
+    from rosetta.retrieve.query import async_search
 
     posts: list[list[str]] = []
 
@@ -1275,8 +1275,8 @@ async def _lookup_collection(points):
 
 
 def test_identifier_lookup_is_exact_scoped_and_puts_the_entry_first(embedder):
-    from mainframe_rag.retrieve.filters import QueryIdentifiers
-    from mainframe_rag.retrieve.query import identifier_lookup
+    from rosetta.retrieve.filters import QueryIdentifiers
+    from rosetta.retrieve.query import identifier_lookup
 
     class NoOverlap(FakeEmbedder):
         def sparse_query(self, queries):
@@ -1313,11 +1313,11 @@ def test_identifier_coverage_on_a_synthetic_log_with_lookups_off_and_on(embedder
     """The eval's text-free count on one synthetic log: ordinary retrieval of the derived
     query supplies 11 of the 17 identifiers the collection documents (the derived query carries
     the first 12, one of them undocumented); one exact lookup each supplies all 17."""
-    from mainframe_rag.agent.core_ports import RetrievalResult
-    from mainframe_rag.agent.identifier_lookups import run_identifier_lookups
-    from mainframe_rag.agent.user_message import derive_retrieval_query
-    from mainframe_rag.eval.identifier_coverage import identifier_coverage, not_found_as_written
-    from mainframe_rag.retrieve.query import async_search, identifier_lookup
+    from rosetta.agent.core_ports import RetrievalResult
+    from rosetta.agent.identifier_lookups import run_identifier_lookups
+    from rosetta.agent.user_message import derive_retrieval_query
+    from rosetta.eval.identifier_coverage import identifier_coverage, not_found_as_written
+    from rosetta.retrieve.query import async_search, identifier_lookup
 
     ids = [f"ZZQ{100 + i}I" for i in range(20)]
     undocumented = {"ZZQ105I", "ZZQ113I", "ZZQ118I"}
@@ -1534,7 +1534,7 @@ def test_a_failed_phrase_request_falls_back_to_the_ordinary_search_once(failure,
     ("https://SYS1.FOO.BAR/x", []),
 ], ids=["hebrew prefix and hyphen", "lower-case host and package", "url"])
 def test_which_dotted_tokens_are_data_set_names(question, names):
-    from mainframe_rag.retrieve.name_phrase import dataset_names
+    from rosetta.retrieve.name_phrase import dataset_names
 
     assert dataset_names(question) == names
 
@@ -1575,7 +1575,7 @@ _OTHERS = [_scored(100 + n, f"SITE-O{n}", 1) for n in range(1, 21)]
      ["1", "101", "102", "103", "104", "105", "106", "107"]),
 ], ids=["per-document cap 1", "per-document cap 2", "same page"])
 def test_the_phrase_first_result_keeps_the_diversification_caps(named, ordinary, per_doc, limit, expected):
-    from mainframe_rag.retrieve.query import async_search
+    from rosetta.retrieve.query import async_search
 
     settings = _settings(retrieve_name_phrase_enabled=True, retrieve_max_chunks_per_doc=per_doc)
     hits, _, _ = asyncio.run(async_search(_Pools(named, ordinary), FakeEmbedder(), "c",
@@ -1584,7 +1584,7 @@ def test_the_phrase_first_result_keeps_the_diversification_caps(named, ordinary,
 
 
 def test_a_phrase_request_past_its_time_limit_falls_back_to_the_ordinary_search():
-    from mainframe_rag.retrieve.query import async_search
+    from rosetta.retrieve.query import async_search
 
     question = "which job reads PROD.PAY.MASTER"
     slow = _Pools(_NAME_CHUNKS, _OTHERS, delay=30.0)
@@ -1606,7 +1606,7 @@ def test_a_name_no_chunk_holds_falls_back_to_the_ordinary_search():
 def test_with_the_keys_unset_the_sparse_text_and_the_requests_are_the_ordinary_ones():
     """The seam: a Hebrew question naming a data set, every key at its default, sends the
     BM25 encoder the question itself and one batch per leg under the ordinary filter."""
-    from mainframe_rag.retrieve.query import async_search
+    from rosetta.retrieve.query import async_search
 
     question = "איך מטפלים בקובץ PROD.PAY.MASTER לפני הגיבוי"
     sparse_sent: list[list[str]] = []

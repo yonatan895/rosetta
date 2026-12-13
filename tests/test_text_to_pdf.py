@@ -13,11 +13,11 @@ from pathlib import Path
 import pymupdf
 import pytest
 
-from mainframe_rag.ingest.chrome import strip_chrome
-from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, make_chunks
-from mainframe_rag.ingest.ibm_pdf import _extract_page_texts, parse_pdf
-from mainframe_rag.retrieve.query import format_citation
-from mainframe_rag.tools import text_to_pdf as t2p
+from rosetta.ingest.chrome import strip_chrome
+from rosetta.ingest.chunk import SECTION_MAX_CHARS, make_chunks
+from rosetta.ingest.ibm_pdf import _extract_page_texts, parse_pdf
+from rosetta.retrieve.query import format_citation
+from rosetta.tools import text_to_pdf as t2p
 
 TITLE = "Site export - TEST.MACLIB macro sources (not IBM documentation)"
 STEM = "SITE-MACLIB-TEST-20261117"

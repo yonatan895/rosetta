@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from mainframe_rag.eval import site_night as sn
+from rosetta.eval import site_night as sn
 
 CANARY = "CANARY-SITE-EVAL-TEXT-5d1e"
 DAY = 1440
@@ -1222,7 +1222,7 @@ def test_an_orphan_gold_part_is_counted_never_read_never_deleted(
 # ---- nothing a golden reader can load; no baseline ------------------------------------------
 
 def test_no_file_the_night_writes_is_loadable_by_a_golden_reader(tmp_path: Path) -> None:
-    from mainframe_rag.eval.datasets import DatasetError, load_golden
+    from rosetta.eval.datasets import DatasetError, load_golden
 
     world = World()
     for day in range(3):
@@ -1278,7 +1278,7 @@ def test_every_serving_switch_on_leaves_no_trace_in_the_agent_process(
     """Each integration on in the serving pod, alone and together: the serving settings load,
     the agent process's environment carries the switch off and nothing of its family, and the
     expected start-up list is the one of a pod without the integration."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     pod = _serving(*switches)
     with sn._environ(pod):
@@ -1294,7 +1294,7 @@ def test_every_serving_switch_on_leaves_no_trace_in_the_agent_process(
 
 
 def test_the_switch_families_name_settings_and_the_start_up_line_is_read_back() -> None:
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     names = {n.upper() for n in Settings.model_fields}
     assert set(sn.CHILD_SWITCHES) <= names
@@ -1360,7 +1360,7 @@ def test_the_smallest_call_ceiling_lets_a_rehearsal_finish_at_its_upper_bound() 
     assert model_config.SITE_EVAL_INTEGER_FIELDS["SITE_EVAL_MAX_CALLS"][1] == sn.MIN_CALLS
     key = operator_keys.OPERATOR_KEYS_BY_NAME["SITE_EVAL_MAX_CALLS"]
     assert key.min_value == sn.MIN_CALLS and f"({sn.MIN_CALLS}..20000)" in key.description
-    schema = json.loads((Path(__file__).resolve().parents[1] / "charts" / "mainframe-rag"
+    schema = json.loads((Path(__file__).resolve().parents[1] / "charts" / "rosetta"
                          / "values.schema.json").read_text(encoding="utf-8"))
     assert schema["properties"]["siteEval"]["properties"]["maxCalls"]["minimum"] == sn.MIN_CALLS
     plain = SimpleNamespace(llm_stream=False, answer_select_enabled=True)
@@ -1389,7 +1389,7 @@ def test_a_prompt_count_that_can_go_through_a_completion_is_charged(
 @pytest.mark.parametrize(("listed", "raised"), [(None, sn.Unreachable), (False, sn.ModelNotListed)])
 def test_a_listing_that_lacks_the_model_is_not_an_unreachable_endpoint(
         monkeypatch: pytest.MonkeyPatch, listed: bool | None, raised: type[Exception]) -> None:
-    from mainframe_rag.eval import gold_candidates as gc
+    from rosetta.eval import gold_candidates as gc
 
     monkeypatch.setattr(gc, "_endpoint_lists_model", lambda _settings: listed)
     with pytest.raises(raised):
@@ -1399,7 +1399,7 @@ def test_a_listing_that_lacks_the_model_is_not_an_unreachable_endpoint(
 def test_the_sample_order_is_the_same_prefix_for_any_count() -> None:
     """A part is a slice of one sample order at its position, so the order must not depend on
     how many passages are drawn."""
-    from mainframe_rag.eval import gold_candidates as gc
+    from rosetta.eval import gold_candidates as gc
     from tests.test_gold_candidates import ReaderDouble, _grid
 
     ids = gc.scan_identities(ReaderDouble(_grid(per=30)), "c")  # type: ignore[arg-type]
@@ -1428,7 +1428,7 @@ class ArrivalModel:
         self.log: list[tuple[float, float, bool]] = []    # (arrival, seconds, failed)
 
     def complete(self, system: str, user: str) -> str:
-        from mainframe_rag.eval import gold_candidates as gc
+        from rosetta.eval import gold_candidates as gc
 
         self.n += 1
         failed = bool(self.fail(self.n))
@@ -1637,7 +1637,7 @@ class _CitingLLM:
         self.cite = cite
 
     def chat(self, messages: Any, *args: Any, **kwargs: Any) -> Any:
-        from mainframe_rag.ports import ChatResult, TokenUsage
+        from rosetta.ports import ChatResult, TokenUsage
 
         return ChatResult(content=f"Answer {CANARY}.\n\nCitations:\n- {self.cite}\n",
                           finish_reason="stop", usage=TokenUsage(prompt_tokens=50, completion_tokens=7))
@@ -1646,8 +1646,8 @@ class _CitingLLM:
 def test_the_real_agent_reports_its_settings_and_its_streamed_final_frame_joins_gold(
         monkeypatch: pytest.MonkeyPatch, servable_representation_gate: Any,
         capfd: pytest.CaptureFixture[str]) -> None:
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.eval.answers import run_query
+    from rosetta.agent import app as app_mod
+    from rosetta.eval.answers import run_query
     from tests.helpers_agent_local import agent_client, agent_hit
 
     gold = agent_hit(text=f"IEA500I gold passage {CANARY}", chunk_id="gold-chunk",
@@ -1688,9 +1688,9 @@ def test_the_real_agent_shows_each_arm_kind_in_its_final_frame_within_its_charge
     neighbour hit counts it; a research turn over /v1/chat counts its searches; a plain chat
     turn with research mode off is answered. Each makes no more model calls than the night
     charges for its route."""
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.ports import ChatResult
-    from mainframe_rag.retrieve.query import NeighbourHit
+    from rosetta.agent import app as app_mod
+    from rosetta.ports import ChatResult
+    from rosetta.retrieve.query import NeighbourHit
     from tests.helpers_agent_local import agent_client, agent_hit
 
     gold = agent_hit(text=f"IEA500I gold passage {CANARY}", chunk_id="gold-chunk", doc_id="SA22-0000-00")
@@ -1741,10 +1741,10 @@ def test_the_real_agent_counts_selection_the_window_and_whole_reading_in_its_fin
     whole reach the row from the retrieval result. A frame without a count reads as 0."""
     import dataclasses as dc
 
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.agent.answer_research import PLAN_SYSTEM_PROMPT
-    from mainframe_rag.agent.answer_whole import WholeOutcome
-    from mainframe_rag.ports import ChatResult
+    from rosetta.agent import app as app_mod
+    from rosetta.agent.answer_research import PLAN_SYSTEM_PROMPT
+    from rosetta.agent.answer_whole import WholeOutcome
+    from rosetta.ports import ChatResult
     from tests.helpers_agent_local import agent_client, agent_hit
 
     gold = agent_hit(text=f"IEA500I gold passage {CANARY}", chunk_id="gold-chunk", doc_id="SA22-0000-00")
@@ -2382,12 +2382,12 @@ class PassageModel:
         self.rate = rate
 
     def usable(self, text: str) -> bool:
-        from mainframe_rag.eval import gold_candidates as gc
+        from rosetta.eval import gold_candidates as gc
 
         return _u("usable", self.salt, gc._passage_block(text)) < self.rate
 
     def complete(self, system: str, user: str) -> str:
-        from mainframe_rag.eval import gold_candidates as gc
+        from rosetta.eval import gold_candidates as gc
         from tests.test_gold_candidates import QUESTION_MARK
 
         block = user.split("</passage>")[0] + "</passage>"
@@ -2408,7 +2408,7 @@ def test_no_corpus_that_can_yield_a_comparison_is_stuck_at_its_rehearsal(tmp_pat
     sampler, prompts and filters, a model whose verdict is fixed per passage: every corpus with
     a usable passage opens its first comparison. Under the rule this replaces (the same 20
     passages every night) a corpus whose first 20 held none never would."""
-    from mainframe_rag.eval import gold_candidates as gc
+    from rosetta.eval import gold_candidates as gc
     from tests.test_gold_candidates import ReaderDouble, _grid
 
     opened: list[int] = []
@@ -2795,7 +2795,7 @@ class ArmRequestAgents(RequestAgents):
         self.per_answer: dict[str, int] = {}
 
     def start(self, run: str, arm: tuple[tuple[str, str], ...] = (), route: str = "answer") -> Any:
-        from mainframe_rag.config import Settings
+        from rosetta.config import Settings
 
         with sn._environ(sn.arm_env(sn.child_env(self.env), arm)):
             s = Settings()
@@ -2839,7 +2839,7 @@ def test_each_runs_answers_are_charged_what_its_process_can_send(
     every answer of every run is charged exactly the requests its process sent for it, the
     baseline runs at the serving configuration's count and the candidate at the arm's, and
     each process start its one count."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     env = {"PATH": os.environ.get("PATH", ""), "LLM_BASE_URL": "http://gateway.invalid/v1",
            "LLM_MODEL_REASONING": "m", "LLM_STREAM": "true", "REQUEST_DEADLINE_S": "270",
@@ -2938,7 +2938,7 @@ def test_the_page_renders_a_recommendation_without_token_counts_and_a_worse_guar
 
 _SETTINGS_AGENT = """
 import http.server, json, sys
-from mainframe_rag.config import Settings
+from rosetta.config import Settings
 port = int(sys.argv[sys.argv.index("--port") + 1])
 print(json.dumps({"action": "settings_away_from_default", "settings": Settings().away_from_default()}),
       flush=True)
@@ -2960,7 +2960,7 @@ def test_the_real_launcher_starts_the_candidate_with_exactly_the_arm_and_the_bas
     list."""
     import sys
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     src = str(Path(sn.__file__).resolve().parents[2])
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": src, "ORT_DISABLE_TELEMETRY": "1",
@@ -3007,7 +3007,7 @@ def test_a_lower_research_search_limit_is_shown_by_fewer_searches_than_both_base
 
 def test_unset_and_none_run_no_arm_and_default_runs_the_release_list() -> None:
     """An upgrade alone adds no arm to a site that already runs the night."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     env = {"PATH": os.environ.get("PATH", ""), "LLM_BASE_URL": "http://gateway.invalid/v1",
            "LLM_MODEL_REASONING": "m"}
@@ -3021,7 +3021,7 @@ def test_unset_and_none_run_no_arm_and_default_runs_the_release_list() -> None:
 
 
 def _plans(arms: str) -> tuple[Any, ...]:
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     env = {"PATH": os.environ.get("PATH", ""), "LLM_BASE_URL": "http://gateway.invalid/v1",
            "LLM_MODEL_REASONING": "m"}
@@ -3067,7 +3067,7 @@ def test_an_arm_whose_candidate_answers_nothing_on_three_nights_is_not_runnable_
 
 def _site_plans(arms: str, **site: str) -> tuple[Any, ...]:
     """The arms as a pod with these serving keys plans them."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     env = {"PATH": os.environ.get("PATH", ""), "LLM_BASE_URL": "http://gateway.invalid/v1",
            "LLM_MODEL_REASONING": "m", "REQUEST_DEADLINE_S": "270", **site}

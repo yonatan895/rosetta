@@ -19,12 +19,12 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
 )
 
-from mainframe_rag import tracing as tracing_mod
-from mainframe_rag.agent import answer_core as answer_core_mod
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.agent import metrics as metrics_mod
-from mainframe_rag.logs import JsonFormatter, error_type
-from mainframe_rag.ports import ChatResult, TokenUsage
+from rosetta import tracing as tracing_mod
+from rosetta.agent import answer_core as answer_core_mod
+from rosetta.agent import app as app_mod
+from rosetta.agent import metrics as metrics_mod
+from rosetta.logs import JsonFormatter, error_type
+from rosetta.ports import ChatResult, TokenUsage
 from tests.helpers_agent_local import agent_client, agent_hit
 from tests.test_metrics import _points
 
@@ -307,7 +307,7 @@ def test_neighbour_expansion_off_leaves_the_request_as_it_was(
 ):
     """ANSWER_EXPAND_ENABLED is on by default; off, no stored point is read, one excerpt is
     prompted and no expansion attribute or `answer.expand` span appears."""
-    from mainframe_rag.agent import answer_expand
+    from rosetta.agent import answer_expand
 
     async def never(*args, **kwargs):
         raise AssertionError("neighbour expansion entered with the stage off")
@@ -542,7 +542,7 @@ class _ToolBridge:
 
 
 def _tool_setup(monkeypatch, exporter_tracer, replies):
-    from mainframe_rag.agent import answer_tools, live_state
+    from rosetta.agent import answer_tools, live_state
 
     class _PlanningLLM(FakeLLM):
         def chat(self, messages, reasoning_effort=None, temperature=None):
@@ -994,7 +994,7 @@ def test_attachment_privacy_negative_control(client, metric_reader, caplog, monk
 
 
 def _settings_of_a_pod_with_no_variable(monkeypatch):
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     for name in Settings.model_fields:
         monkeypatch.delenv(name.upper(), raising=False)

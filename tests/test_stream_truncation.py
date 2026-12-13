@@ -12,8 +12,8 @@ import httpx2
 import pytest
 from fastapi import Request, Response
 
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.agent.answer import (
+from rosetta.agent import app as app_mod
+from rosetta.agent.answer import (
     REASON_MALFORMED_FRAME,
     REASON_MISSING_DONE,
     REASON_MISSING_FINISH,
@@ -23,9 +23,9 @@ from mainframe_rag.agent.answer import (
     _chat_result_from_response,
     is_model_timeout,
 )
-from mainframe_rag.agent.app import AnswerRequest
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import ChatMessage
+from rosetta.agent.app import AnswerRequest
+from rosetta.config import Settings
+from rosetta.ports import ChatMessage
 from tests.fakes import HttpxStreamFake, NonPropagatingGateway, SlowOpenAIUpstream, settings_kw
 from tests.helpers_agent_local import (
     StreamStubLLM,
@@ -105,7 +105,7 @@ async def test_chat_stream_explicit_non_stop_finish_is_classified_not_truncated(
 async def test_chat_stream_error_frame_text_never_reaches_logs(caplog):
     fake = HttpxStreamFake(lines=[_ERROR_FRAME, _DONE_LINE], payload=_COMPLETE_PAYLOAD)
     llm = HttpxLLMClient(Settings(**_settings_kwargs()), client=fake)
-    with caplog.at_level(logging.WARNING, logger="mainframe_rag.agent.answer"):
+    with caplog.at_level(logging.WARNING, logger="rosetta.agent.answer"):
         items = [item async for item in llm.chat_stream([ChatMessage(role="user", content="hi")])]
     assert items[-1]["type"] == "done"
     assert not any("SECRET-UPSTREAM-TEXT" in r.getMessage() for r in caplog.records)
@@ -787,7 +787,7 @@ async def test_chat_stream_disconnect_records_generation_incomplete(
 
 def test_truncation_alert_detail_is_fixed_vocabulary():
     # The alert must never carry the exception body (it holds the chunk count) or response text.
-    from mainframe_rag.agent.answer import REASON_MISSING_DONE, truncation_alert_detail
+    from rosetta.agent.answer import REASON_MISSING_DONE, truncation_alert_detail
 
     exc = TruncatedStreamError(7, REASON_MISSING_DONE)
     detail = truncation_alert_detail(exc)

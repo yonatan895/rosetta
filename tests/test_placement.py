@@ -10,8 +10,8 @@ import pytest
 from qdrant_client import models
 from scripts.verify_placement import perform_verification
 
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest.placement import (
+from rosetta.config import Settings
+from rosetta.ingest.placement import (
     PRODUCTION_POLICY,
     SINGLE_NODE_POLICY,
     AliasBinding,

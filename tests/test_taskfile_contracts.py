@@ -732,10 +732,10 @@ class TaskContractsTests(unittest.TestCase):
         # both tasks pass the documented fake site inputs; nothing else changes.
         self.make_tool_recorder("helm")
         self.make_venv_fake()
-        site = ["-f", "charts/mainframe-rag/ci/openwebui-site-values.yaml"]
-        for task, argv in (("artifacts:app-helm-lint", ["lint", "charts/mainframe-rag", *site]),
+        site = ["-f", "charts/rosetta/ci/openwebui-site-values.yaml"]
+        for task, argv in (("artifacts:app-helm-lint", ["lint", "charts/rosetta", *site]),
                            ("artifacts:app-helm-render",
-                            ["template", "app", "charts/mainframe-rag", "--namespace", "mainframe-rag", *site])):
+                            ["template", "app", "charts/rosetta", "--namespace", "mainframe-rag", *site])):
             with self.subTest(task=task):
                 self.log.unlink(missing_ok=True)
                 proc = self.run_task(task, extra_env=self.tool_env())
@@ -745,9 +745,9 @@ class TaskContractsTests(unittest.TestCase):
     def test_openwebui_image_builds_only_its_own_context_with_the_selected_tag(self):
         self.make_tool_recorder("docker")
         self.make_venv_fake()
-        for args, tag in (((), "mainframe-rag/openwebui:v0.13.4-slim"),
-                          (("OPENWEBUI_IMAGE=ghcr.io/o/qdrant-pdf-rag-openwebui:x y",),
-                           "ghcr.io/o/qdrant-pdf-rag-openwebui:x y")):
+        for args, tag in (((), "rosetta/openwebui:v0.13.4-slim"),
+                          (("OPENWEBUI_IMAGE=ghcr.io/o/rosetta-openwebui:x y",),
+                           "ghcr.io/o/rosetta-openwebui:x y")):
             with self.subTest(args=args):
                 self.log.unlink(missing_ok=True)
                 proc = self.run_task("artifacts:openwebui-image", *args, extra_env=self.tool_env())
@@ -802,9 +802,9 @@ class TaskContractsTests(unittest.TestCase):
         self.assertEqual(docker[0][:7], ["build", "--build-context", "wheelhouse=alt/wheelhouse",
                                          "--build-context", "bm25=alt/bm25-weights",
                                          "-f", "images/Containerfile.ingest"])
-        self.assertIn("mainframe-rag/ingest:abc123", docker[0])
+        self.assertIn("rosetta/ingest:abc123", docker[0])
         self.assertIn("images/Containerfile.agent", docker[1])
-        self.assertIn("mainframe-rag/agent:abc123", docker[1])
+        self.assertIn("rosetta/agent:abc123", docker[1])
         for call in self.tool_calls("docker"):
             self.assertEqual(call["cwd"], str(self.root))
 
@@ -969,7 +969,7 @@ class TaskContractsTests(unittest.TestCase):
                              extra_env=env)
         self.assertEqual(proc.returncode, 0, proc.stdout)
         argv = self.pip_calls()[0]["argv"]
-        self.assertEqual(argv[:3], ["-m", "mainframe_rag.feedback.exchange", "export"])
+        self.assertEqual(argv[:3], ["-m", "rosetta.feedback.exchange", "export"])
         self.assertEqual(argv[argv.index("--db") + 1], "/d/a b.sqlite3")
         self.assertEqual(argv[argv.index("--out") + 1], "/o/x y.jsonl")
         self.assertNotIn("--retention-days", argv)
@@ -978,7 +978,7 @@ class TaskContractsTests(unittest.TestCase):
                              "MERGE=1", "KEEP_EXISTING=1", "RETENTION_DAYS=30", extra_env=env)
         self.assertEqual(proc.returncode, 0, proc.stdout)
         argv = self.pip_calls()[0]["argv"]
-        self.assertEqual(argv[:3], ["-m", "mainframe_rag.feedback.exchange", "import"])
+        self.assertEqual(argv[:3], ["-m", "rosetta.feedback.exchange", "import"])
         self.assertEqual(argv[argv.index("--in") + 1], "/o/x y.jsonl")
         self.assertEqual(argv[argv.index("--db") + 1], "/d/a b.sqlite3")
         self.assertEqual(argv[argv.index("--retention-days") + 1], "30")
@@ -996,7 +996,7 @@ class TaskContractsTests(unittest.TestCase):
         proc = self.run_task("feedback:report", "IN=/o/x y.jsonl", extra_env=env)
         self.assertEqual(proc.returncode, 0, proc.stdout)
         argv = self.pip_calls()[0]["argv"]
-        self.assertEqual(argv[:2], ["-m", "mainframe_rag.feedback.report"])
+        self.assertEqual(argv[:2], ["-m", "rosetta.feedback.report"])
         self.assertEqual(argv[argv.index("--in") + 1], "/o/x y.jsonl")
         self.assertNotIn("--out", argv)
         self.assertNotIn("--format", argv)
@@ -1492,11 +1492,11 @@ class TaskContractsTests(unittest.TestCase):
         self.assertEqual(calls[0]["argv"], ["--dry-run"])
         resolved = calls[0]["resolved"]
         self.assertEqual(resolved["AIRGAP_DRYRUN"], "1")
-        self.assertEqual(resolved["INTERNAL_REGISTRY"], "registry.example.internal/mainframe-rag")
+        self.assertEqual(resolved["INTERNAL_REGISTRY"], "registry.example.internal/rosetta")
         self.assertEqual(resolved["NAMESPACE"], "mainframe-rag")
         self.assertEqual(resolved["STORAGE_CLASS"], "gp3-csi")
         self.assertIsNone(resolved["QUERY"], "unrelated keys stay absent, never defaulted")
-        # The fake site inputs of charts/mainframe-rag/ci/openwebui-site-values.yaml.
+        # The fake site inputs of charts/rosetta/ci/openwebui-site-values.yaml.
         self.assertEqual({k: resolved[k] for k in resolved if k.startswith("OPENWEBUI_")}, {
             "OPENWEBUI_ENABLED": "true",
             "OPENWEBUI_SECRET": "owui-test-secrets",
@@ -1507,7 +1507,7 @@ class TaskContractsTests(unittest.TestCase):
             "OPENWEBUI_OIDC_ADMIN_ROLES": "test-admins",
             "OPENWEBUI_IDP_EGRESS_CIDRS": "192.0.2.0/24",
         })
-        self.assertEqual(resolved["ROUTE_DESTINATION_CA_FILE"], "charts/mainframe-rag/ci/openwebui-route-ca.pem")
+        self.assertEqual(resolved["ROUTE_DESTINATION_CA_FILE"], "charts/rosetta/ci/openwebui-route-ca.pem")
 
     def test_dev_setup_completion_stamp(self):
         # Up to date needs both .venv/bin/python and .venv/.setup-complete: an

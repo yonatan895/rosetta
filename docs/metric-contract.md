@@ -84,7 +84,7 @@ measured host and gateway only; never a decision input.
 | `elapsed_ms` | The eval's request start to the complete response | Always |
 | `decode_tps` | Visible tokens (`completion_tokens - reasoning_tokens`) per second between the first visible token and the end of generation: the client span `elapsed_ms - client_first_token_ms` under `--stream`, or `llm_ms - ttft_ms` when both server legs are known | Null unless every input is known and the span is positive. Overstated when the endpoint reports no reasoning split (thinking tokens stay in the numerator while their time does not); check `reasoning_split_rows`. The first delta's own tokens are in the numerator but precede the span, a small upward bias on short answers |
 
-## Trace contract (OpenObserve service `mainframe-rag-agent`)
+## Trace contract (OpenObserve service `rosetta-agent`)
 
 Operations and Kinds (15, matching the OBS-1B tree plus `chat.condense`, `answer.research_round` and `retrieve.identifier_lookup`):
 
@@ -127,7 +127,7 @@ Consequence: failed-request investigation starts at the metric
 
 ## Join keys
 
-- Trace lookup: `service=mainframe-rag-agent` + `tags={"http.request_id":"…"}` —
+- Trace lookup: `service=rosetta-agent` + `tags={"http.request_id":"…"}` —
   resolves exactly one trace (executed live).
 - Logs carry the same `request_id`; the success response body carries it.
 - Metrics have no `request_id` (cardinality law): metric→trace pivots go via
@@ -141,7 +141,7 @@ The local gateway exports them only through an attribute allowlist
 (operation, model, token usage, status — no content, key-derived metadata,
 events or error text). The production gateway is platform-owned and its span
 content is not ours to qualify, so investigation queries MUST still filter
-`service=mainframe-rag-agent`. Nothing in this map depends on gateway span
+`service=rosetta-agent`. Nothing in this map depends on gateway span
 shape.
 
 ## Shipped queries
@@ -158,7 +158,7 @@ These are the qualification trial queries, run against OpenObserve v1.0.4 (J1 10
 100, J2 70 slow answers; J3 returned ERROR spans, but its equality with ground
 truth is unverified: no 5xx occurred, see the
 [trial record](records/2026-10-23-openobserve-oss-qualification.md)). Add
-`service_name = 'mainframe-rag-agent'` to scope them; `scripts/trace_arrival.py`
+`service_name = 'rosetta-agent'` to scope them; `scripts/trace_arrival.py`
 filters on it. A re-qualification re-ran them on v1.1.2 with identical results (J2 70=70) and verified the span fields `reference_parent_span_id`, `span_id`, `rag_stream_aborted` and `_timestamp`.
 `tests/test_metric_contract.py` pins this whole map in CI:
 instrument names/units/label keys, bucket boundaries, and that every

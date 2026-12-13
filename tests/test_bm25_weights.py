@@ -176,7 +176,7 @@ def test_acquisition_loads_the_embedding_runtime_without_usage_files(tmp_path):
         "socket.socket.connect = refuse\n"
         "from scripts import fetch_bm25_weights as bm25\n"
         "bm25._acquire(sys.argv[1], sys.argv[2])\n"
-        "print('onnxruntime' in sys.modules, 'mainframe_rag' in sys.modules)\n"
+        "print('onnxruntime' in sys.modules, 'rosetta' in sys.modules)\n"
     )
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "HF_HUB_OFFLINE": "1",
            "PYTHONPATH": str(Path(bm25.__file__).resolve().parents[1])}

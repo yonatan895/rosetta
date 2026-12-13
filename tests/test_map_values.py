@@ -18,7 +18,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 MAPPER = REPO / "scripts" / "airgap" / "map_values.py"
-CHART = REPO / "charts" / "mainframe-rag"
+CHART = REPO / "charts" / "rosetta"
 
 IMAGE_SHA = "a" * 40
 
@@ -145,7 +145,7 @@ def mapped(mapper_env, *argv) -> dict:
 def test_full_mapping_table(mapper_env):
     v = mapped(mapper_env)
     assert v["images"]["agent"] == {
-        "repository": "reg.internal/qdrant-pdf-rag-agent",
+        "repository": "reg.internal/rosetta-agent",
         "tag": IMAGE_SHA, "pullPolicy": "IfNotPresent",
     }
     assert v["images"]["ingest"]["tag"] == IMAGE_SHA
@@ -398,7 +398,7 @@ def test_embed_request_bounds_reach_rendered_ingest_job(monkeypatch, mapper_env)
     apply; the mapper's limits are the Settings limits."""
     from scripts.airgap import model_config
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
     monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
@@ -428,7 +428,7 @@ def test_embed_request_bounds_reach_rendered_ingest_job(monkeypatch, mapper_env)
 def test_embed_max_input_chars_reaches_agent_and_ingest_alike(monkeypatch, mapper_env, selected):
     """Both pods refuse on it, so one value renders into both exactly (no exponent
     form); unset renders in neither."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
     monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
@@ -451,7 +451,7 @@ def test_embed_max_input_chars_reaches_agent_and_ingest_alike(monkeypatch, mappe
 def test_ingest_timeouts_reach_the_ingest_job_only(monkeypatch, mapper_env, embed_timeout, qdrant_timeout):
     """Decimal seconds are kept; the agent's embed timeout is not keyed, so the agent
     renders neither; unset renders nothing."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
     monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
@@ -536,7 +536,7 @@ def test_bounded_operator_keys_share_one_range():
     from scripts.airgap import model_config
     from scripts.airgap.operator_keys import OPERATOR_KEYS_BY_NAME
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     schema = json.loads((CHART / "values.schema.json").read_text())
     seconds = model_config.INGEST_SECONDS_FIELDS
@@ -845,7 +845,7 @@ def test_condense_and_anchor_together_fail_without_artifact(monkeypatch, mapper_
     """The mapper refuses the pair with the application's fixed message."""
     from scripts.airgap import model_config
 
-    from mainframe_rag.config import CHAT_FOLLOWUP_MODES_CONFLICT
+    from rosetta.config import CHAT_FOLLOWUP_MODES_CONFLICT
 
     assert model_config.CHAT_FOLLOWUP_MODES_CONFLICT == CHAT_FOLLOWUP_MODES_CONFLICT
     monkeypatch.setenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", anchor)
@@ -864,7 +864,7 @@ def test_chat_history_limits_reach_rendered_agent(monkeypatch, mapper_env):
     """Exact values; the mapper's limits are the Settings limits."""
     from scripts.airgap import model_config
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     selected = {"CHAT_MAX_PRIOR_TURN_CHARS": "4000", "CHAT_MAX_TURNS": "50"}
     for name, value in selected.items():
@@ -894,7 +894,7 @@ def test_answer_depth_reaches_rendered_agent(monkeypatch, mapper_env):
     the mapper's limits are the Settings limits."""
     from scripts.airgap import model_config
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     selected = {"ANSWER_HIT_LIMIT": "16", "RETRIEVE_MAX_CHUNKS_PER_DOC": "5",
                 "LLM_IMAGE_TOKEN_RESERVE": "8192", "ANSWER_SELECT_ENABLED": "false",
@@ -1054,7 +1054,7 @@ _HOSTILE_EXTRA_BODY = {
 def test_model_request_arguments_round_trip_to_the_agent_settings(monkeypatch, mapper_env, transport):
     """JSON text -> values -> chart -> pod env -> Settings yields the same arguments
     across delimiters and nesting."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     monkeypatch.setenv("LLM_EXTRA_BODY", "  " + json.dumps(_HOSTILE_EXTRA_BODY) + " ")
     monkeypatch.setenv("LLM_EFFORT_TRANSPORT", transport)
@@ -1069,7 +1069,7 @@ def test_model_request_arguments_round_trip_to_the_agent_settings(monkeypatch, m
 
 @pytest.mark.parametrize("source", ["tokenize", "completion_usage", "auto", "estimate"])
 def test_token_count_source_round_trips_to_the_agent_settings(monkeypatch, mapper_env, source):
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     monkeypatch.setenv("LLM_TOKEN_COUNT_SOURCE", source)
     result, output = mapper_env()
@@ -1126,7 +1126,7 @@ def test_refused_model_request_arguments_fail_in_preflight_as_at_startup(monkeyp
     refuse the same selections with the same field-only message."""
     from pydantic import ValidationError
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     for name, value in selected.items():
         monkeypatch.setenv(name, value)
@@ -1153,7 +1153,7 @@ def test_model_argument_values_the_chart_cannot_carry_are_refused(monkeypatch, m
 def test_preflight_model_argument_mirror_matches_the_application():
     from scripts.airgap import model_config
 
-    from mainframe_rag import model_args
+    from rosetta import model_args
 
     assert set(model_config.EXTRA_BODY_PROTECTED_KEYS) == model_args.PROTECTED_BODY_KEYS
     assert model_config.EXTRA_BODY_OWNED_KEYS == model_args.OWNED_BODY_KEYS
@@ -1169,7 +1169,7 @@ def test_preflight_token_count_source_mirror_matches_settings():
     """The bastion preflight cannot import pydantic; its mirror must not drift."""
     from scripts.airgap import model_config
 
-    from mainframe_rag.config import TOKEN_COUNT_SOURCES
+    from rosetta.config import TOKEN_COUNT_SOURCES
 
     assert model_config.TOKEN_COUNT_SOURCES == TOKEN_COUNT_SOURCES
     schema = json.loads((CHART / "values.schema.json").read_text())["properties"]["models"]["properties"]["reasoning"]
@@ -1179,7 +1179,7 @@ def test_preflight_token_count_source_mirror_matches_settings():
 def test_preflight_effort_mirror_matches_settings():
     from scripts.airgap import model_config
 
-    from mainframe_rag.config import REASONING_EFFORTS, Settings
+    from rosetta.config import REASONING_EFFORTS, Settings
 
     assert model_config.REASONING_EFFORTS == REASONING_EFFORTS
     fields = Settings.model_fields
@@ -1567,7 +1567,7 @@ def test_openwebui_selection_round_trips_with_the_decided_defaults(monkeypatch, 
         "idpEgress": {"cidrs": ["10.20.0.0/24", "10.21.0.8/32"], "port": 443},
     }
     assert values["images"]["openwebui"] == {
-        "repository": "reg.internal/qdrant-pdf-rag-openwebui", "tag": "v0.13.4-slim",
+        "repository": "reg.internal/rosetta-openwebui", "tag": "v0.13.4-slim",
         "pullPolicy": "IfNotPresent"}
     # The namespace service CA is the Open WebUI Route's destination CA.
     assert values["route"] == {"timeoutSeconds": 300, "destinationCA": OWUI_CA}
@@ -1751,7 +1751,7 @@ def test_openwebui_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
               OPENWEBUI_OIDC_USERNAME_CLAIM="unique_name")
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
-    chart = tmp_path / "mainframe-rag"
+    chart = tmp_path / "rosetta"
     shutil.copytree(CHART, chart)
     (chart / "files" / "openwebui" / "docs_pipe.py").write_text("class Pipe:\n    pass\n")
     rendered = subprocess.run(["helm", "template", "app", str(chart), "-f", str(out), "--namespace", "ns"],
@@ -1760,7 +1760,7 @@ def test_openwebui_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
     docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
     dep = docs["Deployment", "rag-openwebui"]
     containers = {c["name"]: c for c in dep["spec"]["template"]["spec"]["containers"]}
-    assert containers["openwebui"]["image"] == "reg.internal/qdrant-pdf-rag-openwebui:v0.13.4-slim"
+    assert containers["openwebui"]["image"] == "reg.internal/rosetta-openwebui:v0.13.4-slim"
     assert containers["chat-purge"]["args"][:2] == ["--days", "14"]
     env = {e["name"]: e for e in containers["openwebui"]["env"]}
     assert env["OAUTH_CLIENT_ID"]["value"] == "docs-frontend"
@@ -1834,7 +1834,7 @@ def test_request_bound_inputs_unset_keep_chart_deadline_and_admission(mapper_env
 
 
 def test_request_bound_operator_values_reach_the_pod_and_settings(monkeypatch, mapper_env):
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     chosen = {"REQUEST_DEADLINE_S": "120", "REQUEST_MAX_CONCURRENT": "4",
               "REQUEST_QUEUE_MAX": "8", "REQUEST_QUEUE_WAIT_S": "2.5"}
@@ -1883,7 +1883,7 @@ def test_request_bound_invalid_values_fail_without_echo(monkeypatch, mapper_env,
 
 def test_request_body_bounds_unset_keep_chart_defaults(monkeypatch, mapper_env):
     """Exact integers reach the pod and Settings reads them back."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
@@ -1898,7 +1898,7 @@ def test_request_body_bounds_unset_keep_chart_defaults(monkeypatch, mapper_env):
 
 
 def test_request_body_bounds_operator_values_reach_the_pod_and_settings(monkeypatch, mapper_env):
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     chosen = {"REQUEST_MAX_BODY_BYTES": "268435456", "REQUEST_BODY_BUDGET_BYTES": "4294967296"}
     for name, value in chosen.items():
@@ -2437,7 +2437,7 @@ def test_team_tools_sizing_defaults_mirror_the_chart_values():
 def test_team_tools_timeout_defaults_are_the_gateways_own():
     from scripts.airgap import model_config
 
-    from mainframe_rag.gateways import splunk
+    from rosetta.gateways import splunk
 
     assert splunk.SplunkBackend.__dataclass_fields__["timeout_s"].default == model_config.SPLUNK_BACKEND_TIMEOUT_DEFAULT
     assert splunk.LIMIT_DEFAULTS["tool_timeout_s"] == model_config.SPLUNK_TOOL_TIMEOUT_DEFAULT
@@ -3090,7 +3090,7 @@ def test_gitlab_gateway_sizing_and_read_defaults_mirror_their_owners():
     from scripts.airgap import model_config
     from scripts.airgap.model_config import SIZING_DEFAULTS
 
-    from mainframe_rag.gateways import common, gitlab
+    from rosetta.gateways import common, gitlab
 
     assert SIZING_DEFAULTS["GITLAB_GATEWAY"] == CHART_VALUES["teamTools"]["gitlab"]["resources"]
     fields = gitlab.GitLabBackend.__dataclass_fields__
@@ -3179,7 +3179,7 @@ def test_zos_reads_plain_selection_emits_the_exact_block(monkeypatch, mapper_env
 
 def test_zos_reads_member_listing_and_data_set_attributes_reach_the_values_only_when_set(
         monkeypatch, mapper_env, tmp_path):
-    from mainframe_rag.mcp import bridge
+    from rosetta.mcp import bridge
 
     _zos_env(monkeypatch, tmp_path, ZOS_READ_DATASET_ATTRIBUTES="false")
     assert mapped(mapper_env)["zosRead"]["datasetAttributes"] is False  # the chart renders nothing for false
@@ -3402,13 +3402,13 @@ def test_zos_reads_without_open_webui_have_no_role_list_to_check(monkeypatch, ma
 def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, tmp_path):
     """The allowlist reaches the bridge's parser exactly (after kubelet $$ unescaping);
     the selection reaches the Secret references, agent wiring and egress rule."""
-    from mainframe_rag.mcp.bridge import parse_dataset_allowlist, parse_enabled_tools
+    from rosetta.mcp.bridge import parse_dataset_allowlist, parse_enabled_tools
 
     _zos_env(monkeypatch, tmp_path, ZOS_BRIDGE_NODES="worker-a,worker-b.example")
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     # A chart copy whose docs Pipe carries the audit-tag marker (ADR-0012 D3(d)).
-    chart = tmp_path / "chart" / "mainframe-rag"
+    chart = tmp_path / "chart" / "rosetta"
     shutil.copytree(CHART, chart)
     pipe = chart / "files" / "openwebui" / "docs_pipe.py"
     pipe.write_text(pipe.read_text(encoding="utf-8") + '\nZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n', encoding="utf-8")
@@ -3460,7 +3460,7 @@ def test_zos_allowlist_rule_is_the_bridges_own(name):
     """The bastion cannot import the bridge, so model_config repeats its name rule."""
     from scripts.airgap import model_config
 
-    from mainframe_rag.mcp import bridge
+    from rosetta.mcp import bridge
 
     try:
         want = list(bridge.parse_dataset_allowlist(name))
@@ -3477,7 +3477,7 @@ def test_zos_library_rule_is_the_bridges_own():
     """The dataset name rule (pinned above) plus no member: each outcome agrees on both sides."""
     from scripts.airgap import model_config
 
-    from mainframe_rag.mcp import bridge
+    from rosetta.mcp import bridge
 
     for raw, want in ((" sys1.proc, A$#@.B-1\nSYS1.PROC,", ["SYS1.PROC", "A$#@.B-1"]),
                       ("SYS1.PARMLIB(IEASYS00)", None), ("SYS1.PARMLIB(*)", None), ("SYS1.*", None)):
@@ -3495,7 +3495,7 @@ def test_zos_library_rule_is_the_bridges_own():
 def test_zos_tool_and_prefix_rules_are_the_bridges_own():
     from scripts.airgap import model_config
 
-    from mainframe_rag.mcp import bridge
+    from rosetta.mcp import bridge
 
     assert model_config.ZOS_APPROVED_TOOLS == bridge.PILOT_APPROVED_TOOLS
     assert model_config.ZOS_LISTING_TOOLS == bridge.LISTING_TOOLS
@@ -3608,7 +3608,7 @@ def test_tool_research_selection_round_trips_to_both_pods(monkeypatch, mapper_en
     one list, across whitespace, a trailing comma and a repeated name; nothing else in the
     release values changes, and the agent starts with what it is given. Both pods read the
     entry's own secret from its own Secret; with z/OS reads on the audit key stays the read's."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     _zos_env(monkeypatch, tmp_path)
     off = mapped(mapper_env)
@@ -3653,7 +3653,7 @@ def test_the_manuals_search_alone_maps_with_zos_reads_off(monkeypatch, mapper_en
     selection is accepted with the entry's own Secret and its own audit-tag key; the release
     gains nothing but `toolResearch`, no bridge and no z/OS variable in either pod, and the
     agent starts with the catalogue it is given."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     _owui_env(monkeypatch, tmp_path)
     if deadline:
@@ -3812,7 +3812,7 @@ def test_tool_research_mapper_catalogue_is_the_agents():
     """The mapper's table, tools and their sources, is the agent's closed tool table."""
     from scripts.airgap import model_config
 
-    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES, TOOL_RESEARCH_TOOL_SOURCES
+    from rosetta.config import TOOL_RESEARCH_TOOL_NAMES, TOOL_RESEARCH_TOOL_SOURCES
 
     assert dict(TOOL_RESEARCH_TOOL_SOURCES) == model_config.TOOL_RESEARCH_TOOL_SOURCES
     assert model_config.TOOL_RESEARCH_TOOLS == TOOL_RESEARCH_TOOL_NAMES
@@ -3823,7 +3823,7 @@ def test_tool_research_mapper_qualified_list_is_the_agents():
     """The mapper's qualified list is the agent's (config.TOOL_RESEARCH_QUALIFIED_TOOLS)."""
     from scripts.airgap import model_config
 
-    from mainframe_rag.config import TOOL_RESEARCH_QUALIFIED_TOOLS
+    from rosetta.config import TOOL_RESEARCH_QUALIFIED_TOOLS
 
     assert model_config.TOOL_RESEARCH_QUALIFIED_TOOLS == TOOL_RESEARCH_QUALIFIED_TOOLS
 
@@ -3956,7 +3956,7 @@ def test_the_layer_table_holds_at_the_mapper_the_chart_and_the_agent(monkeypatch
                                                                       deadline, own, splunk, accepted):
     from pydantic import ValidationError
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     tools = ["manuals_search", *(["splunk_search"] if splunk else [])]
     try:
@@ -4106,7 +4106,7 @@ def test_no_deadline_combination_is_accepted_by_one_layer_and_refused_by_the_oth
     from pydantic import ValidationError
     from scripts.airgap import model_config, tunables
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     config = tmp_path / "splunk-gateway.json"
     config.write_text(json.dumps(_smf_gateway_doc()))
@@ -4167,7 +4167,7 @@ def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
                  id="a name missing"),
     pytest.param(SMF30_RAW.replace("job=F1", "job=Host"), "TOOL_RESEARCH_SPLUNK_SMF30 job must be a field name: a "
                  "letter, then up to 63 of A-Z, a-z, 0-9 or '_', and none of the names the Splunk gateway refuses "
-                 "(site_field_names in src/mainframe_rag/gateways/smf_templates.json: search keywords, index and "
+                 "(site_field_names in src/rosetta/gateways/smf_templates.json: search keywords, index and "
                  "time modifiers, and the templates' own names); the value is not shown", id="a name the gateway refuses"),
     pytest.param(SMF30_RAW.replace("retention_days=30", "retention_days=400"),
                  "TOOL_RESEARCH_SPLUNK_SMF30 retention_days must be an integer from 1 to 366; the value is not shown",
@@ -4340,7 +4340,7 @@ def test_every_declared_tool_gets_its_sources_deploy_refusals_and_caller_paths(m
     ServiceMonitor decision follow the source table, not a tool name: a second tool of a source
     (a stub per source here) is covered with no further edit, and a source without a decision
     fails, naming it."""
-    from mainframe_rag.agent.answer_tools import SOURCE_TOOLS
+    from rosetta.agent.answer_tools import SOURCE_TOOLS
 
     declared = dict(SOURCE_TOOLS)
     assert _deploy_misses(monkeypatch, tmp_path, declared) == []
@@ -4533,7 +4533,7 @@ def test_the_mappers_start_up_rule_is_the_agents(tools, overrides, deadline, sta
     from pydantic import ValidationError
     from scripts.airgap import model_config
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     try:
         Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(tools),
@@ -4554,7 +4554,7 @@ def test_the_mappers_start_up_numbers_are_the_agents_defaults():
     chart's. It holds no tool timeout: the rule has none, and no copy of a default."""
     from scripts.airgap import model_config, tunables
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     assert set(model_config.TOOL_RESEARCH_RULE_SETTINGS) == {
         "tool_research_stage_budget_s", "tool_research_answer_reserve_s", "tool_research_deadline_s"}
@@ -4572,7 +4572,7 @@ def test_the_mappers_start_up_numbers_are_the_agents_defaults():
 
 def _agent_settings(monkeypatch, agent_env, **override):
     """Settings as the agent pod builds them: every literal variable of the rendered container."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     with monkeypatch.context() as scoped:
         for name, value in {**agent_env, **override}.items():
@@ -5097,7 +5097,7 @@ def test_the_research_start_up_rule_is_the_agents_over_every_budget_deadline_and
     from pydantic import ValidationError
     from scripts.airgap import model_config, tunables
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     assert set(model_config.RESEARCH_SEARCH_TIMEOUTS_S) == {"embed_timeout_s", "qdrant_timeout_s", "rerank_timeout_s"}
     for name, seconds in model_config.RESEARCH_SEARCH_TIMEOUTS_S.items():

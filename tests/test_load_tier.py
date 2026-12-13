@@ -304,7 +304,7 @@ def corpus(tmp_path_factory) -> Path:
 def ingested(qdrant_url, corpus, tmp_path_factory) -> str:
     """Session scope cannot use monkeypatch: environ is saved and restored, and worker globals
     reset like the sim tier so a warm session cannot leak a stale client in."""
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     progress = tmp_path_factory.mktemp("load-progress") / "inv.jsonl"
     with contextlib.suppress(httpx2.HTTPError):
@@ -371,7 +371,7 @@ def _spawn_agent(
                 sys.executable,
                 "-m",
                 "uvicorn",
-                "mainframe_rag.agent.app:app",
+                "rosetta.agent.app:app",
                 "--host",
                 "127.0.0.1",
                 "--port",
@@ -483,7 +483,7 @@ def _read_stream(base_url: str, query: str) -> tuple[int, dict[str, str], str]:
 
 
 def test_search_load_has_zero_errors_and_full_timings(agent_url):
-    from mainframe_rag.eval.load import run_load
+    from rosetta.eval.load import run_load
 
     conc = _env_int("LOAD_SEARCH_CONCURRENCY", 8)
     dur = _env_float("LOAD_SEARCH_DURATION_S", 10.0)
@@ -495,7 +495,7 @@ def test_search_load_has_zero_errors_and_full_timings(agent_url):
 
 
 def test_answer_load_has_zero_errors_and_ttft(agent_url):
-    from mainframe_rag.eval.load import run_load
+    from rosetta.eval.load import run_load
 
     conc = _env_int("LOAD_ANSWER_CONCURRENCY", 4)
     dur = _env_float("LOAD_ANSWER_DURATION_S", 10.0)
@@ -508,7 +508,7 @@ def test_answer_load_has_zero_errors_and_ttft(agent_url):
 
 def test_answer_streams_keep_integrity_under_concurrency(agent_url):
     """Token deltas, then exactly one final (stop, >= 1 citation, ttft set) and no error event."""
-    from mainframe_rag.eval.load import parse_server_timing
+    from rosetta.eval.load import parse_server_timing
 
     n_streams = _env_int("LOAD_STREAMS", 16)
     workers = _env_int("LOAD_STREAM_WORKERS", 4)

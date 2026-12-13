@@ -5,7 +5,7 @@ import httpx2
 import pytest
 from scripts.check_live import chat_final, check, final_event, grounded
 
-from mainframe_rag.agent.sse import (
+from rosetta.agent.sse import (
     format_openai_chunk,
     format_openai_done,
     format_openai_error,

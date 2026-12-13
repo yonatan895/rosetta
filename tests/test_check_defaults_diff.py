@@ -499,7 +499,7 @@ def test_instruction_files_report_prompt_bytes(tmp_path):
     base = {"images/devkit/agents/instructions/search.md": "Search first.\n"}
     head = {"images/devkit/agents/instructions/search.md": "Search first, then read.\n",
             "charts/app/files/notes.json": "{}\n",
-            "charts/mainframe-rag/files/openwebui/prompts.json": "[]\n",
+            "charts/rosetta/files/openwebui/prompts.json": "[]\n",
             "images/devkit/agents/instructions/habits.md": "Keep notes.\n",
             "images/devkit/agents/controller-notes.md": "Read the notes.\n"}
     changes = diff(tmp_path, base, head)
@@ -507,7 +507,7 @@ def test_instruction_files_report_prompt_bytes(tmp_path):
         ("changed", "prompt-file", "images/devkit/agents/instructions/search.md"),
         ("added", "prompt-file", "images/devkit/agents/instructions/habits.md"),
         ("added", "prompt-file", "images/devkit/agents/controller-notes.md"),
-        ("added", "prompt-file", "charts/mainframe-rag/files/openwebui/prompts.json"),
+        ("added", "prompt-file", "charts/rosetta/files/openwebui/prompts.json"),
     }
     assert sorted(c.new.split(" (")[0] for c in changes) == [
         "prompt bytes added", "prompt bytes added", "prompt bytes added", "prompt bytes changed"]

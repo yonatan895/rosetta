@@ -12,7 +12,7 @@ The record each release fills in is the
 - The cumulative delta from the base upstream release (`git diff
   --no-renames gap_base <tag>`) may touch only paths on the allow-list in
   [`scripts/gap/allowlist.py`](../../scripts/gap/allowlist.py): the site
-  layer (`gap/`, `.gitlab/`), `charts/mainframe-rag/`, `deploy/`,
+  layer (`gap/`, `.gitlab/`), `charts/rosetta/`, `deploy/`,
   `Taskfile.yml`, `taskfiles/`, `.gitlab-ci.yml`, `airgap.env.example`,
   docs, tests and evals, and `.agents/`/`.claude/` except what feeds a
   copied member. No step is built or executed (D1).
@@ -24,7 +24,7 @@ The record each release fills in is the
   release's bytes under the new commit's member name. A change to a lock,
   pin, Containerfile, licence input or any other refused path is never
   released from the gap: report it upstream (D2). Inside
-  `charts/mainframe-rag/`, a nested `charts/` subtree (vendored subchart)
+  `charts/rosetta/`, a nested `charts/` subtree (vendored subchart)
   and any `Chart.lock` are refused too: third-party chart code would reach
   the deployment with no licence or provenance record. So are the docs Pipe
   and the rating Action (`files/openwebui/docs_pipe.py`, `rating_action.py`):

@@ -8,7 +8,7 @@ import uuid
 
 # Executed inside the published ingest image; no credential values leave the pod.
 SNAPSHOT_CHECK = """
-from mainframe_rag.config import load_settings
+from rosetta.config import load_settings
 import httpx2
 import uuid
 

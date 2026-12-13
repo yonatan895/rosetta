@@ -177,7 +177,7 @@ def _ingest(
     publish: bool = False,
     expect_ok: bool = True,
 ) -> list[dict]:
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     if publish:
         # Publication certifies a warm alias only against its own inventory, and inventories
@@ -229,7 +229,7 @@ def _agent(
     embed: str = "hash",
     bm25_cache: str | None = None,
 ):
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
 
     monkeypatch.setenv("QDRANT_URL", qdrant_url)
     monkeypatch.setenv("QDRANT_COLLECTION", collection)
@@ -269,7 +269,7 @@ def test_pinned_qdrant_outlives_the_agent_pool_keepalive(qdrant_url):
     import time
     from urllib.parse import urlsplit
 
-    from mainframe_rag.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, QDRANT_SERVER_KEEPALIVE_S
+    from rosetta.config import QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, QDRANT_SERVER_KEEPALIVE_S
 
     parts = urlsplit(qdrant_url)
     with socket.create_connection((parts.hostname, parts.port), timeout=15) as sock:
@@ -310,9 +310,9 @@ def test_fresh_alias_publication_at_4096_then_next_ingest_on_real_server(
     collection that only shares the logical name's prefix is never touched."""
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.completion import acquire_publish_lock, release_run_lock
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.completion import acquire_publish_lock, release_run_lock
 
     corpus = _original_corpus(tmp_path)
     logical = "sim-fresh-" + uuid.uuid4().hex
@@ -398,9 +398,9 @@ def test_alias_publish_rekeys_manifest_across_clone(qdrant_url, corpus, tmp_path
     from qdrant_client import QdrantClient
     from scripts.make_synthetic_pdf import build
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.qdrant_io import resolve_live_collection, scroll_all_points
-    from mainframe_rag.ingest.representation import read_manifest
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import resolve_live_collection, scroll_all_points
+    from rosetta.ingest.representation import read_manifest
 
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
     local = tmp_path / "publish-corpus"
@@ -462,10 +462,10 @@ def test_alias_publish_carries_unchanged_documents_on_real_server(
     from qdrant_client import QdrantClient
     from scripts.make_synthetic_pdf import build
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.catalog import read_source_catalog
-    from mainframe_rag.ingest.publish import verify_publication_seal
-    from mainframe_rag.ingest.qdrant_io import resolve_live_collection
+    from rosetta.config import Settings
+    from rosetta.ingest.catalog import read_source_catalog
+    from rosetta.ingest.publish import verify_publication_seal
+    from rosetta.ingest.qdrant_io import resolve_live_collection
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
@@ -619,7 +619,7 @@ def _phrase_probe_collection(client, *, indexed: bool) -> None:
     qualifiers apart."""
     from qdrant_client import models
 
-    from mainframe_rag.ingest.qdrant_io import TEXT_PHRASE_FIELD, TEXT_PHRASE_INDEX
+    from rosetta.ingest.qdrant_io import TEXT_PHRASE_FIELD, TEXT_PHRASE_INDEX
 
     if client.collection_exists(PHRASE_PROBE):
         client.delete_collection(PHRASE_PROBE)
@@ -669,16 +669,16 @@ def test_the_text_phrase_index_on_the_pinned_server(
     from qdrant_client import QdrantClient
     from scripts.make_synthetic_pdf import build
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.qdrant_io import (
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import (
         TEXT_PHRASE_FIELD,
         TEXT_PHRASE_INDEX,
         resolve_live_collection,
         text_phrase_index_state,
     )
-    from mainframe_rag.retrieve.hebrew import parse_prefixes
-    from mainframe_rag.retrieve.name_phrase import dataset_names, phrase_filter
-    from mainframe_rag.retrieve.query import search
+    from rosetta.retrieve.hebrew import parse_prefixes
+    from rosetta.retrieve.name_phrase import dataset_names, phrase_filter
+    from rosetta.retrieve.query import search
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
@@ -791,9 +791,9 @@ def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim):
 
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.qdrant_io import clone_collection, collection_vector_configs
-    from mainframe_rag.ingest.seal import data_seal
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import clone_collection, collection_vector_configs
+    from rosetta.ingest.seal import data_seal
 
     rng = random.Random(1372 + dim)
     names = [f"sim-bitstab-{dim}-{tag}-{uuid.uuid4().hex[:8]}" for tag in ("a", "b", "c")]
@@ -860,7 +860,7 @@ def test_publication_by_physical_name_is_refused_on_real_server(
     import pytest
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
 
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
     alias = f"phys_target_{uuid.uuid4().hex[:8]}"
@@ -901,9 +901,9 @@ def test_alias_publish_revision_migration_keeps_old_generation(
 ):
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.qdrant_io import resolve_live_collection, scroll_all_points
-    from mainframe_rag.ingest.representation import STATE_COMMITTED, read_manifest_record
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import resolve_live_collection, scroll_all_points
+    from rosetta.ingest.representation import STATE_COMMITTED, read_manifest_record
 
     _drop_publish_fixture(qdrant_url)
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
@@ -1000,10 +1000,10 @@ def test_forced_repair_publishes_distinct_generation_on_real_server(
 ):
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.qdrant_io import resolve_live_collection
-    from mainframe_rag.ingest.representation import STATE_COMMITTED, read_manifest_record
+    from rosetta.config import Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.qdrant_io import resolve_live_collection
+    from rosetta.ingest.representation import STATE_COMMITTED, read_manifest_record
 
     _drop_publish_fixture(qdrant_url)
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
@@ -1071,9 +1071,9 @@ def test_migration_scope_proof_blocks_unmarked_point_on_real_server(
 ):
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.config import HASH_EMBED_DIM
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.representation import (
+    from rosetta.config import HASH_EMBED_DIM
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.representation import (
         STATE_COMMITTED,
         STATE_PENDING,
         read_manifest_record,
@@ -1163,10 +1163,10 @@ def test_revision_less_point_refuses_without_deletion_on_real_server(
     the alias does not move."""
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.config import HASH_EMBED_DIM, Settings
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.qdrant_io import resolve_live_collection
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.config import HASH_EMBED_DIM, Settings
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.qdrant_io import resolve_live_collection
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     _drop_publish_fixture(qdrant_url)
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
@@ -1300,11 +1300,11 @@ def test_ops_cli_real_agent_round_trip_and_recovery(
     )
     environment = _checkout_env()
     # An integration fixture must never forward an operator's ambient key.
-    for name in ("MAINFRAME_RAG_API_KEY", "MAINFRAME_RAG_URL"):
+    for name in ("ROSETTA_API_KEY", "ROSETTA_URL"):
         environment.pop(name, None)
 
     def argv(*arguments):
-        return [sys.executable, "-B", "-m", "mainframe_rag.ops", *arguments,
+        return [sys.executable, "-B", "-m", "rosetta.ops", *arguments,
                 "--base-url", url, "--format", "json"]
 
     def invoke(*arguments):
@@ -1369,9 +1369,9 @@ def test_ops_cli_real_agent_round_trip_and_recovery(
 def test_eval_retrieval_on_synthetic_corpus(qdrant_url, mock_url, corpus, tmp_path, monkeypatch):
     """Identifier queries must be perfect (filters guarantee them), the nl query reaches its doc
     within recall@5 (equal-text chunks tie, so not top-1); the baseline finds no regressions."""
-    from mainframe_rag.config import load_settings
-    from mainframe_rag.eval.datasets import GoldenEntry
-    from mainframe_rag.eval.retrieval import (
+    from rosetta.config import load_settings
+    from rosetta.eval.datasets import GoldenEntry
+    from rosetta.eval.retrieval import (
         check_baseline,
         evaluate,
         update_baseline,
@@ -1514,8 +1514,8 @@ def test_clone_of_4096_dim_points_fits_the_default_request_limit(qdrant_url, pol
 
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.qdrant_io import clone_collection, collection_vector_configs
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import clone_collection, collection_vector_configs
 
     dim, count = 4096, 1200
     rng = random.Random(1379)
@@ -1573,8 +1573,8 @@ def test_snapshot_restore_keeps_coexisting_revisions(qdrant_url, tmp_path, monke
     from qdrant_client import QdrantClient, models
     from scripts.make_synthetic_pdf import build_plain
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.qdrant_io import snapshot_collection, stored_doc_revisions
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import snapshot_collection, stored_doc_revisions
 
     collection = "sim-361"
     client = QdrantClient(url=qdrant_url, timeout=30)
@@ -1697,9 +1697,9 @@ def test_revision_scoped_retirement_on_real_server(qdrant_url, tmp_path, monkeyp
     from scripts.make_synthetic_pdf import build as make_pdf
     from scripts.make_synthetic_pdf import build_plain
 
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.completion import completion_collection_for
-    from mainframe_rag.ingest.qdrant_io import stored_doc_revisions
+    from rosetta.config import Settings
+    from rosetta.ingest.completion import completion_collection_for
+    from rosetta.ingest.qdrant_io import stored_doc_revisions
 
     alias = "sim-pub-rev"
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
@@ -1797,7 +1797,7 @@ def test_revision_scoped_retirement_on_real_server(qdrant_url, tmp_path, monkeyp
         assert stored_comp_revs == {rev_2}
 
         # The next ordinary run is steady state: live still holds only rev_2.
-        from mainframe_rag.ingest import run_ingest
+        from rosetta.ingest import run_ingest
 
         assert (
             run_ingest.main(
@@ -1830,8 +1830,8 @@ def test_forced_migration_retry_retains_verified_document_on_real_qdrant(qdrant_
     from qdrant_client import QdrantClient, models
     from scripts.make_synthetic_pdf import build
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
 
     alias = "sim-resume-forced"
     monkeypatch.setenv("ALLOW_HASH_MODE", "true")
@@ -1925,7 +1925,7 @@ def test_dense_reuse_report_stores_what_fresh_stores_on_the_pinned_server(qdrant
 
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.ingest import qdrant_io, rules_version, run_ingest
+    from rosetta.ingest import qdrant_io, rules_version, run_ingest
 
     monkeypatch.setenv("ALLOW_HASH_MODE", "true")
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
@@ -2033,8 +2033,8 @@ def test_bounded_publication_trace_on_real_server(
 def test_publication_and_disposal_conform_to_the_model_on_real_server(qdrant_url, tmp_path, monkeypatch):
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.ingest import disposal, generations
-    from mainframe_rag.ingest.publish import publication_metadata_point_id
+    from rosetta.ingest import disposal, generations
+    from rosetta.ingest.publish import publication_metadata_point_id
     from tests.helpers_publication_lifecycle import exercise_publication_trace
     from tests.specs.conformance import recording
 
@@ -2091,9 +2091,9 @@ def test_a_retiring_tombstone_on_the_serving_build_recovers_as_documented_on_rea
 
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.ingest import generations
-    from mainframe_rag.ingest.publish import verify_publication_seal
-    from mainframe_rag.ingest.retirement import read_tombstone
+    from rosetta.ingest import generations
+    from rosetta.ingest.publish import verify_publication_seal
+    from rosetta.ingest.retirement import read_tombstone
     from tests.helpers_publication_lifecycle import exercise_publication_trace
     from tests.test_ingest_disposal import _DOC_TOMBSTONE_ID
 
@@ -2123,8 +2123,8 @@ def test_a_retiring_tombstone_on_the_serving_build_recovers_as_documented_on_rea
         import asyncio
         from types import SimpleNamespace
 
-        from mainframe_rag.agent import serving as serving_mod
-        from mainframe_rag.ports import AsyncReaderAdapter
+        from rosetta.agent import serving as serving_mod
+        from rosetta.ports import AsyncReaderAdapter
 
         serving = {a.alias_name: a.collection_name for a in client.get_aliases().aliases}[PUBLISH_ALIAS]
 
@@ -2203,7 +2203,7 @@ def test_document_completion_conforms_to_the_model_on_real_server(qdrant_url, tm
 
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
     from tests.specs.completion_conformance import recording
     from tests.test_specs_completion_conformance import TRACKED, World, _crash_after, _point
 
@@ -2245,10 +2245,10 @@ def test_post_cutover_missing_control_preserves_retry_on_real_server(
 ):
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.inventory import load_inventory
-    from mainframe_rag.ingest.publish import publish_state_path
-    from mainframe_rag.ingest.representation import manifest_point_id
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.inventory import load_inventory
+    from rosetta.ingest.publish import publish_state_path
+    from rosetta.ingest.representation import manifest_point_id
     from tests.helpers_publication_lifecycle import TEXTS, _records, _write_source
 
     _drop_publish_fixture(qdrant_url)
@@ -2278,8 +2278,8 @@ def test_post_cutover_missing_control_preserves_retry_on_real_server(
             _write_source(corpus, name, text)
         assert run() == 0
         old = target()
-        from mainframe_rag.ingest.catalog import read_source_catalog
-        from mainframe_rag.ingest.publish import verify_build_catalog
+        from rosetta.ingest.catalog import read_source_catalog
+        from rosetta.ingest.publish import verify_build_catalog
 
         catalog = {e["doc_id"]: e for e in read_source_catalog(client, old + "__completions")}
         assert set(catalog) == set(TEXTS)
@@ -2367,11 +2367,11 @@ def test_inflight_and_warm_http_readers_keep_verified_generation(
 
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.agent import app as app_mod
-    from mainframe_rag.agent.serving import ServingGate
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.qdrant_io import swap_alias_to
-    from mainframe_rag.ingest.representation import manifest_point_id
+    from rosetta.agent import app as app_mod
+    from rosetta.agent.serving import ServingGate
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import swap_alias_to
+    from rosetta.ingest.representation import manifest_point_id
     from tests.helpers_publication_lifecycle import REPLACEMENT, TEXTS, _records, _write_source
 
     # Model an already-expired prior gate (a previous lifespan's TTL) without sleeps.
@@ -2486,8 +2486,8 @@ def test_interrupted_first_build_resumes_on_real_qdrant_only_under_reingest(
 
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
     from tests.helpers_publication_lifecycle import TEXTS, _records, _write_source
 
     _drop_publish_fixture(qdrant_url)
@@ -2579,7 +2579,7 @@ def test_publisher_process_death_resumes_same_build(
 
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.ingest.publish import publish_state_path
+    from rosetta.ingest.publish import publish_state_path
     from tests.helpers_publication_lifecycle import TEXTS, _records, _write_source
 
     _drop_publish_fixture(qdrant_url)
@@ -2656,7 +2656,7 @@ def test_publisher_process_death_resumes_same_build(
                     loser_args[loser_args.index("--progress") + 1] = str(tmp_path / "other-progress.jsonl")
                     with loser_log.open("w") as loser_output:
                         loser = subprocess.Popen(
-                            [sys.executable, "-m", "mainframe_rag.ingest.run_ingest", *loser_args],
+                            [sys.executable, "-m", "rosetta.ingest.run_ingest", *loser_args],
                             cwd=REPO_ROOT, env=_checkout_env(), stdout=loser_output,
                             stderr=subprocess.STDOUT, start_new_session=True,
                         )
@@ -2748,8 +2748,8 @@ def test_retained_snapshot_disposal_on_real_server(qdrant_url, tmp_path, monkeyp
 
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.ingest import generations
-    from mainframe_rag.ingest.publish import verify_publication_seal
+    from rosetta.ingest import generations
+    from rosetta.ingest.publish import verify_publication_seal
     from tests.helpers_publication_lifecycle import TEXTS, _records, _write_source
 
     _drop_publish_fixture(qdrant_url)
@@ -2916,7 +2916,7 @@ def test_a_retire_only_publication_ranks_after_its_predecessor(qdrant_url, tmp_p
     must rank after its predecessor (retained generations rank by newest marker time)."""
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.ingest import generations
+    from rosetta.ingest import generations
     from tests.helpers_publication_lifecycle import TEXTS, _write_source
 
     _drop_publish_fixture(qdrant_url)
@@ -2964,15 +2964,15 @@ def test_data_disposal_lifecycle_on_real_server(qdrant_url, mock_url, tmp_path, 
 
     from qdrant_client import QdrantClient, models
 
-    from mainframe_rag.ingest import build, generations
-    from mainframe_rag.ingest.build import build_aliases
-    from mainframe_rag.ingest.disposal import data_disposal_record_path as disposal_record
-    from mainframe_rag.ingest.publish import (
+    from rosetta.ingest import build, generations
+    from rosetta.ingest.build import build_aliases
+    from rosetta.ingest.disposal import data_disposal_record_path as disposal_record
+    from rosetta.ingest.publish import (
         publication_metadata_point_id,
         verify_build_catalog,
         verify_publication_seal,
     )
-    from mainframe_rag.ingest.retirement import decode_tombstone, tombstone_point_id
+    from rosetta.ingest.retirement import decode_tombstone, tombstone_point_id
     from tests.helpers_publication_lifecycle import TEXTS, _records, _write_source
 
     _drop_publish_fixture(qdrant_url)
@@ -3102,7 +3102,7 @@ def test_data_disposal_lifecycle_on_real_server(qdrant_url, mock_url, tmp_path, 
         # The documented command, `python -m`: each refusal keeps its own code and exit 4,
         # for the data disposal and for the two earlier commands.
         def module(*argv):
-            return subprocess.run([sys.executable, "-m", "mainframe_rag.ingest.generations", *argv],
+            return subprocess.run([sys.executable, "-m", "rosetta.ingest.generations", *argv],
                                   cwd=REPO_ROOT, env=_checkout_env(), capture_output=True, text=True,
                                   stdin=subprocess.DEVNULL, timeout=180, check=False)
 
@@ -3301,6 +3301,24 @@ def earlier_release_tree(tmp_path_factory) -> Path:
     return root
 
 
+def _tree_package(tree: Path) -> str:
+    """The import package a tree's own src/ holds (the one directory there with an ingest entry
+    point), read from the tree so an earlier release keeps its own package name across a rename.
+    The package must import from that tree: otherwise the interpreter's installed package would
+    run in its place and the earlier release would silently be this one."""
+    found = sorted(p.parent.parent.name for p in (tree / "src").glob("*/ingest/run_ingest.py"))
+    assert len(found) == 1, f"{tree}/src holds {found or 'no'} package with an ingest entry point"
+    package = found[0]
+    out = subprocess.run(
+        [sys.executable, "-c", "import importlib.util, sys; print(importlib.util.find_spec(sys.argv[1]).origin)",
+         f"{package}.ingest.run_ingest"],
+        env=_tree_env(tree, ""), cwd=tree, capture_output=True, text=True, check=True)
+    origin = Path(out.stdout.strip()).resolve()
+    assert origin.is_relative_to((tree / "src").resolve()), (
+        f"{package} imports from {origin}, not from the tree {tree}: the tree would run other code")
+    return package
+
+
 def _tree_env(tree: Path, qdrant_url: str, **extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in ("QDRANT_API_KEY", "ALLOW_HASH_MODE")}
     env.update(PYTHONPATH=str(tree / "src"), QDRANT_URL=qdrant_url, QDRANT_COLLECTION=UPGRADE_ALIAS,
@@ -3311,8 +3329,9 @@ def _tree_env(tree: Path, qdrant_url: str, **extra: str) -> dict[str, str]:
 
 
 def _tree_rules(tree: Path) -> str:
+    package = _tree_package(tree)
     out = subprocess.run(
-        [sys.executable, "-c", "from mainframe_rag.ingest.rules_version import extraction_rules_version as v; print(v())"],
+        [sys.executable, "-c", f"from {package}.ingest.rules_version import extraction_rules_version as v; print(v())"],
         env=_tree_env(tree, ""), cwd=tree, capture_output=True, text=True, check=True)
     return out.stdout.strip()
 
@@ -3321,7 +3340,7 @@ def _tree_ingest(tree: Path, qdrant_url: str, corpus: Path, progress: Path, *ext
                  log: Path, env: dict[str, str] | None = None) -> subprocess.Popen:
     with open(log, "a") as out:
         return subprocess.Popen(
-            [sys.executable, "-m", "mainframe_rag.ingest.run_ingest", "--src", str(corpus),
+            [sys.executable, "-m", f"{_tree_package(tree)}.ingest.run_ingest", "--src", str(corpus),
              "--progress", str(progress), "--workers", "1", *extra],
             env=_tree_env(tree, qdrant_url, **(env or {})), cwd=tree, stdout=out, stderr=subprocess.STDOUT)
 
@@ -3345,7 +3364,7 @@ def _tree_agent(tree: Path, qdrant_url: str, mock_url: str, log: Path):
                     LLM_MODEL_REASONING="mock-reasoning", LLM_MAX_MODEL_LEN="32768")
     with open(log, "w") as out:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "mainframe_rag.agent.app:app", "--host", "127.0.0.1",
+            [sys.executable, "-m", "uvicorn", f"{_tree_package(tree)}.agent.app:app", "--host", "127.0.0.1",
              "--port", str(port), "--log-level", "warning"],
             env=env, cwd=tree, stdout=out, stderr=subprocess.STDOUT)
     url = f"http://127.0.0.1:{port}"
@@ -3423,7 +3442,7 @@ def _doc_points(content: dict[str, tuple]) -> dict[str, set[str]]:
 def _refused_at_startup(tree: Path, log: Path) -> bool:
     """The agent's log ends in the lifespan refusal of an unservable generation. Logs withhold
     exception text, so the refusal is named by its raise site in that tree's app.py."""
-    app = tree / "src" / "mainframe_rag" / "agent" / "app.py"
+    app = tree / "src" / _tree_package(tree) / "agent" / "app.py"
     lines = app.read_text().splitlines()
     message = next(i for i, line in enumerate(lines) if "agent refuses a {generation.outcome} collection" in line)
     raise_line = max(i for i in range(message) if "raise RuntimeError(" in lines[i]) + 1
@@ -3801,7 +3820,7 @@ def _form(qdrant_url: str, physical: str) -> str | None:
     """The dense quantization the server reports for a generation, read as ingest reads it."""
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.ingest.qdrant_io import dense_quantization_form
+    from rosetta.ingest.qdrant_io import dense_quantization_form
 
     client = QdrantClient(url=qdrant_url, timeout=30)
     try:
@@ -3914,9 +3933,9 @@ def test_name_sweep_finds_every_whole_name_through_the_phrase_index_on_the_pinne
 
     from qdrant_client import AsyncQdrantClient, QdrantClient, models
 
-    from mainframe_rag.agent.where_used import phrase_index_state
-    from mainframe_rag.ingest.qdrant_io import collection_vector_configs, ensure_payload_indexes
-    from mainframe_rag.retrieve.name_sweep import SweepLimits, sweep
+    from rosetta.agent.where_used import phrase_index_state
+    from rosetta.ingest.qdrant_io import collection_vector_configs, ensure_payload_indexes
+    from rosetta.retrieve.name_sweep import SweepLimits, sweep
 
     texts = {
         1: "//IN       DD DSN=PROD.PAY.MASTER,DISP=SHR",

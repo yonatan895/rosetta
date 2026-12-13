@@ -256,6 +256,27 @@ validate_collection_policy() {
     unset _key _val _missing
 }
 
+# The ingest refuses, before it reads the corpus, a distribution policy other than 1/1/1
+# with no direct peer endpoint in QDRANT_PEER_URLS (run_ingest.placement_lacks_peer_endpoints):
+# publication certifies placement only through those endpoints. Refuse that input here
+# too, with one fixed message. Runs after validate_collection_policy required, so the
+# tuple is complete; compared as numbers (01 is 1). An entry counts exactly as the ingest
+# counts it (Settings.qdrant_peer_endpoints: split on commas, Python str.strip(), empties
+# dropped), so whitespace beyond ASCII is no endpoint here either.
+refuse_policy_without_peers() {
+    if [ "$QDRANT_SHARD_NUMBER" -eq 1 ] && [ "$QDRANT_REPLICATION_FACTOR" -eq 1 ] && \
+        [ "$QDRANT_WRITE_CONSISTENCY_FACTOR" -eq 1 ]; then
+        return 0
+    fi
+    command -v python3 >/dev/null 2>&1 || die "python3 is required for the peer endpoint check"
+    if QDRANT_PEER_URLS="${QDRANT_PEER_URLS:-}" python3 -I -B -c 'import os, sys
+raw = os.environb.get(b"QDRANT_PEER_URLS", b"").decode("utf-8", "surrogateescape")
+sys.exit(0 if any(part.strip() for part in raw.split(",")) else 1)'; then
+        return 0
+    fi
+    die "QDRANT_PEER_URLS is empty but the collection distribution policy is not 1/1/1: an ingest would refuse to publish, because replica placement is certified only through direct peer endpoints. Set QDRANT_PEER_URLS to every Qdrant peer's direct REST URL, comma-separated (airgap.env.example shows the form), or select 1/1/1 for a one-node install (docs/deploy.md#collection-policy)"
+}
+
 # Strict boolean: empty = $2, true/1/yes or false/0/no, else die before render.
 # Prints true|false; the die in a substitution aborts the caller under set -e.
 bool_flag() {
@@ -844,7 +865,7 @@ REEMBED_RUNBOOK="docs/install_and_ops.md#upgrade-across-a-rules-change"
 # The remedy for a plain collection, or a rollback to its kept copy: the stages
 # that migrated it are retired (docs/adr/0021-retire-flat-collection-migration.md).
 FLAT_MIGRATION="This release cannot migrate it: the last release with the flat-collection migration (airgap:retire-legacy --stage copy, then --stage retire) is 5bdf0ece; run it from that release's workspace by its runbook, then upgrade from there ($LAYOUT_RUNBOOK)."
-# The ingest Job's own deadline (charts/mainframe-rag/templates/ingest-job.yaml
+# The ingest Job's own deadline (charts/rosetta/templates/ingest-job.yaml
 # activeDeadlineSeconds): a launcher that gives up sooner leaves a Job that can
 # switch the alias with no deploy behind it.
 INGEST_JOB_DEADLINE_S=86400
@@ -891,7 +912,7 @@ check_stored_layout() {
     fi
     _rules=$(release_rules_version 2>/dev/null) || _rules=""  # preflight.sh
     printf '%s\n' "$_rules" | grep -Eqx '[0-9a-f]{16}' ||
-        die "E_LAYOUT_UNVERIFIED: cannot read this release's extraction-rules version from src/mainframe_rag/ingest/rules_version.py in this checkout. Nothing was changed."
+        die "E_LAYOUT_UNVERIFIED: cannot read this release's extraction-rules version from src/rosetta/ingest/rules_version.py in this checkout. Nothing was changed."
     _check=$(printf '\n' | layout_exec check --collection "$LEGACY_COLLECTION" --rules "$_rules" 2>/dev/null) || _check=""
     _layout=$(printf '%s\n' "$_check" | sed -n 's/^LAYOUT //p' | tail -n 1)
     case "$_layout" in
@@ -1461,9 +1482,9 @@ require_tool_research_secrets() {
 # Open WebUI pin (ADR-0007): recorded (not sha256:PENDING), equal to the chart's
 # images.openwebui repository/tag and, with a packed MANIFEST, to the bundle's.
 require_openwebui_pin() {
-    pin_recorded qdrant-pdf-rag-openwebui || die "OPENWEBUI_ENABLED=true needs the Open WebUI digest recorded in images.txt (currently sha256:PENDING, pending #1073 qualification); record it on the connected host and repack, or opt out with OPENWEBUI_ENABLED=false"
-    _owui_src=$(awk '$1 !~ /^#/ && $1 ~ /qdrant-pdf-rag-openwebui/ {print $1; exit}' images.txt)
-    _chart_values=charts/mainframe-rag/values.yaml
+    pin_recorded rosetta-openwebui || die "OPENWEBUI_ENABLED=true needs the Open WebUI digest recorded in images.txt (currently sha256:PENDING, pending #1073 qualification); record it on the connected host and repack, or opt out with OPENWEBUI_ENABLED=false"
+    _owui_src=$(awk '$1 !~ /^#/ && $1 ~ /rosetta-openwebui/ {print $1; exit}' images.txt)
+    _chart_values=charts/rosetta/values.yaml
     # images.openwebui (indented), not the top-level openwebui settings block.
     _chart_repo=$(awk '/^[[:space:]]+openwebui:/{f=1;next} f&&/^[[:space:]]*repository:/{print $2;exit} f&&/^[^[:space:]]/{exit}' "$_chart_values" | tr -d "\"'")
     _chart_tag=$(awk '/^[[:space:]]+openwebui:/{f=1;next} f&&/^[[:space:]]*tag:/{print $2;exit} f&&/^[^[:space:]]/{exit}' "$_chart_values" | tr -d "\"'")
@@ -1474,7 +1495,7 @@ require_openwebui_pin() {
     if [ -n "${MANIFEST:-}" ]; then
         _packed_ref=$(release_fact fact "$MANIFEST" openwebui) || _packed_ref=""
         [ -n "$_packed_ref" ] || die "OPENWEBUI_ENABLED=true needs an openwebui entry in the packed MANIFEST: the bundle was packed without the Open WebUI image; record the pin and repack"
-        [ "$_packed_ref" = "$(pin_from_images_txt qdrant-pdf-rag-openwebui)" ] || die "OPENWEBUI_ENABLED=true needs the packed MANIFEST openwebui pin to equal images.txt: wrong bundle for this checkout"
+        [ "$_packed_ref" = "$(pin_from_images_txt rosetta-openwebui)" ] || die "OPENWEBUI_ENABLED=true needs the packed MANIFEST openwebui pin to equal images.txt: wrong bundle for this checkout"
     fi
     # The pod's allow-list proxy (ADR-0007 E1) is a second image of the same
     # front end: the same three checks.
@@ -1610,9 +1631,9 @@ verify_openwebui_route() {
 # any installer runs. $1 = repository docs Pipe sha256.
 wait_openwebui_pipe_mount() {
     _want=$1
-    for _f in charts/mainframe-rag/files/openwebui/provision_pipe.py \
-              charts/mainframe-rag/files/openwebui/prompts.json \
-              charts/mainframe-rag/files/openwebui/provision_prompts.py; do
+    for _f in charts/rosetta/files/openwebui/provision_pipe.py \
+              charts/rosetta/files/openwebui/prompts.json \
+              charts/rosetta/files/openwebui/provision_prompts.py; do
         _h=$(sha256sum "$_f" | awk '{print $1}')
         [ "${#_h}" -eq 64 ] || die "cannot hash the repository file $_f"
         _want="$_want
@@ -1626,9 +1647,9 @@ $_h"
 for name in ("docs_pipe.py", "provision_pipe.py", "prompts.json", "provision_prompts.py"):
     try:
         with open(sys.argv[1] + "/" + name, "rb") as f:
-            print("mfr-pipe-sha", hashlib.sha256(f.read()).hexdigest())
+            print("rosetta-pipe-sha", hashlib.sha256(f.read()).hexdigest())
     except OSError:
-        print("mfr-pipe-sha unreadable")'
+        print("rosetta-pipe-sha unreadable")'
     _start=$(date +%s)
     _said=""
     _read=""
@@ -1637,9 +1658,9 @@ for name in ("docs_pipe.py", "provision_pipe.py", "prompts.json", "provision_pro
         # One capture of both streams: hashes are tagged lines, so a stderr warning
         # cannot spoil a read; a failed exec keeps kubectl's error (no key on the line).
         if _out=$($KC -n "$NAMESPACE" exec deploy/rag-openwebui -c openwebui -- \
-            python3 -I -c "$_hash_py" /opt/mainframe-rag/openwebui 2>&1); then
+            python3 -I -c "$_hash_py" /opt/rosetta/openwebui 2>&1); then
             _read=1
-            _seen=$(printf '%s\n' "$_out" | sed -n 's/^mfr-pipe-sha //p')
+            _seen=$(printf '%s\n' "$_out" | sed -n 's/^rosetta-pipe-sha //p')
         else
             _err=$(printf '%s\n' "$_out" | tail -n 3 | tr '\n' ' ')
             _seen=""
@@ -1662,7 +1683,7 @@ for name in ("docs_pipe.py", "provision_pipe.py", "prompts.json", "provision_pro
 # first admin is not set up: say so and leave the front end without its model.
 provision_openwebui_pipe() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || { echo "[dryrun] docs Pipe would be installed into Open WebUI"; return 0; }
-    _pipe_sha=$(sha256sum charts/mainframe-rag/files/openwebui/docs_pipe.py | awk '{print $1}') ||
+    _pipe_sha=$(sha256sum charts/rosetta/files/openwebui/docs_pipe.py | awk '{print $1}') ||
         die "cannot hash the repository docs Pipe"
     _key_b64=$($KC -n "$NAMESPACE" get secret "$OPENWEBUI_SECRET" -o "jsonpath={.data['admin-api-key']}" 2>/dev/null) || _key_b64=""
     if [ -z "$_key_b64" ]; then
@@ -1673,7 +1694,7 @@ provision_openwebui_pipe() {
     wait_openwebui_pipe_mount "$_pipe_sha"
     printf '%s' "$_key_b64" | base64 -d 2>/dev/null |
         $KC -n "$NAMESPACE" exec -i deploy/rag-openwebui -c openwebui -- \
-            python3 /opt/mainframe-rag/openwebui/provision_pipe.py "$_pipe_sha" ||
+            python3 /opt/rosetta/openwebui/provision_pipe.py "$_pipe_sha" ||
         die "docs Pipe was not installed into Open WebUI (see the installer refusal above); the front end has no verified model"
     unset _pipe_sha _key_b64
 }
@@ -1684,9 +1705,9 @@ provision_openwebui_pipe() {
 # an absent one fails the exec; nothing changes and a re-run converges.
 provision_openwebui_prompts() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || { echo "[dryrun] shared prompts would be converged in Open WebUI"; return 0; }
-    _prompts_sha=$(sha256sum charts/mainframe-rag/files/openwebui/prompts.json | awk '{print $1}') ||
+    _prompts_sha=$(sha256sum charts/rosetta/files/openwebui/prompts.json | awk '{print $1}') ||
         die "cannot hash the repository shared prompts"
-    _prompts_inst_sha=$(sha256sum charts/mainframe-rag/files/openwebui/provision_prompts.py | awk '{print $1}') ||
+    _prompts_inst_sha=$(sha256sum charts/rosetta/files/openwebui/provision_prompts.py | awk '{print $1}') ||
         die "cannot hash the repository shared-prompt installer"
     _key_b64=$($KC -n "$NAMESPACE" get secret "$OPENWEBUI_SECRET" -o "jsonpath={.data['admin-api-key']}" 2>/dev/null) || _key_b64=""
     if [ -z "$_key_b64" ]; then
@@ -1696,7 +1717,7 @@ provision_openwebui_prompts() {
     fi
     printf '%s' "$_key_b64" | base64 -d 2>/dev/null |
         $KC -n "$NAMESPACE" exec -i deploy/rag-openwebui -c openwebui -- \
-            python3 /opt/mainframe-rag/openwebui/provision_prompts.py "$_prompts_sha" "$_prompts_inst_sha" ||
+            python3 /opt/rosetta/openwebui/provision_prompts.py "$_prompts_sha" "$_prompts_inst_sha" ||
         die "shared prompts were not provisioned in Open WebUI (see the installer refusal above; a mounted file that trails the release clears within a minute): re-run airgap:deploy"
     unset _prompts_sha _prompts_inst_sha _key_b64
 }

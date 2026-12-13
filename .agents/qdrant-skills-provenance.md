@@ -5,7 +5,7 @@
   (upstream commit 2026-11-20; vendored 2026-11-22 — the last release tag
   `v0.1.0` (2026-03-30) predates significant skill updates, so the SHA is the
   pin; keep SHA-only pins until upstream tags again)
-- **License:** Apache-2.0, kept verbatim in `LICENSE.qdrant-skills`;
+- **License:** Apache-2.0, kept verbatim in `licenses/vendored/qdrant-skills/LICENSE`;
   attribution is recorded in `NOTICE.qdrant-skills`.
 
 `.agents/skills/` is a curated, intentionally incomplete subset, not the
@@ -51,7 +51,7 @@ scope decision that changes the allowlist above in the same PR.
         .agents/qdrant-skills-provenance.md); do
       rm -rf ".agents/skills/$s" && cp -r "$TMPDIR/qdrant-skills/skills/$s" .agents/skills/
     done
-    cp "$TMPDIR/qdrant-skills/LICENSE" LICENSE.qdrant-skills
+    cp "$TMPDIR/qdrant-skills/LICENSE" licenses/vendored/qdrant-skills/LICENSE
     # update the SHA/date lines here and in NOTICE.qdrant-skills, then
     # sh scripts/tools/run-task.sh qa:context; review upstream diffs for the
     # retained subtrees only. Do not copy upstream index.md or other directories.

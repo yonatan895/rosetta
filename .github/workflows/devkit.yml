@@ -181,7 +181,7 @@ jobs:
           docker run --rm --user "$SMOKE_USER" --network none -v "$RUNNER_TEMP/checkout:/work/checkout" devkit:ci sh -euc '
             cd /work/checkout
             python3 scripts/prepare_python.py --kit --venv /work/kit-venv
-            /work/kit-venv/bin/python -c "import mainframe_rag; assert mainframe_rag.__file__ == \"/work/checkout/src/mainframe_rag/__init__.py\""
+            /work/kit-venv/bin/python -c "import rosetta; assert rosetta.__file__ == \"/work/checkout/src/rosetta/__init__.py\""
             /work/kit-venv/bin/python -c "import yaml; assert yaml.__file__.startswith(\"/opt/app-root/\")"
             /work/kit-venv/bin/python -m ruff --version'
 

@@ -31,11 +31,11 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 import httpx2
 from qdrant_sim import QdrantSim, start_simulator
 
-from mainframe_rag.config import load_settings
-from mainframe_rag.eval.dotted import dotted_get as _get
-from mainframe_rag.eval.dotted import dotted_set as _set
-from mainframe_rag.eval.load import DEFAULT_QUERIES, run_load
-from mainframe_rag.manifest import write_run_manifest
+from rosetta.config import load_settings
+from rosetta.eval.dotted import dotted_get as _get
+from rosetta.eval.dotted import dotted_set as _set
+from rosetta.eval.load import DEFAULT_QUERIES, run_load
+from rosetta.manifest import write_run_manifest
 
 GATED_METRICS = {
     # dotted path into the result -> regression tolerance multiplier
@@ -112,7 +112,7 @@ def run_ingest(corpus: Path, qdrant_url: str, collection: str) -> dict:
         "QDRANT_COLLECTION": collection,
         "EMBED_MODE": "hash",
     }
-    cmd = [sys.executable, "-m", "mainframe_rag.ingest.run_ingest",
+    cmd = [sys.executable, "-m", "rosetta.ingest.run_ingest",
            "--src", str(corpus), "--progress", str(progress)]
     started = time.perf_counter()
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600, check=False)
@@ -122,7 +122,7 @@ def run_ingest(corpus: Path, qdrant_url: str, collection: str) -> dict:
     # ru_maxrss: max single-process RSS of reaped children (KB, monotonic), a floor for the tree
     # total; it also covers docker client children spawned before the ingest.
     peak_rss_mb = round(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024, 1)
-    from mainframe_rag.ingest.inventory import load_inventory
+    from rosetta.ingest.inventory import load_inventory
 
     inventory = load_inventory(progress)
     docs_upserted = sum(1 for r in inventory.values() if r.status == "upserted")
@@ -228,7 +228,7 @@ def run_agent_phase(qdrant_url: str, collection: str, concurrency: int,
         }
         with tempfile.TemporaryFile(mode="w+") as log:
             agent = subprocess.Popen(
-                [sys.executable, "-m", "uvicorn", "mainframe_rag.agent.app:app",
+                [sys.executable, "-m", "uvicorn", "rosetta.agent.app:app",
                  "--host", "127.0.0.1", "--port", "0", "--log-level", "info"],
                 env=env, stdout=log, stderr=log,
             )

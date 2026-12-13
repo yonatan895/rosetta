@@ -19,10 +19,10 @@ from typing import Any
 
 import pytest
 
-from mainframe_rag.agent.answer import VERIFICATION_STATES
-from mainframe_rag.eval import keypoints as kp
-from mainframe_rag.eval.judging import JudgeError
-from mainframe_rag.eval.release_kit import DEFAULT_PRIVATE_DIR as RELEASE_DIR
+from rosetta.agent.answer import VERIFICATION_STATES
+from rosetta.eval import keypoints as kp
+from rosetta.eval.judging import JudgeError
+from rosetta.eval.release_kit import DEFAULT_PRIVATE_DIR as RELEASE_DIR
 
 KEY = "sk-sentinel-judge-key-0123"
 FENCE = chr(96) * 3
@@ -530,7 +530,7 @@ def test_the_graded_text_is_the_body_plus_the_extracted_script(tmp_path, judge):
 
 
 def test_importing_the_grader_does_not_load_onnxruntime():
-    code = "import sys, mainframe_rag.eval.keypoints; print('onnxruntime' in sys.modules)"
+    code = "import sys, rosetta.eval.keypoints; print('onnxruntime' in sys.modules)"
     env = {**os.environ, "ORT_DISABLE_TELEMETRY": "1"}
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
     assert out.stdout.strip() == "False"
@@ -573,13 +573,13 @@ def test_compare_refuses_another_or_a_missing_grading_or_prompt_identity(tmp_pat
 # kp.IDENTITY_SOURCES): records graded before the edit no longer compare with records graded
 # after it. Update a pin only deliberately, after checking the edit; when the graded text or a
 # rule changes meaning, also bump kp.GRADING_RULE_VERSION.
-GRADING_SHA256_PIN = "9104ee7271660ffbdd2d99a9b0d05d69a90d9790e281cb5176c788b961b58fa4"
-PROMPT_SHA256_PIN = "938898e93df8ed4aa68f9ff49d91b339a82effcaf6f851e2615c4eb57c55bae2"
+GRADING_SHA256_PIN = "98ab64fdb7d1512051346fdc2eec6778020870aaa38dc3d0ad8d9189656c1d23"
+PROMPT_SHA256_PIN = "9e0ae283858d64202db7c04aa66e506bf9f57a09a41100ba27cbac462c67742a"
 
 
 def test_identity_sources_are_the_grader_and_the_module_holding_the_shared_text_rules():
     assert [p.name for p in kp.IDENTITY_SOURCES] == ["keypoints.py", "judging.py"]
-    assert kp.gold_text.__module__ == "mainframe_rag.eval.judging"
+    assert kp.gold_text.__module__ == "rosetta.eval.judging"
 
 
 def test_grading_identity_changes_only_deliberately():

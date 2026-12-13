@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive CLI query tool and demo viewer for Mainframe RAG.
+"""Interactive CLI query tool and demo viewer for Rosetta.
 
 Allows interactive query debugging, filtering, timing breakdown inspection,
 and exporting results to terminal tables, JSON, or self-contained HTML.
@@ -31,13 +31,13 @@ from opentelemetry import trace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from mainframe_rag.agent.answer import ParsedAnswer, PromptBudgetExceeded
-from mainframe_rag.agent.tokenizer import build_tokenizer
-from mainframe_rag.config import Settings, bearer_auth_headers, load_settings
-from mainframe_rag.ingest.embed import build_embedder
-from mainframe_rag.retrieve.query import SearchHit
-from mainframe_rag.retrieve.query import search as retrieve_search
-from mainframe_rag.tracing import (
+from rosetta.agent.answer import ParsedAnswer, PromptBudgetExceeded
+from rosetta.agent.tokenizer import build_tokenizer
+from rosetta.config import Settings, bearer_auth_headers, load_settings
+from rosetta.ingest.embed import build_embedder
+from rosetta.retrieve.query import SearchHit
+from rosetta.retrieve.query import search as retrieve_search
+from rosetta.tracing import (
     flush_tracing,
     setup_tracing,
     shutdown_tracing,
@@ -45,7 +45,7 @@ from mainframe_rag.tracing import (
     trace_enabled,
 )
 
-tracer: trace.Tracer = trace.get_tracer("mainframe-rag")
+tracer: trace.Tracer = trace.get_tracer("rosetta")
 
 
 def _format_text_hit(rank: int, hit: SearchHit) -> str:
@@ -167,7 +167,7 @@ def _render_html(
 <body>
   <div class="container">
     <div class="header">
-      <h1>{'Query Inspection Demo' if parsed is None else 'Mainframe RAG Answer'}</h1>
+      <h1>{'Query Inspection Demo' if parsed is None else 'Rosetta Answer'}</h1>
       <h2>"{html.escape(query)}"</h2>
       <span class="meta-tag">Kind: <strong>{html.escape(kind.upper())}</strong></span>
       <span class="meta-tag">{'Hits' if parsed is None else 'Excerpts'}: {len(hits)}</span>
@@ -509,7 +509,7 @@ def execute_query(
         timeout=settings.qdrant_timeout_s,
     )
     embedder = build_embedder(settings)
-    from mainframe_rag.retrieve.rerank import build_reranker
+    from rosetta.retrieve.rerank import build_reranker
 
     reranker = build_reranker(settings)
     target_coll = collection or settings.qdrant_collection
@@ -550,7 +550,7 @@ def execute_answer(
     collection: str | None = None,
     settings: Settings | None = None,
 ) -> tuple[ParsedAnswer, list[SearchHit], str, dict[str, int]]:
-    from mainframe_rag.agent.answer import (
+    from rosetta.agent.answer import (
         HttpxLLMClient,
         ParsedAnswer,
         as_chat_result,
@@ -688,7 +688,7 @@ def repl_loop(
     settings: Settings | None = None,
 ) -> None:
     print("============================================================")
-    print(" MAINFRAME RAG: INTERACTIVE REPL")
+    print(" ROSETTA: INTERACTIVE REPL")
     print(f" Mode: {'[ANSWER - Reasoning LLM + Citations]' if answer_mode else '[SEARCH - Retrieval Chunks & Scores]'}")
     print(" Commands:")
     print("   :mode       Toggle between SEARCH and ANSWER modes")

@@ -18,11 +18,11 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from mainframe_rag.agent import app as app_mod
-from mainframe_rag.agent.answer import PromptBudgetExceeded, TruncatedStreamError
-from mainframe_rag.agent.app import AnswerRequest
-from mainframe_rag.agent.tokenizer import FallbackTokenizer
-from mainframe_rag.ports import ChatResult, TokenUsage
+from rosetta.agent import app as app_mod
+from rosetta.agent.answer import PromptBudgetExceeded, TruncatedStreamError
+from rosetta.agent.app import AnswerRequest
+from rosetta.agent.tokenizer import FallbackTokenizer
+from rosetta.ports import ChatResult, TokenUsage
 from tests.test_stream_truncation import _chat_request, _client, _scope, _search_stub
 
 GOLDEN_PATH = Path(__file__).parent / "data" / "answer_chat_orchestration.json"

@@ -78,11 +78,18 @@ publication prewalk; `walk.py` is unchanged) enforces three rules:
   because its directory has no search permission) makes the walk partial and
   fails closed with `UnreadableSubtreeError` (code `corpus_subtree_unreadable`);
   no alias can be published over it.
-- A single unreadable file (open/read `OSError`) is not fatal: it gets a fixed
-  `error` inventory record (`error_type` `UnreadableFile`, fixed message, empty
-  sha), the other files are planned, and the run exits nonzero (see §9).
-  A corpus whose only PDFs are unreadable gets the same per-file records and
-  exits nonzero without staging or publishing anything.
+- An unreadable file (open/read `OSError`) stops a publish run before staging:
+  the run logs one fixed `error` line per such file (`path`, `error_type`
+  `UnreadableFile`) and exits nonzero, and writes nothing: no inventory record,
+  publish state, staging collection or embedding request. A build of the readable
+  part could never publish, and its recorded inputs would refuse the run after the
+  file is fixed; an inventory record would supersede a published file's approved
+  record. Make the file readable, or remove it (with `--retire-doc` when it was
+  published), and run again (§9). A dry run writes a fixed `error` inventory record
+  per such file (fixed message, empty sha), still plans the readable files and exits
+  nonzero. A file that turns unreadable after the publish scan gets the same record
+  in planning, and that run continues and does not publish, as for any other failed
+  document.
 - **Parse-time re-check (TOCTOU).** The scan confines a path once. The worker
   re-checks that it still resolves inside the corpus root, then copies the file
   once into a private 0700 directory, hashing the same bytes while copying
@@ -92,7 +99,7 @@ publication prewalk; `walk.py` is unchanged) enforces three rules:
   equals the walk digest; otherwise the record is a fixed `error`
   (`WalkedFileMovedError`, `WalkedFileChangedError`). The inventory keeps the
   original path.
-- **Private copy location.** Each call makes its `mfr-parse-*`
+- **Private copy location.** Each call makes its `rosetta-parse-*`
   directory (0700) under `ingest_parse_tmp_dir` (`INGEST_PARSE_TMP_DIR`),
   created 0700 if missing; empty (the default) means the default temp dir, so
   local and CLI runs need no setting. The ingest Job sets `/work/parse-tmp`,
@@ -542,7 +549,7 @@ as written), underlined headings (stored as text), cite-field checks on the
 title and headings (serving cleans a stored title and heading for the cite,
 as it does a PDF's metadata: `retrieve.query.clean_cite_field`), and lines
 that look like literal credentials. Ingest does not look for credentials in
-any document; `python -m mainframe_rag.tools.text_check plan` reports their
+any document; `python -m rosetta.tools.text_check plan` reports their
 line numbers with the converter's pattern before a file is placed
 ([adding documents](install_and_ops.md#adding-documents)).
 
@@ -1516,7 +1523,8 @@ thread pool.
    crash landed between swap and cleanup, so the rerun finalizes through
    the read-only steady-state path instead of rebuilding). Changed inputs
    address a new build, and a record for different inputs fails closed
-   (remove it explicitly to abandon the recorded build). A derived name
+   (remove it explicitly to abandon the recorded build; the abandoned staging
+   collection stays, listed as `NOT_MANAGED` by `generations.sh list`). A derived name
    equal to the live physical means "already published"
   (read-only re-verify, no clone, no swap — plus the representation
   read-only check for record-only drift and for a pending same-contract
@@ -1925,7 +1933,7 @@ thread pool.
   retained control collection, and every control collection that holds a
   retirement tombstone, is never deleted.
 - <a id="retained-generations"></a>**Retained generations and their snapshots:**
-  `python -m mainframe_rag.ingest.generations list [--progress <inventory>]
+  `python -m rosetta.ingest.generations list [--progress <inventory>]
   [--format json]` is read-only and lock-free, a point-in-time view. Per
   build of the configured alias it prints the data/control pair, build id,
   aliases, phase (`live`, `retained`, `sealed`, `inconsistent`,
@@ -1986,7 +1994,7 @@ thread pool.
   ingest inventory on the ingest work volume. The Job is the ingest Job's
   shape, so `list` also runs with the writer key although it only reads.
 - <a id="data-disposal"></a>**Data disposal of a superseded build:**
-  `python -m mainframe_rag.ingest.generations dispose --progress <inventory>
+  `python -m rosetta.ingest.generations dispose --progress <inventory>
   --build-id <uuid>` removes one build's data unit: its data collection, its
   data build alias and every snapshot of that collection on every peer. Its
   `__completions` control collection (markers, manifest, receipt, catalog
@@ -2324,7 +2332,13 @@ readiness, retrieval, answer/chat/console, recovery tools and evaluation.
   degraded, recovering, unverifiable and unservable all refuse with the
   alias untouched while the old generation keeps serving. Zero observations
   never certify (RF>1 without peer endpoints fails closed); the explicit
-  1/1/1 profile judges its single copy through its one endpoint. Moving
+  1/1/1 profile judges its single copy through its one endpoint. Because
+  that refusal would come only after the whole build, a real run checks the
+  same condition first (`run_ingest.placement_lacks_peer_endpoints`: an
+  explicit policy other than 1/1/1 and no endpoint in `QDRANT_PEER_URLS`)
+  and refuses before the corpus walk, any lock, parse, embedding request or
+  Qdrant call, with a fixed message naming the key; nothing is written. A
+  dry run publishes nothing and is not refused. Moving
   replicas to repair an under-replicated candidate remains the
   snapshot-gated migration slice, never automatic.
   Update staging preparation copies through the points API and is not

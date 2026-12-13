@@ -1,0 +1,81 @@
+{{- /*
+Rendered whenever Open WebUI is, regardless of networkPolicy.enabled: this
+policy, not the offline settings, is the front end's zero-egress control
+(ADR-0007 R2/R3). Needs an enforcing CNI.
+*/ -}}
+{{- if include "rosetta.openwebuiEnabled" . }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rag-openwebui
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: rag-openwebui
+spec:
+  podSelector:
+    matchLabels:
+      app: rag-openwebui
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              network.openshift.io/policy-group: ingress
+      ports:
+        - protocol: TCP
+          port: 8443
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: rag-agent
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: [openshift-dns, kube-system]
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+        - protocol: UDP
+          port: 5353
+        - protocol: TCP
+          port: 5353
+    - to:
+        {{- range .Values.openwebui.idpEgress.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.openwebui.idpEgress.port }}
+    {{- $teamGateways := include "rosetta.teamGateways" . | fromJsonArray }}
+    {{- if $teamGateways }}
+    # Team tools (ADR-0010 R2 amendment): the gateway Services and LiteLLM.
+    {{- range $g := $teamGateways }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: {{ printf "rag-%s-gateway" $g.name }}
+      ports:
+        - protocol: TCP
+          port: 8080
+    {{- end }}
+    - to:
+        {{- range .Values.teamTools.model.egress.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.teamTools.model.egress.port | int }}
+    {{- end }}
+{{- end }}

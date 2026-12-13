@@ -150,7 +150,7 @@ case "$*" in
     n=$(cat "$OWUI_MOUNT_READS" 2>/dev/null || echo 0); n=$((n + 1))
     [ -z "${{OWUI_MOUNT_READS:-}}" ] || echo "$n" > "$OWUI_MOUNT_READS"
     [ "${{OWUI_MOUNT_EXEC_FAIL:-}}" != 1 ] || {{ echo 'Error from server (Forbidden): pods "rag-openwebui-0" is forbidden: User "site-user" cannot create resource "pods/exec" in API group "" in the namespace "ns"' >&2; exit 1; }}
-    dir="$PWD/charts/mainframe-rag/files/openwebui"
+    dir="$PWD/charts/rosetta/files/openwebui"
     [ "$n" -gt "${{OWUI_MOUNT_STALE:-0}}" ] || dir="$OWUI_MOUNT_STALE_DIR"
     while [ "$1" != "--" ]; do shift; done; shift
     [ "$1 $2 $3" = "python3 -I -c" ] || {{ echo "unexpected mount check: $*" >&2; exit 1; }}
@@ -421,9 +421,9 @@ def test_pull_secret_bad_name_fails_closed(tree):
 def _stub_with_qdrant_key(tree, key_line):
     """Mutate the real chart's QDRANT_API_KEY data key."""
     tmp_path, _ = tree
-    stub = (tmp_path / "charts/mainframe-rag/templates/_agent-env.tpl").read_text()
+    stub = (tmp_path / "charts/rosetta/templates/_agent-env.tpl").read_text()
     assert "key: read-only-api-key" in stub
-    (tmp_path / "charts/mainframe-rag/templates/_agent-env.tpl").write_text(
+    (tmp_path / "charts/rosetta/templates/_agent-env.tpl").write_text(
         stub.replace("key: read-only-api-key", key_line)
     )
 
@@ -444,13 +444,13 @@ def test_agent_qdrant_write_key_fails_closed(tree):
 
 ROLE_REFS = {
     "qdrant": "reg.internal/qdrant/qdrant:v1.19.2-unprivileged",
-    "agent": f"reg.internal/qdrant-pdf-rag-agent:{IMAGE_SHA}",
+    "agent": f"reg.internal/rosetta-agent:{IMAGE_SHA}",
     "openobserve": "reg.internal/openobserve/openobserve:v1.1.2",
     "otelcol": "reg.internal/otel/opentelemetry-collector-contrib:0.160.0",
 }
 ROLE_REPOS = {
     "qdrant": "reg.internal/qdrant/qdrant",
-    "agent": "reg.internal/qdrant-pdf-rag-agent",
+    "agent": "reg.internal/rosetta-agent",
     "openobserve": "reg.internal/openobserve/openobserve",
     "otelcol": "reg.internal/otel/opentelemetry-collector-contrib",
 }
@@ -744,7 +744,7 @@ def test_rendered_manifest_substituted_and_written(tree):
     assert r.returncode == 0, r.stderr
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     # Identical default runs share a render; every field oracle stays explicit.
-    assert "reg.internal/qdrant-pdf-rag-agent" in rendered
+    assert "reg.internal/rosetta-agent" in rendered
     assert re.search(r"(?m)^\s*- name: EMBED_MODEL_REVISION$", rendered)
     assert rendered_env(rendered, "agent")["EMBED_MODEL_REVISION"] == "rev-1"
     assert_no_placeholders(rendered)
@@ -1181,10 +1181,10 @@ def test_legacy_cleanup_waits_for_successful_rollouts(tree):
 def test_shared_gateway_aliases_and_secret_reach_requests(tree):
     import httpx2
 
-    from mainframe_rag.agent.answer import HttpxLLMClient
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.embed import VllmEmbedder
-    from mainframe_rag.ports import ChatMessage
+    from rosetta.agent.answer import HttpxLLMClient
+    from rosetta.config import Settings
+    from rosetta.ingest.embed import VllmEmbedder
+    from rosetta.ports import ChatMessage
     from tests.helpers_airgap import rendered_container
 
     extras = [
@@ -1375,7 +1375,7 @@ def _owui_route(*, host=OWUI_HOST, **kw):
 def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE):
     root = tree[0]
     set_openwebui_pin(root, GOOD_PIN)
-    pipe = root / "charts" / "mainframe-rag" / "files" / "openwebui" / "docs_pipe.py"
+    pipe = root / "charts" / "rosetta" / "files" / "openwebui" / "docs_pipe.py"
     pipe.write_text(pipe_text)
     env = [*OWUI_ENV, ("OWUI_ROUTE_LIVE_FILE", live or _write_json(tree, "owui-route.json", _owui_route())),
            ("OWUI_EXEC_STDIN", str(root / "exec-stdin.txt"))]
@@ -1401,7 +1401,7 @@ def test_openwebui_enabled_deploy_renders_verifies_and_installs_the_pipe(tree):
     # The installer runs with the repository Pipe hash; the key reaches it on
     # stdin only, never argv or output.
     sha = hashlib.sha256(OWUI_PIPE.encode()).hexdigest()
-    assert f"python3\n/opt/mainframe-rag/openwebui/provision_pipe.py\n{sha}" in log
+    assert f"python3\n/opt/rosetta/openwebui/provision_pipe.py\n{sha}" in log
     assert (tree[0] / "exec-stdin.txt").read_text() == OWUI_ADMIN_KEY
     assert OWUI_ADMIN_KEY not in log and OWUI_ADMIN_KEY not in r.stdout + r.stderr
     assert "docs Pipe installed" in r.stdout
@@ -1421,7 +1421,7 @@ def test_openwebui_domain_qualified_roles_reach_the_pod_verbatim(tree, source):
 
     root, log = tree
     set_openwebui_pin(root, GOOD_PIN)
-    (root / "charts/mainframe-rag/files/openwebui/docs_pipe.py").write_text(OWUI_PIPE)
+    (root / "charts/rosetta/files/openwebui/docs_pipe.py").write_text(OWUI_PIPE)
     base = [(k, v) for k, v in OWUI_ENV if k not in QUALIFIED_ROLES]
     base += [("OWUI_ROUTE_LIVE_FILE", _write_json(tree, "owui-route.json", _owui_route())),
              ("OWUI_EXEC_STDIN", str(root / "exec-stdin.txt")),
@@ -1516,9 +1516,9 @@ def _stale_mount(tree, *, stale_reads, wait="9", poll="1", stale_file="docs_pipe
     root = tree[0]
     stale = root / "stale-mount"
     stale.mkdir()
-    (root / "charts/mainframe-rag/files/openwebui/docs_pipe.py").write_text(OWUI_PIPE)
+    (root / "charts/rosetta/files/openwebui/docs_pipe.py").write_text(OWUI_PIPE)
     for name in MOUNTED_FILES:
-        shutil.copy(root / "charts/mainframe-rag/files/openwebui" / name, stale)
+        shutil.copy(root / "charts/rosetta/files/openwebui" / name, stale)
     with (stale / stale_file).open("a") as f:
         f.write("# old release\n")
     return (("OWUI_MOUNT_STALE_DIR", str(stale)), ("OWUI_MOUNT_STALE", str(stale_reads)),
@@ -1541,7 +1541,7 @@ def test_openwebui_pipe_install_waits_for_the_mount_to_catch_up(tree):
     assert "waiting for the Open WebUI pod to see the new docs Pipe" in r.stdout
     assert "docs Pipe installed" in r.stdout
     log = _helm_log(tree)
-    assert log.index("/opt/mainframe-rag/openwebui/provision_pipe.py") > log.rindex("exec\ndeploy/rag-openwebui")
+    assert log.index("/opt/rosetta/openwebui/provision_pipe.py") > log.rindex("exec\ndeploy/rag-openwebui")
 
 
 @pytest.mark.parametrize("stale_file", MOUNTED_FILES)
@@ -1554,8 +1554,8 @@ def test_openwebui_pipe_mount_that_never_catches_up_fails_without_installing(tre
     assert ("the Open WebUI pod still mounts docs Pipe or shared-prompt files that differ from "
             "this release after 2 s; nothing was installed. Wait a minute, then re-run airgap:deploy") in r.stderr
     assert _mount_reads(tree) >= 2
-    assert "/opt/mainframe-rag/openwebui/provision_pipe.py" not in _helm_log(tree)
-    assert "/opt/mainframe-rag/openwebui/provision_prompts.py" not in _helm_log(tree)
+    assert "/opt/rosetta/openwebui/provision_pipe.py" not in _helm_log(tree)
+    assert "/opt/rosetta/openwebui/provision_prompts.py" not in _helm_log(tree)
     assert "docs Pipe installed" not in r.stdout
 
 
@@ -1568,8 +1568,8 @@ def test_openwebui_prompt_only_change_waits_for_the_mount_before_the_prompt_inst
     assert "waiting for the Open WebUI pod to see the new docs Pipe" in r.stdout
     assert "shared prompts converged" in r.stdout
     log = _helm_log(tree)
-    assert log.count("/opt/mainframe-rag/openwebui/provision_prompts.py") == 1
-    assert log.index("/opt/mainframe-rag/openwebui/provision_prompts.py") > log.rindex("exec\ndeploy/rag-openwebui")
+    assert log.count("/opt/rosetta/openwebui/provision_prompts.py") == 1
+    assert log.index("/opt/rosetta/openwebui/provision_prompts.py") > log.rindex("exec\ndeploy/rag-openwebui")
 
 
 def test_openwebui_pipe_mount_that_cannot_be_read_says_so_with_kubectl_s_error(tree):
@@ -1582,7 +1582,7 @@ def test_openwebui_pipe_mount_that_cannot_be_read_says_so_with_kubectl_s_error(t
             "was installed. Fix what kubectl reports, then re-run airgap:deploy. kubectl: Error from "
             'server (Forbidden): pods "rag-openwebui-0" is forbidden') in r.stderr
     assert "differs from this release" not in r.stderr
-    assert "/opt/mainframe-rag/openwebui/provision_pipe.py" not in _helm_log(tree)
+    assert "/opt/rosetta/openwebui/provision_pipe.py" not in _helm_log(tree)
     assert OWUI_ADMIN_KEY not in r.stdout + r.stderr
 
 
@@ -1605,15 +1605,15 @@ def test_openwebui_deploy_converges_the_shared_prompts_after_the_pipe(tree):
     of itself in argv and the admin key on stdin only, after the Pipe."""
     import hashlib
 
-    files = tree[0] / "charts" / "mainframe-rag" / "files" / "openwebui"
+    files = tree[0] / "charts" / "rosetta" / "files" / "openwebui"
     r = _owui_deploy(tree, ("OWUI_PROMPTS_EXEC_STDIN", str(tree[0] / "prompts-stdin.txt")))
     assert r.returncode == 0, r.stderr
     shas = [hashlib.sha256((files / name).read_bytes()).hexdigest()
             for name in ("prompts.json", "provision_prompts.py")]
     log = _helm_log(tree)
-    call = f"python3\n/opt/mainframe-rag/openwebui/provision_prompts.py\n{shas[0]}\n{shas[1]}"
+    call = f"python3\n/opt/rosetta/openwebui/provision_prompts.py\n{shas[0]}\n{shas[1]}"
     assert call in log
-    assert log.index(call) > log.index("/opt/mainframe-rag/openwebui/provision_pipe.py")
+    assert log.index(call) > log.index("/opt/rosetta/openwebui/provision_pipe.py")
     assert (tree[0] / "prompts-stdin.txt").read_text() == OWUI_ADMIN_KEY
     assert OWUI_ADMIN_KEY not in log and OWUI_ADMIN_KEY not in r.stdout + r.stderr
     assert "shared prompts converged" in r.stdout
@@ -1760,7 +1760,7 @@ def test_release_renders_first_party_images_by_verified_digest(tree):
     digests = _release(tree)
     result = _run(tree)
     assert result.returncode == 0, result.stderr
-    values = (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    values = (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
     assert f'digest: "{digests["agent"]}"' in values
     # Chart values carry repository and tag only; the digests are enforced at
     # pack/load and by the registry and running-pod checks.
@@ -1768,8 +1768,8 @@ def test_release_renders_first_party_images_by_verified_digest(tree):
     assert 'tag: "v1.1.2"' in values
     assert digests["openobserve"] not in values and digests["otelcol"] not in values
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    assert f"image: reg.internal/qdrant-pdf-rag-agent@{digests['agent']}" in rendered
-    assert f"reg.internal/qdrant-pdf-rag-agent:{IMAGE_SHA}" not in rendered
+    assert f"image: reg.internal/rosetta-agent@{digests['agent']}" in rendered
+    assert f"reg.internal/rosetta-agent:{IMAGE_SHA}" not in rendered
     assert "running images match the verified registry digests" in result.stdout
     # The vendored Qdrant chart cannot render a digest: its tag stays, the pods are compared.
     assert "image.tag=v1.19.2" in _helm_log(tree)
@@ -1833,7 +1833,7 @@ def test_release_deploy_of_a_gap_release_uses_the_gap_anchor_only(tree):
 # A gap bundle deploys only as a declared rehearsal (judged by rehearse-check before any
 # cluster call) or a promotion naming its release identity. tree/installed is the live workspace.
 
-REH_NS, LIVE_NS = "mfr-reh", "mfr-prod"
+REH_NS, LIVE_NS = "rosetta-reh", "rosetta-prod"
 REH_CTX, LIVE_CTX = "rehearsal-ctx", "live-ctx"
 _FIXED_A, _FIXED_C = "sha256:" + "a" * 64, "sha256:" + "c" * 64
 _REH_ENV = f"NAMESPACE='{REH_NS}'\nINTERNAL_REGISTRY='reg.internal'\n"
@@ -2137,7 +2137,7 @@ def test_a_promotion_marker_that_does_not_hold_is_refused_before_any_cluster_wri
         tree[0].rename(moved)
         _copy_workspace(moved, tree[0])
     elif case == "edited-namespace":
-        marker.write_text(text.replace("namespace: ns\n", "namespace: mfr-prod\n"))
+        marker.write_text(text.replace("namespace: ns\n", "namespace: rosetta-prod\n"))
     elif case == "edited-registry":
         marker.write_text(text.replace("internal_registry: reg.internal\n", "internal_registry: reg.live\n"))
     elif case == "extra-line":
@@ -2153,7 +2153,7 @@ def test_a_promotion_marker_that_does_not_hold_is_refused_before_any_cluster_wri
         marker.unlink()
         marker.symlink_to(elsewhere)
     elif case == "namespace-override":
-        extra = (("NAMESPACE", "mfr-other"),)
+        extra = (("NAMESPACE", "rosetta-other"),)
     refused = _undeclared(run_tree, *extra)
     _refused_before_any_cluster_write(run_tree, refused, _marker_refused(field))
     assert refused.stderr.count("FAIL:") == 1
@@ -2418,14 +2418,14 @@ def test_dry_run_is_tag_only_and_reads_no_registry(tree):
     assert result.returncode == 0, result.stderr
     assert "not release-verified" in result.stderr
     assert "skopeo" not in _helm_log(tree)
-    values = (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    values = (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
     assert "digest" not in values
 
 
 def test_digest_from_caller_environment_is_never_rendered(tree):
     result = _run(tree, ("AIRGAP_DRYRUN", "1"), ("IMAGE_DIGEST_AGENT", "sha256:" + "1" * 64))
     assert result.returncode == 0, result.stderr
-    assert "digest" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    assert "digest" not in (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
 
 
 def test_release_identity_ignores_unrelated_retained_jobs(tree):
@@ -2564,7 +2564,7 @@ def test_feedback_is_off_by_default_and_the_deploy_is_unchanged(tree):
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "rag-feedback" not in rendered and "FEEDBACK" not in rendered
     assert "rag-feedback" not in _helm_log(tree)
-    assert "rag-feedback" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    assert "rag-feedback" not in (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
 
 
 def test_feedback_enabled_renders_checks_the_secret_key_and_waits_for_the_statefulset(tree):
@@ -2573,7 +2573,7 @@ def test_feedback_enabled_renders_checks_the_secret_key_and_waits_for_the_statef
     assert r.returncode == 0, r.stderr
     assert "==> Feedback service on: StatefulSet rag-feedback (1 replica)" in r.stdout
     assert "token from Secret fb-secret (key service-token)" in r.stdout
-    values = (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    values = (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
     assert 'secretName: "fb-secret"' in values and "retentionDays: 90" in values
     assert 'storageSize: "20Gi"' in values
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
@@ -2698,10 +2698,10 @@ def test_release_path_verifies_the_feedback_pod_against_the_agent_digest(tree):
     r = _run(tree, *FEEDBACK_ENV)
     assert r.returncode == 0, r.stderr
     assert "running images match the verified registry digests (4 roles)" in r.stdout
-    values = (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    values = (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
     assert f'digest: "{digests["agent"]}"' in values
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    assert rendered.count(f"image: reg.internal/qdrant-pdf-rag-agent@{digests['agent']}") == 2
+    assert rendered.count(f"image: reg.internal/rosetta-agent@{digests['agent']}") == 2
 
 
 @pytest.mark.parametrize("problem", ["wrong-digest", "missing-pod"])
@@ -2822,9 +2822,9 @@ def _layout_env(qdrant, *extra):
 def _bound_alias(qdrant, *, bound=True, rules=None, manifest=True, gen="mainframe_manuals__gen1"):
     """A published generation as ingest leaves it: the publication record and the representation
     manifest (built under `rules`, by default this checkout's) in its completions collection."""
-    from mainframe_rag.ingest.publish import publication_metadata_point_id
-    from mainframe_rag.ingest.representation import manifest_point_id
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.publish import publication_metadata_point_id
+    from rosetta.ingest.representation import manifest_point_id
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     qdrant.add_collection(gen, [{"id": 1, "vector": {"dense": [0.0] * 4}}])
     payload = {"record_type": "publication-metadata", "target_collection": gen + "__completions"}
@@ -2898,8 +2898,8 @@ def _kept_generation(qdrant, gen, build_id, *, served=True):
     """A generation this checkout published under the alias and then left (going back): its
     publication record with a build identity, its manifest under this checkout's rules, and,
     when it served, the two build aliases its switch created."""
-    from mainframe_rag.ingest.build import build_aliases
-    from mainframe_rag.ingest.publish import publication_metadata_point_id
+    from rosetta.ingest.build import build_aliases
+    from rosetta.ingest.publish import publication_metadata_point_id
 
     live = qdrant.aliases["mainframe_manuals"]
     _bound_alias(qdrant, gen=gen)
@@ -3005,8 +3005,8 @@ def test_without_a_served_generation_of_these_rules_the_refusal_names_the_re_emb
         _bound_alias(qdrant, rules="fedcba9876543210", gen="mainframe_manuals__genC")
         qdrant.aliases["mainframe_manuals"] = "mainframe_manuals__genA"
         record = qdrant.collections["mainframe_manuals__genC__completions"]["points"]
-        from mainframe_rag.ingest.build import build_aliases
-        from mainframe_rag.ingest.publish import publication_metadata_point_id
+        from rosetta.ingest.build import build_aliases
+        from rosetta.ingest.publish import publication_metadata_point_id
 
         build_id = "0d6c7a1e-5b2f-4e3a-8c9d-7e6f5a4b3c2d"
         record[publication_metadata_point_id("mainframe_manuals__genC__completions")]["payload"]["build_id"] = build_id
@@ -3045,7 +3045,7 @@ def test_a_generation_without_a_readable_manifest_refuses(tree, qdrant):
 def test_the_bastion_rules_version_is_the_packages(tree):
     """The preflight (preflight.sh, after common.sh) computes this checkout's rules version with
     the package's own rule."""
-    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from rosetta.ingest.rules_version import extraction_rules_version
 
     tmp_path, _ = tree
     probe = tmp_path / "scripts" / "airgap" / "rules-probe.sh"
@@ -3058,7 +3058,7 @@ def test_the_bastion_rules_version_is_the_packages(tree):
 
 def test_the_launcher_wait_bound_is_the_ingest_jobs_deadline():
     text = (REPO / "scripts" / "airgap" / "common.sh").read_text()
-    job = (REPO / "charts" / "mainframe-rag" / "templates" / "ingest-job.yaml").read_text()
+    job = (REPO / "charts" / "rosetta" / "templates" / "ingest-job.yaml").read_text()
     deadline = re.search(r"^INGEST_JOB_DEADLINE_S=(\d+)$", text, re.MULTILINE).group(1)
     assert re.search(rf"^\s*activeDeadlineSeconds: {deadline}$", job, re.MULTILINE)
 
@@ -3269,7 +3269,7 @@ def test_agent_sizing_keys_reach_only_the_agent_container(tree):
     r = _run(tree, *route)
     assert r.returncode == 0, r.stderr
     default_text = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    chart = yaml.safe_load((REPO / "charts/mainframe-rag/values.yaml").read_text())["resources"]["agent"]
+    chart = yaml.safe_load((REPO / "charts/rosetta/values.yaml").read_text())["resources"]["agent"]
     assert rendered_container(default_text, "agent")["resources"] == chart
     default_docs = _rendered_docs(tree)
     agent_deployment = next(d for d in default_docs if d.get("kind") == "Deployment"
@@ -3582,7 +3582,7 @@ def test_splunk_gateway_is_off_by_default_and_the_deploy_is_unchanged(tree):
     assert r.returncode == 0, r.stderr
     assert "==> Splunk gateway off (SPLUNK_GATEWAY_ENABLED=false)" in r.stdout
     assert "rag-splunk-gateway" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    assert "teamTools" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    assert "teamTools" not in (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
     log = _helm_log(tree)
     assert "rag-splunk-gateway" not in log and "splunk" not in log
 
@@ -3616,8 +3616,8 @@ def test_a_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(t
     assert "SPLUNK_GATEWAY_ENABLED=false" in r.stderr
     log = _helm_log(tree)
     gateway_wait = log.index("deploy/rag-splunk-gateway\n--timeout=330s")
-    assert log.index("/opt/mainframe-rag/openwebui/provision_pipe.py") < gateway_wait
-    assert log.index("/opt/mainframe-rag/openwebui/provision_prompts.py") < gateway_wait
+    assert log.index("/opt/rosetta/openwebui/provision_pipe.py") < gateway_wait
+    assert log.index("/opt/rosetta/openwebui/provision_prompts.py") < gateway_wait
     _assert_bearer_never_shown(tree, r)
 
 
@@ -3783,7 +3783,7 @@ def _assert_nothing_changed(tree):
     log = _helm_log(tree).split()
     for verb in _MUTATING_VERBS:
         assert verb not in log, verb
-    for name in ("agent-rendered.yaml", "mainframe-rag-release-values.yaml"):
+    for name in ("agent-rendered.yaml", "rosetta-release-values.yaml"):
         assert not (tree[0] / "dist" / name).exists(), name
 
 
@@ -3837,7 +3837,7 @@ def test_a_splunk_deploy_refused_for_an_admin_role_changes_nothing_and_the_next_
     upgrades = _helm_log(tree).split().count("upgrade")
     assert upgrades
     files = {name: (tree[0] / "dist" / name).read_bytes()
-             for name in ("agent-rendered.yaml", "mainframe-rag-release-values.yaml")}
+             for name in ("agent-rendered.yaml", "rosetta-release-values.yaml")}
     refused = _splunk_deploy(tree, **chosen, **_SPLUNK_WIDER_SIGN_IN, SPLUNK_GATEWAY_APPROVED_ROLES="zq-team-leads")
     assert refused.returncode != 0 and _SPLUNK_GUARD_B in refused.stderr
     assert _helm_log(tree).split().count("upgrade") == upgrades
@@ -4023,7 +4023,7 @@ def test_a_gitlab_gateway_that_is_not_ready_fails_after_the_docs_platform_is_com
     assert "GITLAB_GATEWAY_ENABLED=false" in r.stderr
     log = _helm_log(tree)
     gateway_wait = log.index("deploy/rag-gitlab-gateway\n--timeout=330s")
-    assert log.index("/opt/mainframe-rag/openwebui/provision_pipe.py") < gateway_wait
+    assert log.index("/opt/rosetta/openwebui/provision_pipe.py") < gateway_wait
     _assert_bearer_never_shown(tree, r)
 
 
@@ -4122,7 +4122,7 @@ def test_gitlab_bearer_mode_with_the_team_group_fails_before_any_mutation_while_
         for verb in ("upgrade", "install", "create", "new-project", "delete", "apply", "patch", "replace",
                      "annotate", "label", "scale", "rollout", "set"):
             assert verb not in log, verb
-        for name in ("agent-rendered.yaml", "mainframe-rag-release-values.yaml"):
+        for name in ("agent-rendered.yaml", "rosetta-release-values.yaml"):
             assert not (tree[0] / "dist" / name).exists(), name
 
 
@@ -4234,7 +4234,7 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
     renders the bridge with the lane's member, both tools and research mode, and gives the
     agent and Open WebUI the lane's two Pipe Secrets, each by reference. The agent's own
     start-up rules accept the environment the pod is given."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     root, _log = tree
     # The cluster stand-in answers for tool research's Secret under the lane's name for it.
@@ -4295,7 +4295,7 @@ def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):
     assert r.returncode == 0, r.stderr
     assert "==> z/OS reads off (ZOS_READ_ENABLED=false)" in r.stdout
     assert "rag-mcp-ftp" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    assert "zosRead" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    assert "zosRead" not in (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
     log = _helm_log(tree)
     assert "rag-mcp-ftp" not in log and "bridge-token" not in log and "pipe-secret" not in log
 
@@ -4648,7 +4648,7 @@ def test_validate_dry_run_and_deploy_refuse_an_arm_before_any_render(tree):
         assert "Gateway keys" not in result.stdout          # the values mapper never ran
         assert not {"lint", "template"} & set(calls)
         assert "ANSWER_HIT_LIMIT:20" not in result.stdout + result.stderr
-    assert not (tree[0] / "dist" / "mainframe-rag-release-values.yaml").exists()
+    assert not (tree[0] / "dist" / "rosetta-release-values.yaml").exists()
 
 
 def test_validate_live_open_webui_reads_the_service_ca_like_deploy(tree):
@@ -4704,7 +4704,7 @@ def test_tool_research_is_off_by_default_and_the_deploy_says_nothing(tree):
         assert r.returncode == 0, r.stderr
         assert "ool research" not in r.stdout + r.stderr
         rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-        values = (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+        values = (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
         assert "TOOL_RESEARCH" not in rendered and "toolResearch" not in values
         assert "tools-pipe" not in _helm_log(tree) and "tools-audit" not in _helm_log(tree)
         shown.append((r.stdout, r.stderr, rendered, values))
@@ -4726,7 +4726,7 @@ def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tr
     agent = _deployment_env(tree, "rag-agent", "agent")
     assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", "dataset_read")
     assert _deployment_env(tree, "rag-openwebui", "openwebui")["RAG_TOOL_RESEARCH"] == "true"
-    values = yaml.safe_load((tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text())
+    values = yaml.safe_load((tree[0] / "dist" / "rosetta-release-values.yaml").read_text())
     assert values["toolResearch"] == {
         "enabled": True, "tools": ["dataset_read"], "pipeSecret": {"secretName": "tools-pipe"}}
     # The entry's own Secret: key and shape read before the release; both pods reference it,
@@ -4881,7 +4881,7 @@ def test_a_request_deadline_the_agent_would_not_start_with_fails_before_any_muta
             "(ADR-0017 D2, D6), and REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, or set "
             "TOOL_RESEARCH_ENABLED=false") in r.stderr
     assert "upgrade" not in _helm_log(tree)
-    assert not (tree[0] / "dist" / "mainframe-rag-release-values.yaml").exists()
+    assert not (tree[0] / "dist" / "rosetta-release-values.yaml").exists()
     _assert_token_never_shown(tree, r)
     # The next deploy inside the bound is accepted and both pods get the switch.
     r = _zos_deploy(tree, **_TOOLS_ON, REQUEST_DEADLINE_S="253")
@@ -4925,7 +4925,7 @@ def test_the_manuals_search_alone_deploys_with_zos_reads_off_and_the_next_deploy
     assert "zos-" not in flat and "bridge-token" not in flat and "ftp-user" not in flat
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "rag-mcp-ftp" not in rendered and "ZOWE_MCP" not in rendered
-    values = yaml.safe_load((tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text())
+    values = yaml.safe_load((tree[0] / "dist" / "rosetta-release-values.yaml").read_text())
     assert "zosRead" not in values and values["toolResearch"] == {
         "enabled": True, "tools": ["manuals_search"], "pipeSecret": {"secretName": "tools-pipe"},
         "auditKey": {"secretName": "tools-audit", "key": "audit-key"}}
@@ -5039,7 +5039,7 @@ def test_deploy_names_the_site_tunables_that_are_set_and_says_nothing_when_none_
     plain = _run(tree)
     assert plain.returncode == 0, plain.stderr
     assert "tunables" not in (plain.stdout + plain.stderr).lower()
-    assert "tunables" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    assert "tunables" not in (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
     r = _run(tree, *chosen.items())
     assert r.returncode == 0, r.stderr
     shown = "".join(f"==> {line}\n" for line in block)
@@ -5065,7 +5065,7 @@ def test_a_research_stage_budget_the_agent_would_not_start_with_fails_before_any
             "deadline (ADR-0013 D4), and REQUEST_DEADLINE_S stays below 300. Set REQUEST_DEADLINE_S, or set "
             "RESEARCH_MODE_ENABLED=false\n") in r.stderr
     assert "upgrade" not in _helm_log(tree)
-    assert not (tree[0] / "dist" / "mainframe-rag-release-values.yaml").exists()
+    assert not (tree[0] / "dist" / "rosetta-release-values.yaml").exists()
     r = _run(tree, *keys.items(), ("REQUEST_DEADLINE_S", "211"))
     assert r.returncode == 0, r.stderr
     assert "upgrade" in _helm_log(tree)

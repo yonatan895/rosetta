@@ -11,9 +11,9 @@ from types import SimpleNamespace
 import pytest
 from scripts.eval_retrieval import main
 
-from mainframe_rag.config import Settings
-from mainframe_rag.eval.datasets import GoldenEntry
-from mainframe_rag.eval.retrieval import _set, update_baseline
+from rosetta.config import Settings
+from rosetta.eval.datasets import GoldenEntry
+from rosetta.eval.retrieval import _set, update_baseline
 from tests.helpers_eval_local import free_port
 from tests.helpers_eval_local import retrieval_report as _report
 
@@ -165,7 +165,7 @@ def test_main_exit_1_when_query_failures_despite_skip(tmp_path, monkeypatch):
 
 
 def test_load_golden_validates_and_rejects_empty(tmp_path: Path):
-    from mainframe_rag.eval.datasets import load_golden
+    from rosetta.eval.datasets import load_golden
 
     golden_file = tmp_path / "valid_golden.jsonl"
     golden_file.write_text(
@@ -193,9 +193,9 @@ def test_load_golden_validates_and_rejects_empty(tmp_path: Path):
 
 
 def test_gain_and_ndcg_at_k_calculation():
-    from mainframe_rag.eval.datasets import GoldenEntry
-    from mainframe_rag.eval.retrieval import gain, ndcg_at_k
-    from mainframe_rag.retrieve.query import SearchHit
+    from rosetta.eval.datasets import GoldenEntry
+    from rosetta.eval.retrieval import gain, ndcg_at_k
+    from rosetta.retrieve.query import SearchHit
 
     entry = GoldenEntry(
         query="test query",
@@ -456,14 +456,14 @@ def test_cli_scores_actual_rows_before_deciding_gate(tmp_path, monkeypatch):
     import qdrant_client
     import scripts.eval_retrieval as ev
 
-    from mainframe_rag.ingest import embed
-    from mainframe_rag.retrieve import query, rerank
-    from mainframe_rag.retrieve.query import SearchHit
+    from rosetta.ingest import embed
+    from rosetta.retrieve import query, rerank
+    from rosetta.retrieve.query import SearchHit
 
     monkeypatch.setattr(qdrant_client, "QdrantClient", lambda **kw: object())
     monkeypatch.setattr(embed, "build_embedder", lambda settings: object())
-    from mainframe_rag.agent.serving import ServingGeneration
-    from mainframe_rag.eval import retrieval as retrieval_mod
+    from rosetta.agent.serving import ServingGeneration
+    from rosetta.eval import retrieval as retrieval_mod
 
     monkeypatch.setattr(retrieval_mod, "serving_generation",
                         lambda c, s: ServingGeneration(s.qdrant_collection, "compatible"))
@@ -570,7 +570,7 @@ def test_task_holdout_uses_real_cli_pin_validation_and_recovers(tmp_path):
         "spec = importlib.util.spec_from_file_location('actual_eval_cli', sys.argv[1])\n"
         "ev = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(ev)\n"
-        "from mainframe_rag.config import Settings\n"
+        "from rosetta.config import Settings\n"
         "ev.load_settings = lambda: Settings(_env_file=None, qdrant_collection='test-corpus')\n"
         "def measure(entries, settings):\n"
         "    Path('measured.json').write_text(json.dumps({'queries': [e.query for e in entries], 'mode': settings.embed_mode, 'venue': os.environ.get('VENUE')}))\n"
@@ -635,16 +635,16 @@ sys.path.insert(0, sys_path)
 spec = importlib.util.spec_from_file_location('actual_eval_cli', sys.argv[1])
 ev = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ev)
-from mainframe_rag.config import Settings
-from mainframe_rag.ingest import embed, qdrant_io
-from mainframe_rag.retrieve import query, rerank
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.config import Settings
+from rosetta.ingest import embed, qdrant_io
+from rosetta.retrieve import query, rerank
+from rosetta.retrieve.query import SearchHit
 import qdrant_client
 ev.load_settings = lambda: Settings(_env_file=None, qdrant_collection='test-corpus')
 qdrant_client.QdrantClient = lambda **kw: object()
 embed.build_embedder = lambda settings: object()
-from mainframe_rag.agent.serving import ServingGeneration
-from mainframe_rag.eval import retrieval as retrieval_mod
+from rosetta.agent.serving import ServingGeneration
+from rosetta.eval import retrieval as retrieval_mod
 retrieval_mod.serving_generation = lambda c, s: ServingGeneration(s.qdrant_collection, 'compatible')
 rerank.build_reranker = lambda settings: None
 def search(client, embedder, collection, query, **kw):
@@ -802,9 +802,9 @@ def test_retrieval_cli_explicit_paths_and_required_default(retrieval_task_worksp
 
 
 def test_ndcg_at_k_ignores_relevant_hits_ranked_past_k():
-    from mainframe_rag.eval.datasets import GoldenEntry
-    from mainframe_rag.eval.retrieval import ndcg_at_k
-    from mainframe_rag.retrieve.query import SearchHit
+    from rosetta.eval.datasets import GoldenEntry
+    from rosetta.eval.retrieval import ndcg_at_k
+    from rosetta.retrieve.query import SearchHit
 
     def hit(doc_id):
         return SearchHit(chunk_id=doc_id, score=1.0, cite="c", heading="H", text="t",
@@ -817,9 +817,9 @@ def test_ndcg_at_k_ignores_relevant_hits_ranked_past_k():
 
 def test_ndcg_at_k_ideal_gives_every_expected_doc_its_max_gain():
     """Two fully matched expected docs are the ideal (1.0, never >1); any miss ranks below."""
-    from mainframe_rag.eval.datasets import GoldenEntry
-    from mainframe_rag.eval.retrieval import ndcg_at_k
-    from mainframe_rag.retrieve.query import SearchHit
+    from rosetta.eval.datasets import GoldenEntry
+    from rosetta.eval.retrieval import ndcg_at_k
+    from rosetta.retrieve.query import SearchHit
 
     def hit(doc_id: str, heading: str = "Overview", page: str = "5") -> SearchHit:
         return SearchHit(chunk_id=f"{doc_id}-{heading}-{page}", score=1.0, cite="c",
@@ -934,7 +934,7 @@ def test_hand_written_report_bytes_are_unchanged(monkeypatch, tmp_path, capfd):
     main(["--golden", str(golden), "--no-check", "--out", str(out), "--summary", str(summary)])
     streams = capfd.readouterr()
     expected_summary_input["gate"] = {"status": "not_requested", "problems": []}
-    from mainframe_rag.eval.retrieval import summary_markdown
+    from rosetta.eval.retrieval import summary_markdown
 
     assert out.read_text(encoding="utf-8") == json.dumps(expected_summary_input, indent=2, ensure_ascii=False) + "\n"
     expected_md = summary_markdown(expected_summary_input) + "\n\nGate: not_requested (ungated diagnostics are not acceptance).\n"
@@ -943,7 +943,7 @@ def test_hand_written_report_bytes_are_unchanged(monkeypatch, tmp_path, capfd):
 
 
 def test_text_free_report_helper_keeps_ids_scores_counts_only():
-    from mainframe_rag.eval.retrieval import text_free_report
+    from rosetta.eval.retrieval import text_free_report
 
     report = _text_report()
     stripped = text_free_report(report)
@@ -957,7 +957,7 @@ def test_text_free_report_helper_keeps_ids_scores_counts_only():
 
 
 def test_generated_source_match_is_case_and_space_insensitive():
-    from mainframe_rag.eval import datasets as ds
+    from rosetta.eval import datasets as ds
 
     for source in ("generated", "Generated", "GENERATED", " generated "):
         assert ds.has_generated_entries([GoldenEntry(query="q", expected_doc_ids=["A"], source=source)])

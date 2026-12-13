@@ -21,7 +21,7 @@ from hypothesis import assume, given
 from hypothesis import strategies as st
 from jwt.algorithms import RSAAlgorithm
 
-from mainframe_rag.gateways import common, gitlab
+from rosetta.gateways import common, gitlab
 from tests import helpers_redaction_props as props
 
 TEAM_TOKEN = "glpat-TEAMTOKEN0123456789abcdef"
@@ -277,7 +277,7 @@ def test_main_refuses_to_serve_on_a_write_scope_and_never_logs_the_token(
     served: list[object] = []
     monkeypatch.setattr(gitlab, "build_gateway", build)
     monkeypatch.setattr(common, "serve", served.append)
-    monkeypatch.setattr("mainframe_rag.logs.configure_logging", lambda level: None)
+    monkeypatch.setattr("rosetta.logs.configure_logging", lambda level: None)
     with caplog.at_level(logging.INFO, logger="gateway.gitlab"):
         assert gitlab.main([]) == 3
     assert served == []
@@ -1424,7 +1424,7 @@ def test_job_log_default_tail_is_half_the_128_kib_result_cap(tmp_path: Path):
 
 
 def test_other_gateways_keep_the_4096_character_default():
-    from mainframe_rag.gateways import common
+    from rosetta.gateways import common
     assert common.Limits().max_field_chars == 4096
     assert common.Limits().max_result_bytes == 64 * 1024
 
@@ -1482,7 +1482,7 @@ def _probe_fake(**routes: object) -> FakeGitLab:
 
 def _gitlab_probe(tmp_path: Path, fake: FakeGitLab, *, job: str | None = "team/app:41",
                   issue: str | None = "team/app:5", **backend: object) -> dict[str, dict[str, object]]:
-    from mainframe_rag.gateways import gitlab_probe
+    from rosetta.gateways import gitlab_probe
 
     gateway = _bearer_gateway(tmp_path, fake, **{"max_job_log_read_bytes": 1_000_000, **backend})
     allows = gateway.client.backend.allows

@@ -10,8 +10,8 @@ import httpx2
 import pytest
 from pydantic import ValidationError
 
-from mainframe_rag.eval.datasets import GoldenEntry, load_golden
-from mainframe_rag.eval.retrieval import (
+from rosetta.eval.datasets import GoldenEntry, load_golden
+from rosetta.eval.retrieval import (
     _set,
     check_baseline,
     is_relevant_hit,
@@ -20,7 +20,7 @@ from mainframe_rag.eval.retrieval import (
     summarize,
     update_baseline,
 )
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.retrieve.query import SearchHit
 from tests.helpers_eval_local import retrieval_report as _report
 
 
@@ -210,7 +210,7 @@ def _gate_report(**overrides) -> dict:
 
 
 def _empty_scope_reports() -> list[dict]:
-    from mainframe_rag.eval.retrieval import score_entry
+    from rosetta.eval.retrieval import score_entry
 
     rows = ([], [score_entry([], GoldenEntry(query="unknown", expected_behavior="abstain"))])
     return [summarize(r, failures=0, elapsed_s=0, embed_mode="hash", collection="c") for r in rows]
@@ -335,9 +335,9 @@ def test_measurement_preserves_calls_errors_and_next_run(monkeypatch, failure):
 
     import qdrant_client
 
-    from mainframe_rag.eval.retrieval import evaluate
-    from mainframe_rag.ingest import embed
-    from mainframe_rag.retrieve import query, rerank
+    from rosetta.eval.retrieval import evaluate
+    from rosetta.ingest import embed
+    from rosetta.retrieve import query, rerank
 
     settings = SimpleNamespace(qdrant_url="http://unused.invalid", qdrant_api_key=None,
                                qdrant_timeout_s=17, qdrant_collection="original", embed_mode="hash")
@@ -347,8 +347,8 @@ def test_measurement_preserves_calls_errors_and_next_run(monkeypatch, failure):
                         lambda **kwargs: constructors.append(kwargs) or client)
     monkeypatch.setattr(embed, "build_embedder", lambda actual: embedder if actual is settings else None)
     monkeypatch.setattr(rerank, "build_reranker", lambda actual: reranker if actual is settings else None)
-    from mainframe_rag.agent.serving import ServingGeneration
-    from mainframe_rag.eval import retrieval as retrieval_mod
+    from rosetta.agent.serving import ServingGeneration
+    from rosetta.eval import retrieval as retrieval_mod
 
     generations = []
     monkeypatch.setattr(
@@ -388,8 +388,8 @@ def test_measurement_preserves_calls_errors_and_next_run(monkeypatch, failure):
 
 
 def test_retrieval_defaults_resolve_each_normalized_invocation(monkeypatch):
-    from mainframe_rag.config import Settings
-    from mainframe_rag.eval.datasets import default_retrieval_paths
+    from rosetta.config import Settings
+    from rosetta.eval.datasets import default_retrieval_paths
 
     for modes in (("hash", " VLLM "), (" VLLM ", "hash")):
         for mode in modes:
@@ -474,7 +474,7 @@ def test_golden_entry_passage_gold_validation_and_backward_compatibility():
 
 
 def test_readers_refuse_escaped_candidate_rejected_spot_check_and_unreviewed_generated(tmp_path):
-    from mainframe_rag.eval import datasets as ds
+    from rosetta.eval import datasets as ds
 
     escaped = tmp_path / "escaped.jsonl"
     escaped.write_text(
@@ -568,7 +568,7 @@ def test_score_entry_scores_chunk_section_and_doc_levels_and_keeps_plain_rows_un
 
 
 def test_summarize_passage_reports_three_levels_overlap_bands_truncation_and_unoutlined():
-    from mainframe_rag.eval.retrieval import summary_markdown
+    from rosetta.eval.retrieval import summary_markdown
 
     e_low = _adjudicated_entry(
         id="GEN-1", query_class="diagnostic", lexical_overlap=0.15,
@@ -606,9 +606,9 @@ def test_baseline_recording_refuses_generated_rows_even_after_adjudication(tmp_p
     import scripts.gate_l1 as gl
     import scripts.harness as hn
 
-    from mainframe_rag import config as cfg
-    from mainframe_rag.config import Settings
-    from mainframe_rag.eval import datasets as ds
+    from rosetta import config as cfg
+    from rosetta.config import Settings
+    from rosetta.eval import datasets as ds
 
     golden = tmp_path / "adjudicated.jsonl"
     golden.write_text(json.dumps(_adjudicated_entry().model_dump()) + "\n", encoding="utf-8")

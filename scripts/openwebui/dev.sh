@@ -72,7 +72,7 @@ CORPUS_COUNT=${CORPUS_COUNT:-12}
 INGEST=${INGEST:-auto}
 BM25_DIR=${BM25_CACHE_DIR:-$MAIN_REPO/bundles/bm25-weights}
 UNIT=owui-hands-on
-OWUI_IMAGE=${OWUI_IMAGE:-ghcr.io/yonatan895/qdrant-pdf-rag-openwebui:v0.13.4-slim}
+OWUI_IMAGE=${OWUI_IMAGE:-ghcr.io/yonatan895/rosetta-openwebui:v0.13.4-slim}
 DEX_IMAGE=trial.local/dex:v2.46.0-distroless
 NGINX_IMAGE=trial.local/nginx-unprivileged:1.30.6-alpine
 OWUI_URL="https://$OWUI_HOST"
@@ -206,7 +206,7 @@ start_model() {  # start_model ROLE PORT TASK MODEL
 
 agent_src() {
     if [ "$DRYRUN" = 0 ]; then
-        got=$(env PYTHONPATH="$AGENT_SRC/src" "$AGENT_PY" -c 'import mainframe_rag.agent.app as a; print(a.__file__)' 2>"$STATE/logs/agent-import.log") \
+        got=$(env PYTHONPATH="$AGENT_SRC/src" "$AGENT_PY" -c 'import rosetta.agent.app as a; print(a.__file__)' 2>"$STATE/logs/agent-import.log") \
             || die "the agent does not import with $AGENT_PY; see $STATE/logs/agent-import.log (set AGENT_PY)"
         case "$got" in "$AGENT_SRC"/*) ;; *) die "agent imported from $got, not $AGENT_SRC" ;; esac
         say "agent source $AGENT_SRC (rules version: any rule-module change needs INGEST=always)"
@@ -442,7 +442,7 @@ relay() {
 provision() {
     if [ "$DRYRUN" = 1 ]; then
         plan "provision: owui-admin signs in, creates an API key (STATE/admin-api-key, mode 600)"
-        plan "provision: kubectl exec -i deploy/rag-openwebui -c openwebui -- python3 /opt/mainframe-rag/openwebui/provision_pipe.py <pipe sha256> < admin-api-key"
+        plan "provision: kubectl exec -i deploy/rag-openwebui -c openwebui -- python3 /opt/rosetta/openwebui/provision_pipe.py <pipe sha256> < admin-api-key"
         plan "provision: groups internal-team and docs-readers; Rosetta models (mainframe_rag_docs.standard/.quick/.thorough) read grant to both; team-user and docs-user sign in"
         return 0
     fi
@@ -582,12 +582,12 @@ preflight() {
     for t in openssl python3 systemd-run flock curl ss git; do command -v "$t" >/dev/null || die "missing $t"; done
     [ -n "$NODE_IMAGE" ] &&  [ -n "$(pin DEX_PIN)" ] && [ -n "$(pin SKOPEO_IMAGE)" ] \
         || die "pins not found in $HERE/pins.txt"
-    [ -f "$REPO/charts/mainframe-rag/files/openwebui/proxy.nginx.conf" ] \
+    [ -f "$REPO/charts/rosetta/files/openwebui/proxy.nginx.conf" ] \
         || die "$REPO lacks the chart's Open WebUI files"
-    [ -f "$REPO/charts/mainframe-rag/files/openwebui/docs_pipe.py" ] || die "$REPO lacks charts/mainframe-rag/files/openwebui/docs_pipe.py"
+    [ -f "$REPO/charts/rosetta/files/openwebui/docs_pipe.py" ] || die "$REPO lacks charts/rosetta/files/openwebui/docs_pipe.py"
     [ -n "$(nginx_pin)" ] || die "no nginx-unprivileged pin in $REPO/images.txt"
     say "tools: $("$KIND_BIN" version | cut -d' ' -f1-2), helm $("$HELM" version --short), kubectl $("$KUBECTL" version --client -o json | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["clientVersion"]["gitVersion"])')"
-    say "sources: chart $REPO/charts/mainframe-rag and Pipe $REPO/charts/mainframe-rag/files/openwebui/docs_pipe.py (working tree, $(git -C "$REPO" rev-parse --short HEAD))"
+    say "sources: chart $REPO/charts/rosetta and Pipe $REPO/charts/rosetta/files/openwebui/docs_pipe.py (working tree, $(git -C "$REPO" rev-parse --short HEAD))"
     say "pins: node ${NODE_IMAGE#*@}, Open WebUI image $(owui_pinned 2>/dev/null | sed "s/.*@//"), Dex $(pin DEX_PIN | sed 's/.*@//'), nginx $(nginx_pin)"
     if [ "$DRYRUN" = 1 ]; then
         if flock -n -o "$LOCK" true 2>/dev/null; then plan "heavy lock $LOCK: free now"

@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "src") not in sys.path:
     sys.path.insert(0, str(REPO / "src"))
 
-from mainframe_rag.eval.datasets import (
+from rosetta.eval.datasets import (
     GENERATED_BASELINE_REFUSAL,
     GENERATED_REPORT_OUTPUT_REFUSAL,
     HOLDOUT_FILENAME,
@@ -32,8 +32,8 @@ from mainframe_rag.eval.datasets import (
     require_rc_for_collection,
     resolve_harness_golden_paths,
 )
-from mainframe_rag.eval.promotion import DEFAULT_CLASS_FLOOR, gate_verdict
-from mainframe_rag.eval.retrieval import refuse_generated_report_path, write_generated_report
+from rosetta.eval.promotion import DEFAULT_CLASS_FLOOR, gate_verdict
+from rosetta.eval.retrieval import refuse_generated_report_path, write_generated_report
 
 
 def baseline_path_for(repo: Path, embed_mode: str) -> Path:
@@ -283,8 +283,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resamples", type=int, default=2000)
     args = parser.parse_args(argv)
 
-    from mainframe_rag.config import load_settings
-    from mainframe_rag.manifest import write_run_manifest
+    from rosetta.config import load_settings
+    from rosetta.manifest import write_run_manifest
 
     settings = load_settings()
     collection = args.collection or settings.qdrant_collection
@@ -333,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from qdrant_client import QdrantClient
 
-    from mainframe_rag.ingest.embed import build_embedder
+    from rosetta.ingest.embed import build_embedder
 
     qdrant = QdrantClient(url=settings.qdrant_url, api_key=settings.qdrant_api_key, timeout=60)
     embedder = build_embedder(settings, None)
@@ -378,7 +378,7 @@ def main(argv: list[str] | None = None) -> int:
         "snapshot_name": payload if action == "skip" else fp.get("snapshot_name"),
     }
 
-    from mainframe_rag.eval.retrieval import aggregate, collect_rows
+    from rosetta.eval.retrieval import aggregate, collect_rows
 
     rows = collect_rows(entries, qdrant, embedder, collection, settings)
     summary = aggregate(rows)

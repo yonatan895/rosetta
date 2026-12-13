@@ -40,7 +40,7 @@ def test_base_contract_with_independent_controls():
     assert new_dep["metadata"]["namespace"] == "ns"
     assert new_svc["metadata"]["namespace"] == "ns"
     agent = container_map(new_dep)["agent"]
-    assert agent["image"] == f"reg.internal/qdrant-pdf-rag-agent:{IMAGE_SHA}"
+    assert agent["image"] == f"reg.internal/rosetta-agent:{IMAGE_SHA}"
     assert agent["imagePullPolicy"] == "IfNotPresent"
     assert new_svc["spec"]["type"] == "ClusterIP"
     assert new_svc["spec"]["selector"] == {"app": "rag-agent"}
@@ -137,7 +137,7 @@ def test_nondefault_namespace_registry_and_rerank():
         {
             "_namespace": "custom-ns",
             "images": {
-                "agent": {"repository": "other.example/rr/qdrant-pdf-rag-agent", "tag": sha}
+                "agent": {"repository": "other.example/rr/rosetta-agent", "tag": sha}
             },
             "models": {
                 "rerank": {
@@ -151,7 +151,7 @@ def test_nondefault_namespace_registry_and_rerank():
     )
     assert new["Deployment", "rag-agent"]["metadata"]["namespace"] == "custom-ns"
     new_agent = container_map(new["Deployment", "rag-agent"])["agent"]
-    assert new_agent["image"] == f"other.example/rr/qdrant-pdf-rag-agent:{sha}"
+    assert new_agent["image"] == f"other.example/rr/rosetta-agent:{sha}"
     expected = {
         "RERANK_ENABLED": "true",
         "RERANK_BASE_URL": "http://rerank:8002/v1",
@@ -177,7 +177,7 @@ def test_ingest_job_contract_normal():
     new = run_new_job_only({"ingest": {"corpusPVC": "corpus-pvc"}})
     new_job = new["Job", "ingest"]
     new_c = next(c for c in new_job['spec']['template']['spec']['containers'] if c['name'] == 'ingest')
-    assert new_c["image"] == f"reg.internal/qdrant-pdf-rag-ingest:{IMAGE_SHA}"
+    assert new_c["image"] == f"reg.internal/rosetta-ingest:{IMAGE_SHA}"
     assert new_c["args"] == ["--src", "/corpus", "--progress", "/work/inventory.jsonl"]
     assert new_c["resources"] == {
         "requests": {"cpu": "4", "memory": "8Gi"},
@@ -201,7 +201,7 @@ def test_ingest_job_contract_normal():
         "EMBED_MODEL_REVISION": "rev-1",
         "IMAGE_SHA": IMAGE_SHA,
         "OTEL_EXPORTER_OTLP_ENDPOINT": "http://openobserve:5080/api/default",
-        "OTEL_SERVICE_NAME": "mainframe-rag-ingest",
+        "OTEL_SERVICE_NAME": "rosetta-ingest",
         "OTEL_DEPLOYMENT_ENVIRONMENT": "",
         "INGEST_WORKERS": "4",
         "INGEST_PARSE_TMP_DIR": "/work/parse-tmp",
@@ -220,7 +220,7 @@ def test_ingest_job_contract_normal():
     # The Job never renders the retired in-place publish switch.
     assert "INGEST_ALIAS_PUBLISH" not in new_env
     assert new_env["INGEST_WORKERS"]["value"] == "4"
-    assert new_env["OTEL_SERVICE_NAME"]["value"] == "mainframe-rag-ingest"
+    assert new_env["OTEL_SERVICE_NAME"]["value"] == "rosetta-ingest"
     assert "EMBED_API_KEY" not in new_env
     vols = {v["name"]: v for v in new_job["spec"]["template"]["spec"]["volumes"]}
     assert vols["corpus"] == {
@@ -450,7 +450,7 @@ def test_direct_chart_optional_budget_limits_reach_pod(field, value, environment
 
 
 def test_coding_mode_off_reaches_the_pod_settings_and_unset_renders_nothing(monkeypatch):
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
     assert "ANSWER_CODING_MODE_ENABLED" not in default
@@ -461,7 +461,7 @@ def test_coding_mode_off_reaches_the_pod_settings_and_unset_renders_nothing(monk
 
 
 def test_spl_mode_on_reaches_the_pod_settings_and_unset_renders_nothing(monkeypatch):
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
     assert "ANSWER_SPL_MODE_ENABLED" not in default
@@ -474,7 +474,7 @@ def test_spl_mode_on_reaches_the_pod_settings_and_unset_renders_nothing(monkeypa
 
 def test_chat_images_on_reaches_the_pod_settings_and_unset_renders_nothing(monkeypatch):
     """With Open WebUI off only the agent variable renders."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
     assert "CHAT_IMAGES_ENABLED" not in default
@@ -490,7 +490,7 @@ def test_research_mode_on_reaches_the_pod_settings_and_unset_renders_nothing(mon
     """ADR-0013 D5: default off renders no variable (unset manifests are unchanged); true
     crosses the chart into Settings and passes its startup refusal with the chart's own
     request deadline. With Open WebUI off only the agent variable renders."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
     assert "RESEARCH_MODE_ENABLED" not in default
@@ -514,7 +514,7 @@ def test_research_mode_on_reaches_the_pod_settings_and_unset_renders_nothing(mon
 def test_selection_and_expansion_off_reach_the_pod_settings_and_unset_renders_nothing(
     monkeypatch, field, environment, setting
 ):
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
     assert environment not in default
@@ -525,7 +525,7 @@ def test_selection_and_expansion_off_reach_the_pod_settings_and_unset_renders_no
 
 
 def test_chat_history_limits_are_optional_pod_inputs_bounded_like_settings():
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
     assert not {"CHAT_MAX_PRIOR_TURN_CHARS", "CHAT_MAX_TURNS", "CHAT_FOLLOWUP_ANCHOR_ENABLED",
@@ -551,7 +551,7 @@ def test_window_bounds_are_the_settings_bounds_everywhere():
     ceiling 1048576; the chart schema and the air-gap mapper accept exactly the Settings range."""
     from scripts.airgap import model_config
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     field = Settings.model_fields["llm_max_model_len"]
     bounds = {type(m).__name__: m for m in field.metadata}
@@ -584,7 +584,7 @@ def test_direct_chart_refuses_condense_and_anchor_together():
 def test_condense_only_render_starts_a_condensing_pod(monkeypatch, reasoning, want):
     """Anchoring is on by default; a release that sets only condenseEnabled=true still
     renders, and Settings resolve it to condensation with anchoring off, not a startup refusal."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     pod = env_map(run_new_template({"models": {"reasoning": reasoning}})["Deployment", "rag-agent"])
     for name in ("CHAT_CONDENSE_ENABLED", "CHAT_FOLLOWUP_ANCHOR_ENABLED"):
@@ -598,7 +598,7 @@ def test_condense_only_render_starts_a_condensing_pod(monkeypatch, reasoning, wa
 def test_model_request_arguments_reach_the_pod_as_settings_accept_them():
     """The chart's extraBody object arrives as the JSON text the application
     validates, nested object intact; unset renders neither variable."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
     assert not {"LLM_EXTRA_BODY", "LLM_EFFORT_TRANSPORT"} & set(default)
@@ -630,7 +630,7 @@ def test_model_request_arguments_reach_the_pod_as_settings_accept_them():
 def test_direct_chart_refuses_model_request_arguments_the_application_refuses(extra, transport):
     from pydantic import ValidationError
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     reasoning = {"extraBody": extra, **({"effortTransport": transport} if transport else {})}
     result = _helm_template_with_values(set_path(base_values(), "models.reasoning", {
@@ -650,7 +650,7 @@ def test_token_count_source_reaches_the_pod_as_settings_accept_it():
     through Settings, and the schema enum is exactly the application's."""
     from pydantic import ValidationError
 
-    from mainframe_rag.config import TOKEN_COUNT_SOURCES, Settings
+    from rosetta.config import TOKEN_COUNT_SOURCES, Settings
 
     assert "LLM_TOKEN_COUNT_SOURCE" not in env_map(run_new_template({})["Deployment", "rag-agent"])
     assert Settings(_env_file=None).llm_token_count_source == "auto"
@@ -865,9 +865,9 @@ def test_verified_digest_renders_images_by_digest_keeping_tag_env():
     extra = {"images": {k: {"digest": v} for k, v in digests.items()}}
     docs = run_new_template(extra)
     text = json.dumps(list(docs.values()), default=str)
-    assert f"reg.internal/qdrant-pdf-rag-agent@{digests['agent']}" in text
+    assert f"reg.internal/rosetta-agent@{digests['agent']}" in text
     assert f"reg.internal/openobserve/openobserve@{digests['openobserve']}" in text
-    assert f"qdrant-pdf-rag-agent:{IMAGE_SHA}" not in text
+    assert f"rosetta-agent:{IMAGE_SHA}" not in text
     assert env_map(docs[("Deployment", "rag-agent")])["IMAGE_SHA"]["value"] == IMAGE_SHA  # informational tag stays
 
 
@@ -1040,7 +1040,7 @@ def test_generations_mode_renders_data_disposal_arguments_one_per_item():
     job = next(d for d in yaml.safe_load_all(r.stdout) if d and d.get("kind") == "Job")
     assert job["metadata"]["name"] == "generations" and job["spec"]["backoffLimit"] == 0
     container = job["spec"]["template"]["spec"]["containers"][0]
-    assert container["command"] == ["python3", "-m", "mainframe_rag.ingest.generations"]
+    assert container["command"] == ["python3", "-m", "rosetta.ingest.generations"]
     assert container["args"] == args
 
 
@@ -1087,9 +1087,9 @@ def test_feedback_enabled_workload_contract():
     assert list(container_map(sts)) == ["feedback"]
     # The existing agent image, started through the service entry point with
     # exactly one uvicorn worker (no --workers).
-    assert container["image"] == f"reg.internal/qdrant-pdf-rag-agent:{IMAGE_SHA}"
+    assert container["image"] == f"reg.internal/rosetta-agent:{IMAGE_SHA}"
     assert container["command"] == ["python3", "-m", "uvicorn"]
-    assert container["args"] == ["--factory", "mainframe_rag.feedback.service:app_from_env",
+    assert container["args"] == ["--factory", "rosetta.feedback.service:app_from_env",
                                  "--host", "0.0.0.0", "--port", "8080"]
     env = env_map(sts, "feedback")
     # Exactly this env set (no Qdrant, model, gateway or OTLP settings, and no
@@ -1305,7 +1305,7 @@ def owui_chart(tmp_path_factory):
     do not depend on the shipped Pipe's content."""
     import shutil
 
-    root = tmp_path_factory.mktemp("owui") / "mainframe-rag"
+    root = tmp_path_factory.mktemp("owui") / "rosetta"
     shutil.copytree(CHART, root)
     (root / "files" / "openwebui" / "docs_pipe.py").write_text(OWUI_PIPE, encoding="utf-8")
     return root
@@ -1441,7 +1441,7 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
     assert "anyuid" not in json.dumps(dep)
     assert [c["name"] for c in pod["containers"]] == ["openwebui", "proxy", "chat-purge"]
     container, proxy, purge = pod["containers"]
-    assert container["image"] == "qdrant-pdf-rag-openwebui:v0.13.4-slim"
+    assert container["image"] == "rosetta-openwebui:v0.13.4-slim"
     assert container["securityContext"].get("privileged") is not True
     # One worker, plain HTTP on loopback ONLY: the allow-list proxy sidecar is
     # the single listener the Service and Route reach (nothing bypasses it).
@@ -1568,36 +1568,36 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
     text = json.dumps(dep)
     for forbidden in ("api-key", "apikey", "qdrant:6333", "openobserve-credentials"):
         assert forbidden not in text, forbidden
-    assert dep["metadata"]["annotations"]["mainframe-rag/chat-retention-days"] == "45"
+    assert dep["metadata"]["annotations"]["rosetta/chat-retention-days"] == "45"
     mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
     assert set(mounts) == {"/app/backend/data", "/tmp", "/etc/tls/private",
-                           "/opt/mainframe-rag/openwebui", "/app/backend/open_webui/static", "/root"}
+                           "/opt/rosetta/openwebui", "/app/backend/open_webui/static", "/root"}
     # The root filesystem is read-only: every writable path is the claim or an emptyDir.
     pod_volumes = {v["name"]: v for v in pod["volumes"]}
     for writable in ("/tmp", "/app/backend/open_webui/static", "/root"):
         assert pod_volumes[mounts[writable]["name"]]["emptyDir"] == {}, writable
-    assert mounts["/etc/tls/private"]["readOnly"] and mounts["/opt/mainframe-rag/openwebui"]["readOnly"]
+    assert mounts["/etc/tls/private"]["readOnly"] and mounts["/opt/rosetta/openwebui"]["readOnly"]
     volumes = {v["name"]: v for v in pod["volumes"]}
     assert volumes[mounts["/app/backend/data"]["name"]]["persistentVolumeClaim"] == {
         "claimName": "rag-openwebui-data"}
     assert volumes[mounts["/tmp"]["name"]] == {"name": mounts["/tmp"]["name"], "emptyDir": {}}
     assert volumes[mounts["/etc/tls/private"]["name"]]["secret"] == {"secretName": "rag-openwebui-tls"}
-    assert volumes[mounts["/opt/mainframe-rag/openwebui"]["name"]]["configMap"] == {
+    assert volumes[mounts["/opt/rosetta/openwebui"]["name"]]["configMap"] == {
         "name": "rag-openwebui-pipe"}
     # The retention purge (ADR-0007 S2): same image and claim, the configured
     # window, a read-only root and no credential of any kind.
     assert purge["image"] == container["image"]
-    assert purge["command"] == ["python3", "/opt/mainframe-rag/openwebui/purge_chats.py"]
+    assert purge["command"] == ["python3", "/opt/rosetta/openwebui/purge_chats.py"]
     assert purge["args"] == ["--days", "45", "--data-dir", "/app/backend/data"]
     assert purge["securityContext"]["readOnlyRootFilesystem"] is True
     assert "env" not in purge and "ports" not in purge
     assert {m["mountPath"]: m.get("readOnly", False) for m in purge["volumeMounts"]} == {
-        "/app/backend/data": False, "/tmp": False, "/opt/mainframe-rag/openwebui": True}
+        "/app/backend/data": False, "/tmp": False, "/opt/rosetta/openwebui": True}
 
 
 IDP_CA_PEM = ("-----BEGIN CERTIFICATE-----\nSURQLUNBLTE=\n-----END CERTIFICATE-----\n"
               "-----BEGIN CERTIFICATE-----\nSURQLUNBLTI=\n-----END CERTIFICATE-----\n")
-CA_TRUST_FILE = "/etc/mainframe-rag/ca-trust/ca-bundle.crt"
+CA_TRUST_FILE = "/etc/rosetta/ca-trust/ca-bundle.crt"
 # Open WebUI v0.13.4 (pinned image): the sign-in calls (discovery, token, JWKS,
 # userinfo) use authlib's httpx client with trust_env on, which reads
 # SSL_CERT_FILE and otherwise certifi (httpx/_config.py create_ssl_context);
@@ -1642,22 +1642,22 @@ def test_openwebui_idp_ca_bundle_is_optional_and_adds_only_its_trust(owui_chart)
     assert "env" not in init and "ports" not in init and "args" not in init
     # The shipped, tested script (test_openwebui_frontend_scripts.py): it loads
     # every IdP certificate and fails the init step on anything else.
-    assert init["command"] == ["python3", "-I", "/etc/mainframe-rag/idp-ca/ca_trust.py"]
+    assert init["command"] == ["python3", "-I", "/etc/rosetta/idp-ca/ca_trust.py"]
     # The public stores stay trusted: both defaults are read, then the IdP CA.
-    for needle in ("certifi.where()", "openssl_cafile", '"/etc/mainframe-rag/idp-ca/ca.crt"',
+    for needle in ("certifi.where()", "openssl_cafile", '"/etc/rosetta/idp-ca/ca.crt"',
                    f'"{CA_TRUST_FILE}"'):
         assert needle in script, needle
     volumes = {v["name"]: v for v in pod["volumes"]}
     init_mounts = {m["mountPath"]: m for m in init["volumeMounts"]}
-    assert set(init_mounts) == {"/etc/mainframe-rag/idp-ca", "/etc/mainframe-rag/ca-trust"}
-    assert init_mounts["/etc/mainframe-rag/idp-ca"]["readOnly"] is True
-    assert volumes[init_mounts["/etc/mainframe-rag/idp-ca"]["name"]]["configMap"] == {
+    assert set(init_mounts) == {"/etc/rosetta/idp-ca", "/etc/rosetta/ca-trust"}
+    assert init_mounts["/etc/rosetta/idp-ca"]["readOnly"] is True
+    assert volumes[init_mounts["/etc/rosetta/idp-ca"]["name"]]["configMap"] == {
         "name": "rag-openwebui-idp-ca"}
-    trust = init_mounts["/etc/mainframe-rag/ca-trust"]
+    trust = init_mounts["/etc/rosetta/ca-trust"]
     assert volumes[trust["name"]]["emptyDir"] == {}
     app_mounts = {m["mountPath"]: m for m in app["volumeMounts"]}
-    assert app_mounts["/etc/mainframe-rag/ca-trust"] == {**trust, "readOnly": True}
-    assert "/etc/mainframe-rag/idp-ca" not in app_mounts
+    assert app_mounts["/etc/rosetta/ca-trust"] == {**trust, "readOnly": True}
+    assert "/etc/rosetta/idp-ca" not in app_mounts
     # The complete CA variable set, all on the combined file; nothing else changes.
     env = env_map(dep, "openwebui")
     assert {k: v["value"] for k, v in env.items() if k in CA_TRUST_ENV} == dict.fromkeys(
@@ -1813,11 +1813,11 @@ def test_openwebui_pipe_configmap_carries_the_repository_files_and_their_hashes(
     assert cm['data'] == {'docs_pipe.py': OWUI_PIPE, 'provision_pipe.py': installer, 'purge_chats.py': purge,
                           'prompts.json': shared, 'provision_prompts.py': prompts_installer}
     assert cm["metadata"]["annotations"] == {
-        "mainframe-rag/docs-pipe-sha256": hashlib.sha256(OWUI_PIPE.encode()).hexdigest(),
-        "mainframe-rag/provision-pipe-sha256": hashlib.sha256(installer.encode()).hexdigest(),
-        "mainframe-rag/purge-chats-sha256": hashlib.sha256(purge.encode()).hexdigest(),
-        "mainframe-rag/shared-prompts-sha256": hashlib.sha256(shared.encode()).hexdigest(),
-        "mainframe-rag/provision-prompts-sha256": hashlib.sha256(prompts_installer.encode()).hexdigest(),
+        "rosetta/docs-pipe-sha256": hashlib.sha256(OWUI_PIPE.encode()).hexdigest(),
+        "rosetta/provision-pipe-sha256": hashlib.sha256(installer.encode()).hexdigest(),
+        "rosetta/purge-chats-sha256": hashlib.sha256(purge.encode()).hexdigest(),
+        "rosetta/shared-prompts-sha256": hashlib.sha256(shared.encode()).hexdigest(),
+        "rosetta/provision-prompts-sha256": hashlib.sha256(prompts_installer.encode()).hexdigest(),
     }
 
 
@@ -1881,7 +1881,7 @@ def test_openwebui_ratings_ship_the_repository_action_and_the_reference_switch(o
     cm = docs["ConfigMap", "rag-openwebui-pipe"]
     action = (CHART / "files" / "openwebui" / "rating_action.py").read_text(encoding="utf-8")
     assert cm["data"]["rating_action.py"] == action
-    assert cm["metadata"]["annotations"]["mainframe-rag/rating-action-sha256"] == (
+    assert cm["metadata"]["annotations"]["rosetta/rating-action-sha256"] == (
         hashlib.sha256(action.encode()).hexdigest())
     env = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
     assert env["RAG_ANSWER_REFERENCE"] == {"name": "RAG_ANSWER_REFERENCE", "value": "true"}
@@ -2092,7 +2092,7 @@ def test_openwebui_proxy_completions_cap_fits_the_conversation_images():
     1 MiB text cap plus 8 images of the agent's per-image byte cap, base64."""
     import math
 
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     max_bytes = Settings.model_fields["chat_image_max_bytes"].default
     needed = 1024 * 1024 + 8 * 4 * math.ceil(max_bytes / 3)
@@ -2192,7 +2192,7 @@ def test_openwebui_proxy_configmap_carries_the_repository_config(owui_chart, rat
         assert text == _proxy_conf()
     assert cm["data"] == {"nginx.conf": text}
     assert cm["metadata"]["annotations"] == {
-        "mainframe-rag/proxy-config-sha256": hashlib.sha256(text.encode()).hexdigest()}
+        "rosetta/proxy-config-sha256": hashlib.sha256(text.encode()).hexdigest()}
     annotations = docs["Deployment", "rag-openwebui"]["spec"]["template"]["metadata"]["annotations"]
     assert annotations["checksum/proxy-config"] == hashlib.sha256(text.encode()).hexdigest()
     # Not rendered (and the default render unchanged) when the front end is off.
@@ -2224,7 +2224,7 @@ def test_openwebui_chat_images_on_sets_the_caps_banner_and_pipe_switch(owui_char
     """The Pipe switch, browser caps and one banner replace the model default and the agent
     gets CHAT_IMAGES_ENABLED. The browser caps equal the agent's Settings defaults, so a
     paste the browser admits is one the agent admits."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     docs = _owui(owui_chart, IMAGES_ON)
     env = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
@@ -2242,7 +2242,7 @@ def test_openwebui_chat_images_on_sets_the_caps_banner_and_pipe_switch(owui_char
     assert len(banners) == 1
     banner = banners[0]
     assert set(banner) == {"id", "type", "content", "dismissible", "timestamp"}
-    assert banner["id"] == "mainframe-rag-chat-images" and banner["type"] == "info"
+    assert banner["id"] == "rosetta-chat-images" and banner["type"] == "info"
     assert banner["dismissible"] is True and type(banner["timestamp"]) is int
     assert isinstance(banner["content"], str) and "temporary chat" in banner["content"]
     agent = env_map(docs["Deployment", "rag-agent"])
@@ -2363,10 +2363,10 @@ def test_openwebui_chart_ships_the_one_copy_of_the_pipe_and_action_the_installer
                              capture_output=True, check=True, timeout=60).stdout.decode().split("\0")
     pipe = _owui(CHART, FEEDBACK_ON)["ConfigMap", "rag-openwebui-pipe"]
     for name, annotation in (("docs_pipe.py", "docs-pipe-sha256"), ("rating_action.py", "rating-action-sha256")):
-        assert [p for p in tracked if p.rsplit("/", 1)[-1] == name] == [f"charts/mainframe-rag/files/openwebui/{name}"]
+        assert [p for p in tracked if p.rsplit("/", 1)[-1] == name] == [f"charts/rosetta/files/openwebui/{name}"]
         shipped = (CHART / "files" / "openwebui" / name).read_bytes()
         assert pipe["data"][name].encode("utf-8") == shipped
-        assert pipe["metadata"]["annotations"][f"mainframe-rag/{annotation}"] == hashlib.sha256(shipped).hexdigest()
+        assert pipe["metadata"]["annotations"][f"rosetta/{annotation}"] == hashlib.sha256(shipped).hexdigest()
 
 
 @pytest.mark.parametrize("patch,needle", [
@@ -2411,7 +2411,7 @@ def test_openwebui_requires_the_namespace_service_ca(owui_chart):
 
 
 def test_default_chart_carries_medium_effort_matching_settings():
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     pod = env_map(run_new_template({})["Deployment", "rag-agent"])
     settings = Settings(_env_file=None)
@@ -2426,7 +2426,7 @@ def test_default_chart_carries_medium_effort_matching_settings():
 
 def test_chart_ships_request_deadline_270_and_reaches_settings(monkeypatch):
     """Chart value -> rendered env -> Settings; the Settings default stays 0."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     pod = env_map(run_new_template({})["Deployment", "rag-agent"])
     assert pod["REQUEST_DEADLINE_S"]["value"] == "270"
@@ -2451,7 +2451,7 @@ def test_mode_deadline_ceiling_stays_within_the_chart_route_timeout():
     below the route cut, like the request deadline above."""
     from pydantic import ValidationError
 
-    from mainframe_rag.config import TOOL_RESEARCH_DEADLINE_CEILING_S, Settings
+    from rosetta.config import TOOL_RESEARCH_DEADLINE_CEILING_S, Settings
 
     values = yaml.safe_load((CHART / "values.yaml").read_text())
     route_timeout = values["route"]["timeoutSeconds"]
@@ -2488,7 +2488,7 @@ def test_the_paced_check_lifts_the_mode_deadline_to_the_route_timeout():
 
 def test_chart_ships_admission_4_4_30_and_reaches_settings(monkeypatch):
     """The default render carries 4/4/30 into Settings; the library defaults stay 0 (off)."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     names = ("REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S")
     pod = env_map(run_new_template({})["Deployment", "rag-agent"])
@@ -2543,7 +2543,7 @@ def test_chart_body_bounds_render_exact_integers_and_reach_settings(monkeypatch)
     """The cap and budget render as plain integers (a values-file integer is a
     float64 in Helm; scientific notation would not parse as a Settings int), by
     default and at the upper bounds, and Settings reads them back exactly."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     names = ("REQUEST_MAX_BODY_BYTES", "REQUEST_BODY_BUDGET_BYTES")
     for extra, expected in (({}, ("25165824", "134217728")),
@@ -2560,7 +2560,7 @@ def test_chart_body_bounds_render_exact_integers_and_reach_settings(monkeypatch)
 
 
 def test_body_bounds_are_the_settings_bounds():
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     schema = json.loads((CHART / "values.schema.json").read_text())["properties"]
     for field, setting, lo, hi in (("requestMaxBodyBytes", "request_max_body_bytes", 1048576, 268435456),
@@ -2997,7 +2997,7 @@ def test_team_tools_off_by_default_change_nothing(owui_chart):
     assert env["ENABLE_TOOL_SERVERS"]["value"] == "false"
     assert env["ENABLE_TOOLS"]["value"] == "false"
     for name in ("TOOL_SERVER_CONNECTIONS", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS",
-                 "MFR_TEAM_MODEL_KEY"):
+                 "ROSETTA_TEAM_MODEL_KEY"):
         assert name not in env
     assert not any("splunk" in name for _, name in default)
     # The gateway's inputs alone, while it is off, render nothing either.
@@ -3023,7 +3023,7 @@ def test_splunk_gateway_workload_contract(owui_chart):
     assert pod["automountServiceAccountToken"] is False
     (c,) = pod["containers"]
     assert c["image"] == docs["Deployment", "rag-agent"]["spec"]["template"]["spec"]["containers"][0]["image"]
-    assert c["command"] == ["python3", "-m", "mainframe_rag.gateways.splunk"]
+    assert c["command"] == ["python3", "-m", "rosetta.gateways.splunk"]
     assert c["securityContext"]["readOnlyRootFilesystem"] is True
     assert c["resources"] == {"requests": {"cpu": "50m", "memory": "128Mi"},
                               "limits": {"cpu": "500m", "memory": "512Mi"}}
@@ -3079,13 +3079,13 @@ def test_open_webui_registers_the_gateway_for_the_team_model_bearer(owui_chart):
                  "ENABLE_AUTOCOMPLETE_GENERATION", "ENABLE_SEARCH_QUERY_GENERATION",
                  "ENABLE_RETRIEVAL_QUERY_GENERATION"):
         assert env[name]["value"] == "false", name
-    assert env["MFR_SPLUNK_GATEWAY_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "splunk-gw", "key": "bearer-secret"}}
+    assert env["ROSETTA_SPLUNK_GATEWAY_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "splunk-gw", "key": "bearer-secret"}}
     order = [e["name"] for e in container_map(dep)["openwebui"]["env"]]
     # Kubelet expands $(NAME) only for a variable defined earlier in the list.
-    assert order.index("MFR_SPLUNK_GATEWAY_KEY") < order.index("TOOL_SERVER_CONNECTIONS")
+    assert order.index("ROSETTA_SPLUNK_GATEWAY_KEY") < order.index("TOOL_SERVER_CONNECTIONS")
     raw = env["TOOL_SERVER_CONNECTIONS"]["value"]
     secret = "0123456789abcdef" * 4
-    (conn,) = json.loads(_expand_k8s_env(raw, {"MFR_SPLUNK_GATEWAY_KEY": secret}))
+    (conn,) = json.loads(_expand_k8s_env(raw, {"ROSETTA_SPLUNK_GATEWAY_KEY": secret}))
     assert conn == {
         "type": "mcp", "url": "http://rag-splunk-gateway:8080/mcp", "path": "",
         "auth_type": "bearer", "key": secret,
@@ -3097,7 +3097,7 @@ def test_open_webui_registers_the_gateway_for_the_team_model_bearer(owui_chart):
     assert secret not in raw
     # Only the Open WebUI container gets the credentials; the purge sidecar none.
     purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
-    assert not purge & {"MFR_SPLUNK_GATEWAY_KEY", "OPENAI_API_KEYS", "TOOL_SERVER_CONNECTIONS"}
+    assert not purge & {"ROSETTA_SPLUNK_GATEWAY_KEY", "OPENAI_API_KEYS", "TOOL_SERVER_CONNECTIONS"}
 
 
 def test_the_team_model_reads_open_webuis_own_key_even_with_a_shared_key(owui_chart):
@@ -3130,7 +3130,7 @@ def test_oidc_mode_forwards_the_user_token_and_reaches_the_idp(owui_chart):
     owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
     (conn,) = json.loads(owui["TOOL_SERVER_CONNECTIONS"]["value"])
     assert conn["auth_type"] == "system_oauth" and conn["key"] == ""
-    assert "MFR_SPLUNK_GATEWAY_KEY" not in owui
+    assert "ROSETTA_SPLUNK_GATEWAY_KEY" not in owui
     gw = env_map(docs["Deployment", "rag-splunk-gateway"], "gateway")
     assert gw["SPLUNK_AUTH_MODE"]["value"] == "oidc"
     assert "SPLUNK_GATEWAY_BEARER_SECRET" not in gw
@@ -3392,7 +3392,7 @@ def test_gitlab_gateway_workload_contract(owui_chart):
     assert pod["automountServiceAccountToken"] is False
     (c,) = pod["containers"]
     assert c["image"] == docs["Deployment", "rag-agent"]["spec"]["template"]["spec"]["containers"][0]["image"]
-    assert c["command"] == ["python3", "-m", "mainframe_rag.gateways.gitlab"]
+    assert c["command"] == ["python3", "-m", "rosetta.gateways.gitlab"]
     assert c["securityContext"]["readOnlyRootFilesystem"] is True
     assert c["resources"] == {"requests": {"cpu": "50m", "memory": "128Mi"},
                               "limits": {"cpu": "500m", "memory": "512Mi"}}
@@ -3443,13 +3443,13 @@ def test_open_webui_registers_the_gitlab_gateway_alone_for_the_team_model(owui_c
     assert json.loads(env["OPENAI_API_CONFIGS"]["value"]) == {
         "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team"}}
     assert env["TASK_MODEL_EXTERNAL"]["value"] == ""
-    assert "MFR_SPLUNK_GATEWAY_KEY" not in env
-    assert env["MFR_GITLAB_GATEWAY_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "gitlab-gw", "key": "bearer-secret"}}
+    assert "ROSETTA_SPLUNK_GATEWAY_KEY" not in env
+    assert env["ROSETTA_GITLAB_GATEWAY_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "gitlab-gw", "key": "bearer-secret"}}
     order = [e["name"] for e in container_map(dep)["openwebui"]["env"]]
-    assert order.index("MFR_GITLAB_GATEWAY_KEY") < order.index("TOOL_SERVER_CONNECTIONS")
+    assert order.index("ROSETTA_GITLAB_GATEWAY_KEY") < order.index("TOOL_SERVER_CONNECTIONS")
     raw = env["TOOL_SERVER_CONNECTIONS"]["value"]
     secret = "fedcba9876543210" * 4
-    (conn,) = json.loads(_expand_k8s_env(raw, {"MFR_GITLAB_GATEWAY_KEY": secret}))
+    (conn,) = json.loads(_expand_k8s_env(raw, {"ROSETTA_GITLAB_GATEWAY_KEY": secret}))
     assert conn == {
         "type": "mcp", "url": "http://rag-gitlab-gateway:8080/mcp", "path": "",
         "auth_type": "bearer", "key": secret,
@@ -3459,7 +3459,7 @@ def test_open_webui_registers_the_gitlab_gateway_alone_for_the_team_model(owui_c
     }
     assert secret not in raw
     purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
-    assert not purge & {"MFR_GITLAB_GATEWAY_KEY", "OPENAI_API_KEYS", "TOOL_SERVER_CONNECTIONS"}
+    assert not purge & {"ROSETTA_GITLAB_GATEWAY_KEY", "OPENAI_API_KEYS", "TOOL_SERVER_CONNECTIONS"}
 
 
 @pytest.mark.parametrize("values", [_splunk_values, _gitlab_values], ids=["splunk", "gitlab"])
@@ -3468,7 +3468,7 @@ def test_one_gateway_keeps_the_one_team_connection(owui_chart, values, mode):
     """One gateway on: the single connection entry, model id prefix and direct Secret reference
     stay as they were; the per-gateway entries are for several gateways only."""
     env = env_map(run_new_template(values(mode), chart=owui_chart)["Deployment", "rag-openwebui"], "openwebui")
-    assert "MFR_TEAM_MODEL_KEY" not in env
+    assert "ROSETTA_TEAM_MODEL_KEY" not in env
     assert env["OPENAI_API_BASE_URLS"] == {"name": "OPENAI_API_BASE_URLS", "value": "https://litellm.example.invalid/v1"}
     assert env["OPENAI_API_KEYS"] == {"name": "OPENAI_API_KEYS", "valueFrom": {
         "secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}}
@@ -3493,16 +3493,16 @@ def test_both_gateways_get_a_team_model_each_and_keep_their_own_objects(owui_cha
     env = env_map(dep, "openwebui")
     order = [e["name"] for e in container_map(dep)["openwebui"]["env"]]
     assert order.count("OPENAI_API_KEYS") == 1 and order.count("TOOL_SERVER_CONNECTIONS") == 1
-    for name in ("MFR_SPLUNK_GATEWAY_KEY", "MFR_GITLAB_GATEWAY_KEY"):
+    for name in ("ROSETTA_SPLUNK_GATEWAY_KEY", "ROSETTA_GITLAB_GATEWAY_KEY"):
         assert order.index(name) < order.index("TOOL_SERVER_CONNECTIONS")
     # v0.13.4 pairs keys with URLs by position and gives a missing key the empty string, so the
     # own key is one Secret reference, defined first, and repeated by kubelet expansion.
-    assert env["MFR_TEAM_MODEL_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
-    assert order.index("MFR_TEAM_MODEL_KEY") < order.index("OPENAI_API_KEYS")
+    assert env["ROSETTA_TEAM_MODEL_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
+    assert order.index("ROSETTA_TEAM_MODEL_KEY") < order.index("OPENAI_API_KEYS")
     assert "valueFrom" not in env["OPENAI_API_KEYS"]
     own_key = "sk-own-" + "k" * 32
     urls = env["OPENAI_API_BASE_URLS"]["value"].split(";")
-    api_keys = _expand_k8s_env(env["OPENAI_API_KEYS"]["value"], {"MFR_TEAM_MODEL_KEY": own_key}).split(";")
+    api_keys = _expand_k8s_env(env["OPENAI_API_KEYS"]["value"], {"ROSETTA_TEAM_MODEL_KEY": own_key}).split(";")
     configs = json.loads(env["OPENAI_API_CONFIGS"]["value"])
     assert urls == ["https://litellm.example.invalid/v1"] * 2 and api_keys == [own_key] * 2
     assert configs == {
@@ -3510,8 +3510,8 @@ def test_both_gateways_get_a_team_model_each_and_keep_their_own_objects(owui_cha
         "1": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team-gitlab"}}
     assert own_key not in json.dumps(both["Deployment", "rag-openwebui"])
     purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
-    assert not purge & {"MFR_TEAM_MODEL_KEY", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS"}
-    keys = {"MFR_SPLUNK_GATEWAY_KEY": "s" * 40, "MFR_GITLAB_GATEWAY_KEY": "g" * 40}
+    assert not purge & {"ROSETTA_TEAM_MODEL_KEY", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS"}
+    keys = {"ROSETTA_SPLUNK_GATEWAY_KEY": "s" * 40, "ROSETTA_GITLAB_GATEWAY_KEY": "g" * 40}
     conns = json.loads(_expand_k8s_env(env["TOOL_SERVER_CONNECTIONS"]["value"], keys))
     assert [(c["info"]["id"], c["url"], c["key"]) for c in conns] == [
         ("splunk", "http://rag-splunk-gateway:8080/mcp", "s" * 40),
@@ -3529,7 +3529,7 @@ def test_gitlab_oidc_mode_forwards_the_user_token_and_reaches_the_idp(owui_chart
     owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
     (conn,) = json.loads(owui["TOOL_SERVER_CONNECTIONS"]["value"])
     assert conn["auth_type"] == "system_oauth" and conn["key"] == ""
-    assert "MFR_GITLAB_GATEWAY_KEY" not in owui
+    assert "ROSETTA_GITLAB_GATEWAY_KEY" not in owui
     gw = env_map(docs["Deployment", "rag-gitlab-gateway"], "gateway")
     assert gw["GITLAB_AUTH_MODE"]["value"] == "oidc"
     assert "GITLAB_GATEWAY_BEARER_SECRET" not in gw
@@ -4053,7 +4053,7 @@ ZOS_PIPE_REFUSAL = ("zosRead.enabled=true refused: the docs Pipe this chart ship
 def zos_chart(tmp_path_factory):
     import shutil
 
-    root = tmp_path_factory.mktemp("zos") / "mainframe-rag"
+    root = tmp_path_factory.mktemp("zos") / "rosetta"
     shutil.copytree(CHART, root)
     (root / "files" / "openwebui" / "docs_pipe.py").write_text(ZOS_PIPE, encoding="utf-8")
     return root
@@ -4140,7 +4140,7 @@ def test_zos_bridge_workload_contract(zos_chart):
     assert c["name"] == "bridge"
     assert c["image"] == container_map(docs["Deployment", "rag-agent"])["agent"]["image"]
     assert c["securityContext"]["readOnlyRootFilesystem"] is True
-    assert c["command"] == ["python3", "-m", "mainframe_rag.mcp", "--transport", "http",
+    assert c["command"] == ["python3", "-m", "rosetta.mcp", "--transport", "http",
                             "--host", "0.0.0.0", "--port", "8081"]
     assert "--mock" not in yaml.safe_dump(dep) and "MCP_MOCK_DIR" not in yaml.safe_dump(dep)
     assert c["ports"] == [{"containerPort": 8081, "name": "http"}]
@@ -4175,7 +4175,7 @@ def test_zos_bridge_workload_contract(zos_chart):
 def test_zos_allowlist_reaches_the_bridge_parser_exactly_through_kubelet_expansion(zos_chart):
     """Names carry $ # @ ( ): the rendered value, after kubelet $(VAR)/$$ expansion
     with every earlier variable defined, parses to exactly the operator's list."""
-    from mainframe_rag.mcp.bridge import parse_dataset_allowlist
+    from rosetta.mcp.bridge import parse_dataset_allowlist
 
     tricky = ["A$.B(C)", "X.$(MCP)", "TEAM.A$$B", "#A.@B($C)"]
     docs = _zos(zos_chart, {"datasetAllowlist": tricky})
@@ -4189,7 +4189,7 @@ def test_zos_allowlist_reaches_the_bridge_parser_exactly_through_kubelet_expansi
 def test_zos_library_list_renders_only_when_set_and_reaches_the_bridge_parser(zos_chart):
     """The member list alone renders no MCP_LIBRARY_ALLOWLIST (an existing site's bridge is
     unchanged); a library list alone satisfies the required input and reaches the parser exactly."""
-    from mainframe_rag.mcp.bridge import parse_library_allowlist
+    from rosetta.mcp.bridge import parse_library_allowlist
 
     assert "MCP_LIBRARY_ALLOWLIST" not in env_map(_zos(zos_chart)["Deployment", "rag-mcp-ftp"], "bridge")
     libraries = ["SYS1.PROCLIB", "TEAM.A$$B.LIB", "#A.@B$"]
@@ -4206,8 +4206,8 @@ def test_zos_library_list_renders_only_when_set_and_reaches_the_bridge_parser(zo
 def test_zos_listing_and_attributes_render_only_when_set_and_reach_the_bridge(zos_chart, monkeypatch):
     """Off (the default, or false) renders the bridge exactly as before; on, the bridge reads
     MCP_DATASET_ATTRIBUTES=true and registers member_list from the rendered variables."""
-    from mainframe_rag.mcp import __main__ as bridge_main
-    from mainframe_rag.mcp.bridge import parse_enabled_tools
+    from rosetta.mcp import __main__ as bridge_main
+    from rosetta.mcp.bridge import parse_enabled_tools
 
     default = _zos(zos_chart)
     assert _zos(zos_chart, {"datasetAttributes": False}) == default
@@ -4290,10 +4290,10 @@ def test_zos_ftps_mode_mounts_the_site_ca_and_never_marks_plain_accepted(zos_cha
     dep = docs["Deployment", "rag-mcp-ftp"]
     env = env_map(dep, "bridge")
     assert env["MCP_FTP_TRANSPORT_MODE"]["value"] == "ftps"
-    assert env["MCP_FTP_CA_FILE"]["value"] == "/etc/mainframe-rag/mcp-ftp/ca-bundle.crt"
+    assert env["MCP_FTP_CA_FILE"]["value"] == "/etc/rosetta/mcp-ftp/ca-bundle.crt"
     assert "MCP_FTP_PLAIN_ACCEPTED" not in env
     mounts = {m["name"]: m for m in container_map(dep)["bridge"]["volumeMounts"]}
-    assert mounts["ca"] == {"name": "ca", "mountPath": "/etc/mainframe-rag/mcp-ftp", "readOnly": True}
+    assert mounts["ca"] == {"name": "ca", "mountPath": "/etc/rosetta/mcp-ftp", "readOnly": True}
     # Plain mode renders no CA object and no CA variable.
     plain = _zos(zos_chart)
     assert ("ConfigMap", "rag-mcp-ftp") not in plain
@@ -4470,7 +4470,7 @@ def test_agent_ingress_rule_sources_are_the_three_known_ones():
     assert text.count("- from:") == 3
     guards = re.findall(r"\{\{-\s*(?:if|with)\s+([^}]*?)\s*\}\}", text)
     assert guards == [".Values.networkPolicy.enabled",  # the policy itself (refused off with reads on)
-                      'include "mainframe-rag.agentPlatformScrape" .',  # monitoring (off with reads on)
+                      'include "rosetta.agentPlatformScrape" .',  # monitoring (off with reads on)
                       ".Values.networkPolicy.allowedNamespaces"]  # extra namespaces (refused with reads on)
 
 
@@ -4707,7 +4707,7 @@ def test_tool_research_off_by_default_changes_nothing(zos_chart):
 def test_tool_research_on_sets_the_agent_and_the_pipe_switch_together(zos_chart, monkeypatch):
     """ADR-0017 D10: one chart block sets the agent's mode and tool list and the docs Pipe's
     entry switch; nothing else changes, and the agent's own start-up rules accept the pod."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     on, off = run_new_template(_tools_values(), chart=zos_chart), _zos(zos_chart)
     assert set(on) == set(off)
@@ -4748,8 +4748,8 @@ def test_tool_research_with_the_manuals_search_alone_renders_without_zos_reads(o
     reads off: no bridge, no z/OS variable in either pod. The agent gets the mode, the list
     and the entry's secret; the Pipe gets the entry switch, the same secret and the entry's
     own audit key; and the agent's own start-up rules accept the pod."""
-    from mainframe_rag.agent.answer_tools import start_catalogue
-    from mainframe_rag.config import Settings
+    from rosetta.agent.answer_tools import start_catalogue
+    from rosetta.config import Settings
 
     on, off = run_new_template(_tools_alone_values(), chart=owui_chart), _owui(owui_chart)
     assert set(on) == set(off) and not {key for key in on if "mcp-ftp" in key[1]}
@@ -4921,8 +4921,8 @@ def test_tool_research_keeps_the_monitoring_namespace_out_of_the_agent(zos_chart
 def test_tool_research_chart_catalogue_is_the_agents():
     """The chart's refusal names the catalogue; it is the agent's closed tool table, so a tool
     the agent gains fails here until the chart accepts it."""
-    from mainframe_rag.agent.answer_tools import SOURCE_TOOLS
-    from mainframe_rag.config import TOOL_RESEARCH_TOOL_NAMES
+    from rosetta.agent.answer_tools import SOURCE_TOOLS
+    from rosetta.config import TOOL_RESEARCH_TOOL_NAMES
 
     helpers = (CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8")
     (listed,) = re.findall(r'\$catalogue := list((?: "[a-z_]+")+) -', helpers)
@@ -4937,7 +4937,7 @@ def test_tool_research_chart_catalogue_is_the_agents():
         name for name, source in SOURCE_TOOLS.items() if source == "zos")
     # The listing rule names no tool: a listed z/OS tool the bridge does not register is
     # refused before it, by the rule that follows that list.
-    entry = helpers.split('define "mainframe-rag.toolResearchEntry"')[1].split("{{- end -}}\n{{- end -}}")[0]
+    entry = helpers.split('define "rosetta.toolResearchEntry"')[1].split("{{- end -}}\n{{- end -}}")[0]
     assert not [line for line in entry.splitlines() if any(f'"{name}"' in line for name in TOOL_RESEARCH_TOOL_NAMES)]
 
 
@@ -4992,7 +4992,7 @@ def test_every_declared_tool_gets_its_sources_render_guards_and_closes_the_monit
     """The chart's source guards, its paced-check rule and the monitoring path follow every tool
     of the agent's table (eight renders: a refusal each and one monitored render per gateway
     tool). The monitored path is open with the manuals search alone, so its absence is the tool's."""
-    from mainframe_rag.agent.answer_tools import SOURCE_TOOLS
+    from rosetta.agent.answer_tools import SOURCE_TOOLS
 
     assert _render_misses(owui_chart, dict(SOURCE_TOOLS)) == []
     open_path = run_new_template(merge_values(_tools_alone_values(), _METRICS_ON), chart=owui_chart)
@@ -5005,7 +5005,7 @@ def test_a_second_tool_of_a_source_the_chart_guards_by_name_fails_naming_the_cha
     covered by guards that name splunk_search: the check above names each guard it misses."""
     import shutil
 
-    chart = tmp_path / "mainframe-rag"
+    chart = tmp_path / "rosetta"
     shutil.copytree(owui_chart, chart)
     helpers = chart / "templates" / "_helpers.tpl"
     listed = '"splunk_search" "read_file" "read_job_log" "member_list" -}}'
@@ -5084,8 +5084,8 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     (which rolls the pod) and the agent's pods in its ingress. Nothing else changes, and the
     caller mode's own Secret and ingress stay as they were. The gateway's loader takes the
     rendered names file and the agent starts with the tool from the rendered pod."""
-    from mainframe_rag.config import Settings
-    from mainframe_rag.gateways import smf
+    from rosetta.config import Settings
+    from rosetta.gateways import smf
 
     on = run_new_template(_splunk_tool_values(), chart=owui_chart)
     off = run_new_template(_splunk_tool_values(tools=("manuals_search",)), chart=owui_chart)
@@ -5241,7 +5241,7 @@ def test_gitlab_reads_make_the_agent_the_gateways_second_caller(owui_chart, monk
     bearer by reference, the gateway gets the same reference as GITLAB_GATEWAY_AGENT_SECRET and
     the agent's pods in its ingress, and nothing else changes. The agent starts with the tools
     from the rendered pod."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     on = run_new_template(_gitlab_tool_values(mode), chart=owui_chart)
     off = run_new_template(_gitlab_tool_values(mode, tools=("manuals_search",)), chart=owui_chart)
@@ -5357,8 +5357,8 @@ def test_tool_research_entry_is_listed_exactly_when_the_agents_catalogue_is_not_
     every selection the chart renders, it lists the docs Pipe's entry for exactly the
     selections the agent's own rule gives a catalogue for, and hands the agent the list as
     written."""
-    from mainframe_rag.agent.answer_tools import start_catalogue
-    from mainframe_rag.config import Settings
+    from rosetta.agent.answer_tools import start_catalogue
+    from rosetta.config import Settings
 
     offered = start_catalogue(
         Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(tools),
@@ -5635,7 +5635,7 @@ SITE_EVAL_SWITCH_VALUES = {
 
 _CHILD_AGENT = """
 import http.server, json, sys
-from mainframe_rag.config import Settings
+from rosetta.config import Settings
 port = int(sys.argv[sys.argv.index("--port") + 1])
 print(json.dumps({"action": "settings_away_from_default", "settings": Settings().away_from_default()}),
       flush=True)
@@ -5661,7 +5661,7 @@ def test_site_eval_pod_runs_a_night_with_every_serving_switch_on(zos_chart, tmp_
     is derived from the CronJob's environment or the serving Deployment's."""
     import sys
 
-    from mainframe_rag.eval import site_night as sn
+    from rosetta.eval import site_night as sn
 
     values = {"siteEval": {"enabled": True}}
     for name in switches:
@@ -5751,7 +5751,7 @@ def test_site_eval_cronjob_contract(site, schedule, deadline, numbers):
     agent = container_map(docs["Deployment", "rag-agent"])["agent"]
     assert container["name"] == "site-eval" and container["image"] == agent["image"]
     assert container["imagePullPolicy"] == agent["imagePullPolicy"]
-    assert container["command"] == ["python3", "-m", "mainframe_rag.eval.site_night"]
+    assert container["command"] == ["python3", "-m", "rosetta.eval.site_night"]
     assert container["args"] == ["--root", "/lab"]
     assert (container["terminationMessagePath"], container["terminationMessagePolicy"]) == (
         "/dev/termination-log", "File")

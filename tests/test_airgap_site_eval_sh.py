@@ -360,7 +360,7 @@ def test_an_arm_value_sourced_in_any_quoting_sets_only_its_key(tmp_path):
     single- or double-quoted, with or without export, and sourced by dash, sets SITE_EVAL_ARMS
     to exactly the value and nothing else (a serving key preset as a canary keeps its value,
     no other variable appears or changes), runs nothing and creates no file."""
-    from mainframe_rag.eval import site_arms
+    from rosetta.eval import site_arms
 
     dash = shutil.which("dash") or "sh"
     marker = "@@SOURCED@@"
@@ -401,7 +401,7 @@ def test_the_arms_grammar_admits_no_character_outside_its_alphabet():
 
     from scripts.airgap import operator_keys
 
-    from mainframe_rag.eval import site_arms
+    from rosetta.eval import site_arms
 
     assert frozenset(string.ascii_letters + string.digits + "_:+,") == site_arms.ALPHABET
     valid = "ANSWER_HIT_LIMIT:32+ANSWER_SELECT_ENABLED:false,RERANK_ENABLED:true"
@@ -410,7 +410,7 @@ def test_the_arms_grammar_admits_no_character_outside_its_alphabet():
     for c in outside:
         for at in range(len(valid) + 1):
             assert not re.fullmatch(site_arms.PATTERN, valid[:at] + c + valid[at:]), (repr(c), at)
-    schema_path = Path(__file__).resolve().parents[1] / "charts/mainframe-rag/values.schema.json"
+    schema_path = Path(__file__).resolve().parents[1] / "charts/rosetta/values.schema.json"
     schema = json.loads(schema_path.read_text())
     assert schema["properties"]["siteEval"]["properties"]["arms"]["pattern"] == site_arms.PATTERN
     assert site_arms.FORM in operator_keys.OPERATOR_KEYS_BY_NAME["SITE_EVAL_ARMS"].description

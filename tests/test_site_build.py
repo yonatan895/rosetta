@@ -25,7 +25,7 @@ SOURCES = (
     "scripts/airgap/operator_keys.py",
     "scripts/airgap/tunables.py",
     "scripts/airgap/model_config.py",
-    "src/mainframe_rag",
+    "src/rosetta",
     "docs/agent.md",
     "tests/fixtures/openapi-chat-body.json",
 )
@@ -121,7 +121,7 @@ def test_two_builds_of_one_commit_are_identical_and_differ_only_by_the_commit(tm
         ("docs/adr", "docs/adr/ holds no decision records"),
         ("docs/release-notes.md", "docs/release-notes.md is missing"),
         ("scripts/airgap/operator_keys.py", "scripts/airgap/operator_keys.py is missing"),
-        ("src/mainframe_rag/agent/app.py", "src/mainframe_rag/agent/app.py is missing"),
+        ("src/rosetta/agent/app.py", "src/rosetta/agent/app.py is missing"),
         ("tests/fixtures/openapi-chat-body.json", "tests/fixtures/openapi-chat-body.json is missing"),
         ("site/data/results.json", "site/data/results.json is missing"),
     ],
@@ -210,7 +210,7 @@ def test_markdown_is_escaped_and_links_point_at_the_build_commit():
         "docs/release-notes.md", "abc1234",
     )
     assert "<script>" not in html and "&lt;script&gt;" in html
-    assert '<a href="https://github.com/yonatan895/qdrant-pdf-rag/blob/abc1234/docs/deploy.md#stage">deploy</a>' in html
+    assert '<a href="https://github.com/yonatan895/rosetta/blob/abc1234/docs/deploy.md#stage">deploy</a>' in html
     assert "an issue" in html and "/issues/" not in html
     assert "<ul><li>one\n<ul><li>nested <code>a&lt;b&gt;</code></li></ul></li></ul>" in html
 
@@ -338,7 +338,7 @@ def test_the_api_page_has_a_summary_for_every_route_and_names_what_it_leaves_out
     assert "Not listed here" in page and "<code>/openapi.json</code>" in page
     assert "<code>/ui</code>" not in page
     routes_found, models, _ = sb.read_api(ROOT)
-    assert models["UiFeedbackRequest"][1] == "src/mainframe_rag/feedback/rating.py"
+    assert models["UiFeedbackRequest"][1] == "src/rosetta/feedback/rating.py"
     assert models["UiFeedbackRequest"][0]
-    assert "Defined in <code>src/mainframe_rag/feedback/rating.py</code>" in page
+    assert "Defined in <code>src/rosetta/feedback/rating.py</code>" in page
     assert len(cells) == len(routes_found)

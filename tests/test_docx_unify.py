@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import unicodedata
@@ -18,9 +20,9 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from mainframe_rag.tools.docx_unify import extract as ex
-from mainframe_rag.tools.docx_unify import unified
-from mainframe_rag.tools.docx_unify.cli import main as cli
+from rosetta.tools.docx_unify import extract as ex
+from rosetta.tools.docx_unify import unified
+from rosetta.tools.docx_unify.cli import main as cli
 from tests.helpers_docx_gen import NS, REL, XML, build, package, picture, styles_xml, table, textbox
 from tests.helpers_docx_oracle import run_pipeline
 
@@ -277,6 +279,35 @@ def test_header_fields_come_from_flags_or_settings_never_from_the_document(tmp_p
                     str(tmp_path), "--replace", *bad]) == 2
 
 
+def test_render_again_gives_an_owner_only_document_and_report_the_shared_mode_and_reads_unchanged(
+        tmp_path: Path, capsys) -> None:
+    """A document and report an earlier version left owner-only: the next render with the same
+    content changes no byte and leaves both readable by the ingest's user (umask 022: 0644); a
+    render after that finds them right and does not write them."""
+    docx = package(tmp_path / "in.docx", p(r("Restart the scheduler")), core_title="Runbook")
+    lj, rt = tmp_path / "in.lines.json", tmp_path / "in.roles.txt"
+    md, rep = tmp_path / "SITE-TEST-01.md", tmp_path / "SITE-TEST-01.report.json"
+    render = ["render", str(lj), "--roles", str(rt), "--doc-id", "SITE-TEST-01", "--out-dir", str(tmp_path)]
+    before = os.umask(0o022)
+    try:
+        assert cli(["extract", str(docx), "--out", str(lj)]) == 0
+        assert cli(["propose", str(lj), "--out", str(rt)]) == 0
+        assert cli(render) == 0
+        written = md.read_bytes(), rep.read_bytes()
+        md.chmod(0o600)
+        rep.chmod(0o600)
+        capsys.readouterr()
+        assert cli(render) == 0
+        assert json.loads(capsys.readouterr().out)["state"] == "unchanged"
+        assert (md.read_bytes(), rep.read_bytes()) == written
+        assert [stat.S_IMODE(f.stat().st_mode) for f in (md, rep)] == [0o644, 0o644]
+        kept = [(f.stat().st_ino, f.stat().st_mtime_ns) for f in (md, rep)]
+        assert cli(render) == 0  # a third render: the files are right and left untouched
+    finally:
+        os.umask(before)
+    assert [(f.stat().st_ino, f.stat().st_mtime_ns) for f in (md, rep)] == kept
+
+
 def _custom_properties(*pairs: tuple[str, str]) -> str:
     return (XML + '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" '
             'xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">' + "".join(
@@ -523,7 +554,7 @@ def test_a_doc_id_outside_the_ascii_stem_shape_is_refused(tmp_path: Path, capsys
 
 
 def test_the_doc_id_check_accepts_nothing_the_markdown_converter_refuses() -> None:
-    from mainframe_rag.tools.text_to_pdf import ConversionError, check_stem
+    from rosetta.tools.text_to_pdf import ConversionError, check_stem
 
     for stem in ("SITE-PROC-01", "HOUSE.backup_2026", "a-b", "SITE-SA22-7832", "sa22-7832-00x", "X1-Y2.Z3",
                  "SITE-PROC-" + "9" * 90, "SITE-GC28-1234-X", "ab12-3456-site"):
@@ -551,7 +582,7 @@ def test_a_title_passes_only_when_the_citation_shows_it_unchanged(title: str) ->
     """A title that passes is the cite's title field exactly, less the direction marks the reader keeps
     in the stored title and the citation drops (they are invisible). A comma is carried unless the
     citation rewrites it (a blank before it, two in a row, one at either end)."""
-    from mainframe_rag.retrieve.query import format_citation
+    from rosetta.retrieve.query import format_citation
 
     if unified.title_problem(title) is None:
         shown = "".join(ch for ch in title if ch not in _KEPT_MARKS)
@@ -845,7 +876,7 @@ def test_an_unexpected_failure_has_its_own_exit_code_and_a_fixed_message(tmp_pat
     def broken(*_: Any, **__: Any) -> None:
         raise RuntimeError("Hello there")
 
-    monkeypatch.setattr("mainframe_rag.tools.docx_unify.cli.extract", broken)
+    monkeypatch.setattr("rosetta.tools.docx_unify.cli.extract", broken)
     capsys.readouterr()
     assert cli(["extract", str(docx), "--out", str(tmp_path / "x.lines.json")]) == 3
     assert capsys.readouterr().err == "docx_unify: internal error (RuntimeError)\n"
@@ -874,7 +905,7 @@ def test_the_label_check_reads_labels_back_and_fails_a_wrong_one(tmp_path: Path,
 
 
 def test_the_label_decoder_reads_back_every_value_the_formatter_prints() -> None:
-    from mainframe_rag.tools.docx_unify.numbering import format_number
+    from rosetta.tools.docx_unify.numbering import format_number
 
     hebrew1 = [*range(1, 12), 15, 16, *range(20, 100, 10), 100, 200, 300, 400, 123]
     for fmt, values in (("decimal", range(500)), ("decimalZero", range(1, 500)), ("lowerLetter", range(1, 781)),
@@ -1200,7 +1231,7 @@ def test_the_label_check_reads_the_printed_label_not_the_record(tmp_path: Path, 
 
 
 def test_a_formatter_wrong_the_same_way_everywhere_fails_render(tmp_path: Path, monkeypatch) -> None:
-    from mainframe_rag.tools.docx_unify import numbering as nb
+    from rosetta.tools.docx_unify import numbering as nb
 
     real = nb.format_number
     monkeypatch.setattr(nb, "format_number", lambda n, fmt: "III" if (fmt, n) == ("upperRoman", 2) else real(n, fmt))
@@ -1230,21 +1261,21 @@ def test_many_vml_pictures_in_one_drawing_take_linear_time(tmp_path: Path) -> No
 # ---- boundaries
 def test_the_tool_loads_only_the_standard_library_and_no_pdf_or_model_library() -> None:
     probe = ("import importlib, json, sys\n"
-             "importlib.import_module('mainframe_rag.tools.docx_unify.cli')\n"
+             "importlib.import_module('rosetta.tools.docx_unify.cli')\n"
              "print(json.dumps(sorted({m.split('.')[0] for m in sys.modules if not m.startswith('_')}"
              " - set(sys.stdlib_module_names))))\n")
     done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False,
                           env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
     assert done.returncode == 0, done.stderr[-800:]
-    assert json.loads(done.stdout.strip().splitlines()[-1]) == ["mainframe_rag"]
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == ["rosetta"]
 
 
 def test_the_tool_never_loads_ingest_retrieve_or_the_agent() -> None:
     """The launch boundary: the tool's command line loads no agent, ingest or retrieve module."""
     probe = ("import importlib, json, sys\n"
-             "importlib.import_module('mainframe_rag.tools.docx_unify.cli')\n"
+             "importlib.import_module('rosetta.tools.docx_unify.cli')\n"
              "print(json.dumps(sorted(m for m in sys.modules if m.split('.')[:2] in"
-             " (['mainframe_rag', 'agent'], ['mainframe_rag', 'ingest'], ['mainframe_rag', 'retrieve']))))\n")
+             " (['rosetta', 'agent'], ['rosetta', 'ingest'], ['rosetta', 'retrieve']))))\n")
     done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False,
                           env={"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin"})
     assert done.returncode == 0, done.stderr[-800:]
@@ -1252,21 +1283,21 @@ def test_the_tool_never_loads_ingest_retrieve_or_the_agent() -> None:
 
 
 def test_the_doc_id_stem_shape_is_the_citations_own() -> None:
-    from mainframe_rag.agent.cites import _GENERIC_STEM_LED_RE
+    from rosetta.agent.cites import _GENERIC_STEM_LED_RE
 
     assert unified.STEM_LED_RE.pattern == _GENERIC_STEM_LED_RE.pattern
 
 
 def test_nothing_in_ingest_retrieve_or_agent_imports_the_tool() -> None:
     offenders = [str(path.relative_to(SRC)) for area in ("ingest", "retrieve", "agent")
-                 for path in (SRC / "mainframe_rag" / area).rglob("*.py")
+                 for path in (SRC / "rosetta" / area).rglob("*.py")
                  if "docx_unify" in path.read_text(encoding="utf-8")]
     assert offenders == []
 
 
 def test_an_english_unified_document_converts_with_the_markdown_converter(tmp_path: Path, capsys) -> None:
     """For a document in printable Latin-1 the existing converter is the next step; Hebrew waits."""
-    from mainframe_rag.tools import text_to_pdf
+    from rosetta.tools import text_to_pdf
 
     for fam, doc_id in (("F1styled", "SITE-F1STYLED-02"), ("F7hebrew", "SITE-F7HEBREW-02")):
         stem = build(fam, 1, 0 if fam == "F1styled" else 140, tmp_path)
@@ -1951,7 +1982,7 @@ def test_lines_laid_out_in_columns_are_not_inferred_headings(tmp_path: Path) -> 
     """All capitals make no heading of a line laid out in columns (a run of blanks or a tab inside it)
     or one that starts with a blank: a JCL card or a column listing. (Bold or a larger size still
     infer a heading there, for a person: see the generated heading cases.)"""
-    from mainframe_rag.tools.docx_unify import structure
+    from rosetta.tools.docx_unify import structure
 
     body = (p(r("Tk Backup"), '<w:pStyle w:val="Title"/>') + p(r("RESTART THE READER")) + p(r("Tk body text here"))
             + "".join(p(r(_xml_text(c))) for c in _CARDS) + p(r("//STEP02\tEXEC PGM=IEFBR14"))
@@ -1964,7 +1995,7 @@ def test_lines_laid_out_in_columns_are_not_inferred_headings(tmp_path: Path) -> 
 def test_blanks_kept_in_the_lines_change_no_role(tmp_path: Path) -> None:
     """The rules read each run of blanks, tabs and no-break spaces as one blank: a line written
     with the author's blanks gets the role the same words with single blanks get."""
-    from mainframe_rag.tools.docx_unify import structure
+    from rosetta.tools.docx_unify import structure
 
     bold = "<w:b/>"
 
@@ -2174,7 +2205,7 @@ def test_reports_receipts_and_messages_name_closed_codes_only(tmp_path: Path, ca
 
 
 def test_every_rule_propose_writes_has_its_own_closed_code(tmp_path: Path) -> None:
-    from mainframe_rag.tools.docx_unify import structure
+    from rosetta.tools.docx_unify import structure
     from tests.helpers_docx_gen import FAMILIES
 
     for i, fam in enumerate(FAMILIES):
@@ -2409,7 +2440,7 @@ def test_an_unstyled_heading_laid_out_with_blanks_or_a_tab_is_an_inferred_headin
 def test_a_card_laid_out_in_columns_in_capitals_is_not_an_inferred_heading(sep: str, tmp_path: Path) -> None:
     """All capitals alone make no heading of a line laid out in columns: a JCL card, a control card
     or a command typed in capitals at body size and weight stays text."""
-    from mainframe_rag.tools.docx_unify import structure
+    from rosetta.tools.docx_unify import structure
 
     cards = [("//STEP01", "EXEC PGM=IEBGENER"), ("GENERATE", "MAXFLDS=1"), ("F TKJOB,APPL=STATUS", "00010000"),
              ("RESTART", "READER"), ("DISPLAY", "ACTIVE")]
@@ -2527,7 +2558,7 @@ _RT_SOURCE = "Tk, gibui v2.docx"  # a comma and a blank in the file name: Source
 
 def _rt_document(tmp_path: Path, doc_id: str, body: str, force: dict[str, str], options: dict[str, str],
                  **parts: Any) -> dict[str, Any]:
-    from mainframe_rag.tools.docx_unify import structure
+    from rosetta.tools.docx_unify import structure
 
     work = tmp_path / doc_id
     work.mkdir()
@@ -2558,7 +2589,7 @@ def _rt_ingest(corpus: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     import os
     from concurrent.futures import ThreadPoolExecutor
 
-    from mainframe_rag.ingest import run_ingest
+    from rosetta.ingest import run_ingest
     from tests.test_ingest_publish import ALIAS, PublishFake
 
     for key in list(os.environ):
@@ -2649,7 +2680,7 @@ def test_the_tools_markdown_is_stored_by_the_real_reader_as_the_author_wrote_it(
     for line in ("1. Tk first step", "a) Tk sub item", "2. Tk second step", "Step 1\tPrepare",
                  "Tk body text of the procedure, a sentence of ordinary words."):
         assert got.count(line) == 1, (line, "\n".join(got))
-    from mainframe_rag.ingest.text_doc import read_text_document
+    from rosetta.ingest.text_doc import read_text_document
 
     toc = [(level, words) for level, words, _ in
            read_text_document(tmp_path / "corpus" / "SITE-RT-PROC.md").parsed.toc]

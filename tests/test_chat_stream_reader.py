@@ -18,7 +18,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from mainframe_rag.agent import sse
+from rosetta.agent import sse
 from tests import live_agent_probes as probes
 from tests import test_load_tier as tier
 from tests.test_load_tier import (

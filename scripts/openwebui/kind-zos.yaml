@@ -56,8 +56,8 @@ spec:
       resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
       # acceptance.py ZOS_PIPE_SECRET_FILE and TOOLS_PIPE_SECRET_FILE; readable through the pod's group 0.
       volumeMounts:
-        - {name: zos-pipe, mountPath: /etc/mainframe-rag/zos-pipe, readOnly: true}
-        - {name: tools-pipe, mountPath: /etc/mainframe-rag/tools-pipe, readOnly: true}
+        - {name: zos-pipe, mountPath: /etc/rosetta/zos-pipe, readOnly: true}
+        - {name: tools-pipe, mountPath: /etc/rosetta/tools-pipe, readOnly: true}
   volumes:
     - name: zos-pipe
       secret:

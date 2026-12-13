@@ -9,7 +9,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from mainframe_rag.ingest import run_ingest as ri
+from rosetta.ingest import run_ingest as ri
 
 
 @pytest.fixture
@@ -38,7 +38,7 @@ def traced(monkeypatch):
 
 @pytest.mark.parametrize(
     ("env_name", "expected"),
-    [(None, "mainframe-rag-ingest"), ("custom-svc", "custom-svc")],
+    [(None, "rosetta-ingest"), ("custom-svc", "custom-svc")],
 )
 def test_ingest_roots_and_service_name(monkeypatch, traced, env_name, expected):
     """The fallback is never the agent default: one Jaeger must not merge the two services."""

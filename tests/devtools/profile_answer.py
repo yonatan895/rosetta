@@ -140,7 +140,7 @@ class CountingTokenizer:
     source = "devtools-counting"
 
     def __init__(self, calls: Calls, window: int, count_stuck: int) -> None:
-        from mainframe_rag.agent.tokenizer import FallbackTokenizer
+        from rosetta.agent.tokenizer import FallbackTokenizer
 
         self.calls, self.window, self.count_stuck = calls, window, count_stuck
         self._estimate = FallbackTokenizer()
@@ -177,7 +177,7 @@ class CountingModel:
         return "model.answer", self._mock._chat_content(plain)
 
     async def chat(self, messages, reasoning_effort=None, temperature=None):
-        from mainframe_rag.ports import ChatResult, TokenUsage
+        from rosetta.ports import ChatResult, TokenUsage
 
         op, reply = self._op_reply(messages)
         await self.calls.wait("model", op)
@@ -185,7 +185,7 @@ class CountingModel:
                           usage=TokenUsage(prompt_tokens=1, completion_tokens=1, total_tokens=2))
 
     async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
-        from mainframe_rag.ports import TokenUsage
+        from rosetta.ports import TokenUsage
 
         op, reply = self._op_reply(messages)
         await self.calls.wait("model", op)
@@ -200,7 +200,7 @@ def make_store(calls: Calls, points: int, chunk_chars: int, seed: int):
     query calls retrieval makes; every call is counted as one Qdrant request."""
     from qdrant_client import models
 
-    from mainframe_rag.ingest.chunk import make_chunk_id
+    from rosetta.ingest.chunk import make_chunk_id
     from tests.fakes import StoredChunksFake
 
     rng = random.Random(f"store:{seed}")
@@ -255,24 +255,24 @@ def make_store(calls: Calls, points: int, chunk_chars: int, seed: int):
 # ---------------------------------------------------------------------------------------------
 CPU_STAGES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("fakes (not product)", ("tests/devtools/", "tests/fakes.py", "scripts/mock_vllm.py")),
-    ("retrieval", ("mainframe_rag/retrieve/",)),
+    ("retrieval", ("rosetta/retrieve/",)),
     ("prompt build and token counting", (
-        "mainframe_rag/agent/answer.py", "mainframe_rag/agent/tokenizer.py",
-        "mainframe_rag/agent/user_message.py", "mainframe_rag/agent/chat_turn.py",
-        "mainframe_rag/agent/request_text.py")),
+        "rosetta/agent/answer.py", "rosetta/agent/tokenizer.py",
+        "rosetta/agent/user_message.py", "rosetta/agent/chat_turn.py",
+        "rosetta/agent/request_text.py")),
     ("excerpt expansion and selection", (
-        "mainframe_rag/agent/answer_expand.py", "mainframe_rag/agent/answer_select.py")),
+        "rosetta/agent/answer_expand.py", "rosetta/agent/answer_select.py")),
     ("evidence and citations", (
-        "mainframe_rag/agent/evidence.py", "mainframe_rag/agent/cites.py")),
+        "rosetta/agent/evidence.py", "rosetta/agent/cites.py")),
     ("answer core", (
-        "mainframe_rag/agent/answer_core.py", "mainframe_rag/agent/model_adapter.py",
-        "mainframe_rag/agent/core_ports.py", "mainframe_rag/agent/answer_research.py",
-        "mainframe_rag/agent/answer_tools.py")),
+        "rosetta/agent/answer_core.py", "rosetta/agent/model_adapter.py",
+        "rosetta/agent/core_ports.py", "rosetta/agent/answer_research.py",
+        "rosetta/agent/answer_tools.py")),
     ("route, validation and serialisation", (
-        "mainframe_rag/agent/", "mainframe_rag/ports.py", "fastapi/", "starlette/",
+        "rosetta/agent/", "rosetta/ports.py", "fastapi/", "starlette/",
         "pydantic", "httpx", "h11", "json/", "anyio/")),
     ("telemetry and logging", (
-        "opentelemetry/", "logging/", "mainframe_rag/logs.py", "mainframe_rag/tracing.py")),
+        "opentelemetry/", "logging/", "rosetta/logs.py", "rosetta/tracing.py")),
     ("event loop and threads", ("asyncio/", "concurrent/", "threading.py", "selectors.py")),
     ("other", ("",)),
 )
@@ -358,7 +358,7 @@ class _LogCapture(logging.Handler):
 
 
 def _settings_bounds() -> dict[str, tuple[object, object]]:
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     out = {}
     for name in SWEPT:
@@ -408,7 +408,7 @@ def _body(route: str, prior: int, prior_chars: int, rng: random.Random) -> dict:
 async def _one_config(cfg: dict) -> dict:
     import httpx
 
-    from mainframe_rag.agent import app as app_mod
+    from rosetta.agent import app as app_mod
     from tests.fakes import ServingGateFake
 
     calls = Calls(cfg["delays"])
@@ -636,14 +636,14 @@ def profile(args: argparse.Namespace) -> dict:
             row["expected_refusal"] = row["plain"]["status"] == 422
         rows.append(row)
     end = host_sample()
-    import mainframe_rag
+    import rosetta
 
     cpus = os.cpu_count() or 1
     report = {
         "tool": "profile_answer",
         "host": {"cpus": cpus, "start": start, "end": end,
                  "under_load": max(start["loadavg"][0], end["loadavg"][0]) > cpus / 2,
-                 "python": sys.version.split()[0], "mainframe_rag": mainframe_rag.__file__},
+                 "python": sys.version.split()[0], "rosetta": rosetta.__file__},
         "rows": rows,
         "errors": errors,
         "cpu_stage_mapping": {stage: list(markers) for stage, markers in CPU_STAGES},

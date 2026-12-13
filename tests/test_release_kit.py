@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.eval import acceptance as acc
-from mainframe_rag.eval import release_kit as kit
+from rosetta.eval import acceptance as acc
+from rosetta.eval import release_kit as kit
 
 ROOT = Path(__file__).resolve().parents[1]
 CLASSES = ["message_id"] * 5 + ["version"] * 5 + ["syntax"] * 5 + ["table"] * 5 + ["diagnostic"] * 4

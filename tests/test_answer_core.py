@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from mainframe_rag.agent.answer import (
+from rosetta.agent.answer import (
     REASON_MALFORMED_FRAME,
     REASON_MISSING_FINISH,
     HttpxLLMClient,
@@ -22,7 +22,7 @@ from mainframe_rag.agent.answer import (
     TruncatedStreamError,
     build_messages,
 )
-from mainframe_rag.agent.answer_core import (
+from rosetta.agent.answer_core import (
     AnswerCoreDeps,
     AnswerCoreInput,
     LLMChatError,
@@ -35,12 +35,12 @@ from mainframe_rag.agent.answer_core import (
     resolve_search_query,
     retrieve_planned,
 )
-from mainframe_rag.agent.core_ports import ModelDone, ModelToken, RetrievalResult
-from mainframe_rag.agent.model_adapter import ModelAdapter
-from mainframe_rag.agent.tokenizer import FallbackTokenizer, VllmTokenizer, build_tokenizer
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import ChatMessage, ChatResult, TokenUsage
-from mainframe_rag.retrieve.query import SearchHit
+from rosetta.agent.core_ports import ModelDone, ModelToken, RetrievalResult
+from rosetta.agent.model_adapter import ModelAdapter
+from rosetta.agent.tokenizer import FallbackTokenizer, VllmTokenizer, build_tokenizer
+from rosetta.config import Settings
+from rosetta.ports import ChatMessage, ChatResult, TokenUsage
+from rosetta.retrieve.query import SearchHit
 from tests.fakes import HttpxStreamFake
 from tests.helpers_agent_local import agent_hit
 
@@ -247,7 +247,7 @@ async def test_core_prompt_header_residue_is_not_an_answer_body(echo):
     ["Question: abend SAFB", "Sysplex context: product: z/OS", "Resolved system code: SAFB = AFB"],
 )
 def test_echoed_frame_line_then_decline_is_still_a_decline(echo):
-    from mainframe_rag.agent.answer import is_abstention, is_structured_decline
+    from rosetta.agent.answer import is_abstention, is_structured_decline
 
     decline = "Nothing in the supplied excerpts answers this question about SAFB."
     assert is_structured_decline(f"{echo}\n{decline}")
@@ -292,7 +292,7 @@ async def test_core_preserves_instructions_under_citation_alias_headers(header):
     ("**Citations:**", True), ("Sources:", False), ("### **References:**", False),
 ])
 def test_citation_header_telemetry_remains_canonical(header, canonical):
-    from mainframe_rag.agent.answer import build_messages, parse_answer
+    from rosetta.agent.answer import build_messages, parse_answer
 
     evidence = build_messages("IEA500I", [_hit()], _settings()).evidence
     parsed = parse_answer(f"Retry.\n{header}\n- {_hit().cite}", evidence)
@@ -572,7 +572,7 @@ async def test_anchoring_is_on_by_default():
 
 @pytest.mark.anyio
 async def test_anchored_search_text_drives_packing_decisions():
-    from mainframe_rag.agent.answer import SYSTEM_PROMPT
+    from rosetta.agent.answer import SYSTEM_PROMPT
 
     opener = "Why did abend SAFB happen?"
     search = _LegSearch({_FOLLOW_UP: [_anchor_hit("L1", "DOC-L")], opener: [_anchor_hit("A1", "DOC-A")]})
@@ -859,7 +859,7 @@ def test_default_spaced_hex_prompt_is_not_a_new_cap_refusal():
 @pytest.mark.anyio
 @pytest.mark.parametrize("mode", ["post", "stream"])
 async def test_estimator_only_prompt_over_its_limit_is_still_refused(mode):
-    from mainframe_rag.agent.answer import PromptBudgetExceeded
+    from rosetta.agent.answer import PromptBudgetExceeded
 
     settings = _settings(llm_stream=False, **_CAP_BUDGET)
     # Simple-path verify limit: 16384 - 2000 - 3000 - 128 = 11256.
@@ -945,7 +945,7 @@ def _usage_counter_client(counted: list, prompt_tokens):
 @pytest.mark.parametrize("source", ["completion_usage", "auto"])
 async def test_completion_usage_count_body_equals_the_sent_body(transport, extra, mode, is_chat, temperature,
                                                                  source):
-    from mainframe_rag.agent.tokenizer import build_tokenizer
+    from rosetta.agent.tokenizer import build_tokenizer
 
     settings = _settings(llm_stream=False, llm_effort_transport=transport, llm_extra_body=json.dumps(extra),
                          llm_reasoning_effort_simple="low", llm_token_count_source=source,
@@ -975,7 +975,7 @@ async def test_completion_usage_count_body_equals_the_sent_body(transport, extra
 
 @pytest.mark.anyio
 async def test_completion_usage_count_recounts_only_inside_the_trim_bound():
-    from mainframe_rag.agent.tokenizer import build_tokenizer
+    from rosetta.agent.tokenizer import build_tokenizer
 
     settings = _settings(llm_stream=False, llm_token_count_source="completion_usage", **_CAP_BUDGET)
     hits = [_hit().model_copy(update={"chunk_id": f"c{i}", "text": _hit().text + f" extra {i}"}) for i in range(3)]
@@ -1065,7 +1065,7 @@ async def test_core_selected_reasoning_effort_reaches_http_request(effort, sourc
 @pytest.mark.anyio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_core_passes_hebrew_prefixes_to_the_complexity_seam_only_with_the_key(stream):
-    from mainframe_rag.retrieve.hebrew import DEFAULT_PREFIXES
+    from rosetta.retrieve.hebrew import DEFAULT_PREFIXES
 
     seen = []
 
@@ -1134,7 +1134,7 @@ async def test_core_normalizes_chat_for_retrieval_complexity_and_prompt(stream, 
     (True, None),
 ])
 async def test_core_invalid_chat_refuses_even_with_precomputed_hits(stream, messages):
-    from mainframe_rag.agent.chat_turn import InvalidChatTurn
+    from rosetta.agent.chat_turn import InvalidChatTurn
 
     def retrieve(*_args, **_kwargs):
         raise AssertionError("invalid input must not retrieve")
@@ -1309,11 +1309,11 @@ def _assert_core_import_boundary():
     import ast
 
     root = Path(__file__).resolve().parents[1] / "src"
-    pending = ["mainframe_rag.agent.answer_core", "mainframe_rag.agent.model_adapter",
-               "mainframe_rag.agent.resources"]
+    pending = ["rosetta.agent.answer_core", "rosetta.agent.model_adapter",
+               "rosetta.agent.resources"]
     visited = set()
-    forbidden = ("mainframe_rag.agent.app", "mainframe_rag.agent.sse",
-                 "mainframe_rag.webui", "mainframe_rag.mcp")
+    forbidden = ("rosetta.agent.app", "rosetta.agent.sse",
+                 "rosetta.webui", "rosetta.mcp")
     while pending:
         name = pending.pop()
         if name in visited:
@@ -1328,10 +1328,10 @@ def _assert_core_import_boundary():
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Import):
                 pending.extend(alias.name for alias in node.names
-                               if alias.name.startswith("mainframe_rag."))
+                               if alias.name.startswith("rosetta."))
             elif isinstance(node, ast.ImportFrom) and node.module:
                 assert node.level == 0, "resolve relative imports in the boundary walker before use"
-                if node.module.startswith("mainframe_rag."):
+                if node.module.startswith("rosetta."):
                     pending.append(node.module)
                     pending.extend(node.module + "." + alias.name for alias in node.names)
 
@@ -1343,14 +1343,14 @@ def test_core_import_graph_excludes_transports_and_application_singleton():
 @pytest.mark.parametrize(
     "module, injected, forbidden",
     [
-        ("model_adapter", "def deferred():\n    from mainframe_rag.webui import routes",
-         "mainframe_rag.webui.routes"),
+        ("model_adapter", "def deferred():\n    from rosetta.webui import routes",
+         "rosetta.webui.routes"),
     ],
 )
 def test_core_import_checker_rejects_forbidden_dependency(monkeypatch, module, injected, forbidden):
     import re
 
-    target = Path(__file__).resolve().parents[1] / "src/mainframe_rag/agent" / (module + ".py")
+    target = Path(__file__).resolve().parents[1] / "src/rosetta/agent" / (module + ".py")
     original_read = Path.read_text
 
     def with_forbidden_import(path, *args, **kwargs):
@@ -1370,8 +1370,8 @@ def test_agent_resources_import_without_the_application_singleton():
 
     src = Path(__file__).resolve().parents[1] / "src"
     probe = (
-        "import sys, mainframe_rag.agent.resources\n"
-        "assert 'mainframe_rag.agent.app' not in sys.modules\n"
+        "import sys, rosetta.agent.resources\n"
+        "assert 'rosetta.agent.app' not in sys.modules\n"
     )
     done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=False,
                           env={"PYTHONPATH": str(src), "PATH": ""})
@@ -1384,7 +1384,7 @@ async def test_use_case_runs_on_explicit_resources_and_borrows_the_model(stream,
     """The model is borrowed (never closed); async legs suspend without starving the loop."""
     import asyncio
 
-    from mainframe_rag.agent.resources import AgentResources
+    from rosetta.agent.resources import AgentResources
 
     qdrant, embedder, reranker = object(), object(), object()
     searched = []
@@ -1454,10 +1454,10 @@ def test_core_type_boundary_rejects_storage_injection_and_write_use(tmp_path):
     import sys
 
     imports = """
-from mainframe_rag.agent.answer_core import AnswerCoreDeps
-from mainframe_rag.agent.core_ports import AnswerModel, Retriever
-from mainframe_rag.config import Settings
-from mainframe_rag.ports import QdrantPoints
+from rosetta.agent.answer_core import AnswerCoreDeps
+from rosetta.agent.core_ports import AnswerModel, Retriever
+from rosetta.config import Settings
+from rosetta.ports import QdrantPoints
 """
     good = tmp_path / "good.py"
     good.write_text(imports + """
@@ -1690,8 +1690,8 @@ async def _run_zero_evidence(kind: str, mode: str, llm: _RecordingLLM):
     ("atomic", "chat"), ("atomic", "single-stream"), ("atomic", "chat-stream"),
 ])
 async def test_core_no_supplied_evidence_never_invokes_generation(kind, mode):
-    from mainframe_rag.agent.answer import PromptBudgetExceeded
-    from mainframe_rag.agent.answer_core import EvidenceBudgetExceeded
+    from rosetta.agent.answer import PromptBudgetExceeded
+    from rosetta.agent.answer_core import EvidenceBudgetExceeded
 
     llm = _RecordingLLM()
     with pytest.raises(EvidenceBudgetExceeded) as exc_info:
@@ -1744,7 +1744,7 @@ async def test_core_huge_stored_title_does_not_starve_good_evidence():
     so both excerpts ship."""
     from qdrant_client import models
 
-    from mainframe_rag.retrieve.query import _to_hit
+    from rosetta.retrieve.query import _to_hit
 
     huge = "Real Manual " + "A" * 60000
 
@@ -1771,8 +1771,8 @@ async def test_core_huge_stored_title_does_not_starve_good_evidence():
 
 @pytest.mark.anyio
 async def test_core_fixed_content_overflow_stays_plain_budget_error():
-    from mainframe_rag.agent.answer import PromptBudgetExceeded
-    from mainframe_rag.agent.answer_core import EvidenceBudgetExceeded
+    from rosetta.agent.answer import PromptBudgetExceeded
+    from rosetta.agent.answer_core import EvidenceBudgetExceeded
 
     class _AlwaysOver(_ExcerptOvershootTokenizer):
         def count_messages(self, messages, *, reasoning_effort=None) -> int:
@@ -1826,9 +1826,9 @@ def _user_prompt(prepared) -> str:
 
 @pytest.mark.parametrize("extra", [0, 1])
 def test_message_at_the_limit_keeps_retrieval_query_and_prompt_bytes(extra):
-    from mainframe_rag.agent.answer import build_chat_messages, build_messages
-    from mainframe_rag.agent.tokenizer import FallbackTokenizer
-    from mainframe_rag.agent.user_message import derive_retrieval_query
+    from rosetta.agent.answer import build_chat_messages, build_messages
+    from rosetta.agent.tokenizer import FallbackTokenizer
+    from rosetta.agent.user_message import derive_retrieval_query
 
     class Counting(FallbackTokenizer):
         text_counts = 0
@@ -1864,8 +1864,8 @@ def test_message_at_the_limit_keeps_retrieval_query_and_prompt_bytes(extra):
 
 
 def test_derived_retrieval_query_is_prose_plus_identifiers_and_bounded():
-    from mainframe_rag.agent.user_message import derive_retrieval_query
-    from mainframe_rag.retrieve.filters import parse_query
+    from rosetta.agent.user_message import derive_retrieval_query
+    from rosetta.retrieve.filters import parse_query
 
     settings = _settings()
     message = _synthetic_paste(400)
@@ -1893,8 +1893,8 @@ def test_derived_retrieval_query_is_prose_plus_identifiers_and_bounded():
 def test_derived_retrieval_query_respects_the_embed_input_bound():
     """Also after acronym expansion; a message within query_max_chars is left to the
     request guard."""
-    from mainframe_rag.agent.user_message import derive_retrieval_query
-    from mainframe_rag.retrieve.rewrite import expand_query
+    from rosetta.agent.user_message import derive_retrieval_query
+    from rosetta.retrieve.rewrite import expand_query
 
     prefix = "Instruct: retrieve the passage\nQuery: "
     settings = _settings(embed_max_input_chars=300, dense_query_prefix=prefix,
@@ -1946,7 +1946,7 @@ async def test_core_answers_a_long_paste_from_a_derived_query(stream, chat):
 
 
 def queries_expected(message: str, settings: Settings) -> str:
-    from mainframe_rag.agent.user_message import derive_retrieval_query
+    from rosetta.agent.user_message import derive_retrieval_query
 
     return derive_retrieval_query(message, settings)
 
@@ -1957,8 +1957,8 @@ def test_over_budget_message_keeps_head_and_tail_with_a_marker_and_evidence(remo
     still ends inside the window."""
     import re
 
-    from mainframe_rag.agent.answer import build_messages
-    from mainframe_rag.agent.tokenizer import FallbackTokenizer
+    from rosetta.agent.answer import build_messages
+    from rosetta.agent.tokenizer import FallbackTokenizer
 
     class Served(FallbackTokenizer):
         def count_tokens(self, text):
@@ -2009,8 +2009,8 @@ def _hex_paste(chars: int) -> str:
 def test_hex_dump_prompt_fits_the_window_under_a_per_character_count(chars, remote):
     """The estimator prices an 8-digit hex word as one token, a BPE tokenizer near one per
     character: the prompt must fit at one token per non-blank character."""
-    from mainframe_rag.agent.answer import build_chat_messages, build_messages
-    from mainframe_rag.agent.tokenizer import FallbackTokenizer, estimate_tokens
+    from rosetta.agent.answer import build_chat_messages, build_messages
+    from rosetta.agent.tokenizer import FallbackTokenizer, estimate_tokens
 
     def per_character(text: str) -> int:
         return sum(1 for ch in text if not ch.isspace())
@@ -2060,8 +2060,8 @@ def test_hex_dump_prompt_fits_the_window_under_a_per_character_count(chars, remo
 @pytest.mark.parametrize("chars", [40_000, 100_000, 131_072])
 @pytest.mark.parametrize("remote", [False, True])
 def test_guard_sized_paste_fits_the_default_window_whole(chars, remote):
-    from mainframe_rag.agent.answer import build_chat_messages, build_messages
-    from mainframe_rag.agent.tokenizer import FallbackTokenizer, estimate_tokens
+    from rosetta.agent.answer import build_chat_messages, build_messages
+    from rosetta.agent.tokenizer import FallbackTokenizer, estimate_tokens
 
     def per_character(text: str) -> int:
         return sum(1 for ch in text if not ch.isspace())
@@ -2098,8 +2098,8 @@ def test_guard_sized_paste_fits_the_default_window_whole(chars, remote):
 
 
 def test_conservative_price_bounds_dump_text_and_is_never_below_the_estimator():
-    from mainframe_rag.agent.tokenizer import estimate_tokens
-    from mainframe_rag.agent.user_message import conservative_tokens
+    from rosetta.agent.tokenizer import estimate_tokens
+    from rosetta.agent.user_message import conservative_tokens
 
     hexdump = _hex_paste(9000)
     samples = [hexdump, "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkrLw==" * 40,
@@ -2116,7 +2116,7 @@ def test_conservative_price_bounds_dump_text_and_is_never_below_the_estimator():
 
 def test_derived_query_keeps_the_question_when_pasted_lines_read_as_prose():
     """Lowercase log lines count as prose by the line rule; the question must still stay in."""
-    from mainframe_rag.agent.user_message import derive_retrieval_query
+    from rosetta.agent.user_message import derive_retrieval_query
 
     settings = _settings()
     opening = "Here is what the scheduler wrote before it gave up."
@@ -2161,7 +2161,7 @@ async def _coding_core(content, *, stream=False, enabled=True, query=_CODING_REQ
 async def test_core_routes_a_coding_request_to_the_complex_coding_prompt_only_when_enabled(
     stream, enabled
 ):
-    from mainframe_rag.agent.answer import SYSTEM_PROMPT, SYSTEM_PROMPT_CODING_EXTENSION
+    from rosetta.agent.answer import SYSTEM_PROMPT, SYSTEM_PROMPT_CODING_EXTENSION
 
     settings = _settings()
     output, llm = await _coding_core(f"Done.\nCitations:\n{_hit().cite}", stream=stream,
@@ -2182,7 +2182,7 @@ async def test_core_routes_a_coding_request_to_the_complex_coding_prompt_only_wh
 
 @pytest.mark.anyio
 async def test_core_leaves_a_lookup_on_its_path_with_coding_mode_on():
-    from mainframe_rag.agent.answer import SYSTEM_PROMPT
+    from rosetta.agent.answer import SYSTEM_PROMPT
 
     output, llm = await _coding_core(f"Done.\nCitations:\n{_hit().cite}",
                                      query="What is the JCL DISP parameter?")
@@ -2287,7 +2287,7 @@ async def test_core_sends_identical_messages_with_coding_mode_on_or_off_for_othe
 @pytest.mark.parametrize("order", ["retrieval", "stable_cache"])
 @pytest.mark.parametrize("stream", [False, True])
 async def test_core_chat_coding_turn_gets_the_coding_prompt(order, stream):
-    from mainframe_rag.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION
+    from rosetta.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION
 
     messages, effort, output = await _model_messages(
         _CODING_REQUEST, enabled=True, stream=stream, chat=True, order=order)
@@ -2301,7 +2301,7 @@ async def test_core_chat_coding_turn_gets_the_coding_prompt(order, stream):
 @pytest.mark.anyio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_core_anchored_lookup_after_a_coding_turn_is_not_a_coding_turn(stream):
-    from mainframe_rag.agent.answer import SYSTEM_PROMPT
+    from rosetta.agent.answer import SYSTEM_PROMPT
 
     def retrieve(*_args, **_kwargs):
         return [_hit()], "nl", {}
@@ -2365,7 +2365,7 @@ async def _spl_core(
 async def test_core_routes_an_spl_request_to_the_complex_spl_prompt_only_when_enabled(
     stream, enabled
 ):
-    from mainframe_rag.agent.answer import SYSTEM_PROMPT, SYSTEM_PROMPT_SPL_EXTENSION
+    from rosetta.agent.answer import SYSTEM_PROMPT, SYSTEM_PROMPT_SPL_EXTENSION
 
     settings = _settings()
     output, llm = await _spl_core(
@@ -2391,7 +2391,7 @@ async def test_core_routes_an_spl_request_to_the_complex_spl_prompt_only_when_en
 @pytest.mark.parametrize("spl_enabled", [True, False])
 async def test_core_spl_takes_precedence_over_coding_when_both_match(stream, spl_enabled):
     """With SPL mode off, coding mode applies unchanged."""
-    from mainframe_rag.agent.answer import (
+    from rosetta.agent.answer import (
         SYSTEM_PROMPT_CODING_EXTENSION,
         SYSTEM_PROMPT_SPL_EXTENSION,
     )
@@ -2498,7 +2498,7 @@ async def test_core_sends_identical_messages_with_spl_mode_on_or_off_for_other_t
 @pytest.mark.anyio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_core_anchored_lookup_after_an_spl_turn_is_not_an_spl_turn(stream):
-    from mainframe_rag.agent.answer import SYSTEM_PROMPT
+    from rosetta.agent.answer import SYSTEM_PROMPT
 
     def retrieve(*_args, **_kwargs):
         return [_hit()], "nl", {}
@@ -2876,7 +2876,7 @@ async def test_a_selection_call_slower_than_its_bound_falls_back_at_the_bound(ca
         "rag.select_candidates": 6, "rag.select_selected": 0, "rag.select_pinned": 0,
     }
     assert [record.getMessage() for record in caplog.records
-            if record.name == "mainframe_rag.agent.answer_select"] == [
+            if record.name == "rosetta.agent.answer_select"] == [
         "candidate selection failed (TimeoutError); packing the retrieval order"]
 
 
@@ -3170,7 +3170,7 @@ async def test_selection_off_keeps_an_anchored_identifier_follow_up_unchanged():
 def test_selection_bypass_reads_the_antecedent_for_traps_only():
     from typing import get_args
 
-    from mainframe_rag.agent.answer_select import SelectReason, bypass_reason
+    from rosetta.agent.answer_select import SelectReason, bypass_reason
 
     assert bypass_reason(_FOLLOW_UP, _OPENER) is None
     assert bypass_reason("IEA500I rejected", None) == "identifier"
@@ -3182,7 +3182,7 @@ def test_selection_bypass_reads_the_antecedent_for_traps_only():
 
 
 def test_selection_order_rule_is_pinned_then_model_order_then_retrieval_fill():
-    from mainframe_rag.agent.answer_select import order_selection
+    from rosetta.agent.answer_select import order_selection
 
     candidates = [_cand(n) for n in range(1, 6)]
     assert _ids(order_selection(candidates, [3, 0], 4)) == ["C4", "C1", "C2", "C3"]
@@ -3225,7 +3225,7 @@ def test_selection_prompt_holds_ordinary_candidates_byte_for_byte_inside_the_dat
     """The exact prompt for ordinary text: the candidates, clipped and with white space
     collapsed as before, sit in the planning prompts' data frame, which the system message
     names as untrusted data, never instructions."""
-    from mainframe_rag.agent.answer_select import build_select_messages
+    from rosetta.agent.answer_select import build_select_messages
 
     candidates = [agent_hit("Step one text.\nSecond   line.", chunk_id="c1", page_label="1"),
                   agent_hit("Step two <<< see >>> --- end ---", chunk_id="c2", page_label="2")]
@@ -3252,57 +3252,58 @@ def test_selection_prompt_holds_ordinary_candidates_byte_for_byte_inside_the_dat
 # PyMuPDF (AGPL) is scoped to ingest and offline tools: no serving process may load it.
 # Every launch target the repository names is classified as serving entry or PDF scope.
 SERVING_ENTRY_MODULES = (
-    "mainframe_rag.agent.app",
-    "mainframe_rag.feedback.service",
-    "mainframe_rag.feedback.exchange",
-    "mainframe_rag.feedback.report",
-    "mainframe_rag.feedback.purge",
-    "mainframe_rag.gateways.splunk",
-    "mainframe_rag.gateways.splunk_probe",
-    "mainframe_rag.gateways.gitlab",
-    "mainframe_rag.gateways.gitlab_probe",
-    "mainframe_rag.mcp.__main__",
-    "mainframe_rag.mcp.knowledge",
-    "mainframe_rag.mcp.site_probe",
-    "mainframe_rag.eval.read_whole_probe",
-    "mainframe_rag.ops.__main__",
-    "mainframe_rag.ops.cli",
-    "mainframe_rag.eval.tool_qualification",
-    "mainframe_rag.tools.name_sweep_count",
+    "rosetta.agent.app",
+    "rosetta.feedback.service",
+    "rosetta.feedback.exchange",
+    "rosetta.feedback.report",
+    "rosetta.feedback.purge",
+    "rosetta.gateways.splunk",
+    "rosetta.gateways.splunk_probe",
+    "rosetta.gateways.gitlab",
+    "rosetta.gateways.gitlab_probe",
+    "rosetta.mcp.__main__",
+    "rosetta.mcp.knowledge",
+    "rosetta.mcp.site_probe",
+    "rosetta.eval.read_whole_probe",
+    "rosetta.ops.__main__",
+    "rosetta.ops.cli",
+    "rosetta.ops.retired_names",
+    "rosetta.eval.tool_qualification",
+    "rosetta.tools.name_sweep_count",
 )
 PDF_SCOPE_ENTRY_MODULES = (
-    "mainframe_rag.ingest.run_ingest",
-    "mainframe_rag.ingest.generations",
-    "mainframe_rag.tools.text_to_pdf",
-    "mainframe_rag.tools.text_check",
-    "mainframe_rag.tools.book_check",
-    "mainframe_rag.serve.__main__",
-    "mainframe_rag.eval.acceptance",
-    "mainframe_rag.eval.answers",
-    "mainframe_rag.eval.chat",
-    "mainframe_rag.eval.coverage",
-    "mainframe_rag.eval.gold_candidates",
-    "mainframe_rag.eval.miss_triage",
-    "mainframe_rag.eval.page_image_arm",
-    "mainframe_rag.eval.reports",
-    "mainframe_rag.eval.spot_check",
+    "rosetta.ingest.run_ingest",
+    "rosetta.ingest.generations",
+    "rosetta.tools.text_to_pdf",
+    "rosetta.tools.text_check",
+    "rosetta.tools.book_check",
+    "rosetta.serve.__main__",
+    "rosetta.eval.acceptance",
+    "rosetta.eval.answers",
+    "rosetta.eval.chat",
+    "rosetta.eval.coverage",
+    "rosetta.eval.gold_candidates",
+    "rosetta.eval.miss_triage",
+    "rosetta.eval.page_image_arm",
+    "rosetta.eval.reports",
+    "rosetta.eval.spot_check",
 )
 # Offline and batch tools that read no PDF: classified so a launcher naming them is covered, and
 # probed like serving entries so the PDF library never becomes a dependency of theirs. The
 # scheduled evaluation runs in the agent image; it is not a serving entry for the static walk
 # because it loads the docs Pipe by file path, which that walk cannot follow.
-NO_PDF_OFFLINE_ENTRY_MODULES = ("mainframe_rag.tools.docx_unify.__main__", "mainframe_rag.eval.site_night",
-                                "mainframe_rag.eval.keypoints", "mainframe_rag.eval.judge_rule_compare",
-                                "mainframe_rag.eval.citation_classes")
+NO_PDF_OFFLINE_ENTRY_MODULES = ("rosetta.tools.docx_unify.__main__", "rosetta.eval.site_night",
+                                "rosetta.eval.keypoints", "rosetta.eval.judge_rule_compare",
+                                "rosetta.eval.citation_classes")
 PDF_LIBRARIES = ("pymupdf", "fitz")
 SRC = Path(__file__).resolve().parents[1] / "src"
 
 # (module, function, imported module) of deferred PyMuPDF imports a serving process can reach;
 # each must sit on an ingest-only call path, never a request path.
 SERVING_REACHABLE_DEFERRED_PDF_IMPORTS = {
-    ("mainframe_rag.ingest.context", "normalize_context", "mainframe_rag.ingest.payload"),
-    ("mainframe_rag.ingest.identity", "prescan_doc_ids", "mainframe_rag.ingest.ibm_pdf"),
-    ("mainframe_rag.ingest.qdrant_io", "upsert_chunks", "mainframe_rag.ingest.payload"),
+    ("rosetta.ingest.context", "normalize_context", "rosetta.ingest.payload"),
+    ("rosetta.ingest.identity", "prescan_doc_ids", "rosetta.ingest.ibm_pdf"),
+    ("rosetta.ingest.qdrant_io", "upsert_chunks", "rosetta.ingest.payload"),
 }
 # Serving-closure definitions that can run those imports; only the ingest writer calls them.
 INGEST_ONLY_CALLABLES = {"normalize_context", "upsert_chunks", "prescan_doc_ids",
@@ -3318,18 +3319,18 @@ def _runnable(name):
 
 
 def _launch_targets():
-    """Every mainframe_rag module a repository launcher names; placeholders drop out."""
+    """Every rosetta module a repository launcher names; placeholders drop out."""
     import re
     import tomllib
 
     repo = SRC.parent
-    dotted = r"mainframe_rag(?:\.\w+)+"
+    dotted = r"rosetta(?:\.\w+)+"
     names = set()
     for containerfile in (repo / "images").glob("Containerfile*"):
         for line in containerfile.read_text(encoding="utf-8").splitlines():
             if line.startswith(("CMD", "ENTRYPOINT")):
                 names.update(re.findall(dotted, line))
-    for template in (repo / "charts/mainframe-rag/templates").iterdir():
+    for template in (repo / "charts/rosetta/templates").iterdir():
         text = template.read_text(encoding="utf-8")
         names.update(re.findall(rf'"module" "({dotted})"', text))
         names.update(re.findall(rf'-m"?,\s*"?({dotted})', text))
@@ -3346,9 +3347,9 @@ def _launch_targets():
 def test_every_launch_target_is_classified_as_serving_or_pdf_scope():
     """A new serving entry point cannot silently escape the PyMuPDF probe below."""
     targets = _launch_targets()
-    assert {"mainframe_rag.agent.app", "mainframe_rag.feedback.service", "mainframe_rag.gateways.splunk",
-            "mainframe_rag.ops.cli", "mainframe_rag.ingest.run_ingest",
-            "mainframe_rag.ingest.generations"} <= targets  # each launcher source is read
+    assert {"rosetta.agent.app", "rosetta.feedback.service", "rosetta.gateways.splunk",
+            "rosetta.ops.cli", "rosetta.ingest.run_ingest",
+            "rosetta.ingest.generations"} <= targets  # each launcher source is read
     classified = (set(SERVING_ENTRY_MODULES), set(PDF_SCOPE_ENTRY_MODULES), set(NO_PDF_OFFLINE_ENTRY_MODULES))
     assert targets - set().union(*classified) == set()
     assert all(not a & b for i, a in enumerate(classified) for b in classified[i + 1:])
@@ -3375,7 +3376,7 @@ def test_serving_entry_module_never_loads_pymupdf(module):
 
 
 def test_ingest_entry_still_loads_pymupdf_so_the_serving_probe_is_not_vacuous():
-    assert "pymupdf" in _pdf_libraries_after_fresh_import("mainframe_rag.ingest.run_ingest")
+    assert "pymupdf" in _pdf_libraries_after_fresh_import("rosetta.ingest.run_ingest")
 
 
 def _is_type_checking(test):
@@ -3446,7 +3447,7 @@ def _with_packages(name):
 def _loads_pdf_at_import(module, memo):
     if module.split(".")[0] in PDF_LIBRARIES:
         return True
-    if not module.startswith("mainframe_rag.") or module in memo:
+    if not module.startswith("rosetta.") or module in memo:
         return memo.get(module, False)
     memo[module] = False  # cycle guard while the module is being resolved
     memo[module] = any(_loads_pdf_at_import(dep, memo)
@@ -3482,7 +3483,7 @@ def _serving_closure(entries=SERVING_ENTRY_MODULES):
             for dep in _with_packages(name):
                 if _loads_pdf_at_import(dep, memo):
                     (at_import if scope is None else deferred).add((module, scope, dep))
-                elif dep.startswith("mainframe_rag."):
+                elif dep.startswith("rosetta."):
                     pending.append(dep)
     return seen, at_import, deferred
 
@@ -3491,14 +3492,14 @@ def test_the_scheduled_evaluation_reaches_pymupdf_no_further_than_a_serving_entr
     """The night runs in the agent image and imports its project modules inside functions, so
     the fresh-import probe says little for it; this walk follows those imports. Its one import
     by file path loads the docs Pipe, which names no PDF library."""
-    seen, at_import, deferred = _serving_closure(("mainframe_rag.eval.site_night",))
+    seen, at_import, deferred = _serving_closure(("rosetta.eval.site_night",))
     assert at_import == set()
     assert deferred <= SERVING_REACHABLE_DEFERRED_PDF_IMPORTS
-    assert "mainframe_rag.eval.answers" in seen and "mainframe_rag.eval.gold_candidates" in seen
+    assert "rosetta.eval.answers" in seen and "rosetta.eval.gold_candidates" in seen
     dynamic = {(module, site) for module in seen for site in _module_facts(module)["dynamic"]}
-    assert dynamic == {("mainframe_rag.eval.follow_up",
-                        ("load_pipe", "importlib.util.spec_from_file_location('mfr_eval_docs_pipe', path)"))}
-    pipe = (SRC.parent / "charts/mainframe-rag/files/openwebui/docs_pipe.py").read_text(encoding="utf-8")
+    assert dynamic == {("rosetta.eval.follow_up",
+                        ("load_pipe", "importlib.util.spec_from_file_location('rosetta_eval_docs_pipe', path)"))}
+    pipe = (SRC.parent / "charts/rosetta/files/openwebui/docs_pipe.py").read_text(encoding="utf-8")
     assert not any(library in pipe.lower() for library in PDF_LIBRARIES)
     # The edges above exist for serving too; what keeps them unrun is that only the ingest
     # writer's functions reach them. The same must hold over everything the night imports.
@@ -3512,7 +3513,7 @@ def test_serving_import_graph_reaches_pymupdf_only_through_pinned_ingest_only_de
     imports, so no request path can load PyMuPDF behind an import-time check."""
     seen, at_import, deferred = _serving_closure()
     assert at_import == set()
-    assert "mainframe_rag.agent.serving" in seen and "mainframe_rag.ingest.qdrant_io" in seen
+    assert "rosetta.agent.serving" in seen and "rosetta.ingest.qdrant_io" in seen
     assert deferred == SERVING_REACHABLE_DEFERRED_PDF_IMPORTS
     dynamic = {(module, site) for module in seen for site in _module_facts(module)["dynamic"]}
     assert dynamic == set()  # an import by string would bypass this walk
@@ -3615,7 +3616,7 @@ def _begins_a_line(texts, identifier: str) -> bool:
 
 @pytest.mark.anyio
 async def test_long_paste_gets_one_exact_lookup_per_identifier_in_paste_order():
-    from mainframe_rag.retrieve.filters import QueryIdentifiers
+    from rosetta.retrieve.filters import QueryIdentifiers
 
     ids = _log_ids(30)
     message = _job_log(ids, repeat=2)  # every line twice: one lookup per distinct id
@@ -3739,7 +3740,7 @@ async def test_lookups_off_keeps_the_turn_byte_identical(stream):
 
 @pytest.mark.anyio
 async def test_identifiers_round_trip_exactly_from_the_paste_to_the_filter_and_the_line():
-    from mainframe_rag.retrieve.filters import QueryIdentifiers
+    from rosetta.retrieve.filters import QueryIdentifiers
 
     fillers = _log_ids(12)
     odd = ["  SYS1.PARMLIB(ZQXLNK00)  ", "ZQX200W.   ", "see (GC99-1234-01).\t", "ABEND S0C4 in ZSTEP1  "]
@@ -3757,8 +3758,8 @@ async def test_identifiers_round_trip_exactly_from_the_paste_to_the_filter_and_t
 
 
 def test_the_line_reads_only_what_the_supplied_excerpts_begin_with():
-    from mainframe_rag.agent.identifier_lookups import LINE_MAX_IDS, LookupOutcome
-    from mainframe_rag.agent.user_message import PastedIdentifier
+    from rosetta.agent.identifier_lookups import LINE_MAX_IDS, LookupOutcome
+    from rosetta.agent.user_message import PastedIdentifier
 
     def mid(value):
         return PastedIdentifier("message_id", value)
@@ -3799,7 +3800,7 @@ def test_the_line_reads_only_what_the_supplied_excerpts_begin_with():
 
 
 def test_pasted_identifiers_are_distinct_ascii_in_paste_order_and_skip_dump_lines():
-    from mainframe_rag.agent.user_message import PastedIdentifier, pasted_identifiers
+    from rosetta.agent.user_message import PastedIdentifier, pasted_identifiers
 
     lines = [
         "Why did the nightly job end this way?",
@@ -3825,7 +3826,7 @@ def test_pasted_identifiers_are_distinct_ascii_in_paste_order_and_skip_dump_line
 
 @pytest.mark.anyio
 async def test_lookups_run_at_the_default_selection_and_expansion_settings():
-    from mainframe_rag.retrieve.query import NeighbourHit
+    from rosetta.retrieve.query import NeighbourHit
 
     ids = _log_ids(14)
     lookups = _Lookups({m: _entry(m) for m in ids if m != "ZQX105E"})

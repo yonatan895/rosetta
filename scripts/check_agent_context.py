@@ -38,11 +38,13 @@ REGISTERED_NAMES = {"code-review": "repo-code-review"}
 FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 # Repository-owned entry points linking vendored copies; their links must resolve.
 ENTRY_POINT_PROVIDERS = {"mattpocock-skills", "pstack-skills"}
+# Each provider's verbatim upstream licence; its NOTICE.<provider> stays in the root.
+VENDORED_LICENSES = Path("licenses/vendored")
 ALLOWLIST = re.compile(r"<!-- skills-allowlist:start -->\n(.*?)<!-- skills-allowlist:end -->", re.DOTALL)
 SHA = re.compile(r"\b[0-9a-f]{40}\b")
 LINK = re.compile(r"\[([^\]\n]+)\]\(([^()\s]+)\)")
 ANCHOR = re.compile(r'<a id="([a-z0-9-]+)"></a>')
-CANONICAL_PREFIX = "https://github.com/yonatan895/qdrant-pdf-rag/blob/main/"
+CANONICAL_PREFIX = "https://github.com/yonatan895/rosetta/blob/main/"
 INSTRUCTION_NAMES = {"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md", "CONTEXT.md"}
 # Generated/third-party trees are not first-party workflow policy.
 EXCLUDED = {".git", ".venv", ".agents", "vendor", "dist", "bundles", "node_modules",
@@ -236,8 +238,8 @@ def check(root: Path, client_limit: int | None = None) -> tuple[list[str], list[
             allowed.update(selected)
             links(root/record, provenance)
             notice = read(root/f"NOTICE.{provider}")
-            if not (root/f"LICENSE.{provider}").is_file():
-                errors.append(f"LICENSE.{provider}: missing")
+            if not (root/VENDORED_LICENSES/provider/"LICENSE").is_file():
+                errors.append(f"{VENDORED_LICENSES}/{provider}/LICENSE: missing")
             if not set(SHA.findall(provenance)) or set(SHA.findall(provenance)) != set(SHA.findall(notice)):
                 errors.append(f"{record} and NOTICE.{provider} must name the same pinned SHA")
             for name in sorted(selected):

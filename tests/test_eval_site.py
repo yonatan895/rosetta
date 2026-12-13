@@ -12,13 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.agent.sse import (
+from rosetta.agent.sse import (
     format_openai_chunk,
     format_openai_done,
     format_openai_error,
     format_openai_progress,
 )
-from mainframe_rag.eval.follow_up import DEFAULT_FOLLOW_UP, FOLLOW_UPS
+from rosetta.eval.follow_up import DEFAULT_FOLLOW_UP, FOLLOW_UPS
 
 HEALTH = {"status": "ok", "qdrant": True, "embed": True,
           "representation": "compatible", "rerank": None}
@@ -84,7 +84,7 @@ def site_eval(tmp_path, monkeypatch):
     export bytes and the recorded requests."""
     import httpx2
 
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(answers, "load_settings",
@@ -416,8 +416,8 @@ def test_chat_and_answer_rows_agree_on_the_same_model_output(
     monkeypatch, servable_representation_gate, output,
 ):
     """Drives the real app in-process."""
-    from mainframe_rag.eval.answers import run_query
-    from mainframe_rag.ports import TokenUsage
+    from rosetta.eval.answers import run_query
+    from rosetta.ports import TokenUsage
     from tests.helpers_agent_local import StreamStubLLM, agent_client, agent_hit
 
     hit = agent_hit(text="IEA500I reports a rejected command.")
@@ -453,9 +453,9 @@ def test_two_turn_evidence_follows_the_real_agents_condense_setting(
 ):
     """Evidence is read from what the agent packed. The search double returns the gold doc only
     for a query naming the message id; the model double condenses the follow-up into one."""
-    from mainframe_rag.eval.answers import run_follow_ups, run_query
-    from mainframe_rag.eval.follow_up import load_pipe
-    from mainframe_rag.ports import ChatResult, TokenUsage
+    from rosetta.eval.answers import run_follow_ups, run_query
+    from rosetta.eval.follow_up import load_pipe
+    from rosetta.ports import ChatResult, TokenUsage
     from tests.helpers_agent_local import StreamStubLLM, agent_client, agent_hit
 
     gold = agent_hit(text="IEA500I reports a rejected command.")
@@ -743,7 +743,7 @@ def _without_timings(export: bytes) -> dict:
 @pytest.mark.parametrize("endpoint", ["answer", "chat"])
 def test_single_turn_export_does_not_follow_the_prior_turn_default(site_eval, monkeypatch, endpoint):
     """--prior-cap follows chat_max_prior_turn_chars (1000 -> 4000); single-turn reads neither."""
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     def run():
         _, _, export, calls = site_eval(_canary_agent(endpoint), _canary_entries(),
@@ -823,7 +823,7 @@ def test_export_of_a_health_failure_holds_no_golden_text(site_eval):
         "http-known-code", "http-unknown-code", "http-image-code", "stream-error-known-code", "request-error",
         "health-http", "free-text-other"])
 def test_export_failure_labels_are_a_closed_set(failure, label):
-    from mainframe_rag.eval.answers import export_failure_label
+    from rosetta.eval.answers import export_failure_label
 
     assert export_failure_label(failure) == label
 
@@ -1110,7 +1110,7 @@ def test_two_turn_needs_the_pipe_in_the_evaluator_checkout(tmp_path, monkeypatch
     """Refused before any agent request (exit 2)."""
     import httpx2
 
-    from mainframe_rag.eval import answers, follow_up
+    from rosetta.eval import answers, follow_up
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(follow_up, "PIPE_PATH", tmp_path / "missing.py")
@@ -1127,7 +1127,7 @@ def test_two_turn_needs_the_pipe_in_the_evaluator_checkout(tmp_path, monkeypatch
 
 def test_a_pipe_failure_is_a_fixed_turn_two_error(site_eval, monkeypatch):
     """No turn-2 request is sent when building the history fails."""
-    from mainframe_rag.eval import follow_up
+    from rosetta.eval import follow_up
 
     def broken(*args, **kwargs):
         raise RuntimeError("history text that must not reach the export")
@@ -1185,7 +1185,7 @@ def _kind_rows(report) -> dict[tuple[str, int, str | None], dict]:
 def test_every_kind_branches_off_the_same_opener_history(site_eval):
     """Anaphoric asks the class follow-up, switch the partner's question, restate and summary
     the class-B wordings; the partner is also asked as an opener."""
-    from mainframe_rag.eval.follow_up import RESTATE_FOLLOW_UPS
+    from rosetta.eval.follow_up import RESTATE_FOLLOW_UPS
 
     first = _entry(id="A", query="What does IEA500I report?", gold_must_contain=["rejected"])
     second = _entry(id="B", query="What does IEA501I report?", expected_doc_ids=[OTHER_DOC],
@@ -1251,7 +1251,7 @@ def test_a_session_is_one_unit_of_concurrency(site_eval):
     one-at-a-time report apart from timings."""
     import threading
 
-    from mainframe_rag.eval.follow_up import RESTATE_FOLLOW_UPS
+    from rosetta.eval.follow_up import RESTATE_FOLLOW_UPS
 
     first = _entry(id="A", query="What does IEA500I report?", gold_must_contain=["rejected"])
     second = _entry(id="B", query="What does IEA501I report?", expected_doc_ids=[OTHER_DOC],
@@ -1313,7 +1313,7 @@ def test_a_session_is_one_unit_of_concurrency(site_eval):
     pytest.param([["X"]], {}, id="alone"),
 ])
 def test_switch_pairs_are_deterministic_and_never_share_a_gold_doc(docs, expected):
-    from mainframe_rag.eval.follow_up import switch_pairs, switch_pairs_sha256
+    from rosetta.eval.follow_up import switch_pairs, switch_pairs_sha256
 
     rows = [{"id": name, "expected_doc_ids": d} for name, d in zip("ABC", docs, strict=False)]
     assert switch_pairs(rows) == expected
@@ -1360,8 +1360,8 @@ def test_switch_is_scored_against_the_same_question_asked_alone(site_eval):
 def test_restate_is_scored_on_the_openers_gold_and_declines_are_counted(site_eval):
     """Only after a passed opener with gold strings, judged on them alone; zero-hits and the
     structured decline are declines; a failed opener is skipped and counted, never a row."""
-    from mainframe_rag.eval.answers import _annotate_history, judge_restate
-    from mainframe_rag.eval.follow_up import RESTATE_FOLLOW_UPS
+    from rosetta.eval.answers import _annotate_history, judge_restate
+    from rosetta.eval.follow_up import RESTATE_FOLLOW_UPS
 
     kept = _entry(id="KEPT", gold_must_contain=["rejected", "reenter"])
     failed = _entry(id="FAILED", query="What does IEA502I report?", gold_must_contain=["missing"])
@@ -1423,7 +1423,7 @@ _KEPT_4000 = ({"n": 2, "found": 1}, {"n": 0, "found": 0})
 def test_restate_gold_is_split_at_the_declared_prior_turn_cut(site_eval, cap, cut, split, citations):
     """One gold string at the opener's head, one ~1,200 chars in: the restatement has only the first, and
     the split follows the declared cut (only cap 1000 cuts between them)."""
-    from mainframe_rag.eval.follow_up import RESTATE_FOLLOW_UPS
+    from rosetta.eval.follow_up import RESTATE_FOLLOW_UPS
 
     opener = _entry(gold_must_contain=["rejected", "lategold"])
     agent = _kind_agent({
@@ -1450,7 +1450,7 @@ def test_restate_gold_is_split_at_the_declared_prior_turn_cut(site_eval, cap, cu
     pytest.param("x" * 1200, (True, "absent"), id="absent"),
 ])
 def test_history_exposure_places_the_citation_list_against_the_cap(view, expected):
-    from mainframe_rag.eval.follow_up import history_exposure
+    from rosetta.eval.follow_up import history_exposure
 
     assert history_exposure(view, 1000) == expected
 
@@ -1462,10 +1462,10 @@ def test_history_exposure_places_the_citation_list_against_the_cap(view, expecte
 def test_history_view_is_what_the_agents_prompt_builder_keeps(cap, tail):
     """Checked against the agent's own `build_chat_messages`; a string only in a pasted excerpts
     block is dropped by the agent."""
-    from mainframe_rag.agent.answer import EXCERPTS_HEADER, build_chat_messages
-    from mainframe_rag.config import Settings
-    from mainframe_rag.eval.follow_up import gold_positions, history_view
-    from mainframe_rag.ports import ChatMessage
+    from rosetta.agent.answer import EXCERPTS_HEADER, build_chat_messages
+    from rosetta.config import Settings
+    from rosetta.eval.follow_up import gold_positions, history_view
+    from rosetta.ports import ChatMessage
     from tests.helpers_agent_local import agent_hit
 
     sent = ("  \nheadgold " + tail + " tailgold\n\n**Citations:**\n- c\n"
@@ -1487,7 +1487,7 @@ def test_history_view_is_what_the_agents_prompt_builder_keeps(cap, tail):
 
 
 def test_kind_export_carries_no_question_answer_gold_or_follow_up_text(site_eval):
-    from mainframe_rag.eval.follow_up import RESTATE_FOLLOW_UPS, every_follow_up_text
+    from rosetta.eval.follow_up import RESTATE_FOLLOW_UPS, every_follow_up_text
 
     c = CANARIES
     first = _entry(id="A", query=f"{c['query']} one", gold_must_contain=[c["gold"]])
@@ -1592,7 +1592,7 @@ def test_a_switch_row_covers_the_docs_of_the_question_it_asked(site_eval):
 
 
 # ------------------------------------------------- corpus coverage check
-# `python -m mainframe_rag.eval.coverage` reports only wishlist items, statuses and public
+# `python -m rosetta.eval.coverage` reports only wishlist items, statuses and public
 # form numbers. All numbers and titles below are synthetic.
 
 PRIVATE_IDS = ("acme-jes2-runbook", "acme-pd-notes", "kb201234", "OPS01-0042", "SITE-SECRET-01")
@@ -1663,7 +1663,7 @@ def corpus_check(tmp_path, monkeypatch, capsys):
     stdout, stderr, the parsed --out file (or None) and the requests."""
     import httpx2
 
-    from mainframe_rag.eval import coverage
+    from rosetta.eval import coverage
 
     real_client = httpx2.Client
 
@@ -1762,7 +1762,7 @@ def test_coverage_check_prints_the_table_when_the_export_cannot_be_written(
         tmp_path, monkeypatch, capsys):
     import httpx2
 
-    from mainframe_rag.eval import coverage
+    from rosetta.eval import coverage
 
     real_client = httpx2.Client
     monkeypatch.setattr(httpx2, "Client", lambda **kw: real_client(
@@ -1849,7 +1849,7 @@ def test_coverage_check_reads_the_2cd8f67d_catalog(corpus_check):
 
 
 def test_shipped_wishlist_is_valid_and_runs_by_default(corpus_check):
-    from mainframe_rag.eval import coverage
+    from rosetta.eval import coverage
 
     items = coverage.load_wishlist(coverage.DEFAULT_WISHLIST)
     ids = [i["id"] for i in items]
@@ -1873,7 +1873,7 @@ IMAGE_CHAT = ["--endpoint", "chat", "--stream", "--image-arm"]
 def _image_stream(reads=None) -> bytes:
     """Finish chunk with `reads` (an ImageRead, or None for a failed read, per image; None for no
     image fields) inside `choices[0]`."""
-    from mainframe_rag.agent.images import TurnImages
+    from rosetta.agent.images import TurnImages
 
     image = {} if reads is None else TurnImages(images=(), typed="",
                                                 reads=list(reads)).final_fields()
@@ -1890,7 +1890,7 @@ def _image_stream(reads=None) -> bytes:
 
 
 def _read(screen: str, description: str = ""):
-    from mainframe_rag.agent.images import ImageRead
+    from rosetta.agent.images import ImageRead
 
     return ImageRead(screen_text=screen, description=description)
 
@@ -1934,7 +1934,7 @@ def _chat_calls(calls) -> list[dict]:
 
 
 def test_levenshtein_and_cer_buckets_by_hand():
-    from mainframe_rag.eval.image_arm import cer_bucket, character_error_rate, levenshtein
+    from rosetta.eval.image_arm import cer_bucket, character_error_rate, levenshtein
 
     assert levenshtein("KITTEN", "SITTING") == 3
     assert levenshtein("", "ABC") == levenshtein("ABC", "") == 3
@@ -1949,7 +1949,7 @@ def test_levenshtein_and_cer_buckets_by_hand():
 
 
 def test_cer_scores_the_agents_screen_text_not_its_description():
-    from mainframe_rag.eval.image_arm import character_error_rate
+    from rosetta.eval.image_arm import character_error_rate
 
     reference = "IEA500I REPORTS WHAT"
     assert character_error_rate(reference, _shown("IEA500I REPORTS WHAT", "A panel.")) == 0
@@ -1960,7 +1960,7 @@ def test_cer_scores_the_agents_screen_text_not_its_description():
 def test_image_arms_ask_the_same_rows_three_ways(site_eval):
     """text: plain body; image: one PNG data URL alone; image+ask: it after the fixed IMAGE_ASK question.
     Panels are 80 columns wide whatever the question's length."""
-    from mainframe_rag.eval.image_arm import IMAGE_ASK
+    from rosetta.eval.image_arm import IMAGE_ASK
 
     entries = [_entry(), _entry(id="LONG", query="Why does IEA500I appear " * 8)]
 
@@ -2070,7 +2070,7 @@ def test_image_arm_refuses_the_frozen_holdout_before_any_read(tmp_path, monkeypa
     """VENUE=rc adds the holdout to the default golden set."""
     import httpx2
 
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("VENUE", "rc")
@@ -2089,7 +2089,7 @@ def test_image_arm_refuses_the_frozen_holdout_before_any_read(tmp_path, monkeypa
 
 
 def _excerpt(**overrides) -> dict:
-    from mainframe_rag.agent.answer import SuppliedExcerpt
+    from rosetta.agent.answer import SuppliedExcerpt
 
     c = CANARIES
     base = {"index": 1, "citation": f"SA22-0000-00 {c['cite']}, {c['heading']}, p. 6",
@@ -2102,7 +2102,7 @@ def _excerpt(**overrides) -> dict:
 
 
 def _hit(**overrides) -> dict:
-    from mainframe_rag.retrieve.query import SearchHit
+    from rosetta.retrieve.query import SearchHit
 
     c = CANARIES
     base = {"chunk_id": "chunk-1", "score": 0.75, "cite": f"SA22-0000-00 {c['cite']}, p. 6",
@@ -2420,7 +2420,7 @@ def test_a_session_export_carries_no_turn_text(site_eval, tmp_path):
     [],
 ], ids=["leading-answer", "ends-on-answer", "two-users", "system", "blank-text", "no-turns"])
 def test_a_malformed_session_is_refused_before_any_request(tmp_path, capsys, turns):
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     path = _write_sessions(tmp_path, [_session(turns=turns)])
     status = answers.main(["--agent-url", "http://deployed-agent:8087", "--sessions", str(path),
@@ -2430,7 +2430,7 @@ def test_a_malformed_session_is_refused_before_any_request(tmp_path, capsys, tur
 
 @pytest.mark.parametrize("name", ["holdout.jsonl", "release_set.jsonl"], ids=["holdout", "release"])
 def test_sessions_refuse_the_protected_sets_before_any_read(tmp_path, monkeypatch, capsys, name):
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     path = tmp_path / name
     path.write_text("not read\n")
@@ -2455,7 +2455,7 @@ def test_sessions_refuse_the_protected_sets_before_any_read(tmp_path, monkeypatc
 ], ids=["release-record", "empty", "duplicate-id", "doc-ids", "not-utf8", "unreadable"])
 def test_a_sessions_file_that_is_not_dev_sessions_is_refused(tmp_path, capsys, content, message):
     """Exit 2 before any request, with a fixed message carrying no text."""
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     path = tmp_path / "sessions.jsonl"
     if content is None:
@@ -2491,7 +2491,7 @@ def test_a_malformed_hit_makes_final_hits_unknown(site_eval):
     [*SESSION_ARGS, "--subset", "8"], [*TWO_TURN],
 ], ids=["answer-endpoint", "golden", "all", "subset", "two-turn"])
 def test_session_flags_are_refused_when_inconsistent(tmp_path, extra):
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     path = _write_sessions(tmp_path, [_session()])
     with pytest.raises(SystemExit) as exc:
@@ -2517,7 +2517,7 @@ def test_a_history_the_pipe_cannot_fit_is_a_fixed_error_row(site_eval, tmp_path)
 
 def test_image_arm_and_sessions_are_refused_together(capsys):
     """--image-arm draws dev golden questions and --sessions is its own dataset."""
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     with pytest.raises(SystemExit) as exc:
         answers.main(["--agent-url", "http://agent.invalid", "--endpoint", "chat", "--stream",
@@ -2751,17 +2751,17 @@ def test_real_app_expand_off_keeps_the_pool_join_and_expand_on_joins_neighbours(
 ):
     """Real retrieve_for_answer and expand_hits through TestClient, joined as the answer eval
     wires them. Expand-off values were observed on origin/main a94cf865."""
-    import mainframe_rag.agent.app as app_mod
-    from mainframe_rag.eval.answers import (
+    import rosetta.agent.app as app_mod
+    from rosetta.eval.answers import (
         ResponseJoin,
         apply_pool_join,
         inferred_index_off_gold,
         run_query,
     )
-    from mainframe_rag.eval.judging import packed_citation_hits
-    from mainframe_rag.ingest.chunk import make_chunk_id
-    from mainframe_rag.ports import ChatResult, TokenUsage
-    from mainframe_rag.retrieve.query import hit_from_payload
+    from rosetta.eval.judging import packed_citation_hits
+    from rosetta.ingest.chunk import make_chunk_id
+    from rosetta.ports import ChatResult, TokenUsage
+    from rosetta.retrieve.query import hit_from_payload
     from tests.fakes import StoredChunksFake
     from tests.helpers_agent_local import StreamStubLLM, agent_client
 
@@ -2892,8 +2892,8 @@ def _citation_agent(endpoint):
     with the parsed body; /v1/chat deltas, the validated list, the finish chunk."""
     import httpx2
 
-    from mainframe_rag.agent.answer import EvidenceEntry, PromptEvidence, parse_answer
-    from mainframe_rag.agent.sse import format_sse_event
+    from rosetta.agent.answer import EvidenceEntry, PromptEvidence, parse_answer
+    from rosetta.agent.sse import format_sse_event
 
     evidence = PromptEvidence(entries=tuple(EvidenceEntry(
         prompt_index=s["index"], chunk_id="", doc_id=s["doc_id"], cite=s["citation"],
@@ -3015,7 +3015,7 @@ def test_citation_capture_refuses_the_frozen_holdout_before_any_read(tmp_path, m
     """VENUE=rc adds the holdout to the default golden set."""
     import httpx2
 
-    from mainframe_rag.eval import answers
+    from rosetta.eval import answers
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("VENUE", "rc")
@@ -3030,7 +3030,7 @@ def test_citation_capture_refuses_the_frozen_holdout_before_any_read(tmp_path, m
 
 @pytest.mark.parametrize("where", ["exists", "git", "holdout-name"])
 def test_citation_capture_must_be_a_new_private_file_outside_git(site_eval, tmp_path, capsys, where):
-    from mainframe_rag.eval.gold_candidates import OUTPUT_REFUSAL
+    from rosetta.eval.gold_candidates import OUTPUT_REFUSAL
 
     target = {"exists": tmp_path / "c.json", "git": tmp_path / "repo" / "c.json",
               "holdout-name": tmp_path / "holdout.jsonl.citations.json"}[where]
@@ -3051,9 +3051,9 @@ def test_citation_capture_reproduces_the_stand_in_agents_own_counters(
     ones the agent logged for the same answer, on both endpoints."""
     import logging
 
-    from mainframe_rag.eval.answers import run_query
-    from mainframe_rag.eval.citation_classes import CitationCapture, class_counts
-    from mainframe_rag.ports import TokenUsage
+    from rosetta.eval.answers import run_query
+    from rosetta.eval.citation_classes import CitationCapture, class_counts
+    from rosetta.ports import TokenUsage
     from tests.helpers_agent_local import StreamStubLLM, agent_client, agent_hit
 
     hits = [agent_hit(text="IEA500I reports a rejected command.", chunk_id="c1"),
@@ -3112,8 +3112,8 @@ def test_citation_capture_reproduces_the_stand_in_agents_own_counters(
 
 def test_a_zero_hits_answer_has_no_model_text_to_capture(monkeypatch, servable_representation_gate):
     """No excerpt was supplied and no model call made: the canned text is not captured."""
-    from mainframe_rag.eval.answers import run_query
-    from mainframe_rag.eval.citation_classes import CitationCapture
+    from rosetta.eval.answers import run_query
+    from rosetta.eval.citation_classes import CitationCapture
     from tests.helpers_agent_local import StreamStubLLM, agent_client
 
     def search(*args, **kwargs):
@@ -3136,7 +3136,7 @@ def test_a_zero_hits_answer_has_no_model_text_to_capture(monkeypatch, servable_r
 def test_restate_reads_an_exact_supplied_line_as_the_agent_does(site_eval, doc_id, cite, refusal):
     """A follow-up whose shown body holds an exact supplied citation line beside a refusal is no
     decline: the agent reads that line as part of the answer, and so does the restate verdict."""
-    from mainframe_rag.eval.follow_up import RESTATE_FOLLOW_UPS
+    from rosetta.eval.follow_up import RESTATE_FOLLOW_UPS
 
     kept = _entry(id="KEPT", gold_must_contain=["rejected"])
     supplied = [{**_supplied(cite=cite, doc_id=doc_id), "start_char": 0, "end_char": 7,

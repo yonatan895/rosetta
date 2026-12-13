@@ -16,12 +16,12 @@ from pathlib import Path
 
 import pytest
 
-from mainframe_rag.ingest import run_ingest
-from mainframe_rag.ingest.chrome import strip_chrome
-from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, Chunk, make_chunks
-from mainframe_rag.ingest.identity import parsed_source_rev, prescan_doc_ids
-from mainframe_rag.ingest.text_doc import TextDocumentNotUtf8, read_text_document
-from mainframe_rag.ingest.walk import is_text_document, walk_documents, walk_pdfs
+from rosetta.ingest import run_ingest
+from rosetta.ingest.chrome import strip_chrome
+from rosetta.ingest.chunk import SECTION_MAX_CHARS, Chunk, make_chunks
+from rosetta.ingest.identity import parsed_source_rev, prescan_doc_ids
+from rosetta.ingest.text_doc import TextDocumentNotUtf8, read_text_document
+from rosetta.ingest.walk import is_text_document, walk_documents, walk_pdfs
 
 LRM = "\N{LEFT-TO-RIGHT MARK}"
 RLM = "\N{RIGHT-TO-LEFT MARK}"
@@ -321,7 +321,7 @@ def test_structure_is_read_after_exactly_the_documented_characters_are_removed(t
 
 
 def test_the_site_check_finds_an_unescaped_line_in_its_stored_form(tmp_path, monkeypatch):
-    from mainframe_rag.tools import text_check
+    from rosetta.tools import text_check
 
     _worker_settings(monkeypatch)
     body = [w for w, _ in ESCAPED_LINES] + ["\n".join(w for w, _ in ESCAPED_ROWS)]
@@ -698,7 +698,7 @@ def _task(path: Path, root: Path):
 
 
 def _worker_settings(monkeypatch, **overrides):
-    from mainframe_rag.config import Settings
+    from rosetta.config import Settings
 
     monkeypatch.setattr(
         run_ingest, "_load_worker_settings", lambda: Settings(embed_mode="hash", _env_file=None, **overrides)
@@ -706,7 +706,7 @@ def _worker_settings(monkeypatch, **overrides):
 
 
 def test_the_parse_worker_stores_a_text_document_without_a_pdf_step(tmp_path, monkeypatch):
-    from mainframe_rag.ingest.payload import point_payload
+    from rosetta.ingest.payload import point_payload
 
     _worker_settings(monkeypatch)
     monkeypatch.setattr(run_ingest, "strip_chrome", lambda pages: pytest.fail("chrome stripping ran on text"))
@@ -723,7 +723,7 @@ def test_the_parse_worker_stores_a_text_document_without_a_pdf_step(tmp_path, mo
         "page_end": 1, "product": "procedures", "version": "2026", "vendor": "unknown",
     }
     assert "\n".join(NUMBERED) in payload["text"] and payload["message_ids"] == []
-    from mainframe_rag.retrieve.query import format_citation
+    from rosetta.retrieve.query import format_citation
 
     assert format_citation(STEM, TITLE, H_RUN, "", 1, 1) == f"{STEM} {TITLE}, {H_RUN}, p. PDF 2"
 
@@ -739,8 +739,8 @@ def test_the_parse_worker_stores_a_text_document_without_a_pdf_step(tmp_path, mo
     ],
 )
 def test_a_text_document_whose_stem_cannot_be_cited_is_refused_before_it_is_read(tmp_path, monkeypatch, name, refused):
-    from mainframe_rag.agent.cites import is_citation_shaped
-    from mainframe_rag.tools.text_to_pdf import ConversionError, check_stem
+    from rosetta.agent.cites import is_citation_shaped
+    from rosetta.tools.text_to_pdf import ConversionError, check_stem
 
     _worker_settings(monkeypatch)
     path = _write(tmp_path, name, "# T\n\n## H\n\nSECRET-BODY-TOKEN\n")
@@ -829,8 +829,8 @@ def test_a_refused_text_document_is_one_fixed_error_record_without_its_text(tmp_
 
 
 def test_the_walk_takes_text_documents_only_by_the_suffixes_it_is_given(tmp_path):
-    from mainframe_rag.config import Settings
-    from mainframe_rag.ingest.corpus_scan import scan_corpus, text_suffixes
+    from rosetta.config import Settings
+    from rosetta.ingest.corpus_scan import scan_corpus, text_suffixes
 
     for name in ("b.pdf", "a.md", "c.txt", "D.MD", "E.TXT", "f.markdown", "g.rst", "h.docx", "i.md.bak", "md"):
         _write(tmp_path, name, "x")
@@ -859,7 +859,7 @@ def test_the_walk_takes_text_documents_only_by_the_suffixes_it_is_given(tmp_path
 
 def _stored_points(path: Path, root: Path) -> list[tuple[str, dict]]:
     """What a build stores for this file: the parse worker's chunks through the payload mapping."""
-    from mainframe_rag.ingest.payload import point_payload
+    from rosetta.ingest.payload import point_payload
 
     _, parsed, chunks, _, _ = run_ingest._parse_one(_task(path, root))
     return [(c.chunk_id, point_payload(parsed, c, "rules-at-build")) for c in chunks]
@@ -877,7 +877,7 @@ def _site_copy(tmp_path: Path, monkeypatch) -> tuple[Path, list[tuple[str, dict]
 def test_the_site_check_passes_on_what_a_build_stored_and_its_receipt_holds_no_text(tmp_path, monkeypatch):
     import json
 
-    from mainframe_rag.tools import text_check
+    from rosetta.tools import text_check
 
     copy, stored = _site_copy(tmp_path, monkeypatch)
     receipt = text_check.check_stored(copy.read_bytes(), copy, stored)
@@ -904,7 +904,7 @@ def test_the_site_check_passes_on_what_a_build_stored_and_its_receipt_holds_no_t
 
 def test_the_site_check_fails_on_stored_text_that_is_not_the_source(tmp_path, monkeypatch):
     """A stored line in visual order, a dropped mark and a lost chunk are each a failure."""
-    from mainframe_rag.tools import text_check
+    from rosetta.tools import text_check
 
     copy, stored = _site_copy(tmp_path, monkeypatch)
     line = MIXED[1]
@@ -929,7 +929,7 @@ def test_the_site_check_fails_on_stored_text_that_is_not_the_source(tmp_path, mo
 
 
 def test_the_site_check_counts_declared_changes_apart_and_skips_lines_longer_than_a_chunk(tmp_path, monkeypatch):
-    from mainframe_rag.tools import text_check
+    from rosetta.tools import text_check
 
     _worker_settings(monkeypatch)
     long_line = " ".join(f"word{i}" for i in range(700))
@@ -965,7 +965,7 @@ def test_the_site_check_command_reads_only_and_prints_one_receipt_line(tmp_path,
     import json
     from types import SimpleNamespace
 
-    from mainframe_rag.tools import text_check
+    from rosetta.tools import text_check
 
     copy, stored = _site_copy(tmp_path, monkeypatch)
     calls: list[tuple] = []
@@ -1015,7 +1015,7 @@ def test_the_site_check_command_reads_only_and_prints_one_receipt_line(tmp_path,
 def test_the_site_check_refuses_with_fixed_messages(tmp_path, capsys, monkeypatch, name, body, connect_fails, message):
     from types import SimpleNamespace
 
-    from mainframe_rag.tools import text_check
+    from rosetta.tools import text_check
 
     path = tmp_path / name
     if body is not None:
@@ -1039,7 +1039,7 @@ def test_the_site_check_refuses_with_fixed_messages(tmp_path, capsys, monkeypatc
 def test_the_site_check_finds_a_line_the_chunker_cut_a_long_paragraph_through(tmp_path, monkeypatch):
     """A list longer than one chunk, written without blank lines, is cut by length: a line
     may end one chunk and begin the next. The check still finds every line."""
-    from mainframe_rag.tools import text_check
+    from rosetta.tools import text_check
 
     _worker_settings(monkeypatch)
     listing = [f"{n}. {_HE[n % len(_HE)]} {_EN[n % len(_EN)]} step {n} of the long procedure {_HE[(n * 3) % len(_HE)]}" for n in range(1, 161)]
@@ -1055,7 +1055,7 @@ def test_the_site_check_finds_a_line_the_chunker_cut_a_long_paragraph_through(tm
 def test_the_plan_check_reports_what_ingest_would_store_or_refuse_without_the_text(tmp_path, monkeypatch, capsys):
     import json
 
-    from mainframe_rag.tools import text_check
+    from rosetta.tools import text_check
 
     monkeypatch.setenv("INGEST_MAX_TEXT_LINE_CHARS", "300")
     good = _write(tmp_path, f"{STEM}.md", _hebrew_markdown())
@@ -1091,8 +1091,8 @@ def test_the_plan_check_reports_what_ingest_would_store_or_refuse_without_the_te
 
 
 def _cites(path: Path) -> list[str]:
-    from mainframe_rag.ingest.payload import point_payload
-    from mainframe_rag.retrieve.query import format_citation
+    from rosetta.ingest.payload import point_payload
+    from rosetta.retrieve.query import format_citation
 
     text = read_text_document(path)
     payloads = [point_payload(text.parsed, c, "v") for c in make_chunks(text.parsed, list(text.page_texts), None)]
@@ -1103,7 +1103,7 @@ def _cites(path: Path) -> list[str]:
 
 
 def test_a_hebrew_document_is_cited_in_the_contract_shape_and_the_cite_is_accepted(tmp_path):
-    from mainframe_rag.agent.cites import extract_body_and_citations, is_citation_shaped
+    from rosetta.agent.cites import extract_body_and_citations, is_citation_shaped
 
     cites = _cites(_write(tmp_path, f"{STEM}.md", _hebrew_markdown()))
     assert cites == [
@@ -1132,7 +1132,7 @@ def test_a_hebrew_document_is_cited_in_the_contract_shape_and_the_cite_is_accept
 def test_a_title_or_heading_the_cite_cannot_carry_is_cleaned_at_serving_as_for_a_pdf(tmp_path, title, heading, cite):
     """Stored title and heading are the author's words. The serving rule that bounds a
     PDF's metadata gives one line, one document id and one page designation here too."""
-    from mainframe_rag.agent.cites import is_citation_shaped
+    from rosetta.agent.cites import is_citation_shaped
 
     path = _write(tmp_path, "SITE-CITE-1.md", f"# {title}\n\nintro\n\n## {heading}\n\nbody\n")
     text = read_text_document(path)
@@ -1222,7 +1222,7 @@ def _unified_text(head: list[str] | None = None, **values: str) -> str:
 
 
 def _payloads(path: Path) -> list[dict]:
-    from mainframe_rag.ingest.payload import point_payload
+    from rosetta.ingest.payload import point_payload
 
     text = read_text_document(path)
     return [point_payload(text.parsed, c, "v") for c in make_chunks(text.parsed, list(text.page_texts), None)]
@@ -1263,7 +1263,7 @@ BASE_TEXTS_SHA256 = "72a1566e840c51b387f1467b0c5de874b842b1d96347fe703be38f9dc3c
 def test_header_fields_never_move_a_chunk_key_a_stored_character_or_the_revision(tmp_path, monkeypatch):
     import hashlib
 
-    from mainframe_rag.ingest import text_doc
+    from rosetta.ingest import text_doc
 
     path = _write(tmp_path, f"{HDR_STEM}.md", _unified_text())
     text = read_text_document(path)
@@ -1379,7 +1379,7 @@ _ABSENT = [
 def test_any_other_head_stores_no_header_field_and_the_document_as_before(tmp_path, monkeypatch, suffix, text):
     """The fields are absent, never empty or null, and the document is read and stored exactly
     as it is with no recognition at all."""
-    from mainframe_rag.ingest import text_doc
+    from rosetta.ingest import text_doc
 
     path = _write(tmp_path, f"{HDR_STEM}.{suffix}", text)
     payloads = _payloads(path)
@@ -1448,8 +1448,8 @@ def test_a_character_removed_before_structure_does_not_hide_the_block(tmp_path):
 
 
 def test_a_pdf_payload_never_carries_a_header_field():
-    from mainframe_rag.ingest.ibm_pdf import ParsedDoc
-    from mainframe_rag.ingest.payload import point_payload
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.payload import point_payload
 
     parsed = ParsedDoc(path=Path("SA22-0001-00.pdf"), sha256="a" * 64, doc_id="SA22-0001-00", title="T")
     assert parsed.header_fields == () and parsed.text_kind == ""
@@ -1461,7 +1461,7 @@ def test_a_pdf_payload_never_carries_a_header_field():
 def test_the_checks_receipts_hold_no_header_value(tmp_path, monkeypatch, capsys):
     import json
 
-    from mainframe_rag.tools import text_check
+    from rosetta.tools import text_check
 
     marker = "MARKER-OWNER-Q7ZK"
     _worker_settings(monkeypatch)
@@ -1706,8 +1706,8 @@ def test_the_worker_stores_the_split_only_for_a_tool_date(tmp_path, monkeypatch,
 
 
 def _block_word(lines) -> str:
-    from mainframe_rag.ingest.text_doc import header_fields
-    from mainframe_rag.tools.text_check import header_block
+    from rosetta.ingest.text_doc import header_fields
+    from rosetta.tools.text_check import header_block
 
     head = tuple(lines)
     return header_block(head, header_fields(head))
@@ -1760,8 +1760,8 @@ def test_the_near_form_check_reads_the_head_a_bounded_number_of_times(monkeypatc
     """The check edits only the first line out of the form, a field line only when one blank
     can bring it within the form's length, and any other line only near its start; the line is
     found by halving. So it reads the head a bounded number of times, each read linear."""
-    from mainframe_rag.ingest.text_doc import FIELD_LINE_MAX_CHARS
-    from mainframe_rag.tools import text_check
+    from rosetta.ingest.text_doc import FIELD_LINE_MAX_CHARS
+    from rosetta.tools import text_check
 
     real = text_check.header_fields
     reads: list[int] = []
@@ -1830,7 +1830,7 @@ class _MeasuredOnly:
 @pytest.mark.parametrize("length", [131_072, 262_144, 1_000_000, 8 * 1024 * 1024])
 @pytest.mark.parametrize("position", [1, 2, 3])
 def test_a_field_line_longer_than_the_form_is_measured_and_never_scanned(position, length):
-    from mainframe_rag.ingest.text_doc import header_fields
+    from rosetta.ingest.text_doc import header_fields
 
     lines: list = [f"# {HDR_TITLE}", *_LINES, *HDR_BODY]
     assert dict(header_fields(lines)), "the block is read when every line is in the form"
@@ -1842,8 +1842,8 @@ def test_the_bounds_refuse_before_the_header_block_is_read(tmp_path, monkeypatch
     """On the ingest path and in text_check plan, a refusal by the file's bounds comes before any
     header line is read, with the same refusal and count as before; within the bounds the block
     is read once."""
-    from mainframe_rag.ingest import text_doc
-    from mainframe_rag.tools import text_check
+    from rosetta.ingest import text_doc
+    from rosetta.tools import text_check
 
     read: list[int] = []
     real = text_doc.header_fields
@@ -1897,7 +1897,7 @@ def _pattern_heading(line: str) -> tuple[int, str] | None:
 def test_the_heading_reader_reads_every_short_line_as_the_pattern_it_replaces():
     from itertools import product
 
-    from mainframe_rag.ingest.text_doc import _atx_heading
+    from rosetta.ingest.text_doc import _atx_heading
 
     alphabet = (" ", "\t", "#", "\\", "a", NBSP)
     checked = 0
@@ -1922,7 +1922,7 @@ def test_tag_characters_never_decide_structure_and_are_never_stored(tmp_path, mo
     """Every structure rule reads a line as it did before the tag rule: a line that starts with a
     mark only once its tags are gone is text and keeps its mark. What is stored loses the tags:
     page text, title, outline, header values and a plain-text file; the site check agrees."""
-    from mainframe_rag.tools import text_check
+    from rosetta.tools import text_check
 
     source = "".join(f"{line}\n" for line in [
         f"# Run{TAGS}book",

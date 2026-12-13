@@ -382,7 +382,7 @@ def test_semantically_invalid_reference_refuses_before_work(benchmark_cli, tmp_p
 
 @pytest.mark.parametrize("operation", ["--check"])
 def test_real_empty_load_cannot_qualify_benchmark(benchmark_cli, monkeypatch, tmp_path, operation):
-    from mainframe_rag.eval import load
+    from rosetta.eval import load
     benchmark, events, result = benchmark_cli
     reference = tmp_path / "reference.json"
     update_baseline(result, reference)

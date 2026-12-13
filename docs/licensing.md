@@ -207,7 +207,7 @@ owner: these are maintainer dispositions, not legal approvals.
 | OpenObserve OSS v1.1.2 image | `approved` (ADR-0006): AGPL-3.0 (`network-copyleft`) accepted for the unmodified upstream binary run as a separate service; it is transferred unchanged with the source reference upstream v1.1.2, and any modification or Enterprise-feature change needs a new decision. Layer contents are not inventoried. |
 | otelcol-contrib 0.160.0 image | `approved` on the upstream Apache-2.0 license; NOTICE content of image layers is not enumerated. |
 | UBI 9 base image | `approved` on the UBI EULA after RPM-list extraction: 116 packages (name, version, license tag) from the rpmdb of the pinned digest in `licenses/ubi9-python-314-minimal.rpms.txt` (hash-bound, rendered into the notices). License tags are declared RPM metadata; any source offer would be a separately approved packaging change. |
-| Open WebUI images (optional docs front end, ADR-0007) | Recorded as a maintainer disposition (ADR-0007 L1), status `approved` (ADR-0007 and ADR-0008 accepted). `LicenseRef-Open-WebUI-License`: BSD-3-Clause terms plus a branding clause, not OSI-approved (v0.6.6 and later), so the checker classes it `proprietary`. Conditions kept in the record: branding unmodified (no custom name, logo, theme or injected CSS) and at most 100 users; any change needs a new decision. Two records: the derived image (`qdrant-pdf-rag-openwebui`, the bundle member; the factory adds only an ownership/permission layer) and its upstream slim build base (`open-webui/open-webui`, provenance like the UBI line, shipped only as the derived image's base layers). The upstream base is pinned to the v0.13.4-slim index `sha256:0c4439e7…` (upstream LICENSE sha256 `5f1bd74c…c232`); the derived image is pinned to its registry manifest digest, to which the record is bound, `sha256:43a12b28e82d…` (the v0.13.4 build); pack skips the member while a pin reads `sha256:PENDING`. The maintainer owns patching: monthly agent-prepared upstream imports, each a dedicated pin-bump PR (ADR-0007 P1). |
+| Open WebUI images (optional docs front end, ADR-0007) | Recorded as a maintainer disposition (ADR-0007 L1), status `approved` (ADR-0007 and ADR-0008 accepted). `LicenseRef-Open-WebUI-License`: BSD-3-Clause terms plus a branding clause, not OSI-approved (v0.6.6 and later), so the checker classes it `proprietary`. Conditions kept in the record: branding unmodified (no custom name, logo, theme or injected CSS) and at most 100 users; any change needs a new decision. Two records: the derived image (`rosetta-openwebui`, the bundle member; the factory adds only an ownership/permission layer) and its upstream slim build base (`open-webui/open-webui`, provenance like the UBI line, shipped only as the derived image's base layers). The upstream base is pinned to the v0.13.4-slim index `sha256:0c4439e7…` (upstream LICENSE sha256 `5f1bd74c…c232`); the derived image is pinned to its registry manifest digest, to which the record is bound, `sha256:43a12b28e82d…` (the v0.13.4 build); pack skips the member while a pin reads `sha256:PENDING`. The maintainer owns patching: monthly agent-prepared upstream imports, each a dedicated pin-bump PR (ADR-0007 P1). |
 | BM25 weights (`Qdrant/bm25`, rev `22b8d2af71a7`) | `approved`: the Hugging Face model card at that revision declares `license: apache-2.0` (`https://huggingface.co/api/models/Qdrant/bm25/revision/22b8d2af71a76161e18dd432d2cee0eefa66e412`, checked 2026-10-23). Re-check if the revision changes. |
 | Corpus rights | Out of scope here by design; recorded as an excluded boundary. |
 
@@ -269,18 +269,18 @@ Observed facts (source inspection and package metadata, 2 October 2026):
   commercial text and does not say AGPL "only" or "or later". Artifex's own terms
   were not fetched (no network) and are the authority to read.
 - Import sites (re-inspected 28 November 2026): the ingest path
-  (`mainframe_rag/ingest/ibm_pdf.py`, `ingest/run_ingest.py`), two scripts
+  (`rosetta/ingest/ibm_pdf.py`, `ingest/run_ingest.py`), two scripts
   (`scripts/gate_l1.py`, `scripts/make_synthetic_pdf.py`) and three operator-run
-  offline tools: `mainframe_rag/tools/text_to_pdf.py`,
-  `mainframe_rag/tools/text_check.py` (added 9 December 2026: it opens no PDF
+  offline tools: `rosetta/tools/text_to_pdf.py`,
+  `rosetta/tools/text_check.py` (added 9 December 2026: it opens no PDF
   and loads PyMuPDF only through `ingest/ibm_pdf.py`, whose document record and
   sanitiser the text-document reader shares) and
-  `mainframe_rag/eval/page_image_arm.py`. That last module imports PyMuPDF only
+  `rosetta/eval/page_image_arm.py`. That last module imports PyMuPDF only
   inside its `_pymupdf` helper, which two functions call: `render_page_png`
   (page rendering) and `renderer_available`, an importability check that runs
   before a run's first model call. Nothing else in the module uses PyMuPDF.
 - Serving processes (28 November 2026): the long-running serving processes
-  the chart starts from the agent image (the agent app `mainframe_rag.agent.app`,
+  the chart starts from the agent image (the agent app `rosetta.agent.app`,
   including the Open WebUI-facing routes; the feedback service; the
   team-tool gateways), the MCP adapters, and the operator CLI and feedback
   export/report/purge tools do not import PyMuPDF when their entry module loads.

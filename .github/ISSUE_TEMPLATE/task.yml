@@ -7,7 +7,7 @@ body:
         Scope is fixed once work starts: a new goal is a new linked issue, never an edit here.
         Status comments report against the completion criteria. If a criterion cannot be met as
         written, close this issue as superseded and link its replacement.
-        [Scope lock](https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/agent-workflow.md#task-packet).
+        [Scope lock](https://github.com/yonatan895/rosetta/blob/main/docs/agent-workflow.md#task-packet).
   - type: textarea
     id: justification
     attributes:
@@ -43,7 +43,7 @@ body:
       description: |
         A checklist of verifiable conditions, each naming its evidence (test, command, CI run or
         measurement). The issue closes when every box is checked.
-        [Verification minimums](https://github.com/yonatan895/qdrant-pdf-rag/blob/main/docs/live-stack.md#verification-minimums).
+        [Verification minimums](https://github.com/yonatan895/rosetta/blob/main/docs/live-stack.md#verification-minimums).
       value: |
         - [ ] <condition>. Evidence: <test / command / run>
     validations:

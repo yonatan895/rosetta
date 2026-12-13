@@ -1,0 +1,17 @@
+apiVersion: v2
+name: rosetta
+description: First-party OpenShift application resources and explicit ingest Job.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - mainframe
+  - rag
+  - openshift
+home: https://github.com/yonatan895/rosetta
+maintainers:
+  - name: rosetta
+sources:
+  - https://github.com/yonatan895/rosetta
+# No dependencies: Qdrant is a separate Helm release by design.
+# No Helm hooks: the ingest Job is rendered explicitly, never installed on upgrade.

@@ -15,8 +15,8 @@ traces. Use at least the documented two-model GPU budget, and allow disk for
 both the checkpoint and its expanded restore. Do not run competing model packs.
 
 ```sh
-git clone https://github.com/yonatan895/qdrant-pdf-rag.git
-cd qdrant-pdf-rag
+git clone https://github.com/yonatan895/rosetta.git
+cd rosetta
 sh scripts/tools/install-task.sh
 sh scripts/tools/run-task.sh --list
 sh scripts/tools/run-task.sh dev:setup --summary
