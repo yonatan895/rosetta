@@ -1294,7 +1294,9 @@ def _gate_planned_entries(src: Path, walk_entries: list[tuple[str, str]]) -> lis
 
 def _record_unreadable(paths: tuple[str, ...], progress: Path, stats: _RunStats) -> None:
     """One fixed `error` inventory record per unreadable source file (issue
-    #1002); the run continues with the readable files and exits nonzero."""
+    #1002), written in planning: by a dry run, and for a file that turns unreadable
+    after the publish scan; the run exits nonzero. A publish scan that finds one
+    reports it with `_report_unreadable` instead and writes nothing."""
     for path_str in paths:
         stats.files_failed += 1
         append_record(
@@ -1308,9 +1310,12 @@ def _record_unreadable(paths: tuple[str, ...], progress: Path, stats: _RunStats)
                 error_type=UNREADABLE_FILE_TYPE,
             ),
         )
-        log.warning(
-            json.dumps({"path": path_str, "action": "error", "error_type": UNREADABLE_FILE_TYPE})
-        )
+        _report_unreadable(path_str)
+
+
+def _report_unreadable(path_str: str) -> None:
+    """The fixed `error` line for one unreadable source file."""
+    log.warning(json.dumps({"path": path_str, "action": "error", "error_type": UNREADABLE_FILE_TYPE}))
 
 
 def _log_record_drift(settings: Settings, record_drift: list[str]) -> None:
@@ -2470,15 +2475,15 @@ def _run_publish(
             "whole corpus; rerun without --limit (a --dry-run may plan a prefix)."
         )
     scanned = scan_corpus(src, text=_walked_text(settings))
-    if not scanned.entries and scanned.unreadable:
-        # Every PDF is unreadable (#1002): per-file error records and a
-        # nonzero exit through the normal path; nothing is staged or published.
-        only_failed = _RunStats()
-        failed_lock = acquire_publish_lock(progress, settings.qdrant_collection)
-        try:
-            _record_unreadable(tuple(scanned.unreadable), progress, only_failed)
-        finally:
-            release_run_lock(failed_lock)
+    if scanned.unreadable:
+        # Any unreadable file stops the run before staging (docs/ingest.md, corpus
+        # confinement): a build of the readable subset could never publish, and its
+        # recorded inputs would refuse the next run once the file is readable. A fixed
+        # error line per file and a nonzero exit, and nothing written: no inventory
+        # record (it would supersede a published file's approved record), publish
+        # state, staging or embedding.
+        for path_str in scanned.unreadable:
+            _report_unreadable(path_str)
         return 1
     if not scanned.entries:
         raise RuntimeError(

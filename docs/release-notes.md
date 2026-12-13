@@ -1338,4 +1338,22 @@ procedure's order: render and check in the batch folder, book check on it,
 then copy each document and its report into the corpus
 ([install and ops](install_and_ops.md), "Word procedure documents").
 
+## 2026-12-13 Ingest stops before staging when a corpus file is unreadable
+
+A publish run whose corpus scan finds any file it cannot read now logs the
+fixed `UnreadableFile` error line for each such file and exits 1, and writes
+nothing: no inventory record, publish state, staging generation or embedding
+request. Before, only a corpus with no readable file stopped there: otherwise the
+run embedded and staged the readable files, did not publish, and after the file
+was fixed the next run, `--reingest` too, was refused for different inputs until
+the state file was removed by hand. Make the file readable, or remove it (with
+`--retire-doc` when it was published), and run again: the ordinary run publishes.
+The inventory no longer receives an `UnreadableFile` record from a publish run,
+also when every file is unreadable: that record replaced a published file's
+approved record, so the next run failed live verification, or refused
+`--retire-doc`, although the file was back unchanged. A build left by an earlier release in that state still needs the
+`publish-<alias>.json` removal ([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)).
+A dry run is unchanged. A corpus without unreadable files publishes exactly as
+before.
+
 Nothing is removed from the extension surface.

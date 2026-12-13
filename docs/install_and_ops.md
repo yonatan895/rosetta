@@ -1788,6 +1788,11 @@ ingest again. The abandoned staging collection stays: `generations.sh list`
 shows it as `NOT_MANAGED` (a reason such as `NO_RECEIPT`), no command of this release
 removes it, and deleting it and its `__completions` companion directly in
 Qdrant with the writer credentials is the only way.
+A file ingest cannot read (an `UnreadableFile` error line in the Job log)
+stops the run before it writes anything: make the file readable, or remove it
+(with `--retire-doc` when it was published), and run again, with nothing to remove;
+a build left by a release that continued past such a file needs the same
+`publish-<alias>.json` removal.
 
 <a id="site-book-check"></a>
 **The site book check (read-only, before ingest).** Over a folder of unified
