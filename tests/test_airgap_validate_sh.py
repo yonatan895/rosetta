@@ -3544,6 +3544,9 @@ PEERS_REQUIRED = (
     [
         (("6", "3", "2"), None, True),  # the production preset, key unset
         (("6", "1", "1"), " , \t", True),  # no replication, a list of blanks only
+        (("6", "3", "2"), "\u00a0", True),  # a lone non-breaking space: blank to the ingest
+        (("6", "3", "2"), "\u2003,\u00a0", True),  # blanks beyond ASCII between commas
+        (("6", "3", "2"), "\u00a0http://q0:6333\u00a0,\u2003", False),  # one endpoint among such blanks
         (("01", "1", "1"), "", False),  # the one-node profile, written with a leading zero
         (("6", "3", "2"), "http://q0:6333,http://q1:6333,http://q2:6333", False),
     ],
