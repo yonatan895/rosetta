@@ -545,6 +545,22 @@ def test_operator_job_peers_reach_real_placement_gate(cluster, seeded_pair, inge
                 ingest_tree, ("QDRANT_PEER_URLS", raw),
                 ("INGEST_ALIAS_PUBLISH", "true"), policy=("6", "3", "2"),
             )
+            if outcome == "missing":
+                # The launcher refuses an empty list before rendering; the gate, given the
+                # same input directly, still refuses it.
+                assert result.returncode == 1
+                assert "FAIL: QDRANT_PEER_URLS is empty" in result.stderr
+                settings = _settings(
+                    cluster.urls[0], seeded_pair.corpus, qdrant_peer_urls="",
+                    qdrant_shard_number=6, qdrant_replication_factor=3,
+                    qdrant_write_consistency_factor=2, qdrant_ingest_timeout_s=2,
+                )
+                with (
+                    pytest.raises(RuntimeError, match="no direct Qdrant peer endpoints"),
+                    _placement_clients(settings, main_client),
+                ):
+                    pytest.fail("missing peers must refuse")
+                continue
             assert result.returncode == 0, result.stderr
             rendered = (ingest_tree[0] / "dist/ingest-rendered.yaml").read_text()
             job_env = rendered_env(rendered, "ingest")
@@ -556,13 +572,6 @@ def test_operator_job_peers_reach_real_placement_gate(cluster, seeded_pair, inge
                 qdrant_write_consistency_factor=int(job_env["QDRANT_WRITE_CONSISTENCY_FACTOR"]),
                 qdrant_ingest_timeout_s=2,
             )
-            if outcome == "missing":
-                with (
-                    pytest.raises(RuntimeError, match="no direct Qdrant peer endpoints"),
-                    _placement_clients(settings, main_client),
-                ):
-                    pytest.fail("missing peers must refuse")
-                continue
             with _placement_clients(settings, main_client) as clients:
                 if outcome == "healthy":
                     assert job_env["QDRANT_PEER_URLS"] == healthy
@@ -606,7 +615,9 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
 
     launched = 0
 
-    def run_job(peers):
+    def run_job(peers, job_peers=None):
+        """Launch through the operator launcher with `peers`; `job_peers` replaces the
+        rendered list in the Job's environment (an input the launcher itself refuses)."""
         nonlocal launched
         result = ingest_shell._run_ingest(
             ingest_tree, ("QDRANT_PEER_URLS", peers), ("INGEST_ALIAS_PUBLISH", "true"),
@@ -636,6 +647,8 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
         env.update({key: value for key, value in job_env.items() if isinstance(value, str)})
         env.update(QDRANT_URL=cluster.urls[0], EMBED_MODE="hash", ALLOW_HASH_MODE="true",
                    INGEST_PARSE_TMP_DIR=str(tmp_path / "work" / "parse-tmp"))
+        if job_peers is not None:
+            env["QDRANT_PEER_URLS"] = job_peers
         env["PYTHONPATH"] = str(REPO / "src")
         launched += 1
         log = tmp_path / f"ingest-{launched}.log"
@@ -656,18 +669,29 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
     try:
         state_path = publish_state_path(progress, alias)
         recorded = None
+        healthy = " " + ",\n\t".join(cluster.urls) + " "
         if refuse_first:
-            # Missing peers cannot be repaired by replica counts or the healthy server.
-            refused = run_job("")
+            # Missing peers: the launcher refuses an empty list before rendering, and the
+            # Job given none refuses before it reads the corpus, so nothing is staged.
+            launcher = ingest_shell._run_ingest(
+                ingest_tree, ("QDRANT_PEER_URLS", ""), ("INGEST_ALIAS_PUBLISH", "true"),
+                policy=("6", "3", "2"), runner=task_runner,
+            )
+            assert launcher.returncode != 0
+            assert "FAIL: QDRANT_PEER_URLS is empty" in launcher.stderr
+            collections_before = sorted(c.name for c in clients[0].get_collections().collections)
+            refused = run_job(healthy, job_peers="")
             assert refused.returncode != 0
-            assert "no direct Qdrant peer endpoints" in refused.stdout
+            assert "ingest refuses to start" in refused.stdout
+            assert "Nothing was parsed, embedded or written." in refused.stdout
+            assert sorted(c.name for c in clients[0].get_collections().collections) == collections_before
+            assert not state_path.exists()
             assert not any(a.alias_name == alias for a in clients[0].get_aliases().aliases)
-            recorded = json.loads(state_path.read_text())["staging"]
+            # A peer list that cannot certify placement refuses only at the gate, keeping its build.
             duplicate = run_job(",".join([cluster.urls[0]] * 3))
             assert duplicate.returncode != 0
             assert not any(a.alias_name == alias for a in clients[0].get_aliases().aliases)
-            assert json.loads(state_path.read_text())["staging"] == recorded
-        healthy = " " + ",\n\t".join(cluster.urls) + " "
+            recorded = json.loads(state_path.read_text())["staging"]
         published = run_job(healthy)
         assert published.returncode == 0, published.stdout + published.stderr
         actual = next(a.collection_name for a in clients[0].get_aliases().aliases if a.alias_name == alias)

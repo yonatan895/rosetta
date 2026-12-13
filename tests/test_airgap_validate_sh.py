@@ -3527,3 +3527,52 @@ def test_validate_names_the_site_tunables_that_are_set_and_says_nothing_when_non
     bad = _run(tree, {**chosen, entry.name: "zz-supplied-zz"})
     assert bad.returncode != 0 and f"FAIL: {entry.message()}\n" in bad.stderr
     assert "zz-supplied-zz" not in bad.stdout + bad.stderr and "ite tunables" not in bad.stdout
+
+
+# Expected text written from the required behaviour, not copied from the script.
+PEERS_REQUIRED = (
+    "FAIL: QDRANT_PEER_URLS is empty but the collection distribution policy is not 1/1/1: "
+    "an ingest would refuse to publish, because replica placement is certified only through "
+    "direct peer endpoints. Set QDRANT_PEER_URLS to every Qdrant peer's direct REST URL, "
+    "comma-separated (airgap.env.example shows the form), or select 1/1/1 for a one-node "
+    "install (docs/deploy.md#collection-policy)"
+)
+
+
+@pytest.mark.parametrize(
+    ("policy", "peers", "refused"),
+    [
+        (("6", "3", "2"), None, True),  # the production preset, key unset
+        (("6", "1", "1"), " , \t", True),  # no replication, a list of blanks only
+        (("01", "1", "1"), "", False),  # the one-node profile, written with a leading zero
+        (("6", "3", "2"), "http://q0:6333,http://q1:6333,http://q2:6333", False),
+    ],
+)
+def test_validate_refuses_a_distributed_policy_without_peer_endpoints_as_the_ingest_does(
+    tree, policy, peers, refused
+):
+    """Validation refuses exactly the operator input the ingest itself refuses before
+    reading the corpus; every other row passes as before."""
+    from rosetta.config import Settings
+    from rosetta.ingest.run_ingest import placement_lacks_peer_endpoints
+
+    env = dict(zip(
+        ("QDRANT_SHARD_NUMBER", "QDRANT_REPLICATION_FACTOR", "QDRANT_WRITE_CONSISTENCY_FACTOR"),
+        policy, strict=True,
+    ))
+    env["QDRANT_PEER_URLS"] = peers
+    r = _run(tree, env)
+    if refused:
+        assert r.returncode == 1
+        assert r.stderr.strip().splitlines()[-1] == PEERS_REQUIRED
+    else:
+        assert r.returncode == 0, r.stderr
+        assert PEERS_REQUIRED not in r.stderr
+    job = Settings(
+        _env_file=None,
+        qdrant_shard_number=int(policy[0]),
+        qdrant_replication_factor=int(policy[1]),
+        qdrant_write_consistency_factor=int(policy[2]),
+        qdrant_peer_urls=peers,
+    )
+    assert placement_lacks_peer_endpoints(job) is refused

@@ -910,6 +910,32 @@ def _get_qdrant(settings: Settings) -> QdrantPoints:
     return _worker_qdrant
 
 
+# Fixed text of the early refusal (docs/ingest.md#publication-contract): the configuration
+# names no endpoint the publish placement gate could certify through.
+PEER_ENDPOINTS_REQUIRED = (
+    "ingest refuses to start: the collection distribution policy is not the one-node 1/1/1 "
+    "and QDRANT_PEER_URLS names no direct Qdrant peer endpoint, so publication could never "
+    "certify replica placement. Set QDRANT_PEER_URLS to every Qdrant peer's direct REST URL, "
+    "comma-separated (docs/deploy.md#collection-policy). Nothing was parsed, embedded or written."
+)
+
+
+def placement_lacks_peer_endpoints(settings: Settings) -> bool:
+    """True when the publish placement gate must refuse for want of direct peer endpoints:
+    an explicit distribution policy other than the one-node 1/1/1 with no endpoint in
+    QDRANT_PEER_URLS. The one condition for the gate (`_placement_clients`) and for the
+    refusal before a run reads the corpus (`_dispatch`); scripts/airgap/common.sh
+    (refuse_policy_without_peers) refuses the same operator input."""
+    if not settings.collection_distribution_kwargs() or settings.qdrant_peer_endpoints():
+        return False
+    selected = (
+        settings.qdrant_shard_number,
+        settings.qdrant_replication_factor,
+        settings.qdrant_write_consistency_factor,
+    )
+    return selected != (1, 1, 1)
+
+
 @contextmanager
 def _placement_clients(
     settings: Settings, main_client: QdrantReader
@@ -933,16 +959,7 @@ def _placement_clients(
     if not settings.collection_distribution_kwargs():
         yield None
         return
-    endpoints = settings.qdrant_peer_endpoints()
-    if not endpoints:
-        selected = (
-            settings.qdrant_shard_number,
-            settings.qdrant_replication_factor,
-            settings.qdrant_write_consistency_factor,
-        )
-        if selected == (1, 1, 1):
-            yield {settings.qdrant_url: main_client}
-            return
+    if placement_lacks_peer_endpoints(settings):
         raise RuntimeError(
             "collection distribution policy selects "
             f"{settings.qdrant_replication_factor or '?'}x replication but no "
@@ -950,6 +967,11 @@ def _placement_clients(
             "unset): placement cannot be certified through the entry endpoint "
             "— alias untouched, operator intervention required (issue #360)."
         )
+    endpoints = settings.qdrant_peer_endpoints()
+    if not endpoints:
+        # The explicit 1/1/1 profile: its single copy is judged through the entry endpoint.
+        yield {settings.qdrant_url: main_client}
+        return
     from qdrant_client import QdrantClient
 
     mapping: dict[str, QdrantReader] = {
@@ -1228,6 +1250,10 @@ def _dispatch(
             )
         settings.require_context_llm()
     if not dry_run:
+        # Before the corpus walk, any lock, parse, embedding or Qdrant call: a run whose
+        # publication must refuse at the placement gate never starts.
+        if placement_lacks_peer_endpoints(settings):
+            raise RuntimeError(PEER_ENDPOINTS_REQUIRED)
         return _run_publish(
             src,
             progress,

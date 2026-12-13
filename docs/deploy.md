@@ -1726,6 +1726,18 @@ shard on the staging pair through direct peer endpoints (`QDRANT_PEER_URLS`,
 degraded. `QDRANT_PEER_URLS` flows operator -> mapper -> chart
 `ingest.peerUrls` -> ingest Job environment.
 
+**Peer endpoints are set with the policy:** any policy other than 1/1/1,
+the 6/3/2 preset included, needs `QDRANT_PEER_URLS` (every peer's direct
+REST URL, comma-separated; `airgap.env.example` shows the form for the
+vendored chart's headless Service) in the same `airgap.env` that selects
+it, on a first install as on every later one. With the list empty or
+holding only blanks, `airgap:validate` and `airgap:ingest` refuse with one
+fixed message before any render or cluster change, and the ingest refuses
+on the same condition before it walks the corpus, parses or embeds
+anything ([publication contract](ingest.md#publication-contract)); without
+that refusal the run would embed the whole corpus and then refuse at the
+placement gate. A one-node install selects 1/1/1 and needs no list.
+
 **Disposable local proof:** `scripts/qdrant_cluster.py` starts the pinned
 image as three loopback peers and `tests/test_ha_cluster.py`
 (`sh scripts/tools/run-task.sh qa:ha`) asserts real 6/3/2 placement, a
@@ -4910,7 +4922,8 @@ caller-over-file precedence and the exact string through mapper
 the existing placement gate requires distinct, reachable peers with the
 required ACTIVE copies on both collections. No peer endpoints are inferred
 from the Service or replica count. An unset list remains unconfigured and
-cannot certify RF>1 placement. Peer clients use the existing ingest credential;
+cannot certify RF>1 placement, so validation and the ingest refuse it up
+front (above). Peer clients use the existing ingest credential;
 the serving Deployment does not receive this writer-side setting.
 
 **Agent ingress policy:** `AGENT_NETWORK_POLICY` (default true) and

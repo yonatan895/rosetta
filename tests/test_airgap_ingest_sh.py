@@ -913,6 +913,9 @@ def test_ingest_retire_docs_preserves_interior_spaces_in_product_label(ingest_tr
     assert plan["SA22-0000-00"]["whole"] is True
 
 
+PEERS = "http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333"
+
+
 def test_ingest_collection_policy_absent_fails_closed(ingest_tree):
     """No preset and no explicit selection: refuse before rendering, never a silent 1/1/1 downgrade."""
     r = _run_ingest(ingest_tree, policy=None)
@@ -925,7 +928,8 @@ def test_ingest_collection_policy_preset_supplies_production_tuple(ingest_tree):
     """The checked-in preset is the lowest-precedence default: an unset
     operator selection renders the production 6/3/2 tuple."""
     _copy_collection_preset(ingest_tree)
-    r = _run_ingest(ingest_tree, policy=None)
+    # A distributed policy needs its direct peers (refused without; see below).
+    r = _run_ingest(ingest_tree, ("QDRANT_PEER_URLS", PEERS), policy=None)
     assert r.returncode == 0, r.stderr
     rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
     assert re.search(r'(?m)^\s*- name: QDRANT_SHARD_NUMBER\n\s*value: "6"$', rendered)
@@ -942,14 +946,14 @@ def test_ingest_collection_policy_precedence_caller_over_file_over_preset(ingest
         "QDRANT_REPLICATION_FACTOR=2\n"
         "QDRANT_WRITE_CONSISTENCY_FACTOR=1\n"
     )
-    r = _run_ingest(ingest_tree, ('AIRGAP_ENV', str(env_file)), policy=None)
+    r = _run_ingest(ingest_tree, ('AIRGAP_ENV', str(env_file)), ("QDRANT_PEER_URLS", PEERS), policy=None)
     assert r.returncode == 0, r.stderr
     rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
     assert re.search(r'(?m)^\s*- name: QDRANT_SHARD_NUMBER\n\s*value: "2"$', rendered)
     assert re.search(r'(?m)^\s*- name: QDRANT_REPLICATION_FACTOR\n\s*value: "2"$', rendered)
     assert re.search('(?m)^\\s*- name: QDRANT_WRITE_CONSISTENCY_FACTOR\\n\\s*value: "1"$', rendered)
     # An explicit caller selection beats both the file and the preset.
-    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(env_file)), policy=("6", "3", "2"))
+    r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(env_file)), ("QDRANT_PEER_URLS", PEERS), policy=("6", "3", "2"))
     assert r.returncode == 0, r.stderr
     rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
     assert re.search(r'(?m)^\s*- name: QDRANT_SHARD_NUMBER\n\s*value: "6"$', rendered)
@@ -1061,10 +1065,15 @@ def test_ingest_direct_peers_roundtrip_and_precedence(ingest_tree, override, via
 
 
 def test_ingest_does_not_infer_direct_peers(ingest_tree):
+    """With 6/3/2 and no peer list the launcher infers none: it refuses before rendering
+    the Job or touching the cluster, with the same text as validation."""
     result = _run_ingest(ingest_tree, ("INGEST_ALIAS_PUBLISH", "true"), policy=("6", "3", "2"))
-    assert result.returncode == 0, result.stderr
-    rendered = (ingest_tree[0] / "dist/ingest-rendered.yaml").read_text()
-    assert "QDRANT_PEER_URLS" not in rendered_env(rendered, "ingest")
+    assert result.returncode == 1
+    assert result.stderr.strip().splitlines()[-1].startswith(
+        "FAIL: QDRANT_PEER_URLS is empty but the collection distribution policy is not 1/1/1: "
+    )
+    assert not (ingest_tree[0] / "dist/ingest-rendered.yaml").exists()
+    assert not ingest_tree[1].exists() or "apply" not in ingest_tree[1].read_text()
 
 
 @pytest.mark.parametrize("via_task", [True])

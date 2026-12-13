@@ -552,7 +552,10 @@ Every operator key, with its placeholder and constraints, is catalogued in
 classes, sizing, image roles, model endpoints and budgets, request bounds,
 tracing, ingress NetworkPolicy, feedback, Open WebUI, ingest and
 collection policy. Bootstrap seeds `airgap.env` from it; fill the site values
-there and never commit that file. Open WebUI is on by default: set its required `OPENWEBUI_*` inputs and create its Secret (keys `webui-secret-key` and `oidc-client-secret`; [deploy.md](deploy.md#docs-front-end)), or set `OPENWEBUI_ENABLED=false`; with neither, `airgap:validate` refuses. Propagation and validation are owned by the
+there and never commit that file. With the 6/3/2 collection policy (the
+preset), also set `QDRANT_PEER_URLS` to the three Qdrant peers' direct URLs,
+in the form the example shows; `airgap:validate` refuses an empty list
+([collection policy](deploy.md#collection-policy)). Open WebUI is on by default: set its required `OPENWEBUI_*` inputs and create its Secret (keys `webui-secret-key` and `oidc-client-secret`; [deploy.md](deploy.md#docs-front-end)), or set `OPENWEBUI_ENABLED=false`; with neither, `airgap:validate` refuses. Propagation and validation are owned by the
 [configuration contract](deploy.md#configuration-contract).
 
 #### Platform model endpoints (reasoning / embed / optional rerank)

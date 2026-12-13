@@ -34,6 +34,7 @@ INGEST_TIMEOUT=${INGEST_TIMEOUT:-3600}
 INGEST_WORK_SIZE=${INGEST_WORK_SIZE:-100Gi}   # CI-rehearsal knob; default = prod size
 # Fails closed before rendering or any cluster mutation.
 validate_collection_policy required
+refuse_policy_without_peers
 mkdir -p dist
 
 # Maintenance flags go through this validated launcher, never ad-hoc applies. One Job

@@ -382,6 +382,10 @@ def test_pipeline_refuses_a_d53595e_shaped_env_before_stage_one(pipe_tree):
 # --- the Task dry-run renders the default-on Open WebUI from the
 # documented fake site inputs; the operator path keeps failing closed.
 
+# The direct peer endpoints a replicated (6/3/2 preset) run needs: validation refuses it without.
+PEERS = {"QDRANT_PEER_URLS": "http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333,http://qdrant-2.qdrant-headless:6333"}
+
+
 def _task_tree(pipe_tree):
     from tests.test_taskfile_contracts import find_task
 
@@ -444,7 +448,7 @@ def test_operator_path_without_site_inputs_still_refuses_with_the_opt_out(pipe_t
     operator = {"AIRGAP_ENV": str(empty_env), "IMAGE_SHA": IMAGE_SHA, "INTERNAL_REGISTRY": "reg.internal:5000",
                 "STORAGE_CLASS": "standard", "EMBED_MODEL": "embed-v1", "DENSE_DIM": "768",
                 "EMBED_MODEL_REVISION": "rev-1", "EMBED_BASE_URL": "http://vllm:8000/v1",
-                "HELM_LOG": str(helm_log)}
+                "HELM_LOG": str(helm_log), **PEERS}
     if stage == "preview":
         r = _run_task(pipe_tree, task, "airgap:pipeline", "AIRGAP_DRYRUN=1", extra_env=operator)
     else:
@@ -719,7 +723,7 @@ def test_task_pipeline_carries_the_gap_rehearsal_declaration_to_every_writing_st
                 "DENSE_DIM": "768", "EMBED_MODEL_REVISION": "rev-1", "EMBED_BASE_URL": "http://vllm:8000/v1",
                 "OPENWEBUI_ENABLED": "false", "CORPUS_PVC": "corpus-pvc",
                 "GAP_REHEARSAL_INSTALLED_WORKSPACE": str(installed),
-                "GAP_REHEARSAL_KUBE_CONTEXT": "rehearsal-ctx"}
+                "GAP_REHEARSAL_KUBE_CONTEXT": "rehearsal-ctx", **PEERS}
     r = _run_task(pipe_tree, task, "airgap:pipeline", "AIRGAP_DRYRUN=1", extra_env=operator)
     if target == "rehearsal":
         assert r.returncode == 0, r.stdout + r.stderr
@@ -794,7 +798,7 @@ def _gap_pipeline_tree(pipe_tree, airgap_env: str, *, dryrun: bool):
                 "HELM_LOG": str(log), "SKOPEO_LOG": str(log), "SKOPEO_STATE": str(pipe_tree / "skopeo-state"),
                 "AIRGAP_DRYRUN": "1" if dryrun else "0",
                 "SNEAKERNET_TRUSTED_PUB": str(release_anchor()),
-                "SNEAKERNET_GAP_TRUSTED_PUB": str(gap_release_anchor())}
+                "SNEAKERNET_GAP_TRUSTED_PUB": str(gap_release_anchor()), **PEERS}
     return task, log, operator
 
 

@@ -6657,3 +6657,106 @@ def test_a_failed_read_of_live_in_report_mode_never_fails_a_document(tmp_path, m
     assert sorted(d["doc_id"] for d in errors) == [DOC_A, DOC_B]
     assert all(d["result"] == "error" and d["error_type"] == "RuntimeError" for d in errors)
     assert lines[-1]["action"] == "dense_reuse_done" and lines[-1]["errors"] == 2 and lines[-1]["hits"] == 0
+
+
+# Expected text written from the required behaviour, not copied from the implementation.
+_PEERS_REFUSAL = (
+    "ingest refuses to start: the collection distribution policy is not the one-node 1/1/1 "
+    "and QDRANT_PEER_URLS names no direct Qdrant peer endpoint, so publication could never "
+    "certify replica placement. Set QDRANT_PEER_URLS to every Qdrant peer's direct REST URL, "
+    "comma-separated (docs/deploy.md#collection-policy). Nothing was parsed, embedded or written."
+)
+_POLICY_KEYS = ("QDRANT_SHARD_NUMBER", "QDRANT_REPLICATION_FACTOR", "QDRANT_WRITE_CONSISTENCY_FACTOR")
+
+
+def _work_files(root: Path) -> dict[str, bytes | None]:
+    return {
+        str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None)
+        for p in sorted(root.rglob("*"))
+    }
+
+
+@pytest.mark.parametrize(
+    ("policy", "peers"),
+    [
+        (("6", "3", "2"), None),  # the production preset with the key unset
+        (("6", "1", "1"), " , \t"),  # no replication, and a list holding only blanks
+    ],
+)
+def test_a_distributed_policy_without_peer_endpoints_refuses_before_any_parse_embed_or_write(
+    tmp_path, monkeypatch, policy, peers
+):
+    """A run that publication's placement check would refuse after embedding everything
+    refuses first: no Qdrant client, no parse, no embedder, no work-file or store change.
+    The next ordinary run (no policy selected) publishes the waiting document."""
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    files_before = _work_files(tmp_path)
+    store_before = (
+        dict(fake.aliases),
+        {name: [p.id for p in points] for name, points in fake.collections.items()},
+        fake.upserts,
+        fake.deletes,
+        list(fake.created_collections),
+        len(fake.alias_calls),
+    )
+    calls = {"qdrant": 0, "parse": 0, "embedder": 0}
+    real_parse, real_embedder = run_ingest._parse_one, run_ingest.build_embedder
+
+    def _qdrant(settings):
+        calls["qdrant"] += 1
+        return fake
+
+    def _parse(*args, **kwargs):
+        calls["parse"] += 1
+        return real_parse(*args, **kwargs)
+
+    def _embedder(*args, **kwargs):
+        calls["embedder"] += 1
+        return real_embedder(*args, **kwargs)
+
+    monkeypatch.setattr(run_ingest, "_get_qdrant", _qdrant)
+    monkeypatch.setattr(run_ingest, "_parse_one", _parse)
+    monkeypatch.setattr(run_ingest, "build_embedder", _embedder)
+    # The first run left its embedder cached in this process: every embedder use builds anew.
+    monkeypatch.setattr(run_ingest, "_worker_embedder", None)
+    for key, value in zip(_POLICY_KEYS, policy, strict=True):
+        monkeypatch.setenv(key, value)
+    if peers is None:
+        monkeypatch.delenv("QDRANT_PEER_URLS", raising=False)
+    else:
+        monkeypatch.setenv("QDRANT_PEER_URLS", peers)
+
+    with pytest.raises(RuntimeError) as refused:
+        _run_main(monkeypatch, corpus, progress)
+
+    assert str(refused.value) == _PEERS_REFUSAL
+    assert calls == {"qdrant": 0, "parse": 0, "embedder": 0}
+    assert _work_files(tmp_path) == files_before
+    assert store_before == (
+        dict(fake.aliases),
+        {name: [p.id for p in points] for name, points in fake.collections.items()},
+        fake.upserts,
+        fake.deletes,
+        list(fake.created_collections),
+        len(fake.alias_calls),
+    )
+
+    for key in (*_POLICY_KEYS, "QDRANT_PEER_URLS"):
+        monkeypatch.delenv(key, raising=False)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, DOC_B}
+    assert calls["parse"] == 1 and calls["embedder"] >= 1
+
+
+def test_a_dry_run_with_a_distributed_policy_and_no_peer_endpoints_still_plans(tmp_path, monkeypatch):
+    """A dry run publishes nothing, so it needs no peer endpoints: unchanged."""
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _build_doc_with_id(corpus, "doc_a", DOC_A)
+    for key, value in zip(_POLICY_KEYS, ("6", "3", "2"), strict=True):
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("QDRANT_PEER_URLS", raising=False)
+    assert _run_main(monkeypatch, corpus, progress, "--dry-run") == 0
+    assert fake.aliases == {}

@@ -15,6 +15,7 @@ require_env INTERNAL_REGISTRY NAMESPACE STORAGE_CLASS EMBED_MODEL DENSE_DIM EMBE
 require_embed_revision
 refuse_nfs_storage
 validate_collection_policy required
+refuse_policy_without_peers
 
 case "$DENSE_DIM" in
     ''|*[!0-9]*) die "DENSE_DIM must be a positive integer, got '$DENSE_DIM'" ;;
