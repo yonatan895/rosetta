@@ -1739,7 +1739,10 @@ not from the ingest Job: export the site's `INGEST_MAX_TEXT_BYTES` and
 corpus fails the whole run and nothing is published; after removing or renaming it, the failed build's recorded inputs
 no longer match, so remove that build's `publish-<alias>.json` as
 [ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy) describes and
-run again.
+run again. A file ingest cannot read (`UnreadableFile` in the inventory) stops the
+run before it records or stages a build: make the file readable, or remove it, and
+run again, with nothing to remove; a build left by a release that continued past
+such a file needs the same `publish-<alias>.json` removal.
 
 <a id="site-book-check"></a>
 **The site book check (read-only, before ingest).** Over a folder of unified

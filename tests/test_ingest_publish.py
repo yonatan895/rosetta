@@ -4442,29 +4442,81 @@ def test_unreadable_subtree_fails_closed_before_any_write(tmp_path, monkeypatch,
         hidden.chmod(0o755)
 
 
+def _store_view(fake: PublishFake, progress: Path) -> tuple:
+    """What a publish leaves: aliases, every collection's point ids and doc ids, and the
+    publication files beside the inventory. A build alias names its build's random id,
+    which is masked."""
+
+    def mask(name: str) -> str:
+        return re.sub(r"__build_[0-9a-f-]{36}", "__build_<id>", name)
+
+    aliases = {mask(name): target for name, target in fake.aliases.items()}
+    collections = {
+        name: sorted((str(p.id), (p.payload or {}).get("doc_id")) for p in points)
+        for name, points in fake.collections.items()
+    }
+    files = sorted(p.name for p in progress.parent.iterdir() if p.name.startswith("publish-"))
+    return aliases, collections, files
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
-def test_unreadable_file_is_a_fixed_error_record_and_the_run_continues(tmp_path, monkeypatch):
-    """One unreadable PDF becomes a per-file `error` record with a
-    fixed type/message; readable siblings are still planned and recorded; the
-    run exits nonzero and publishes nothing."""
-    from rosetta.ingest.corpus_scan import UNREADABLE_FILE_MESSAGE
+@pytest.mark.parametrize("recovery", [(), ("--reingest",)], ids=["ordinary", "reingest"])
+def test_unreadable_file_stops_before_staging_and_the_next_run_publishes(
+    tmp_path, monkeypatch, recovery
+):
+    """Any unreadable file stops a publish run before staging: one fixed `error` record per
+    unreadable file, exit 1, no embedding request, no publish state, no collection. Once the
+    files are readable the next run, ordinary or `--reingest`, publishes the whole corpus and
+    leaves exactly what a clean publish of the same corpus leaves."""
+    from rosetta.ingest import run_ingest
     from rosetta.ingest.inventory import load_inventory
+    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    good = _build_doc_with_id(corpus, "good", DOC_A)
-    bad = _build_doc_with_id(corpus, "bad", DOC_B)
-    bad.chmod(0)
+    _build_doc_with_id(corpus, "good", DOC_A)
+    bad = [_build_doc_with_id(corpus, "bad1", DOC_B), _build_doc_with_id(corpus, "bad2", "SA22-0000-02")]
+    embed_requests: list[int] = []
+    real_embed_batch = run_ingest.embed_batch
+
+    def counting_embed_batch(*args, **kwargs):
+        embed_requests.append(1)
+        return real_embed_batch(*args, **kwargs)
+
+    monkeypatch.setattr(run_ingest, "embed_batch", counting_embed_batch)
+    for path in bad:
+        path.chmod(0)
     try:
         assert _run_main(monkeypatch, corpus, progress) == 1
     finally:
-        bad.chmod(0o644)
+        for path in bad:
+            path.chmod(0o644)
     inv = load_inventory(progress)
-    assert inv[str(bad)].status == "error"
-    assert inv[str(bad)].error_type == "UnreadableFile"
-    assert inv[str(bad)].error == UNREADABLE_FILE_MESSAGE
-    assert str(corpus) not in (inv[str(bad)].error or "")
-    assert inv[str(good)].status == "upserted"
-    assert ALIAS not in fake.aliases  # no cutover over a failed corpus
+    assert set(inv) == {str(path) for path in bad}  # the readable file was never planned
+    for path in bad:
+        record = inv[str(path)]
+        assert (record.status, record.error_type, record.error, record.sha256, record.doc_id) == (
+            "error",
+            "UnreadableFile",
+            "source file unreadable (permission or I/O error); document not ingested",
+            "",
+            path.stem,
+        )
+    assert embed_requests == []
+    assert not publish_state_path(progress, ALIAS).exists()
+    assert not fake.collections and not fake.aliases
+
+    assert _run_main(monkeypatch, corpus, progress, *recovery) == 0
+    assert embed_requests
+    assert _live_doc_ids(fake) == {DOC_A, DOC_B, "SA22-0000-02"}
+    assert {record.status for record in load_inventory(progress).values()} == {"upserted"}
+    recovered = _store_view(fake, progress)
+
+    control = PublishFake()
+    monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: control)
+    control_progress = tmp_path / "control" / "inv.jsonl"
+    control_progress.parent.mkdir()
+    assert _run_main(monkeypatch, corpus, control_progress, *recovery) == 0
+    assert recovered == _store_view(control, control_progress)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")

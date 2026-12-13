@@ -1294,7 +1294,9 @@ def _gate_planned_entries(src: Path, walk_entries: list[tuple[str, str]]) -> lis
 
 def _record_unreadable(paths: tuple[str, ...], progress: Path, stats: _RunStats) -> None:
     """One fixed `error` inventory record per unreadable source file (issue
-    #1002); the run continues with the readable files and exits nonzero."""
+    #1002). A publish run stops before staging after these records; a dry run, and a
+    file that turns unreadable after the publish scan, record them in planning and
+    the run exits nonzero."""
     for path_str in paths:
         stats.files_failed += 1
         append_record(
@@ -2470,9 +2472,11 @@ def _run_publish(
             "whole corpus; rerun without --limit (a --dry-run may plan a prefix)."
         )
     scanned = scan_corpus(src, text=_walked_text(settings))
-    if not scanned.entries and scanned.unreadable:
-        # Every PDF is unreadable (#1002): per-file error records and a
-        # nonzero exit through the normal path; nothing is staged or published.
+    if scanned.unreadable:
+        # Any unreadable file stops the run before staging (docs/ingest.md, corpus
+        # confinement): a build of the readable subset could never publish, and its
+        # recorded inputs would refuse the next run once the file is readable. Per-file
+        # error records and a nonzero exit; no publish state, staging or embedding.
         only_failed = _RunStats()
         failed_lock = acquire_publish_lock(progress, settings.qdrant_collection)
         try:

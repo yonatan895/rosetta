@@ -78,11 +78,16 @@ publication prewalk; `walk.py` is unchanged) enforces three rules:
   because its directory has no search permission) makes the walk partial and
   fails closed with `UnreadableSubtreeError` (code `corpus_subtree_unreadable`);
   no alias can be published over it.
-- A single unreadable file (open/read `OSError`) is not fatal: it gets a fixed
-  `error` inventory record (`error_type` `UnreadableFile`, fixed message, empty
-  sha), the other files are planned, and the run exits nonzero (see §9).
-  A corpus whose only PDFs are unreadable gets the same per-file records and
-  exits nonzero without staging or publishing anything.
+- An unreadable file (open/read `OSError`) stops a publish run before staging:
+  each such file gets a fixed `error` inventory record (`error_type`
+  `UnreadableFile`, fixed message, empty sha) and the run exits nonzero, with no
+  publish state, staging collection or embedding request. A build of the readable
+  part could never publish, and its recorded inputs would refuse the run after the
+  file is fixed. Make the file readable, or remove it, and run again (§9). A dry run
+  records the same per-file records, still plans the readable files and exits
+  nonzero. A file that turns unreadable after the publish scan is recorded in
+  planning, and that run continues and does not publish, as for any other failed
+  document.
 - **Parse-time re-check (TOCTOU).** The scan confines a path once. The worker
   re-checks that it still resolves inside the corpus root, then copies the file
   once into a private 0700 directory, hashing the same bytes while copying

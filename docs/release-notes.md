@@ -1315,3 +1315,19 @@ inside the licence inventory. An in-flight branch is carried over by running `sc
 (ADR-0024).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-13 Ingest stops before staging when a corpus file is unreadable
+
+A publish run whose corpus scan finds any file it cannot read now writes the
+fixed `UnreadableFile` error record for each such file and exits 1 before it
+writes publish state, stages a generation or sends an embedding request. Before,
+only a corpus with no readable file stopped there: otherwise the run embedded and
+staged the readable files, did not publish, and after the file was fixed the next
+run, `--reingest` too, was refused for different inputs until the state file was
+removed by hand. Make the file readable, or remove it, and run again: the ordinary
+run publishes. A build left by an earlier release in that state still needs the
+`publish-<alias>.json` removal ([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)).
+A dry run is unchanged. A corpus without unreadable files publishes exactly as
+before.
+
+Nothing is removed from the extension surface.
