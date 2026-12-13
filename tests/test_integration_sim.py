@@ -3301,6 +3301,24 @@ def earlier_release_tree(tmp_path_factory) -> Path:
     return root
 
 
+def _tree_package(tree: Path) -> str:
+    """The import package a tree's own src/ holds (the one directory there with an ingest entry
+    point), read from the tree so an earlier release keeps its own package name across a rename.
+    The package must import from that tree: otherwise the interpreter's installed package would
+    run in its place and the earlier release would silently be this one."""
+    found = sorted(p.parent.parent.name for p in (tree / "src").glob("*/ingest/run_ingest.py"))
+    assert len(found) == 1, f"{tree}/src holds {found or 'no'} package with an ingest entry point"
+    package = found[0]
+    out = subprocess.run(
+        [sys.executable, "-c", "import importlib.util, sys; print(importlib.util.find_spec(sys.argv[1]).origin)",
+         f"{package}.ingest.run_ingest"],
+        env=_tree_env(tree, ""), cwd=tree, capture_output=True, text=True, check=True)
+    origin = Path(out.stdout.strip()).resolve()
+    assert origin.is_relative_to((tree / "src").resolve()), (
+        f"{package} imports from {origin}, not from the tree {tree}: the tree would run other code")
+    return package
+
+
 def _tree_env(tree: Path, qdrant_url: str, **extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if k not in ("QDRANT_API_KEY", "ALLOW_HASH_MODE")}
     env.update(PYTHONPATH=str(tree / "src"), QDRANT_URL=qdrant_url, QDRANT_COLLECTION=UPGRADE_ALIAS,
@@ -3311,8 +3329,9 @@ def _tree_env(tree: Path, qdrant_url: str, **extra: str) -> dict[str, str]:
 
 
 def _tree_rules(tree: Path) -> str:
+    package = _tree_package(tree)
     out = subprocess.run(
-        [sys.executable, "-c", "from rosetta.ingest.rules_version import extraction_rules_version as v; print(v())"],
+        [sys.executable, "-c", f"from {package}.ingest.rules_version import extraction_rules_version as v; print(v())"],
         env=_tree_env(tree, ""), cwd=tree, capture_output=True, text=True, check=True)
     return out.stdout.strip()
 
@@ -3321,7 +3340,7 @@ def _tree_ingest(tree: Path, qdrant_url: str, corpus: Path, progress: Path, *ext
                  log: Path, env: dict[str, str] | None = None) -> subprocess.Popen:
     with open(log, "a") as out:
         return subprocess.Popen(
-            [sys.executable, "-m", "rosetta.ingest.run_ingest", "--src", str(corpus),
+            [sys.executable, "-m", f"{_tree_package(tree)}.ingest.run_ingest", "--src", str(corpus),
              "--progress", str(progress), "--workers", "1", *extra],
             env=_tree_env(tree, qdrant_url, **(env or {})), cwd=tree, stdout=out, stderr=subprocess.STDOUT)
 
@@ -3345,7 +3364,7 @@ def _tree_agent(tree: Path, qdrant_url: str, mock_url: str, log: Path):
                     LLM_MODEL_REASONING="mock-reasoning", LLM_MAX_MODEL_LEN="32768")
     with open(log, "w") as out:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "uvicorn", "rosetta.agent.app:app", "--host", "127.0.0.1",
+            [sys.executable, "-m", "uvicorn", f"{_tree_package(tree)}.agent.app:app", "--host", "127.0.0.1",
              "--port", str(port), "--log-level", "warning"],
             env=env, cwd=tree, stdout=out, stderr=subprocess.STDOUT)
     url = f"http://127.0.0.1:{port}"
@@ -3423,7 +3442,7 @@ def _doc_points(content: dict[str, tuple]) -> dict[str, set[str]]:
 def _refused_at_startup(tree: Path, log: Path) -> bool:
     """The agent's log ends in the lifespan refusal of an unservable generation. Logs withhold
     exception text, so the refusal is named by its raise site in that tree's app.py."""
-    app = tree / "src" / "rosetta" / "agent" / "app.py"
+    app = tree / "src" / _tree_package(tree) / "agent" / "app.py"
     lines = app.read_text().splitlines()
     message = next(i for i, line in enumerate(lines) if "agent refuses a {generation.outcome} collection" in line)
     raise_line = max(i for i in range(message) if "raise RuntimeError(" in lines[i]) + 1
