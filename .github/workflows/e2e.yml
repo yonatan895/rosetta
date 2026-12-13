@@ -487,6 +487,7 @@ jobs:
             -e 's|^GATEWAY_BASE_URL=.*|GATEWAY_BASE_URL=http://gateway:4000/v1|' \
             -e 's|^LLM_MODEL_REASONING=.*|LLM_MODEL_REASONING=code|' \
             -e 's|^CORPUS_PVC=.*|CORPUS_PVC=corpus|' \
+            -e 's|^QDRANT_PEER_URLS=.*|QDRANT_PEER_URLS=http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333,http://qdrant-2.qdrant-headless:6333|' \
             airgap.env
           AIRGAP_DRYRUN=1 sh scripts/tools/run-task.sh airgap:validate
           # Render the operator's standin values explicitly: `airgap:dryrun`
@@ -1978,6 +1979,7 @@ jobs:
           DENSE_DIM: "768"
           EMBED_MODEL_REVISION: dryrun-rev-1
           EMBED_BASE_URL: http://vllm:8000/v1
+          QDRANT_PEER_URLS: http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333,http://qdrant-2.qdrant-headless:6333
           INGEST_WORK_SIZE: 2Gi
         run: |
           export PATH="/usr/local/bin:$PATH"
@@ -2305,6 +2307,7 @@ jobs:
           LLM_BASE_URL: http://vllm-mock:8000/v1
           LLM_MODEL_REASONING: mock-reasoning
           LLM_MAX_MODEL_LEN: "32768"
+          QDRANT_PEER_URLS: http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333,http://qdrant-2.qdrant-headless:6333
           INGEST_WORK_SIZE: 2Gi
           INGEST_TIMEOUT: "900"
         run: |
