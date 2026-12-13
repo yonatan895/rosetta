@@ -2486,9 +2486,9 @@ def test_republish_after_a_hand_rollback_keeps_the_lineage(tmp_path, monkeypatch
 
 
 def test_unreadable_changed_file_keeps_the_lineage(tmp_path, monkeypatch):
-    """The changed file cannot be read on the first attempt, so its latest
-    record is `error` with no source revision. Once readable, the next
-    ordinary run replaces the published revision and cuts over."""
+    """The changed file cannot be read on the first attempt: the run stops and
+    writes nothing, so its latest record stays the published revision. Once
+    readable, the next ordinary run replaces the published revision and cuts over."""
     from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
@@ -2497,8 +2497,8 @@ def test_unreadable_changed_file_keeps_the_lineage(tmp_path, monkeypatch):
         assert _run_main(monkeypatch, corpus, progress) == 1
     finally:
         path.chmod(0o644)
-    failed = load_inventory(progress)[str(path)]
-    assert failed.status == "error" and failed.source_rev is None
+    kept = load_inventory(progress)[str(path)]
+    assert kept.status == "upserted" and kept.source_rev == rev_a
     assert fake.aliases[ALIAS] == live_1
     _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_a, live_1)
 
@@ -4459,30 +4459,51 @@ def _store_view(fake: PublishFake, progress: Path) -> tuple:
     return aliases, collections, files
 
 
+def _count_embed_requests(monkeypatch) -> list[int]:
+    """Count the ingest's embedding requests (the real embedder still answers)."""
+    from rosetta.ingest import run_ingest
+
+    requests: list[int] = []
+    real_embed_batch = run_ingest.embed_batch
+
+    def counting_embed_batch(*args, **kwargs):
+        requests.append(1)
+        return real_embed_batch(*args, **kwargs)
+
+    monkeypatch.setattr(run_ingest, "embed_batch", counting_embed_batch)
+    return requests
+
+
+def _unreadable_reports(capsys) -> list[str]:
+    """The paths of the fixed unreadable-file error lines the run printed."""
+    reports = []
+    for line in capsys.readouterr().err.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if entry.get("action") == "error" and entry.get("error_type") == "UnreadableFile":
+            reports.append(entry["path"])
+    return sorted(reports)
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
 @pytest.mark.parametrize("recovery", [(), ("--reingest",)], ids=["ordinary", "reingest"])
 def test_unreadable_file_stops_before_staging_and_the_next_run_publishes(
-    tmp_path, monkeypatch, recovery
+    tmp_path, monkeypatch, capsys, recovery
 ):
-    """Any unreadable file stops a publish run before staging: one fixed `error` record per
-    unreadable file, exit 1, no embedding request, no publish state, no collection. Once the
-    files are readable the next run, ordinary or `--reingest`, publishes the whole corpus and
-    leaves exactly what a clean publish of the same corpus leaves."""
+    """Any unreadable file stops a publish run before staging: one fixed `error` line per
+    unreadable file, exit 1, no embedding request, and nothing written: no inventory record,
+    publish state or collection. Once the files are readable the next run, ordinary or
+    `--reingest`, publishes the whole corpus and leaves exactly what a clean publish of the
+    same corpus leaves."""
     from rosetta.ingest import run_ingest
     from rosetta.ingest.inventory import load_inventory
-    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _build_doc_with_id(corpus, "good", DOC_A)
     bad = [_build_doc_with_id(corpus, "bad1", DOC_B), _build_doc_with_id(corpus, "bad2", "SA22-0000-02")]
-    embed_requests: list[int] = []
-    real_embed_batch = run_ingest.embed_batch
-
-    def counting_embed_batch(*args, **kwargs):
-        embed_requests.append(1)
-        return real_embed_batch(*args, **kwargs)
-
-    monkeypatch.setattr(run_ingest, "embed_batch", counting_embed_batch)
+    embed_requests = _count_embed_requests(monkeypatch)
     for path in bad:
         path.chmod(0)
     try:
@@ -4490,19 +4511,9 @@ def test_unreadable_file_stops_before_staging_and_the_next_run_publishes(
     finally:
         for path in bad:
             path.chmod(0o644)
-    inv = load_inventory(progress)
-    assert set(inv) == {str(path) for path in bad}  # the readable file was never planned
-    for path in bad:
-        record = inv[str(path)]
-        assert (record.status, record.error_type, record.error, record.sha256, record.doc_id) == (
-            "error",
-            "UnreadableFile",
-            "source file unreadable (permission or I/O error); document not ingested",
-            "",
-            path.stem,
-        )
+    assert _unreadable_reports(capsys) == sorted(str(path) for path in bad)
     assert embed_requests == []
-    assert not publish_state_path(progress, ALIAS).exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["corpus"]  # no inventory, lock or state
     assert not fake.collections and not fake.aliases
 
     assert _run_main(monkeypatch, corpus, progress, *recovery) == 0
@@ -4520,9 +4531,48 @@ def test_unreadable_file_stops_before_staging_and_the_next_run_publishes(
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
-def test_corpus_of_only_unreadable_files_records_each_and_exits_nonzero(tmp_path, monkeypatch):
-    from rosetta.ingest.inventory import load_inventory
+@pytest.mark.parametrize("repair", ["readable_again", "removed_and_retired"])
+def test_a_published_file_turned_unreadable_stops_and_keeps_its_approved_history(
+    tmp_path, monkeypatch, capsys, repair
+):
+    """A published document whose file turns unreadable stops the run with its fixed
+    `error` line, and the run writes nothing: the inventory keeps the document's approved
+    record. Readable again with the same bytes, the next ordinary run re-certifies live
+    with no embedding request; removed, `--retire-doc` retires it as any removed
+    published document."""
+    from rosetta.ingest.publish import publish_state_path
 
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    live = fake.aliases[ALIAS]
+    published = _store_view(fake, progress)
+    inventory = progress.read_bytes()
+    embed_requests = _count_embed_requests(monkeypatch)
+    bad = corpus / "doc_b.pdf"
+    capsys.readouterr()
+    bad.chmod(0)
+    try:
+        assert _run_main(monkeypatch, corpus, progress) == 1
+    finally:
+        bad.chmod(0o644)
+    assert _unreadable_reports(capsys) == [str(bad)]
+    assert embed_requests == []
+    assert progress.read_bytes() == inventory
+    assert not publish_state_path(progress, ALIAS).exists()
+    assert _store_view(fake, progress) == published
+
+    if repair == "readable_again":
+        assert _run_main(monkeypatch, corpus, progress) == 0
+        assert embed_requests == []
+        assert fake.aliases[ALIAS] == live
+        assert _live_doc_ids(fake) == {DOC_A, DOC_B}
+    else:
+        bad.unlink()
+        assert _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_B) == 0
+        assert _live_doc_ids(fake) == {DOC_A}
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
+def test_corpus_of_only_unreadable_files_reports_each_and_exits_nonzero(tmp_path, monkeypatch, capsys):
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     bad = [_build_doc_with_id(corpus, "x", DOC_A), _build_doc_with_id(corpus, "y", DOC_B)]
     for b in bad:
@@ -4532,9 +4582,8 @@ def test_corpus_of_only_unreadable_files_records_each_and_exits_nonzero(tmp_path
     finally:
         for b in bad:
             b.chmod(0o644)
-    inv = load_inventory(progress)
-    assert {inv[str(b)].error_type for b in bad} == {"UnreadableFile"}
-    assert all(inv[str(b)].status == "error" for b in bad)
+    assert _unreadable_reports(capsys) == sorted(str(b) for b in bad)
+    assert not progress.exists()
     assert not fake.aliases and not fake.collections
 
 
