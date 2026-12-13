@@ -1305,12 +1305,16 @@ What the operator does:
 - Open WebUI needs nothing beyond its new repository: its ids are unchanged and the installer updates the Function's
   content in place; the chat-images notice shows once more to people who had dismissed it.
 - Fixed operator-facing refusal texts that name a moved path now name `charts/rosetta/...`
-  or `src/rosetta/...`.
+  or `src/rosetta/...`: among them the layout refusal of `scripts/airgap/common.sh`
+  (`E_LAYOUT_UNVERIFIED`), the Splunk SMF-templates refusal of `scripts/airgap/model_config.py`
+  and the `SITE_EVAL_ARMS` refusal of `scripts/airgap/site_eval_arms.py`.
 
 For developers: reinstall each existing virtualenv once (`pip install -e .`; the installed
-distribution was named `mainframe-rag`). The judge identity moves once, so evaluation
-records graded before this change do not compare with records graded after it (a baseline
-break). The release licence approval is recorded again, because the Open WebUI image name is
+distribution was named `mainframe-rag`). The judge identity moves once: the two judge pins and the judge evidence rule digest
+(`JUDGE_EVIDENCE_RULE`, sha256 `73249387…` to `71fed519…`, recorded in every L2 metrics block
+and L4 reference) each hash renamed module bytes, so evaluation records graded before this
+change do not compare with records graded after it, and `eval.quality` reports faithfulness
+not compared against a reference recorded under the former digest (a baseline break). The release licence approval is recorded again, because the Open WebUI image name is
 inside the licence inventory. An in-flight branch is carried over by running `scripts/rename_to_rosetta.py` on it
 (ADR-0024).
 

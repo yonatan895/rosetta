@@ -69,8 +69,11 @@ next release refuses a former name with the same line.
 - The extraction-rules version moves once (six rule modules import the package by name);
   chunk ids and payloads are otherwise unchanged. A site ingests and publishes a generation
   with the new release before its agent serves.
-- The judge identity moves once (it hashes two renamed modules): evaluation records graded
-  before this change do not compare with records graded after it.
+- The judge identity moves once: the two judge pins and the judge evidence rule digest
+  (`JUDGE_EVIDENCE_RULE`, sha256 `73249387…` to `71fed519…`, recorded in every L2 metrics
+  block and L4 reference) each hash renamed module bytes, so evaluation records graded before
+  this change do not compare with records graded after it, and `eval.quality` reports
+  faithfulness not compared against a reference recorded under the former digest.
 - The Open WebUI image name is inside the release licence inventory, so the release licence
   approval is recorded again; its digest is unchanged.
 - A site creates the registry repositories `rosetta-agent`, `rosetta-ingest` and
