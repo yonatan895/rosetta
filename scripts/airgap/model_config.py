@@ -832,6 +832,25 @@ _ZOS_FORBIDDEN = frozenset("'\"*?%/\\")
 _ZOS_HOST = re.compile(r"[A-Za-z0-9](?:[-A-Za-z0-9.]*[A-Za-z0-9])?")
 _IPV4 = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}")
 _ZOS_ENCODING = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+# The bridge's wire name forms, restated from src/rosetta/mcp/name_forms.py (this module is
+# stdlib-only); tests/test_mcp_ftp_bridge.py refuses the same malformed forms in both.
+ZOS_NAME_FORM_MAX_CHARS = 32
+_ZOS_DATASET_FORM = re.compile(r"(?://)?'\{dsn\}'")
+_ZOS_MEMBER_FORM = re.compile(r"(?://)?'\{dsn\}(?:\(\{member\}\)'|'\(\{member\}\))")
+
+
+def zos_name_form(key: str, raw: str, *, member: bool) -> str:
+    """A wire name form key: empty when unset (the bridge keeps its default); a malformed form
+    is refused naming the key, never its text."""
+    if raw == "":
+        return ""
+    if len(raw) > ZOS_NAME_FORM_MAX_CHARS or (_ZOS_MEMBER_FORM if member else _ZOS_DATASET_FORM).fullmatch(raw) is None:
+        raise ValueError(
+            f"{key} must be a quoted name form of at most {ZOS_NAME_FORM_MAX_CHARS} characters: "
+            + ("{dsn} after the opening quote and ({member}) right after {dsn} or after the closing quote"
+               if member else "{dsn} between two quotes")
+            + ", optionally after //, and otherwise only the characters ' ( ) /")
+    return raw
 # A kubernetes.io/hostname label value: what the bridge's node pin matches (ZOS_BRIDGE_NODES).
 _K8S_LABEL_VALUE = re.compile(r"[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?")
 _ZOS_GUARD_C = ("z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c)); change it, "
@@ -995,6 +1014,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         "".encode(encoding)
     except LookupError:
         raise ValueError(encoding_message) from None
+    dataset_form = zos_name_form("ZOS_FTP_DATASET_FORM", values.get("ZOS_FTP_DATASET_FORM", ""), member=False)
+    member_form = zos_name_form("ZOS_FTP_MEMBER_FORM", values.get("ZOS_FTP_MEMBER_FORM", ""), member=True)
     resources = _chart_resources(values, "ZOS_BRIDGE")
     nodes = zos_bridge_nodes(values.get("ZOS_BRIDGE_NODES", ""))
     if not enabled:
@@ -1099,6 +1120,9 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
             "plainAccepted": mode == "plain",
             "caBundle": ca_bundle,
             "encoding": encoding,
+            # Written only when set: unset, the bridge sends its corrected default forms.
+            **({"datasetForm": dataset_form} if dataset_form else {}),
+            **({"memberForm": member_form} if member_form else {}),
         },
         "resources": resources,
         # Written only when set, so an unpinned deployment's values stay as they were.

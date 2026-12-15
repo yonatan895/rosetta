@@ -1065,6 +1065,17 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         _EX_MAP, helm_path="zosRead.ftp.encoding",
     ),
     OperatorKey(
+        "ZOS_FTP_DATASET_FORM", _SEC_ZOS, "str", "",
+        "How the bridge writes a data set name on the FTP wire: '{dsn}', optionally after //; unset: '{dsn}'.",
+        _EX_MAP, helm_path="zosRead.ftp.datasetForm",
+    ),
+    OperatorKey(
+        "ZOS_FTP_MEMBER_FORM", _SEC_ZOS, "str", "",
+        "How the bridge writes a member name on the FTP wire: '{dsn}({member})' or '{dsn}'({member}), optionally "
+        "after //; unset: '{dsn}({member})'.",
+        _EX_MAP, helm_path="zosRead.ftp.memberForm",
+    ),
+    OperatorKey(
         "ZOS_BRIDGE_CPU_REQUEST", _SEC_ZOS, "str", "50m",
         "Site sizing override for the bridge container CPU request.",
         _EX_MAP, helm_path="zosRead.resources.requests.cpu",

@@ -380,6 +380,10 @@ zosRead:
     # PEM of the site CA; required in ftps mode.
     caBundle: ""
     encoding: latin-1
+    # How the bridge writes a data set and a member name on the FTP wire; empty: the
+    # corrected forms '{dsn}' and '{dsn}({member})' (docs/deploy.md).
+    datasetForm: ""
+    memberForm: ""
   resources:
     requests:
       cpu: 50m

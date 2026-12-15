@@ -17,7 +17,14 @@ from typing import Any
 
 from rosetta.mcp import bridge
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
-from rosetta.mcp.directory import FtpDirectory, SourceNotFound
+from rosetta.mcp.directory import SourceNotFound
+from rosetta.mcp.name_forms import (
+    KNOWN_DATASET_FORMS,
+    KNOWN_MEMBER_FORMS,
+    SITE_DATASET_FORM_KEY,
+    SITE_MEMBER_FORM_KEY,
+    render,
+)
 from rosetta.probe_receipt import PROBE_ERROR, Receipt, ReceiptError
 
 PROBE = "zos"
@@ -40,6 +47,9 @@ _JES_CHECKS: tuple[str, ...] = CHECKS[-4:]
 # Recorded after CHECKS only when the operator names a library (--library): the member
 # listing's forms on this server, by counts and closed values only.
 MEMBER_LIST_CHECK = "zos.member_list"
+# Recorded last, only when the data set check's configured name form was refused (5xx) and
+# another known form read the same target: the site key and which known form worked.
+NAME_FORM_CHECK = "zos.dataset_name_form"
 # Recorded after CHECKS only while MCP_DATASET_ATTRIBUTES is on and a data set is named: whether
 # the named data set's entry confirms it on disk, which the bridge requires before any read.
 DATASET_ENTRY_CHECK = "zos.dataset_entry"
@@ -214,6 +224,7 @@ class _ZosRun:
         extra = (
             *((DATASET_ENTRY_CHECK,) if self._entry_checked() else ()),
             *((MEMBER_LIST_CHECK,) if self.targets.library else ()),
+            *((NAME_FORM_CHECK,) if NAME_FORM_CHECK in self.results else ()),
         )
         for check in (*CHECKS, *extra):
             status, fields = self.results.get(check, ("inconclusive", {"reason": unset}))
@@ -359,7 +370,7 @@ class _ZosRun:
         check = DATASET_ENTRY_CHECK
         try:
             entry = bridge.closed_attributes(
-                FtpDirectory(session.ftp).describe_dataset(self.targets.dataset or "")
+                bridge.ftp_directory(session.ftp, self.config).describe_dataset(self.targets.dataset or "")
             )
         except SourceNotFound:
             self.put(check, "fail", reason="not_found", reply_code="550")
@@ -390,7 +401,7 @@ class _ZosRun:
             # The bridge would not read it either: no RETR, so no recall.
             self.put(check, "inconclusive", reason="not_confirmed_on_disk")
             return
-        command = bridge.dataset_retr_command(dsn, mem)
+        command = bridge.dataset_retr_command(self.config, dsn, mem)
         try:
             bridge._pin_text_format(session.ftp)
             raw, truncated = bridge._capped_retr(session.ftp, command, self.config.max_bytes)
@@ -408,6 +419,8 @@ class _ZosRun:
             code = _reply_code(exc)
             reason = "not_found" if code == "550" else "refused"
             self.put(check, "fail", reason=reason, reply_code=code)
+            if isinstance(exc, ftplib.error_perm):
+                self._known_name_forms(session, dsn, mem)
             return
         self.put("zos.passive_data", "pass", via="dataset_read")
         facts = text_facts(raw, self.config.encoding, final=not truncated)
@@ -426,6 +439,34 @@ class _ZosRun:
             # The transfer was aborted: later replies may be out of step.
             raise _SessionLost("after_abort")
 
+    def _known_name_forms(self, session: bridge.FTPSession, dsn: str, mem: str | None) -> None:
+        """After a 5xx on the configured name form: each other known form once, on the same
+        session and the same allowlisted target, until one reads; that one is recorded. The data
+        set check's verdict stays the configured form's."""
+        key, configured, known = (
+            (SITE_MEMBER_FORM_KEY, self.config.member_form, KNOWN_MEMBER_FORMS) if mem
+            else (SITE_DATASET_FORM_KEY, self.config.dataset_form, KNOWN_DATASET_FORMS)
+        )
+        tried = {render(configured, dsn, mem)}
+        for token, form in known:
+            name = render(form, dsn, mem)
+            if name in tried:
+                continue
+            tried.add(name)
+            try:
+                _, truncated = bridge._capped_retr(session.ftp, f"RETR {name}", self.config.max_bytes)
+            except ftplib.error_perm:
+                continue
+            except (OSError, EOFError) as exc:
+                self._transfer_failed(exc)
+                raise _SessionLost("session_lost") from None
+            except ftplib.Error:
+                return  # a transient reply is no fact about the form
+            self.put(NAME_FORM_CHECK, "pass", key=key, form=token)
+            if truncated:
+                raise _SessionLost("after_abort")
+            return
+
     def member_list(self, session: bridge.FTPSession) -> None:
         """The named library's entry (location and closed attributes), then, only when it is
         on disk, its member listing: form, rows kept, rows with a date, rows left out, rows
@@ -434,7 +475,7 @@ class _ZosRun:
         if library is None:
             return
         check = MEMBER_LIST_CHECK
-        backend = FtpDirectory(session.ftp)
+        backend = bridge.ftp_directory(session.ftp, self.config)
         try:
             entry = bridge.closed_attributes(backend.describe_dataset(library))
             facts: dict[str, Any] = dict(entry)
@@ -607,6 +648,14 @@ def _tls_version(ftp: Any) -> str | None:
         value = version()
         return value if isinstance(value, str) else None
     return None
+
+
+def name_form_lines(receipt: Receipt) -> list[str]:
+    """The airgap.env line for a known name form the probe found working, from the fixed table
+    in code (never from the wire); empty when the configured forms were not refused."""
+    known = {SITE_DATASET_FORM_KEY: dict(KNOWN_DATASET_FORMS), SITE_MEMBER_FORM_KEY: dict(KNOWN_MEMBER_FORMS)}
+    return [f'{record["key"]}="{known[str(record["key"])][str(record["form"])]}"'
+            for record in receipt.records if record["check"] == NAME_FORM_CHECK and record["status"] == "pass"]
 
 
 def run_zos_probe(

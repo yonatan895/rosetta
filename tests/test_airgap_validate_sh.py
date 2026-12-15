@@ -2840,6 +2840,18 @@ def test_validate_takes_the_library_list_from_the_env_file(tree, line, message):
     assert "ZQ1" not in r.stderr + r.stdout
 
 
+def test_validate_takes_a_name_form_as_the_site_probe_prints_it(tree):
+    """The probe's double-quoted line survives sh: a quote lost or kept would leave a form the
+    grammar refuses. A malformed form from the file refuses naming the key."""
+    env_file = tree / "zosform.env"
+    env_file.write_text("ZOS_FTP_MEMBER_FORM=\"'{dsn}'({member})\"\n", encoding="utf-8")
+    ok = _zos_validate(tree, AIRGAP_ENV=str(env_file))
+    assert ok.returncode == 0, ok.stderr
+    env_file.write_text("ZOS_FTP_MEMBER_FORM=\"'{dsn}{member}'\"\n", encoding="utf-8")
+    refused = _zos_validate(tree, AIRGAP_ENV=str(env_file))
+    assert refused.returncode != 0 and "ZOS_FTP_MEMBER_FORM must be a quoted name form" in refused.stderr
+
+
 def _zos_literal_message(key: str) -> str:
     return (f"{key} in {{}} must be written once, on one line, as one literal that sh keeps unchanged "
             f"(single-quoted when it contains \"$\": sh turns A$#B into A0B), for example {key}='A$#B'")

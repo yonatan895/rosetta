@@ -24,7 +24,6 @@ from opentelemetry import trace
 from rosetta import tracing as tracing_mod
 from rosetta.mcp import bridge
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
-from rosetta.mcp.directory import FtpDirectory
 
 ConnectFn = Callable[[FTPConfig], Any]
 
@@ -145,7 +144,7 @@ def _run_tool(
             return bridge.jes_spool_read(session, parsed_args["job_id"], parsed_args["spool_id"])
         if name == "member_list":
             return bridge.member_list(
-                FtpDirectory(session.ftp), config, parsed_args["library"], parsed_args["prefix"]
+                bridge.ftp_directory(session.ftp, config), config, parsed_args["library"], parsed_args["prefix"]
             )
     finally:
         with contextlib.suppress(Exception):  # best-effort close only

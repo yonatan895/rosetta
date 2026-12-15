@@ -140,6 +140,7 @@ ZOS_INPUT = {
     "ZOS_READ_JES_OWNER_PREFIXES": "TEAM", "ZOS_FTP_HOST": "zos.example.invalid", "ZOS_FTP_HOST_IP": "192.0.2.30",
     "ZOS_FTP_PORT": "21", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "ftps",
     "ZOS_FTP_ENCODING": "latin-1", "ZOS_BRIDGE_NODES": "worker-a",
+    "ZOS_FTP_DATASET_FORM": "'{dsn}'", "ZOS_FTP_MEMBER_FORM": "'{dsn}({member})'",
     "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read",
     "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe",
     # splunk_search's keys, written whenever set (the tool itself is not listed: the mapper refuses
