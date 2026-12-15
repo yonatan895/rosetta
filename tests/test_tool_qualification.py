@@ -237,7 +237,7 @@ def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_it
         assert agent.app.settings.tool_research_stage_budget_s == 15.0
         turn = tq.ask(agent, ROWS["read_needed"])
         searched = tq.ask(agent, ROWS["splunk_optional"])
-    assert turn.retrs == ["RETR 'QBMQ.PARMLIB'(QBMPAY1)"]
+    assert turn.retrs == ["RETR 'QBMQ.PARMLIB(QBMPAY1)'"]
     # The search went through the repository's gateway to the fixture backend, the job filled.
     assert searched.gateway_calls == 1 and len(searched.spl) == 1
     assert 'QQ_JOB="QBMPAY5"' in searched.spl[0] and "earliest=-7d" in searched.spl[0]
@@ -792,7 +792,7 @@ def test_a_listing_row_shows_the_newest_row_first_and_a_denied_one_sends_no_ftp_
     turn, _, _ = _turn(list_agent, "list_cut", *LIST_PLANNED["list_cut"])
     assert [(o["tool"], o["outcome"]) for o in turn.observations] == [
         ("member_list", "truncated"), ("dataset_read", "complete")]
-    assert turn.retrs == ["LIST 'QBMQ.CLASSLIB'", "LIST 'QBMQ.CLASSLIB(*)'", "RETR 'QBMQ.CLASSLIB'(QBMC0042)"]
+    assert turn.retrs == ["LIST 'QBMQ.CLASSLIB'", "LIST 'QBMQ.CLASSLIB(*)'", "RETR 'QBMQ.CLASSLIB(QBMC0042)'"]
     turn, _, _ = _turn(list_agent, "list_refused", *LIST_PLANNED["list_refused"])
     assert [(o["target"], o["outcome"]) for o in turn.observations] == [("QBMQ.SECURE(*)", "denied")]
     assert turn.retrs == []

@@ -3030,6 +3030,9 @@ trap queries stay on the manuals path.
   member `LIB(MEMBER)` of a listed library, never the bare library or a prefix
   match; it validates qualifiers and members before any FTP command (refusing quotes,
   wildcards, relative GDG references, and PDS-without-member `NLST` fallback).
+  Each read, and the site probe's data set check, sends one `RETR` of the whole
+  fully qualified name inside one pair of quotes, a member inside them
+  (`RETR 'LIB(MEMBER)'`; `RETR 'DSN'` for a sequential data set).
   Opt-in `job_status` and `jes_spool_read` require exact targets checked against
   bridge-side JES jobname/owner prefix allowlists (`MCP_JES_JOBNAME_PREFIXES`,
   `MCP_JES_OWNER_PREFIXES`), and `jes_spool_read` verifies both prefix and DD

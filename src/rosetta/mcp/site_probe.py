@@ -390,7 +390,7 @@ class _ZosRun:
             # The bridge would not read it either: no RETR, so no recall.
             self.put(check, "inconclusive", reason="not_confirmed_on_disk")
             return
-        command = f"RETR '{dsn}'({mem})" if mem else f"RETR '{dsn}'"
+        command = bridge.dataset_retr_command(dsn, mem)
         try:
             bridge._pin_text_format(session.ftp)
             raw, truncated = bridge._capped_retr(session.ftp, command, self.config.max_bytes)

@@ -1370,3 +1370,17 @@ install selects 1/1/1. Configurations with the list set, 1/1/1, and dry runs
 of the ingest are unchanged ([deploy](deploy.md#collection-policy)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-15 A z/OS member read names the member inside the quoted data set name
+
+The z/OS bridge's `dataset_read` of a library member, and the site probe's
+data set check (`--site-probe --dataset LIB(MEMBER)`), now send the whole
+fully qualified name inside one pair of quotes, `RETR 'LIB(MEMBER)'`, the
+form z/OS FTP reads. They used to send `RETR 'LIB'(MEMBER)`, with the member
+after the closing quote, which z/OS FTP refuses, so member reads failed.
+Sequential reads (`RETR 'DSN'`), member listings,
+the allowlists, the names a request may give, tool texts and error messages
+are unchanged; no setting changes. The test-only mock z/OS (`--mock`) now
+refuses the old form as a malformed name, with a 501 reply.
+
+Nothing is removed from the extension surface.
