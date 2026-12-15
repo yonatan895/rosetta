@@ -11,7 +11,7 @@ import hashlib
 import json
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -40,6 +40,7 @@ from rosetta.ingest.completion import (
     representation_fingerprint,
 )
 from rosetta.ingest.inventory import InventoryRecord
+from rosetta.ingest.page_workers import PageWorkers, seal_readers
 from rosetta.ingest.placement import (
     PeerClusterView,
     PlacementPolicy,
@@ -412,6 +413,7 @@ def write_publication_metadata(
         corpus_fp=corpus_fp,
         receipt_id=publication_metadata_point_id(completions_collection),
         page_size=settings.ingest_scan_page_size,
+        readers=seal_readers(settings),
     )
     # Deep copies: a transport mutating the payload must not alias the returned seal.
     build_fields = {
@@ -500,6 +502,7 @@ def verify_publication_seal(
     completions_collection: str,
     *,
     page_size: int = DEFAULT_SEAL_PAGE_SIZE,
+    readers: PageWorkers | None = None,
 ) -> bool:
     """Recompute the content seal and compare it with the receipt; False when unsealed
     (schema 1), raises on mismatch. A rollback consumer must require True, never backfill."""
@@ -512,6 +515,7 @@ def verify_publication_seal(
         gen_fp=binding.gen_fp, corpus_fp=binding.corpus_fp,
         receipt_id=publication_metadata_point_id(completions_collection),
         page_size=page_size,
+        readers=readers,
     )
     if observed != payload["content_seal"]:
         raise RuntimeError("stored build content does not match its seal")
@@ -519,7 +523,8 @@ def verify_publication_seal(
 
 
 def clone_matches_live_seal(
-    client: QdrantReader, live: str, staging: str, *, page_size: int = DEFAULT_SEAL_PAGE_SIZE
+    client: QdrantReader, live: str, staging: str, *, page_size: int = DEFAULT_SEAL_PAGE_SIZE,
+    readers: PageWorkers | None = None,
 ) -> bool:
     """Carry guard: True only when `staging` holds exactly the data live's receipt
     sealed; False when live is unsealed. A points-API clone reads vectors back
@@ -534,8 +539,42 @@ def clone_matches_live_seal(
     observed = data_seal(
         client, staging, build_id=binding.build_id, alias=binding.alias, physical=binding.physical,
         gen_fp=binding.gen_fp, corpus_fp=binding.corpus_fp, page_size=page_size,
+        readers=readers,
     )
     return observed == payload["content_seal"].get("data")
+
+
+# Seconds between collection status reads while the switch waits for index building.
+INDEX_WAIT_POLL_S = 5.0
+
+
+def _reports_green(client: QdrantReader, collection: str) -> bool:
+    from qdrant_client import models
+
+    try:
+        return client.get_collection(collection).status == models.CollectionStatus.GREEN
+    except Exception:  # noqa: BLE001 - a status read error counts as not ready; the wait goes on
+        return False
+
+
+def wait_for_index_green(
+    clients: Mapping[str, QdrantReader],
+    collection: str,
+    bound_s: float,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[bool, float]:
+    """Read `collection`'s status through every client until all report green, at most
+    `bound_s` seconds, every INDEX_WAIT_POLL_S. Returns (ready, seconds waited). Never raises
+    for a status read and never refuses: the caller switches either way."""
+    started = clock()
+    while True:
+        ready = all(_reports_green(client, collection) for client in clients.values())
+        waited = clock() - started
+        if ready or waited >= bound_s:
+            return ready, waited
+        sleep(min(INDEX_WAIT_POLL_S, bound_s - waited))
 
 
 def verify_build_catalog(
@@ -775,7 +814,8 @@ def ensure_staging(
         return "reused"
     if live is None:
         return "fresh"  # inner pipeline creates both collections
-    clone_collection(client, settings, live, staging, quantization=settings.dense_quantization)
+    clone_collection(client, settings, live, staging, quantization=settings.dense_quantization,
+                     streams=settings.ingest_copy_streams)
     _transfer_staging_metadata(client, settings, staging_settings, live)
     return "cloned"
 

@@ -1204,6 +1204,28 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   24 MiB, bounds 1–32 MiB). A point that cannot fit one request raises
   `PointTooLargeError` before that page is written, never a skip. The
   pipelining and the exact id-set check are unchanged.
+- <a id="page-workers"></a>Page workers (site keys `INGEST_SEAL_READERS` and
+  `INGEST_COPY_STREAMS`, integers 1–16, default 1; `ingest/page_workers.py`). At 1 a
+  content seal read and the staging data copy run in the ingest process exactly as above.
+  Above 1 the ingest process keeps its ids-only scroll and hands each page of ids to that
+  many worker processes, at most twice as many pages in flight, taking results in page
+  order. Each worker builds its own Qdrant client from the run's settings. A seal reader
+  retrieves its page with payload and vectors and returns each point's leaf hash, computed
+  by the same `seal.py` codec; the ingest process keeps every check (string ids,
+  duplicates, incomplete projection, the excluded receipt, stalled pagination) and builds
+  the same root, so seals and receipts are unchanged. A copy stream retrieves its page
+  from the source and upserts it with `wait=True` in the same byte-bounded batches; the
+  expected id set is the ingest process's own scroll of the source, so the exact id-set
+  check is unchanged and a short retrieve fails it. The control-collection copy
+  (`_transfer_staging_metadata`) stays in the ingest process. Readers cover the carry
+  guard, the publication seal and the seal checks of a resumed or steady run; the kept-build
+  seal checks of disposal keep one process. The first failure fails the whole pass with its
+  own error (a worker's errors in page order); a worker that dies or cannot be started raises
+  `PageWorkerLost`, which is not read as a seal mismatch, so the carry guard fails the run
+  rather than disabling carry. Nothing is reported copied or sealed from a
+  partial pass, and the upserts are by id, so a rerun converges. Each completed pass logs
+  one line: `action` `seal_read` or `copy`, `collection`, `workers`, `points`,
+  `seconds`. The Qdrant server sees up to that many reads or writes at once.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
   (same dim, dummy vectors, keyword indexes on
@@ -1546,7 +1568,8 @@ thread pool.
   `action: carry_revoked`); a live generation
   exists and the staging is cloned, reused or repaired; the staging's data
   collection still equals live's sealed content, vectors included
-  (`publish.clone_matches_live_seal`, one full scan with vectors; a live
+  (`publish.clone_matches_live_seal`, one full scan with vectors, its pages
+  read by `INGEST_SEAL_READERS` processes, see [page workers](#page-workers); a live
   build without a content seal never carries); and the staging contract,
   read before the build opens, is exactly this run's contract and committed
   (record-only drift such as a query-prefix change carries nothing).
@@ -1710,6 +1733,17 @@ thread pool.
   Lock filenames sanitize the alias charset: aliases differing only in
   sanitised-away characters share a lock (over-serialization, never
   concurrent publication).
+- <a id="swap-index-wait"></a>**Index building before the switch** (site key
+  `INGEST_SWAP_INDEX_WAIT_S`, seconds 0–7200, default 0): the publish path otherwise
+  does not wait for Qdrant to finish building the new data collection's indexes; the
+  alias switches as soon as the gates pass, while the collection may still be `yellow`. With the key above 0, a run that is about to switch (not a dry
+  run, not a held build) reads the staging data collection's status immediately before
+  `swap_alias_to`, every 5 s, until it reports `green`, at most that many seconds: with
+  direct peer endpoints (`QDRANT_PEER_URLS`) every peer's view must be green, otherwise
+  the one client's. It then switches either way: a bounded wait, never a refusal; a status
+  read error counts as not ready. It logs one line, `action: swap_index_wait`, with
+  `collection`, `ready`, `waited_s` and `bound_s`, and changes no guard, seal or receipt.
+  At 0 no status is read and no line is logged.
 - **Durable build identity:** new publication sidecars use version 2 and record a
   full canonical UUID plus the observed predecessor under the target lock before
   collection writes. The UUID is independent of representation and chunk UUID5
@@ -1740,7 +1774,8 @@ thread pool.
   still breaks the retained seal. The codec and schema are owned by
   `ingest/seal.py`: sorted JSON object keys, unchanged string/list contents,
   finite stored numbers, typed point IDs and deterministic sorted leaf hashes.
-  The scan retains one page of content and one ID/hash entry per point; it does
+  The scan retains one page of content and one ID/hash entry per point (with
+  [page workers](#page-workers), up to twice their number of pages); it does
   not write corpus text to local temporary files. Unreadable projections,
   duplicate IDs, stalled pagination and resource failures prevent sealing.
   The receipt is read back and checked before cutover; sealed retry and ordinary

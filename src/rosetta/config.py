@@ -618,6 +618,15 @@ class Settings(BaseSettings):
     ingest_copy_request_bytes: int = Field(
         default=24 * 1024 * 1024, ge=1024 * 1024, le=32 * 1024 * 1024
     )
+    # Processes that read the pages of a content seal (docs/ingest.md#page-workers);
+    # 1 reads them in the ingest process itself.
+    ingest_seal_readers: int = Field(default=1, ge=1, le=16)
+    # Processes that copy the pages of the staging data copy (docs/ingest.md#page-workers);
+    # 1 copies them in the ingest process itself.
+    ingest_copy_streams: int = Field(default=1, ge=1, le=16)
+    # Seconds the alias switch may wait for the staging data collection to report green
+    # (docs/ingest.md#swap-index-wait); 0 switches without reading its status.
+    ingest_swap_index_wait_s: int = Field(default=0, ge=0, le=7200)
     # Disable HNSW for the initial load only (caveat at qdrant_io.set_bulk_indexing).
     ingest_bulk_load: bool = False
     # Alias publication is the only mode; the field exists so an explicit false fails closed.
