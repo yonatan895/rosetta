@@ -1479,8 +1479,7 @@ validate, the mapper and the agent refuse it true without the evidence key. With
 in `TOOL_RESEARCH_TOOLS`, a tool-research question the manuals cannot answer then still gets
 step 0 and planning calls, a model-written manuals search that adds nothing no longer ends the
 investigation while a source can still be called, and an answer from what was read alone is
-an unverified draft with no citation; a turn that read nothing ends with the same no-evidence
-text as before. Cost: such a question now takes planning calls (up to
+an unverified draft with no citation; a turn that read nothing ends as before. Cost: such a question now takes planning calls (up to
 `TOOL_RESEARCH_MAX_STEPS`) and source calls, within the same ceilings and stage budget, where
 it took none. To turn it off, remove the line and re-run `airgap:deploy`
 ([deploy](deploy.md#tool-research-without-excerpts)). The tool qualification gains two rows

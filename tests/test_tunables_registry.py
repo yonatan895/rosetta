@@ -322,8 +322,9 @@ def test_a_switch_that_needs_another_is_refused_true_alone_everywhere(monkeypatc
                 scoped.delenv(name, raising=False)
             for name, value in alone.items():
                 scoped.setenv(name, value)
-            with pytest.raises(ValidationError):
+            with pytest.raises(ValidationError) as refused:
                 Settings(_env_file=None)
+            assert message in str(refused.value)
     for accepted in ({entry.name: "true", entry.needs: "true"}, {entry.name: "false"}):
         assert run_tool("model_config.py", env=accepted).returncode == 0
     with pytest.raises(ValueError) as caught:

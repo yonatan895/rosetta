@@ -3524,7 +3524,7 @@ tool (`dataset_read`, `member_list`, `splunk_search`, `read_file`, `read_job_log
 makes step 0 and plans, a model-written manuals search that adds nothing no longer ends the
 loop while a source can still be called (the search is then not offered again in that turn),
 and a turn that read something is answered from it, an unverified draft with no citation. A
-turn that read nothing ends with the same no-evidence text as with the key off
+turn that read nothing ends as with the key off, with the same no-evidence text
 ([agent contract](agent.md#tool-directed-research)). With `manuals_search` the only tool
 listed the key changes nothing. Cost: a question the manuals cannot answer now takes up to
 `TOOL_RESEARCH_MAX_STEPS` planning calls and its source calls, within the same ceilings and

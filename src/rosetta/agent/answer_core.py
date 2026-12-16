@@ -948,6 +948,9 @@ async def execute_answer_core(
     complexity = "complex" if (spl or coding) else _query_complexity(deps, search_text)
 
     observed = _from_observations(input_data, settings, hits)
+    if observed:
+        # No hit holds text: none is packed or citable, so the answer rests on what was read.
+        hits = []
     if not hits and not observed:
         # A marked chat stays marked through a no-evidence answer.
         return _with_notice(
@@ -1040,6 +1043,9 @@ async def execute_answer_core_stream(
     complexity = "complex" if (spl or coding) else _query_complexity(deps, search_text)
 
     observed = _from_observations(input_data, settings, hits)
+    if observed:
+        # No hit holds text: none is packed or citable, so the answer rests on what was read.
+        hits = []
     # Empty hits yield only the terminal record (/v1/answer's stream contract).
     if not hits and not observed:
         if on_answer is not None:

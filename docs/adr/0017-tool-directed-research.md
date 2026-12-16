@@ -195,9 +195,11 @@
      usable excerpt is answered from the observations under D7's Live
      Evidence Protocol, so the key needs `ANSWER_OBSERVATION_EVIDENCE_ENABLED`
      and start-up and validate refuse it without; the answer cites nothing
-     and stays an unverified draft (G7). A turn that ends with neither keeps
-     the existing no-evidence answer, byte for byte, so no turn asserts site
-     facts with neither an observation nor an excerpt. The trap stop, the
+     and stays an unverified draft (G7); a hit without text is neither packed
+     nor cited. A turn that ends with neither keeps today's ending (the
+     no-evidence answer, or for hits without text the evidence-budget
+     failure), so no turn asserts site facts with neither an observation nor
+     an excerpt. The trap stop, the
      ceilings, the allowlists and the prompts are unchanged; the planner's
      excerpt frame is then empty. With the key unset every turn is as before.
      *Alternatives considered:* lifting the stops for every tool-research

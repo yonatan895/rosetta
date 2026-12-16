@@ -732,9 +732,10 @@ class Settings(BaseSettings):
         if names and not self.tool_research_enabled:
             raise ValueError("TOOL_RESEARCH_TOOLS requires TOOL_RESEARCH_ENABLED")
         if self.tool_research_without_excerpts_enabled and not self.answer_observation_evidence_enabled:
+            # The registry's needs_message, word for word: an answer from live observations
+            # alone needs the evidence key's wording (ADR-0017 D1 as proposed 2026-12-16).
             raise ValueError(
-                "TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED requires ANSWER_OBSERVATION_EVIDENCE_ENABLED: "
-                "an answer from live observations alone needs its wording (ADR-0017 D1)"
+                "TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true"
             )
         if not self.tool_research_enabled:
             return self
