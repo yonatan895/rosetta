@@ -4676,10 +4676,18 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    The site probe makes one logon per run. Record the receipt (ids, codes and
    counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
    When the data set check is refused (a 5xx reply) in the configured name form,
-   the probe tries the other known forms once each on the same target and, when
-   one reads, records `zos.dataset_name_form` and prints that form's
+   the probe tries the other known forms once each on the same target (up to
+   four `RETR`s for a member, two for a data set, the configured one included).
+   This holds with the keys unset too: a member the server refuses in every form
+   now costs the probe four `RETR`s where earlier releases sent three, since the
+   known member forms gained `//'{dsn}'({member})`. When one form reads, the probe
+   records `zos.dataset_name_form` and prints that form's
    `airgap.env` line to stderr ([name forms](#zos-name-forms)). The check's own
-   verdict stays the configured form's.
+   verdict stays the configured form's. With the key set to `auto`, the check
+   reads as the bridge would, each known form in order until one reads; its
+   verdict is that read's, and `zos.dataset_name_form` (with `configured=auto`)
+   names the form that read, whose `airgap.env` line is printed so the form can
+   be pinned. The probe never prints the word `auto` as a name.
    Before it connects, each probe prints the pod's node address to stderr, for
    example `mcp bridge probe: node address 192.0.2.17: the source address the
    z/OS side normally sees when the bridge has no dedicated egress address`
@@ -4699,6 +4707,33 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    start-up, naming the key. The placeholders take only names the allowlists
    admit, so a form never reaches another data set. Write a value double-quoted,
    as the probe prints it, for example `ZOS_FTP_MEMBER_FORM="'{dsn}'({member})"`.
+   Either key may instead be `auto`: the bridge then finds the form itself. For
+   each kind on its own (data set, member), until a form has succeeded, a read,
+   an entry `LIST` or a member `LIST` sends its name in each known form in a
+   fixed order (the default first), once each, on the same session. It moves on
+   only when the server permanently refused the `RETR` or `LIST` that carries
+   the name, before any data of that transfer arrived, with a reply outside the
+   53x family (logon, account and security states). Anything else ends the call
+   as with a fixed form and today's answer: a refused `TYPE`, `PASV`, `EPSV`
+   or `SITE`, a final reply after the data, a 53x reply, a timeout, a transient
+   reply, a socket or TLS failure. The first success that names the target fixes the form, and
+   from then on every command is one command and a refusal is final. When every
+   known form is refused, the answer is `not_found` if any form was refused as
+   not found (550), else the default form's answer, and nothing is learned. What it
+   costs: until a form has succeeded, each read of a missing or refused name
+   sends one command per known form (two for a data set, four for a member), and
+   z/OS may log each refused request for the service user. Per operation, at
+   most (named `RETR` and `LIST` commands, counted from transcripts, before a
+   form is learned / after): a data set read 2 / 1, or 3 / 2 with
+   `ZOS_READ_DATASET_ATTRIBUTES` on; a member read 4 / 1, or 6 / 2 with it on;
+   `member_list` 6 / 2; one site probe run under `auto` (entry, read and
+   member-list checks) 11. The learned form is
+   held by the bridge process and is learned again after a restart. Under
+   `auto` the bridge log adds one line per call, `mcp bridge: name forms
+   member=<form name> commands=<n>`, with the closed name of the form each kind
+   last sent (the one used when the command succeeded; the last refused when all
+   were refused) and the number of name-bearing commands, never a data set name. The site probe stays the way to see which
+   form the server takes; pin that form to return to one command per read.
 5. With the dry run still on, ask one Docs question that names the member in
    Open WebUI (through the docs Pipe), and check that the agent logs a planned
    read (a `live_fetch` line with `degraded: dry_run` and an `audit_tag`). A

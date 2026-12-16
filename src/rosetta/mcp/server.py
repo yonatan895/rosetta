@@ -144,12 +144,27 @@ def _run_tool(
             return bridge.jes_spool_read(session, parsed_args["job_id"], parsed_args["spool_id"])
         if name == "member_list":
             return bridge.member_list(
-                bridge.ftp_directory(session.ftp, config), config, parsed_args["library"], parsed_args["prefix"]
+                bridge.ftp_directory(session.ftp, config, session.name_use), config, parsed_args["library"],
+                parsed_args["prefix"],
             )
     finally:
         with contextlib.suppress(Exception):  # best-effort close only
             session.ftp.quit()
+        _report_name_forms(session)
     raise KeyError(name)
+
+
+def _report_name_forms(session: bridge.FTPSession) -> None:
+    """Under `auto` only: one stderr line and span attributes with the closed name of the form
+    each kind last sent and the number of name-bearing commands (never a name or form text)."""
+    use = session.name_use
+    line = use.line()
+    if line is None:
+        return
+    print(line, file=sys.stderr, flush=True)
+    attributes: dict[str, str | int] = {"mcp.ftp.name_commands": use.commands}
+    attributes.update({f"mcp.ftp.name_form.{kind}": token for kind, token in use.forms.items()})
+    trace.get_current_span().set_attributes(attributes)
 
 
 # `config.enabled_tools` selects the active tools (ADR-0012 D7).

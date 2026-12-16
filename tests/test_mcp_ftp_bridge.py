@@ -30,7 +30,7 @@ from hypothesis import strategies as st
 
 from rosetta.agent import live_state
 from rosetta.mcp import __main__ as mcp_main
-from rosetta.mcp import bridge, server, site_probe
+from rosetta.mcp import bridge, name_forms, server, site_probe
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.probe_receipt import Receipt, ReceiptError
 from tests import helpers_redaction_props as props
@@ -3974,6 +3974,8 @@ def test_the_name_forms_reach_every_name_bearing_command(forms: dict, wire: list
     (False, "{dsn}"),  # unquoted: relative to the user's prefix
     (False, "/{dsn}"),  # a z/OS UNIX path
     (True, "'{dsn}{member}'"),  # the member joined to the name: another data set
+    (False, "AUTO"),  # only the exact word auto
+    (True, "auto "),
 ])
 def test_a_malformed_name_form_refuses_at_start_up_and_at_validate(member: bool, form: str) -> None:
     from scripts.airgap import model_config
@@ -4006,6 +4008,55 @@ def test_the_site_probe_names_a_known_name_form_that_works_when_the_configured_o
     assert "zos.dataset_name_form" not in checks and site_probe.name_form_lines(receipt) == []
     assert [cmd for cmd in fake.commands if cmd.startswith("RETR") and "MRKMEMQ" in cmd] == [
         f"RETR '{library}(MRKMEMQ)'"]
+
+
+def test_site_probe_with_auto_reads_as_the_bridge_would_and_names_the_form_that_read(monkeypatch, capsys) -> None:
+    library = PROBE_DATASET.split("(")[0]
+    fake = ProbeFTP()
+    fake.files[f"'{library}'(MRKMEMQ)"] = fake.files.pop(f"'{library}(MRKMEMQ)'")
+    receipt, checks = _probe(fake, member_form="auto")
+    assert checks["zos.dataset_read_ascii"]["status"] == "pass"
+    assert checks["zos.dataset_name_form"] == {"probe": "zos", "check": "zos.dataset_name_form", "status": "pass",
+                                               "key": "ZOS_FTP_MEMBER_FORM", "form": "member_after_quote",
+                                               "configured": "auto"}
+    assert [cmd for cmd in fake.commands if cmd.startswith("RETR") and "MRKMEMQ" in cmd] == [
+        f"RETR '{library}(MRKMEMQ)'", f"RETR //'{library}(MRKMEMQ)'", f"RETR '{library}'(MRKMEMQ)"]
+    assert site_probe.name_form_lines(receipt) == []
+    assert site_probe.name_form_lines(receipt, auto=True) == ["ZOS_FTP_MEMBER_FORM=\"'{dsn}'({member})\""]
+    # Nothing reads: each known form once, the default's refusal is the verdict, nothing is named.
+    fake = ProbeFTP()
+    fake.files.pop(f"'{library}(MRKMEMQ)'")
+    receipt, checks = _probe(fake, member_form="auto")
+    assert (checks["zos.dataset_read_ascii"]["status"], checks["zos.dataset_read_ascii"]["reason"]) == (
+        "fail", "not_found")
+    assert "zos.dataset_name_form" not in checks
+    assert len([cmd for cmd in fake.commands if cmd.startswith("RETR") and "MRKMEMQ" in cmd]) == len(
+        name_forms.KNOWN_MEMBER_FORMS) == 4
+    # With the key unset the probe's fallback also tries all four known member forms (one more than
+    # before the fourth form joined the list) and names none when all are refused.
+    fake = ProbeFTP()
+    fake.files.pop(f"'{library}(MRKMEMQ)'")
+    receipt, checks = _probe(fake)
+    assert [cmd for cmd in fake.commands if cmd.startswith("RETR") and "MRKMEMQ" in cmd] == [
+        f"RETR '{library}(MRKMEMQ)'", f"RETR //'{library}(MRKMEMQ)'", f"RETR '{library}'(MRKMEMQ)",
+        f"RETR //'{library}'(MRKMEMQ)"]
+    assert "zos.dataset_name_form" not in checks
+    # The CLI prints the auto sentence and the line, never the word auto as a name.
+    for name, value in {
+        "MCP_FTP_HOST": "mrkhostq.example", "MCP_FTP_USER": "MRKUSRQ", "MCP_FTP_PASSWORD": "MRKPWDQ9",
+        "MCP_FTP_TRANSPORT_MODE": "plain", "MCP_FTP_PLAIN_ACCEPTED": "true", "MCP_DATASET_ALLOWLIST": PROBE_DATASET,
+        "MCP_FTP_MEMBER_FORM": "auto",
+    }.items():
+        monkeypatch.setenv(name, value)
+    fake = ProbeFTP()
+    fake.files[f"'{library}'(MRKMEMQ)"] = fake.files.pop(f"'{library}(MRKMEMQ)'")
+    real = mcp_main.run_zos_probe
+    monkeypatch.setattr(mcp_main, "run_zos_probe", lambda cfg, targets: real(cfg, targets, factory=lambda: fake))
+    mcp_main.main(["--site-probe", "--dataset", PROBE_DATASET])
+    err = capsys.readouterr().err.splitlines()
+    assert err[-2:] == [("mcp bridge site probe: the name form is auto and this known form read the target; "
+                         "to pin it, set in airgap.env:"), "ZOS_FTP_MEMBER_FORM=\"'{dsn}'({member})\""]
+    assert not any("RETR auto" in cmd for cmd in fake.commands)
 
 
 def test_site_probe_member_list_check_records_counts_and_never_names() -> None:
@@ -4095,6 +4146,327 @@ def test_site_probe_cli_prints_the_key_line_of_a_known_name_form_that_worked(mon
     assert mcp_main.main(["--site-probe", "--dataset", PROBE_DATASET]) == 1  # the configured form failed
     err = capsys.readouterr().err.splitlines()
     assert err[-1] == "ZOS_FTP_MEMBER_FORM=\"'{dsn}'({member})\""
+
+
+# --- name forms found at run time (auto) ---------------------------------------------------
+
+LIB = "USER.JCL"
+MEMBER_WIRES = [f"RETR {form.replace('{dsn}', LIB).replace('{member}', 'JOBCARD')}"
+                for _, form in name_forms.KNOWN_MEMBER_FORMS]
+
+
+class RefusingFTP(FakeFTP):
+    """FakeFTP whose RETR of a name not in `files` gets the scripted reply for that name (an
+    exception), else a 550, as z/OS answers a name it has not or cannot parse."""
+
+    def __init__(self, replies: dict[str, Exception] | None = None) -> None:
+        super().__init__()
+        self.replies = replies or {}
+
+    def transfercmd(self, cmd: str, rest=None) -> _FakeDataConn:
+        arg = cmd.split(" ", 1)[1]
+        if arg in self.replies and arg not in self.files:
+            self.commands.append(cmd)
+            raise self.replies[arg]
+        return super().transfercmd(cmd, rest)
+
+
+def _auto_call(cfg: FTPConfig, fakes: list[FakeFTP], make, name: str, args: dict) -> dict:
+    def connect(_cfg: FTPConfig) -> FakeFTP:
+        fakes.append(make())
+        return fakes[-1]
+
+    return server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                  "params": {"name": name, "arguments": args}}, cfg, connect)["result"]
+
+
+def _named(fake: FakeFTP) -> list[str]:
+    return [cmd for cmd in fake.commands if cmd.startswith(("RETR", "LIST"))]
+
+
+def test_auto_learns_the_first_member_form_the_server_reads_and_then_sends_only_it(capsys) -> None:
+    # The first form gets a 501 (the name cannot be parsed), the second a 550; the third reads.
+    cfg = _config(dataset_allowlist=("TEAM.SEQ",), library_allowlist=(LIB,), member_form="auto",
+                  dataset_form="auto")
+
+    def make() -> RefusingFTP:
+        fake = RefusingFTP({MEMBER_WIRES[0][5:]: ftplib.error_perm("501 Invalid data set name")})
+        fake.files = {MEMBER_WIRES[2][5:]: b"//X\r\n", "'USER.JCL'(OTHER)": b"//Y\r\n", "'TEAM.SEQ'": b"S\r\n"}
+        return fake
+
+    fakes: list[FakeFTP] = []
+    assert _auto_call(cfg, fakes, make, "dataset_read", {"dataset": "user.jcl(jobcard)"})["isError"] is False
+    assert _named(fakes[-1]) == MEMBER_WIRES[:3]
+    assert [cmd for cmd in fakes[-1].commands if cmd.startswith("SITE")] == [
+        f"SITE {op}" for op in bridge.TEXT_FORMAT_SITES]  # the pins once, not per form
+    assert cfg.name_forms.member.learned == "member_after_quote" and cfg.name_forms.dataset.learned is None
+    # Learned: one command per read, a later refusal is not_found with no further attempt.
+    assert _auto_call(cfg, fakes, make, "dataset_read", {"dataset": "user.jcl(other)"})["isError"] is False
+    assert _named(fakes[-1]) == ["RETR 'USER.JCL'(OTHER)"]
+    missing = _auto_call(cfg, fakes, make, "dataset_read", {"dataset": "user.jcl(gone)"})
+    assert missing["content"][0]["text"].startswith("not_found:")
+    assert _named(fakes[-1]) == ["RETR 'USER.JCL'(GONE)"]
+    # The data set kind is its own: its first read starts at the default and learns it in one.
+    assert _auto_call(cfg, fakes, make, "dataset_read", {"dataset": "TEAM.SEQ"})["isError"] is False
+    assert _named(fakes[-1]) == ["RETR 'TEAM.SEQ'"] and cfg.name_forms.dataset.learned == "default"
+    err = [line for line in capsys.readouterr().err.splitlines() if line.startswith("mcp bridge: name forms")]
+    assert err == ["mcp bridge: name forms member=member_after_quote commands=3",
+                   "mcp bridge: name forms member=member_after_quote commands=1",
+                   "mcp bridge: name forms member=member_after_quote commands=1",
+                   "mcp bridge: name forms dataset=default commands=1"]
+
+
+def test_auto_tries_each_known_form_once_and_learns_nothing_when_all_are_refused() -> None:
+    # The default form cannot be parsed (501), the others are not found (550): the read and the
+    # listing answer not_found, as a missing name does, after one command per known form.
+    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), enabled_tools=("dataset_read", "member_list"),
+                  dataset_form="auto", member_form="auto")
+    not_found = "not_found: no such dataset, member, path, job, or spool file"
+
+    def make() -> RefusingFTP:
+        fake = RefusingFTP({MEMBER_WIRES[0][5:]: ftplib.error_perm("501 Invalid data set name")})
+        fake.mvs_lists = {"'USER.JCL'": ftplib.error_perm("501 Invalid data set name"),
+                          "//'USER.JCL'": ftplib.error_perm("550 No data sets found")}
+        return fake
+
+    fakes: list[FakeFTP] = []
+    for _ in range(2):
+        result = _auto_call(cfg, fakes, make, "dataset_read", {"dataset": "user.jcl(jobcard)"})
+        assert result["content"][0]["text"] == not_found
+        assert _named(fakes[-1]) == MEMBER_WIRES  # bounded: one command per known form
+    result = _auto_call(cfg, fakes, make, "member_list", {"library": LIB})
+    assert result["content"][0]["text"] == not_found
+    assert _named(fakes[-1]) == ["LIST 'USER.JCL'", "LIST //'USER.JCL'"]
+    assert (cfg.name_forms.dataset.learned, cfg.name_forms.member.learned) == (None, None)
+
+
+@pytest.mark.parametrize("failure,code", [
+    (ftplib.error_temp("450 Data set busy"), "upstream_error"),
+    (TimeoutError("timed out"), "timeout"),
+    (ftplib.error_perm("530 Not logged in"), "logon_failed"),
+], ids=["transient", "timeout", "logon"])
+def test_auto_stops_at_a_failure_that_is_not_a_refusal_of_the_form(failure: Exception, code: str) -> None:
+    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), member_form="auto")
+    fakes: list[FakeFTP] = []
+    result = _auto_call(cfg, fakes, lambda: RefusingFTP({MEMBER_WIRES[0][5:]: failure}), "dataset_read",
+                        {"dataset": "user.jcl(jobcard)"})
+    assert result["content"][0]["text"].startswith(f"{code}:")
+    assert _named(fakes[-1]) == MEMBER_WIRES[:1] and cfg.name_forms.member.learned is None
+
+
+def test_auto_listing_and_read_learn_and_share_one_form_per_kind() -> None:
+    # Attributes on: the entry LIST learns the data set form, the member LIST the member form,
+    # and the read that follows uses both without trying again.
+    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), enabled_tools=("dataset_read", "member_list"),
+                  dataset_attributes=True, dataset_form="auto", member_form="auto")
+    entry = [DS_HEADER, f"MRKVOL 2026/11/11      1         2  FB      80  3120  PO  {LIB}"]
+
+    def make() -> FakeFTP:
+        fake = FakeFTP()
+        fake.mvs_lists = {"'USER.JCL'": ftplib.error_perm("550 No data sets found"), "//'USER.JCL'": entry,
+                          "'USER.JCL(JOB*)'": ftplib.error_perm("501 Invalid data set name"),
+                          "//'USER.JCL(JOB*)'": ftplib.error_perm("550 No data sets found"),
+                          "'USER.JCL'(JOB*)": [STATS_HEADER, "JOBCARD"]}
+        fake.files = {"'USER.JCL'(JOBCARD)": b"//X\r\n"}
+        return fake
+
+    fakes: list[FakeFTP] = []
+    assert _auto_call(cfg, fakes, make, "member_list", {"library": LIB, "prefix": "JOB"})["isError"] is False
+    assert _named(fakes[-1]) == ["LIST 'USER.JCL'", "LIST //'USER.JCL'", "LIST 'USER.JCL(JOB*)'",
+                                 "LIST //'USER.JCL(JOB*)'", "LIST 'USER.JCL'(JOB*)"]
+    assert _auto_call(cfg, fakes, make, "dataset_read", {"dataset": "user.jcl(jobcard)"})["isError"] is False
+    assert _named(fakes[-1]) == ["LIST //'USER.JCL'", "RETR 'USER.JCL'(JOBCARD)"]
+
+
+def test_auto_learns_nothing_from_an_accepted_reply_that_does_not_name_the_target() -> None:
+    # An entry reply in no documented shape, and the "no members found" reply, end the command as
+    # today: no other form is tried, and the next command starts again from the first form.
+    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), enabled_tools=("dataset_read", "member_list"),
+                  dataset_form="auto", member_form="auto")
+
+    def make() -> FakeFTP:
+        fake = FakeFTP()
+        fake.mvs_lists = {"'USER.JCL'": ["an undocumented shape"],
+                          "'USER.JCL(JOB*)'": ftplib.error_perm("550 No members found")}
+        return fake
+
+    fakes: list[FakeFTP] = []
+    assert _auto_call(cfg, fakes, make, "member_list", {"library": LIB, "prefix": "JOB"})[
+        "content"][0]["text"].startswith("not_online:")
+    assert _named(fakes[-1]) == ["LIST 'USER.JCL'"]
+    entry = [DS_HEADER, f"MRKVOL 2026/11/11      1         2  FB      80  3120  PO  {LIB}"]
+
+    def make_online() -> FakeFTP:
+        fake = make()
+        fake.mvs_lists["'USER.JCL'"] = entry
+        return fake
+
+    result = _auto_call(cfg, fakes, make_online, "member_list", {"library": LIB, "prefix": "JOB"})
+    assert result["structuredContent"]["members"] == 0
+    assert _named(fakes[-1]) == ["LIST 'USER.JCL'", "LIST 'USER.JCL(JOB*)'"]
+    assert (cfg.name_forms.dataset.learned, cfg.name_forms.member.learned) == ("default", None)
+
+
+class StagedWire(WireFTP):
+    """WireFTP (ftplib's own retrlines, transfercmd and replies above the sockets) whose `staged`
+    name-carrying command fails at one `stage`: `type` (the TYPE A before it is refused), `pasv`
+    (the PASV ftplib sends first is refused), `refused` (the command gets a 501), `security` (a
+    532), `closing` (the data flows, then the final reply is a 550)."""
+
+    def __init__(self, texts: dict[str, str], staged: str, stage: str) -> None:
+        super().__init__(texts)
+        self.staged, self.stage = staged, stage
+
+    def putcmd(self, line: str) -> None:
+        if (line, self.stage) in (("TYPE A", "type"), ("PASV", "pasv")):
+            self.stage = "done"  # only the first: a second form would get through
+            self.sent.append(line)
+            self._replies.append(f"502 {line.split()[0]} refused")
+            return
+        super().putcmd(line)
+
+    def ntransfercmd(self, cmd: str, rest=None):
+        if cmd.partition(" ")[2] != self.staged or self.stage == "type":
+            return super().ntransfercmd(cmd, rest)
+        if self.stage == "pasv":
+            self.sendcmd("PASV")
+        self.sent.append(cmd)
+        if self.stage in ("refused", "security"):
+            raise ftplib.error_perm("501 Invalid data set name" if self.stage == "refused" else "532 Need account")
+        self._replies.append("550 Data set not found")  # closing: after the data
+        return _FakeDataConn(self.texts[self.staged].replace("\n", "\r\n").encode("latin-1")), None
+
+
+_ENTRY_TEXT = f"{DS_HEADER}\nMRKVOL 2026/11/11      1         2  FB      80  3120  PO  {LIB}\n"
+_STAGES = {  # verb: (staged first form, its second form, commands before it, command after it)
+    "retr": ("'USER.JCL(JOBCARD)'", "//'USER.JCL(JOBCARD)'", [], []),
+    "entry_list": ("'USER.JCL'", "//'USER.JCL'", [], ["RETR 'USER.JCL(JOBCARD)'"]),
+    "member_list": ("'USER.JCL(*)'", "//'USER.JCL(*)'", ["LIST 'USER.JCL'"], []),
+}
+
+
+@pytest.mark.parametrize("verb,stage,code", [
+    (verb, stage, code) for verb in _STAGES for stage, code in (
+        ("type", "upstream_error"), ("pasv", "upstream_error"), ("refused", None),
+        ("security", "upstream_error"), ("closing", "not_found"),
+    ) if stage != "type" or verb == "retr"
+])
+def test_auto_tries_another_form_only_when_the_name_command_itself_is_refused_before_its_data(
+        verb: str, stage: str, code: str | None) -> None:
+    # Only a permanent refusal of the RETR or LIST that carries the name, before its transfer
+    # opened, moves auto on. A refused TYPE or PASV, a 53x reply and a final 550 after the data
+    # are that command's own error with today's mapping, and no other form is sent.
+    first, second, before, after = _STAGES[verb]
+    verb_word = "RETR" if verb == "retr" else "LIST"
+    texts = {"'USER.JCL'": _ENTRY_TEXT, "'USER.JCL(JOBCARD)'": "//X\n", second: _ENTRY_TEXT if verb != "retr" else "//X\n"}
+    if verb == "member_list":
+        texts.update({first: f"{STATS_HEADER}\nJOBCARD\n", second: f"{STATS_HEADER}\nJOBCARD\n"})
+    if verb == "retr":
+        texts[first] = "//X\n"
+    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), enabled_tools=("dataset_read", "member_list"),
+                  dataset_attributes=verb == "entry_list", dataset_form="auto", member_form="auto")
+    wire = StagedWire(texts, first, stage)
+    session = bridge.FTPSession(wire, cfg)
+    if verb == "member_list":
+        result = bridge.member_list(bridge.ftp_directory(wire, cfg, session.name_use), cfg, LIB)
+    else:
+        result = bridge.dataset_read(session, "USER.JCL", "JOBCARD")
+    named = [cmd for cmd in wire.sent if cmd.startswith(("RETR", "LIST"))]
+    if code is None:
+        assert result["isError"] is False
+        assert named == [*before, f"{verb_word} {first}", f"{verb_word} {second}", *after]
+    else:
+        assert result["content"][0]["text"].startswith(f"{code}:")
+        sent_name = [] if stage in ("type", "pasv") else [f"{verb_word} {first}"]
+        assert named == [*before, *sent_name]
+    assert not vars(wire).keys() & {"sendcmd", "putcmd", "transfercmd"}  # the watch is undone
+
+
+def test_two_concurrent_first_reads_under_auto_end_with_one_learned_form() -> None:
+    # Each server reads a different form; both reads are in flight before either succeeds.
+    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), member_form="auto")
+    barrier = threading.Barrier(2, timeout=5)
+
+    class Gated(FakeFTP):
+        def transfercmd(self, cmd: str, rest=None) -> _FakeDataConn:
+            if cmd.split(" ", 1)[1] in self.files:
+                barrier.wait()
+            return super().transfercmd(cmd, rest)
+
+    def read(wire: str) -> dict:
+        fake = Gated()
+        fake.files = {wire[5:]: b"//X\r\n"}
+        return bridge.dataset_read(bridge.FTPSession(fake, cfg), "USER.JCL(JOBCARD)")
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(read, [MEMBER_WIRES[1], MEMBER_WIRES[3]]))
+    assert all(result["isError"] is False for result in results)
+    learned = cfg.name_forms.member.learned
+    assert learned in ("default_after_slashes", "member_after_quote_after_slashes")
+    fake = FakeFTP()
+    bridge.dataset_read(bridge.FTPSession(fake, cfg), "USER.JCL(JOBCARD)")
+    assert _named(fake) == [MEMBER_WIRES[1] if learned == "default_after_slashes" else MEMBER_WIRES[3]]
+
+
+_REFUSALS = st.sampled_from(["550 Not found", "501 Invalid data set name", "553 Not allowed"])
+
+
+@props.property_settings(max_examples=100)
+@given(
+    dsn=st.lists(st.from_regex(r"[A-Z#$@][A-Z0-9#$@]{0,7}", fullmatch=True), min_size=1, max_size=3).map(".".join),
+    member=st.one_of(st.none(), st.from_regex(r"[A-Z#$@][A-Z0-9#$@]{0,7}", fullmatch=True)),
+    readable=st.lists(st.booleans(), min_size=4, max_size=4),
+    refusal=_REFUSALS,
+)
+def test_every_command_auto_sends_is_a_known_form_of_the_validated_name(dsn, member, readable, refusal) -> None:
+    cfg = _config(dataset_allowlist=(bridge.canonical_dataset_name(dsn, member),), dataset_form="auto",
+                  member_form="auto")
+    known = name_forms.KNOWN_MEMBER_FORMS if member else name_forms.KNOWN_DATASET_FORMS
+    wires = [f"RETR {name_forms.render(form, dsn, member)}" for _, form in known]
+    reads = [wire for wire, ok in zip(wires, readable, strict=False) if ok]
+    first = wires[: wires.index(reads[0]) + 1] if reads else wires
+    # The first read tries forms in order up to the first that reads; the next sends it alone.
+    for expected in (first, reads[:1] or wires):
+        fake = RefusingFTP({wire[5:]: ftplib.error_perm(refusal) for wire in wires})
+        fake.files = {wire[5:]: b"X\r\n" for wire in reads}
+        result = bridge.dataset_read(bridge.FTPSession(fake, cfg), dsn, member)
+        assert _named(fake) == expected and len(expected) <= len(known)
+        assert result["isError"] is (not reads)
+
+
+def test_auto_against_the_mock_zos_reads_in_the_default_form_with_one_command(tmp_path: Path) -> None:
+    from scripts.init_mock_zos import build_mock_tree
+
+    from rosetta.mcp.mock import MockFTPSession, mock_session_factory
+
+    build_mock_tree(tmp_path)
+    sessions: list[MockFTPSession] = []
+    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), dataset_form="auto", member_form="auto")
+    result = _auto_call(cfg, sessions, lambda: mock_session_factory(tmp_path)(cfg), "dataset_read",
+                        {"dataset": "user.jcl(jobcard)"})
+    assert result["isError"] is False and _named(sessions[-1]) == ["RETR 'USER.JCL(JOBCARD)'"]
+    assert cfg.name_forms.member.learned == "default"
+
+
+def test_a_fixed_form_writes_no_name_form_line_and_sends_one_command_on_a_refusal(capsys) -> None:
+    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), member_form="'{dsn}'({member})")
+    fakes: list[FakeFTP] = []
+    result = _auto_call(cfg, fakes, lambda: RefusingFTP({"'USER.JCL'(JOBCARD)": ftplib.error_perm("501 Bad")}),
+                        "dataset_read", {"dataset": "user.jcl(jobcard)"})
+    assert result["content"][0]["text"].startswith("upstream_error:")
+    assert _named(fakes[-1]) == ["RETR 'USER.JCL'(JOBCARD)"]
+    assert capsys.readouterr().err.splitlines() == ["mcp tools/call name=dataset_read"]
+
+
+def test_auto_is_accepted_by_every_validator_and_never_rendered_as_a_name() -> None:
+    from scripts.airgap import model_config
+
+    for member, field, site_key in ((False, "dataset_form", "ZOS_FTP_DATASET_FORM"),
+                                    (True, "member_form", "ZOS_FTP_MEMBER_FORM")):
+        assert getattr(_config(**{field: "auto"}), field) == "auto"
+        assert model_config.zos_name_form(site_key, "auto", member=member) == "auto"
+    with pytest.raises(ValueError, match="must hold"):
+        _config(member_form="auto").wire_name("USER.JCL", "JOBCARD")
 
 
 def test_site_probe_cli_refuses_a_library_or_prefix_it_cannot_list(monkeypatch, capsys) -> None:
