@@ -1802,9 +1802,9 @@ with the mode off: the module switches the mode on for its own process only.
   action (a reply that was none, or a call that failed or timed out on its own), so `valid`,
   `budget_cut` and `invalid` add up to the planning calls. The rate and its threshold still
   count every planning call: a cut call is reported beside the rate, not taken out of it. While
-  the reported rows are reported (key off), their planning replies are outside `valid`,
+  the reported rows are reported (their key off, and `earlier_read_key_off` always), their planning replies are outside `valid`,
   `planning_calls`, `budget_cut`, `invalid` and the rate: they are counted apart, after every
-  other field, as `reported_valid` and `reported_planning_calls` (both 0 while those rows gate).
+  other field, as `reported_valid` and `reported_planning_calls` (0 only when no row is reported; `earlier_read_key_off` always is).
   The `served_*`, `splunk_miss_*`, `budget_cut`, `invalid` and `reported_*` fields were added after the first
   receipts, after every earlier field of their record; the earlier fields and the receipt's
   `schema` (1) are unchanged. Then the summary, whose status and counts are those of the records
@@ -1813,7 +1813,7 @@ with the mode off: the module switches the mode on for its own process only.
   inconclusive, or the valid-action rate fell short; 2 refused (usage, or Settings that refuse
   the mode, as start-up would); 3 an unexpected error, with the finished rows kept and each row the run never reached
   `inconclusive` with `reason` `not_run` (never a pass). An unexpected error inside a reported
-  row's turn (key off) is not the run's error: that repeat counts as failed, with `miss_error`,
+  row's turn is not the run's error: that repeat counts as failed, with `miss_error`,
   and the run goes on.
 - **Thresholds: proposed, pending the maintainer** (`Thresholds` in the module, the one
   place). Three whole passes. `not_needed`, `read_refused`, `read_empty`, `read_missing`,
