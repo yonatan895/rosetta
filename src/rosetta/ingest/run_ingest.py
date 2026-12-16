@@ -133,6 +133,7 @@ from rosetta.ingest.inventory import (
     refresh_lineage,
     should_skip,
 )
+from rosetta.ingest.page_workers import seal_readers
 from rosetta.ingest.publish import (
     PUBLISH_STATE_VERSION,
     RETIRE_CATALOG_REQUIRES_RETIRE_DOC,
@@ -161,6 +162,7 @@ from rosetta.ingest.publish import (
     verify_searchable_coverage,
     verify_staging_distribution,
     verify_staging_placement,
+    wait_for_index_green,
     write_forced_record,
     write_publication_metadata,
     write_publish_state,
@@ -2376,7 +2378,8 @@ def _carry_ancestor(
     staging = staging_settings.qdrant_collection
     try:
         matches = clone_matches_live_seal(
-            client, live, staging, page_size=staging_settings.ingest_scan_page_size
+            client, live, staging, page_size=staging_settings.ingest_scan_page_size,
+            readers=seal_readers(staging_settings),
         )
     except (RuntimeError, ValueError, TypeError):
         matches = False  # an unreadable live receipt disables carry, never the build
@@ -2931,7 +2934,8 @@ def _certify_live(
             f"path(s) (e.g. {problems[0]!r}) — operator intervention required."
         )
     controls = completion_collection_name(staging_settings)
-    verify_publication_seal(client, controls, page_size=staging_settings.ingest_scan_page_size)
+    verify_publication_seal(client, controls, page_size=staging_settings.ingest_scan_page_size,
+                            readers=seal_readers(staging_settings))
     # A schema-3 build's catalog must still match its receipt; an older live
     # build has none and keeps serving (issue #827).
     verify_build_catalog(
@@ -3040,7 +3044,8 @@ def _build_and_cut_over(
         raise RuntimeError("candidate has aliases but lacks its build control; refusing mutation")
     if sealed:
         controls = completion_collection_name(staging_settings)
-        if not (verify_publication_seal(client, controls, page_size=staging_settings.ingest_scan_page_size)
+        if not (verify_publication_seal(client, controls, page_size=staging_settings.ingest_scan_page_size,
+                                        readers=seal_readers(staging_settings))
                 and verify_build_catalog(client, controls, page_size=staging_settings.ingest_scan_page_size)):
             raise RuntimeError("unfinished old-format build: finish with its release or explicitly abandon")
         expected = BuildBinding(build_id, alias, staging, gen_fp, corp_fp)
@@ -3277,6 +3282,17 @@ def _build_and_cut_over(
         # was changed.
         log.info(json.dumps({"action": "publish_held", "alias": alias, "staging": staging, "live": live}))
         return 0
+    if settings.ingest_swap_index_wait_s:
+        # A bounded wait for index building (docs/ingest.md#swap-index-wait), never a refusal:
+        # the switch below runs whatever the status says.
+        with _placement_clients(settings, client) as placement_map:
+            ready, waited = wait_for_index_green(
+                placement_map or {settings.qdrant_url: client}, staging, settings.ingest_swap_index_wait_s
+            )
+        log.info(json.dumps({
+            "action": "swap_index_wait", "collection": staging, "ready": ready,
+            "waited_s": round(waited, 1), "bound_s": settings.ingest_swap_index_wait_s,
+        }))
     summary = swap_alias_to(client, settings, staging, live, build_id=build_id)
     summary["docs"] = str(len(prewalked))
     summary["staging_mode"] = mode

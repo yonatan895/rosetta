@@ -1308,6 +1308,22 @@ cannot schedule on one node — proven).
   release: validate refuses it with the registry's text and the ingest pod, given it
   directly, refuses to start with
   `INGEST_DENSE_REUSE=reuse is not available in this release: set fresh or report`.
+- <a id="page-workers"></a>Page workers (site tunables `INGEST_SEAL_READERS` and
+  `INGEST_COPY_STREAMS`, ingest Job, class operational, integers 1–16, default 1). At 1
+  a publish run reads each content seal and copies the staging data in the ingest process,
+  as before. Above 1 that many worker processes read the seal's pages and copy the staging
+  data's pages; the seal, its checks, the receipts and the copy's exact id-set check are
+  unchanged ([ingest](ingest.md#page-workers)). The Qdrant server sees up to that many
+  reads or writes at once, and each worker holds up to a page of points: size the ingest
+  pod's CPU and memory for it and try a value in a test namespace first. Setting or
+  unsetting them never starts a build.
+- <a id="swap-index-wait"></a>Index wait before the switch (site tunable
+  `INGEST_SWAP_INDEX_WAIT_S`, ingest Job, class operational, seconds 0–7200, default 0).
+  The publish path otherwise does not wait for Qdrant to finish building the new
+  generation's indexes. Above 0 a run waits, just before the alias switch, until the new
+  data collection reports green on every peer it reads, at most that long, then switches
+  either way and logs `action: swap_index_wait` with `ready` true or false
+  ([ingest](ingest.md#swap-index-wait)).
 - The agent runs 3 replicas (production patch changes only replica
   count, env, and pull secrets — FastAPI needs no GPU). The ingest Job is
   one-shot with a 24h deadline: caller corpus PVC read-only plus an

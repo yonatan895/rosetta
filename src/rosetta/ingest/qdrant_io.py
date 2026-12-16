@@ -6,6 +6,7 @@ Layout and load policy: docs/ingest.md section 8. Payload indexes exist before l
 from __future__ import annotations
 
 import json
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
@@ -14,10 +15,13 @@ from qdrant_client import models
 
 from rosetta.config import DenseQuantization, Settings
 from rosetta.ingest.chunk import Chunk
+from rosetta.ingest.page_workers import PageWorkers, log_pass
 from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.ports import QdrantPoints, QdrantReader, SparseVector
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     # Annotation-only: ibm_pdf loads PyMuPDF, which the serving agent must not import.
     from rosetta.ingest.ibm_pdf import ParsedDoc
 
@@ -437,6 +441,55 @@ def _upsert_each(client: QdrantPoints, dst: str, batches: list[list[models.Point
         client.upsert(dst, points=batch, wait=True)
 
 
+def _copy_page(page: tuple[str, str, list[Any], int]) -> list[str]:
+    """Worker half of a fanned-out copy: retrieve one page of src ids with payload and vectors,
+    upsert them to dst in byte-bounded batches with wait=True; returns the ids written."""
+    from rosetta.ingest import page_workers
+
+    src, dst, ids, budget = page
+    client = page_workers.worker_client()
+    records = client.retrieve(src, ids, with_payload=True, with_vectors=True)
+    written: set[str] = set()
+    _upsert_each(client, dst, byte_bounded_batches(_records_to_points(records, written), budget))
+    return sorted(written)
+
+
+def _fanned_copy(
+    client: QdrantPoints, settings: Settings, src: str, dst: str, workers: PageWorkers
+) -> tuple[set[str], int]:
+    """The copy's pages done by worker processes: (expected id set, points written). The
+    parent's ids-only scroll of src is the expected set, never what the workers report, so a
+    short retrieve fails verification."""
+    from rosetta.ingest.page_workers import run_pages
+
+    want: set[str] = set()
+    written = 0
+
+    def pages() -> Iterator[tuple[str, str, list[Any], int]]:
+        offset: int | str | UUID | None = None
+        while True:
+            page, offset = client.scroll(
+                src,
+                limit=settings.ingest_scan_page_size,
+                with_payload=False,
+                with_vectors=False,
+                offset=offset,
+            )
+            ids = [record.id for record in page]
+            want.update(str(point_id) for point_id in ids)
+            if ids:
+                yield src, dst, ids, settings.ingest_copy_request_bytes
+            if offset is None or not page:
+                return
+
+    def take(ids: list[str]) -> None:
+        nonlocal written
+        written += len(ids)
+
+    run_pages(workers, pages(), _copy_page, take)
+    return want, written
+
+
 def clone_collection(
     client: QdrantPoints,
     settings: Settings,
@@ -444,11 +497,13 @@ def clone_collection(
     dst: str,
     *,
     quantization: DenseQuantization = DEFAULT_DENSE_QUANTIZATION,
+    streams: int = 1,
 ) -> None:
     """Copy src -> dst (dst must not exist) via scroll/upsert, covering every shard, in
     byte-bounded requests (a page of 4096-dim points can exceed the server request limit);
     raises unless dst then holds exactly src's point ids. dst is created with
-    `quantization`, whatever src's form; the stored float32 vectors copy unchanged."""
+    `quantization`, whatever src's form; the stored float32 vectors copy unchanged.
+    `streams` over 1 copies the pages in that many processes (docs/ingest.md#page-workers)."""
     if client.collection_exists(dst):
         raise RuntimeError(f"copy target {dst!r} already exists — refusing to copy into it.")
     info = client.get_collection(src)
@@ -483,7 +538,12 @@ def clone_collection(
         settings.qdrant_write_consistency_factor,
     ) == (1, 1, 1)
     budget = settings.ingest_copy_request_bytes
-    if single_shard_unreplicated:
+    started = time.monotonic()
+    workers = PageWorkers(settings, streams)
+    written = 0
+    if streams > 1:
+        want, written = _fanned_copy(client, settings, src, dst, workers)
+    elif single_shard_unreplicated:
         pending_async = False
         last_point: models.PointStruct | None = None
         while True:
@@ -532,6 +592,8 @@ def clone_collection(
             f"copy {src!r} -> {dst!r} unverified: {len(got)} of {len(want)} point ids match "
             "the source — refusing to publish from it."
         )
+    if streams > 1:
+        log_pass("copy", dst, workers, written, started)
 
 
 def swap_alias_to(

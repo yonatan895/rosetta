@@ -149,6 +149,23 @@ def test_dense_reuse_takes_fresh_or_report_and_refuses_reuse_with_a_fixed_text(m
         "Value error, INGEST_DENSE_REUSE=reuse is not available in this release: set fresh or report"]
 
 
+@pytest.mark.parametrize(("key", "default", "low", "high"), [
+    ("INGEST_SEAL_READERS", 1, 1, 16),
+    ("INGEST_COPY_STREAMS", 1, 1, 16),
+    ("INGEST_SWAP_INDEX_WAIT_S", 0, 0, 7200),
+])
+def test_publish_pass_keys_default_to_todays_run_and_refuse_out_of_range(monkeypatch, key, default, low, high):
+    monkeypatch.delenv(key, raising=False)
+    assert getattr(Settings(_env_file=None), key.lower()) == default
+    for value in (low, high):
+        monkeypatch.setenv(key, str(value))
+        assert getattr(Settings(_env_file=None), key.lower()) == value
+    for value in (low - 1, high + 1):
+        monkeypatch.setenv(key, str(value))
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None)
+
+
 def test_reasoning_effort_validation():
     import pytest
     from pydantic import ValidationError
@@ -478,6 +495,9 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_upsert_streams": 4,
     "ingest_scan_page_size": 1000,
     "ingest_copy_request_bytes": 25165824,  # 24 MiB, under the 32 MiB server limit
+    "ingest_seal_readers": 1,
+    "ingest_copy_streams": 1,
+    "ingest_swap_index_wait_s": 0,
     "ingest_bulk_load": False,
     "ingest_alias_publish": True,
     "dense_quantization": "scalar_int8",

@@ -439,6 +439,26 @@ TUNABLES: tuple[Tunable, ...] = (
             "checks that the embedding endpoint reproduces a sample of them and logs what reuse "
             "would take. Nothing stored differs (docs/ingest.md#dense-reuse).",
             choices=("fresh", "report")),
+    # Worker processes of the full passes of publication (docs/ingest.md#page-workers).
+    Tunable("INGEST_SEAL_READERS", "int", 1, ("ingest",), "operational",
+            "Processes that read the pages of each content seal pass of a publish run (the carry "
+            "guard, the publication seal and its checks); 1 reads them in the ingest process. "
+            "The seal, its checks and every receipt are unchanged; the Qdrant server sees up to "
+            "this many reads at once (docs/ingest.md#page-workers).",
+            minimum=1, maximum=16),
+    Tunable("INGEST_COPY_STREAMS", "int", 1, ("ingest",), "operational",
+            "Processes that copy the pages of the staging data copy at the start of a publish run "
+            "against a live generation; 1 copies them in the ingest process. The copy is still "
+            "verified by its exact point id set; the Qdrant server sees up to this many writes at "
+            "once (docs/ingest.md#page-workers).",
+            minimum=1, maximum=16),
+    # A bounded wait for index building before the alias switch (docs/ingest.md#swap-index-wait).
+    Tunable("INGEST_SWAP_INDEX_WAIT_S", "int", 0, ("ingest",), "operational",
+            "Seconds a publish run may wait, just before the alias switch, for the new data "
+            "collection to report green (index building done) on every Qdrant peer it reads; "
+            "then it switches whether or not it is green, and logs which. 0 switches without "
+            "waiting, as before (docs/ingest.md#swap-index-wait).",
+            minimum=0, maximum=7200),
     # Query-side search fixes for Hebrew questions and named data sets (docs/retrieval.md
     # sections 7b and 7c): deterministic, model-free, each off by default.
     Tunable("QUERY_HEBREW_PREFIX_VARIANTS_ENABLED", "bool", False, _AGENT, "measured",

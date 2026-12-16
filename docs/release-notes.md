@@ -1384,3 +1384,23 @@ are unchanged; no setting changes. The test-only mock z/OS (`--mock`) now
 refuses the old form as a malformed name, with a 501 reply.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-16 Seal readers, copy streams and an index wait for publish runs
+
+Three new operational site tunables of the ingest Job, each off at its default, so a
+release that only adds them publishes exactly as before:
+
+- `INGEST_SEAL_READERS` (1 to 16, default 1): worker processes that read the pages of each
+  content seal pass of a publish run (the carry guard, the publication seal and its checks).
+- `INGEST_COPY_STREAMS` (1 to 16, default 1): worker processes that copy the pages of the
+  staging data copy. The control-collection copy stays in the ingest process.
+- `INGEST_SWAP_INDEX_WAIT_S` (0 to 7200, default 0): seconds the run may wait, just before
+  the alias switch, for the new data collection to report green; it switches either way and
+  logs `action: swap_index_wait`. At 0 nothing is read or logged.
+
+Seals, receipts, the copy's exact id-set check and every existing message are unchanged; a
+fanned-out pass logs one `seal_read` or `copy` line. Try a value in a test namespace and
+size the ingest pod for the extra processes first
+([deploy](deploy.md#page-workers), [ingest](ingest.md#page-workers)).
+
+Nothing is removed from the extension surface.
