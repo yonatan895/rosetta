@@ -274,6 +274,12 @@ def canonical_dataset_name(dsn: str, member: str | None = None) -> str:
     return f"{dsn}({member})" if member else dsn
 
 
+def dataset_retr_command(dsn: str, member: str | None = None) -> str:
+    """The RETR of a validated data set or member: the whole fully qualified name inside one
+    pair of quotes, member included ('LIB(MEMBER)'), as z/OS FTP reads a quoted name."""
+    return f"RETR '{canonical_dataset_name(dsn, member)}'"
+
+
 def _split_list(raw: str | Sequence[str]) -> list[str]:
     if isinstance(raw, str):
         return [item.strip() for item in re.split(r"[,\n]", raw) if item.strip()]
@@ -1288,7 +1294,6 @@ def dataset_read(
         return _tool_error(code, message)
 
     canonical = canonical_dataset_name(dsn, mem)
-    quoted = f"'{dsn}'"
     try:
         attributes: dict[str, str | int] | None = None
         if session.config.dataset_attributes:
@@ -1297,8 +1302,7 @@ def dataset_read(
                 return _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
             if attributes["recfm"] in UNDEFINED_RECFM:
                 return _tool_error(NOT_TEXT, NOT_TEXT_MESSAGE)
-        cmd = f"RETR {quoted}({mem})" if mem else f"RETR {quoted}"
-        text, truncated = session.read_text(cmd)
+        text, truncated = session.read_text(dataset_retr_command(dsn, mem))
         result = _tool_result(text, truncated, frame_tool="dataset_read", frame_target=canonical)
         if attributes is not None:
             result["structuredContent"] = {"attributes": attributes}

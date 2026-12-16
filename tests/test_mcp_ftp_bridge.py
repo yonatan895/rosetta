@@ -286,7 +286,7 @@ JES_LIST_JOB00999 = [
 def test_dataset_read_allowlisted_sequential_member_and_no_nlst_fallback() -> None:
     fake = FakeFTP()
     fake.files["'SYS1.PARMLIB'"] = b"LINE1\nLINE2\n"
-    fake.files["'SYS1.PROCLIB'(IEFBR14)"] = b"//X EXEC PGM=IEFBR14\n"
+    fake.files["'SYS1.PROCLIB(IEFBR14)'"] = b"//X EXEC PGM=IEFBR14\n"
     fake.listings["'SYS1.PROCLIB'"] = ["IEFBR14", "SORT"]
 
     # Exact sequential dataset (case-normalized to allowlist)
@@ -413,8 +413,8 @@ def _lib_config(**overrides) -> FTPConfig:
 
 def test_library_entry_admits_one_named_member_with_one_retr(caplog) -> None:
     fake = FakeFTP()
-    fake.files["'SITE.PARMLIB'(IEASYS00)"] = b"SYSNAME=ZQ01\n"
-    fake.files["'SITE.PARMLIB'(LOADZQ)"] = b"IODF ZQ\n"
+    fake.files["'SITE.PARMLIB(IEASYS00)'"] = b"SYSNAME=ZQ01\n"
+    fake.files["'SITE.PARMLIB(LOADZQ)'"] = b"IODF ZQ\n"
     session = bridge.FTPSession(fake, _lib_config())
     with caplog.at_level("DEBUG"):
         inline = bridge.dataset_read(session, "site.parmlib(ieasys00)")
@@ -424,7 +424,7 @@ def test_library_entry_admits_one_named_member_with_one_retr(caplog) -> None:
     assert separate["isError"] is False and "IODF ZQ" in separate["content"][0]["text"]
     # One RETR of the named member per read, in the canonical name; nothing lists.
     assert [c for c in fake.commands if c.startswith("RETR")] == [
-        "RETR 'SITE.PARMLIB'(IEASYS00)", "RETR 'SITE.PARMLIB'(LOADZQ)"]
+        "RETR 'SITE.PARMLIB(IEASYS00)'", "RETR 'SITE.PARMLIB(LOADZQ)'"]
     assert not any(c.startswith(("NLST", "LIST", "STOR", "SITE FILETYPE")) for c in fake.commands)
     assert _types_before_each_retr(fake.commands) == ["TYPE A", "TYPE A"]
     assert "SYSNAME=ZQ01" not in caplog.text and "IODF ZQ" not in caplog.text
@@ -503,9 +503,9 @@ def test_library_allowlist_is_canonical_and_empty_by_default() -> None:
 
 def test_both_lists_together_and_a_name_on_both() -> None:
     fake = FakeFTP()
-    fake.files["'SYS1.PARMLIB'(IEASYS00)"] = b"EXACT\n"
+    fake.files["'SYS1.PARMLIB(IEASYS00)'"] = b"EXACT\n"
     fake.files["'TEAM.SEQ'"] = b"SEQ\n"
-    fake.files["'SITE.PROCLIB'(MYPROC)"] = b"LIB\n"
+    fake.files["'SITE.PROCLIB(MYPROC)'"] = b"LIB\n"
     cfg = _config(dataset_allowlist=("SYS1.PARMLIB(IEASYS00)", "TEAM.SEQ", "SITE.PROCLIB"),
                   library_allowlist=("SITE.PROCLIB",))
     for name in ("SYS1.PARMLIB(IEASYS00)", "TEAM.SEQ", "SITE.PROCLIB(MYPROC)"):
@@ -518,7 +518,7 @@ def test_both_lists_together_and_a_name_on_both() -> None:
     bare = bridge.dataset_read(bridge.FTPSession(fake, cfg), "SITE.PROCLIB")
     assert bare["content"][0]["text"].startswith("not_found:")
     assert [c for c in fake.commands if c.startswith("RETR")] == [
-        "RETR 'SYS1.PARMLIB'(IEASYS00)", "RETR 'TEAM.SEQ'", "RETR 'SITE.PROCLIB'(MYPROC)", "RETR 'SITE.PROCLIB'"]
+        "RETR 'SYS1.PARMLIB(IEASYS00)'", "RETR 'TEAM.SEQ'", "RETR 'SITE.PROCLIB(MYPROC)'", "RETR 'SITE.PROCLIB'"]
     assert not any(c.startswith("NLST") for c in fake.commands)
 
 
@@ -529,13 +529,13 @@ def test_sequential_dataset_named_as_a_library_is_one_retr_then_not_found() -> N
     out = bridge.dataset_read(bridge.FTPSession(fake, _config(dataset_allowlist=(), library_allowlist=("TEAM.SEQ",))),
                               "TEAM.SEQ(X)")
     assert out["content"][0]["text"].startswith("not_found:")
-    assert [c for c in fake.commands if c.startswith("RETR")] == ["RETR 'TEAM.SEQ'(X)"]
+    assert [c for c in fake.commands if c.startswith("RETR")] == ["RETR 'TEAM.SEQ(X)'"]
     assert not any(c.startswith("NLST") for c in fake.commands)
 
 
 def test_both_lists_empty_fail_closed_for_a_member_request() -> None:
     fake = FakeFTP()
-    fake.files["'SITE.PARMLIB'(X)"] = b"DATA\n"
+    fake.files["'SITE.PARMLIB(X)'"] = b"DATA\n"
     out = bridge.dataset_read(_session(fake, dataset_allowlist=(), library_allowlist=()), "SITE.PARMLIB(X)")
     assert out["content"][0]["text"].startswith("denied:")
     assert fake.commands == []
@@ -2697,7 +2697,7 @@ class ProbeFTP(FakeFTP):
         self.connect_error = connect_error
         self.logins = 0
         self.jes_mode = False
-        self.files[f"'{PROBE_DATASET.split('(')[0]}'(MRKMEMQ)"] = (
+        self.files[f"'{PROBE_DATASET.split('(')[0]}(MRKMEMQ)'"] = (
             b"  MRKDATAQ SYSNAME=MRKSYSQ\r\nLFAREA=(1G,64M)\r\n"
         )
         self.jes_list_by_job[PROBE_JOB] = list(PROBE_LIST)
@@ -2776,7 +2776,7 @@ def _assert_read_only(fake: ProbeFTP) -> None:
     assert fake.logins <= 1
     for cmd in fake.commands:
         if cmd.startswith("RETR "):
-            assert cmd in (f"RETR '{PROBE_DATASET.split('(')[0]}'(MRKMEMQ)", f"RETR {PROBE_JOB}.2")
+            assert cmd in (f"RETR '{PROBE_DATASET.split('(')[0]}(MRKMEMQ)'", f"RETR {PROBE_JOB}.2")
         if cmd.startswith("LIST"):
             assert cmd == f"LIST {PROBE_JOB}"
 
@@ -2840,7 +2840,7 @@ def test_site_probe_passes_every_check_with_one_logon_and_read_only_verbs() -> N
 )
 def test_site_probe_fail_paths(fake_kwargs: dict, overrides: dict, check: str, reason: str | None) -> None:
     fake = ProbeFTP(**fake_kwargs)
-    dsn_key = f"'{PROBE_DATASET.split('(')[0]}'(MRKMEMQ)"
+    dsn_key = f"'{PROBE_DATASET.split('(')[0]}(MRKMEMQ)'"
     if reason == "replacement_chars":
         fake.files[dsn_key] = b"MRKDATAQ caf\xe9\r\n"  # latin-1 bytes decoded as UTF-8
     elif reason == "not_ascii_text":
@@ -2885,7 +2885,7 @@ def test_site_probe_inconclusive_paths_never_fail_on_unknown_shapes() -> None:
     # Unrecognised spool shape, unknown code page, empty dataset, unlisted job.
     fake = ProbeFTP(stat="211-SBDATACONN (IBM-1047,MRKSTATQ) x\n211 end")
     fake.files[f"{PROBE_JOB}.2"] = b"MRKSPOOLQ SOMETHING ELSE\r\n"
-    fake.files[f"'{PROBE_DATASET.split('(')[0]}'(MRKMEMQ)"] = b""
+    fake.files[f"'{PROBE_DATASET.split('(')[0]}(MRKMEMQ)'"] = b""
     receipt, checks = _probe(fake)
     assert checks["zos.stat_sbdataconn"]["reason"] == "unknown_code_page"
     assert checks["zos.dataset_read_ascii"]["reason"] == "empty"
@@ -2902,7 +2902,7 @@ def test_site_probe_inconclusive_paths_never_fail_on_unknown_shapes() -> None:
 
     # A refused dataset RETR proves no data connection; the JES LIST then does.
     fake = ProbeFTP()
-    fake.files.pop(f"'{PROBE_DATASET.split('(')[0]}'(MRKMEMQ)")
+    fake.files.pop(f"'{PROBE_DATASET.split('(')[0]}(MRKMEMQ)'")
     _, checks = _probe(fake)
     assert checks["zos.dataset_read_ascii"]["reason"] == "not_found"
     assert checks["zos.passive_data"]["status"] == "pass"
@@ -2926,7 +2926,7 @@ def test_site_probe_inconclusive_paths_never_fail_on_unknown_shapes() -> None:
 
 def test_site_probe_truncated_dataset_read_stops_before_jes() -> None:
     fake = ProbeFTP()
-    fake.files[f"'{PROBE_DATASET.split('(')[0]}'(MRKMEMQ)"] = b"MRKDATAQ LINE\r\n" * 4096
+    fake.files[f"'{PROBE_DATASET.split('(')[0]}(MRKMEMQ)'"] = b"MRKDATAQ LINE\r\n" * 4096
     _, checks = _probe(fake, max_bytes=1024, spool_stream_max_bytes=1024)
     assert checks["zos.dataset_read_ascii"]["truncated"] is True
     assert all(checks[c]["reason"] == "after_abort" for c in site_probe.CHECKS[8:])
@@ -3330,7 +3330,7 @@ def test_site_probe_unexpected_exception_at_each_step_finishes_the_receipt(fault
                 raise exc
             return super().retrlines(cmd, callback)
 
-    faulted_command = {"dataset": f"RETR '{PROBE_DATASET.split('(')[0]}'(MRKMEMQ)",
+    faulted_command = {"dataset": f"RETR '{PROBE_DATASET.split('(')[0]}(MRKMEMQ)'",
                        "list": f"LIST {PROBE_JOB}", "spool": f"RETR {PROBE_JOB}.2"}
 
     fake = FaultFTP(stat=exc if fault == "stat" else STAT_OK)
@@ -3657,7 +3657,7 @@ def test_member_list_any_listing_text_gives_grammar_bound_rows_and_no_exception(
 ])
 def test_data_set_entry_is_read_by_its_header_columns(entry: list[str]) -> None:
     reply, _ = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
-                            lists={"'USER.JCL'": entry}, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
+                            lists={"'USER.JCL'": entry}, files={"'USER.JCL(JOBCARD)'": b"//X\n"})
     assert reply["result"]["structuredContent"] == {"attributes": LIB_ATTRIBUTES}
 
 
@@ -3673,10 +3673,10 @@ def test_data_set_entry_is_read_by_its_header_columns(entry: list[str]) -> None:
 def test_dataset_read_with_attributes_reads_an_entry_confirmed_on_disk_with_other_fields_unknown(
         entry, attributes: dict) -> None:
     reply, fakes = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
-                                lists={"'USER.JCL'": entry}, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
+                                lists={"'USER.JCL'": entry}, files={"'USER.JCL(JOBCARD)'": b"//X\n"})
     result = reply["result"]
     assert result["isError"] is False and result["structuredContent"] == {"attributes": attributes}
-    assert fakes[0].commands[0] == "LIST 'USER.JCL'" and "RETR 'USER.JCL'(JOBCARD)" in fakes[0].commands
+    assert fakes[0].commands[0] == "LIST 'USER.JCL'" and "RETR 'USER.JCL(JOBCARD)'" in fakes[0].commands
 
 
 _NOT_ONLINE_RESULT = {"content": [{"type": "text", "text": (
@@ -3721,7 +3721,7 @@ _NOT_ONLINE_RESULT = {"content": [{"type": "text", "text": (
 ])
 def test_dataset_read_with_attributes_refuses_an_entry_not_confirmed_on_disk(entry: list[str]) -> None:
     reply, fakes = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
-                                lists={"'USER.JCL'": entry}, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
+                                lists={"'USER.JCL'": entry}, files={"'USER.JCL(JOBCARD)'": b"//X\n"})
     assert reply["result"] == _NOT_ONLINE_RESULT
     assert fakes[0].commands == ["LIST 'USER.JCL'", "QUIT"]
 
@@ -3737,7 +3737,7 @@ def test_dataset_read_with_attributes_refuses_an_entry_not_confirmed_on_disk(ent
 def test_dataset_read_with_attributes_failed_lookup_is_the_commands_own_error_and_reads_nothing(
         failure: Exception, code: str, message: str) -> None:
     reply, fakes = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
-                                lists={"'USER.JCL'": failure}, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
+                                lists={"'USER.JCL'": failure}, files={"'USER.JCL(JOBCARD)'": b"//X\n"})
     assert reply["result"] == {"content": [{"type": "text", "text": f"{code}: {message}"}], "isError": True}
     assert not any(cmd.startswith("RETR") for cmd in fakes[0].commands)
 
@@ -3785,7 +3785,7 @@ _ENTRY_REPLIES = st.one_of(
 @given(_ENTRY_REPLIES)
 def test_dataset_read_with_attributes_issues_retr_only_for_an_entry_confirmed_on_disk(lines: list[str]) -> None:
     reply, fakes = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
-                                lists={"'USER.JCL'": lines}, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
+                                lists={"'USER.JCL'": lines}, files={"'USER.JCL(JOBCARD)'": b"//X\n"})
     retr = [cmd for cmd in fakes[0].commands if cmd.startswith("RETR")]
     assert bool(retr) is _confirmed_on_disk_and_text(lines, "USER.JCL"), lines
     if not retr:
@@ -3794,7 +3794,7 @@ def test_dataset_read_with_attributes_issues_retr_only_for_an_entry_confirmed_on
 
 @pytest.mark.parametrize(("args", "name", "retr"), [
     ({"dataset": "SYS1.PARMLIB"}, "SYS1.PARMLIB", "RETR 'SYS1.PARMLIB'"),
-    ({"dataset": "USER.JCL", "member": "JOBCARD"}, "USER.JCL", "RETR 'USER.JCL'(JOBCARD)"),
+    ({"dataset": "USER.JCL", "member": "JOBCARD"}, "USER.JCL", "RETR 'USER.JCL(JOBCARD)'"),
 ])
 def test_dataset_read_with_attributes_describes_the_exact_name_then_reads_the_same_text(
         args: dict, name: str, retr: str) -> None:
@@ -3823,7 +3823,7 @@ def test_dataset_read_with_attributes_describes_the_exact_name_then_reads_the_sa
 def test_dataset_read_with_attributes_refuses_before_retr(row: str, code: str, message: str) -> None:
     reply, fakes = _bridge_call("dataset_read", {"dataset": "SYS1.LINKLIB(IEFBR14)"},
                                 _ml_config(dataset_attributes=True), lists={"'SYS1.LINKLIB'": [DS_HEADER, row]},
-                                files={"'SYS1.LINKLIB'(IEFBR14)": b"\x00\x01"})
+                                files={"'SYS1.LINKLIB(IEFBR14)'": b"\x00\x01"})
     assert reply["result"] == {"content": [{"type": "text", "text": f"{code}: {message}"}], "isError": True}
     assert fakes[0].commands == ["LIST 'SYS1.LINKLIB'", "QUIT"]
 
@@ -3845,7 +3845,7 @@ def test_a_second_directory_backend_needs_no_change_above_the_interface() -> Non
     assert bridge.member_list(mock, cfg, "SYS1.SECRET")["isError"] is True
     assert len(mock.calls) == 2  # a refusal reaches no backend
     fake = FakeFTP()
-    fake.files = {"'USER.JCL'(JOBCARD)": b"//X\n"}
+    fake.files = {"'USER.JCL(JOBCARD)'": b"//X\n"}
     read = bridge.dataset_read(bridge.FTPSession(fake, cfg), LIB, "JOBCARD", directory=mock)
     assert read["structuredContent"] == {"attributes": LIB_ATTRIBUTES}
     assert not any(cmd.startswith("LIST") for cmd in fake.commands)
@@ -3866,7 +3866,7 @@ def test_member_list_is_registered_only_when_named_and_sends_only_pinned_verbs()
     lists = {"'USER.JCL'": LIB_ENTRY, "'USER.JCL(IEA*)'": STATS_ROWS}
     _, listing = _bridge_call("member_list", {"library": LIB, "prefix": "IEA"}, _ml_config(), lists=lists)
     _, read = _bridge_call("dataset_read", {"dataset": "USER.JCL(JOBCARD)"}, _ml_config(dataset_attributes=True),
-                           lists=lists, files={"'USER.JCL'(JOBCARD)": b"//X\n"})
+                           lists=lists, files={"'USER.JCL(JOBCARD)'": b"//X\n"})
     sent = [cmd for fake in (*listing, *read) for cmd in fake.commands]
     assert {cmd.split(" ", 1)[0] for cmd in sent} <= {"TYPE", "SITE", "RETR", "LIST", "QUIT"}, sent
     assert {cmd for cmd in sent if cmd.startswith("SITE")} <= set(_TEXT_PINS)
@@ -3903,6 +3903,29 @@ def test_mock_bridge_serves_the_documented_listing_forms(tmp_path: Path) -> None
     assert call("dataset_read", {"dataset": "USER.PARMLIB"})["structuredContent"] == {"attributes": {
         "recfm": "FB", "lrecl": 80, "blksize": 27920, "dsorg": "PS", "location": "online"}}
     assert call("dataset_read", {"dataset": "USER.LOADLIB(IEFBR14)"})["content"][0]["text"].startswith("not_text:")
+
+
+def test_a_member_read_names_the_member_inside_the_quoted_name(tmp_path: Path) -> None:
+    # z/OS FTP reads a fully qualified member as one quoted name, 'LIB(MEMBER)'; the mock z/OS
+    # refuses the member written after the closing quote as a malformed name, as z/OS does.
+    from scripts.init_mock_zos import build_mock_tree
+
+    from rosetta.mcp.mock import MockFTPSession, mock_session_factory
+
+    build_mock_tree(tmp_path)
+    sessions: list[MockFTPSession] = []
+
+    def connect(c: FTPConfig) -> MockFTPSession:
+        sessions.append(mock_session_factory(tmp_path)(c))
+        return sessions[-1]
+
+    reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "dataset_read", "arguments": {"dataset": "user.jcl(jobcard)"}}},
+        _config(dataset_allowlist=(), library_allowlist=("USER.JCL",)), connect)["result"]
+    assert reply["isError"] is False and "target=USER.JCL(JOBCARD)" in reply["content"][0]["text"]
+    assert [cmd for cmd in sessions[-1].commands if cmd.startswith("RETR")] == ["RETR 'USER.JCL(JOBCARD)'"]
+    with pytest.raises(ftplib.error_perm, match=r"^501 "):
+        MockFTPSession(tmp_path).transfercmd("RETR 'USER.JCL'(JOBCARD)")
 
 
 def test_site_probe_member_list_check_records_counts_and_never_names() -> None:
@@ -3963,7 +3986,7 @@ def test_site_probe_dataset_entry_check_says_whether_a_read_would_be_confirmed_o
         "probe": "zos", "check": "zos.dataset_entry", "status": "pass", "location": "online", "recfm": "FB",
         "lrecl": 80, "blksize": 3120, "dsorg": "PO"}
     assert checks["zos.dataset_read_ascii"]["status"] == "pass"
-    assert fake.commands.index(f"LIST {entry_list}") < fake.commands.index("RETR 'MRKDSQ.PARMLIB'(MRKMEMQ)")
+    assert fake.commands.index(f"LIST {entry_list}") < fake.commands.index("RETR 'MRKDSQ.PARMLIB(MRKMEMQ)'")
     for listing in ([DS_HEADER, "Migrated                       MRKDSQ.PARMLIB"], ["an undocumented shape"]):
         checks, _, fake = run(on, listing)
         entry = checks["zos.dataset_entry"]

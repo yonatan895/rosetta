@@ -175,12 +175,16 @@ class MockFTPSession:
             if target.is_file():
                 return target.read_bytes()
             raise ftplib.error_perm("550 File not found")
-        target = self._datasets() / arg.strip().strip("'")
-        if "(" in arg and arg.rstrip().endswith(")"):
-            head, _, tail = arg.strip().partition("(")
-            name = head.strip().strip("'").upper()
-            member = tail.removesuffix(")")
-            member = member.strip().upper()
+        arg = arg.strip()
+        if "'" in arg and not (len(arg) > 2 and arg.count("'") == 2 and arg[0] == arg[-1] == "'"):
+            # A quoted name is the whole name in one pair of quotes, a member inside them.
+            raise ftplib.error_perm("501 Invalid data set name")
+        name = arg.strip("'")
+        target = self._datasets() / name
+        if "(" in name and name.endswith(")"):
+            head, _, tail = name.partition("(")
+            name = head.strip().upper()
+            member = tail.removesuffix(")").strip().upper()
             candidate = self._datasets() / name / (member + ".jcl")
             plain = self._datasets() / name / member
             for path in (candidate, plain):
