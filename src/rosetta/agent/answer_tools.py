@@ -204,6 +204,17 @@ PLAN_SYSTEM_PROMPT: Final = (
 
 _PLAN_DELIMITER_RE = re.compile(r"<<<|>>>")
 
+# The planning prompt's section of reads that earlier answers of the chat state (ADR-0017 D3 as
+# amended 2026-12-16, proposed; agent/earlier_reads.py): only with
+# TOOL_RESEARCH_EARLIER_READS_ENABLED and at least one such read. PROPOSED BYTES, PENDING THE
+# MAINTAINER.
+EARLIER_READS_HEADING: Final = (
+    "Reads stated by earlier answers in this chat, oldest first (names and outcomes only; their "
+    "text is not held). A target named here counts as named in the query:"
+)
+EARLIER_READ_LINE: Final = "- {source} {tool} {target}, outcome: {outcome}{when}"
+EARLIER_READ_WHEN: Final = ", acquired_at {acquired_at}"
+
 
 @dataclass(frozen=True)
 class Action:
@@ -499,6 +510,7 @@ def build_plan_messages(
     hits: Sequence[SearchHit],
     searches: Sequence[ManualsSearch] = (),
     splunk_offers: Sequence[SplunkOffer] = (),
+    earlier: Sequence[str] = (),
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads and a condensed query included). Excerpt and
@@ -515,6 +527,9 @@ def build_plan_messages(
         else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
         for name in catalogue
     ))
+    if earlier:
+        # Client-supplied names of earlier reads (agent/earlier_reads.py), each line neutralised.
+        sections.append(EARLIER_READS_HEADING + "\n" + "\n".join(_neutralize(line) for line in earlier))
     if observations or searches:
         # A GitLab read is named here by fixed words; what the model wrote for it is the first
         # line inside its frame below.
@@ -565,6 +580,7 @@ async def run_tool_research(
     on_step: Callable[[str, str], None] | None = None,
     splunk_offers: Sequence[SplunkOffer] = (),
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
+    earlier: Sequence[str] = (),
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
@@ -587,7 +603,10 @@ async def run_tool_research(
     it ended and the stage goes on or stops, as it ends: closed kinds and states only, never a
     name, a query, an argument or an outcome. `gitlab_schemas` are the input schemas the GitLab
     gateway lists for the agent; a GitLab action is validated against them. `splunk_offers` are the SMF templates the
-    gateway lists for the agent; a Splunk action is validated against them."""
+    gateway lists for the agent; a Splunk action is validated against them. `earlier` are the
+    prompt lines of reads earlier answers state (agent/earlier_reads.py), oldest first: each
+    planning prompt lists them while it fits, the newest half kept each time it does not, none
+    last; they are validated, counted and refused like nothing else, so they authorise nothing."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -679,17 +698,30 @@ async def run_tool_research(
         )
         if not offered and reached is not None:
             return _finish(reached)
-        messages = build_plan_messages(
-            searched=searched, catalogue=offered, observations=observations, hits=held,
-            searches=searches,
-            splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
-        )
+        def _plan(shown: Sequence[str]) -> list[ChatMessage]:
+            return build_plan_messages(
+                searched=searched, catalogue=offered, observations=observations, hits=held,
+                searches=searches,
+                splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
+                earlier=shown,
+            )
+
+        messages = _plan(earlier)
         try:
             async with asyncio.timeout(remaining):
                 fits = await asyncio.to_thread(
                     _planning_prompt_fits_sync, messages, settings, deps.tokenizer, plan_effort,
                     settings.tool_research_plan_max_tokens,
                 )
+                # The earlier reads never cost a step its prompt: the oldest go first.
+                kept = len(earlier)
+                while not fits and kept:
+                    kept //= 2
+                    messages = _plan(earlier[len(earlier) - kept:])
+                    fits = await asyncio.to_thread(
+                        _planning_prompt_fits_sync, messages, settings, deps.tokenizer, plan_effort,
+                        settings.tool_research_plan_max_tokens,
+                    )
         except TimeoutError:
             return _finish("stage_budget")
         if not fits:

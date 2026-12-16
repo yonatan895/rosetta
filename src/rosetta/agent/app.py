@@ -106,6 +106,7 @@ from rosetta.agent.chat_turn import (
 )
 from rosetta.agent.core_ports import ModelDone, RetrievalResult
 from rosetta.agent.currency import currency_lines, currency_text
+from rosetta.agent.earlier_reads import earlier_reads
 from rosetta.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_LIMIT_MAX,
@@ -1132,6 +1133,8 @@ async def _attach_tool_research(
         on_step=on_step,
         splunk_offers=splunk_offers,
         gitlab_schemas=gitlab_schemas,
+        # The history's own reads, names only; nothing with the key off (agent/earlier_reads.py).
+        earlier=tuple(read.line() for read in earlier_reads(core_input.messages[:-1], settings)),
     )
     core_input.tool_ledger = ledger
     core_input.zos = None

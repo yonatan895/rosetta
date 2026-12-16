@@ -394,6 +394,13 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("TOOL_RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of each tool-research planning call.",
             minimum=32, maximum=32768),
+    Tunable("TOOL_RESEARCH_EARLIER_READS_ENABLED", "bool", False, _AGENT, "measured",
+            "Each planning call of a follow-up tool-research turn also lists the reads that earlier "
+            "answers of the chat state in their ledgers: names and outcomes only, never read text. "
+            "The list authorises no read."),
+    Tunable("TOOL_RESEARCH_EARLIER_READS_MAX", "int", 12, _AGENT, "measured",
+            "Earlier reads one planning call lists at most, the newest kept.",
+            minimum=1, maximum=24),
     # The z/OS bridge keeps its own 15 s copy of this timeout and holds its spool stream time
     # below it, so the key may only raise it.
     Tunable("ZOWE_MCP_TIMEOUT_S", "float", 15.0, _AGENT, "operational",
