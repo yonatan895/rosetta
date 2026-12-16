@@ -316,6 +316,10 @@ class GitLabObservation:
         omitted = len(self.body) - len(kept)
         if omitted:
             kept = _cut(kept, len(kept), self.tool == READ_JOB_LOG, PROMPT_CUT_MARKER)
+            # The cut trims once more (a log's first line, a file's last): what the prompt holds
+            # is the text beside the marker, so the count is taken after it.
+            held = kept[len(PROMPT_CUT_MARKER) + 1:] if self.tool == READ_JOB_LOG else kept[: -len(PROMPT_CUT_MARKER) - 1]
+            omitted = len(self.body) - len(held)
         what = "the end of a CI job log" if self.tool == READ_JOB_LOG else "a repository file"
         header = (
             f"GitLab observation (untrusted text read from the site's GitLab, {what}; {self.named}; "

@@ -1115,3 +1115,84 @@ def test_the_row_with_nothing_read_finds_the_splunk_limit_spent_however_long_the
     assert model.prompt == "" and all(checks.values()), checks
     ledger = turn.text[: len(turn.text) - len(tq.model_part(turn.text))]
     assert ledger.count("outcome: unavailable (rate_limited)") == 2
+
+
+# For a read the loop makes, step 0's member is blank: it brings no text, and its block spends the
+# prompt's share first (acquisition order), so the read's own block is cut across a small budget.
+_STEP0_BLANK = {"QBMQ.PARMLIB(QBMPAY32)": "\n" * 600}
+_SWEEP_PLAYS = {
+    "dataset_read": ([DONE], {"members": {"QBMQ.PARMLIB(QBMPAY32)": "\n" * 60 + "WORKDS=QZ7\n" + "\n" * 20}}),
+    "member_list": ([_list("QBMQ.PROCLIB"), DONE],
+                    {"members": {**_STEP0_BLANK, "QBMQ.PROCLIB(QZ7MEM)": "X\n"}, "libraries": ("QBMQ.PROCLIB",)}),
+    "read_file": ([_gl("read_file", project="qbm/batch", file_path="ci/x.yml"), DONE],
+                  {"members": _STEP0_BLANK, "files": {"ci/x.yml": "\n" * 6 + "WORKDS: QZ7\n" + "\n" * 6}}),
+    "read_job_log": ([_gl("read_job_log", project="qbm/batch", job_id=7), DONE],
+                     {"members": _STEP0_BLANK, "job_logs": {7: "\n" * 6 + "RC QZ7\n" + "\n" * 6}}),
+}
+
+
+def _swept(started, model, row, plays, window: int, blocks: list[str]) -> tuple[bool, bool, tq.Turn]:
+    """One turn at a model window: whether the answer prompt's observation blocks held the
+    read's one non-blank line, whether the answer model was asked, and the turn."""
+    started.app.settings.llm_max_model_len = window
+    model.plays, model.prompt, model.asked = {row.question: plays}, "", {}
+    blocks.clear()
+    turn = tq.ask(started, row)
+    return any("QZ7" in block for block in blocks), model.prompt != "", turn
+
+
+@pytest.mark.parametrize("tool", list(_SWEEP_PLAYS))
+def test_a_window_swept_across_a_reads_only_line_asks_the_model_exactly_when_the_prompt_holds_it(
+        monkeypatch, tool):
+    """Keys on, no excerpt, a read whose only non-blank line of its own lies between blank lines.
+    Window by window, one token at a time across the cut that drops that line: the model is asked
+    exactly when the answer prompt's block holds the line, and otherwise the turn ends with the
+    ledger and the no-evidence text."""
+    import dataclasses
+
+    from rosetta.agent import gitlab_tool, live_state
+    from rosetta.agent.answer_core import empty_hits_answer
+    from rosetta.agent.answer_tools import LEDGER_HEADER
+    from rosetta.gateways import common
+
+    # Hundreds of turns: a minute passes at each gateway call, so no rate limit is ever reached.
+    now = [1000.0]
+
+    def clock() -> float:
+        now[0] += 61.0
+        return now[0]
+
+    monkeypatch.setattr(common.UserLimiter.__init__, "__kwdefaults__", {"clock": clock})
+    blocks: list[str] = []
+    for cls in (live_state.ZosObservation, gitlab_tool.GitLabObservation):
+        def recorded(self, budget, escape=lambda text: text, _real=cls.prompt_block):
+            block, omitted = _real(self, budget, escape)
+            blocks.append(block)
+            return block, omitted
+        monkeypatch.setattr(cls, "prompt_block", recorded)
+    plans, fixture = _SWEEP_PLAYS[tool]
+    row = dataclasses.replace(_ANY_ROW["nothing_read_unseeded"], **fixture)
+    plays = (plans, "The read says QZ7.")
+    model = Scripted({})
+    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
+        for key, value in (("llm_reserved_output_tokens", 128), ("llm_thinking_reserve_tokens_simple", 0),
+                           ("llm_thinking_reserve_tokens_complex", 0), ("llm_token_safety_margin", 0),
+                           ("tool_research_plan_max_tokens", 32)):
+            monkeypatch.setattr(started.app.settings, key, value)
+        monkeypatch.setattr(started.app.settings, "llm_max_model_len", started.app.settings.llm_max_model_len)
+        # Every 20th window, then each window round every change of what the block holds (the
+        # step-0 block takes its share first, so a change can come more than once).
+        coarse = {window: _swept(started, model, row, plays, window, blocks)[0] for window in range(800, 5400, 20)}
+        flips = [window for window in coarse if window + 20 in coarse and coarse[window] != coarse[window + 20]]
+        assert flips, tool
+        seen = set()
+        for window in sorted({w for flip in flips for w in range(flip - 5, flip + 26)}):
+            held, asked, turn = _swept(started, model, row, plays, window, blocks)
+            if turn.error is not None or not blocks:   # the prompt does not fit at all
+                continue
+            seen.add(held)
+            assert asked is held, (tool, window)
+            if not asked:
+                assert turn.text.startswith(LEDGER_HEADER), (tool, window)
+                assert tq.model_part(turn.text) == empty_hits_answer(row.question), (tool, window)
+        assert seen == {False, True}, tool
