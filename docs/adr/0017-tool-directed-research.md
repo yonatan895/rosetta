@@ -293,8 +293,8 @@
    other tool left to offer; otherwise `step_limit` (checked first) or a
    source's own ceiling ends the turn. The worst case above becomes, at the
    ceilings: 12 planning calls reachable when the listed tools allow twelve
-   calls (z/OS with GitLab, or two sources with the search; 10 with one
-   source and the search, as above), up to 6 bridge reads, 2 Splunk searches and 6 GitLab reads, 12
+   calls (z/OS with GitLab, or two sources with the search; at most 10
+   with one source and the search, as above, 6 for Splunk), up to 6 bridge reads, 2 Splunk searches and 6 GitLab reads, 12
    together. At the default 6 steps a site that raises only
    `TOOL_RESEARCH_MAX_GITLAB_CALLS` gets six GitLab reads only when every
    step is one, and the turn then ends on `step_limit`. Each GitLab read
@@ -855,7 +855,7 @@ and C17, and in ADR-0012), each marked where it stands.
 ## Consequences
 
 - An opted-in answer costs up to 12 planning calls (all reachable when the
-  listed tools allow twelve calls; 10 with one source and the search), 12 source
+  listed tools allow twelve calls; at most 10 with one source and the search), 12 source
   calls (at most 6 z/OS reads, 2 Splunk searches and 6 GitLab reads) and 4
   follow-up searches (D2 as amended 2026-12-09 and 2026-12-16), and takes longer; it holds an admission slot for that time. An ordinary
   request is byte-identical to today, except for D6's rule for every

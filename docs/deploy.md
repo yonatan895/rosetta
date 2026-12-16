@@ -3323,8 +3323,12 @@ release value or script output changes, whatever the keys below hold.
   `GITLAB_GATEWAY_APPROVED_ROLES` (either gateway mode, no group waiver: the agent sees no group
   on the Docs path). No name or value is shown. The call ceiling and timeout are site tunables
   (`TOOL_RESEARCH_MAX_GITLAB_CALLS`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S`). The call ceiling
-  takes 1 to 6 (default 2); six reads also need `TOOL_RESEARCH_MAX_STEPS` of at least 6 and a
-  stage budget that lets the sixth read start. The gateway, not the key, protects GitLab: the
+  takes 1 to 6 (default 2). The wider ceilings (6 GitLab reads, 12 source calls a turn) are
+  reachable only together with `TOOL_RESEARCH_MAX_STEPS` (default 6; each read takes a
+  planning call, and 12 planning calls bind first) and `TOOL_RESEARCH_STAGE_BUDGET_S`
+  (default 20 s, one budget for the whole stage, checked before each call): at 20 s six steps
+  fit only if each takes under 3.3 s, and one read may wait its 30 s timeout
+  ([rounds that fit](agent.md#rounds-that-fit), arithmetic only). The gateway, not the key, protects GitLab: the
   agent is one caller there, held to 4 calls in flight and 120 a minute for all its users
   together, and a turn reads one file or log at a time. A read over either limit is the
   `unavailable` observation `busy` or `rate_limited`, counted and not retried, so at six

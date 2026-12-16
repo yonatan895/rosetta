@@ -1677,14 +1677,22 @@ of the agent cuts a buffered turn that runs longer.
 planning call at the lowest offered effort, its prompt count and one search; a
 tool-research step is one planning call, its count and one read or search.
 Every planning call that continues spends a read or a search and none follows
-the last, so at most 10 of the 12 tool-research planning calls are reachable (6
-reads and 4 searches; 9 when step 0 reads). Research mode: at the default 30 s
+the last, so with one source and the search at most 10 of the 12 tool-research
+planning calls are reachable (6 reads and 4 searches; 9 when step 0 reads; 6 for
+Splunk). Since the ceilings of 2026-12-16 (6 GitLab reads, 12 source calls) the
+listed tools can allow 12 calls or more (z/OS with GitLab, or two sources with
+the search), and then the 12 planning calls bind first: 12 calls, or 11 after a
+step-0 read. The wider ceilings are reachable only together with
+`TOOL_RESEARCH_MAX_STEPS` (default 6; 12 to reach them) and
+`TOOL_RESEARCH_STAGE_BUDGET_S` (default 20 s, one budget for the whole stage,
+checked before each planning call and each call); a GitLab read alone may wait its
+timeout (30 s by default). Research mode: at the default 30 s
 budget the default 2 rounds fit when a round takes under 15 s, and 6 rounds when
 it takes under 5 s; at 208 s, the largest budget under the default route, 6
 rounds fit under 34 s each. Tool research: at the default 20 s budget the default
-6 steps fit under 3.3 s each and 10 under 2 s; at 66 s (the default 232 s
-reserve under a 299 s deadline), 10 fit under 6.6 s; at 297 s (a 1 s reserve),
-under 29 s. Research mode's 900 s ceiling is reachable with keys, set together
+6 steps fit under 3.3 s each, 10 under 2 s and 12 under 1.6 s; at 66 s (the
+default 232 s reserve under a 299 s deadline), 10 fit under 6.6 s and 12 under
+5.5 s; at 297 s (a 1 s reserve), 10 under 29 s and 12 under 24 s. Research mode's 900 s ceiling is reachable with keys, set together
 in one deploy: `ROUTE_TIMEOUT_S` first, at least 992 s (997 s with rerank on);
 then `REQUEST_DEADLINE_S` below it and above 990 s (995 s), the budget plus one
 search's timeouts; then `RESEARCH_STAGE_BUDGET_S=900`
@@ -1704,7 +1712,7 @@ set in one deploy `ROUTE_TIMEOUT_S` first, above 1132 s; then
 `TOOL_RESEARCH_DEADLINE_S` above 1132 s (the budget plus the default 232 s reserve)
 and below the route (for example 1134 and 1133); then
 `TOOL_RESEARCH_STAGE_BUDGET_S=900`. There 10 steps fit under
-90 s each.
+90 s each and 12 under 75 s each.
 
 **At the ceilings (measured with fakes, 2026-12-09).** At a 1,048,576-token
 window with 65,536-token output and thinking reserves and a 1,024-token margin
