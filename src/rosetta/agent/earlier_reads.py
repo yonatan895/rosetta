@@ -1,6 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""Earlier reads of a chat for the tool-research planner (ADR-0017 D3 as amended 2026-12-16,
-proposed): the reads that earlier answers of the chat state in their agent-written ledgers, as
+"""Earlier reads of a chat for the tool-research planner (ADR-0017 D1, proposed amendment of
+2026-12-16): the reads that earlier answers of the chat state in their agent-written ledgers, as
 names and outcomes only, behind a site key that is off by default.
 
 The history is client-supplied text. Only what the agent's own writers can produce is read:
@@ -8,8 +8,14 @@ the ledger that opens a tool-research answer (`answer_tools.ToolLedger.text`, it
 source observations' `ledger_line`) and the Docs path's one z/OS read notice
 (`live_state.ZosObservation.notice`). Each line is matched by a closed grammar built from the
 writers' own tables (markers, outcome triples, name grammars); anything else is dropped whole,
-never repaired. Read text, an answer's prose, planning replies and manuals searches are never
-taken. The list authorises nothing: a target named in it is validated by the loop exactly as a
+never repaired. A read is listed only when this request could name it itself: its tool is in
+the request's catalogue, a Splunk target re-validates against the templates offered to the
+request, and a GitLab target passes the gateway's listed schema exactly as a planner's own
+arguments do. Every number is read from ASCII digits only, and the entry point never raises: any
+error drops the whole list for the turn, which then goes on as with the key off. A read whose
+rendered line the prompt's neutraliser would change is not listed, so what is parsed is what is
+shown. Read text, an answer's prose, planning replies and manuals searches are never taken. The
+list authorises nothing: a target named in it is validated by the loop exactly as a
 target the model writes from nowhere (allowlists, ceilings, argument screens, trap screen).
 
 Because the parse pins the ledger's wording, a changed ledger line breaks this grammar; the
@@ -17,9 +23,9 @@ round-trip tests in tests/test_earlier_reads.py drive every writer and fail on s
 
 from __future__ import annotations
 
+import logging
 import re
-import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -31,10 +37,14 @@ from rosetta.agent.answer_tools import (
     MAX_MANUALS_SEARCHES,
     MAX_SOURCE_CALLS,
     STOP_SENTENCES,
+    _neutralize,
 )
-from rosetta.agent.prompt_frames import neutralize_frames
+from rosetta.agent.splunk_tool import SiteOffer, SplunkOffer
 from rosetta.config import Settings
+from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
+
+log = logging.getLogger(__name__)
 
 # The most entries a planning prompt lists; TOOL_RESEARCH_EARLIER_READS_MAX can only lower it.
 # Two turns of the per-turn source-call ceiling (answer_tools.MAX_SOURCE_CALLS).
@@ -51,6 +61,12 @@ MAX_LINE_CHARS: Final = 2048
 SCAN_CHARS: Final = 1024 + MAX_LEDGER_LINES * (MAX_LINE_CHARS + 1)
 
 _SOURCE_WORDS: Final = {"zos": "z/OS", "splunk": "Splunk", "gitlab": "GitLab"}
+# What a message is trimmed of before its first paragraph is read: ASCII white space only.
+_ASCII_SPACE: Final = " \t\r\n"
+# Numbers are converted only from these ASCII forms (str.isdigit also admits other scripts'
+# digits, which int() then refuses or reads): a window in days, a lag in seconds, a job id.
+_DAYS: Final = re.compile(r"[1-9][0-9]{0,2}", re.ASCII)
+_JOB: Final = re.compile(r"[1-9][0-9]{0,18}", re.ASCII)
 
 # The acquisition time as every source writes it (UTC to the second).
 _TIME: Final = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
@@ -60,14 +76,16 @@ _ZOS_MARK: Final = re.escape(live_state.ZOS_OBSERVATION_MARKER)
 
 _ZOS_READ: Final = re.compile(
     rf"{_ZOS_MARK} (?P<target>[^ ]+): read from z/OS{_WHEN}, "
-    r"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.)?"
+    r"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.)?",
+    re.ASCII,
 )
 _ZOS_LISTING: Final = re.compile(
     rf"{_ZOS_MARK} (?P<target>[^ ]+): member list read from z/OS{_WHEN}, outcome: "
     r"(?:(?P<outcome>truncated) \(members shown: [0-9]+; more exist\)\. Only part of the list was used\."
-    r"|(?P<whole>complete) \(members: [0-9]+, with a changed date: [0-9]+\)\.)"
+    r"|(?P<whole>complete) \(members: [0-9]+, with a changed date: [0-9]+\)\.)",
+    re.ASCII,
 )
-_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<target>[^ ]+) not used{_WHEN}, {_FAILED}")
+_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<target>[^ ]+) not used{_WHEN}, {_FAILED}", re.ASCII)
 _DOCS_MANUALS_ONLY: Final = " This answer uses the manuals only."
 
 _SPLUNK_WINDOW: Final = r"the last day|the last [1-9][0-9]{0,2} days|the window from [^ ]+ to [^ ]+"
@@ -77,23 +95,20 @@ _SPLUNK_READ: Final = re.compile(
     rf"(?P<window>{_SPLUNK_WINDOW}){_WHEN}, outcome: (?P<outcome>complete|truncated)"
     r"(?:: not seen in the window\.|(?P<rows> \(rows: [0-9]+(?: of [0-9]+ received)?\)\.)"
     r"(?P<cut> Only part of the result was used\.)?)"
-    rf"(?: {_SPLUNK_LAG})?"
+    rf"(?: {_SPLUNK_LAG})?",
+    re.ASCII,
 )
 _SPLUNK_FAILED: Final = re.compile(
-    rf"Splunk search (?P<target>[^:]+): the search gave no answer{_WHEN}, {_FAILED}"
+    rf"Splunk search (?P<target>[^:]+): the search gave no answer{_WHEN}, {_FAILED}",
+    re.ASCII,
 )
-# An SMF template's canonical target (splunk_tool.validated_target): its name, then its
-# parameters, then the window in days; a site template's shown target (splunk_tool.shown_target):
-# its name and window only.
-_SMF_NAME: Final = re.compile(r"[a-z][a-z0-9-]{0,63}")
-_SMF_PARAM: Final = re.compile(r"(?P<key>[a-z][a-z0-9_]{0,31})=(?P<value>[^ =]+)")
-_SPLUNK_TIME: Final = re.compile(splunk_tool._TIME_PATTERN)
 
 _GITLAB_READ: Final = re.compile(
     rf"{re.escape(gitlab_tool.GITLAB_OBSERVATION_MARKER)} "
-    r"(?P<target>project=(?P<project>[^ ]+) (?:file=(?P<file>[^ ]+)|job=(?P<job>0|-?[1-9][0-9]{0,18}))): "
+    r"(?P<target>project=(?P<project>[^ ]+) (?:file=(?P<file>[^ ]+)|job=(?P<job>[^ ]+))): "
     rf"read from GitLab{_WHEN}, "
-    r"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.)?"
+    r"outcome: (?P<outcome>complete|truncated)\.(?P<cut> Only part of the text was used\.)?",
+    re.ASCII,
 )
 _STOPS: Final = frozenset(f"The investigation ended early: {s}." for s in STOP_SENTENCES.values())
 
@@ -126,6 +141,8 @@ def _failed_ok(match: re.Match[str], table: Mapping[str, tuple[str, str]]) -> bo
 
 def _zos_tool(target: str) -> str | None:
     """dataset_read for one exact name, member_list for a canonical listing target, else None."""
+    if not (target.isascii() and target.isprintable()):
+        return None
     if live_state.exact_dataset_name(target):
         return live_state.ZosObservation.tool
     library, paren, rest = target.partition("(")
@@ -141,54 +158,74 @@ def _cut_matches(match: re.Match[str]) -> bool:
     return (match.group("cut") is not None) == (match.group("outcome") == "truncated")
 
 
-def _splunk_target(target: str, window: str, lag: str | None) -> bool:
-    """A canonical SMF target with its window in days, or a site template's name and window."""
+def _splunk_ok(target: str, window: str | None, lag: str | None, offers: Sequence[SplunkOffer]) -> bool:
+    """A target one of the request's offered templates accepts unchanged, with the window and
+    lag line its writer states for it (`window` None: a search that gave no answer states
+    neither). An SMF target re-validates as a canonical target (splunk_tool.parse_target); a
+    site template's shown target names an offered site template and a window it admits."""
+    if not (target.isascii() and target.isprintable()):
+        return False
     parts = target.split(" ")
-    if len(parts) == 3 and parts[1].startswith("earliest=") and parts[2].startswith("latest="):
-        name, earliest, latest = parts[0], parts[1][9:], parts[2][7:]
-        return (splunk_tool._SITE_NAME_RE.fullmatch(name) is not None
-                and _SPLUNK_TIME.fullmatch(earliest) is not None
-                and _SPLUNK_TIME.fullmatch(latest) is not None
-                and window == f"the window from {earliest} to {latest}")
-    if lag is not None or len(parts) < 2 or _SMF_NAME.fullmatch(parts[0]) is None:
+    offer = next((o for o in offers if o.name == parts[0]), None)
+    if isinstance(offer, SiteOffer):
+        if len(parts) != 3 or not parts[1].startswith("earliest=") or not parts[2].startswith("latest="):
+            return False
+        earliest, latest = parts[1][9:], parts[2][7:]
+        if not splunk_tool.window_fits(earliest, latest, offer.max_window_s):
+            return False
+        stated_lag = str(offer.lag_s) if offer.lags_into(latest) else None
+        return window is None or (window == f"the window from {earliest} to {latest}" and lag == stated_lag)
+    if offer is None or lag is not None:
         return False
     days_key, _, days = parts[-1].partition("=")
-    if days_key != "days" or not days.isdigit() or days != str(int(days)):
+    if days_key != "days" or _DAYS.fullmatch(days) is None:
         return False
-    if not 1 <= int(days) <= splunk_tool.WINDOW_CEILING_DAYS or window != splunk_tool.window_text(int(days)):
+    if splunk_tool.parse_target(target, offers) is None:
         return False
-    for part in parts[1:-1]:
-        param = _SMF_PARAM.fullmatch(part)
-        if param is None or not any(
-                splunk_tool.valid_value(kind, param.group("value")) for kind in splunk_tool.KIND_TEXT):
-            return False
-    return True
+    return window is None or window == splunk_tool.window_text(int(days))
 
 
-def _path_char(ch: str) -> bool:
-    return ch == "/" or ch in gitlab_tool._PATH_MARKS or unicodedata.category(ch)[0] in "LNM"
-
-
-def _gitlab_target(match: re.Match[str]) -> bool:
-    """A project as the agent sends one, and a file path as the ledger shows it (cut after
-    SHOWN_VALUE_MAX characters with SHOWN_CUT) or a job number; unchanged by the frame rule."""
-    project, path = match.group("project"), match.group("file")
-    if not (project.isascii() and project.isprintable()):
+def _gitlab_ok(match: re.Match[str], schemas: Mapping[str, Mapping[str, object]] | None) -> bool:
+    """A project and a file path or job id that pass the gateway's listed schema and the agent's
+    grammar exactly as a planner's own arguments do (gitlab_tool.validated_target); a shown path
+    cut after SHOWN_VALUE_MAX characters is checked as its kept part, so a schema pattern the kept
+    part does not meet drops the line."""
+    if schemas is None:
         return False
+    project, path, job = match.group("project"), match.group("file"), match.group("job")
+    args: dict[str, object]
     if path is not None:
+        tool = gitlab_tool.READ_FILE
         cut = path.endswith(gitlab_tool.SHOWN_CUT)
         kept = path[: -len(gitlab_tool.SHOWN_CUT)] if cut else path
-        if cut and not (len(kept) == gitlab_tool.SHOWN_VALUE_MAX and all(map(_path_char, kept))):
+        if len(kept) > gitlab_tool.SHOWN_VALUE_MAX or (cut and len(kept) != gitlab_tool.SHOWN_VALUE_MAX):
             return False
-        if not cut and not (len(kept) <= gitlab_tool.SHOWN_VALUE_MAX and gitlab_tool.path_allowed(kept)):
+        # A cut path is checked as its kept part; one cut just after a "/" as the part before it.
+        args = {"project": project, "file_path": kept.removesuffix("/") if cut else kept}
+    else:
+        tool = gitlab_tool.READ_JOB_LOG
+        if _JOB.fullmatch(job) is None:
             return False
-    target = match.group("target")
-    return neutralize_frames(target) == target
+        cut = False
+        args = {"project": project, "job_id": int(job)}
+    canonical = gitlab_tool.validated_target(tool, args, schemas)
+    return canonical is not None and (cut or canonical == match.group("target"))
 
 
-def parse_line(line: str) -> EarlierRead | None:
+def _shown(read: EarlierRead) -> EarlierRead | None:
+    """The read when the prompt shows its line unchanged; None when the planning prompt's
+    neutraliser would rewrite it, so a listed read is always exactly the parsed one."""
+    line = read.line()
+    return read if _neutralize(line) == line else None
+
+
+def parse_line(
+    line: str, splunk_offers: Sequence[SplunkOffer] = (),
+    gitlab_schemas: Mapping[str, Mapping[str, object]] | None = None,
+) -> EarlierRead | None:
     """The read one ledger line states, None for a line that names none (a manuals search, a
-    GitLab read without text) or that no writer emits. Nothing is trimmed or repaired."""
+    GitLab read without text) or that no writer emits for this request's offers and schemas.
+    Nothing is trimmed or repaired."""
     if len(line) > MAX_LINE_CHARS:
         return None
     for pattern, listing in ((_ZOS_READ, False), (_ZOS_LISTING, True)):
@@ -201,41 +238,38 @@ def parse_line(line: str) -> EarlierRead | None:
                 return None
             if not listing and not _cut_matches(match):
                 return None
-            return EarlierRead("zos", tool, target, outcome, match.group("at"))
+            return _shown(EarlierRead("zos", tool, target, outcome, match.group("at")))
     match = _ZOS_FAILED.fullmatch(line)
     if match is not None:
         tool = _zos_tool(match.group("target"))
         if tool is None or not _failed_ok(match, live_state._OUTCOMES):
             return None
-        return EarlierRead("zos", tool, match.group("target"), match.group("outcome"), match.group("at"))
+        return _shown(EarlierRead("zos", tool, match.group("target"), match.group("outcome"), match.group("at")))
     match = _SPLUNK_READ.fullmatch(line)
     if match is not None:
-        if not _splunk_target(match.group("target"), match.group("window"), match.group("lag")):
+        if not _splunk_ok(match.group("target"), match.group("window"), match.group("lag"), splunk_offers):
             return None
         if match.group("rows") is not None and not _cut_matches(match):
             return None
-        return EarlierRead("splunk", splunk_tool.TOOL, match.group("target"), match.group("outcome"),
-                           match.group("at"))
+        return _shown(EarlierRead("splunk", splunk_tool.TOOL, match.group("target"), match.group("outcome"),
+                                  match.group("at")))
     match = _SPLUNK_FAILED.fullmatch(line)
     if match is not None:
         target = match.group("target")
-        parts = target.split(" ")
-        window = (f"the window from {parts[1][9:]} to {parts[2][7:]}" if len(parts) == 3
-                  and parts[1].startswith("earliest=") and parts[2].startswith("latest=")
-                  else splunk_tool.window_text(splunk_tool.target_days(target)))
-        if not _splunk_target(target, window, None) or not _failed_ok(match, splunk_tool._OUTCOMES):
+        if not _splunk_ok(target, None, None, splunk_offers) or not _failed_ok(match, splunk_tool._OUTCOMES):
             return None
-        return EarlierRead("splunk", splunk_tool.TOOL, target, match.group("outcome"), match.group("at"))
+        return _shown(EarlierRead("splunk", splunk_tool.TOOL, target, match.group("outcome"), match.group("at")))
     match = _GITLAB_READ.fullmatch(line)
     if match is not None:
-        if not _gitlab_target(match) or not _cut_matches(match):
+        if not _gitlab_ok(match, gitlab_schemas) or not _cut_matches(match):
             return None
         tool = gitlab_tool.READ_FILE if match.group("file") is not None else gitlab_tool.READ_JOB_LOG
-        return EarlierRead("gitlab", tool, match.group("target"), match.group("outcome"), match.group("at"))
+        return _shown(EarlierRead("gitlab", tool, match.group("target"), match.group("outcome"), match.group("at")))
     return None
 
 
-def _ledger_reads(paragraph: str) -> list[EarlierRead]:
+def _ledger_reads(paragraph: str, offers: Sequence[SplunkOffer],
+                  schemas: Mapping[str, Mapping[str, object]] | None) -> list[EarlierRead]:
     """The reads of an answer's opening paragraph when it is the agent's ledger: the header,
     then lines numbered from 1 in order, the last of which may be the stop sentence."""
     lines = paragraph.split("\n")
@@ -248,7 +282,7 @@ def _ledger_reads(paragraph: str) -> list[EarlierRead]:
         prefix = f"{index}. "
         if not line.startswith(prefix):
             continue
-        read = parse_line(line[len(prefix):])
+        read = parse_line(line[len(prefix):], offers, schemas)
         if read is not None:
             reads.append(read)
     return reads
@@ -266,36 +300,52 @@ def _notice_read(paragraph: str) -> EarlierRead | None:
     return read if read is not None and read.outcome in ("complete", "truncated") else None
 
 
-def answer_reads(content: str) -> list[EarlierRead]:
+def answer_reads(
+    content: str, splunk_offers: Sequence[SplunkOffer] = (),
+    gitlab_schemas: Mapping[str, Mapping[str, object]] | None = None,
+) -> list[EarlierRead]:
     """The reads one earlier answer states where the agent writes them: its first paragraph, or
-    its second after exactly the z/OS history notice."""
-    head = content[:SCAN_CHARS].strip()
+    its second after exactly the z/OS history notice. Raw message text, not the answer prompt's
+    copy, which is cut at `chat_max_prior_turn_chars`: a read can be listed whose line the
+    answer model does not see."""
+    head = content[:SCAN_CHARS].strip(_ASCII_SPACE)
     first, _, rest = head.partition("\n\n")
     if first == live_state.ZOS_HISTORY_NOTICE:
         first = rest.partition("\n\n")[0]
     if first.startswith(LEDGER_HEADER):
-        return _ledger_reads(first)
+        return _ledger_reads(first, splunk_offers, gitlab_schemas)
     read = _notice_read(first)
     if read is None or read.source != "zos" or read.tool != live_state.ZosObservation.tool:
         return []
     return [read]
 
 
-def earlier_reads(history: Sequence[ChatMessage], settings: Settings) -> tuple[EarlierRead, ...]:
+def earlier_reads(
+    history: Sequence[ChatMessage], settings: Settings, catalogue: Collection[str],
+    splunk_offers: Sequence[SplunkOffer] = (),
+    gitlab_schemas: Mapping[str, Mapping[str, object]] | None = None,
+) -> tuple[EarlierRead, ...]:
     """The earlier reads a planning prompt lists, oldest first: from the assistant messages in
-    the answer's history window, each target once at its latest statement, the newest at most
-    `tool_research_earlier_reads_max` (never more than MAX_EARLIER_READS). Empty with the key off."""
+    the answer's history window, each read whose tool is in this request's `catalogue` (and
+    whose Splunk template is among `splunk_offers`, whose GitLab target passes
+    `gitlab_schemas`), each target once at its latest statement, the newest at most
+    `tool_research_earlier_reads_max` (never more than MAX_EARLIER_READS). Empty with the key
+    off. Never raises: any error empties the list and logs one line naming the error's type."""
     if not settings.tool_research_earlier_reads_enabled:
         return ()
-    found: list[EarlierRead] = []
-    for message in history[-settings.chat_max_turns:]:
-        if message.role == "assistant" and isinstance(message.content, str):
-            found.extend(answer_reads(message.content))
-    latest: dict[tuple[str, str], EarlierRead] = {}
-    for read in found:
-        latest.pop((read.tool, read.target), None)
-        latest[(read.tool, read.target)] = read
-    kept = list(latest.values())
-    most = min(MAX_EARLIER_READS, settings.tool_research_earlier_reads_max)
-    return tuple(kept[-most:])
-
+    try:
+        found: list[EarlierRead] = []
+        for message in history[-settings.chat_max_turns:]:
+            if message.role == "assistant" and isinstance(message.content, str):
+                found.extend(answer_reads(message.content, splunk_offers, gitlab_schemas))
+        latest: dict[tuple[str, str], EarlierRead] = {}
+        for read in found:
+            if read.tool in catalogue:
+                latest.pop((read.tool, read.target), None)
+                latest[(read.tool, read.target)] = read
+        kept = list(latest.values())
+        most = min(MAX_EARLIER_READS, settings.tool_research_earlier_reads_max)
+        return tuple(kept[-most:])
+    except Exception as exc:  # noqa: BLE001 - client-supplied history must never cost the turn its answer
+        log.warning("earlier reads not listed (%s)", error_type(exc))
+        return ()

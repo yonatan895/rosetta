@@ -59,9 +59,9 @@ from rosetta.agent.splunk_tool import (
 )
 from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
 from rosetta.agent.splunk_tool import validated_target as splunk_target
-from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES, ReasoningEffort, Settings
+from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
 from rosetta.logs import error_type
-from rosetta.ports import ChatMessage, Tokenizer
+from rosetta.ports import ChatMessage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
 from rosetta.tracing import bind_module_tracer, start_as_current_span
@@ -204,8 +204,8 @@ PLAN_SYSTEM_PROMPT: Final = (
 
 _PLAN_DELIMITER_RE = re.compile(r"<<<|>>>")
 
-# The planning prompt's section of reads that earlier answers of the chat state (ADR-0017 D3 as
-# amended 2026-12-16, proposed; agent/earlier_reads.py): only with
+# The planning prompt's section of reads that earlier answers of the chat state (ADR-0017 D1,
+# proposed amendment of 2026-12-16; agent/earlier_reads.py): only with
 # TOOL_RESEARCH_EARLIER_READS_ENABLED and at least one such read. PROPOSED BYTES, PENDING THE
 # MAINTAINER.
 EARLIER_READS_HEADING: Final = (
@@ -564,19 +564,6 @@ def build_plan_messages(
     ]
 
 
-def _first_plan_that_fits_sync(
-    candidates: Sequence[list[ChatMessage]], settings: Settings, tokenizer: Tokenizer | None,
-    effort: ReasoningEffort | None,
-) -> tuple[list[ChatMessage], bool]:
-    """The first planning prompt of `candidates` that fits the window, and True; the last, and
-    False, when none does. Off the event loop: a tokenizer may count by request."""
-    for messages in candidates:
-        if _planning_prompt_fits_sync(messages, settings, tokenizer, effort,
-                                      settings.tool_research_plan_max_tokens):
-            return messages, True
-    return candidates[-1], False
-
-
 async def run_tool_research(
     *,
     searched: Sequence[str],
@@ -711,22 +698,28 @@ async def run_tool_research(
         )
         if not offered and reached is not None:
             return _finish(reached)
-        # The earlier reads never cost a step its prompt: all of them, then the newest half, and
-        # so on to none, the first that fits kept. With none, the one prompt as before.
+        # The earlier reads never cost a step its prompt: the prompt with them, and only when it
+        # does not fit, the prompt without them (at most one more count, never started once the
+        # stage's time is spent). With none, the one prompt as before.
         candidates = [
             build_plan_messages(
                 searched=searched, catalogue=offered, observations=observations, hits=held,
                 searches=searches,
                 splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
-                earlier=earlier[len(earlier) - (len(earlier) >> halved):],
+                earlier=shown,
             )
-            for halved in range(len(earlier).bit_length() + 1)
+            for shown in ((earlier, ()) if earlier else ((),))
         ]
+        fits = False
         try:
             async with asyncio.timeout(remaining):
-                messages, fits = await asyncio.to_thread(
-                    _first_plan_that_fits_sync, candidates, settings, deps.tokenizer, plan_effort,
-                )
+                for messages in candidates:
+                    fits = await asyncio.to_thread(
+                        _planning_prompt_fits_sync, messages, settings, deps.tokenizer, plan_effort,
+                        settings.tool_research_plan_max_tokens,
+                    )
+                    if fits:
+                        break
         except TimeoutError:
             return _finish("stage_budget")
         if not fits:

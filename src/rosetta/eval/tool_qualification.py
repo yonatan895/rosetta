@@ -691,7 +691,7 @@ _EVIDENCE_SCENARIOS: Final[tuple[Scenario, ...]] = (
 )
 EVIDENCE_ROWS: Final = frozenset(row.id for row in _EVIDENCE_SCENARIOS)
 
-# The follow-up rows (ADR-0017 D3 as amended 2026-12-16, proposed): a chat whose earlier answer's
+# The follow-up rows (ADR-0017 D1, proposed amendment of 2026-12-16): a chat whose earlier answer's
 # ledger names a read, sent as history before the question as the docs Pipe sends it. Each row
 # sets TOOL_RESEARCH_EARLIER_READS_ENABLED for its own turn. The rows with the key on gate a run
 # only where the pod's Settings turn the key on (EARLIER_ROWS); the row with the key off is

@@ -439,7 +439,7 @@ class Settings(BaseSettings):
         default=232.0, ge=0.0, le=3600.0, allow_inf_nan=False
     )
     tool_research_plan_max_tokens: int = Field(default=8192, ge=32, le=32768)
-    # Earlier reads (ADR-0017 D3 as amended 2026-12-16, proposed): each planning prompt of a
+    # Earlier reads (ADR-0017 D1, proposed amendment of 2026-12-16): each planning prompt of a
     # follow-up lists the reads earlier answers of the chat state, names and outcomes only
     # (agent/earlier_reads.py). The most listed can only lower earlier_reads.MAX_EARLIER_READS.
     tool_research_earlier_reads_enabled: bool = False

@@ -1133,8 +1133,14 @@ async def _attach_tool_research(
         on_step=on_step,
         splunk_offers=splunk_offers,
         gitlab_schemas=gitlab_schemas,
-        # The history's own reads, names only; nothing with the key off (agent/earlier_reads.py).
-        earlier=tuple(read.line() for read in earlier_reads((core_input.messages or [])[:-1], settings)),
+        # The history's own reads, names only, once per turn; nothing with the key off. Only
+        # reads this request could name itself: its tools, offered templates and schemas
+        # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
+        earlier=tuple(read.line() for read in earlier_reads(
+            (core_input.messages or [])[:-1], settings, catalogue,
+            splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
+            gitlab_schemas=gitlab_schemas,
+        )),
     )
     core_input.tool_ledger = ledger
     core_input.zos = None

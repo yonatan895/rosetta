@@ -2407,6 +2407,31 @@ def test_tool_research_earlier_reads_name_what_earlier_answers_read_and_authoris
     assert len(tools.plans) == 1 and "Reads stated" not in tools.plans[0][1].content
 
 
+def test_tool_research_a_history_line_no_writer_emits_never_costs_the_turn(tools, monkeypatch):
+    """A ledger-shaped line holding a number in another script's digits is dropped, and a parser
+    that fails anyway empties the list: the turn is answered exactly as with the key off."""
+    from rosetta.agent import earlier_reads as earlier_reads_mod
+
+    hostile = (f"{_TOOL_HEADER}\n1. Splunk search failed-steps job=A days={chr(0xB2)}: the search gave no "
+               "answer, outcome: unavailable (busy): the Splunk gateway is busy.\n\nEarlier answer.")
+    history = [{"role": "user", "content": "earlier question"}, {"role": "assistant", "content": hostile}]
+
+    def raising(*_: object) -> list[object]:
+        raise ValueError("no")
+
+    answers = []
+    for key, broken in ((False, False), (True, False), (True, True)):
+        monkeypatch.setattr(app_mod.settings, "tool_research_earlier_reads_enabled", key)
+        if broken:
+            monkeypatch.setattr(earlier_reads_mod, "answer_reads", raising)
+        tools.plans.clear()
+        tools.plan('{"done": true}')
+        text, final = _ask(tools, "What is IEA500I?", True, history=history, tool_research=True)
+        assert len(tools.plans) == 1 and "Reads stated" not in tools.plans[0][1].content
+        answers.append((text, final["verification_state"], tools.plans[0]))
+    assert answers[0][0] and answers[0] == answers[1] == answers[2]
+
+
 @pytest.mark.parametrize(("reply", "stop", "sentence"), [
     (json.dumps({"tool": "uss_read", "args": {"path": f"/u/{_TOOL_CANARY}"}}), "unknown_tool",
      "the model asked for a tool that is not offered"),
