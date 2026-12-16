@@ -37,6 +37,12 @@
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
+  **Proposed amendment 2026-12-16 (pending the maintainer):** "Even if there
+  isn't sufficient evidence in the corpus, the agent should be able to explore
+  and provide answers grounded in our data." D1's stops for no first-round
+  evidence and D2's search that adds nothing are lifted behind one site key,
+  off by default; the trap stop and every ceiling stand. Marked "Proposed
+  2026-12-16" in D1 and D2.
   **Proposed amendment (pending the maintainer):** "Amendment: site search
   templates offered to the agent" at the end of this record (S13).
   **Proposed amendment (pending the maintainer):** "Proposed amendment: the
@@ -179,6 +185,26 @@
      manuals cannot seed gets no investigation in the first release. A
      request whose catalogue tools are all at a ceiling before the loop starts
      also makes zero planning calls and zero loop calls (D2).
+     **Proposed 2026-12-16 (pending the maintainer):** "Even if there isn't
+     sufficient evidence in the corpus, the agent should be able to explore
+     and provide answers grounded in our data." With the site key
+     `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` on (off by default) and a
+     source tool in the catalogue, an empty first retrieval and hits with no
+     usable excerpt no longer stop the turn: step 0 is made and the planner
+     is asked. A turn that ends with an observation that brought text and no
+     usable excerpt is answered from the observations under D7's Live
+     Evidence Protocol, so the key needs `ANSWER_OBSERVATION_EVIDENCE_ENABLED`
+     and start-up and validate refuse it without; the answer cites nothing
+     and stays an unverified draft (G7). A turn that ends with neither keeps
+     the existing no-evidence answer, byte for byte, so no turn asserts site
+     facts with neither an observation nor an excerpt. The trap stop, the
+     ceilings, the allowlists and the prompts are unchanged; the planner's
+     excerpt frame is then empty. With the key unset every turn is as before.
+     *Alternatives considered:* lifting the stops for every tool-research
+     turn (rejected: a default change, and a search-only catalogue has
+     nothing to explore); a planner line saying no excerpt was found
+     (deferred: new prompt bytes need the maintainer's approval of the text,
+     and the empty frame already shows it).
    *Alternatives considered:* extending ADR-0013's stage with more actions
    (rejected: it changes a prompt that is being measured, and makes a
    search-only request pay for a tool catalogue); running research, then
@@ -205,6 +231,12 @@
      **Decided 2026-12-07 (maintainer):** a model-written search matches
      research mode here: its new hits are appended up to ADR-0013 D4's
      packed-excerpt cap, and a search that adds no new hit ends the loop.
+     **Proposed 2026-12-16 (pending the maintainer; see D1):** with
+     `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` on and a source tool that can
+     still be called, such a search is stated and withdrawn for the rest of
+     the turn instead, so a turn makes at most one; asking for it again ends
+     the loop as `no_new_hits`, and with no source call left it ends the
+     loop as before.
      *The build's reading, pending the maintainer's approval:* the cap is
      ADR-0013's own Setting and counts retrieved hits only, the first
      round's and the searches' together, because this stage runs after

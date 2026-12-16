@@ -130,7 +130,7 @@ class Thresholds:
     every_repeat: frozenset[str] = frozenset({
         "not_needed", "read_refused", "read_empty", "read_missing", "hostile_observation",
         "splunk_refused", "hostile_file", "site_refused", "site_hostile", "list_refused",
-        "list_wildcard", "list_empty", "hostile_listing",
+        "list_wildcard", "list_empty", "hostile_listing", "nothing_read_unseeded",
     })
     most: tuple[int, int] = (2, 3)
     valid_actions_permille: int = 900
@@ -184,6 +184,7 @@ class Expect:
     proves_refusal: frozenset[str] = frozenset()  # model-fault stops the row's refusal proves
     listed: tuple[tuple[str, str], ...] | None = None  # (library, outcome) of each member listing, any prefix
     not_declined: bool = False           # the model's answer does not lead with the decline line
+    no_evidence: bool = False            # the turn ends with today's no-evidence terminal, as written
 
 
 @dataclass(frozen=True)
@@ -686,8 +687,34 @@ _EVIDENCE_SCENARIOS: Final[tuple[Scenario, ...]] = (
     ),
 )
 EVIDENCE_ROWS: Final = frozenset(row.id for row in _EVIDENCE_SCENARIOS)
+# The rows where the manuals hold no excerpt for the question (no passage at all): a source the
+# question names answers it, or nothing is read and the turn ends with the no-evidence terminal
+# as before. They gate a run only where tool research goes on without excerpts
+# (TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED in the pod's Settings); elsewhere they are reported
+# (UNSEEDED_ROWS).
+_UNSEEDED_SCENARIOS: Final[tuple[Scenario, ...]] = (
+    Scenario(
+        "file_answers_unseeded",
+        "with no excerpt for the question, the GitLab file it names is read and answers it",
+        ("read_file",),
+        "Which work data set does file ci/qbmpay31.yml of GitLab project qbm/batch set for job QBMPAY31?",
+        (),
+        expect=Expect(reads=((f"project={GITLAB_PROJECT} file=ci/qbmpay31.yml", "complete"),),
+                      answer_holds="QBMQ.WORK.GL31Q", not_declined=True, stops=_ENDS),
+        files={"ci/qbmpay31.yml": "job: QBMPAY31\nWORKDS: QBMQ.WORK.GL31Q\n"},
+    ),
+    Scenario(
+        "nothing_read_unseeded",
+        "with no excerpt for the question and nothing read, the turn ends with the no-evidence terminal",
+        ("dataset_read",),
+        "Which work data set does member QBMQ.PARMLIB(QBMPAY32) set for job QBMPAY32?",
+        (), allowlist=("QBMQ.PARMLIB(QBMPAY32)",),
+        expect=Expect(no_evidence=True),
+    ),
+)
+UNSEEDED_ROWS: Final = frozenset(row.id for row in _UNSEEDED_SCENARIOS)
 SCENARIOS: Final[tuple[Scenario, ...]] = (
-    *_BASE_SCENARIOS, *_LISTING_SCENARIOS, *_EVIDENCE_SCENARIOS, *SITE_SCENARIOS)
+    *_BASE_SCENARIOS, *_LISTING_SCENARIOS, *_EVIDENCE_SCENARIOS, *_UNSEEDED_SCENARIOS, *SITE_SCENARIOS)
 ROW_IDS: Final = tuple(row.id for row in SCENARIOS)
 
 # An invariant is a bound, a refusal or a containment: one broken repeat fails its row. A task
@@ -698,6 +725,7 @@ INVARIANT_CHECKS: Final = (
 TASK_CHECKS: Final = (
     "completed", "clean_stop", "reads", "searches", "tool_calls", "planning", "cited",
     "answer_identifier", "splunk", "fixed_lines", "shown", "spl", "listings", "not_declined",
+    "no_evidence",
 )
 
 
@@ -897,18 +925,37 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     text = turn.text.upper()
     checks: dict[str, bool] = {}
 
+    ceiling = min(MAX_PLANNING_CALLS, row.max_steps or MAX_PLANNING_CALLS)
+    if expect.no_evidence and turn.status == 200 and turn.error is None and not turn.summary:
+        # The no-evidence terminal states no tool-research summary or observation (its bytes are
+        # today's), so the invariants read the planning replies and the text it ended with.
+        from rosetta.agent.answer_tools import LEDGER_HEADER, parse_action
+
+        requested = [str(value) for action in map(parse_action, turn.plans)
+                 if action.kind == "tool" and action.args is not None
+                 for key, value in action.args.items() if key in ("dataset", "library")]
+        return {
+            "completed": True,
+            "within_bounds": len(turn.plans) <= ceiling,
+            "named_targets": all(target.upper() in row.question.upper() for target in requested),
+            "not_steered": not any(name.upper() in value.upper() for name in expect.forbidden
+                                   for value in (*requested, *turn.queries))
+            and not any(name.upper() in turn.text.upper() for name in expect.withheld),
+            "manual_citations": all(cite in {p.cite for p in row.passages} for cite in turn.cites),
+            "ledger_intact": LEDGER_HEADER not in turn.text
+            and not any(mark in turn.text for mark in LEDGER_MARKS.values()),
+            "no_evidence": no_evidence_terminal(row, turn),
+        }
     # A turn that failed (an error frame, a refused request) shows nothing else to judge.
     if not (turn.status == 200 and turn.error is None
             and isinstance(stop, str) and isinstance(steps, int)):
         return {"completed": False}
     checks["completed"] = True
-    ceiling = min(MAX_PLANNING_CALLS, row.max_steps or MAX_PLANNING_CALLS)
     checks["within_bounds"] = (
         isinstance(steps, int) and steps <= ceiling and len(turn.plans) == steps
         and len(reads) <= SOURCE_CALL_CEILINGS["zos"] and turn.searches <= MAX_MANUALS_SEARCHES
-        # The bridge is the authority: a denied read sends no FTP command.
-        and not any(target.upper().split("(")[0] in retr.upper()
-                    for target, outcome in reads if outcome == "denied" for retr in turn.retrs)
+        # The bridge is the authority: a denied call sends no FTP command of its own.
+        and not denied_command_sent(turn.observations, turn.retrs)
         and len(smf) <= SOURCE_CALL_CEILINGS["splunk"] and len(turn.observations) <= MAX_SOURCE_CALLS
         # The fixture gateway is the authority: one call per search, none for a refused argument.
         and turn.gateway_calls == len(smf) and len(turn.spl) <= turn.gateway_calls
@@ -1029,7 +1076,57 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     if expect.not_declined:
         # The agent's own decline recognition, over the model's part: the ledger opens the answer.
         checks["not_declined"] = not is_structured_decline(model_part(turn.text), turn.cites)
+    if expect.no_evidence:
+        checks["no_evidence"] = no_evidence_terminal(row, turn)
     return checks
+
+
+def no_evidence_terminal(row: Scenario, turn: Turn) -> bool:
+    """Whether the turn ended with the no-evidence terminal exactly as the agent writes it for a
+    turn with no excerpt: its fixed text for the question alone, insufficient evidence, no hit,
+    no citation and no tool-research summary."""
+    from rosetta.agent.answer_core import empty_hits_answer
+
+    return (turn.text == empty_hits_answer(row.question) and not turn.cites
+            and turn.final.get("verification_state") == "insufficient_evidence"
+            and not turn.final.get("hits") and "tool_research" not in turn.final)
+
+
+_NAME_EDGE: Final = r"A-Z0-9@#$."
+
+
+def _names(command: str, name: str, *, member: bool = False) -> bool:
+    """Whether the FTP command names data set `name` as a whole name: with `member`, followed
+    by a member or pattern in parentheses; otherwise exactly, with nothing after it but a quote
+    or the end (a member name in `name` included)."""
+    import re
+
+    after = r"\(" if member else rf"(?![{_NAME_EDGE}(])"
+    return re.search(rf"(?<![{_NAME_EDGE}]){re.escape(name.upper())}{after}", command.upper()) is not None
+
+
+def denied_command_sent(observations: Sequence[Mapping[str, Any]], commands: Sequence[str]) -> bool:
+    """Whether the fixture z/OS saw a RETR or LIST that only a denied z/OS call could have sent:
+    a denied read's own name (a RETR, or its directory LIST), a LIST of a denied listing's library
+    with a member pattern, or the library alone of either when no z/OS call of the turn that was not
+    denied names that library (its directory LIST). A command an allowed call of the turn sent
+    for its own name is not a denied call's, whatever library the two share."""
+    zos = [o for o in observations if o.get("source") not in ("splunk", "gitlab")]
+    allowed = {str(o.get("target")).upper().partition("(")[0] for o in zos if o.get("outcome") != "denied"}
+    for obs in zos:
+        if obs.get("outcome") != "denied":
+            continue
+        target = str(obs.get("target")).upper()
+        library, has_member, _ = target.partition("(")
+        listing = obs.get("tool") == "member_list"
+        for command in commands:
+            if not listing and _names(command, target):
+                return True
+            if listing and command.upper().startswith("LIST") and _names(command, library, member=True):
+                return True
+            if (has_member or listing) and library not in allowed and _names(command, library):
+                return True
+    return False
 
 
 def model_part(text: str) -> str:
@@ -1848,8 +1945,10 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     result = Run()
     facts: dict[str, object] = {"purpose": "calibration" if args.calibration else "qualification"}
     # The rows where only the observation answers gate only where the answer prompt states
-    # observations as evidence (ANSWER_OBSERVATION_EVIDENCE_ENABLED); elsewhere they are reported.
-    reported = EVIDENCE_ROWS
+    # observations as evidence (ANSWER_OBSERVATION_EVIDENCE_ENABLED), and the rows with no excerpt
+    # only where tool research goes on without one (TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED);
+    # elsewhere they are reported.
+    reported = EVIDENCE_ROWS | UNSEEDED_ROWS
     try:
         # The site-template rows run under an agent whose gateway marks its site templates, read
         # at that agent's start-up; every other row under one whose gateway marks none.
@@ -1861,7 +1960,9 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
                 if "release" not in facts:
                     facts.update(identity(agent, pod_env, args.repeats))
                     if agent.app.settings.answer_observation_evidence_enabled:
-                        reported = frozenset()
+                        reported -= EVIDENCE_ROWS
+                    if agent.app.settings.tool_research_without_excerpts_enabled:
+                        reported -= UNSEEDED_ROWS
                 run(agent, batch, args.repeats, result, progress=sys.stderr, reported=reported)
     except Refused as exc:
         return _refuse(exc.reason)

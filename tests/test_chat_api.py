@@ -2300,6 +2300,64 @@ def test_tool_research_follows_a_read_and_states_every_call_in_the_ledger(search
     assert "LFAREA=(1M" not in caplog.text and "GDGBASE" not in caplog.text
 
 
+def _without_excerpts(tools, monkeypatch, on: bool) -> None:
+    """No first-round hit; the evidence key and TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED as `on`."""
+    tools.mock_search.return_hits = False
+    monkeypatch.setattr(app_mod.settings, "answer_observation_evidence_enabled", on)
+    monkeypatch.setattr(app_mod.settings, "tool_research_without_excerpts_enabled", on)
+
+
+def test_tool_research_without_excerpts_answers_from_what_it_read(tools, monkeypatch):
+    """ADR-0017 D1 as proposed 2026-12-16: with the keys on, a turn the manuals cannot seed reads
+    the member its question names at step 0, is planned, and the answer is written from step 0
+    and the loop's reads under the Live Evidence Protocol, with no excerpt and no citation; it
+    ends as an answer, not as the no-evidence text. With the keys off the same turn reads
+    nothing, makes no planning call and ends with today's text."""
+    from rosetta.agent.answer import SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION
+
+    _without_excerpts(tools, monkeypatch, True)
+    tools.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
+    text, final = _ask(tools, _ZOS_QUESTION, True, tool_research=True)
+    assert _retrs(tools) == ["RETR 'SYS1.PARMLIB(IEASYS00)'", "RETR 'BIG.DATA.SET'"]
+    assert len(tools.plans) == 1   # the fixture's two source calls are spent: the ceiling ends the loop
+    assert text.startswith(f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_read_line(2, 'BIG.DATA.SET')}\n"
+                           "The investigation ended early: the limit on live reads was reached.\n\n")
+    assert "Follow the recovery procedure" in text and text != "No manual excerpts carry IEASYS00."
+    prompt = _final_prompt(tools, True)
+    assert prompt[0].content.endswith(SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION)
+    assert "<retrieved-excerpt" not in prompt[-1].content and "GDGBASE=1" in prompt[-1].content
+    assert (final["hits"], final["citations"]) == ([], [])
+    assert final["verification_state"] != "insufficient_evidence"
+    assert final["tool_research"] == {"stop_reason": "source_call_limit", "steps": 1, "source_calls": 2, "searches": 0}
+
+    _without_excerpts(tools, monkeypatch, False)
+    tools.plans.clear()
+    text, final = _ask(tools, _ZOS_QUESTION, True, tool_research=True)
+    assert tools.plans == [] and len(_retrs(tools)) == 2
+    assert text == "No manual excerpts carry IEASYS00."
+    assert final["verification_state"] == "insufficient_evidence" and "tool_research" not in final
+
+
+def test_tool_research_without_excerpts_and_nothing_read_ends_with_todays_terminal(tools, monkeypatch):
+    """A turn that ends with neither an excerpt nor an observation that brought text keeps the
+    no-evidence terminal byte for byte: the member the question names is read at step 0 and is
+    not found, the planner is asked and ends, and the text and final fields are those of the
+    same turn with the keys off, which reads nothing and plans nothing."""
+    question = "What does GONE.DATA(MEMBER) set?"
+    _without_excerpts(tools, monkeypatch, True)
+    tools.plan('{"done": true}')
+    on = _ask(tools, question, True, tool_research=True)
+    assert len(tools.plans) == 1 and _retrs(tools) == ["RETR 'GONE.DATA(MEMBER)'"]
+    _without_excerpts(tools, monkeypatch, False)
+    tools.plans.clear()
+    off = _ask(tools, question, True, tool_research=True)
+    assert tools.plans == [] and _retrs(tools) == ["RETR 'GONE.DATA(MEMBER)'"]
+    assert off[0] == "No supporting manual excerpts were found for this question." and off[1]["verification_state"] == "insufficient_evidence"
+    # The text and every field are the keys-off ones; the read made adds only the marker every
+    # turn that read a source carries (it stays out of the feedback store).
+    assert on[0] == off[0] and {**off[1], "feedback_suppressed": True} == on[1]
+
+
 def test_tool_research_reads_a_model_named_target_when_the_user_named_none(tools):
     tools.plan(_tool_ask(_MEMBER), '{"done": true}')
     text, final = _ask(tools, "What is IEA500I?", True, tool_research=True)

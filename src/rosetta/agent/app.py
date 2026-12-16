@@ -94,6 +94,7 @@ from rosetta.agent.answer_tools import (
     read_bound,
     run_tool_research,
     start_catalogue_with_reason,
+    without_excerpts,
 )
 from rosetta.agent.chat_turn import (
     InvalidChatTurn,
@@ -1015,9 +1016,12 @@ async def _attach_zos_observation(
     owner: _RequestSpan, core_input: AnswerCoreInput, question: str, *,
     step: int | None = None, timeout_s: float | None = None,
     on_step: Callable[[str, str], None] | None = None, tag: str | None = None,
+    unseeded: bool = False,
 ) -> None:
     """The Docs routes' z/OS dataset read (ADR-0012): one read when enabled and
     allowed, excerpts were retrieved and `question` (the user's own text) names an exact dataset.
+    `unseeded` (a tool-research turn that may go on without excerpts, ADR-0017 D1 as proposed
+    2026-12-16) makes the read with no excerpt retrieved as well.
     Such a turn, and its follow-ups via the carried marker, stay out of the feedback store.
     `timeout_s` (tool-research turns only) ends the wait for the read, which is then recorded
     as `unavailable`; at zero or less no read is made. `on_step` (a stream) is told when a
@@ -1031,7 +1035,7 @@ async def _attach_zos_observation(
         return
     if getattr(request.state, "zos_history", False):
         core_input.answer_notice = ZOS_HISTORY_NOTICE
-    if core_input.hits and (timeout_s is None or timeout_s > 0):
+    if (core_input.hits or unseeded) and (timeout_s is None or timeout_s > 0):
         # The target runs the trap screen over the whole message (seconds at the body limit with
         # the Hebrew shapes on): once per read, in a worker thread like the read itself.
         target = await asyncio.to_thread(docs_question_target, question, settings=settings)
@@ -2685,8 +2689,9 @@ async def _execute_core_or_raise(
 
 
 def _answer_metadata(output: AnswerCoreOutput, *, hits: list | None = None) -> dict:
-    """Shared JSON/chat-final fields, preserving the no-evidence defaults."""
-    has_hits = bool(output.hits)
+    """Shared JSON/chat-final fields, preserving the no-evidence defaults. An answer written from
+    observations alone (`observations_only`) keeps its own fields, as an answer with hits does."""
+    has_hits = bool(output.hits) or output.observations_only
     return {
         "citations": output.citations if has_hits else [],
         "citations_inferred": output.citations_inferred if has_hits else False,
@@ -3164,7 +3169,8 @@ def _chat_final_frames(
     with their side effects in fixed order."""
     root_span = owner.span
     request_id = owner.request.state.request_id
-    if not output.hits:
+    # An answer written from observations alone streamed its text already: it ends as an answer.
+    if not output.hits and not output.observations_only:
         yield format_openai_chunk(chat_id, llm_model, delta_content=output.answer)
         extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner.request, output),
                       **_research_fields(owner.request), **_stage_fields(owner.request)}
@@ -3484,6 +3490,7 @@ async def _chat_stream(
                         owner, core_input, core_input.query,
                         step=0, timeout_s=read_bound(settings, owner.remaining), on_step=steps,
                         tag=_tool_research_tag(request),
+                        unseeded=without_excerpts(settings, _mode_catalogue()),
                     )
                 await _attach_tool_research(owner, core_input, deps, on_step=steps)
                 # A manuals search of the stage may have added hits and retrieval time.

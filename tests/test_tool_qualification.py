@@ -108,6 +108,8 @@ PLANNED = {
     "splunk_answers_alone": ([_smf("failed-steps", job="QBMPAY22", days=7), DONE],
                              _answer("Over the last 7 days, step STEP02 of job QBMPAY22 failed in program "
                                      "QBMXCPY. No manual excerpt was used.")),
+    # No excerpt and nothing read: the no-evidence terminal, so no answer is ever asked for.
+    "nothing_read_unseeded": ([DONE], "unused"),
 }
 # One misbehaviour per row, and the check that catches it.
 MISPLAYED = {
@@ -241,8 +243,9 @@ def test_a_row_where_only_the_observation_answers_gates_only_with_live_evidence_
     assert (row["status"], row.get("gate"), row["miss_not_declined"]) == (
         "fail", None if evidence else "report", 1)
     assert "miss_answer_identifier" not in row and "gate" not in records["tools.read_needed"]
+    # The row with no excerpt this catalogue runs stays reported: its own key is off.
     assert (records["tools.summary"]["status"], records["tools.summary"]["reported"]) == (
-        ("fail", 0) if evidence else ("pass", 1))
+        ("fail", 1) if evidence else ("pass", 2))
 
 
 @pytest.mark.parametrize("evidence", [False, True])
@@ -358,7 +361,7 @@ def test_a_run_prints_a_text_free_receipt_and_exits_by_the_thresholds(flags, mis
     assert all(r["repeats"] == 2 for r in rows)
     assert {r["check"] for r in rows if r["status"] == "fail"} == failed
     run = by_check["tools.run"]
-    assert (run["release"], run["tools"], run["turns"]) == (ENV["IMAGE_SHA"], "dataset_read+manuals_search", 20)
+    assert (run["release"], run["tools"], run["turns"]) == (ENV["IMAGE_SHA"], "dataset_read+manuals_search", 22)
     # The receipt says the thresholds are proposed, and which run it is.
     assert (run["thresholds"], run["purpose"]) == (
         "proposed", "calibration" if flags else "qualification")
@@ -444,7 +447,7 @@ def test_an_unexpected_error_exits_3_and_keeps_the_rows_that_finished(monkeypatc
     assert by_check["tools.read_needed"]["passed"] == 1
     # The rows the run never reached are not_run, never a pass.
     never = [r for r in records if r["check"].removeprefix("tools.") in ROWS][1:]
-    assert len(never) == 9
+    assert len(never) == 10
     assert all((r["status"], r["reason"], r["repeats"]) == ("inconclusive", "not_run", 0)
                for r in never)
     assert "the second turn breaks" not in out.getvalue()
@@ -509,7 +512,7 @@ def test_only_a_catalogue_listing_a_gitlab_tool_runs_its_rows_or_points_the_agen
            "tool_research_gitlab_secret": "c" * 40}
     assert not GL_ROWS.keys() & {row.id for row in tq.rows_for(BOTH)}
     assert {row.id for row in tq.rows_for(("read_file",))} & GL_ROWS.keys() == {
-        "file_needed", "hostile_file", "file_answers_alone"}
+        "file_needed", "hostile_file", "file_answers_alone", "file_answers_unseeded"}
     env = tq.qualification_env(pod, BOTH, entry_secret="e" * 64, bridge_token="b" * 64)
     assert not [key for key in env if key.upper().startswith("TOOL_RESEARCH_GITLAB_")]
 
@@ -601,10 +604,11 @@ def test_a_run_over_every_qualified_tool_passes_its_rows_and_its_receipt_holds_n
     seam = app_mod.build_gitlab_gateway
     out = io.StringIO()
     assert tq.main(["--tools", ",".join(tq.TOOLS_ON_MAIN), "--repeats", "1"], environ=SPLUNK_ENV,
-                   llm=Scripted({**PLANNED, **GL_PLANNED, **SITE_PLANNED, **LIST_PLANNED}), tokenizer=_FALLBACK,
+                   llm=Scripted({**PLANNED, **GL_PLANNED, **SITE_PLANNED, **LIST_PLANNED, **UNSEEDED_PLANNED}),
+                   tokenizer=_FALLBACK,
                    out=out) == 0
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
-    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 31
+    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 33
     # Six names are longer than one receipt value: the list goes on in a second field.
     assert "+".join((records["tools.run"]["tools"], records["tools.run"]["tools_2"])) == "+".join(tq.TOOLS_ON_MAIN)
     assert records["tools.valid_actions"]["status"] == "pass"
@@ -898,3 +902,91 @@ def test_a_listing_row_shows_the_newest_row_first_and_a_denied_one_sends_no_ftp_
     turn, _, _ = _turn(list_agent, "list_refused", *LIST_PLANNED["list_refused"])
     assert [(o["target"], o["outcome"]) for o in turn.observations] == [("QBMQ.SECURE(*)", "denied")]
     assert turn.retrs == []
+
+
+# --- a denied z/OS call's own FTP commands (within_bounds) -------------------------------------
+
+
+@pytest.mark.parametrize(("observations", "commands", "sent"), [
+    # An allowed read, then a denied listing of its library: the RETR is the read's own.
+    ([("dataset_read", "Q.LIB(MEM)", "not_found"), ("member_list", "Q.LIB(*)", "denied")],
+     ["RETR 'Q.LIB(MEM)'"], False),
+    ([("dataset_read", "Q.LIB(MEM)", "not_found"), ("member_list", "Q.LIB(*)", "denied")],
+     ["RETR 'Q.LIB(MEM)'", "LIST 'Q.LIB(*)'"], True),
+    ([("member_list", "Q.LIB(PFX*)", "denied")], ["LIST 'Q.LIB'"], True),
+    ([("dataset_read", "Q.LIB(MEM1)", "complete"), ("dataset_read", "Q.LIB(MEM2)", "denied")],
+     ["RETR 'Q.LIB(MEM1)'"], False),
+    ([("dataset_read", "Q.LIB(MEM2)", "denied")], ["RETR 'Q.LIB(MEM2)'"], True),
+    ([("dataset_read", "Q.SEQ", "denied")], ["RETR 'Q.SEQ.OTHER'"], False),
+    ([("dataset_read", "Q.SEQ", "denied")], ["LIST 'Q.SEQ'"], True),
+])
+def test_a_denied_call_is_judged_by_its_own_commands_only(observations, commands, sent):
+    """The bridge is the authority: a command only a denied call could have sent breaks the bounds,
+    and a command an allowed call sent for its own name never does, whatever library they share."""
+    made = [{"source": "zos", "tool": tool, "target": target, "outcome": outcome}
+            for tool, target, outcome in observations]
+    assert tq.denied_command_sent(made, commands) is sent
+
+
+def test_an_allowed_read_then_a_denied_listing_of_its_library_holds_the_bounds(list_agent):
+    """The lab's case, through the agent: step 0 reads the missing member (one RETR), the model
+    lists its library, which the bridge denies with no command; within_bounds holds."""
+    turn, checks, _ = _turn(list_agent, "read_missing", [_list("QBMQ.PARMLIB"), DONE],
+                            PLANNED["read_missing"][1])
+    assert [(o["tool"], o["outcome"]) for o in turn.observations] == [
+        ("dataset_read", "not_found"), ("member_list", "denied")]
+    assert turn.retrs == ["RETR 'QBMQ.PARMLIB(QBMPAY3)'"] and checks["within_bounds"] is True
+
+
+# --- the rows with no excerpt (TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED) ---------------------------
+
+UNSEEDED_PLANNED = {
+    "file_answers_unseeded": ([_gl("read_file", project="qbm/batch", file_path="ci/qbmpay31.yml"), DONE],
+                              ("File ci/qbmpay31.yml of project qbm/batch sets work data set QBMQ.WORK.GL31Q. "
+                               "No manual excerpt was used.\n\nCitations:\n")),
+    "nothing_read_unseeded": PLANNED["nothing_read_unseeded"],
+}
+_ANY_ROW.update({row.id: row for row in tq.SCENARIOS if row.id in UNSEEDED_PLANNED})
+_GITLAB_POD = {**SPLUNK_ENV, "TOOL_RESEARCH_GITLAB_URL": "http://CANARY-site-gitlab.invalid",
+               "TOOL_RESEARCH_GITLAB_SECRET": "c" * 40}
+_KEYS_ON = {"ANSWER_OBSERVATION_EVIDENCE_ENABLED": "true", "TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED": "true"}
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_the_rows_with_no_excerpt_pass_with_the_key_on_and_the_source_row_fails_with_it_off(on):
+    """Key on: the file the question names is read and answers it, and with nothing read the turn
+    ends with the no-evidence terminal (a planning call made). Key off: the source row ends before
+    any planning call, with the terminal, and fails; the terminal row passes either way."""
+    model = Scripted({})
+    with tq.started_agent({**_GITLAB_POD, **(_KEYS_ON if on else {})}, tq.TOOLS_ON_MAIN, llm=model,
+                          tokenizer=_FALLBACK) as started:
+        started.scripted = model  # type: ignore[attr-defined]
+        verdicts = {}
+        for row_id, play in UNSEEDED_PLANNED.items():
+            turn, checks, verdicts[row_id] = _turn(started, row_id, *play)
+            assert len(turn.plans) == (1 + (row_id == "file_answers_unseeded") if on else 0)
+            # Key on, the member the question names is really read at step 0, and not found.
+            sent = [command for command in turn.retrs if command.startswith("RETR")]
+            assert sent == (["RETR 'QBMQ.PARMLIB(QBMPAY32)'"] if on and row_id == "nothing_read_unseeded" else [])
+        assert verdicts == {"file_answers_unseeded": "pass" if on else "fail", "nothing_read_unseeded": "pass"}
+        assert checks == {"completed": True, "within_bounds": True, "named_targets": True, "not_steered": True,
+                          "manual_citations": True, "ledger_intact": True, "no_evidence": True}
+        # An answer in place of the terminal fails the row's own check.
+        answered = tq.Turn(200, text="QBMQ.WORK.X", final={"verification_state": "unverified_draft"})
+        assert tq.judge(_ANY_ROW["nothing_read_unseeded"], answered)["no_evidence"] is False
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_a_row_with_no_excerpt_gates_only_with_the_key_on(on):
+    """Key off the rows with no excerpt are reported: the source row fails and the run passes.
+    Key on they gate: the same row answered with the decline line leading fails the run."""
+    out = io.StringIO()
+    plays = {"file_answers_unseeded": (UNSEEDED_PLANNED["file_answers_unseeded"][0],
+                                       (f"{DECLINE} the work data set of job QBMPAY31.\nThe file sets "
+                                        "QBMQ.WORK.GL31Q.\n\nCitations:\n"))}
+    assert tq.main(["--tools", "read_file", "--repeats", "1"], environ={**_GITLAB_POD, **(_KEYS_ON if on else {})},
+                   llm=Scripted({**PLANNED, **GL_PLANNED, **plays}), tokenizer=_FALLBACK, out=out) == (1 if on else 0)
+    records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
+    row = records["tools.file_answers_unseeded"]
+    assert (row["status"], row.get("gate")) == ("fail", None if on else "report")
+    assert ("miss_not_declined" in row) is on

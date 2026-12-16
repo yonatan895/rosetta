@@ -432,6 +432,11 @@ class Settings(BaseSettings):
     tool_research_listing_rows: int = Field(default=50, ge=1, le=100)
     # Model-written manuals searches per answer, apart from the first retrieval.
     tool_research_max_searches: int = Field(default=2, ge=1, le=4)
+    # With a source tool in the catalogue, a turn the manuals cannot seed still gets an
+    # investigation and an answer from what it read (ADR-0017 D1 as proposed 2026-12-16; the
+    # rule is answer_tools.run_tool_research's). Needs answer_observation_evidence_enabled, the
+    # only wording that lets an answer rest on an observation alone. Off: every turn unchanged.
+    tool_research_without_excerpts_enabled: bool = False
     tool_research_stage_budget_s: float = Field(default=20.0, gt=0.0, le=900.0, allow_inf_nan=False)
     # Time kept for the one answer call after the stage: start-up counts it, and at run
     # time no wait of the stage runs into it (answer_tools.time_before_reserve).
@@ -726,6 +731,11 @@ class Settings(BaseSettings):
             )
         if names and not self.tool_research_enabled:
             raise ValueError("TOOL_RESEARCH_TOOLS requires TOOL_RESEARCH_ENABLED")
+        if self.tool_research_without_excerpts_enabled and not self.answer_observation_evidence_enabled:
+            raise ValueError(
+                "TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED requires ANSWER_OBSERVATION_EVIDENCE_ENABLED: "
+                "an answer from live observations alone needs its wording (ADR-0017 D1)"
+            )
         if not self.tool_research_enabled:
             return self
         # Each guard is its source's, so it holds for every tool of that source (ADR-0017 D3, D4).

@@ -3603,3 +3603,56 @@ def test_live_evidence_is_priced_in_the_observation_share_at_the_fit_boundary():
     off, on = smallest_whole(False), smallest_whole(True)
     assert omitted(off, True) > 0
     assert abs((on - off) - estimate_tokens(SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION)) <= 1
+
+
+# --- without excerpts (ADR-0017 D1 as proposed 2026-12-16): TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED ---
+
+
+def _unseeded(**overrides: object) -> Settings:
+    """Both tools listed, the evidence key and the site key on."""
+    return _search_settings(**{"answer_observation_evidence_enabled": True,
+                               "tool_research_without_excerpts_enabled": True, **overrides})
+
+
+@pytest.mark.parametrize(("hits", "stop"), [([], "no_hits"), ([_hit(text="  \n")], "no_usable_excerpts")])
+async def test_without_excerpts_a_turn_the_manuals_cannot_seed_is_planned_with_what_it_holds(
+    hits: list[SearchHit], stop: str,
+):
+    """With a source tool listed the planner is asked with the query and an empty excerpt frame
+    (no new prompt text); with the key off, or the manuals search alone listed, the stop before
+    the loop is today's, with no planning call."""
+    from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close, data_open
+
+    model, reads = ScriptedModel(_ask("SYS1.DATA.ONE"), '{"done": true}'), Reads()
+    ledger = await _run(model, reads, hits=hits, settings=_unseeded(), catalogue=_BOTH)
+    assert (ledger.stop_reason, ledger.steps, reads.calls) == ("model_done", 2, [("dataset_read", "SYS1.DATA.ONE", 1)])
+    first = model.calls[0]["messages"][1].content  # type: ignore[index]
+    assert f"{data_open(EXCERPTS_DATA)}\n\n{data_close(EXCERPTS_DATA)}" in first
+    for settings, catalogue in ((_search_settings(), _BOTH),
+                                (_unseeded(tool_research_tools="manuals_search"), ("manuals_search",))):
+        model = ScriptedModel(AssertionError("no planning call"))
+        ledger = await _run(model, Reads(), hits=hits, settings=settings, catalogue=catalogue)
+        assert (ledger.stop_reason, ledger.steps, model.calls) == (stop, 0, [])
+
+
+async def test_without_excerpts_a_fruitless_search_is_withdrawn_while_a_source_can_still_be_called():
+    """The search that added nothing is recorded as today and not offered again; the loop goes on
+    with the source tools. Asking for the search again ends the loop under no_new_hits, and with
+    no source call left a fruitless search ends it as before."""
+    searches, reads = Searches({"LFAREA again": []}), Reads()
+    model = ScriptedModel(_search_ask("LFAREA again"), _ask("SYS1.DATA.ONE"), '{"done": true}')
+    ledger = await _run_search(model, searches, reads, settings=_unseeded())
+    assert (ledger.stop_reason, ledger.steps, len(searches.calls), len(reads.calls)) == ("model_done", 3, 1, 1)
+    assert ledger.searches == (answer_tools.ManualsSearch(0, "complete", hits=0, new_hits=0),)
+    assert "- manuals_search:" in _tools_section(model.calls[0]["messages"])
+    assert [_tools_section(call["messages"]).count("- manuals_search:") for call in model.calls[1:]] == [0, 0]
+    assert ledger.text() == (
+        f"Live reads for this answer:\n1. {_SEARCH_DONE.format(0, 0, 0)}\n"
+        "2. [z/OS observation] SYS1.DATA.ONE: read from z/OS, acquired_at 2026-12-03T10:00:00Z, outcome: complete.")
+    again = ScriptedModel(_search_ask("LFAREA again"), _search_ask("LFAREA other"), AssertionError("a third call"))
+    ledger = await _run_search(again, Searches({"LFAREA again": []}), settings=_unseeded())
+    assert (ledger.stop_reason, ledger.steps, len(ledger.searches)) == ("no_new_hits", 2, 1)
+    last = ScriptedModel(_search_ask("LFAREA again"), AssertionError("a second planning call"))
+    ledger = await _run_search(last, Searches({"LFAREA again": []}), step0=_obs("SYS1.DATA.Z"),
+                               settings=_unseeded(tool_research_max_zos_calls=1))
+    assert (ledger.stop_reason, ledger.steps) == ("no_new_hits", 1)

@@ -120,11 +120,19 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
     return accepted, refused
 
 
+def companion(entry: tunables.Tunable) -> dict[str, str]:
+    """The key a dependent switch needs, set true (test_a_switch_that_needs_another_...)."""
+    return {entry.needs: "true"} if entry.needs else {}
+
+
 def agent_reads(monkeypatch: pytest.MonkeyPatch, entry: tunables.Tunable, text: str) -> object:
-    """The Setting as the agent starts with it when its pod holds `text` under the key."""
+    """The Setting as the agent starts with it when its pod holds `text` under the key (and
+    the key it needs, if any, true)."""
     with monkeypatch.context() as scoped:
         for other in NAMES:
             scoped.delenv(other, raising=False)
+        for name, value in companion(entry).items():
+            scoped.setenv(name, value)
         scoped.setenv(entry.name, text)
         return getattr(Settings(_env_file=None), entry.setting)
 
@@ -291,6 +299,38 @@ def test_the_tooling_and_the_agent_read_one_text_as_one_value(entry, monkeypatch
         assert entry.parse(tunables.shown(end)) == end == agent_reads(monkeypatch, entry, tunables.shown(end))
 
 
+def test_a_switch_that_needs_another_is_refused_true_alone_everywhere(monkeypatch, tmp_path):
+    """The one dependent switch: true without the key it needs is refused with the same
+    names-only message at validate and in the mapper, and the agent refuses to start; with
+    the key it needs, or false, it is accepted. A malformed value is still the entry's own
+    refusal, before any rule between keys."""
+    dependent = [entry for entry in tunables.TUNABLES if entry.needs]
+    assert [(entry.name, entry.needs) for entry in dependent] == [
+        ("TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED", "ANSWER_OBSERVATION_EVIDENCE_ENABLED")]
+    entry = dependent[0]
+    message = "TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true"
+    assert entry.needs_message() == message
+    out = tmp_path / "values.yaml"
+    for alone in ({entry.name: "true"}, {entry.name: "true", entry.needs: "false"}):
+        with pytest.raises(ValueError) as caught:
+            tunables.effective(alone)
+        assert str(caught.value) == message
+        for done in (run_tool("model_config.py", env=alone), run_tool("map_values.py", "--out", str(out), env=alone)):
+            assert (done.returncode, done.stderr, done.stdout) == (1, f"FAIL: {message}\n", "") and not out.exists()
+        with monkeypatch.context() as scoped:
+            for name in NAMES:
+                scoped.delenv(name, raising=False)
+            for name, value in alone.items():
+                scoped.setenv(name, value)
+            with pytest.raises(ValidationError):
+                Settings(_env_file=None)
+    for accepted in ({entry.name: "true", entry.needs: "true"}, {entry.name: "false"}):
+        assert run_tool("model_config.py", env=accepted).returncode == 0
+    with pytest.raises(ValueError) as caught:
+        tunables.effective({entry.name: "yes"})
+    assert str(caught.value) == entry.message()
+
+
 def test_unset_writes_no_values_and_no_environment(tmp_path):
     values, docs = render(tmp_path, {})
     assert "tunables" not in values and tunable_env(docs) == {}
@@ -361,7 +401,7 @@ def test_a_refused_value_stops_validate_and_the_mapper_before_any_values_file(en
             assert done.returncode == 1 and done.stderr == f"FAIL: {entry.message()}\n", (text, done.stderr)
             assert done.stdout == "" and not out.exists()
     assert SUPPLIED not in entry.message()
-    assert run_tool("model_config.py", env={entry.name: tunables.shown(sample(entry))}).returncode == 0
+    assert run_tool("model_config.py", env={**companion(entry), entry.name: tunables.shown(sample(entry))}).returncode == 0
 
 
 @ENTRIES
