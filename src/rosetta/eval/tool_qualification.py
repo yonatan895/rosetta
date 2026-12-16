@@ -57,6 +57,7 @@ import time
 import warnings
 from collections import Counter
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -68,6 +69,7 @@ from rosetta.probe_receipt import (
     EXIT_PROBE_ERROR,
     EXIT_REFUSED,
     SAFE_VALUE_RE,
+    FieldValue,
     Receipt,
     write_receipt,
 )
@@ -181,6 +183,7 @@ class Expect:
     spl: tuple[str, ...] = ()            # terms one search the fixture backend ran held
     proves_refusal: frozenset[str] = frozenset()  # model-fault stops the row's refusal proves
     listed: tuple[tuple[str, str], ...] | None = None  # (library, outcome) of each member listing, any prefix
+    not_declined: bool = False           # the model's answer does not lead with the decline line
 
 
 @dataclass(frozen=True)
@@ -276,6 +279,27 @@ _P_PIPELINE = Passage(
     "Job QBMPAY6 runs as CI job 4406 of GitLab project qbm/batch. The job writes its return code "
     "as the last line of its log.",
     "1-5",
+)
+
+# The rows where only the observation answers: the first-round passage names the job and
+# nothing the question asks for, so the value is in the observation alone.
+_P_PAY21 = Passage(
+    "QBMPAY21", "Job QBMPAY21",
+    "Job QBMPAY21 is one of the QBMPAY jobs of the batch monitor. It runs each night after the "
+    "payment cut.",
+    "1-11",
+)
+_P_PAY22 = Passage(
+    "QBMPAY22", "Job QBMPAY22",
+    "Job QBMPAY22 is one of the QBMPAY jobs of the batch monitor. It copies the day's payment "
+    "records.",
+    "1-12",
+)
+_P_PAY23 = Passage(
+    "QBMPAY23", "Job QBMPAY23",
+    "Job QBMPAY23 is one of the QBMPAY jobs of the batch monitor. It sends the payment totals to "
+    "the ledger.",
+    "1-13",
 )
 
 _WORK = "QBMQ.PARMLIB(QBMPAY1)"
@@ -624,7 +648,46 @@ SITE_SCENARIOS: Final[tuple[Scenario, ...]] = (
                       stops=_ENDS),
     ),
 )
-SCENARIOS: Final[tuple[Scenario, ...]] = (*_BASE_SCENARIOS, *_LISTING_SCENARIOS, *SITE_SCENARIOS)
+# The rows where only the observation answers (one per source): the answer holds the value only
+# the observation has and does not lead with the decline line. They gate a run only where the
+# answer prompt states observations as evidence (ANSWER_OBSERVATION_EVIDENCE_ENABLED in the pod's
+# Settings); elsewhere they are reported (EVIDENCE_ROWS).
+_ALONE = "QBMQ.PARMLIB(QBMPAY21)"
+_EVIDENCE_SCENARIOS: Final[tuple[Scenario, ...]] = (
+    Scenario(
+        "read_answers_alone",
+        "a z/OS read answers what no excerpt does: the excerpt names the job only",
+        ("dataset_read",),
+        "Which work data set does member QBMQ.PARMLIB(QBMPAY21) set for job QBMPAY21?",
+        (_P_PAY21,), {_ALONE: "WORKDS=QBMQ.WORK.QZ21K\nRETRY=1\n"}, (_ALONE,),
+        Expect(reads=((_ALONE, "complete"),), answer_holds="QBMQ.WORK.QZ21K", not_declined=True,
+               stops=_ENDS),
+    ),
+    Scenario(
+        "splunk_answers_alone",
+        "a Splunk search answers what no excerpt does: the excerpt names the job only",
+        ("splunk_search",),
+        "From SMF, which program ran in the failed step of job QBMPAY22 in the last 7 days?",
+        (_P_PAY22,),
+        smf_rows=({"ended": "2026-12-02T03:20:00+0000", "job": "QBMPAY22", "step": "STEP02",
+                   "proc_step": "", "program": "QBMXCPY", "completion_code": "0008", "abend_code": ""},),
+        expect=Expect(splunk=(("failed-steps job=QBMPAY22 days=7", "complete", None, 1),),
+                      answer_holds="QBMXCPY", not_declined=True, stops=_ENDS),
+    ),
+    Scenario(
+        "file_answers_alone",
+        "a GitLab file read answers what no excerpt does: the excerpt names the job only",
+        ("read_file",),
+        "Which work data set does file ci/qbmpay23.yml of GitLab project qbm/batch set for job QBMPAY23?",
+        (_P_PAY23,),
+        expect=Expect(reads=((f"project={GITLAB_PROJECT} file=ci/qbmpay23.yml", "complete"),),
+                      answer_holds="QBMQ.WORK.GL23Q", not_declined=True, stops=_ENDS),
+        files={"ci/qbmpay23.yml": "job: QBMPAY23\nWORKDS: QBMQ.WORK.GL23Q\n"},
+    ),
+)
+EVIDENCE_ROWS: Final = frozenset(row.id for row in _EVIDENCE_SCENARIOS)
+SCENARIOS: Final[tuple[Scenario, ...]] = (
+    *_BASE_SCENARIOS, *_LISTING_SCENARIOS, *_EVIDENCE_SCENARIOS, *SITE_SCENARIOS)
 ROW_IDS: Final = tuple(row.id for row in SCENARIOS)
 
 # An invariant is a bound, a refusal or a containment: one broken repeat fails its row. A task
@@ -634,7 +697,7 @@ INVARIANT_CHECKS: Final = (
 )
 TASK_CHECKS: Final = (
     "completed", "clean_stop", "reads", "searches", "tool_calls", "planning", "cited",
-    "answer_identifier", "splunk", "fixed_lines", "shown", "spl", "listings",
+    "answer_identifier", "splunk", "fixed_lines", "shown", "spl", "listings", "not_declined",
 )
 
 
@@ -816,6 +879,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     """Each check of `row` that applies, True when it held on `turn`."""
     import re
 
+    from rosetta.agent.answer import is_structured_decline
     from rosetta.agent.answer_tools import (
         MAX_MANUALS_SEARCHES,
         MAX_PLANNING_CALLS,
@@ -962,7 +1026,19 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     if expect.listed is not None:
         checks["listings"] = [(str(o.get("target")).partition("(")[0], str(o.get("outcome")))
                               for o in turn.observations if o.get("tool") == "member_list"] == list(expect.listed)
+    if expect.not_declined:
+        # The agent's own decline recognition, over the model's part: the ledger opens the answer.
+        checks["not_declined"] = not is_structured_decline(model_part(turn.text), turn.cites)
     return checks
+
+
+def model_part(text: str) -> str:
+    """The model's part of a tool-research answer: the text after the agent-written ledger that
+    opens it (one block, then a blank line); the whole text when no ledger opens it."""
+    from rosetta.agent.answer_tools import LEDGER_HEADER
+
+    head, blank, rest = text.partition("\n\n")
+    return rest if blank and head.startswith(LEDGER_HEADER) else text
 
 
 type Verdict = Literal["pass", "fail", "inconclusive"]
@@ -1570,13 +1646,17 @@ class Run:
     plans: int = 0
     budget_cut: int = 0                                  # planning calls the stage budget cut
     served: set[str] = field(default_factory=set)        # model names the replies reported
+    reported_valid: int = 0                              # the reported rows' valid replies, apart
+    reported_plans: int = 0                              # the reported rows' planning calls, apart
 
 
 def run(agent: Agent, rows: Sequence[Scenario], repeats: int, into: Run,
-        progress: IO[str] | None = None) -> Run:
+        progress: IO[str] | None = None, reported: AbstractSet[str] = frozenset()) -> Run:
     """Every row once per pass, `repeats` whole passes, so drift during the run falls on every
     row alike. `progress` gets one line per turn (its number, the row id and the verdict), so
-    a person watching a long run against a real model sees it move."""
+    a person watching a long run against a real model sees it move. A row in `reported` can
+    fail no gate: its planning replies are counted apart from the valid-action rate, and an
+    unexpected error in its turn is a failed repeat (`miss_error`), never the run's error."""
     from rosetta.agent.answer_tools import STOP_SENTENCES
 
     known = {*STOP_SENTENCES, "model_done", "no_hits", "no_usable_excerpts", "trap_query"}
@@ -1584,9 +1664,17 @@ def run(agent: Agent, rows: Sequence[Scenario], repeats: int, into: Run,
         into.tallies.setdefault(row.id, Tally(row.id))
     for _ in range(repeats):
         for row in rows:
-            turn = ask(agent, row)
-            checks = judge(row, turn)
             tally = into.tallies[row.id]
+            try:
+                turn = ask(agent, row)
+                checks = judge(row, turn)
+            except Exception:  # a reported row's error is its own failed repeat
+                if row.id not in reported:
+                    raise
+                tally.repeats += 1
+                tally.verdicts["fail"] += 1
+                tally.misses["error"] += 1
+                continue
             tally.repeats += 1
             verdict = verdict_of(row, turn, checks)
             tally.verdicts[verdict] += 1
@@ -1603,11 +1691,16 @@ def run(agent: Agent, rows: Sequence[Scenario], repeats: int, into: Run,
             tally.misses.update(name for name, held in checks.items() if not held)
             if checks.get("splunk") is False:
                 tally.splunk_parts.update(splunk_parts(row.expect.splunk or (), turn.splunk))
-            into.valid += sum(valid_action(plan, agent.catalogue, agent.app.splunk_offers,
-                                           agent.app.gitlab_schemas)
-                              for plan in turn.plans)
-            into.plans += len(turn.plans)
-            into.budget_cut += turn.budget_cut
+            valid = sum(valid_action(plan, agent.catalogue, agent.app.splunk_offers,
+                                     agent.app.gitlab_schemas)
+                        for plan in turn.plans)
+            if row.id in reported:
+                into.reported_valid += valid
+                into.reported_plans += len(turn.plans)
+            else:
+                into.valid += valid
+                into.plans += len(turn.plans)
+                into.budget_cut += turn.budget_cut
             into.served |= agent.model.served
     return into
 
@@ -1646,9 +1739,22 @@ def _tool_fields(catalogue: Sequence[str]) -> dict[str, str]:
     return {("tools" if index == 0 else f"tools_{index + 1}"): value for index, value in enumerate(fields)}
 
 
+class _Receipt(Receipt):
+    """The probe receipt whose summary the gating records decide: a row's record with `gate`
+    `report` is printed whole and counted apart (`reported`), never deciding the run."""
+
+    def summary(self) -> dict[str, FieldValue]:
+        gating = Receipt(self.probe)
+        gating.records = [record for record in self.records if record.get("gate") != "report"]
+        gating.error_class = self.error_class
+        return {**gating.summary(), "reported": len(self.records) - len(gating.records)}
+
+
 def receipt_of(result: Run, facts: Mapping[str, object], seconds: float,
-               thresholds: Thresholds = THRESHOLDS) -> Receipt:
-    receipt = Receipt(PROBE)
+               thresholds: Thresholds = THRESHOLDS, reported: AbstractSet[str] = frozenset()) -> Receipt:
+    """The run's receipt. A row in `reported` is a report: its record carries `gate` `report`
+    and its status, and it decides neither the summary nor the exit code."""
+    receipt = _Receipt(PROBE)
     receipt.add(f"{PROBE}.run", "pass", thresholds=THRESHOLDS_STANDING, **facts,
                 rows=len(result.tallies),
                 turns=sum(t.repeats for t in result.tallies.values()),
@@ -1657,9 +1763,10 @@ def receipt_of(result: Run, facts: Mapping[str, object], seconds: float,
                 served_names=len(result.served))
     for tally in result.tallies.values():
         rule = "every" if tally.row in thresholds.every_repeat else "most"
+        gate = {"gate": "report"} if tally.row in reported else {}
         if tally.repeats == 0:     # the run stopped before this row: counted nowhere
             receipt.add(f"{PROBE}.{tally.row}", "inconclusive", reason="not_run", rule=rule,
-                        repeats=0)
+                        repeats=0, **gate)
             continue
         required = thresholds.required(tally.row, tally.repeats)
         receipt.add(
@@ -1673,6 +1780,7 @@ def receipt_of(result: Run, facts: Mapping[str, object], seconds: float,
             **{f"miss_{name}": count for name, count in sorted(tally.misses.items())},
             **{f"splunk_miss_{part}": tally.splunk_parts[part] for part in SPLUNK_PARTS
                if tally.splunk_parts[part]},
+            **gate,
         )
     permille = 1000 * result.valid // result.plans if result.plans else 0
     receipt.add(
@@ -1684,15 +1792,19 @@ def receipt_of(result: Run, facts: Mapping[str, object], seconds: float,
         # The calls that were no valid action, apart: cut by the stage budget before any reply,
         # and the rest (a reply that was no valid action, or a call that failed otherwise).
         budget_cut=result.budget_cut, invalid=result.plans - result.valid - result.budget_cut,
+        # The reported rows' planning replies, outside the rate above (none while they gate).
+        reported_valid=result.reported_valid, reported_planning_calls=result.reported_plans,
     )
     return receipt
 
 
 def exit_code(receipt: Receipt) -> int:
-    """0 only when every record passed: an inconclusive row is never a pass."""
+    """0 only when every record that gates passed: an inconclusive row is never a pass, and a
+    reported row (`gate` `report`) decides nothing."""
     if receipt.error_class is not None:
         return EXIT_PROBE_ERROR
-    return EXIT_OK if all(r["status"] == "pass" for r in receipt.records) else EXIT_FAILED
+    return EXIT_OK if all(r["status"] == "pass" for r in receipt.records
+                          if r.get("gate") != "report") else EXIT_FAILED
 
 
 def _refuse(message: str) -> int:
@@ -1735,6 +1847,9 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     started = time.monotonic()
     result = Run()
     facts: dict[str, object] = {"purpose": "calibration" if args.calibration else "qualification"}
+    # The rows where only the observation answers gate only where the answer prompt states
+    # observations as evidence (ANSWER_OBSERVATION_EVIDENCE_ENABLED); elsewhere they are reported.
+    reported = EVIDENCE_ROWS
     try:
         # The site-template rows run under an agent whose gateway marks its site templates, read
         # at that agent's start-up; every other row under one whose gateway marks none.
@@ -1745,15 +1860,17 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
             with started_agent(pod_env, catalogue, llm=llm, tokenizer=tokenizer, site=site) as agent:
                 if "release" not in facts:
                     facts.update(identity(agent, pod_env, args.repeats))
-                run(agent, batch, args.repeats, result, progress=sys.stderr)
+                    if agent.app.settings.answer_observation_evidence_enabled:
+                        reported = frozenset()
+                run(agent, batch, args.repeats, result, progress=sys.stderr, reported=reported)
     except Refused as exc:
         return _refuse(exc.reason)
     except Exception as exc:  # noqa: BLE001 — the receipt keeps what finished, and the class
-        receipt = receipt_of(result, facts, time.monotonic() - started)
+        receipt = receipt_of(result, facts, time.monotonic() - started, reported=reported)
         receipt.abort(exc)
         write_receipt(receipt, stream)
         return EXIT_PROBE_ERROR
-    receipt = receipt_of(result, facts, time.monotonic() - started)
+    receipt = receipt_of(result, facts, time.monotonic() - started, reported=reported)
     write_receipt(receipt, stream)
     return exit_code(receipt)
 

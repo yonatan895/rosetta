@@ -634,6 +634,15 @@
      has no label for counts under `live`. One z/OS read keeps its earlier
      text; the other strings are proposed text, pending the maintainer. The
      fixed part for an answer that rests on observations only is not built.
+     *Proposed, pending the maintainer (2026-12-16):* with the site key
+     `ANSWER_OBSERVATION_EVIDENCE_ENABLED` on (off by default), an observation
+     in the answer prompt is supplied evidence beside the excerpts: the
+     system prompt's Live Evidence Protocol, the instruction line and the
+     closing line say so, and the decline line is for a question neither
+     answers ([agent.md](../agent.md#live-evidence)). Citations stay manual
+     citations only and `verification_state` keeps its rule, so an
+     observation-only answer is `unverified_draft`; the fixed status part
+     saying it uses live observations only (G7) is still not built.
    *Alternatives considered:* a fifth state for observation-grounded
    answers (the state is a wire, Pipe and metric contract owned by
    [agent.md](../agent.md#answer-contract), so a new value is its own

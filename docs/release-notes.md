@@ -1454,4 +1454,17 @@ start. The GitLab gateway's own limits for the agent (4 calls in flight, 120 a m
 its users) still apply; a read over them is an `unavailable` observation
 ([deploy](deploy.md#owui-tool-research), ADR-0017 D2 as amended 2026-12-16).
 
+## 2026-12-16 Live observations as stated evidence in the answer prompt
+
+`ANSWER_OBSERVATION_EVIDENCE_ENABLED` (off by default), a new measured site tunable of the
+agent: with it on, an answer prompt that holds a live observation (z/OS, Splunk, GitLab) states
+the excerpts and the observations together as its evidence, in a protocol that closes the
+system prompt and in its instruction and closing lines, so an answer may rest on an
+observation that no excerpt explains. Unset, nothing renders and every prompt is unchanged, as
+it is with the key on and no observation in the prompt. Citations, the verification state and
+the ledger are unchanged ([deploy](deploy.md#live-evidence)). The tool qualification gains
+three rows where only the observation answers; they gate a run only with the key on and are
+otherwise reported, marked `gate` `report` on the receipt
+([eval](eval.md#tool-research-qualification)).
+
 Nothing is removed from the extension surface.

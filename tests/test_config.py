@@ -379,6 +379,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_window_budget": 256,
     "answer_window_hits": 8,
     "answer_currency_line_enabled": False,
+    "answer_observation_evidence_enabled": False,
     "identifier_lookups_enabled": False,
     "identifier_lookups_max": 24,
     "identifier_lookups_concurrency": 4,
