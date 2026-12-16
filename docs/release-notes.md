@@ -1468,3 +1468,22 @@ otherwise reported, marked `gate` `report` on the receipt
 ([eval](eval.md#tool-research-qualification)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-16 Earlier reads named to the tool-research planner
+
+`TOOL_RESEARCH_EARLIER_READS_ENABLED` (off by default) and `TOOL_RESEARCH_EARLIER_READS_MAX`
+(1 to 24, default 12), new measured site tunables of the agent. Unset, nothing renders and
+every prompt is unchanged, as it is with the key on for a first turn or a chat whose earlier
+answers state no read. With it on, each planning call of a follow-up tool-research turn lists
+the reads that earlier answers' ledgers state (source, tool, target, outcome and time, names and
+outcomes only), so a follow-up such as "read that member again" can be planned without the
+user typing the name. Turn it on by setting the key in `airgap.env` and re-running
+`airgap:deploy`; turn it off by removing the line and deploying again. The cost is a longer
+planning prompt on follow-ups, one line per listed read; a prompt that would not fit lists
+fewer. What it does not do: it does not carry an earlier read's text (a follow-up reads again),
+does not change the answer prompt, and authorises no read: the tool list, the ceilings and each
+source's allowlist decide every call as before ([deploy](deploy.md#earlier-reads), ADR-0017 D1
+as proposed). The tool qualification gains three follow-up rows; two gate a run only with the
+key on, and the third is always reported ([eval](eval.md#tool-research-qualification)).
+
+Nothing is removed from the extension surface.
