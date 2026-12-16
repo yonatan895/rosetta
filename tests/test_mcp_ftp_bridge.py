@@ -3928,6 +3928,86 @@ def test_a_member_read_names_the_member_inside_the_quoted_name(tmp_path: Path) -
         MockFTPSession(tmp_path).transfercmd("RETR 'USER.JCL'(JOBCARD)")
 
 
+@pytest.mark.parametrize("forms,wire", [
+    ({}, ["LIST 'TEAM.SEQ'", "RETR 'TEAM.SEQ'", "LIST 'USER.JCL'", "RETR 'USER.JCL(JOBCARD)'",
+          "LIST 'USER.JCL'", "LIST 'USER.JCL(JOB*)'"]),
+    ({"dataset_form": "//'{dsn}'", "member_form": "//'{dsn}'({member})"},
+     ["LIST //'TEAM.SEQ'", "RETR //'TEAM.SEQ'", "LIST //'USER.JCL'", "RETR //'USER.JCL'(JOBCARD)",
+      "LIST //'USER.JCL'", "LIST //'USER.JCL'(JOB*)"]),
+], ids=["unset", "changed"])
+def test_the_name_forms_reach_every_name_bearing_command(forms: dict, wire: list[str]) -> None:
+    # Unset, every read and listing is the corrected form byte for byte; a changed form reaches
+    # the read, the entry listing and the member listing alike.
+    cfg = _config(dataset_allowlist=("TEAM.SEQ",), library_allowlist=("USER.JCL",),
+                  enabled_tools=("dataset_read", "member_list"), dataset_attributes=True, **forms)
+
+    def entry(name: str) -> list[str]:
+        return [DS_HEADER, f"MRKVOL 2026/11/11      1         2  FB      80  3120  PO  {name}"]
+
+    sent: list[FakeFTP] = []
+
+    def connect(_cfg: FTPConfig) -> FakeFTP:
+        fake = FakeFTP()
+        fake.mvs_lists = {wire[0][5:]: entry("TEAM.SEQ"), wire[2][5:]: entry("USER.JCL"),
+                          wire[5][5:]: [STATS_HEADER, "JOBCARD"]}
+        fake.files = {wire[1][5:]: b"SEQ\r\n", wire[3][5:]: b"//X\r\n"}
+        sent.append(fake)
+        return fake
+
+    for name, args in (("dataset_read", {"dataset": "TEAM.SEQ"}), ("dataset_read", {"dataset": "user.jcl(jobcard)"}),
+                       ("member_list", {"library": "USER.JCL", "prefix": "JOB"})):
+        result = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                        "params": {"name": name, "arguments": args}}, cfg, connect)["result"]
+        assert result["isError"] is False, result
+    assert [cmd for fake in sent for cmd in fake.commands if cmd.startswith(("RETR", "LIST"))] == wire
+
+
+@pytest.mark.parametrize("member,form", [
+    (False, "''"),  # no {dsn}
+    (True, "'{dsn}'"),  # no {member}
+    (False, "'{dsn}{dsn}'"),  # {dsn} twice
+    (True, "'{dsn}({member})({member})'"),  # {member} twice
+    (False, "'{dsn}({member})'"),  # a member placeholder in the data set form
+    (False, "'{dsn}X'"),  # a letter
+    (True, "' {dsn}({member})'"),  # whitespace
+    (False, "/" * 26 + "'{dsn}'"),  # 33 characters
+    (False, "{dsn}"),  # unquoted: relative to the user's prefix
+    (False, "/{dsn}"),  # a z/OS UNIX path
+    (True, "'{dsn}{member}'"),  # the member joined to the name: another data set
+])
+def test_a_malformed_name_form_refuses_at_start_up_and_at_validate(member: bool, form: str) -> None:
+    from scripts.airgap import model_config
+
+    field, bridge_key, site_key = (("member_form", "MCP_FTP_MEMBER_FORM", "ZOS_FTP_MEMBER_FORM") if member
+                                   else ("dataset_form", "MCP_FTP_DATASET_FORM", "ZOS_FTP_DATASET_FORM"))
+    with pytest.raises(ValueError, match=f"^{bridge_key} must be a quoted name form"):
+        _config(**{field: form})
+    with pytest.raises(ValueError, match=f"^{site_key} must be a quoted name form"):
+        model_config.zos_read_config({site_key: form})
+
+
+def test_the_site_probe_names_a_known_name_form_that_works_when_the_configured_one_is_refused() -> None:
+    library = PROBE_DATASET.split("(")[0]
+    fake = ProbeFTP()
+    fake.files[f"'{library}'(MRKMEMQ)"] = fake.files.pop(f"'{library}(MRKMEMQ)'")  # z/OS reads only this form
+    receipt, checks = _probe(fake)
+    # The configured form's verdict stands; the line names the key and the known form that worked.
+    assert (checks["zos.dataset_read_ascii"]["status"], checks["zos.dataset_read_ascii"]["reason"]) == (
+        "fail", "not_found")
+    assert checks["zos.dataset_name_form"] == {"probe": "zos", "check": "zos.dataset_name_form", "status": "pass",
+                                               "key": "ZOS_FTP_MEMBER_FORM", "form": "member_after_quote"}
+    assert site_probe.name_form_lines(receipt) == ["ZOS_FTP_MEMBER_FORM=\"'{dsn}'({member})\""]
+    assert [cmd for cmd in fake.commands if cmd.startswith("RETR") and "MRKMEMQ" in cmd] == [
+        f"RETR '{library}(MRKMEMQ)'", f"RETR //'{library}(MRKMEMQ)'", f"RETR '{library}'(MRKMEMQ)"]
+    assert fake.logins == 1
+    # The configured form works: no other form is tried and nothing more is printed.
+    fake = ProbeFTP()
+    receipt, checks = _probe(fake)
+    assert "zos.dataset_name_form" not in checks and site_probe.name_form_lines(receipt) == []
+    assert [cmd for cmd in fake.commands if cmd.startswith("RETR") and "MRKMEMQ" in cmd] == [
+        f"RETR '{library}(MRKMEMQ)'"]
+
+
 def test_site_probe_member_list_check_records_counts_and_never_names() -> None:
     fake = ProbeFTP()
     library = "MRKLIBQ.JCL"
@@ -3999,6 +4079,22 @@ def test_site_probe_dataset_entry_check_says_whether_a_read_would_be_confirmed_o
     assert {k: checks["zos.dataset_entry"][k] for k in ("status", "reason", "reply_code")} == {
         "status": "fail", "reason": "not_found", "reply_code": "550"}
     assert not [cmd for cmd in fake.commands if cmd.startswith("RETR 'MRKDSQ")]
+
+
+def test_site_probe_cli_prints_the_key_line_of_a_known_name_form_that_worked(monkeypatch, capsys) -> None:
+    for name, value in {
+        "MCP_FTP_HOST": "mrkhostq.example", "MCP_FTP_USER": "MRKUSRQ", "MCP_FTP_PASSWORD": "MRKPWDQ9",
+        "MCP_FTP_TRANSPORT_MODE": "plain", "MCP_FTP_PLAIN_ACCEPTED": "true", "MCP_DATASET_ALLOWLIST": PROBE_DATASET,
+    }.items():
+        monkeypatch.setenv(name, value)
+    library = PROBE_DATASET.split("(")[0]
+    fake = ProbeFTP()
+    fake.files[f"'{library}'(MRKMEMQ)"] = fake.files.pop(f"'{library}(MRKMEMQ)'")
+    real = mcp_main.run_zos_probe
+    monkeypatch.setattr(mcp_main, "run_zos_probe", lambda cfg, targets: real(cfg, targets, factory=lambda: fake))
+    assert mcp_main.main(["--site-probe", "--dataset", PROBE_DATASET]) == 1  # the configured form failed
+    err = capsys.readouterr().err.splitlines()
+    assert err[-1] == "ZOS_FTP_MEMBER_FORM=\"'{dsn}'({member})\""
 
 
 def test_site_probe_cli_refuses_a_library_or_prefix_it_cannot_list(monkeypatch, capsys) -> None:

@@ -733,7 +733,16 @@
             "transportMode": { "type": "string", "enum": ["", "ftps", "plain"] },
             "plainAccepted": { "type": "boolean" },
             "caBundle": { "type": "string", "description": "PEM certificates of the site CA (ftps mode)." },
-            "encoding": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$" }
+            "encoding": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$" },
+            "datasetForm": {
+              "type": "string", "maxLength": 32, "pattern": "^$|^(//)?'\\{dsn\\}'$",
+              "description": "How the bridge writes a data set name on the FTP wire; empty: '{dsn}'."
+            },
+            "memberForm": {
+              "type": "string", "maxLength": 32,
+              "pattern": "^$|^(//)?'\\{dsn\\}(\\(\\{member\\}\\)'|'\\(\\{member\\}\\))$",
+              "description": "How the bridge writes a member name on the FTP wire; empty: '{dsn}({member})'."
+            }
           }
         },
         "resources": { "type": "object", "description": "Kubernetes resource requests/limits for the bridge container." },

@@ -9,6 +9,8 @@ and prints a text-free JSON-lines receipt (also to `--receipt FILE`, mode
 0600); it exits 1 when a check failed, 2 on a configuration or target error,
 3 when it stopped on an unexpected error (the receipt is still whole).
 `MCP_DATASET_ATTRIBUTES=true` makes `dataset_read` read the data set's directory entry first.
+`MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM` set how names are written on the wire
+(`name_forms.py`); unset, the corrected forms `'{dsn}'` and `'{dsn}({member})'`.
 `--mock DIR` (or `MCP_MOCK_DIR`) serves a deterministic fixture tree instead
 of the wire: test-only, never in prod manifests (hygiene-gated).
 """
@@ -35,8 +37,14 @@ from rosetta.mcp.bridge import (
     probe_transport,
 )
 from rosetta.mcp.http import serve_http
+from rosetta.mcp.name_forms import (
+    DATASET_FORM_ENV,
+    DEFAULT_DATASET_FORM,
+    DEFAULT_MEMBER_FORM,
+    MEMBER_FORM_ENV,
+)
 from rosetta.mcp.server import create_app, sample_ratio_from_env, serve_stdio
-from rosetta.mcp.site_probe import run_zos_probe, validate_targets
+from rosetta.mcp.site_probe import name_form_lines, run_zos_probe, validate_targets
 from rosetta.probe_receipt import write_receipt
 
 
@@ -95,6 +103,9 @@ def _config_from_env() -> FTPConfig:
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),
         spool_stream_max_s=_float("MCP_FTP_SPOOL_STREAM_MAX_S", 8.0),
         dataset_attributes=_env_bool("MCP_DATASET_ATTRIBUTES"),
+        # Unset or empty: the corrected forms. A malformed form refuses here, naming the key.
+        dataset_form=os.environ.get(DATASET_FORM_ENV, "") or DEFAULT_DATASET_FORM,
+        member_form=os.environ.get(MEMBER_FORM_ENV, "") or DEFAULT_MEMBER_FORM,
     )
 
 
@@ -153,6 +164,10 @@ def _site_probe(args: argparse.Namespace) -> int:
     except OSError:
         print("mcp bridge site probe: the receipt file could not be written", file=sys.stderr)
         return 2
+    for line in name_form_lines(receipt):
+        print("mcp bridge site probe: the configured name form was refused and this known form read "
+              "the target; to use it, set in airgap.env:", file=sys.stderr)
+        print(line, file=sys.stderr)
     return receipt.exit_code()
 
 

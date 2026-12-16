@@ -45,7 +45,7 @@ ZOS_KEYS = (
     "ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_JES_OWNER_PREFIXES", "ZOS_FTP_HOST", "ZOS_FTP_PORT", "ZOS_FTP_HOST_IP", "ZOS_FTP_PASSIVE_PORTS",
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
-    "ZOS_BRIDGE_NODES", "ZOS_READ_DATASET_ATTRIBUTES",
+    "ZOS_BRIDGE_NODES", "ZOS_READ_DATASET_ATTRIBUTES", "ZOS_FTP_DATASET_FORM", "ZOS_FTP_MEMBER_FORM",
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
@@ -3190,6 +3190,12 @@ def test_zos_reads_member_listing_and_data_set_attributes_reach_the_values_only_
     assert bridge.parse_enabled_tools(",".join(zos["enabledTools"])) == ("dataset_read", "member_list")
 
 
+def test_zos_name_forms_reach_the_values_only_when_set(monkeypatch, mapper_env, tmp_path):
+    _zos_env(monkeypatch, tmp_path, ZOS_FTP_MEMBER_FORM="'{dsn}'({member})")
+    ftp = mapped(mapper_env)["zosRead"]["ftp"]
+    assert ftp["memberForm"] == "'{dsn}'({member})" and "datasetForm" not in ftp
+
+
 def test_zos_reads_ftps_dry_run_jes_and_sizing_selection(monkeypatch, mapper_env, tmp_path):
     ca_text = _real_ca(tmp_path, "zos-ca")[0]
     ca_file = tmp_path / "zos-ca-site.pem"
@@ -3308,6 +3314,7 @@ _ZOS_REFUSALS = [
     ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list,uss_read", "ZOS_READ_LIBRARY_ALLOWLIST": "USER.JCL"},
      "ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7)"),
     ({"ZOS_READ_DATASET_ATTRIBUTES": "maybe"}, "ZOS_READ_DATASET_ATTRIBUTES"),
+    ({"ZOS_FTP_MEMBER_FORM": "'{dsn}{member}'"}, "ZOS_FTP_MEMBER_FORM must be a quoted name form"),
 ]
 
 

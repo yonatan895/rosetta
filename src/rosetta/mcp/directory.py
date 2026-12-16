@@ -24,6 +24,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from rosetta.mcp.name_forms import render
+
 ListingForm = Literal["statistics", "load", "names", "unrecognized", "empty"]
 Location = Literal["online", "not_online", "unknown"]
 
@@ -227,21 +229,23 @@ class FtpDirectory:
     other verb. On the member listing the exact "no members found" reply is an empty listing;
     any other 550 is `SourceNotFound`; other replies propagate."""
 
-    def __init__(self, ftp: Any) -> None:
+    def __init__(self, ftp: Any, *, dataset_form: str, member_form: str) -> None:
         self._ftp = ftp
+        self._dataset_form = dataset_form
+        self._member_form = member_form
 
     def list_members(self, library: str, prefix: str | None) -> MemberListing:
         pattern = f"{prefix}*" if prefix else "*"
         try:
             lines, stopped = self._list(
-                f"LIST '{library}({pattern})'", LISTING_MAX_LINES, stop=True, members=True
+                f"LIST {render(self._member_form, library, pattern)}", LISTING_MAX_LINES, stop=True, members=True
             )
         except _NoMembers:
             return EMPTY_LISTING
         return parse_member_listing(lines, stopped=stopped)
 
     def describe_dataset(self, name: str) -> DatasetAttributes:
-        lines, overflow = self._list(f"LIST '{name}'", DESCRIBE_MAX_LINES, stop=False)
+        lines, overflow = self._list(f"LIST {render(self._dataset_form, name)}", DESCRIBE_MAX_LINES, stop=False)
         return UNKNOWN_ENTRY if overflow else parse_dataset_entry(lines, name)
 
     def _list(

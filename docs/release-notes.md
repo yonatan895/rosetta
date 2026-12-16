@@ -1404,3 +1404,19 @@ size the ingest pod for the extra processes first
 ([deploy](deploy.md#page-workers), [ingest](ingest.md#page-workers)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-16 The z/OS bridge's name forms on the FTP wire are site keys
+
+`ZOS_FTP_DATASET_FORM` and `ZOS_FTP_MEMBER_FORM` (chart
+`zosRead.ftp.datasetForm` and `zosRead.ftp.memberForm`, bridge
+`MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM`) set how the bridge writes
+a data set and a member name in every `RETR` and `LIST`. Unset, nothing
+renders and every command is unchanged: `'{dsn}'` and `'{dsn}({member})'`.
+A form may only quote the one validated name, optionally after `//`, with the
+member in parentheses inside or right after the quotes; anything else is
+refused at validate, render and bridge start-up. When the site probe's data
+set check is refused in the configured form, the probe tries the other known
+forms once each and prints the `airgap.env` line of the one that read. Set a
+key only from that line ([deploy](deploy.md#zos-name-forms)).
+
+Nothing is removed from the extension surface.

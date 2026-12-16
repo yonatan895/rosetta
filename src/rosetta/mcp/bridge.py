@@ -38,6 +38,14 @@ from rosetta.mcp.directory import (
     MemberRow,
     SourceNotFound,
 )
+from rosetta.mcp.name_forms import (
+    DATASET_FORM_ENV,
+    DEFAULT_DATASET_FORM,
+    DEFAULT_MEMBER_FORM,
+    MEMBER_FORM_ENV,
+    check_form,
+    render,
+)
 
 # Closed tool vocabulary (ADR-0003 decision 2): the four reads, and member_list as the
 # proposed amendment of ADR-0003 and ADR-0012 adds it. Any other tool is a new decision record.
@@ -274,10 +282,15 @@ def canonical_dataset_name(dsn: str, member: str | None = None) -> str:
     return f"{dsn}({member})" if member else dsn
 
 
-def dataset_retr_command(dsn: str, member: str | None = None) -> str:
-    """The RETR of a validated data set or member: the whole fully qualified name inside one
-    pair of quotes, member included ('LIB(MEMBER)'), as z/OS FTP reads a quoted name."""
-    return f"RETR '{canonical_dataset_name(dsn, member)}'"
+def dataset_retr_command(config: FTPConfig, dsn: str, member: str | None = None) -> str:
+    """The RETR of a validated data set or member in the configured name form; by default the
+    whole fully qualified name inside one pair of quotes, member included ('LIB(MEMBER)')."""
+    return f"RETR {config.wire_name(dsn, member)}"
+
+
+def ftp_directory(ftp: Any, config: FTPConfig) -> FtpDirectory:
+    """The FTP directory backend writing names in the configured forms."""
+    return FtpDirectory(ftp, dataset_form=config.dataset_form, member_form=config.member_form)
 
 
 def _split_list(raw: str | Sequence[str]) -> list[str]:
@@ -387,6 +400,9 @@ class FTPConfig:
     spool_stream_max_s: float = 8.0
     # dataset_read asks for the data set's directory entry first (MCP_DATASET_ATTRIBUTES).
     dataset_attributes: bool = False
+    # How a data set and a member name are written on the wire (name_forms.py; site keys).
+    dataset_form: str = DEFAULT_DATASET_FORM
+    member_form: str = DEFAULT_MEMBER_FORM
 
     def __post_init__(self) -> None:
         if self.transport_mode not in ("ftps", "plain"):
@@ -425,6 +441,12 @@ class FTPConfig:
         object.__setattr__(
             self, "jes_owner_prefixes", parse_jes_prefixes(self.jes_owner_prefixes)
         )
+        check_form(DATASET_FORM_ENV, self.dataset_form, member=False)
+        check_form(MEMBER_FORM_ENV, self.member_form, member=True)
+
+    def wire_name(self, dsn: str, member: str | None = None) -> str:
+        """A validated data set or member name in its configured wire form."""
+        return render(self.member_form if member else self.dataset_form, dsn, member or None)
 
 
 class LogonBreaker:
@@ -1297,12 +1319,12 @@ def dataset_read(
     try:
         attributes: dict[str, str | int] | None = None
         if session.config.dataset_attributes:
-            attributes = _attributes_for_read(directory or FtpDirectory(session.ftp), dsn)
+            attributes = _attributes_for_read(directory or ftp_directory(session.ftp, session.config), dsn)
             if attributes["location"] != "online":
                 return _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
             if attributes["recfm"] in UNDEFINED_RECFM:
                 return _tool_error(NOT_TEXT, NOT_TEXT_MESSAGE)
-        text, truncated = session.read_text(dataset_retr_command(dsn, mem))
+        text, truncated = session.read_text(dataset_retr_command(session.config, dsn, mem))
         result = _tool_result(text, truncated, frame_tool="dataset_read", frame_target=canonical)
         if attributes is not None:
             result["structuredContent"] = {"attributes": attributes}

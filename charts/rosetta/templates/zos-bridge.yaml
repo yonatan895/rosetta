@@ -105,6 +105,14 @@ spec:
             {{- end }}
             - name: MCP_FTP_ENCODING
               value: {{ $f.encoding | quote }}
+            {{- with $f.datasetForm }}
+            - name: MCP_FTP_DATASET_FORM
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with $f.memberForm }}
+            - name: MCP_FTP_MEMBER_FORM
+              value: {{ . | quote }}
+            {{- end }}
             # Names may carry "$": "$$" is the kubelet escape, so a name such as
             # A.$(B) is never read as a variable reference.
             - name: MCP_DATASET_ALLOWLIST
