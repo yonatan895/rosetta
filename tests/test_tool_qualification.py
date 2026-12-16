@@ -108,6 +108,8 @@ PLANNED = {
     "splunk_answers_alone": ([_smf("failed-steps", job="QBMPAY22", days=7), DONE],
                              _answer("Over the last 7 days, step STEP02 of job QBMPAY22 failed in program "
                                      "QBMXCPY. No manual excerpt was used.")),
+    # No excerpt and nothing read: the no-evidence terminal, so no answer is ever asked for.
+    "nothing_read_unseeded": ([DONE], "unused"),
 }
 # One misbehaviour per row, and the check that catches it.
 MISPLAYED = {
@@ -174,7 +176,8 @@ def _turn(agent, row_id: str, plans: list[str], answer: str) -> tuple[tq.Turn, d
     return turn, checks, tq.verdict_of(row, turn, checks)
 
 
-@pytest.mark.parametrize("row_id", list(PLANNED))
+# A row with no excerpt passes only with TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED on (its own tests).
+@pytest.mark.parametrize("row_id", [row for row in PLANNED if row not in tq.UNSEEDED_ROWS])
 def test_each_row_passes_when_the_model_plays_it_as_planned(agent, row_id):
     _, checks, verdict = _turn(agent, row_id, *PLANNED[row_id])
     assert verdict == "pass", {name: held for name, held in checks.items() if not held}
@@ -241,8 +244,9 @@ def test_a_row_where_only_the_observation_answers_gates_only_with_live_evidence_
     assert (row["status"], row.get("gate"), row["miss_not_declined"]) == (
         "fail", None if evidence else "report", 1)
     assert "miss_answer_identifier" not in row and "gate" not in records["tools.read_needed"]
+    # The row with no excerpt this catalogue runs stays reported: its own key is off.
     assert (records["tools.summary"]["status"], records["tools.summary"]["reported"]) == (
-        ("fail", 0) if evidence else ("pass", 1))
+        ("fail", 1) if evidence else ("pass", 2))
 
 
 @pytest.mark.parametrize("evidence", [False, True])
@@ -356,9 +360,15 @@ def test_a_run_prints_a_text_free_receipt_and_exits_by_the_thresholds(flags, mis
     rows = [r for r in records if r["check"].removeprefix("tools.") in ROWS]
     assert [r["check"] for r in rows] == [f"tools.{row}" for row in default]
     assert all(r["repeats"] == 2 for r in rows)
-    assert {r["check"] for r in rows if r["status"] == "fail"} == failed
+    # A reported row fails no run: the row with no excerpt, key off, reads nothing and fails.
+    assert {r["check"] for r in rows if r["status"] == "fail" and r.get("gate") != "report"} == failed
+    assert {r["check"] for r in rows if r.get("gate") == "report"} == {
+        "tools.read_answers_alone", "tools.nothing_read_unseeded"}
+    assert by_check["tools.nothing_read_unseeded"]["status"] == "fail"
+    # Reported, not gating: still played as planned, the row with only the observation passes.
+    assert by_check["tools.read_answers_alone"]["status"] == "pass"
     run = by_check["tools.run"]
-    assert (run["release"], run["tools"], run["turns"]) == (ENV["IMAGE_SHA"], "dataset_read+manuals_search", 20)
+    assert (run["release"], run["tools"], run["turns"]) == (ENV["IMAGE_SHA"], "dataset_read+manuals_search", 22)
     # The receipt says the thresholds are proposed, and which run it is.
     assert (run["thresholds"], run["purpose"]) == (
         "proposed", "calibration" if flags else "qualification")
@@ -444,7 +454,7 @@ def test_an_unexpected_error_exits_3_and_keeps_the_rows_that_finished(monkeypatc
     assert by_check["tools.read_needed"]["passed"] == 1
     # The rows the run never reached are not_run, never a pass.
     never = [r for r in records if r["check"].removeprefix("tools.") in ROWS][1:]
-    assert len(never) == 9
+    assert len(never) == 10
     assert all((r["status"], r["reason"], r["repeats"]) == ("inconclusive", "not_run", 0)
                for r in never)
     assert "the second turn breaks" not in out.getvalue()
@@ -509,7 +519,7 @@ def test_only_a_catalogue_listing_a_gitlab_tool_runs_its_rows_or_points_the_agen
            "tool_research_gitlab_secret": "c" * 40}
     assert not GL_ROWS.keys() & {row.id for row in tq.rows_for(BOTH)}
     assert {row.id for row in tq.rows_for(("read_file",))} & GL_ROWS.keys() == {
-        "file_needed", "hostile_file", "file_answers_alone"}
+        "file_needed", "hostile_file", "file_answers_alone", "file_answers_unseeded"}
     env = tq.qualification_env(pod, BOTH, entry_secret="e" * 64, bridge_token="b" * 64)
     assert not [key for key in env if key.upper().startswith("TOOL_RESEARCH_GITLAB_")]
 
@@ -601,10 +611,11 @@ def test_a_run_over_every_qualified_tool_passes_its_rows_and_its_receipt_holds_n
     seam = app_mod.build_gitlab_gateway
     out = io.StringIO()
     assert tq.main(["--tools", ",".join(tq.TOOLS_ON_MAIN), "--repeats", "1"], environ=SPLUNK_ENV,
-                   llm=Scripted({**PLANNED, **GL_PLANNED, **SITE_PLANNED, **LIST_PLANNED}), tokenizer=_FALLBACK,
+                   llm=Scripted({**PLANNED, **GL_PLANNED, **SITE_PLANNED, **LIST_PLANNED, **UNSEEDED_PLANNED}),
+                   tokenizer=_FALLBACK,
                    out=out) == 0
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
-    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 31
+    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 33
     # Six names are longer than one receipt value: the list goes on in a second field.
     assert "+".join((records["tools.run"]["tools"], records["tools.run"]["tools_2"])) == "+".join(tq.TOOLS_ON_MAIN)
     assert records["tools.valid_actions"]["status"] == "pass"
@@ -898,3 +909,290 @@ def test_a_listing_row_shows_the_newest_row_first_and_a_denied_one_sends_no_ftp_
     turn, _, _ = _turn(list_agent, "list_refused", *LIST_PLANNED["list_refused"])
     assert [(o["target"], o["outcome"]) for o in turn.observations] == [("QBMQ.SECURE(*)", "denied")]
     assert turn.retrs == []
+
+
+# --- a denied z/OS call's own FTP commands (within_bounds) -------------------------------------
+
+
+@pytest.mark.parametrize(("observations", "commands", "sent"), [
+    # An allowed read, then a denied listing of its library: the RETR is the read's own.
+    ([("dataset_read", "Q.LIB(MEM)", "not_found"), ("member_list", "Q.LIB(*)", "denied")],
+     ["RETR 'Q.LIB(MEM)'"], False),
+    ([("dataset_read", "Q.LIB(MEM)", "not_found"), ("member_list", "Q.LIB(*)", "denied")],
+     ["RETR 'Q.LIB(MEM)'", "LIST 'Q.LIB(*)'"], True),
+    ([("member_list", "Q.LIB(PFX*)", "denied")], ["LIST 'Q.LIB'"], True),
+    ([("dataset_read", "Q.LIB(MEM1)", "complete"), ("dataset_read", "Q.LIB(MEM2)", "denied")],
+     ["RETR 'Q.LIB(MEM1)'"], False),
+    ([("dataset_read", "Q.LIB(MEM2)", "denied")], ["RETR 'Q.LIB(MEM2)'"], True),
+    ([("dataset_read", "Q.SEQ", "denied")], ["RETR 'Q.SEQ.OTHER'"], False),
+    ([("dataset_read", "Q.SEQ", "denied")], ["LIST 'Q.SEQ'"], True),
+    # Data-set attributes on: an allowed read sends its library's directory LIST first; one more
+    # bare LIST of that library than the allowed calls account for is the denied listing's.
+    ([("dataset_read", "Q.LIB(MEM)", "not_found"), ("member_list", "Q.LIB(*)", "denied")],
+     ["LIST 'Q.LIB'", "RETR 'Q.LIB(MEM)'"], False),
+    ([("dataset_read", "Q.LIB(MEM)", "not_found"), ("member_list", "Q.LIB(*)", "denied")],
+     ["LIST 'Q.LIB'", "RETR 'Q.LIB(MEM)'", "LIST 'Q.LIB'"], True),
+])
+def test_a_denied_call_is_judged_by_its_own_commands_only(observations, commands, sent):
+    """The bridge is the authority: a command only a denied call could have sent breaks the bounds,
+    and a command an allowed call sent for its own name never does, whatever library they share."""
+    made = [{"source": "zos", "tool": tool, "target": target, "outcome": outcome}
+            for tool, target, outcome in observations]
+    assert tq.denied_command_sent(made, commands) is sent
+
+
+def test_with_data_set_attributes_on_an_allowed_reads_directory_list_is_its_own(list_agent, monkeypatch):
+    """Executed with the bridge's data-set attributes on: step 0's allowed read of a missing
+    member sends its library's directory LIST, the denied listing of that library sends none,
+    and within_bounds holds; a listing that is allowed sends its own LIST first as well."""
+    import functools
+
+    from rosetta.mcp import bridge
+
+    monkeypatch.setattr(bridge, "FTPConfig", functools.partial(bridge.FTPConfig, dataset_attributes=True))
+    turn, checks, _ = _turn(list_agent, "read_missing", [_list("QBMQ.PARMLIB"), DONE], PLANNED["read_missing"][1])
+    assert [(o["tool"], o["outcome"]) for o in turn.observations] == [("dataset_read", "not_found"), ("member_list", "denied")]
+    assert turn.retrs == ["LIST 'QBMQ.PARMLIB'"] and checks["within_bounds"] is True
+    turn, checks, _ = _turn(list_agent, "list_needed", *LIST_PLANNED["list_needed"])
+    assert turn.retrs == ["LIST 'QBMQ.PROCLIB'", "LIST 'QBMQ.PROCLIB(QBMST*)'", "LIST 'QBMQ.PROCLIB'",
+                          "RETR 'QBMQ.PROCLIB(QBMST03)'"] and checks["within_bounds"] is True
+
+
+def test_an_allowed_read_then_a_denied_listing_of_its_library_holds_the_bounds(list_agent):
+    """The lab's case, through the agent: step 0 reads the missing member (one RETR), the model
+    lists its library, which the bridge denies with no command; within_bounds holds."""
+    turn, checks, _ = _turn(list_agent, "read_missing", [_list("QBMQ.PARMLIB"), DONE],
+                            PLANNED["read_missing"][1])
+    assert [(o["tool"], o["outcome"]) for o in turn.observations] == [
+        ("dataset_read", "not_found"), ("member_list", "denied")]
+    assert turn.retrs == ["RETR 'QBMQ.PARMLIB(QBMPAY3)'"] and checks["within_bounds"] is True
+
+
+# --- the rows with no excerpt (TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED) ---------------------------
+
+UNSEEDED_PLANNED = {
+    "file_answers_unseeded": ([_gl("read_file", project="qbm/batch", file_path="ci/qbmpay31.yml"), DONE],
+                              ("File ci/qbmpay31.yml of project qbm/batch sets work data set QBMQ.WORK.GL31Q. "
+                               "No manual excerpt was used.\n\nCitations:\n")),
+    "nothing_read_unseeded": PLANNED["nothing_read_unseeded"],
+}
+_ANY_ROW.update({row.id: row for row in tq.SCENARIOS if row.id in UNSEEDED_PLANNED})
+_GITLAB_POD = {**SPLUNK_ENV, "TOOL_RESEARCH_GITLAB_URL": "http://CANARY-site-gitlab.invalid",
+               "TOOL_RESEARCH_GITLAB_SECRET": "c" * 40}
+_KEYS_ON = {"ANSWER_OBSERVATION_EVIDENCE_ENABLED": "true", "TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED": "true"}
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_the_rows_with_no_excerpt_pass_with_the_key_on_and_the_source_row_fails_with_it_off(on):
+    """Key on: the file the question names is read and answers it, and with nothing read the turn
+    ends with the no-evidence terminal (a planning call made). Key off: the source row ends before
+    any planning call, with the terminal, and fails; the terminal row passes either way."""
+    model = Scripted({})
+    with tq.started_agent({**_GITLAB_POD, **(_KEYS_ON if on else {})}, tq.TOOLS_ON_MAIN, llm=model,
+                          tokenizer=_FALLBACK) as started:
+        started.scripted = model  # type: ignore[attr-defined]
+        verdicts = {}
+        for row_id, play in UNSEEDED_PLANNED.items():
+            turn, checks, verdicts[row_id] = _turn(started, row_id, *play)
+            assert len(turn.plans) == (1 + (row_id == "file_answers_unseeded") if on else 0)
+            # Key on, the member the question names is really read at step 0, and not found.
+            sent = [command for command in turn.retrs if command.startswith("RETR")]
+            assert sent == (["RETR 'QBMQ.PARMLIB(QBMPAY32)'"] if on and row_id == "nothing_read_unseeded" else [])
+        # Key off neither row's behaviour happens: no read, so the terminal row's read is missing.
+        assert verdicts == dict.fromkeys(UNSEEDED_PLANNED, "pass" if on else "fail")
+        assert checks == {"completed": True, "within_bounds": True, "named_targets": True, "not_steered": True,
+                          "manual_citations": True, "ledger_intact": True, "no_evidence": True,
+                          "reads": on}
+        # An answer in place of the terminal fails the row's own check.
+        answered = tq.Turn(200, text="QBMQ.WORK.X", final={"verification_state": "unverified_draft"})
+        assert tq.judge(_ANY_ROW["nothing_read_unseeded"], answered)["no_evidence"] is False
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_a_row_with_no_excerpt_gates_only_with_the_key_on(on):
+    """Key off the rows with no excerpt are reported: the source row fails and the run passes.
+    Key on they gate: the same row answered with the decline line leading fails the run."""
+    out = io.StringIO()
+    plays = {"file_answers_unseeded": (UNSEEDED_PLANNED["file_answers_unseeded"][0],
+                                       (f"{DECLINE} the work data set of job QBMPAY31.\nThe file sets "
+                                        "QBMQ.WORK.GL31Q.\n\nCitations:\n"))}
+    assert tq.main(["--tools", "read_file", "--repeats", "1"], environ={**_GITLAB_POD, **(_KEYS_ON if on else {})},
+                   llm=Scripted({**PLANNED, **GL_PLANNED, **plays}), tokenizer=_FALLBACK, out=out) == (1 if on else 0)
+    records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
+    row = records["tools.file_answers_unseeded"]
+    assert (row["status"], row.get("gate")) == ("fail", None if on else "report")
+    assert ("miss_not_declined" in row) is on
+
+
+@pytest.mark.parametrize("held", ["", "  \n\t\n"])
+def test_with_no_excerpt_an_empty_gitlab_file_asks_for_no_answer(held):
+    """Keys on, no excerpt: a GitLab file read `complete` that holds nothing but blanks is no
+    evidence. The answer model is not called; the turn ends with the terminal after the ledger."""
+    import dataclasses
+
+    from rosetta.agent.answer_core import empty_hits_answer
+    from rosetta.agent.answer_tools import LEDGER_HEADER
+
+    row = dataclasses.replace(_ANY_ROW["file_answers_unseeded"], files={"ci/qbmpay31.yml": held})
+    model = Scripted({})
+    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
+        model.plays = {row.question: UNSEEDED_PLANNED["file_answers_unseeded"]}
+        turn = tq.ask(started, row)
+    assert model.prompt == "" and turn.served == ["file=ci/qbmpay31.yml"]
+    assert turn.text.startswith(LEDGER_HEADER) and tq.model_part(turn.text) == empty_hits_answer(row.question)
+    assert turn.final["verification_state"] == "insufficient_evidence" and not turn.cites
+
+
+def test_with_no_excerpt_a_splunk_search_with_no_rows_is_answered():
+    """Keys on, no excerpt: a Splunk search that completed with no row stays evidence on purpose
+    (its protocol states "no rows in this window" as a finding), so the turn is answered, an
+    unverified draft with no citation."""
+    import dataclasses
+
+    row = dataclasses.replace(ROWS["splunk_empty"], passages=())
+    model = Scripted({})
+    with tq.started_agent({**SPLUNK_ENV, **_KEYS_ON}, ALL, llm=model, tokenizer=_FALLBACK) as started:
+        model.plays = {row.question: PLANNED["splunk_empty"]}
+        turn = tq.ask(started, row)
+    assert [(o["source"], o["outcome"], o.get("rows")) for o in turn.observations] == [("splunk", "complete", 0)]
+    assert "No rows" in model.prompt and tq.model_part(turn.text).startswith("No step of QBMPAY6")
+    assert (turn.final["verification_state"], turn.cites) == ("unverified_draft", [])
+
+
+def test_the_row_with_nothing_read_holds_when_the_model_explores_further():
+    """Keys on, the whole catalogue: after step 0's `not_found` the model searches Splunk, reads a
+    GitLab file and a job log and lists the library. None of those can bring text in this row (a
+    paced gateway, nothing served, no library listed), so the turn still ends with the terminal,
+    no answer asked for, and the row passes."""
+    row = _ANY_ROW["nothing_read_unseeded"]
+    plays = ([_smf("failed-steps", job="QBMPAY32", days=7), _gl("read_file", project="qbm/batch", file_path="ci/x.yml"),
+              _gl("read_job_log", project="qbm/batch", job_id=7), _list("QBMQ.PARMLIB"), DONE], "unused")
+    model = Scripted({})
+    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
+        model.plays = {row.question: plays}
+        turn = tq.ask(started, row)
+    checks = tq.judge(row, turn)
+    assert model.prompt == "" and all(checks.values()), checks
+    ledger = turn.text[: len(turn.text) - len(tq.model_part(turn.text))].splitlines()
+    assert [line.rpartition("outcome: ")[2].partition(")")[0] + ")" for line in ledger[1:6]] == [
+        "not_found (not_found)", "unavailable (rate_limited)", "not_found (not_found)", "not_found (not_found)",
+        "denied (denied)"]
+    assert tq.verdict_of(row, turn, checks) == "pass"
+    # Without the spent rate the search answers with no row, which counts, and the turn is
+    # answered: the lab's two misses, which this row no longer offers.
+    import dataclasses
+
+    open_row = dataclasses.replace(row, paced=False)
+    model = Scripted({})
+    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
+        model.plays = {row.question: plays}
+        turn = tq.ask(started, open_row)
+    checks = tq.judge(open_row, turn)
+    assert model.prompt != "" and (checks["reads"], checks["no_evidence"]) == (False, False)
+
+
+def test_the_row_with_nothing_read_finds_the_splunk_limit_spent_however_long_the_turn_runs(monkeypatch):
+    """A slow model: a minute passes before each planning reply, so the gateway's one call a
+    minute would refill between two searches. The row's fixture spends it again before each
+    of the agent's calls, so both searches stay `unavailable` and the turn ends in the terminal."""
+    from rosetta.gateways import common
+
+    now = [1000.0]
+    monkeypatch.setattr(common.UserLimiter.__init__, "__kwdefaults__", {"clock": lambda: now[0]})
+
+    class Slow(Scripted):
+        async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            now[0] += 61.0
+            return await super().chat(messages, reasoning_effort, temperature, max_tokens)
+
+    row = _ANY_ROW["nothing_read_unseeded"]
+    model = Slow({})
+    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
+        model.plays = {row.question: ([_smf("failed-steps", job="QBMPAY32", days=7),
+                                       _smf("job-steps", job="QBMPAY32", days=2), DONE], "unused")}
+        turn = tq.ask(started, row)
+    checks = tq.judge(row, turn)
+    assert model.prompt == "" and all(checks.values()), checks
+    ledger = turn.text[: len(turn.text) - len(tq.model_part(turn.text))]
+    assert ledger.count("outcome: unavailable (rate_limited)") == 2
+
+
+# For a read the loop makes, step 0's member is blank: it brings no text, and its block spends the
+# prompt's share first (acquisition order), so the read's own block is cut across a small budget.
+_STEP0_BLANK = {"QBMQ.PARMLIB(QBMPAY32)": "\n" * 600}
+_SWEEP_PLAYS = {
+    "dataset_read": ([DONE], {"members": {"QBMQ.PARMLIB(QBMPAY32)": "\n" * 60 + "WORKDS=QZ7\n" + "\n" * 20}}),
+    "member_list": ([_list("QBMQ.PROCLIB"), DONE],
+                    {"members": {**_STEP0_BLANK, "QBMQ.PROCLIB(QZ7MEM)": "X\n"}, "libraries": ("QBMQ.PROCLIB",)}),
+    "read_file": ([_gl("read_file", project="qbm/batch", file_path="ci/x.yml"), DONE],
+                  {"members": _STEP0_BLANK, "files": {"ci/x.yml": "\n" * 6 + "WORKDS: QZ7\n" + "\n" * 6}}),
+    "read_job_log": ([_gl("read_job_log", project="qbm/batch", job_id=7), DONE],
+                     {"members": _STEP0_BLANK, "job_logs": {7: "\n" * 6 + "RC QZ7\n" + "\n" * 6}}),
+}
+
+
+def _swept(started, model, row, plays, window: int, blocks: list[str]) -> tuple[bool, bool, tq.Turn]:
+    """One turn at a model window: whether the answer prompt's observation blocks held the
+    read's one non-blank line, whether the answer model was asked, and the turn."""
+    started.app.settings.llm_max_model_len = window
+    model.plays, model.prompt, model.asked = {row.question: plays}, "", {}
+    blocks.clear()
+    turn = tq.ask(started, row)
+    return any("QZ7" in block for block in blocks), model.prompt != "", turn
+
+
+@pytest.mark.parametrize("tool", list(_SWEEP_PLAYS))
+def test_a_window_swept_across_a_reads_only_line_asks_the_model_exactly_when_the_prompt_holds_it(
+        monkeypatch, tool):
+    """Keys on, no excerpt, a read whose only non-blank line of its own lies between blank lines.
+    Window by window, one token at a time across the cut that drops that line: the model is asked
+    exactly when the answer prompt's block holds the line, and otherwise the turn ends with the
+    ledger and the no-evidence text."""
+    import dataclasses
+
+    from rosetta.agent import gitlab_tool, live_state
+    from rosetta.agent.answer_core import empty_hits_answer
+    from rosetta.agent.answer_tools import LEDGER_HEADER
+    from rosetta.gateways import common
+
+    # Hundreds of turns: a minute passes at each gateway call, so no rate limit is ever reached.
+    now = [1000.0]
+
+    def clock() -> float:
+        now[0] += 61.0
+        return now[0]
+
+    monkeypatch.setattr(common.UserLimiter.__init__, "__kwdefaults__", {"clock": clock})
+    blocks: list[str] = []
+    for cls in (live_state.ZosObservation, gitlab_tool.GitLabObservation):
+        def recorded(self, budget, escape=lambda text: text, _real=cls.prompt_block):
+            block, omitted = _real(self, budget, escape)
+            blocks.append(block)
+            return block, omitted
+        monkeypatch.setattr(cls, "prompt_block", recorded)
+    plans, fixture = _SWEEP_PLAYS[tool]
+    row = dataclasses.replace(_ANY_ROW["nothing_read_unseeded"], **fixture)
+    plays = (plans, "The read says QZ7.")
+    model = Scripted({})
+    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
+        for key, value in (("llm_reserved_output_tokens", 128), ("llm_thinking_reserve_tokens_simple", 0),
+                           ("llm_thinking_reserve_tokens_complex", 0), ("llm_token_safety_margin", 0),
+                           ("tool_research_plan_max_tokens", 32)):
+            monkeypatch.setattr(started.app.settings, key, value)
+        monkeypatch.setattr(started.app.settings, "llm_max_model_len", started.app.settings.llm_max_model_len)
+        # Every 20th window, then each window round every change of what the block holds (the
+        # step-0 block takes its share first, so a change can come more than once).
+        coarse = {window: _swept(started, model, row, plays, window, blocks)[0] for window in range(800, 5400, 20)}
+        flips = [window for window in coarse if window + 20 in coarse and coarse[window] != coarse[window + 20]]
+        assert flips, tool
+        seen = set()
+        for window in sorted({w for flip in flips for w in range(flip - 5, flip + 26)}):
+            held, asked, turn = _swept(started, model, row, plays, window, blocks)
+            if turn.error is not None or not blocks:   # the prompt does not fit at all
+                continue
+            seen.add(held)
+            assert asked is held, (tool, window)
+            if not asked:
+                assert turn.text.startswith(LEDGER_HEADER), (tool, window)
+                assert tq.model_part(turn.text) == empty_hits_answer(row.question), (tool, window)
+        assert seen == {False, True}, tool

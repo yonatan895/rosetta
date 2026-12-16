@@ -89,6 +89,10 @@ ZOS_OBSERVATION_MARKER = observation_marker(ZOS)
 OBS_BEGIN_PREFIX = observation_begin(ZOS)
 OBS_END_MARKER = observation_end(ZOS)
 TRUNCATION_SUFFIX = "\n[... truncated: output exceeded the byte cap ...]"
+# The line the agent appends to a read it capped (`_truncate`).
+LIVE_CAP_MARKER = "\n[... truncated: live byte cap ...]"
+# What the bridge writes after a read's own text: its byte-cap line, then the frame's end.
+_BRIDGE_TAILS = (TRUNCATION_SUFFIX + "\n" + OBS_END_MARKER, "\n" + OBS_END_MARKER, OBS_END_MARKER)
 
 # Observation's share of the remaining window; a large member is cut (`truncated`), never fatal.
 ZOS_WINDOW_SHARE = 0.25
@@ -179,7 +183,7 @@ def _truncate(text: str, max_bytes: int) -> tuple[str, bool]:
     if len(raw) <= max_bytes:
         return text, False
     cut = raw[:max_bytes].decode("utf-8", errors="ignore")
-    return cut + "\n[... truncated: live byte cap ...]", True
+    return cut + LIVE_CAP_MARKER, True
 
 
 def _plan_calls(query: str) -> list[tuple[str, dict[str, str]]]:
@@ -487,6 +491,21 @@ def _unframe(text: str) -> tuple[str, bool]:
     return body, body.rstrip().endswith(TRUNCATION_SUFFIX.strip())
 
 
+def _source_end(body: str) -> int:
+    """Where the read's own text ends in `body` (`_unframe`'s, screened): before the agent's
+    cap line and the bridge's byte-cap line. The agent caps the framed text, so its cut can
+    stop inside what the bridge wrote after the text: a start of that tail just before the
+    agent's line is not the read's text either (a read's own last character that happens to
+    start the tail is left out with it, which only ever leaves out text)."""
+    end = len(body)
+    if body.endswith(LIVE_CAP_MARKER):
+        end -= len(LIVE_CAP_MARKER)
+        end -= max((k for tail in _BRIDGE_TAILS for k in range(1, len(tail) + 1)
+                    if body.endswith(tail[:k], 0, end)), default=0)
+    kept, suffix = body[:end].rstrip(), TRUNCATION_SUFFIX.strip()
+    return len(kept) - len(suffix) if kept.endswith(suffix) else end
+
+
 @dataclass(frozen=True, slots=True)
 class ZosObservation:
     """One Docs-turn dataset read (ADR-0003, ADR-0012): target, `acquired_at`,
@@ -502,11 +521,22 @@ class ZosObservation:
     acquired_at: str | None = None
     body: str = ""
     byte_count: int = 0
+    # Where the read's own text ends in `body` (`_source_end`); None: the whole body.
+    source_end: int | None = None
 
     @property
     def has_content(self) -> bool:
         """True when the read returned text, which then reaches the prompt."""
         return self.outcome in ("complete", "truncated")
+
+    def brought_text(self, omitted_chars: int = 0) -> bool:
+        """Whether the read's own text, as far as it reaches the prompt (`omitted_chars` cut
+        from its end), holds a non-blank character: the lines the bridge and the agent add to a
+        read (`source_end`) are not its text."""
+        if not self.has_content:
+            return False
+        end = len(self.body) if self.source_end is None else self.source_end
+        return bool(self.body[: min(end, len(self.body) - max(0, omitted_chars))].strip())
 
     def final_outcome(self, omitted_chars: int = 0) -> str:
         """The outcome once prompt fitting is known: a cut read is `truncated`."""
@@ -626,6 +656,12 @@ class ZosListing(ZosObservation):
         kept = self.body[: len(self.body) - omitted_chars] if omitted_chars > 0 else self.body
         return sum(1 for line in kept.split("\n") if _LISTING_ROW_RE.fullmatch(line))
 
+    def brought_text(self, omitted_chars: int = 0) -> bool:
+        """A listing's own text is its member rows: every other line is the bridge's or the
+        agent's (a fixed line, a count, a cap line), so a listing that matched no member, or
+        whose rows were cut away before the prompt, brought none."""
+        return self.has_content and self.shown_rows(omitted_chars) > 0
+
     def ledger_line(self, omitted_chars: int = 0) -> str:
         """The fixed line stating this listing: the observation citation with its counts when
         its text reached the prompt, else a read's fixed outcome text without the marker."""
@@ -665,6 +701,7 @@ def _observation(target: str, result: LiveResult) -> ZosObservation:
         acquired_at=result.acquired_at,
         body=body,
         byte_count=len(body.encode("utf-8", errors="replace")),
+        source_end=_source_end(body),
     )
 
 

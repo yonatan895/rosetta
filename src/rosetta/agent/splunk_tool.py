@@ -544,6 +544,11 @@ class SplunkObservation:
         """True when the search answered, rows or none, which then reaches the prompt."""
         return self.outcome in ("complete", "truncated")
 
+    def brought_text(self, omitted_chars: int = 0) -> bool:
+        """A search that answered counts as text it brought, with no row on purpose: that no
+        event matched is the search's finding, written by the gateway from Splunk's reply."""
+        return self.has_content
+
     def final_outcome(self, omitted_chars: int = 0) -> str:
         return "truncated" if self.has_content and omitted_chars > 0 else self.outcome
 

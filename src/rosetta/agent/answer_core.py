@@ -490,6 +490,10 @@ class AnswerCoreOutput:
     # A tool-research turn's calls in order and its loop summary (ADR-0017), never text.
     observations: list[dict[str, Any]] | None = None
     tool_research: dict[str, str | int] | None = None
+    # A model answer written from a tool-research turn's observations with no usable excerpt
+    # (TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED; ADR-0017 D1 as proposed 2026-12-16): the
+    # transports finalize it as an answer, not as the no-evidence terminal. False otherwise.
+    observations_only: bool = False
 
 
 class CoreToken(TypedDict):
@@ -713,6 +717,7 @@ def _finalize_answer(
     llm_ms: int,
     ttft_ms: int | None,
     reasoning_effort: str | None = None,
+    observations_only: bool = False,
 ) -> AnswerCoreOutput:
     """One finalize owner for both executors: citation parsing and the verification state."""
     parsed = parse_answer(content, prepared.evidence)
@@ -749,6 +754,7 @@ def _finalize_answer(
         supplied=prepared.supplied,
         reasoning_effort=reasoning_effort,
         message_omitted_chars=prepared.message_omitted_chars,
+        observations_only=observations_only,
     )
 
 
@@ -881,6 +887,49 @@ def _search_text(input_data: AnswerCoreInput, settings: Settings) -> str:
     return derive_retrieval_query(input_data.query, settings)
 
 
+def _from_observations(
+    input_data: AnswerCoreInput, settings: Settings, hits: list[SearchHit]
+) -> bool:
+    """Whether this turn is answered from its observations alone (ADR-0017 D1 as proposed
+    2026-12-16): the site key on, no usable excerpt held, and at least one observation of the
+    turn's tool research that brought text of its own (`brought_text`: a z/OS read or GitLab read
+    whose own text holds a non-blank character, a listing with a member row, a Splunk search that
+    answered, rows or none; what the agent, the bridge or a gateway adds is not the source's
+    text). Otherwise a turn with no usable excerpt
+    keeps today's outcome: the no-evidence terminal, or the evidence-budget refusal."""
+    ledger = input_data.tool_ledger
+    return (
+        settings.tool_research_without_excerpts_enabled
+        and ledger is not None
+        and not any(hit.text.strip() for hit in hits)
+        and any(observation.brought_text() for observation in ledger.observations)
+    )
+
+
+def _prompted_text(input_data: AnswerCoreInput, prepared: PreparedPrompt) -> bool:
+    """Whether the text of a read that brought some still reaches the built prompt: the window
+    may cut every read's own text away (`prepared.zos_omitted_each`, one cut for each
+    observation that returned text, in the ledger's order, `_build_prepared_prompt`)."""
+    ledger = input_data.tool_ledger
+    if ledger is None:
+        return False
+    with_text = [observation for observation in ledger.observations if observation.has_content]
+    return any(observation.brought_text(cut)
+               for observation, cut in zip(with_text, prepared.zos_omitted_each, strict=False))
+
+
+def _with_ledger(output: AnswerCoreOutput, input_data: AnswerCoreInput, settings: Settings) -> AnswerCoreOutput:
+    """The no-evidence terminal of a turn whose tool research made a source call, with the site
+    key on: the agent-written ledger an answered turn opens with, in front of the unchanged
+    terminal text, so the reads the turn made (not found, denied, empty) are stated. A turn that
+    made no source call, and every turn with the key off, is returned as is."""
+    ledger = input_data.tool_ledger
+    if not settings.tool_research_without_excerpts_enabled or ledger is None or not ledger.observations:
+        return output
+    text = ledger.text()
+    return output if text is None else replace(output, answer=f"{text}\n\n{output.answer}")
+
+
 def _empty_output(query: str, kind: str, timings: dict[str, int], complexity: str) -> AnswerCoreOutput:
     empty_text = empty_hits_answer(query)
     return AnswerCoreOutput(
@@ -925,10 +974,14 @@ async def execute_answer_core(
     coding = not spl and coding_mode_applies(mode_text, settings)
     complexity = "complex" if (spl or coding) else _query_complexity(deps, search_text)
 
-    if not hits:
+    observed = _from_observations(input_data, settings, hits)
+    if observed:
+        # No hit holds text: none is packed or citable, so the answer rests on what was read.
+        hits = []
+    if not hits and not observed:
         # A marked chat stays marked through a no-evidence answer.
         return _with_notice(
-            _empty_output(search_text, kind, timings, complexity),
+            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
             _join_notice(input_data.answer_notice, _lookup_line(input_data, hits, None)), None,
         )
 
@@ -940,7 +993,14 @@ async def execute_answer_core(
     prepared = await _build_prepared_prompt(
         input_data, deps, hits, complexity, effort, root_ctx, temperature, coding, spl
     )
-    _require_supplied_evidence(prepared, len(hits))
+    if not observed:
+        _require_supplied_evidence(prepared, len(hits))
+    elif not _prompted_text(input_data, prepared):
+        # The window left the model none of the text the reads brought: no answer is asked for.
+        return _with_notice(
+            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
+            _join_notice(input_data.answer_notice, _lookup_line(input_data, [], None)), None,
+        )
 
     t0 = time.monotonic()
     with start_as_current_span(
@@ -985,6 +1045,7 @@ async def execute_answer_core(
         usage=chat_res.usage,
         llm_ms=llm_ms,
         ttft_ms=chat_res.ttft_ms,
+        observations_only=observed,
     ), *_answer_notice(input_data, prepared, hits)), input_data, prepared)
 
 
@@ -1014,12 +1075,16 @@ async def execute_answer_core_stream(
     coding = not spl and coding_mode_applies(mode_text, settings)
     complexity = "complex" if (spl or coding) else _query_complexity(deps, search_text)
 
+    observed = _from_observations(input_data, settings, hits)
+    if observed:
+        # No hit holds text: none is packed or citable, so the answer rests on what was read.
+        hits = []
     # Empty hits yield only the terminal record (/v1/answer's stream contract).
-    if not hits:
+    if not hits and not observed:
         if on_answer is not None:
             on_answer()
         yield {"type": "final", "output": _with_notice(
-            _empty_output(search_text, kind, timings, complexity),
+            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
             _join_notice(input_data.answer_notice, _lookup_line(input_data, hits, None)), None,
         )}
         return
@@ -1032,7 +1097,17 @@ async def execute_answer_core_stream(
     prepared = await _build_prepared_prompt(
         input_data, deps, hits, complexity, effort, root_ctx, temperature, coding, spl
     )
-    _require_supplied_evidence(prepared, len(hits))
+    if not observed:
+        _require_supplied_evidence(prepared, len(hits))
+    elif not _prompted_text(input_data, prepared):
+        # The window left the model none of the text the reads brought: no answer is asked for.
+        if on_answer is not None:
+            on_answer()
+        yield {"type": "final", "output": _with_notice(
+            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
+            _join_notice(input_data.answer_notice, _lookup_line(input_data, [], None)), None,
+        )}
+        return
 
     # First text of the stream, so a read's outcome is stated even if generation fails.
     notice, zos_facts = _answer_notice(input_data, prepared, hits)
@@ -1117,6 +1192,7 @@ async def execute_answer_core_stream(
         usage=usage,
         llm_ms=llm_ms,
         ttft_ms=ttft_ms,
+        observations_only=observed,
     )
     yield {"type": "final", "output": _with_tools(
         _with_notice(output, notice, zos_facts), input_data, prepared

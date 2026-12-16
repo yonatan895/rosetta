@@ -1468,3 +1468,31 @@ otherwise reported, marked `gate` `report` on the receipt
 ([eval](eval.md#tool-research-qualification)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-16 Tool research when the manuals have nothing
+
+`TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` (off by default), a new measured site tunable of the
+agent. Unset, nothing changes: no variable renders, and every turn, prompt, call and client
+text is as before. To turn it on, set `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true` together
+with `ANSWER_OBSERVATION_EVIDENCE_ENABLED=true` in `airgap.env` and re-run `airgap:deploy`;
+validate, the mapper and the agent refuse it true without the evidence key. With a source tool
+in `TOOL_RESEARCH_TOOLS`, a tool-research question the manuals cannot answer then still gets
+step 0 and planning calls, a model-written manuals search that adds nothing no longer ends the
+investigation while a source can still be called, and an answer from what was read alone has
+no citation and is an unverified draft (insufficient evidence when the model declines). A z/OS
+or GitLab read counts only when its own text, as far as the model window keeps it, holds a
+non-blank character, so an empty member, file or job log does not, even past a byte cap whose
+notice line the bridge, the gateway or the agent adds; a listing counts only with a member, so
+one that matched none does not; a Splunk search that completed with no row counts, as its "no
+rows in this window" finding. A turn whose reads brought no text (not found, denied, empty) may still have
+made step 0, planning calls and source calls; it ends with the same no-evidence text as before,
+opened by the list of the reads it made, the lines an answered turn shows. A turn that made no
+source call ends exactly as before. Cost: such a question now takes planning calls (up to
+`TOOL_RESEARCH_MAX_STEPS`) and source calls, within the same ceilings and stage budget, where
+it took none. To turn it off, remove the line and re-run `airgap:deploy`
+([deploy](deploy.md#tool-research-without-excerpts)). The tool qualification gains two rows
+with no excerpt; they gate a run only with the key on and are otherwise reported, and its
+bounds check no longer counts an allowed read's command beside a denied listing of the same
+library as a command sent after a denial ([eval](eval.md#tool-research-qualification)).
+
+Nothing is removed from the extension surface.

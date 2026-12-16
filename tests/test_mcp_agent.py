@@ -1168,3 +1168,40 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
     # The agent's own settings, so the Hebrew shapes are read as the key says.
     assert screened_with == [agent_settings]
     assert core_input.zos is None
+
+
+@pytest.mark.parametrize("bridge_cut", [False, True])
+def test_a_read_brings_text_only_of_its_own_wherever_the_agents_cap_falls(bridge_cut) -> None:
+    """The bridge's byte-cap line and frame and the agent's cap line are not a read's text: a
+    blank member brings none wherever the agent's cap falls, inside the text or inside what the
+    bridge wrote after it; a member with a character of its own before the cap brings it."""
+    from rosetta.mcp import bridge
+
+    cap, question = 1000, "Read USER.TEST.DATA"
+    opening = len(bridge.frame_untrusted_observation("", tool="dataset_read", target="USER.TEST.DATA"))
+    opening -= len(live_state.OBS_END_MARKER)
+    for size in range(cap - opening - 160, cap - opening + 20):
+        for text, brings in ((" " * size, False), ("\n" * size, False), ("X" + " " * size, True),
+                             (" " * size + "X", opening + size + 1 <= cap)):
+            framed = bridge._tool_result(text, bridge_cut, frame_tool="dataset_read", frame_target="USER.TEST.DATA")
+            fake = FakeZoweMCP({"dataset_read": framed["content"][0]["text"]})
+            obs = live_state.observe_docs_question(_settings(zowe_mcp_max_bytes=cap), fake, "req-1", question)
+            assert obs is not None and obs.has_content
+            assert obs.brought_text() is brings, (size, text[0], text[-1], obs.body[-80:])
+
+
+def test_a_reads_data_set_attributes_are_not_its_text() -> None:
+    """The bridge returns a read's data-set attributes as structured content, never in its text:
+    a blank member read with them brings none."""
+    from rosetta.mcp import bridge
+
+    class WithAttributes(FakeZoweMCP):
+        def call_tool(self, name: str, arguments: dict[str, str], timeout_s: float | None = None) -> dict:
+            result = super().call_tool(name, arguments, timeout_s)
+            return {**result, "structuredContent": {"attributes": {
+                "recfm": "FB", "lrecl": 80, "blksize": 27920, "dsorg": "PO", "location": "online"}}}
+
+    framed = bridge._tool_result("   \n", frame_tool="dataset_read", frame_target="USER.TEST.DATA")
+    obs = live_state.observe_docs_question(
+        _settings(), WithAttributes({"dataset_read": framed["content"][0]["text"]}), "req-1", "Read USER.TEST.DATA")
+    assert obs is not None and obs.outcome == "complete" and obs.brought_text() is False

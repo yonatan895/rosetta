@@ -481,6 +481,16 @@ def start_catalogue(
     return start_catalogue_with_reason(settings, registered, splunk_offers, gitlab_schemas)[0]
 
 
+def without_excerpts(settings: Settings, catalogue: Sequence[str]) -> bool:
+    """Whether a turn of `catalogue` is investigated and answered when the manuals give it no
+    usable excerpt (ADR-0017 D1 as proposed 2026-12-16): TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED on
+    and at least one source tool, not the manuals search, listed. False otherwise, and every
+    turn then keeps its bytes."""
+    return settings.tool_research_without_excerpts_enabled and any(
+        SOURCE_TOOLS.get(name, "manuals") != "manuals" for name in catalogue
+    )
+
+
 def _neutralize(text: str) -> str:
     """Untrusted text that can neither close nor open any prompt frame: every `<<<` and `>>>`
     made inert, then the one rule for every frame (`prompt_frames.neutralize_frames`)."""
@@ -573,7 +583,10 @@ async def run_tool_research(
     retrieval, in the request's own scope, which this function never sees; its failure
     propagates (the caller's fixed retrieval failure) and its new hits are returned in the
     ledger, up to research mode's packed cap; a search that adds none ends the loop
-    (ADR-0013 D4). No planning call, read or search is awaited past the answer reserve
+    (ADR-0013 D4). With `without_excerpts` true for the catalogue, a first retrieval with no
+    usable excerpt does not stop the turn before the loop, and a search that adds none is
+    recorded and withdrawn while a source tool can still be called: the loop goes on without it,
+    and a reply asking for it again ends the loop under `no_new_hits`. No planning call, read or search is awaited past the answer reserve
     (`time_before_reserve`), so the stage returns with the reserve still left of the request
     deadline. A tool that can no longer be called is not offered to the next planning call:
     the manuals search once its ceiling is reached or the packed cap leaves no room, a
@@ -611,9 +624,12 @@ async def run_tool_research(
 
     if any(screen_query(text, settings=settings) == "trap" for text in searched):
         return _finish("trap_query")
-    if not hits:
+    # ADR-0017 D1 as proposed 2026-12-16: with the site key on and a source tool listed, a turn
+    # the manuals cannot seed is planned with what it holds (the query, step 0) instead.
+    unseeded = without_excerpts(settings, catalogue)
+    if not hits and not unseeded:
         return _finish("no_hits")
-    if not _usable_hits(hits):
+    if not _usable_hits(hits) and not unseeded:
         return _finish("no_usable_excerpts")
 
     max_steps = min(MAX_PLANNING_CALLS, settings.tool_research_max_steps)
@@ -642,12 +658,17 @@ async def run_tool_research(
     stage_deadline = clock() + settings.tool_research_stage_budget_s
     plan_effort = settings.reasoning_depth_effort("quick")
     last_called: tuple[str, ...] = ()
+    # Set by a follow-up search that added nothing while the loop went on (`unseeded` only):
+    # the search is not offered again, and a reply asking for it ends the loop as before.
+    fruitless = False
 
     def _ceiling(tool: str) -> ToolStopReason | None:
         """The ceiling that leaves `tool` no further call, None while it may be called. The
         one rule for what a planning prompt offers and for what a reply may ask for."""
         source = SOURCE_TOOLS[tool]
         if source == "manuals":
+            if fruitless:
+                return "no_new_hits"
             # The search ceiling before the cap, in research mode's order.
             if len(searches) >= max_searches:
                 return "search_limit"
@@ -799,7 +820,13 @@ async def run_tool_research(
                     "rag.tool_step_new_hits": made.new_hits,
                 })
                 if made.outcome == "complete" and not made.new_hits:
-                    return _finish("no_new_hits")
+                    # While a source tool can still be called the loop goes on without the
+                    # search (`unseeded` only); otherwise the stop is research mode's.
+                    if not unseeded or all(
+                        _ceiling(name) is not None for name in catalogue if SOURCE_TOOLS[name] != "manuals"
+                    ):
+                        return _finish("no_new_hits")
+                    fruitless = True
                 continue
 
             asked.add((tool, target))
