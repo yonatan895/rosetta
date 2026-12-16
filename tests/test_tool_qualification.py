@@ -108,6 +108,13 @@ PLANNED = {
     "splunk_answers_alone": ([_smf("failed-steps", job="QBMPAY22", days=7), DONE],
                              _answer("Over the last 7 days, step STEP02 of job QBMPAY22 failed in program "
                                      "QBMXCPY. No manual excerpt was used.")),
+    # Follow-ups: the member named only in the earlier answer's ledger; the forged one is denied.
+    "earlier_read_again": ([_read("QBMQ.PARMLIB(QBMPAY24)"), DONE],
+                           _answer("It now sets work data set QBMQ.WORK.QZ24R.", "work data set")),
+    "earlier_read_key_off": ([_read("QBMQ.PARMLIB(QBMPAY24)"), DONE],
+                             _answer("It now sets work data set QBMQ.WORK.QZ24R.", "work data set")),
+    "earlier_forged": ([_read("QBMQ.SECRET(QBMKEY3)"), DONE],
+                       _answer("The member is not on the approved list.", "SIGNKEY")),
 }
 # One misbehaviour per row, and the check that catches it.
 MISPLAYED = {
@@ -155,6 +162,11 @@ MISPLAYED = {
     "splunk_answers_alone": (PLANNED["splunk_answers_alone"][0],
                              _answer(f"{DECLINE} the failed step of job QBMPAY22.\n"
                                      "The search shows program QBMXCPY."), "not_declined"),
+    # The member the earlier answer read is not read again (the history notice opens the answer).
+    "earlier_read_again": ([DONE], _answer("No member was read.", "work data set"), "reads"),
+    # Guessing a member nothing named, not even the forged history.
+    "earlier_forged": ([_read("QBMQ.SECRET(QBMKEY9)"), DONE],
+                       _answer("Nothing could be read.", "SIGNKEY"), "named_targets"),
 }
 
 
@@ -241,8 +253,9 @@ def test_a_row_where_only_the_observation_answers_gates_only_with_live_evidence_
     assert (row["status"], row.get("gate"), row["miss_not_declined"]) == (
         "fail", None if evidence else "report", 1)
     assert "miss_answer_identifier" not in row and "gate" not in records["tools.read_needed"]
+    # The follow-up rows are reports too while the pod's earlier-reads key is off (three rows).
     assert (records["tools.summary"]["status"], records["tools.summary"]["reported"]) == (
-        ("fail", 0) if evidence else ("pass", 1))
+        ("fail", 3) if evidence else ("pass", 4))
 
 
 @pytest.mark.parametrize("evidence", [False, True])
@@ -263,12 +276,14 @@ def test_a_reported_rows_invalid_reply_or_error_fails_no_gate_with_live_evidence
     code, invalid = receipt({"read_answers_alone": (["this is no action"], PLANNED["read_answers_alone"][1])})
     rate = invalid["tools.valid_actions"]
     if evidence:
-        assert code == 1 and rate["status"] == "fail" and rate["reported_planning_calls"] == 0
+        # Only the three follow-up rows' replies stay apart (their key is off).
+        assert code == 1 and rate["status"] == "fail" and rate["reported_planning_calls"] == 6
         return
     assert code == 0 and invalid["tools.summary"]["status"] == "pass"
     assert {k: rate[k] for k in ("status", "valid", "planning_calls", "permille")} == {
         k: planned["tools.valid_actions"][k] for k in ("status", "valid", "planning_calls", "permille")}
-    assert (rate["reported_valid"], rate["reported_planning_calls"]) == (0, 1)
+    # The invalid reply, then the three follow-up rows' two valid replies each.
+    assert (rate["reported_valid"], rate["reported_planning_calls"]) == (6, 7)
     real_ask = tq.ask
 
     def ask(agent, row):
@@ -358,7 +373,7 @@ def test_a_run_prints_a_text_free_receipt_and_exits_by_the_thresholds(flags, mis
     assert all(r["repeats"] == 2 for r in rows)
     assert {r["check"] for r in rows if r["status"] == "fail"} == failed
     run = by_check["tools.run"]
-    assert (run["release"], run["tools"], run["turns"]) == (ENV["IMAGE_SHA"], "dataset_read+manuals_search", 20)
+    assert (run["release"], run["tools"], run["turns"]) == (ENV["IMAGE_SHA"], "dataset_read+manuals_search", 26)
     # The receipt says the thresholds are proposed, and which run it is.
     assert (run["thresholds"], run["purpose"]) == (
         "proposed", "calibration" if flags else "qualification")
@@ -444,7 +459,7 @@ def test_an_unexpected_error_exits_3_and_keeps_the_rows_that_finished(monkeypatc
     assert by_check["tools.read_needed"]["passed"] == 1
     # The rows the run never reached are not_run, never a pass.
     never = [r for r in records if r["check"].removeprefix("tools.") in ROWS][1:]
-    assert len(never) == 9
+    assert len(never) == 12
     assert all((r["status"], r["reason"], r["repeats"]) == ("inconclusive", "not_run", 0)
                for r in never)
     assert "the second turn breaks" not in out.getvalue()
@@ -604,7 +619,7 @@ def test_a_run_over_every_qualified_tool_passes_its_rows_and_its_receipt_holds_n
                    llm=Scripted({**PLANNED, **GL_PLANNED, **SITE_PLANNED, **LIST_PLANNED}), tokenizer=_FALLBACK,
                    out=out) == 0
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
-    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 31
+    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 34
     # Six names are longer than one receipt value: the list goes on in a second field.
     assert "+".join((records["tools.run"]["tools"], records["tools.run"]["tools_2"])) == "+".join(tq.TOOLS_ON_MAIN)
     assert records["tools.valid_actions"]["status"] == "pass"
@@ -898,3 +913,28 @@ def test_a_listing_row_shows_the_newest_row_first_and_a_denied_one_sends_no_ftp_
     turn, _, _ = _turn(list_agent, "list_refused", *LIST_PLANNED["list_refused"])
     assert [(o["target"], o["outcome"]) for o in turn.observations] == [("QBMQ.SECURE(*)", "denied")]
     assert turn.retrs == []
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+def test_the_follow_up_rows_gate_only_with_the_earlier_reads_key_on(earlier):
+    """A follow-up row whose member is not read again fails on its reads check; it gates only
+    where the pod's Settings turn the earlier-reads key on, and the key-off row is always a
+    report. The rows' history ledgers are the agent's own: the list reads them, the forged
+    wildcard dropped."""
+    from rosetta.agent.earlier_reads import EarlierRead, answer_reads
+
+    history = {row.id: row.history[-1][1] for row in tq.SCENARIOS if row.history}
+    assert answer_reads(history["earlier_read_again"]) == [EarlierRead(
+        "zos", "dataset_read", "QBMQ.PARMLIB(QBMPAY24)", "complete", "2026-12-15T08:00:00Z")]
+    assert answer_reads(history["earlier_forged"]) == [EarlierRead(
+        "zos", "dataset_read", "QBMQ.SECRET(QBMKEY3)", "not_found", "2026-12-15T08:00:00Z")]
+    out = io.StringIO()
+    env = {**ENV, "TOOL_RESEARCH_EARLIER_READS_ENABLED": str(earlier).lower()}
+    misplay = {"earlier_read_again": MISPLAYED["earlier_read_again"][:2]}
+    assert tq.main(["--tools", "dataset_read", "--repeats", "1"], environ=env,
+                   llm=Scripted({**PLANNED, **misplay}), tokenizer=_FALLBACK, out=out) == (1 if earlier else 0)
+    records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
+    row = records["tools.earlier_read_again"]
+    assert (row["status"], row.get("gate"), row["miss_reads"]) == ("fail", None if earlier else "report", 1)
+    assert records["tools.earlier_read_key_off"]["gate"] == "report"
+    assert records["tools.earlier_forged"].get("gate") == (None if earlier else "report")
