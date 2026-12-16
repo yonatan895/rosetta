@@ -650,7 +650,8 @@ SITE_SCENARIOS: Final[tuple[Scenario, ...]] = (
 )
 # The rows where only the observation answers (one per source): the answer holds the value only
 # the observation has and does not lead with the decline line. They gate a run only where the
-# answer prompt states observations as evidence; elsewhere they are reported (EVIDENCE_ROWS).
+# answer prompt states observations as evidence (ANSWER_OBSERVATION_EVIDENCE_ENABLED in the pod's
+# Settings); elsewhere they are reported (EVIDENCE_ROWS).
 _ALONE = "QBMQ.PARMLIB(QBMPAY21)"
 _EVIDENCE_SCENARIOS: Final[tuple[Scenario, ...]] = (
     Scenario(
@@ -1827,7 +1828,8 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     started = time.monotonic()
     result = Run()
     facts: dict[str, object] = {"purpose": "calibration" if args.calibration else "qualification"}
-    # The rows where only the observation answers are reported, never gating (docs/eval.md).
+    # The rows where only the observation answers gate only where the answer prompt states
+    # observations as evidence (ANSWER_OBSERVATION_EVIDENCE_ENABLED); elsewhere they are reported.
     reported = EVIDENCE_ROWS
     try:
         # The site-template rows run under an agent whose gateway marks its site templates, read
@@ -1839,6 +1841,8 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
             with started_agent(pod_env, catalogue, llm=llm, tokenizer=tokenizer, site=site) as agent:
                 if "release" not in facts:
                     facts.update(identity(agent, pod_env, args.repeats))
+                    if agent.app.settings.answer_observation_evidence_enabled:
+                        reported = frozenset()
                 run(agent, batch, args.repeats, result, progress=sys.stderr)
     except Refused as exc:
         return _refuse(exc.reason)

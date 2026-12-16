@@ -3480,6 +3480,21 @@ release value or script output changes, whatever the keys below hold.
   listed, `TOOL_RESEARCH_AUDIT_SECRET` set; validate refuses otherwise. Naming the read's
   former audit Secret and data key there keeps each user's tag; a new key starts new tags.
 
+<a id="live-evidence"></a>
+**Live evidence in the answer prompt.** Off by default. One optional `airgap.env` key, a
+[site tunable](#site-tunables) of the agent: `ANSWER_OBSERVATION_EVIDENCE_ENABLED`
+(`true`/`false`). Unset renders no variable: manifests, release values, the output of
+validate and deploy, and every prompt are unchanged. With it on, an answer prompt that holds a
+live observation (a z/OS read, a Splunk search or a GitLab read, from tool research or a
+Docs-chat z/OS read) states the excerpts and the observations together as its evidence, so the
+model may answer from an observation that no excerpt explains instead of declining; an
+observation is still never a citation, and an answer resting on observations alone stays an
+unverified draft ([agent contract](agent.md#live-evidence)). A turn without an observation is
+unchanged. Before switching it on, run the
+[qualification](eval.md#tool-research-qualification) with the key set in the agent's
+environment: the rows where only the observation answers then gate the run. Going back:
+remove the line and re-run `airgap:deploy`.
+
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the
 base and derived digests, the licence record, the re-run of every ADR-0007 condition, and an

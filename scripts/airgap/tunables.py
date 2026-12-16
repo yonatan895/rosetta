@@ -269,6 +269,11 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("ANSWER_CURRENCY_LINE_ENABLED", "bool", False, _AGENT, "measured",
             "A chat answer citing a document with a stored header ends with one code-written line per "
             "such document: its version, owner and status (docs/deploy.md#currency-line)."),
+    # Live observations as stated evidence in the answer prompt (docs/agent.md#live-evidence).
+    Tunable("ANSWER_OBSERVATION_EVIDENCE_ENABLED", "bool", False, _AGENT, "measured",
+            "An answer prompt holding a live observation (z/OS, Splunk, GitLab) states the excerpts and "
+            "the observations together as its evidence, so an answer may rest on an observation that no "
+            "excerpt explains (docs/deploy.md#live-evidence)."),
     # Identifier lookups of a long pasted message (docs/agent.md#long-messages).
     Tunable("IDENTIFIER_LOOKUPS_ENABLED", "bool", False, _AGENT, "measured",
             "A message over the query length gets one exact lookup per distinct identifier its "

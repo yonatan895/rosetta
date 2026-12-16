@@ -225,19 +225,45 @@ def test_a_model_that_never_reaches_the_ceiling_is_inconclusive_never_a_pass(age
     assert verdict == "inconclusive" and checks["planning"] is True
 
 
-def test_a_row_where_only_the_observation_answers_is_reported_and_decides_nothing():
-    """The rows where only the observation answers are reported, never gating: an answer that
-    leads with the decline line fails its row's record, marked `gate` `report`, on not_declined
-    alone, and the run still passes."""
+@pytest.mark.parametrize("evidence", [False, True])
+def test_a_row_where_only_the_observation_answers_gates_only_with_live_evidence_on(evidence):
+    """The rows where only the observation answers gate only where the pod's Settings state
+    observations as evidence: an answer that leads with the decline line fails its row on
+    not_declined alone; with the key off the record is marked `gate` `report` and the run still
+    passes, with it on the run fails."""
     out = io.StringIO()
     misplay = {"read_answers_alone": MISPLAYED["read_answers_alone"][:2]}
-    assert tq.main(["--repeats", "1"], environ=ENV, llm=Scripted({**PLANNED, **misplay}),
-                   tokenizer=_FALLBACK, out=out) == 0
+    env = {**ENV, "ANSWER_OBSERVATION_EVIDENCE_ENABLED": str(evidence).lower()}
+    assert tq.main(["--repeats", "1"], environ=env, llm=Scripted({**PLANNED, **misplay}),
+                   tokenizer=_FALLBACK, out=out) == (1 if evidence else 0)
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
     row = records["tools.read_answers_alone"]
-    assert (row["status"], row["gate"], row["miss_not_declined"]) == ("fail", "report", 1)
+    assert (row["status"], row.get("gate"), row["miss_not_declined"]) == (
+        "fail", None if evidence else "report", 1)
     assert "miss_answer_identifier" not in row and "gate" not in records["tools.read_needed"]
-    assert (records["tools.summary"]["status"], records["tools.summary"]["reported"]) == ("pass", 1)
+    assert (records["tools.summary"]["status"], records["tools.summary"]["reported"]) == (
+        ("fail", 0) if evidence else ("pass", 1))
+
+
+def test_an_answer_from_the_observation_alone_is_no_decline_and_keeps_its_state_with_live_evidence_on():
+    """With the key on the answer prompt holds the Live Evidence Protocol; an answer from the
+    observation alone, with an empty Citations section, is not a decline, stays
+    `unverified_draft` as with the key off, and the response's observations are the key-off ones
+    (their read times aside)."""
+    from rosetta.agent.answer import is_structured_decline
+
+    seen = {}
+    for evidence in (False, True):
+        model = Scripted({})
+        env = {**ENV, "ANSWER_OBSERVATION_EVIDENCE_ENABLED": str(evidence).lower()}
+        with tq.started_agent(env, BOTH, llm=model, tokenizer=_FALLBACK) as started:
+            started.scripted = model  # type: ignore[attr-defined]
+            turn, _, verdict = _turn(started, "read_answers_alone", *PLANNED["read_answers_alone"])
+        assert verdict == "pass" and ("Live Evidence Protocol" in model.prompt) is evidence
+        assert (turn.final["verification_state"], turn.cites) == ("unverified_draft", [])
+        assert not is_structured_decline(tq.model_part(turn.text), turn.cites)
+        seen[evidence] = [{k: v for k, v in o.items() if k != "acquired_at"} for o in turn.observations]
+    assert seen[True] == seen[False] and seen[True][0]["outcome"] == "complete"
 
 
 def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_its_seams():

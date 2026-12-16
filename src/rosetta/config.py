@@ -364,6 +364,9 @@ class Settings(BaseSettings):
     # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
     # Off: no header field is read and nothing changes.
     answer_currency_line_enabled: bool = False
+    # An answer prompt holding a live observation states the excerpts and the observations
+    # together as its evidence (docs/agent.md#live-evidence). Off: every prompt is unchanged.
+    answer_observation_evidence_enabled: bool = False
     # One exact lookup per distinct identifier of a long pasted message, after the ordinary
     # retrieval (docs/agent.md#long-messages): at most _max lookups, _concurrency at a time,
     # within _budget_s; appended hits under the _packed_excerpts cap. Off: no lookup, no line.
