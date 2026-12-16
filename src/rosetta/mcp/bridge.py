@@ -37,6 +37,7 @@ from rosetta.mcp.directory import (
     MemberListing,
     MemberRow,
     SourceNotFound,
+    name_missing,
     name_refused,
 )
 from rosetta.mcp.name_forms import (
@@ -1144,7 +1145,7 @@ class FTPSession:
         _pin_text_format(self.ftp)
         raw, truncated = self.config.name_forms.of(member is not None).send(
             dsn, member, lambda name: _capped_retr(self.ftp, f"RETR {name}", self.config.max_bytes),
-            refused=name_refused, use=self.name_use,
+            refused=name_refused, missing=name_missing, use=self.name_use,
         )
         return raw.decode(self.config.encoding, errors="replace"), truncated
 

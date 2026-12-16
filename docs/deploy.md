@@ -4711,14 +4711,17 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    on only when the server permanently refused that command; any other failure
    (a timeout, a transient reply, a logon or TLS failure) ends the call as with
    a fixed form. The first success that names the target fixes the form, and
-   from then on every command is one command and a refusal is final. What it
+   from then on every command is one command and a refusal is final. When every
+   known form is refused, the answer is `not_found` if any form was refused as
+   not found (550), else the default form's answer, and nothing is learned. What it
    costs: until a form has succeeded, each read of a missing or refused name
    sends one command per known form (two for a data set, four for a member), and
    z/OS may log each refused request for the service user. The learned form is
    held by the bridge process and is learned again after a restart. Under
-   `auto` the bridge log adds one line per call, `mcp tools/call name_forms
+   `auto` the bridge log adds one line per call, `mcp bridge: name forms
    member=<form name> commands=<n>`, with the closed name of the form each kind
-   last sent (never a data set name). The site probe stays the way to see which
+   last sent (the one used when the command succeeded; the last refused when all
+   were refused) and the number of name-bearing commands, never a data set name. The site probe stays the way to see which
    form the server takes; pin that form to return to one command per read.
 5. With the dry run still on, ask one Docs question that names the member in
    Open WebUI (through the docs Pipe), and check that the agent logs a planned

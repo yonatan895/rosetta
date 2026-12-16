@@ -132,7 +132,8 @@
      timeout, a transient reply, a logon or TLS failure or the breaker ends it as
      before. The first success that names the target fixes the form for the
      process; from then on each command is one command again and a refusal is
-     final. Every known form is a fully quoted name of that one data set, so no
+     final. When every form is refused nothing is learned and the answer is
+     `not_found` if any form was refused as not found, else the default form's. Every known form is a fully quoted name of that one data set, so no
      attempt names data the allowlists do not name, and no extra logon is made.
      The bound is the number of known forms (two for a data set, four for a
      member) per command; the site tunes it by choosing `auto` or a fixed form.

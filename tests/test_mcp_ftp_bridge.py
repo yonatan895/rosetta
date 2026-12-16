@@ -4200,21 +4200,35 @@ def test_auto_learns_the_first_member_form_the_server_reads_and_then_sends_only_
     # The data set kind is its own: its first read starts at the default and learns it in one.
     assert _auto_call(cfg, fakes, make, "dataset_read", {"dataset": "TEAM.SEQ"})["isError"] is False
     assert _named(fakes[-1]) == ["RETR 'TEAM.SEQ'"] and cfg.name_forms.dataset.learned == "default"
-    err = [line for line in capsys.readouterr().err.splitlines() if "name_forms" in line]
-    assert err == ["mcp tools/call name_forms member=member_after_quote commands=3",
-                   "mcp tools/call name_forms member=member_after_quote commands=1",
-                   "mcp tools/call name_forms member=member_after_quote commands=1",
-                   "mcp tools/call name_forms dataset=default commands=1"]
+    err = [line for line in capsys.readouterr().err.splitlines() if line.startswith("mcp bridge: name forms")]
+    assert err == ["mcp bridge: name forms member=member_after_quote commands=3",
+                   "mcp bridge: name forms member=member_after_quote commands=1",
+                   "mcp bridge: name forms member=member_after_quote commands=1",
+                   "mcp bridge: name forms dataset=default commands=1"]
 
 
 def test_auto_tries_each_known_form_once_and_learns_nothing_when_all_are_refused() -> None:
-    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), member_form="auto")
+    # The default form cannot be parsed (501), the others are not found (550): the read and the
+    # listing answer not_found, as a missing name does, after one command per known form.
+    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), enabled_tools=("dataset_read", "member_list"),
+                  dataset_form="auto", member_form="auto")
+    not_found = "not_found: no such dataset, member, path, job, or spool file"
+
+    def make() -> RefusingFTP:
+        fake = RefusingFTP({MEMBER_WIRES[0][5:]: ftplib.error_perm("501 Invalid data set name")})
+        fake.mvs_lists = {"'USER.JCL'": ftplib.error_perm("501 Invalid data set name"),
+                          "//'USER.JCL'": ftplib.error_perm("550 No data sets found")}
+        return fake
+
     fakes: list[FakeFTP] = []
     for _ in range(2):
-        result = _auto_call(cfg, fakes, FakeFTP, "dataset_read", {"dataset": "user.jcl(jobcard)"})
-        assert result["content"][0]["text"] == "not_found: no such dataset, member, path, job, or spool file"
+        result = _auto_call(cfg, fakes, make, "dataset_read", {"dataset": "user.jcl(jobcard)"})
+        assert result["content"][0]["text"] == not_found
         assert _named(fakes[-1]) == MEMBER_WIRES  # bounded: one command per known form
-    assert cfg.name_forms.member.learned is None
+    result = _auto_call(cfg, fakes, make, "member_list", {"library": LIB})
+    assert result["content"][0]["text"] == not_found
+    assert _named(fakes[-1]) == ["LIST 'USER.JCL'", "LIST //'USER.JCL'"]
+    assert (cfg.name_forms.dataset.learned, cfg.name_forms.member.learned) == (None, None)
 
 
 @pytest.mark.parametrize("failure,code", [

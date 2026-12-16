@@ -88,6 +88,14 @@ def name_refused(exc: BaseException) -> bool:
     return isinstance(exc, ftplib.error_perm) and not str(exc).strip().startswith("530")
 
 
+def name_missing(exc: BaseException) -> bool:
+    """A refusal that today reads as `not_found` (550): the answer `auto` gives when every
+    known form was refused and one of them was refused this way."""
+    return isinstance(exc, SourceNotFound) or (
+        isinstance(exc, ftplib.error_perm) and str(exc).strip().startswith("550")
+    )
+
+
 class DirectoryBackend(Protocol):
     """Read-only directory reads of the one z/OS system behind the bridge. Names arrive
     validated and canonical (upper case, no quotes); the prefix is None or 1 to 8 member
@@ -257,7 +265,7 @@ class FtpDirectory:
 
         try:
             return self._forms.member.send(
-                library, pattern, send, refused=name_refused, use=self._use,
+                library, pattern, send, refused=name_refused, missing=name_missing, use=self._use,
                 proves=lambda listing: listing.form != "unrecognized",
             )
         except _NoMembers:
@@ -269,7 +277,7 @@ class FtpDirectory:
             return UNKNOWN_ENTRY if overflow else parse_dataset_entry(lines, name)
 
         return self._forms.dataset.send(
-            name, None, send, refused=name_refused, use=self._use,
+            name, None, send, refused=name_refused, missing=name_missing, use=self._use,
             proves=lambda entry: entry.location != "unknown",
         )
 

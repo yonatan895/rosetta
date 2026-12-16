@@ -103,11 +103,15 @@ class NameFormUse:
         if not self.auto:
             return None
         forms = " ".join(f"{kind}={token}" for kind, token in sorted(self.forms.items()))
-        return f"mcp tools/call name_forms {forms} commands={self.commands}"
+        return f"mcp bridge: name forms {forms} commands={self.commands}"
 
 
 def _accepted(_result: object) -> bool:
     return True
+
+
+def _never(_exc: BaseException) -> bool:
+    return False
 
 
 class NameForm:
@@ -150,14 +154,16 @@ class NameForm:
         refused: Callable[[BaseException], bool],
         use: NameFormUse | None = None,
         proves: Callable[[T], bool] = _accepted,
+        missing: Callable[[BaseException], bool] = _never,
     ) -> T:
         """`send` the validated name in each candidate form until one is not `refused`. Any
         other failure ends the command as it would with a fixed form. A success that `proves`
         the form (the reply names the exact target) is learned under `auto`; one that does not
-        is returned without learning. All refused: the first refusal (the default form's,
-        which an unset key would have got) is raised."""
+        is returned without learning. All refused: the first refusal that says the name is
+        `missing` (a not-found answer) is raised, else the first refusal (the default form's),
+        so a server that cannot parse the default form still answers a missing name as missing."""
         candidates = self.candidates()
-        first: BaseException | None = None
+        refusals: list[BaseException] = []
         for token, form in candidates:
             name = render(form, dsn, member)
             if use is not None:
@@ -167,15 +173,14 @@ class NameForm:
             except Exception as exc:
                 if len(candidates) == 1 or not refused(exc):
                     raise
-                first = first or exc
+                refusals.append(exc)
                 continue
             if self.auto and proves(result):
                 with self._lock:
                     if self._learned is None:
                         self._learned = (token, form)
             return result
-        assert first is not None
-        raise first
+        raise next((exc for exc in refusals if missing(exc)), refusals[0])
 
 
 class NameForms:

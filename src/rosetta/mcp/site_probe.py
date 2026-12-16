@@ -17,7 +17,7 @@ from typing import Any
 
 from rosetta.mcp import bridge
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
-from rosetta.mcp.directory import SourceNotFound, name_refused
+from rosetta.mcp.directory import SourceNotFound, name_missing, name_refused
 from rosetta.mcp.name_forms import (
     AUTO,
     KNOWN_DATASET_FORMS,
@@ -411,7 +411,7 @@ class _ZosRun:
             bridge._pin_text_format(session.ftp)
             raw, truncated = form.send(
                 dsn, mem, lambda name: bridge._capped_retr(session.ftp, f"RETR {name}", self.config.max_bytes),
-                refused=name_refused, use=use,
+                refused=name_refused, missing=name_missing, use=use,
             )
         except (OSError, EOFError) as exc:
             self._transfer_failed(exc)
