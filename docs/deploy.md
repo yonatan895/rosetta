@@ -3333,7 +3333,13 @@ release value or script output changes, whatever the keys below hold.
   together, and a turn reads one file or log at a time. A read over either limit is the
   `unavailable` observation `busy` or `rate_limited`, counted and not retried, so at six
   reads a turn about 20 turns a minute read before reads come back unavailable. The
-  gateway-wide caps count both callers: size them for both. Whenever `TOOL_RESEARCH_GITLAB_SECRET` is set,
+  gateway-wide caps count both callers: size them for both. More observations need more of the
+  model window: each block's header and frame sit outside the share its text is cut to, so a
+  turn holding the most blocks needs about 2,300 tokens of room after the reserves (about 1,600
+  before the wider ceilings, by the fallback count on synthetic text); below that the answer is
+  refused with `prompt_budget_exceeded` instead of cut. No block is dropped whole today. The
+  shipped window leaves far more; a site that serves a window near the reserves should keep the
+  call keys low. Whenever `TOOL_RESEARCH_GITLAB_SECRET` is set,
   listed or not, validate and deploy read the Secret before any change and refuse a missing
   Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_GITLAB_SECRET`), in bearer
   mode one equal to Open WebUI's bearer, and in either mode one equal to the gateway's

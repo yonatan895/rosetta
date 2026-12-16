@@ -1426,7 +1426,11 @@ Nothing is removed from the extension surface.
 `TOOL_RESEARCH_MAX_GITLAB_CALLS` now takes 1 to 6 (was 1 to 2), and one tool-research turn may
 make up to 12 source calls in total (was 6). Defaults are unchanged (2 GitLab reads, 6 planning
 calls), as are the other ceilings (z/OS 6, Splunk 2, 12 planning calls, 4 searches), so a site
-that sets no key sees no change. Each source call after step 0 takes a planning call: six GitLab
+that sets no key sees no change. A site that already raised `TOOL_RESEARCH_MAX_ZOS_CALLS`,
+`TOOL_RESEARCH_MAX_STEPS` or `TOOL_RESEARCH_MAX_SEARCHES` does see one without touching a key: the
+old total of 6 no longer ends its turns, so a turn can make more source calls than before (up to
+its per-source keys and its steps) and then ends on the step or per-source limit, with that
+limit's sentence in the ledger. Lower the per-source keys to keep the earlier bound. Each source call after step 0 takes a planning call: six GitLab
 reads also need `TOOL_RESEARCH_MAX_STEPS` of at least 6 and a stage budget that lets the sixth
 start. The GitLab gateway's own limits for the agent (4 calls in flight, 120 a minute for all
 its users) still apply; a read over them is an `unavailable` observation
