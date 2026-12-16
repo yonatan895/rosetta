@@ -18,7 +18,8 @@ process then tries the known forms of that kind in their fixed order, each once,
 session and for the same validated and allowlisted name, moving on only when the server
 permanently refused the command itself; the first form that succeeds is learned and used alone
 from then on. Every known form is a fully quoted name of that one data set, so no attempt can
-name data the allowlist does not name. `NameForm.send` is the one way a name reaches the wire.
+name data the allowlist does not name. `NameForm.send` is the way a read or listing puts a name
+on the wire; the site probe's fallback for a refused fixed form renders the same closed list.
 """
 
 from __future__ import annotations
@@ -114,6 +115,16 @@ def _never(_exc: BaseException) -> bool:
     return False
 
 
+class FormRefused(Exception):
+    """Raised by a `send` when the server permanently refused the name-carrying command itself,
+    before its transfer opened; `reply` is the original exception, raised as it is whenever no
+    other form is tried, so the client mapping stays today's."""
+
+    def __init__(self, reply: BaseException) -> None:
+        super().__init__("the name form was refused")
+        self.reply = reply
+
+
 class NameForm:
     """One kind's name form for the life of the bridge process: a fixed form, or `auto` with
     the form it learned. Thread-safe: concurrent first reads may each try forms, and the first
@@ -151,13 +162,13 @@ class NameForm:
         member: str | None,
         send: Callable[[str], T],
         *,
-        refused: Callable[[BaseException], bool],
         use: NameFormUse | None = None,
         proves: Callable[[T], bool] = _accepted,
         missing: Callable[[BaseException], bool] = _never,
     ) -> T:
-        """`send` the validated name in each candidate form until one is not `refused`. Any
-        other failure ends the command as it would with a fixed form. A success that `proves`
+        """`send` the validated name in each candidate form until one is not refused (`send`
+        raises `FormRefused` only for a permanent refusal of the name-carrying command itself).
+        Any other failure ends the command as it would with a fixed form. A success that `proves`
         the form (the reply names the exact target) is learned under `auto`; one that does not
         is returned without learning. All refused: the first refusal that says the name is
         `missing` (a not-found answer) is raised, else the first refusal (the default form's),
@@ -170,10 +181,10 @@ class NameForm:
                 use.count(self.kind, token, auto=self.auto)
             try:
                 result = send(name)
-            except Exception as exc:
-                if len(candidates) == 1 or not refused(exc):
-                    raise
-                refusals.append(exc)
+            except FormRefused as refusal:
+                if len(candidates) == 1:
+                    raise refusal.reply from None
+                refusals.append(refusal.reply)
                 continue
             if self.auto and proves(result):
                 with self._lock:

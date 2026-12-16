@@ -3039,7 +3039,11 @@ trap queries stay on the manuals path.
   reads and the `LIST` of an entry or of members all use. Set to `auto`
   (ADR-0012 D2 as amended 2026-12-16), the bridge tries the known forms of that
   kind in order, once each, until one succeeds, and keeps that form for the
-  process; the agent sees the same results and error codes either way.
+  process. The agent sees the same codes as with a fixed form, with two
+  differences: when every form is refused and one form's reply was a 550, the
+  answer is `not_found` (a fixed default form refused with another 5xx answers
+  `upstream_error`); and a name whose default form is refused but another form
+  reads is read rather than refused.
   Opt-in `job_status` and `jes_spool_read` require exact targets checked against
   bridge-side JES jobname/owner prefix allowlists (`MCP_JES_JOBNAME_PREFIXES`,
   `MCP_JES_OWNER_PREFIXES`), and `jes_spool_read` verifies both prefix and DD

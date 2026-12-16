@@ -4677,8 +4677,11 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
    When the data set check is refused (a 5xx reply) in the configured name form,
    the probe tries the other known forms once each on the same target (up to
-   four `RETR`s for a member, two for a data set, the configured one included)
-   and, when one reads, records `zos.dataset_name_form` and prints that form's
+   four `RETR`s for a member, two for a data set, the configured one included).
+   This holds with the keys unset too: a member the server refuses in every form
+   now costs the probe four `RETR`s where earlier releases sent three, since the
+   known member forms gained `//'{dsn}'({member})`. When one form reads, the probe
+   records `zos.dataset_name_form` and prints that form's
    `airgap.env` line to stderr ([name forms](#zos-name-forms)). The check's own
    verdict stays the configured form's. With the key set to `auto`, the check
    reads as the bridge would, each known form in order until one reads; its
@@ -4707,16 +4710,24 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    Either key may instead be `auto`: the bridge then finds the form itself. For
    each kind on its own (data set, member), until a form has succeeded, a read,
    an entry `LIST` or a member `LIST` sends its name in each known form in a
-   fixed order (the default first), once each, on the same session, and moves
-   on only when the server permanently refused that command; any other failure
-   (a timeout, a transient reply, a logon or TLS failure) ends the call as with
-   a fixed form. The first success that names the target fixes the form, and
+   fixed order (the default first), once each, on the same session. It moves on
+   only when the server permanently refused the `RETR` or `LIST` that carries
+   the name, before any data of that transfer arrived, with a reply outside the
+   53x family (logon, account and security states). Anything else ends the call
+   as with a fixed form and today's answer: a refused `TYPE`, `PASV`, `EPSV`
+   or `SITE`, a final reply after the data, a 53x reply, a timeout, a transient
+   reply, a socket or TLS failure. The first success that names the target fixes the form, and
    from then on every command is one command and a refusal is final. When every
    known form is refused, the answer is `not_found` if any form was refused as
    not found (550), else the default form's answer, and nothing is learned. What it
    costs: until a form has succeeded, each read of a missing or refused name
    sends one command per known form (two for a data set, four for a member), and
-   z/OS may log each refused request for the service user. The learned form is
+   z/OS may log each refused request for the service user. Per operation, at
+   most (named `RETR` and `LIST` commands, counted from transcripts, before a
+   form is learned / after): a data set read 2 / 1, or 3 / 2 with
+   `ZOS_READ_DATASET_ATTRIBUTES` on; a member read 4 / 1, or 6 / 2 with it on;
+   `member_list` 6 / 2; one site probe run under `auto` (entry, read and
+   member-list checks) 11. The learned form is
    held by the bridge process and is learned again after a restart. Under
    `auto` the bridge log adds one line per call, `mcp bridge: name forms
    member=<form name> commands=<n>`, with the closed name of the form each kind

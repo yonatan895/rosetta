@@ -4032,6 +4032,15 @@ def test_site_probe_with_auto_reads_as_the_bridge_would_and_names_the_form_that_
     assert "zos.dataset_name_form" not in checks
     assert len([cmd for cmd in fake.commands if cmd.startswith("RETR") and "MRKMEMQ" in cmd]) == len(
         name_forms.KNOWN_MEMBER_FORMS) == 4
+    # With the key unset the probe's fallback also tries all four known member forms (one more than
+    # before the fourth form joined the list) and names none when all are refused.
+    fake = ProbeFTP()
+    fake.files.pop(f"'{library}(MRKMEMQ)'")
+    receipt, checks = _probe(fake)
+    assert [cmd for cmd in fake.commands if cmd.startswith("RETR") and "MRKMEMQ" in cmd] == [
+        f"RETR '{library}(MRKMEMQ)'", f"RETR //'{library}(MRKMEMQ)'", f"RETR '{library}'(MRKMEMQ)",
+        f"RETR //'{library}'(MRKMEMQ)"]
+    assert "zos.dataset_name_form" not in checks
     # The CLI prints the auto sentence and the line, never the word auto as a name.
     for name, value in {
         "MCP_FTP_HOST": "mrkhostq.example", "MCP_FTP_USER": "MRKUSRQ", "MCP_FTP_PASSWORD": "MRKPWDQ9",
@@ -4298,6 +4307,81 @@ def test_auto_learns_nothing_from_an_accepted_reply_that_does_not_name_the_targe
     assert (cfg.name_forms.dataset.learned, cfg.name_forms.member.learned) == ("default", None)
 
 
+class StagedWire(WireFTP):
+    """WireFTP (ftplib's own retrlines, transfercmd and replies above the sockets) whose `staged`
+    name-carrying command fails at one `stage`: `type` (the TYPE A before it is refused), `pasv`
+    (the PASV ftplib sends first is refused), `refused` (the command gets a 501), `security` (a
+    532), `closing` (the data flows, then the final reply is a 550)."""
+
+    def __init__(self, texts: dict[str, str], staged: str, stage: str) -> None:
+        super().__init__(texts)
+        self.staged, self.stage = staged, stage
+
+    def putcmd(self, line: str) -> None:
+        if (line, self.stage) in (("TYPE A", "type"), ("PASV", "pasv")):
+            self.stage = "done"  # only the first: a second form would get through
+            self.sent.append(line)
+            self._replies.append(f"502 {line.split()[0]} refused")
+            return
+        super().putcmd(line)
+
+    def ntransfercmd(self, cmd: str, rest=None):
+        if cmd.partition(" ")[2] != self.staged or self.stage == "type":
+            return super().ntransfercmd(cmd, rest)
+        if self.stage == "pasv":
+            self.sendcmd("PASV")
+        self.sent.append(cmd)
+        if self.stage in ("refused", "security"):
+            raise ftplib.error_perm("501 Invalid data set name" if self.stage == "refused" else "532 Need account")
+        self._replies.append("550 Data set not found")  # closing: after the data
+        return _FakeDataConn(self.texts[self.staged].replace("\n", "\r\n").encode("latin-1")), None
+
+
+_ENTRY_TEXT = f"{DS_HEADER}\nMRKVOL 2026/11/11      1         2  FB      80  3120  PO  {LIB}\n"
+_STAGES = {  # verb: (staged first form, its second form, commands before it, command after it)
+    "retr": ("'USER.JCL(JOBCARD)'", "//'USER.JCL(JOBCARD)'", [], []),
+    "entry_list": ("'USER.JCL'", "//'USER.JCL'", [], ["RETR 'USER.JCL(JOBCARD)'"]),
+    "member_list": ("'USER.JCL(*)'", "//'USER.JCL(*)'", ["LIST 'USER.JCL'"], []),
+}
+
+
+@pytest.mark.parametrize("verb,stage,code", [
+    (verb, stage, code) for verb in _STAGES for stage, code in (
+        ("type", "upstream_error"), ("pasv", "upstream_error"), ("refused", None),
+        ("security", "upstream_error"), ("closing", "not_found"),
+    ) if stage != "type" or verb == "retr"
+])
+def test_auto_tries_another_form_only_when_the_name_command_itself_is_refused_before_its_data(
+        verb: str, stage: str, code: str | None) -> None:
+    # Only a permanent refusal of the RETR or LIST that carries the name, before its transfer
+    # opened, moves auto on. A refused TYPE or PASV, a 53x reply and a final 550 after the data
+    # are that command's own error with today's mapping, and no other form is sent.
+    first, second, before, after = _STAGES[verb]
+    verb_word = "RETR" if verb == "retr" else "LIST"
+    texts = {"'USER.JCL'": _ENTRY_TEXT, "'USER.JCL(JOBCARD)'": "//X\n", second: _ENTRY_TEXT if verb != "retr" else "//X\n"}
+    if verb == "member_list":
+        texts.update({first: f"{STATS_HEADER}\nJOBCARD\n", second: f"{STATS_HEADER}\nJOBCARD\n"})
+    if verb == "retr":
+        texts[first] = "//X\n"
+    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), enabled_tools=("dataset_read", "member_list"),
+                  dataset_attributes=verb == "entry_list", dataset_form="auto", member_form="auto")
+    wire = StagedWire(texts, first, stage)
+    session = bridge.FTPSession(wire, cfg)
+    if verb == "member_list":
+        result = bridge.member_list(bridge.ftp_directory(wire, cfg, session.name_use), cfg, LIB)
+    else:
+        result = bridge.dataset_read(session, "USER.JCL", "JOBCARD")
+    named = [cmd for cmd in wire.sent if cmd.startswith(("RETR", "LIST"))]
+    if code is None:
+        assert result["isError"] is False
+        assert named == [*before, f"{verb_word} {first}", f"{verb_word} {second}", *after]
+    else:
+        assert result["content"][0]["text"].startswith(f"{code}:")
+        sent_name = [] if stage in ("type", "pasv") else [f"{verb_word} {first}"]
+        assert named == [*before, *sent_name]
+    assert not vars(wire).keys() & {"sendcmd", "putcmd", "transfercmd"}  # the watch is undone
+
+
 def test_two_concurrent_first_reads_under_auto_end_with_one_learned_form() -> None:
     # Each server reads a different form; both reads are in flight before either succeeds.
     cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), member_form="auto")
@@ -4327,6 +4411,7 @@ def test_two_concurrent_first_reads_under_auto_end_with_one_learned_form() -> No
 _REFUSALS = st.sampled_from(["550 Not found", "501 Invalid data set name", "553 Not allowed"])
 
 
+@props.property_settings(max_examples=100)
 @given(
     dsn=st.lists(st.from_regex(r"[A-Z#$@][A-Z0-9#$@]{0,7}", fullmatch=True), min_size=1, max_size=3).map(".".join),
     member=st.one_of(st.none(), st.from_regex(r"[A-Z#$@][A-Z0-9#$@]{0,7}", fullmatch=True)),

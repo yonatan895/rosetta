@@ -36,9 +36,9 @@ from rosetta.mcp.directory import (
     FtpDirectory,
     MemberListing,
     MemberRow,
+    NameCommand,
     SourceNotFound,
     name_missing,
-    name_refused,
 )
 from rosetta.mcp.name_forms import (
     DATASET_FORM_ENV,
@@ -807,6 +807,14 @@ def _capped_retr(ftp: ftplib.FTP, command: str, max_bytes: int) -> tuple[bytes, 
     return bytes(buf), truncated
 
 
+def retr_name(ftp: Any, name: str, max_bytes: int) -> tuple[bytes, bool]:
+    """`_capped_retr` of `RETR <name>` with that RETR as the name-carrying command: a permanent
+    refusal of the RETR itself, before its transfer opened, is `FormRefused` (directory.py)."""
+    command = f"RETR {name}"
+    with NameCommand(ftp, command):
+        return _capped_retr(ftp, command, max_bytes)
+
+
 def _spool_budget(max_bytes: int) -> tuple[int, int, int]:
     """(body B, head H, tail T) UTF-8 byte budgets; B leaves FRAME_RESERVE_BYTES of max_bytes
     for the frame (half the cap when the cap is under twice the reserve)."""
@@ -1144,8 +1152,8 @@ class FTPSession:
         quotes, member included: 'LIB(MEMBER)'); under `auto`, see name_forms.py."""
         _pin_text_format(self.ftp)
         raw, truncated = self.config.name_forms.of(member is not None).send(
-            dsn, member, lambda name: _capped_retr(self.ftp, f"RETR {name}", self.config.max_bytes),
-            refused=name_refused, missing=name_missing, use=self.name_use,
+            dsn, member, lambda name: retr_name(self.ftp, name, self.config.max_bytes),
+            missing=name_missing, use=self.name_use,
         )
         return raw.decode(self.config.encoding, errors="replace"), truncated
 
