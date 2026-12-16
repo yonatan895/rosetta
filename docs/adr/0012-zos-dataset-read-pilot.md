@@ -118,6 +118,30 @@
      or member tricks. Each read stays one `RETR` of one named dataset or
      member. *(Amended 2026-12-09 by the maintainer: the library list; before,
      every member had to be listed by exact name.)*
+     *(Decided 2026-12-16 (maintainer), asked whether the agent should discover
+     the working name form at run time against this rule's one command and no
+     retry: "I want it. It's read only, so why not?" and "With limited
+     exploration of course, tunable in the site (relevant to all tool calls
+     exploration)". Amended: with `ZOS_FTP_DATASET_FORM` or
+     `ZOS_FTP_MEMBER_FORM` set to `auto`, until a form of that kind has
+     succeeded in the bridge process, one read, entry `LIST` or member `LIST`
+     may send its one named command in each known form of the kind
+     (`src/rosetta/mcp/name_forms.py`), in a fixed order, once each, on the same
+     session and for the same validated and allowlisted name, moving on only when the server permanently refused the `RETR` or `LIST` that carries the name, before any data of that transfer arrived, with a reply outside the 53x family (logon, account and security states). A
+     refusal of any other command (`TYPE`, `PASV`, `EPSV`, `SITE`), a final
+     reply after the data, a 53x reply, a timeout, a transient reply, a socket
+     or TLS failure or the breaker ends it as before, with today's answer. The first success that names the target fixes the form for the
+     process; from then on each command is one command again and a refusal is
+     final. When every form is refused nothing is learned and the answer is
+     `not_found` if any form was refused as not found, else the default form's.
+     Every known form is a fully quoted name of that one data set, so no
+     attempt names data the allowlists do not name, and no extra logon is made.
+     The bound is the number of known forms (two for a data set, four for a
+     member) per command, so at most six named commands for one member read with
+     attributes on or one `member_list`; each refused one is a request z/OS may
+     log for the service user. The site tunes it by choosing `auto` or a fixed
+     form.
+     A fixed or unset key keeps this rule as written.)*
    - **PDS member listing excluded (decided 2026-11-21, point 3):** a PDS name
      without an explicit member is refused (no `NLST` fallback); revisit after
      the dry run.

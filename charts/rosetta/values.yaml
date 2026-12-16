@@ -381,7 +381,7 @@ zosRead:
     caBundle: ""
     encoding: latin-1
     # How the bridge writes a data set and a member name on the FTP wire; empty: the
-    # corrected forms '{dsn}' and '{dsn}({member})' (docs/deploy.md).
+    # corrected forms '{dsn}' and '{dsn}({member})'; auto: found at run time (docs/deploy.md).
     datasetForm: ""
     memberForm: ""
   resources:

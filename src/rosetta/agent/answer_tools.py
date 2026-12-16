@@ -74,14 +74,15 @@ tracer: trace.Tracer = trace.get_tracer("rosetta.agent")
 bind_module_tracer(__name__, "tracer", "rosetta.agent")
 log = logging.getLogger(__name__)
 
-# Ceilings (ADR-0017 D2 as amended 2026-12-09); the Settings default below each. A refused or
-# failed call counts; step 0 is a z/OS call and not a planning call. The ordinary read path
-# keeps its own 2 (live_state.MAX_TOOL_CALLS). Per source: z/OS reads at most 6, Splunk searches
-# at most 2 and GitLab reads at most 2, together at most 6 source calls per request, step 0
-# included, so neither tool widens an approved total.
+# Ceilings (ADR-0017 D2 as amended 2026-12-09 and 2026-12-16); the Settings default below each.
+# A refused or failed call counts; step 0 is a z/OS call and not a planning call. The ordinary
+# read path keeps its own 2 (live_state.MAX_TOOL_CALLS). Per source: z/OS reads at most 6,
+# Splunk searches at most 2 and GitLab reads at most 6, together at most 12 source calls per
+# request, step 0 included. Each call after step 0 takes a planning call, so the 12 planning
+# calls bound a turn first unless step 0 read.
 MAX_PLANNING_CALLS: Final = 12
-MAX_SOURCE_CALLS: Final = 6
-SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "splunk": 2, "gitlab": 2})
+MAX_SOURCE_CALLS: Final = 12
+SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "splunk": 2, "gitlab": 6})
 # Model-written manuals searches, counted apart from source calls. The hits they add are
 # bounded by research mode's own packed cap, the Setting `research_max_packed_excerpts`
 # (ADR-0013 D4).

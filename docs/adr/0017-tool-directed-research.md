@@ -31,6 +31,9 @@
   budget's ceiling becomes 900 s, and z/OS at most 6 in this stage (ADR-0003
   decision 7 for this stage only) is approved. Marked "Decided 2026-12-10" in
   D2.
+  **Amended 2026-12-16 (maintainer):** "Yes", answering "Do you want me to raise the per-turn ceilings in this cut as well: GitLab reads from 2 to 6 and the all-sources total from 6 to 12, defaults unchanged, Splunk left at 2?": D2's GitLab
+  ceiling becomes 6 and the site-source total 12; no default changes. Marked
+  "Amended 2026-12-16" in D2, D10 step 6, C6 and "Consequences".
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -191,10 +194,11 @@
    the model are set from the stand-in measurement (D8), as ADR-0013 did.
    - *Steps:* at most 12 planning calls per request (6 until 2026-12-09); a
      call that returns `done` is one of them. Step 0 is not a planning call.
-   - *Site-source calls:* at most 6 per request (4 until 2026-12-09), step 0
-     included, and per source: z/OS at most 6 (2 until 2026-12-09, ADR-0003
-     decision 7's number, which the ordinary read path keeps), Splunk at most
-     2, GitLab at most 2. A refused or failed call counts.
+   - *Site-source calls:* at most 12 per request (4 until 2026-12-09, 6 until
+     2026-12-16), step 0 included, and per source: z/OS at most 6 (2 until
+     2026-12-09, ADR-0003 decision 7's number, which the ordinary read path
+     keeps), Splunk at most 2, GitLab at most 6 (2 until 2026-12-16). A
+     refused or failed call counts.
    - *Manuals searches:* counted apart from source calls: at most 5 with the
      first retrieval included, so 4 model-written ones (3 and 2 until
      2026-12-09, ADR-0013 D4's numbers then).
@@ -226,7 +230,8 @@
      With the Splunk tool built (the build's arithmetic, no new ruling):
      z/OS reads at most 6 and Splunk searches at most 2, together at most 6
      source calls per request, step 0 included, so the Splunk tool widens no
-     approved total; two searches leave room for four reads.
+     approved total; two searches leave room for four reads. (Until
+     2026-12-16: the total is then 12, see that amendment below.)
    - The step and total-source-call ceilings are this record's proposal,
      sized for one chain of three reads, a search and `done`; the z/OS and
      search ceilings are existing ones.
@@ -257,8 +262,9 @@
    build's arithmetic, no new ruling):* the worst case above changes only in
    its source calls: up to 2 Splunk gateway calls (one `tools/call` each,
    under the agent's caller identity, counted by the gateway-wide caps beside
-   Open WebUI's calls, ADR-0015 D10) and then 4 bridge reads instead of 6; the
-   10 reachable planning calls, the 5 retrieval calls, the answer call and the
+   Open WebUI's calls, ADR-0015 D10) and then 4 bridge reads instead of 6 (6
+   beside them from 2026-12-16); the 10 reachable planning calls (12 from
+   2026-12-16), the 5 retrieval calls, the answer call and the
    calls before the stage are unchanged. Each search waits at most
    `tool_research_splunk_timeout_s` (60 s by default, 120 s at most), so two
    wait up to 120 s at the default and 240 s at the ceiling, each cut at its
@@ -274,6 +280,36 @@
    the budget ends) and an operation deadline above 473 s (the 232 s reserve,
    its 1 s guard and 240 s), plus the time of the planning calls and reads
    between them.
+   **Amended 2026-12-16 (maintainer):** "Yes", answering "Do you want me to raise the per-turn ceilings in this cut as well: GitLab reads from 2 to 6 and the all-sources total from 6 to 12, defaults unchanged, Splunk left at 2?".
+   GitLab reads at most 6 (the two GitLab tools together) and the site-source
+   total 12; `tool_research_max_gitlab_calls` takes 1 to 6 and keeps its
+   default of 2. Every other ceiling and default is unchanged (z/OS 6,
+   Splunk 2, 12 planning calls, 4 searches), so a site that sets no key is
+   unchanged. *The arithmetic (the build's, no new ruling):* each source call
+   after step 0 takes one planning call, so the 12 planning calls bound a
+   turn before the total does: the source ceilings add up to 14 (12 for z/OS
+   and GitLab alone) and the searches to 4 more. The total is the stated stop
+   only when step 0 read and eleven planned source calls followed with no
+   other tool left to offer; otherwise `step_limit` (checked first) or a
+   source's own ceiling ends the turn. The worst case above becomes, at the
+   ceilings: 12 planning calls reachable when the listed tools allow twelve
+   calls (z/OS with GitLab, or two sources with the search; at most 10
+   with one source and the search, as above, 6 for Splunk), up to 6 bridge reads, 2 Splunk searches and 6 GitLab reads, 12
+   together. At the default 6 steps a site that raises only
+   `TOOL_RESEARCH_MAX_GITLAB_CALLS` gets six GitLab reads only when every
+   step is one, and the turn then ends on `step_limit`. Each GitLab read
+   waits at most `tool_research_gitlab_timeout_s` (30 s by default, 120 s at
+   most), cut at the answer reserve; the stage budget is checked only before
+   a call starts, so six reads reach their timeouts only with a stage budget
+   above five timeouts plus the planning calls before the sixth, under an
+   operation deadline that holds it (D6). GitLab is protected by its
+   gateway, not by this ceiling: the agent is one caller there,
+   `service:rag-agent`, held to 4 calls in flight and 120 a minute for all
+   its users together (ADR-0014 D4 as amended 2026-12-10), and a turn's
+   calls are made one at a time. A call over either limit is refused (`busy`,
+   `rate_limited`) and is an `unavailable` observation with its fixed text,
+   counted against the ceilings and not retried, as for Splunk; at six reads
+   a turn about 20 turns a minute read before that.
    - *Tokens:* observations get one fixed share of the model window between
      them (today's quarter for the single z/OS block becomes the share for
      all blocks; `live_state.ZOS_WINDOW_SHARE`), split in acquisition order
@@ -598,6 +634,15 @@
      has no label for counts under `live`. One z/OS read keeps its earlier
      text; the other strings are proposed text, pending the maintainer. The
      fixed part for an answer that rests on observations only is not built.
+     *Proposed, pending the maintainer (2026-12-16):* with the site key
+     `ANSWER_OBSERVATION_EVIDENCE_ENABLED` on (off by default), an observation
+     in the answer prompt is supplied evidence beside the excerpts: the
+     system prompt's Live Evidence Protocol, the instruction line and the
+     closing line say so, and the decline line is for a question neither
+     answers ([agent.md](../agent.md#live-evidence)). Citations stay manual
+     citations only and `verification_state` keeps its rule, so an
+     observation-only answer is `unverified_draft`; the fixed status part
+     saying it uses live observations only (G7) is still not built.
    *Alternatives considered:* a fifth state for observation-grounded
    answers (the state is a wire, Pipe and metric contract owned by
    [agent.md](../agent.md#answer-contract), so a new value is its own
@@ -700,8 +745,8 @@
        (2026-12-10, default off):* two tools, `read_file` and
        `read_job_log`, with exact arguments checked against the
        gateway's listed schema and the agent's own grammar before any
-       call, no search or listing tool, D2's ceiling of 2 (a refused or
-       failed call counts), the GitLab frame declared once in
+       call, no search or listing tool, D2's ceiling of 2 (6 as amended
+       2026-12-16, Settings default 2; a refused or failed call counts), the GitLab frame declared once in
        `prompt_frames`, answer records suppressed for chats holding them
        (C9), the agent as the gateway's second caller (C22, C22a), and
        scenarios in the qualification command; a tool with no scenarios
@@ -764,7 +809,7 @@ designed to satisfy it.
 | C3 | AGENTS.md, hard boundaries | "Client errors contain fixed messages and stable codes, never exception/upstream text." | Confirmed (D2, D6) |
 | C4 | ADR-0001 | "Splunk stays system of record (context in, not crawl)." | **Amended** for the mode's Splunk tool: the agent fetches through the template gateway. ADR-0001 requires the `docs/architecture.md` update in the change that builds it (D10 step 5) |
 | C5 | ADR-0003 decision 1 | "never chosen by the model or by manual text: a deterministic router plans, and only a closed allowlist of read operations can run." | **Amended**: on a mode request the model may choose among the closed allowlist. "Only a closed allowlist of read operations can run" is confirmed. Outside the mode the clause is unchanged |
-| C6 | ADR-0003 decision 7 | "At most 2 source calls per request" and "no retry beyond connect-phase, no polling or background acquisition" | Confirmed for z/OS (D2). **Extended**: the per-request total across sources is 4. **Amended 2026-12-09 (maintainer)**: in this stage the total is 6 and z/OS at most 6; the ordinary read path keeps 2 |
+| C6 | ADR-0003 decision 7 | "At most 2 source calls per request" and "no retry beyond connect-phase, no polling or background acquisition" | Confirmed for z/OS (D2). **Extended**: the per-request total across sources is 4. **Amended 2026-12-09 (maintainer)**: in this stage the total is 6 and z/OS at most 6; the ordinary read path keeps 2. **Amended 2026-12-16 (maintainer)**: the total is 12; z/OS stays at most 6 |
 | C7 | ADR-0003, rejected alternatives | "*Generic tool/connector framework or LLM-chosen tool calls:* the model would pick sources and untrusted text could steer reads." | **Reversed** for LLM-chosen calls among fixed tools; the stated risk is answered by D3 to D5, and its remainder is under "Consequences". A generic connector framework stays rejected |
 | C8 | ADR-0003, rejected alternatives | "*Agent-side Splunk REST/SPL connector:* arbitrary SPL is an unbounded read surface" | Confirmed: templates only, through the gateway |
 | C9 | ADR-0005, as amended by ADR-0010 | "that chat history may also hold tool output returned in Team-model chats" | **Amended**: Docs-model chats may hold Splunk and GitLab observations too; answer records are suppressed for them (D4) |
@@ -818,9 +863,10 @@ and C17, and in ADR-0012), each marked where it stands.
 
 ## Consequences
 
-- An opted-in answer costs up to 12 planning calls (10 reachable), 6 source
-  calls (at most 2 of them Splunk searches) and 4 follow-up searches (D2 as
-  amended 2026-12-09), and takes longer; it holds an admission slot for that time. An ordinary
+- An opted-in answer costs up to 12 planning calls (all reachable when the
+  listed tools allow twelve calls; at most 10 with one source and the search), 12 source
+  calls (at most 6 z/OS reads, 2 Splunk searches and 6 GitLab reads) and 4
+  follow-up searches (D2 as amended 2026-12-09 and 2026-12-16), and takes longer; it holds an admission slot for that time. An ordinary
   request is byte-identical to today, except for D6's rule for every
   streaming chat turn.
 - **Residual risk, stated plainly:** text in a member, an event or a file

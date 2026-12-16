@@ -3194,6 +3194,9 @@ def test_zos_name_forms_reach_the_values_only_when_set(monkeypatch, mapper_env, 
     _zos_env(monkeypatch, tmp_path, ZOS_FTP_MEMBER_FORM="'{dsn}'({member})")
     ftp = mapped(mapper_env)["zosRead"]["ftp"]
     assert ftp["memberForm"] == "'{dsn}'({member})" and "datasetForm" not in ftp
+    _zos_env(monkeypatch, tmp_path, ZOS_FTP_DATASET_FORM="auto", ZOS_FTP_MEMBER_FORM="auto")
+    ftp = mapped(mapper_env)["zosRead"]["ftp"]
+    assert (ftp["datasetForm"], ftp["memberForm"]) == ("auto", "auto")
 
 
 def test_zos_reads_ftps_dry_run_jes_and_sizing_selection(monkeypatch, mapper_env, tmp_path):

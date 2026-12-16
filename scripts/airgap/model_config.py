@@ -840,10 +840,10 @@ _ZOS_MEMBER_FORM = re.compile(r"(?://)?'\{dsn\}(?:\(\{member\}\)'|'\(\{member\}\
 
 
 def zos_name_form(key: str, raw: str, *, member: bool) -> str:
-    """A wire name form key: empty when unset (the bridge keeps its default); a malformed form
-    is refused naming the key, never its text."""
-    if raw == "":
-        return ""
+    """A wire name form key: empty when unset (the bridge keeps its default); `auto` (the bridge
+    finds the form at run time); a malformed form is refused naming the key, never its text."""
+    if raw in ("", "auto"):
+        return raw
     if len(raw) > ZOS_NAME_FORM_MAX_CHARS or (_ZOS_MEMBER_FORM if member else _ZOS_DATASET_FORM).fullmatch(raw) is None:
         raise ValueError(
             f"{key} must be a quoted name form of at most {ZOS_NAME_FORM_MAX_CHARS} characters: "

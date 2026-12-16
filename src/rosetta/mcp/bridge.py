@@ -36,13 +36,17 @@ from rosetta.mcp.directory import (
     FtpDirectory,
     MemberListing,
     MemberRow,
+    NameCommand,
     SourceNotFound,
+    name_missing,
 )
 from rosetta.mcp.name_forms import (
     DATASET_FORM_ENV,
     DEFAULT_DATASET_FORM,
     DEFAULT_MEMBER_FORM,
     MEMBER_FORM_ENV,
+    NameForms,
+    NameFormUse,
     check_form,
     render,
 )
@@ -282,15 +286,9 @@ def canonical_dataset_name(dsn: str, member: str | None = None) -> str:
     return f"{dsn}({member})" if member else dsn
 
 
-def dataset_retr_command(config: FTPConfig, dsn: str, member: str | None = None) -> str:
-    """The RETR of a validated data set or member in the configured name form; by default the
-    whole fully qualified name inside one pair of quotes, member included ('LIB(MEMBER)')."""
-    return f"RETR {config.wire_name(dsn, member)}"
-
-
-def ftp_directory(ftp: Any, config: FTPConfig) -> FtpDirectory:
-    """The FTP directory backend writing names in the configured forms."""
-    return FtpDirectory(ftp, dataset_form=config.dataset_form, member_form=config.member_form)
+def ftp_directory(ftp: Any, config: FTPConfig, use: NameFormUse | None = None) -> FtpDirectory:
+    """The FTP directory backend writing names in the process's forms (`config.name_forms`)."""
+    return FtpDirectory(ftp, forms=config.name_forms, use=use)
 
 
 def _split_list(raw: str | Sequence[str]) -> list[str]:
@@ -403,6 +401,9 @@ class FTPConfig:
     # How a data set and a member name are written on the wire (name_forms.py; site keys).
     dataset_form: str = DEFAULT_DATASET_FORM
     member_form: str = DEFAULT_MEMBER_FORM
+    # The forms in use for the life of this configuration (one per bridge process): with
+    # `auto` it holds the learned form per kind. Built from the two fields above.
+    name_forms: NameForms = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.transport_mode not in ("ftps", "plain"):
@@ -443,9 +444,11 @@ class FTPConfig:
         )
         check_form(DATASET_FORM_ENV, self.dataset_form, member=False)
         check_form(MEMBER_FORM_ENV, self.member_form, member=True)
+        object.__setattr__(self, "name_forms", NameForms(self.dataset_form, self.member_form))
 
     def wire_name(self, dsn: str, member: str | None = None) -> str:
-        """A validated data set or member name in its configured wire form."""
+        """A validated data set or member name in its configured fixed wire form (`auto` has no
+        single form: it raises; commands go through `name_forms`)."""
         return render(self.member_form if member else self.dataset_form, dsn, member or None)
 
 
@@ -804,6 +807,14 @@ def _capped_retr(ftp: ftplib.FTP, command: str, max_bytes: int) -> tuple[bytes, 
     return bytes(buf), truncated
 
 
+def retr_name(ftp: Any, name: str, max_bytes: int) -> tuple[bytes, bool]:
+    """`_capped_retr` of `RETR <name>` with that RETR as the name-carrying command: a permanent
+    refusal of the RETR itself, before its transfer opened, is `FormRefused` (directory.py)."""
+    command = f"RETR {name}"
+    with NameCommand(ftp, command):
+        return _capped_retr(ftp, command, max_bytes)
+
+
 def _spool_budget(max_bytes: int) -> tuple[int, int, int]:
     """(body B, head H, tail T) UTF-8 byte budgets; B leaves FRAME_RESERVE_BYTES of max_bytes
     for the frame (half the cap when the cap is under twice the reserve)."""
@@ -1126,11 +1137,24 @@ class FTPSession:
     ftp: Any = field(repr=False)
     config: FTPConfig = field(repr=False)
     clock: Callable[[], float] = field(default_factory=lambda: time.monotonic, repr=False)
+    # The name forms this call sent (closed names and a count; logged under `auto` only).
+    name_use: NameFormUse = field(default_factory=NameFormUse, repr=False)
 
     def read_text(self, command: str) -> tuple[str, bool]:
-        """Head-only text read capped at max_bytes (dataset_read, uss_read)."""
+        """Head-only text read capped at max_bytes (uss_read)."""
         _pin_text_format(self.ftp)
         raw, truncated = _capped_retr(self.ftp, command, self.config.max_bytes)
+        return raw.decode(self.config.encoding, errors="replace"), truncated
+
+    def read_dataset_text(self, dsn: str, member: str | None) -> tuple[str, bool]:
+        """`read_text` of a validated data set or member: the SITE pins once, then the RETR in
+        the process's name form (by default the whole fully qualified name in one pair of
+        quotes, member included: 'LIB(MEMBER)'); under `auto`, see name_forms.py."""
+        _pin_text_format(self.ftp)
+        raw, truncated = self.config.name_forms.of(member is not None).send(
+            dsn, member, lambda name: retr_name(self.ftp, name, self.config.max_bytes),
+            missing=name_missing, use=self.name_use,
+        )
         return raw.decode(self.config.encoding, errors="replace"), truncated
 
     def read_spool(self, command: str, *, size_hint: int | None = None) -> _SpoolCapture:
@@ -1319,12 +1343,14 @@ def dataset_read(
     try:
         attributes: dict[str, str | int] | None = None
         if session.config.dataset_attributes:
-            attributes = _attributes_for_read(directory or ftp_directory(session.ftp, session.config), dsn)
+            attributes = _attributes_for_read(
+                directory or ftp_directory(session.ftp, session.config, session.name_use), dsn
+            )
             if attributes["location"] != "online":
                 return _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
             if attributes["recfm"] in UNDEFINED_RECFM:
                 return _tool_error(NOT_TEXT, NOT_TEXT_MESSAGE)
-        text, truncated = session.read_text(dataset_retr_command(session.config, dsn, mem))
+        text, truncated = session.read_dataset_text(dsn, mem)
         result = _tool_result(text, truncated, frame_tool="dataset_read", frame_target=canonical)
         if attributes is not None:
             result["structuredContent"] = {"attributes": attributes}

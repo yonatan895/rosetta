@@ -364,6 +364,9 @@ class Settings(BaseSettings):
     # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
     # Off: no header field is read and nothing changes.
     answer_currency_line_enabled: bool = False
+    # An answer prompt holding a live observation states the excerpts and the observations
+    # together as its evidence (docs/agent.md#live-evidence). Off: every prompt is unchanged.
+    answer_observation_evidence_enabled: bool = False
     # One exact lookup per distinct identifier of a long pasted message, after the ordinary
     # retrieval (docs/agent.md#long-messages): at most _max lookups, _concurrency at a time,
     # within _budget_s; appended hits under the _packed_excerpts cap. Off: no lookup, no line.
@@ -455,7 +458,7 @@ class Settings(BaseSettings):
     # WebUI's), and waits for one read at most this long. Required while either is listed.
     tool_research_gitlab_url: str | None = None
     tool_research_gitlab_secret: str | None = None
-    tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=2)
+    tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=6)
     tool_research_gitlab_timeout_s: float = Field(default=30.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.

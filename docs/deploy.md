@@ -3322,8 +3322,24 @@ release value or script output changes, whatever the keys below hold.
   `OPENWEBUI_OIDC_ALLOWED_ROLES`, or unless every Open WebUI sign-in and admin role is in
   `GITLAB_GATEWAY_APPROVED_ROLES` (either gateway mode, no group waiver: the agent sees no group
   on the Docs path). No name or value is shown. The call ceiling and timeout are site tunables
-  (`TOOL_RESEARCH_MAX_GITLAB_CALLS`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S`). The gateway-wide caps
-  count both callers: size them for both. Whenever `TOOL_RESEARCH_GITLAB_SECRET` is set,
+  (`TOOL_RESEARCH_MAX_GITLAB_CALLS`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S`). The call ceiling
+  takes 1 to 6 (default 2). The wider ceilings (6 GitLab reads, 12 source calls a turn) are
+  reachable only together with `TOOL_RESEARCH_MAX_STEPS` (default 6; each read takes a
+  planning call, and 12 planning calls bind first) and `TOOL_RESEARCH_STAGE_BUDGET_S`
+  (default 20 s, one budget for the whole stage, checked before each call): at 20 s six steps
+  fit only if each takes under 3.3 s, and one read may wait its 30 s timeout
+  ([rounds that fit](agent.md#rounds-that-fit), arithmetic only). The gateway, not the key, protects GitLab: the
+  agent is one caller there, held to 4 calls in flight and 120 a minute for all its users
+  together, and a turn reads one file or log at a time. A read over either limit is the
+  `unavailable` observation `busy` or `rate_limited`, counted and not retried, so at six
+  reads a turn about 20 turns a minute read before reads come back unavailable. The
+  gateway-wide caps count both callers: size them for both. More observations need more of the
+  model window: each block's header and frame sit outside the share its text is cut to, so a
+  turn holding the most blocks needs about 2,300 tokens of room after the reserves (about 1,600
+  before the wider ceilings, by the fallback count on synthetic text); below that the answer is
+  refused with `prompt_budget_exceeded` instead of cut. No block is dropped whole today. The
+  shipped window leaves far more; a site that serves a window near the reserves should keep the
+  call keys low. Whenever `TOOL_RESEARCH_GITLAB_SECRET` is set,
   listed or not, validate and deploy read the Secret before any change and refuse a missing
   Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_GITLAB_SECRET`), in bearer
   mode one equal to Open WebUI's bearer, and in either mode one equal to the gateway's
@@ -3479,6 +3495,21 @@ release value or script output changes, whatever the keys below hold.
   `dataset_read` removed from `TOOL_RESEARCH_TOOLS` first, and, when `manuals_search` stays
   listed, `TOOL_RESEARCH_AUDIT_SECRET` set; validate refuses otherwise. Naming the read's
   former audit Secret and data key there keeps each user's tag; a new key starts new tags.
+
+<a id="live-evidence"></a>
+**Live evidence in the answer prompt.** Off by default. One optional `airgap.env` key, a
+[site tunable](#site-tunables) of the agent: `ANSWER_OBSERVATION_EVIDENCE_ENABLED`
+(`true`/`false`). Unset renders no variable: manifests, release values, the output of
+validate and deploy, and every prompt are unchanged. With it on, an answer prompt that holds a
+live observation (a z/OS read, a Splunk search or a GitLab read, from tool research or a
+Docs-chat z/OS read) states the excerpts and the observations together as its evidence, so the
+model may answer from an observation that no excerpt explains instead of declining; an
+observation is still never a citation, and an answer resting on observations alone stays an
+unverified draft ([agent contract](agent.md#live-evidence)). A turn without an observation is
+unchanged. Before switching it on, run the
+[qualification](eval.md#tool-research-qualification) with the key set in the agent's
+environment: the rows where only the observation answers then gate the run. Going back:
+remove the line and re-run `airgap:deploy`.
 
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the
@@ -4676,10 +4707,18 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    The site probe makes one logon per run. Record the receipt (ids, codes and
    counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
    When the data set check is refused (a 5xx reply) in the configured name form,
-   the probe tries the other known forms once each on the same target and, when
-   one reads, records `zos.dataset_name_form` and prints that form's
+   the probe tries the other known forms once each on the same target (up to
+   four `RETR`s for a member, two for a data set, the configured one included).
+   This holds with the keys unset too: a member the server refuses in every form
+   now costs the probe four `RETR`s where earlier releases sent three, since the
+   known member forms gained `//'{dsn}'({member})`. When one form reads, the probe
+   records `zos.dataset_name_form` and prints that form's
    `airgap.env` line to stderr ([name forms](#zos-name-forms)). The check's own
-   verdict stays the configured form's.
+   verdict stays the configured form's. With the key set to `auto`, the check
+   reads as the bridge would, each known form in order until one reads; its
+   verdict is that read's, and `zos.dataset_name_form` (with `configured=auto`)
+   names the form that read, whose `airgap.env` line is printed so the form can
+   be pinned. The probe never prints the word `auto` as a name.
    Before it connects, each probe prints the pod's node address to stderr, for
    example `mcp bridge probe: node address 192.0.2.17: the source address the
    z/OS side normally sees when the bridge has no dedicated egress address`
@@ -4699,6 +4738,33 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    start-up, naming the key. The placeholders take only names the allowlists
    admit, so a form never reaches another data set. Write a value double-quoted,
    as the probe prints it, for example `ZOS_FTP_MEMBER_FORM="'{dsn}'({member})"`.
+   Either key may instead be `auto`: the bridge then finds the form itself. For
+   each kind on its own (data set, member), until a form has succeeded, a read,
+   an entry `LIST` or a member `LIST` sends its name in each known form in a
+   fixed order (the default first), once each, on the same session. It moves on
+   only when the server permanently refused the `RETR` or `LIST` that carries
+   the name, before any data of that transfer arrived, with a reply outside the
+   53x family (logon, account and security states). Anything else ends the call
+   as with a fixed form and today's answer: a refused `TYPE`, `PASV`, `EPSV`
+   or `SITE`, a final reply after the data, a 53x reply, a timeout, a transient
+   reply, a socket or TLS failure. The first success that names the target fixes the form, and
+   from then on every command is one command and a refusal is final. When every
+   known form is refused, the answer is `not_found` if any form was refused as
+   not found (550), else the default form's answer, and nothing is learned. What it
+   costs: until a form has succeeded, each read of a missing or refused name
+   sends one command per known form (two for a data set, four for a member), and
+   z/OS may log each refused request for the service user. Per operation, at
+   most (named `RETR` and `LIST` commands, counted from transcripts, before a
+   form is learned / after): a data set read 2 / 1, or 3 / 2 with
+   `ZOS_READ_DATASET_ATTRIBUTES` on; a member read 4 / 1, or 6 / 2 with it on;
+   `member_list` 6 / 2; one site probe run under `auto` (entry, read and
+   member-list checks) 11. The learned form is
+   held by the bridge process and is learned again after a restart. Under
+   `auto` the bridge log adds one line per call, `mcp bridge: name forms
+   member=<form name> commands=<n>`, with the closed name of the form each kind
+   last sent (the one used when the command succeeded; the last refused when all
+   were refused) and the number of name-bearing commands, never a data set name. The site probe stays the way to see which
+   form the server takes; pin that form to return to one command per read.
 5. With the dry run still on, ask one Docs question that names the member in
    Open WebUI (through the docs Pipe), and check that the agent logs a planned
    read (a `live_fetch` line with `degraded: dry_run` and an `audit_tag`). A

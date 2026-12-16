@@ -1420,3 +1420,51 @@ forms once each and prints the `airgap.env` line of the one that read. Set a
 key only from that line ([deploy](deploy.md#zos-name-forms)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-16 The z/OS bridge can find its FTP name form at run time
+
+`ZOS_FTP_DATASET_FORM` and `ZOS_FTP_MEMBER_FORM` (chart `zosRead.ftp.datasetForm` and
+`zosRead.ftp.memberForm`, bridge `MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM`) now also
+accept `auto`. For each kind on its own, until a form has succeeded, a read or listing sends
+its one name in each known form in a fixed order, once each, on the same session, and moves on
+only when the `RETR` or `LIST` carrying the name is itself permanently refused before any data,
+with a reply outside the 53x family; the first success fixes the form for the bridge
+process, and every command after it is one command again. Until then a missing or refused name
+costs one command per known form (two for a data set, four for a member), each a request z/OS
+may log; at most six named commands for a member read with attributes on or a `member_list`.
+The form is learned again after a restart. Unset or fixed keys send exactly the same read and
+listing commands as before. The one change with the keys unset: the known member forms gain the
+member after the closing quote after `//`, so when a member is refused in every form the site
+probe now sends four `RETR`s instead of three, and may name that fourth form. Under `auto` the probe reads as the
+bridge would and prints the line of the form that read, to pin it
+([deploy](deploy.md#zos-name-forms), ADR-0012 D2 as amended).
+
+## 2026-12-16 Wider per-turn ceilings for tool research's GitLab reads and source calls
+
+`TOOL_RESEARCH_MAX_GITLAB_CALLS` now takes 1 to 6 (was 1 to 2), and one tool-research turn may
+make up to 12 source calls in total (was 6). Defaults are unchanged (2 GitLab reads, 6 planning
+calls), as are the other ceilings (z/OS 6, Splunk 2, 12 planning calls, 4 searches), so a site
+that sets no key sees no change. A site that already raised `TOOL_RESEARCH_MAX_ZOS_CALLS`,
+`TOOL_RESEARCH_MAX_STEPS` or `TOOL_RESEARCH_MAX_SEARCHES` does see one without touching a key: the
+old total of 6 no longer ends its turns, so a turn can make more source calls than before (up to
+its per-source keys and its steps) and then ends on the step or per-source limit, with that
+limit's sentence in the ledger. Lower the per-source keys to keep the earlier bound. Each source call after step 0 takes a planning call: six GitLab
+reads also need `TOOL_RESEARCH_MAX_STEPS` of at least 6 and a stage budget that lets the sixth
+start. The GitLab gateway's own limits for the agent (4 calls in flight, 120 a minute for all
+its users) still apply; a read over them is an `unavailable` observation
+([deploy](deploy.md#owui-tool-research), ADR-0017 D2 as amended 2026-12-16).
+
+## 2026-12-16 Live observations as stated evidence in the answer prompt
+
+`ANSWER_OBSERVATION_EVIDENCE_ENABLED` (off by default), a new measured site tunable of the
+agent: with it on, an answer prompt that holds a live observation (z/OS, Splunk, GitLab) states
+the excerpts and the observations together as its evidence, in a protocol that closes the
+system prompt and in its instruction and closing lines, so an answer may rest on an
+observation that no excerpt explains. Unset, nothing renders and every prompt is unchanged, as
+it is with the key on and no observation in the prompt. Citations, the verification state and
+the ledger are unchanged ([deploy](deploy.md#live-evidence)). The tool qualification gains
+three rows where only the observation answers; they gate a run only with the key on and are
+otherwise reported, marked `gate` `report` on the receipt
+([eval](eval.md#tool-research-qualification)).
+
+Nothing is removed from the extension surface.

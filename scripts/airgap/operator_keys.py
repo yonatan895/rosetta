@@ -1066,13 +1066,14 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_FTP_DATASET_FORM", _SEC_ZOS, "str", "",
-        "How the bridge writes a data set name on the FTP wire: '{dsn}', optionally after //; unset: '{dsn}'.",
+        "How the bridge writes a data set name on the FTP wire: '{dsn}', optionally after //; unset: '{dsn}'; "
+        "auto: the bridge tries the known forms and keeps the first that reads.",
         _EX_MAP, helm_path="zosRead.ftp.datasetForm",
     ),
     OperatorKey(
         "ZOS_FTP_MEMBER_FORM", _SEC_ZOS, "str", "",
         "How the bridge writes a member name on the FTP wire: '{dsn}({member})' or '{dsn}'({member}), optionally "
-        "after //; unset: '{dsn}({member})'.",
+        "after //; unset: '{dsn}({member})'; auto: the bridge tries the known forms and keeps the first that reads.",
         _EX_MAP, helm_path="zosRead.ftp.memberForm",
     ),
     OperatorKey(
