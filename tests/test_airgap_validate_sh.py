@@ -2847,6 +2847,9 @@ def test_validate_takes_a_name_form_as_the_site_probe_prints_it(tree):
     env_file.write_text("ZOS_FTP_MEMBER_FORM=\"'{dsn}'({member})\"\n", encoding="utf-8")
     ok = _zos_validate(tree, AIRGAP_ENV=str(env_file))
     assert ok.returncode == 0, ok.stderr
+    env_file.write_text("ZOS_FTP_DATASET_FORM=auto\nZOS_FTP_MEMBER_FORM=auto\n", encoding="utf-8")
+    auto = _zos_validate(tree, AIRGAP_ENV=str(env_file))
+    assert auto.returncode == 0, auto.stderr
     env_file.write_text("ZOS_FTP_MEMBER_FORM=\"'{dsn}{member}'\"\n", encoding="utf-8")
     refused = _zos_validate(tree, AIRGAP_ENV=str(env_file))
     assert refused.returncode != 0 and "ZOS_FTP_MEMBER_FORM must be a quoted name form" in refused.stderr

@@ -17,12 +17,14 @@ from typing import Any
 
 from rosetta.mcp import bridge
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
-from rosetta.mcp.directory import SourceNotFound
+from rosetta.mcp.directory import SourceNotFound, name_refused
 from rosetta.mcp.name_forms import (
+    AUTO,
     KNOWN_DATASET_FORMS,
     KNOWN_MEMBER_FORMS,
     SITE_DATASET_FORM_KEY,
     SITE_MEMBER_FORM_KEY,
+    NameFormUse,
     render,
 )
 from rosetta.probe_receipt import PROBE_ERROR, Receipt, ReceiptError
@@ -48,7 +50,9 @@ _JES_CHECKS: tuple[str, ...] = CHECKS[-4:]
 # listing's forms on this server, by counts and closed values only.
 MEMBER_LIST_CHECK = "zos.member_list"
 # Recorded last, only when the data set check's configured name form was refused (5xx) and
-# another known form read the same target: the site key and which known form worked.
+# another known form read the same target: the site key and which known form worked. With the
+# key set to `auto`, the data set check reads as the bridge would (each known form in order
+# until one reads) and this records which form read it, with `configured=auto`.
 NAME_FORM_CHECK = "zos.dataset_name_form"
 # Recorded after CHECKS only while MCP_DATASET_ATTRIBUTES is on and a data set is named: whether
 # the named data set's entry confirms it on disk, which the bridge requires before any read.
@@ -401,10 +405,14 @@ class _ZosRun:
             # The bridge would not read it either: no RETR, so no recall.
             self.put(check, "inconclusive", reason="not_confirmed_on_disk")
             return
-        command = bridge.dataset_retr_command(self.config, dsn, mem)
+        form = self.config.name_forms.of(mem is not None)
+        use = NameFormUse()
         try:
             bridge._pin_text_format(session.ftp)
-            raw, truncated = bridge._capped_retr(session.ftp, command, self.config.max_bytes)
+            raw, truncated = form.send(
+                dsn, mem, lambda name: bridge._capped_retr(session.ftp, f"RETR {name}", self.config.max_bytes),
+                refused=name_refused, use=use,
+            )
         except (OSError, EOFError) as exc:
             self._transfer_failed(exc)
             self.put(check, "inconclusive", reason="session_lost")
@@ -419,10 +427,13 @@ class _ZosRun:
             code = _reply_code(exc)
             reason = "not_found" if code == "550" else "refused"
             self.put(check, "fail", reason=reason, reply_code=code)
-            if isinstance(exc, ftplib.error_perm):
+            if isinstance(exc, ftplib.error_perm) and not form.auto:
                 self._known_name_forms(session, dsn, mem)
             return
         self.put("zos.passive_data", "pass", via="dataset_read")
+        if form.auto:
+            key = SITE_MEMBER_FORM_KEY if mem else SITE_DATASET_FORM_KEY
+            self.put(NAME_FORM_CHECK, "pass", key=key, form=use.forms[form.kind], configured=AUTO)
         facts = text_facts(raw, self.config.encoding, final=not truncated)
         facts["truncated"] = truncated
         if not raw:
@@ -650,12 +661,14 @@ def _tls_version(ftp: Any) -> str | None:
     return None
 
 
-def name_form_lines(receipt: Receipt) -> list[str]:
+def name_form_lines(receipt: Receipt, *, auto: bool = False) -> list[str]:
     """The airgap.env line for a known name form the probe found working, from the fixed table
-    in code (never from the wire); empty when the configured forms were not refused."""
+    in code (never from the wire): with `auto` False, for a refused configured form; with True,
+    for a key set to `auto` (the form that read the target, to pin it). Empty otherwise."""
     known = {SITE_DATASET_FORM_KEY: dict(KNOWN_DATASET_FORMS), SITE_MEMBER_FORM_KEY: dict(KNOWN_MEMBER_FORMS)}
     return [f'{record["key"]}="{known[str(record["key"])][str(record["form"])]}"'
-            for record in receipt.records if record["check"] == NAME_FORM_CHECK and record["status"] == "pass"]
+            for record in receipt.records if record["check"] == NAME_FORM_CHECK and record["status"] == "pass"
+            and (record.get("configured") == AUTO) == auto]
 
 
 def run_zos_probe(

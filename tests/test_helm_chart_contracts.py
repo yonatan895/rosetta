@@ -4242,6 +4242,13 @@ def test_zos_name_forms_render_only_when_set_and_reach_the_bridge(zos_chart, mon
     config = bridge_main._config_from_env()
     assert (config.dataset_form, config.member_form) == ("//'{dsn}'", "'{dsn}'({member})")
     assert config.wire_name("USER.JCL", "JOBCARD") == "'USER.JCL'(JOBCARD)"
+    env = env_map(_zos(zos_chart, ftp={"datasetForm": "auto", "memberForm": "auto"})["Deployment", "rag-mcp-ftp"],
+                  "bridge")
+    assert (env["MCP_FTP_DATASET_FORM"]["value"], env["MCP_FTP_MEMBER_FORM"]["value"]) == ("auto", "auto")
+    for name in ("MCP_FTP_DATASET_FORM", "MCP_FTP_MEMBER_FORM"):
+        monkeypatch.setenv(name, env[name]["value"])
+    config = bridge_main._config_from_env()
+    assert config.name_forms.dataset.auto and config.name_forms.member.auto
 
 
 def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
@@ -4591,6 +4598,7 @@ ZOS_REFUSED = [
      "zosRead.enabledTools names member_list but zosRead.libraryAllowlist is empty: the bridge would deny every listing"),
     ("attributes-not-bool", {"datasetAttributes": "true"}, {}, "at '/zosRead/datasetAttributes'"),
     ("member-form-joined", {}, {"memberForm": "'{dsn}{member}'"}, "at '/zosRead/ftp/memberForm'"),
+    ("dataset-form-auto-upper", {}, {"datasetForm": "AUTO"}, "at '/zosRead/ftp/datasetForm'"),
 ]
 
 

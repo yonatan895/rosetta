@@ -3036,7 +3036,10 @@ trap queries stay on the manuals path.
   (`RETR 'LIB(MEMBER)'`; `RETR 'DSN'` for a sequential data set). Those are the
   defaults of the site keys `MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM`
   (`src/rosetta/mcp/name_forms.py`; [deploy](deploy.md#zos-name-forms)), which the
-  reads and the `LIST` of an entry or of members all use.
+  reads and the `LIST` of an entry or of members all use. Set to `auto`
+  (ADR-0012 D2 as amended 2026-12-16), the bridge tries the known forms of that
+  kind in order, once each, until one succeeds, and keeps that form for the
+  process; the agent sees the same results and error codes either way.
   Opt-in `job_status` and `jes_spool_read` require exact targets checked against
   bridge-side JES jobname/owner prefix allowlists (`MCP_JES_JOBNAME_PREFIXES`,
   `MCP_JES_OWNER_PREFIXES`), and `jes_spool_read` verifies both prefix and DD

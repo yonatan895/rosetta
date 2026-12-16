@@ -1420,3 +1420,20 @@ forms once each and prints the `airgap.env` line of the one that read. Set a
 key only from that line ([deploy](deploy.md#zos-name-forms)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-16 The z/OS bridge can find its FTP name form at run time
+
+`ZOS_FTP_DATASET_FORM` and `ZOS_FTP_MEMBER_FORM` (chart `zosRead.ftp.datasetForm` and
+`zosRead.ftp.memberForm`, bridge `MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM`) now also
+accept `auto`. For each kind on its own, until a form has succeeded, a read or listing sends
+its one name in each known form in a fixed order, once each, on the same session, and moves on
+only after a permanent refusal of that command; the first success fixes the form for the bridge
+process, and every command after it is one command again. Until then a missing or refused name
+costs one command per known form (two for a data set, four for a member), each a request z/OS
+may log; the form is learned again after a restart. Unset or fixed keys send exactly the same
+commands as before. The known member forms gain the member after the closing quote after `//`,
+so the site probe tries up to four forms for a member. Under `auto` the probe reads as the
+bridge would and prints the line of the form that read, to pin it
+([deploy](deploy.md#zos-name-forms), ADR-0012 D2 as amended).
+
+Nothing is removed from the extension surface.

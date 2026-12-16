@@ -24,7 +24,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-from rosetta.mcp.name_forms import render
+from rosetta.mcp.name_forms import NameForms, NameFormUse
 
 ListingForm = Literal["statistics", "load", "names", "unrecognized", "empty"]
 Location = Literal["online", "not_online", "unknown"]
@@ -75,6 +75,17 @@ EMPTY_LISTING = MemberListing(form="empty", rows=(), lines_read=0, left_out=0, s
 
 class SourceNotFound(Exception):
     """The source answered that the name does not exist or may not be read (one answer)."""
+
+
+def name_refused(exc: BaseException) -> bool:
+    """A permanent refusal of a name-bearing command itself: a missing or refused name (550,
+    here `SourceNotFound`) or any other permanent reply but a logon refusal (530). A server that
+    cannot parse a name form answers with such a reply (a 501), as one that has no such name
+    does; `auto` moves to the next known form only on these. A transient reply, a timeout, a
+    socket, logon or TLS failure is never a refusal of the form."""
+    if isinstance(exc, SourceNotFound):
+        return True
+    return isinstance(exc, ftplib.error_perm) and not str(exc).strip().startswith("530")
 
 
 class DirectoryBackend(Protocol):
@@ -227,26 +238,40 @@ class FtpDirectory:
     """The FTP implementation: one `LIST` in the default (MVS) file type per read, on an exact
     quoted name or on the library with the one pattern this class writes. No CWD, no SITE, no
     other verb. On the member listing the exact "no members found" reply is an empty listing;
-    any other 550 is `SourceNotFound`; other replies propagate."""
+    any other 550 is `SourceNotFound`; other replies propagate. Names are written through
+    `forms` (a fixed form: one LIST; `auto`: see name_forms.py). The entry LIST learns a data
+    set form only from a reply that names the exact data set; the member LIST learns a member
+    form only from a listing it can read; "no members found" learns nothing and tries no other."""
 
-    def __init__(self, ftp: Any, *, dataset_form: str, member_form: str) -> None:
+    def __init__(self, ftp: Any, *, forms: NameForms, use: NameFormUse | None = None) -> None:
         self._ftp = ftp
-        self._dataset_form = dataset_form
-        self._member_form = member_form
+        self._forms = forms
+        self._use = use
 
     def list_members(self, library: str, prefix: str | None) -> MemberListing:
         pattern = f"{prefix}*" if prefix else "*"
+
+        def send(name: str) -> MemberListing:
+            lines, stopped = self._list(f"LIST {name}", LISTING_MAX_LINES, stop=True, members=True)
+            return parse_member_listing(lines, stopped=stopped)
+
         try:
-            lines, stopped = self._list(
-                f"LIST {render(self._member_form, library, pattern)}", LISTING_MAX_LINES, stop=True, members=True
+            return self._forms.member.send(
+                library, pattern, send, refused=name_refused, use=self._use,
+                proves=lambda listing: listing.form != "unrecognized",
             )
         except _NoMembers:
             return EMPTY_LISTING
-        return parse_member_listing(lines, stopped=stopped)
 
     def describe_dataset(self, name: str) -> DatasetAttributes:
-        lines, overflow = self._list(f"LIST {render(self._dataset_form, name)}", DESCRIBE_MAX_LINES, stop=False)
-        return UNKNOWN_ENTRY if overflow else parse_dataset_entry(lines, name)
+        def send(wire: str) -> DatasetAttributes:
+            lines, overflow = self._list(f"LIST {wire}", DESCRIBE_MAX_LINES, stop=False)
+            return UNKNOWN_ENTRY if overflow else parse_dataset_entry(lines, name)
+
+        return self._forms.dataset.send(
+            name, None, send, refused=name_refused, use=self._use,
+            proves=lambda entry: entry.location != "unknown",
+        )
 
     def _list(
         self, command: str, cap: int, *, stop: bool, members: bool = False

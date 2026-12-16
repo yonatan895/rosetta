@@ -10,7 +10,8 @@ and prints a text-free JSON-lines receipt (also to `--receipt FILE`, mode
 3 when it stopped on an unexpected error (the receipt is still whole).
 `MCP_DATASET_ATTRIBUTES=true` makes `dataset_read` read the data set's directory entry first.
 `MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM` set how names are written on the wire
-(`name_forms.py`); unset, the corrected forms `'{dsn}'` and `'{dsn}({member})'`.
+(`name_forms.py`); unset, the corrected forms `'{dsn}'` and `'{dsn}({member})'`; `auto`, the
+form that first reads, found among the known forms at run time.
 `--mock DIR` (or `MCP_MOCK_DIR`) serves a deterministic fixture tree instead
 of the wire: test-only, never in prod manifests (hygiene-gated).
 """
@@ -167,6 +168,10 @@ def _site_probe(args: argparse.Namespace) -> int:
     for line in name_form_lines(receipt):
         print("mcp bridge site probe: the configured name form was refused and this known form read "
               "the target; to use it, set in airgap.env:", file=sys.stderr)
+        print(line, file=sys.stderr)
+    for line in name_form_lines(receipt, auto=True):
+        print("mcp bridge site probe: the name form is auto and this known form read the target; "
+              "to pin it, set in airgap.env:", file=sys.stderr)
         print(line, file=sys.stderr)
     return receipt.exit_code()
 
