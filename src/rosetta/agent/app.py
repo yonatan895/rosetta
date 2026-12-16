@@ -107,6 +107,7 @@ from rosetta.agent.chat_turn import (
 )
 from rosetta.agent.core_ports import ModelDone, RetrievalResult
 from rosetta.agent.currency import currency_lines, currency_text
+from rosetta.agent.earlier_reads import earlier_reads
 from rosetta.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_LIMIT_MAX,
@@ -1136,6 +1137,14 @@ async def _attach_tool_research(
         on_step=on_step,
         splunk_offers=splunk_offers,
         gitlab_schemas=gitlab_schemas,
+        # The history's own reads, names only, once per turn; nothing with the key off. Only
+        # reads this request could name itself: its tools, offered templates and schemas
+        # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
+        earlier=tuple(read.line() for read in earlier_reads(
+            (core_input.messages or [])[:-1], settings, catalogue,
+            splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
+            gitlab_schemas=gitlab_schemas,
+        )),
     )
     core_input.tool_ledger = ledger
     core_input.zos = None

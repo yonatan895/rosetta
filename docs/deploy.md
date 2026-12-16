@@ -3534,6 +3534,29 @@ stage budget. Before switching it on, run the
 [qualification](eval.md#tool-research-qualification) with both keys set: the rows with no
 excerpt then gate the run. Going back: remove the line and re-run `airgap:deploy`.
 
+<a id="earlier-reads"></a>
+**Earlier reads named to the tool-research planner.** Off by default. Two optional
+`airgap.env` keys, [site tunables](#site-tunables) of the agent:
+`TOOL_RESEARCH_EARLIER_READS_ENABLED` (`true`/`false`) and
+`TOOL_RESEARCH_EARLIER_READS_MAX` (1 to 24, default 12). Unset renders no variable:
+manifests, release values, the output of validate and deploy, and every prompt are unchanged.
+With the first on, each planning call of a follow-up tool-research turn also lists the reads
+that earlier answers of the chat state in their ledgers (source, tool, target, outcome, time),
+at most the second key's count of the newest, so the planner can read again a member an earlier
+answer read without the user typing its name. Names and outcomes only: no earlier read's text,
+which a follow-up still has to read again. The list authorises nothing: the tool list, the
+ceilings and each source's allowlist decide every read as before
+([agent contract](agent.md#tool-directed-research)); only reads of tools, Splunk templates and
+GitLab projects this request offers are listed. The cost is a longer planning prompt on
+follow-ups (one line per listed read, computed once per turn), and at most one more prompt count
+per planning step: when the prompt with the list does not fit, the prompt without it is counted
+and sent, and that count is never started once the stage budget is spent. With
+`LLM_TOKEN_COUNT_SOURCE` counting by request, that is at most one more tokenizer request per
+planning step. Before
+switching it on, run the [qualification](eval.md#tool-research-qualification) with the key set
+in the agent's environment: its follow-up rows then gate the run. Going back: remove the lines
+and re-run `airgap:deploy`.
+
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the
 base and derived digests, the licence record, the re-run of every ADR-0007 condition, and an
