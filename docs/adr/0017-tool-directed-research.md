@@ -197,10 +197,13 @@
      and start-up and validate refuse it without; the answer cites nothing
      and is an unverified draft, or insufficient evidence when the model
      declines (G7); a hit without text is neither packed nor cited. Read
-     text means, for a z/OS or GitLab read, text with a non-blank character
-     (the test a hit gets): an empty member or file says nothing. A Splunk
-     search that completed with no row counts on purpose, since D5's
-     protocol states "no rows in this window" as a finding. A turn that ends
+     text means the source's own text, as far as the model window keeps it,
+     holding a non-blank character (the test a hit gets); a line the agent,
+     the bridge or a gateway adds (a cap line, a frame, a fixed listing line)
+     is not the source's text, and a listing's text is its member rows. An
+     empty member, file or log, or a listing that matched no member, says
+     nothing. A Splunk search that completed with no row counts on purpose,
+     since D5's protocol states "no rows in this window" as a finding. A turn that ends
      with neither keeps today's ending (the no-evidence answer, or for hits
      without text the evidence-budget failure), so no turn asserts site facts
      with neither an observation nor an excerpt; when it made a source call,

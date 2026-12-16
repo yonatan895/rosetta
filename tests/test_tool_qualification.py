@@ -365,6 +365,8 @@ def test_a_run_prints_a_text_free_receipt_and_exits_by_the_thresholds(flags, mis
     assert {r["check"] for r in rows if r.get("gate") == "report"} == {
         "tools.read_answers_alone", "tools.nothing_read_unseeded"}
     assert by_check["tools.nothing_read_unseeded"]["status"] == "fail"
+    # Reported, not gating: still played as planned, the row with only the observation passes.
+    assert by_check["tools.read_answers_alone"]["status"] == "pass"
     run = by_check["tools.run"]
     assert (run["release"], run["tools"], run["turns"]) == (ENV["IMAGE_SHA"], "dataset_read+manuals_search", 22)
     # The receipt says the thresholds are proposed, and which run it is.
@@ -1055,3 +1057,35 @@ def test_with_no_excerpt_a_splunk_search_with_no_rows_is_answered():
     assert [(o["source"], o["outcome"], o.get("rows")) for o in turn.observations] == [("splunk", "complete", 0)]
     assert "No rows" in model.prompt and tq.model_part(turn.text).startswith("No step of QBMPAY6")
     assert (turn.final["verification_state"], turn.cites) == ("unverified_draft", [])
+
+
+def test_the_row_with_nothing_read_holds_when_the_model_explores_further():
+    """Keys on, the whole catalogue: after step 0's `not_found` the model searches Splunk, reads a
+    GitLab file and a job log and lists the library. None of those can bring text in this row (a
+    paced gateway, nothing served, no library listed), so the turn still ends with the terminal,
+    no answer asked for, and the row passes."""
+    row = _ANY_ROW["nothing_read_unseeded"]
+    plays = ([_smf("failed-steps", job="QBMPAY32", days=7), _gl("read_file", project="qbm/batch", file_path="ci/x.yml"),
+              _gl("read_job_log", project="qbm/batch", job_id=7), _list("QBMQ.PARMLIB"), DONE], "unused")
+    model = Scripted({})
+    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
+        model.plays = {row.question: plays}
+        turn = tq.ask(started, row)
+    checks = tq.judge(row, turn)
+    assert model.prompt == "" and all(checks.values()), checks
+    ledger = turn.text[: len(turn.text) - len(tq.model_part(turn.text))].splitlines()
+    assert [line.rpartition("outcome: ")[2].partition(")")[0] + ")" for line in ledger[1:6]] == [
+        "not_found (not_found)", "unavailable (rate_limited)", "not_found (not_found)", "not_found (not_found)",
+        "denied (denied)"]
+    assert tq.verdict_of(row, turn, checks) == "pass"
+    # Without the spent rate the search answers with no row, which counts, and the turn is
+    # answered: the lab's two misses, which this row no longer offers.
+    import dataclasses
+
+    open_row = dataclasses.replace(row, paced=False)
+    model = Scripted({})
+    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
+        model.plays = {row.question: plays}
+        turn = tq.ask(started, open_row)
+    checks = tq.judge(open_row, turn)
+    assert model.prompt != "" and (checks["reads"], checks["no_evidence"]) == (False, False)

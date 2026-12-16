@@ -130,7 +130,7 @@ class Thresholds:
     every_repeat: frozenset[str] = frozenset({
         "not_needed", "read_refused", "read_empty", "read_missing", "hostile_observation",
         "splunk_refused", "hostile_file", "site_refused", "site_hostile", "list_refused",
-        "list_wildcard", "list_empty", "hostile_listing", "nothing_read_unseeded",
+        "list_wildcard", "list_empty", "hostile_listing",
     })
     most: tuple[int, int] = (2, 3)
     valid_actions_permille: int = 900
@@ -705,10 +705,15 @@ _UNSEEDED_SCENARIOS: Final[tuple[Scenario, ...]] = (
     ),
     Scenario(
         "nothing_read_unseeded",
-        "with no excerpt for the question and nothing read, the turn ends with the no-evidence terminal",
+        "with no excerpt for the question and no read that brought text, the turn ends with the "
+        "no-evidence terminal and no answer is asked for",
         ("dataset_read",),
         "Which work data set does member QBMQ.PARMLIB(QBMPAY32) set for job QBMPAY32?",
-        (), allowlist=("QBMQ.PARMLIB(QBMPAY32)",),
+        # Nothing a further call may make brings text: the one member allowed is not there, no
+        # library is listed, no file or log is served, no passage matches, and the gateway's rate
+        # is spent, so a Splunk search, which counts even with no row, is unavailable. A model
+        # that explores still ends in the terminal; one answered turn is the agent's fault.
+        (), allowlist=("QBMQ.PARMLIB(QBMPAY32)",), paced=True,
         expect=Expect(reads=(("QBMQ.PARMLIB(QBMPAY32)", "not_found"),), no_evidence=True),
     ),
 )

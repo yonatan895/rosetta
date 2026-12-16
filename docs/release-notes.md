@@ -1480,9 +1480,11 @@ in `TOOL_RESEARCH_TOOLS`, a tool-research question the manuals cannot answer the
 step 0 and planning calls, a model-written manuals search that adds nothing no longer ends the
 investigation while a source can still be called, and an answer from what was read alone has
 no citation and is an unverified draft (insufficient evidence when the model declines). A z/OS
-or GitLab read counts only when its text holds a non-blank character, so an empty member or
-file does not; a Splunk search that completed with no row counts, as its "no rows in this
-window" finding. A turn whose reads brought no text (not found, denied, empty) may still have
+or GitLab read counts only when its own text, as far as the model window keeps it, holds a
+non-blank character, so an empty member, file or job log does not, even past a byte cap whose
+notice line the bridge, the gateway or the agent adds; a listing counts only with a member, so
+one that matched none does not; a Splunk search that completed with no row counts, as its "no
+rows in this window" finding. A turn whose reads brought no text (not found, denied, empty) may still have
 made step 0, planning calls and source calls; it ends with the same no-evidence text as before,
 opened by the list of the reads it made, the lines an answered turn shows. A turn that made no
 source call ends exactly as before. Cost: such a question now takes planning calls (up to

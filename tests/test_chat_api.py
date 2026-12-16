@@ -2365,11 +2365,18 @@ def test_tool_research_without_excerpts_and_nothing_read_ends_with_todays_termin
     assert {**off[1], "feedback_suppressed": True} == on[1]
 
 
-@pytest.mark.parametrize("held", [b"", b"   \t  ", b"\r\n\r\n"])
-def test_tool_research_without_excerpts_and_an_empty_member_asks_for_no_answer(tools, monkeypatch, held):
-    """A member read `complete` that holds nothing but blanks or line ends is no evidence: with
-    no excerpt the answer model is not called, and the turn ends with the terminal text after
-    the ledger line stating the read, every field the key-off turn's plus the read's marker."""
+@pytest.mark.parametrize(("held", "outcome"), [
+    (b"", "complete."), (b"   \t  ", "complete."), (b"\r\n\r\n", "complete."),
+    # Past the bridge's and the agent's byte caps (both 262144 by default): their cap lines are
+    # not the member's text.
+    (b" " * 300_000, "truncated. Only part of the text was used."),
+    (b"\r\n" * 150_000, "truncated. Only part of the text was used."),
+], ids=["empty", "blanks", "line_ends", "blanks_past_the_caps", "line_ends_past_the_caps"])
+def test_tool_research_without_excerpts_and_an_empty_member_asks_for_no_answer(tools, monkeypatch, held, outcome):
+    """A member read that holds nothing but blanks or line ends is no evidence, whatever the
+    bridge and the agent add to a read cut at their byte caps: with no excerpt the answer model
+    is not called, and the turn ends with the terminal text after the ledger line stating the
+    read, every field the key-off turn's plus the read's marker."""
     question = "What does GONE.DATA(MEMBER) set?"
     tools.ftp.files["'GONE.DATA(MEMBER)'"] = held
     answers = len(tools.fake_llm.stream_calls)
@@ -2379,9 +2386,39 @@ def test_tool_research_without_excerpts_and_an_empty_member_asks_for_no_answer(t
     assert len(tools.fake_llm.stream_calls) == answers and len(tools.plans) == 1
     _without_excerpts(tools, monkeypatch, False)
     off = _ask(tools, question, True, tool_research=True)
-    assert on[0] == f"{_TOOL_HEADER}\n{_read_line(1, 'GONE.DATA(MEMBER)')}\n\n{off[0]}"
+    line = _read_line(1, "GONE.DATA(MEMBER)").replace("complete.", outcome)
+    assert on[0] == f"{_TOOL_HEADER}\n{line}\n\n{off[0]}"
     assert {**off[1], "feedback_suppressed": True} == on[1]
     assert off[1]["verification_state"] == "insufficient_evidence"
+
+
+def test_tool_research_without_excerpts_and_a_window_that_cuts_every_read_line_asks_for_no_answer(
+        tools, monkeypatch):
+    """A read whose text the model window cuts away entirely is no evidence either: a member
+    whose text follows 80 blank lines, at a small window, leaves the model nothing but
+    blanks, so no answer is asked for and the turn ends with the ledger and the terminal text.
+    The same member with its text first is answered at the same window (a 1250-token window with
+    the smallest reserves, which leaves the observations about 20 tokens)."""
+    question = "What does GONE.DATA(MEMBER) set?"
+    for key, value in (("llm_max_model_len", 1250), ("llm_reserved_output_tokens", 128),
+                       ("llm_thinking_reserve_tokens_simple", 0), ("llm_thinking_reserve_tokens_complex", 0),
+                       ("llm_token_safety_margin", 0)):
+        monkeypatch.setattr(app_mod.settings, key, value)
+    _without_excerpts(tools, monkeypatch, True)
+    ends = {}
+    for name, held in (("blank_first", b"\r\n" * 80 + b"MAXUSER=500\r\n"),
+                       ("text_first", b"MAXUSER=500\r\n" + b"\r\n" * 80)):
+        tools.ftp.files["'GONE.DATA(MEMBER)'"] = held
+        tools.plan('{"done": true}')
+        answers = len(tools.fake_llm.stream_calls)
+        ends[name] = (*_ask(tools, question, True, tool_research=True), len(tools.fake_llm.stream_calls) - answers)
+    text, final, asked = ends["blank_first"]
+    assert asked == 0 and final["verification_state"] == "insufficient_evidence"
+    # The window ends the planning too: the ledger states it before the terminal text.
+    assert text.startswith(f"{_TOOL_HEADER}\n{_read_line(1, 'GONE.DATA(MEMBER)')}\n")
+    assert text.endswith("\n\nNo supporting manual excerpts were found for this question.")
+    text, final, asked = ends["text_first"]
+    assert asked == 1 and final["verification_state"] == "unverified_draft"
 
 
 def test_tool_research_without_excerpts_keeps_the_trap_stop(tools, monkeypatch):

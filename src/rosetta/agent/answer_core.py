@@ -45,7 +45,7 @@ from rosetta.agent.answer import (
     spl_mode_applies,
     verification_state_for,
 )
-from rosetta.agent.answer_tools import Observation, ToolLedger
+from rosetta.agent.answer_tools import ToolLedger
 from rosetta.agent.chat_turn import (
     chat_body_chars as chat_body_chars,  # noqa: PLC0414 — preserve the existing helper import
 )
@@ -887,32 +887,35 @@ def _search_text(input_data: AnswerCoreInput, settings: Settings) -> str:
     return derive_retrieval_query(input_data.query, settings)
 
 
-def _read_text(observation: Observation) -> bool:
-    """Whether an observation can carry an answer with no excerpt: a z/OS read or listing and a
-    GitLab read count only when the text they brought holds a non-blank character, the test a
-    hit's text gets (an empty or blank member or file is `complete` and says nothing). A Splunk
-    search that completed counts with no row on purpose: its protocol states "no rows in this
-    window" as a finding the answer may rest on (ADR-0017 D5). `has_content` itself, the
-    outcome only, is unchanged for its other readers (the ledger, the prompt, the notices)."""
-    if observation.source == "splunk":
-        return observation.has_content
-    return observation.has_content and bool(observation.body.strip())
-
-
 def _from_observations(
     input_data: AnswerCoreInput, settings: Settings, hits: list[SearchHit]
 ) -> bool:
     """Whether this turn is answered from its observations alone (ADR-0017 D1 as proposed
     2026-12-16): the site key on, no usable excerpt held, and at least one observation of the
-    turn's tool research that read text (`_read_text`). Otherwise a turn with no usable excerpt
+    turn's tool research that brought text of its own (`brought_text`: a z/OS read or GitLab read
+    whose own text holds a non-blank character, a listing with a member row, a Splunk search that
+    answered, rows or none; what the agent, the bridge or a gateway adds is not the source's
+    text). Otherwise a turn with no usable excerpt
     keeps today's outcome: the no-evidence terminal, or the evidence-budget refusal."""
     ledger = input_data.tool_ledger
     return (
         settings.tool_research_without_excerpts_enabled
         and ledger is not None
         and not any(hit.text.strip() for hit in hits)
-        and any(_read_text(observation) for observation in ledger.observations)
+        and any(observation.brought_text() for observation in ledger.observations)
     )
+
+
+def _prompted_text(input_data: AnswerCoreInput, prepared: PreparedPrompt) -> bool:
+    """Whether the text of a read that brought some still reaches the built prompt: the window
+    may cut every read's own text away (`prepared.zos_omitted_each`, one cut for each
+    observation that returned text, in the ledger's order, `_build_prepared_prompt`)."""
+    ledger = input_data.tool_ledger
+    if ledger is None:
+        return False
+    with_text = [observation for observation in ledger.observations if observation.has_content]
+    return any(observation.brought_text(cut)
+               for observation, cut in zip(with_text, prepared.zos_omitted_each, strict=False))
 
 
 def _with_ledger(output: AnswerCoreOutput, input_data: AnswerCoreInput, settings: Settings) -> AnswerCoreOutput:
@@ -992,6 +995,12 @@ async def execute_answer_core(
     )
     if not observed:
         _require_supplied_evidence(prepared, len(hits))
+    elif not _prompted_text(input_data, prepared):
+        # The window left the model none of the text the reads brought: no answer is asked for.
+        return _with_notice(
+            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
+            _join_notice(input_data.answer_notice, _lookup_line(input_data, [], None)), None,
+        )
 
     t0 = time.monotonic()
     with start_as_current_span(
@@ -1090,6 +1099,15 @@ async def execute_answer_core_stream(
     )
     if not observed:
         _require_supplied_evidence(prepared, len(hits))
+    elif not _prompted_text(input_data, prepared):
+        # The window left the model none of the text the reads brought: no answer is asked for.
+        if on_answer is not None:
+            on_answer()
+        yield {"type": "final", "output": _with_notice(
+            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
+            _join_notice(input_data.answer_notice, _lookup_line(input_data, [], None)), None,
+        )}
+        return
 
     # First text of the stream, so a read's outcome is stated even if generation fails.
     notice, zos_facts = _answer_notice(input_data, prepared, hits)

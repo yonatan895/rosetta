@@ -44,6 +44,10 @@ OBS_BEGIN_PREFIX: Final = observation_begin(GITLAB)
 OBS_END_MARKER: Final = observation_end(GITLAB)
 PROMPT_CUT_MARKER: Final = "[... GitLab observation cut to fit the model window ...]"
 TEXT_CUT_MARKER: Final = "[... more text was read than is shown ...]"
+# A line of a job log the gateway wrote (its own lines around a cut log): the gateway rewrites
+# every line of the log itself that this matches (gateways/gitlab.py, pinned by test), so a
+# line it matches is never the log's text. A file has no such line.
+GATEWAY_LINE_RE: Final = re.compile(r"(?im)^([ \t]*)[\[\uff3b][ \t]*gateway[ \t]*:.*$")
 
 SYSTEM_PROMPT_GITLAB_EXTENSION: Final = (
     "\nGitLab Observation Protocol (this request includes text read from the site's GitLab, "
@@ -236,10 +240,27 @@ class GitLabObservation:
     body: str = ""
     byte_count: int = 0
     ordinal: int = 1
+    # Where the read's own text lies in `body`, without the agent's cut line; None: all of it.
+    text_span: tuple[int, int] | None = None
 
     @property
     def has_content(self) -> bool:
         return self.outcome in ("complete", "truncated")
+
+    def brought_text(self, omitted_chars: int = 0) -> bool:
+        """Whether the read's own text, as far as it reaches the prompt (`omitted_chars` cut from
+        a file's end or a log's start), holds a non-blank character: the agent's cut line
+        (`text_span`) and the gateway's lines in a job log (`GATEWAY_LINE_RE`) are not its text."""
+        if not self.has_content:
+            return False
+        start, end = self.text_span or (0, len(self.body))
+        log = self.tool == READ_JOB_LOG
+        if log:
+            start = max(start, omitted_chars)
+        else:
+            end = min(end, len(self.body) - max(0, omitted_chars))
+        return any(line.strip() and not (log and GATEWAY_LINE_RE.match(line))
+                   for line in self.body[start:end].split("\n"))
 
     @property
     def named(self) -> str:
@@ -367,8 +388,11 @@ def observation_from_result(tool: str, target: str, result: Mapping[str, Any]) -
         return failed(tool, target, "upstream_error", acquired)
     shown = _screen(body["text"])
     cut = body.get("truncated") is True
+    span = None
     if len(shown.encode("utf-8")) > MAX_BYTES:
         keep = len(shown.encode("utf-8")[:MAX_BYTES].decode("utf-8", errors="ignore"))
         shown, cut = _cut(shown, keep - len(TEXT_CUT_MARKER) - 1, tool == READ_JOB_LOG, TEXT_CUT_MARKER), True
+        line = len(TEXT_CUT_MARKER) + 1   # the cut line and its line end, on the side cut
+        span = (line, len(shown)) if tool == READ_JOB_LOG else (0, len(shown) - line)
     return GitLabObservation(tool, target, "truncated" if cut else "complete", "cut" if cut else None,
-                             acquired, shown, len(shown.encode("utf-8")))
+                             acquired, shown, len(shown.encode("utf-8")), text_span=span)
