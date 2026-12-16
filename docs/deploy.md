@@ -3322,8 +3322,14 @@ release value or script output changes, whatever the keys below hold.
   `OPENWEBUI_OIDC_ALLOWED_ROLES`, or unless every Open WebUI sign-in and admin role is in
   `GITLAB_GATEWAY_APPROVED_ROLES` (either gateway mode, no group waiver: the agent sees no group
   on the Docs path). No name or value is shown. The call ceiling and timeout are site tunables
-  (`TOOL_RESEARCH_MAX_GITLAB_CALLS`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S`). The gateway-wide caps
-  count both callers: size them for both. Whenever `TOOL_RESEARCH_GITLAB_SECRET` is set,
+  (`TOOL_RESEARCH_MAX_GITLAB_CALLS`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S`). The call ceiling
+  takes 1 to 6 (default 2); six reads also need `TOOL_RESEARCH_MAX_STEPS` of at least 6 and a
+  stage budget that lets the sixth read start. The gateway, not the key, protects GitLab: the
+  agent is one caller there, held to 4 calls in flight and 120 a minute for all its users
+  together, and a turn reads one file or log at a time. A read over either limit is the
+  `unavailable` observation `busy` or `rate_limited`, counted and not retried, so at six
+  reads a turn about 20 turns a minute read before reads come back unavailable. The
+  gateway-wide caps count both callers: size them for both. Whenever `TOOL_RESEARCH_GITLAB_SECRET` is set,
   listed or not, validate and deploy read the Secret before any change and refuse a missing
   Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_GITLAB_SECRET`), in bearer
   mode one equal to Open WebUI's bearer, and in either mode one equal to the gateway's

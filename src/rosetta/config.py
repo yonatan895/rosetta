@@ -455,7 +455,7 @@ class Settings(BaseSettings):
     # WebUI's), and waits for one read at most this long. Required while either is listed.
     tool_research_gitlab_url: str | None = None
     tool_research_gitlab_secret: str | None = None
-    tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=2)
+    tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=6)
     tool_research_gitlab_timeout_s: float = Field(default=30.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.

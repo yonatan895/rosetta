@@ -1420,3 +1420,16 @@ forms once each and prints the `airgap.env` line of the one that read. Set a
 key only from that line ([deploy](deploy.md#zos-name-forms)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-16 Wider per-turn ceilings for tool research's GitLab reads and source calls
+
+`TOOL_RESEARCH_MAX_GITLAB_CALLS` now takes 1 to 6 (was 1 to 2), and one tool-research turn may
+make up to 12 source calls in total (was 6). Defaults are unchanged (2 GitLab reads, 6 planning
+calls), as are the other ceilings (z/OS 6, Splunk 2, 12 planning calls, 4 searches), so a site
+that sets no key sees no change. Each source call after step 0 takes a planning call: six GitLab
+reads also need `TOOL_RESEARCH_MAX_STEPS` of at least 6 and a stage budget that lets the sixth
+start. The GitLab gateway's own limits for the agent (4 calls in flight, 120 a minute for all
+its users) still apply; a read over them is an `unavailable` observation
+([deploy](deploy.md#owui-tool-research), ADR-0017 D2 as amended 2026-12-16).
+
+Nothing is removed from the extension surface.

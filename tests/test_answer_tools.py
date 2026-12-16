@@ -327,9 +327,9 @@ def test_an_empty_start_catalogue_names_its_one_reason(tools, kwargs, catalogue,
 
 def test_ceilings_are_constants_and_settings_can_only_lower_them():
     assert answer_tools.MAX_PLANNING_CALLS == 12
-    assert answer_tools.MAX_SOURCE_CALLS == 6
-    # z/OS up to 6, Splunk up to 2 and GitLab up to 2, together at most 6: no source widens the total.
-    assert dict(answer_tools.SOURCE_CALL_CEILINGS) == {"zos": 6, "splunk": 2, "gitlab": 2}
+    assert answer_tools.MAX_SOURCE_CALLS == 12
+    # z/OS up to 6, Splunk up to 2 and GitLab up to 6, together at most 12.
+    assert dict(answer_tools.SOURCE_CALL_CEILINGS) == {"zos": 6, "splunk": 2, "gitlab": 6}
     # The ordinary read path keeps its own two reads per request (ADR-0003 decision 7).
     assert live_state.MAX_TOOL_CALLS == 2
     assert answer_tools.MAX_MANUALS_SEARCHES == 4
@@ -350,7 +350,7 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
                         ("tool_research_max_steps", 0), ("tool_research_max_zos_calls", 0),
                         ("tool_research_max_searches", 5), ("tool_research_max_searches", 0),
                         ("tool_research_max_splunk_calls", 3), ("tool_research_max_splunk_calls", 0),
-                        ("tool_research_max_gitlab_calls", 3), ("tool_research_max_gitlab_calls", 0)):
+                        ("tool_research_max_gitlab_calls", 7), ("tool_research_max_gitlab_calls", 0)):
         with pytest.raises(ValidationError):
             Settings(_env_file=None, **{field: over})
 
@@ -413,10 +413,17 @@ async def test_the_planning_call_ceiling_holds_even_if_every_source_ceiling_were
     model, reads = ScriptedModel(lambda: next(names)), Reads()
     ledger = await _run(model, reads, settings=_settings().model_copy(
         update={"tool_research_max_zos_calls": 99, "tool_research_max_steps": 12}))
-    # The total source-call ceiling leaves no seventh read to offer, so no seventh planning call
-    # is made; twelve planning calls is the outer bound.
-    assert len(reads.calls) == answer_tools.MAX_SOURCE_CALLS == 6
-    assert ledger.stop_reason == "source_call_limit" and len(model.calls) == 6
+    # Each read takes a planning call, so twelve reads also spend the twelve steps, and the step
+    # limit is checked first.
+    assert len(reads.calls) == answer_tools.MAX_SOURCE_CALLS == 12
+    assert ledger.stop_reason == "step_limit" and len(model.calls) == 12
+    # With step 0's read the total is reached one planning call earlier and leaves nothing to
+    # offer: the stop is the total's, and no twelfth planning call is made.
+    names = _names()
+    model, reads = ScriptedModel(lambda: next(names)), Reads()
+    ledger = await _run(model, reads, step0=_obs("SYS1.PARMLIB(IEASYS00)"), settings=_settings().model_copy(
+        update={"tool_research_max_zos_calls": 99, "tool_research_max_steps": 12}))
+    assert (len(reads.calls), ledger.stop_reason, len(model.calls)) == (11, "source_call_limit", 11)
     monkeypatch.setattr(answer_tools, "MAX_SOURCE_CALLS", 99)
     names = _names()
     model, reads = ScriptedModel(lambda: next(names)), Reads()
@@ -980,6 +987,38 @@ def test_observations_share_one_window_share_in_acquisition_order():
     assert "X=1\n" in small.messages[-1].content and "Y=2\n" in small.messages[-1].content
 
 
+def test_six_gitlab_reads_at_their_byte_bound_are_cut_to_their_share_and_every_excerpt_still_fits():
+    """ADR-0017 D2 as amended 2026-12-16: six GitLab observations of gitlab_tool.MAX_BYTES each share
+    one window share in acquisition order at the default window; the later reads are cut with the
+    visible marker, the prompt is counted inside the window and no excerpt is left out."""
+    from rosetta.agent.tokenizer import FallbackTokenizer
+
+    settings = Settings(_env_file=None)
+    line = "  - echo step building the target artefact for the nightly job\n"
+    body = (line * (gitlab_tool.MAX_BYTES // len(line)))
+    assert len(body.encode()) <= gitlab_tool.MAX_BYTES < len(body.encode()) + len(line)
+    reads = tuple(gitlab_tool.GitLabObservation("read_file", f"project=team/app file=ci/f{n}.yml", "complete",
+                                                None, _NOW, body, len(body.encode()), n) for n in range(1, 7))
+    words = " ".join(f"LFAREA value {i} sets the large frame area" for i in range(90))[:3900]
+    hits = [_hit(f"h{i}", words) for i in range(1, 17)]
+    messages = [ChatMessage(role="user", content="Why does the nightly build fail?")]
+
+    def build(observations: object):
+        return build_chat_messages(messages, hits, settings=settings, tokenizer=FallbackTokenizer(),
+                                   zos=observations)  # type: ignore[arg-type]
+
+    alone, held = build(None), build(reads)
+    assert len(held.evidence.entries) == len(alone.evidence.entries) == len(hits)
+    user = held.messages[-1].content
+    assert user.count("--- BEGIN UNTRUSTED GITLAB OBSERVATION") == 6
+    kept = [len(body) - omitted for omitted in held.zos_omitted_each]
+    assert kept[0] == len(body) and kept[-1] < 100  # the first is whole, the share is spent
+    assert user.count(gitlab_tool.PROMPT_CUT_MARKER) == sum(1 for k in kept if k < len(body)) >= 4
+    limit = (settings.llm_max_model_len - settings.llm_reserved_output_tokens
+             - settings.llm_thinking_reserve_tokens_simple - settings.llm_token_safety_margin)
+    assert held.prompt_tokens is not None and held.prompt_tokens <= limit
+
+
 async def test_a_tool_turn_bypasses_candidate_selection_and_never_runs_research_mode():
     """ADR-0017 D1: the stage runs instead of candidate selection, with a fixed reason."""
     from rosetta.agent import answer_core
@@ -1470,16 +1509,17 @@ async def test_searches_and_source_calls_are_counted_apart(monkeypatch):
     assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("source_call_limit", 4, 4)
     assert ledger.summary() == {
         "stop_reason": "source_call_limit", "steps": 4, "source_calls": 2, "searches": 2}
-    # ...nor from the total of source calls: with the z/OS ceiling lifted, the total's reads
-    # still fit beside the two searches.
+    # ...nor from the total of source calls: with the z/OS and planning ceilings lifted, the
+    # total's reads still fit beside the two searches.
     monkeypatch.setattr(answer_tools, "SOURCE_CALL_CEILINGS", {"zos": 99})
+    monkeypatch.setattr(answer_tools, "MAX_PLANNING_CALLS", 99)
     replies = [_search_ask("first follow-up"), _ask("SYS1.DATA.N1"), _search_ask("second follow-up"),
-               *(_ask(f"SYS1.DATA.N{index}") for index in range(2, 8))]
+               *(_ask(f"SYS1.DATA.N{index}") for index in range(2, 14))]
     model, searches, reads = ScriptedModel(*replies), Searches(), Reads()
     ledger = await _run_search(model, searches, reads, settings=_search_settings().model_copy(
-        update={"tool_research_max_zos_calls": 99, "tool_research_max_steps": 12}))
+        update={"tool_research_max_zos_calls": 99, "tool_research_max_steps": 99}))
     assert (len(searches.calls), len(reads.calls)) == (2, answer_tools.MAX_SOURCE_CALLS)
-    assert (ledger.stop_reason, ledger.steps) == ("source_call_limit", 8)
+    assert (ledger.stop_reason, ledger.steps) == ("source_call_limit", 14)
 
 
 @pytest.mark.parametrize(("query", "stop"), [
@@ -2469,9 +2509,9 @@ async def test_a_search_the_stage_stops_waiting_for_is_a_timeout_that_counts():
     assert ledger.summary()["source_calls"] == 1
 
 
-async def test_the_splunk_ceiling_is_two_and_the_six_call_total_holds_across_sources():
-    """ADR-0017 D2: two searches at most; z/OS up to 6 and Splunk up to 2 are together at most 6
-    source calls, after which nothing is left to offer and no planning call is made."""
+async def test_the_splunk_ceiling_is_two_and_each_source_keeps_its_ceiling_beside_another():
+    """ADR-0017 D2: two searches at most; beside them z/OS keeps its own 6 (together 8, under the
+    total of 12), after which nothing is left to offer and no planning call is made."""
     settings = _splunk_settings()
     offers = splunk_tool.offers_from_registered(
         {"smf_job_steps": {"properties": {"days": {"maximum": 30}}}})
@@ -2480,16 +2520,16 @@ async def test_the_splunk_ceiling_is_two_and_the_six_call_total_holds_across_sou
     ledger = await _run(model, reads, settings=settings, catalogue=("splunk_search",), splunk_offers=offers)
     assert [c[1] for c in reads.calls] == ["job-steps job=JOB1 days=1", "job-steps job=JOB2 days=1"]
     assert (ledger.stop_reason, len(model.calls)) == ("source_call_limit", 2)
-    # With z/OS at its ceiling of 6, two searches leave room for four reads: the fifth is never
-    # offered, and no seventh planning call is made.
+    # With z/OS at its ceiling of 6, two searches still leave room for six reads: the seventh is
+    # never offered, and no ninth planning call is made.
     wide = _splunk_settings(tool_research_max_zos_calls=6, tool_research_max_steps=12)
     plan = iter([_splunk_ask("job-steps", job="JOB1", days=1), _splunk_ask("job-steps", job="JOB2", days=1),
-                 *(_ask(f"SYS1.DATA.N{i}") for i in range(1, 6))])
+                 *(_ask(f"SYS1.DATA.N{i}") for i in range(1, 8))])
     model, reads = ScriptedModel(lambda: next(plan)), Reads()
     ledger = await _run(model, reads, settings=wide, catalogue=("dataset_read", "splunk_search"),
                         splunk_offers=offers)
-    assert [c[0] for c in reads.calls] == ["splunk_search"] * 2 + ["dataset_read"] * 4
-    assert (ledger.stop_reason, len(model.calls), ledger.summary()["source_calls"]) == ("source_call_limit", 6, 6)
+    assert [c[0] for c in reads.calls] == ["splunk_search"] * 2 + ["dataset_read"] * 6
+    assert (ledger.stop_reason, len(model.calls), ledger.summary()["source_calls"]) == ("source_call_limit", 8, 8)
 
 
 def test_a_listed_splunk_tool_with_no_template_from_the_gateway_fails_the_catalogue_closed():
@@ -3127,6 +3167,45 @@ async def test_the_gitlab_ceiling_is_two_and_a_failed_read_counts():
                          settings=_gitlab_settings(tool_research_tools="read_file",
                                                    tool_research_max_gitlab_calls=1))
     assert (lowered.stop_reason, len(lowered.observations)) == ("source_call_limit", 1)
+
+
+def _gitlab_schemas() -> dict:
+    return {name: {"type": "object", "additionalProperties": False, "required": ["project"],
+                   "properties": {"project": {"type": "string"}, "file_path": {"type": "string"},
+                                  "ref": {"type": "string"}, "job_id": {"type": "integer"}}}
+            for name in gitlab_tool.TOOLS}
+
+
+async def test_a_raised_gitlab_key_allows_six_reads_and_never_a_seventh():
+    """ADR-0017 D2 as amended 2026-12-16: the key may raise GitLab reads to the ceiling of 6; at it
+    nothing is left to offer and no seventh read or planning call is made."""
+    asks = iter([_gitlab_ask("read_file", project="team/app", file_path=f"f{i}.yml") for i in range(1, 9)])
+    model, reads = ScriptedModel(lambda: next(asks)), Reads()
+    ledger = await _run(model, reads, catalogue=("read_file",), gitlab_schemas=_gitlab_schemas(),
+                        settings=_gitlab_settings(tool_research_tools="read_file", tool_research_max_steps=12,
+                                                  tool_research_max_gitlab_calls=6))
+    assert [c[1] for c in reads.calls] == [f"project=team/app file=f{i}.yml" for i in range(1, 7)]
+    assert (ledger.stop_reason, len(model.calls), ledger.summary()["source_calls"]) == ("source_call_limit", 6, 6)
+
+
+async def test_the_total_of_twelve_source_calls_ends_a_turn_before_a_source_ceiling():
+    """Step 0, five z/OS reads, two Splunk searches and four GitLab reads are the total of 12 while
+    GitLab is still under its raised ceiling: no source is offered and no planning call follows."""
+    offers = splunk_tool.offers_from_registered({"smf_job_steps": {"properties": {"days": {"maximum": 30}}}})
+    plan = iter([_splunk_ask("job-steps", job="JOB1", days=1), _splunk_ask("job-steps", job="JOB2", days=1),
+                 *(_ask(f"SYS1.DATA.N{i}") for i in range(1, 6)),
+                 *(_gitlab_ask("read_file", project="team/app", file_path=f"f{i}.yml") for i in range(1, 7))])
+    settings = _splunk_settings(
+        tool_research_tools="dataset_read,splunk_search,read_file", tool_research_gitlab_url="http://gw",
+        tool_research_gitlab_secret=AGENT_SECRET, tool_research_max_zos_calls=6,
+        tool_research_max_gitlab_calls=6, tool_research_max_steps=12)
+    model, reads = ScriptedModel(lambda: next(plan)), Reads()
+    ledger = await _run(model, reads, step0=_obs("SYS1.PARMLIB(IEASYS00)"), settings=settings,
+                        catalogue=("dataset_read", "splunk_search", "read_file"), splunk_offers=offers,
+                        gitlab_schemas=_gitlab_schemas())
+    assert [c[0] for c in reads.calls] == ["splunk_search"] * 2 + ["dataset_read"] * 5 + ["read_file"] * 4
+    assert ledger.summary() == {"stop_reason": "source_call_limit", "steps": 11, "source_calls": 12, "searches": 0}
+    assert len(model.calls) == 11
 
 
 def test_a_listed_gitlab_tool_the_gateway_does_not_list_fails_the_catalogue_closed():
