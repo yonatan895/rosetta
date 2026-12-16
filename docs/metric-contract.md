@@ -35,7 +35,12 @@ Label vocabularies (bounded by construction; anything else never becomes a label
   on `= "accepted"`, never on label presence.
 - `model`: the deployed reasoning-model id (e.g. `Qwen/Qwen2.5-0.5B-Instruct`).
 - `hits`/`ttft` are recorded only when the leg measured them (missing means
-  unmeasured, never zero); framework-level 4xx records a counter with no
+  unmeasured, never zero). A `hits` of 0 on `chat` is no longer only the no-evidence answer:
+  with `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` on, a tool-research turn answered from its
+  observations alone records 0 as well; tell the two apart on `rag.requests.total` by
+  `verification_state` (`insufficient_evidence` for the terminal; `unverified_draft`, or
+  `insufficient_evidence` when the model declined, for the answer) and by `rag.llm.ttft`, which
+  only an answer records; framework-level 4xx records a counter with no
   duration/hits companions beyond the shared series shape.
 
 Buckets (pinned in `metrics.py`, verified cumulative on the wire):
