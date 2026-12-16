@@ -27,9 +27,7 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Callable
-from typing import Final, TypeVar
-
-T = TypeVar("T")
+from typing import Final
 
 DATASET_FORM_ENV: Final = "MCP_FTP_DATASET_FORM"
 MEMBER_FORM_ENV: Final = "MCP_FTP_MEMBER_FORM"
@@ -156,7 +154,7 @@ class NameForm:
             learned = self._learned
         return (learned,) if learned is not None else self._known
 
-    def send(
+    def send[T](
         self,
         dsn: str,
         member: str | None,
