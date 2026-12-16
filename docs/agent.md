@@ -974,8 +974,9 @@ prompt, three texts change and nothing else:
 
 - the system prompt ends, after the source protocols, with
   `SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION` (the Live Evidence Protocol: the excerpts and
-  the observations together are the supplied evidence, taking precedence over rules 1 and 4 for
-  what an observation shows; answer as fully as that evidence allows; the decline line only
+  the observations together are the supplied evidence, taking precedence, for
+  what an observation shows, over rule 1 and the decline line of rule 4 and over nothing else,
+  so rule 4's refusal of secrets, credentials and key material stands; answer as fully as that evidence allows; the decline line only
   when neither answers, and an answer from an observation alone says no manual excerpt was used
   and lists nothing under `Citations:`; no generalising beyond the one target or window read);
 - the closing line's first clause reads "the retrieved manual excerpts and the live
@@ -983,7 +984,9 @@ prompt, three texts change and nothing else:
   ordinary turn its citation clause reads "for each manual excerpt used (never an
   observation)"; SPL and coding tails change their first clause only;
 - under `stable_cache` the instruction line is `STABLE_CACHE_INSTRUCTIONS_EVIDENCE` (or its
-  `_SPL_`/`_CODING_` variant), naming the excerpts and the live observations below.
+  `_SPL_`/`_CODING_` variant), naming the excerpts and the live observations below; the SPL
+  and coding variants keep names and syntax from the excerpts and let the observations supply
+  only what they show about the site (jobs, programs, data sets, file contents, rows).
 
 The observations are context entries, so they sit above the closing line in both orders and
 below the `stable_cache` instruction line: "above" and "below" are true in each. The added

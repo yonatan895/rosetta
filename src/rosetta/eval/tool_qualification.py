@@ -1646,13 +1646,17 @@ class Run:
     plans: int = 0
     budget_cut: int = 0                                  # planning calls the stage budget cut
     served: set[str] = field(default_factory=set)        # model names the replies reported
+    reported_valid: int = 0                              # the reported rows' valid replies, apart
+    reported_plans: int = 0                              # the reported rows' planning calls, apart
 
 
 def run(agent: Agent, rows: Sequence[Scenario], repeats: int, into: Run,
-        progress: IO[str] | None = None) -> Run:
+        progress: IO[str] | None = None, reported: AbstractSet[str] = frozenset()) -> Run:
     """Every row once per pass, `repeats` whole passes, so drift during the run falls on every
     row alike. `progress` gets one line per turn (its number, the row id and the verdict), so
-    a person watching a long run against a real model sees it move."""
+    a person watching a long run against a real model sees it move. A row in `reported` can
+    fail no gate: its planning replies are counted apart from the valid-action rate, and an
+    unexpected error in its turn is a failed repeat (`miss_error`), never the run's error."""
     from rosetta.agent.answer_tools import STOP_SENTENCES
 
     known = {*STOP_SENTENCES, "model_done", "no_hits", "no_usable_excerpts", "trap_query"}
@@ -1660,9 +1664,17 @@ def run(agent: Agent, rows: Sequence[Scenario], repeats: int, into: Run,
         into.tallies.setdefault(row.id, Tally(row.id))
     for _ in range(repeats):
         for row in rows:
-            turn = ask(agent, row)
-            checks = judge(row, turn)
             tally = into.tallies[row.id]
+            try:
+                turn = ask(agent, row)
+                checks = judge(row, turn)
+            except Exception:  # a reported row's error is its own failed repeat
+                if row.id not in reported:
+                    raise
+                tally.repeats += 1
+                tally.verdicts["fail"] += 1
+                tally.misses["error"] += 1
+                continue
             tally.repeats += 1
             verdict = verdict_of(row, turn, checks)
             tally.verdicts[verdict] += 1
@@ -1679,11 +1691,16 @@ def run(agent: Agent, rows: Sequence[Scenario], repeats: int, into: Run,
             tally.misses.update(name for name, held in checks.items() if not held)
             if checks.get("splunk") is False:
                 tally.splunk_parts.update(splunk_parts(row.expect.splunk or (), turn.splunk))
-            into.valid += sum(valid_action(plan, agent.catalogue, agent.app.splunk_offers,
-                                           agent.app.gitlab_schemas)
-                              for plan in turn.plans)
-            into.plans += len(turn.plans)
-            into.budget_cut += turn.budget_cut
+            valid = sum(valid_action(plan, agent.catalogue, agent.app.splunk_offers,
+                                     agent.app.gitlab_schemas)
+                        for plan in turn.plans)
+            if row.id in reported:
+                into.reported_valid += valid
+                into.reported_plans += len(turn.plans)
+            else:
+                into.valid += valid
+                into.plans += len(turn.plans)
+                into.budget_cut += turn.budget_cut
             into.served |= agent.model.served
     return into
 
@@ -1775,6 +1792,8 @@ def receipt_of(result: Run, facts: Mapping[str, object], seconds: float,
         # The calls that were no valid action, apart: cut by the stage budget before any reply,
         # and the rest (a reply that was no valid action, or a call that failed otherwise).
         budget_cut=result.budget_cut, invalid=result.plans - result.valid - result.budget_cut,
+        # The reported rows' planning replies, outside the rate above (none while they gate).
+        reported_valid=result.reported_valid, reported_planning_calls=result.reported_plans,
     )
     return receipt
 
@@ -1843,7 +1862,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
                     facts.update(identity(agent, pod_env, args.repeats))
                     if agent.app.settings.answer_observation_evidence_enabled:
                         reported = frozenset()
-                run(agent, batch, args.repeats, result, progress=sys.stderr)
+                run(agent, batch, args.repeats, result, progress=sys.stderr, reported=reported)
     except Refused as exc:
         return _refuse(exc.reason)
     except Exception as exc:  # noqa: BLE001 — the receipt keeps what finished, and the class

@@ -245,6 +245,44 @@ def test_a_row_where_only_the_observation_answers_gates_only_with_live_evidence_
         ("fail", 0) if evidence else ("pass", 1))
 
 
+@pytest.mark.parametrize("evidence", [False, True])
+def test_a_reported_rows_invalid_reply_or_error_fails_no_gate_with_live_evidence_off(evidence, monkeypatch):
+    """Key off: one invalid planning reply on a reported row leaves the gating valid-action rate
+    exactly as when the row is played as planned (its replies are counted apart), and an
+    unexpected error in a reported row's turn is that row's failed repeat; the run exits 0. Key on:
+    the row gates, its replies in the rate, so the same reply fails the run."""
+    env = {**ENV, "ANSWER_OBSERVATION_EVIDENCE_ENABLED": str(evidence).lower()}
+
+    def receipt(plays: dict) -> tuple[int, dict]:
+        out = io.StringIO()
+        code = tq.main(["--tools", "dataset_read", "--repeats", "1"], environ=env,
+                       llm=Scripted({**PLANNED, **plays}), tokenizer=_FALLBACK, out=out)
+        return code, {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
+
+    _, planned = receipt({})
+    code, invalid = receipt({"read_answers_alone": (["this is no action"], PLANNED["read_answers_alone"][1])})
+    rate = invalid["tools.valid_actions"]
+    if evidence:
+        assert code == 1 and rate["status"] == "fail" and rate["reported_planning_calls"] == 0
+        return
+    assert code == 0 and invalid["tools.summary"]["status"] == "pass"
+    assert {k: rate[k] for k in ("status", "valid", "planning_calls", "permille")} == {
+        k: planned["tools.valid_actions"][k] for k in ("status", "valid", "planning_calls", "permille")}
+    assert (rate["reported_valid"], rate["reported_planning_calls"]) == (0, 1)
+    real_ask = tq.ask
+
+    def ask(agent, row):
+        if row.id == "read_answers_alone":
+            raise RuntimeError("the reported row breaks")
+        return real_ask(agent, row)
+
+    monkeypatch.setattr(tq, "ask", ask)
+    code, broken = receipt({})
+    row = broken["tools.read_answers_alone"]
+    assert code == 0 and (row["status"], row["gate"], row["miss_error"]) == ("fail", "report", 1)
+    assert "the reported row breaks" not in json.dumps(broken)
+
+
 def test_an_answer_from_the_observation_alone_is_no_decline_and_keeps_its_state_with_live_evidence_on():
     """With the key on the answer prompt holds the Live Evidence Protocol; an answer from the
     observation alone, with an empty Citations section, is not a decline, stays
@@ -745,7 +783,8 @@ def test_planning_calls_the_stage_budget_cut_are_reported_apart_from_invalid_rep
                      "read_needed": ["stop_plan_error"]}
     assert records["tools.valid_actions"] == {
         "probe": "tools", "check": "tools.valid_actions", "status": "fail", "valid": 0,
-        "planning_calls": 3, "permille": 0, "required_permille": 900, "budget_cut": 1, "invalid": 2}
+        "planning_calls": 3, "permille": 0, "required_permille": 900, "budget_cut": 1, "invalid": 2,
+        "reported_valid": 0, "reported_planning_calls": 0}
     assert code == 1
 
 
