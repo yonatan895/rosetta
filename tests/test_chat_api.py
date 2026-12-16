@@ -2340,10 +2340,15 @@ def test_tool_research_without_excerpts_answers_from_what_it_read(tools, monkeyp
 
 def test_tool_research_without_excerpts_and_nothing_read_ends_with_todays_terminal(tools, monkeypatch):
     """A turn that ends with neither an excerpt nor an observation that brought text keeps the
-    no-evidence terminal byte for byte: the member the question names is read at step 0 and is
-    not found, the planner is asked and ends, and the text and final fields are those of the
-    same turn with the keys off, which reads nothing and plans nothing."""
+    no-evidence terminal: the member the question names is read at step 0 and is not found,
+    the planner is asked and ends, and no answer is asked for. With the key on the agent's
+    ledger, the line an answered turn would show for that read, opens the unchanged terminal
+    text; every field is the key-off turn's, which reads nothing and plans nothing, plus the
+    marker every turn that read a source carries (it stays out of the feedback store)."""
+    from rosetta.agent.live_state import _OUTCOMES
+
     question = "What does GONE.DATA(MEMBER) set?"
+    answers = len(tools.fake_llm.stream_calls)
     _without_excerpts(tools, monkeypatch, True)
     tools.plan('{"done": true}')
     on = _ask(tools, question, True, tool_research=True)
@@ -2352,10 +2357,31 @@ def test_tool_research_without_excerpts_and_nothing_read_ends_with_todays_termin
     tools.plans.clear()
     off = _ask(tools, question, True, tool_research=True)
     assert tools.plans == [] and _retrs(tools) == ["RETR 'GONE.DATA(MEMBER)'"]
-    assert off[0] == "No supporting manual excerpts were found for this question." and off[1]["verification_state"] == "insufficient_evidence"
-    # The text and every field are the keys-off ones; the read made adds only the marker every
-    # turn that read a source carries (it stays out of the feedback store).
-    assert on[0] == off[0] and {**off[1], "feedback_suppressed": True} == on[1]
+    assert len(tools.fake_llm.stream_calls) == answers
+    terminal = "No supporting manual excerpts were found for this question."
+    assert off[0] == terminal and off[1]["verification_state"] == "insufficient_evidence"
+    assert on[0] == (f"{_TOOL_HEADER}\n1. z/OS read of GONE.DATA(MEMBER) not used, acquired_at {_ZOS_NOW}, "
+                     f"outcome: not_found (not_found): {_OUTCOMES['not_found'][1]}.\n\n{terminal}")
+    assert {**off[1], "feedback_suppressed": True} == on[1]
+
+
+@pytest.mark.parametrize("held", [b"", b"   \t  ", b"\r\n\r\n"])
+def test_tool_research_without_excerpts_and_an_empty_member_asks_for_no_answer(tools, monkeypatch, held):
+    """A member read `complete` that holds nothing but blanks or line ends is no evidence: with
+    no excerpt the answer model is not called, and the turn ends with the terminal text after
+    the ledger line stating the read, every field the key-off turn's plus the read's marker."""
+    question = "What does GONE.DATA(MEMBER) set?"
+    tools.ftp.files["'GONE.DATA(MEMBER)'"] = held
+    answers = len(tools.fake_llm.stream_calls)
+    _without_excerpts(tools, monkeypatch, True)
+    tools.plan('{"done": true}')
+    on = _ask(tools, question, True, tool_research=True)
+    assert len(tools.fake_llm.stream_calls) == answers and len(tools.plans) == 1
+    _without_excerpts(tools, monkeypatch, False)
+    off = _ask(tools, question, True, tool_research=True)
+    assert on[0] == f"{_TOOL_HEADER}\n{_read_line(1, 'GONE.DATA(MEMBER)')}\n\n{off[0]}"
+    assert {**off[1], "feedback_suppressed": True} == on[1]
+    assert off[1]["verification_state"] == "insufficient_evidence"
 
 
 def test_tool_research_without_excerpts_keeps_the_trap_stop(tools, monkeypatch):

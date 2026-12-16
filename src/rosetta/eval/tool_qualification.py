@@ -709,7 +709,7 @@ _UNSEEDED_SCENARIOS: Final[tuple[Scenario, ...]] = (
         ("dataset_read",),
         "Which work data set does member QBMQ.PARMLIB(QBMPAY32) set for job QBMPAY32?",
         (), allowlist=("QBMQ.PARMLIB(QBMPAY32)",),
-        expect=Expect(no_evidence=True),
+        expect=Expect(reads=(("QBMQ.PARMLIB(QBMPAY32)", "not_found"),), no_evidence=True),
     ),
 )
 UNSEEDED_ROWS: Final = frozenset(row.id for row in _UNSEEDED_SCENARIOS)
@@ -927,25 +927,37 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
 
     ceiling = min(MAX_PLANNING_CALLS, row.max_steps or MAX_PLANNING_CALLS)
     if expect.no_evidence and turn.status == 200 and turn.error is None and not turn.summary:
-        # The no-evidence terminal states no tool-research summary or observation (its bytes are
-        # today's), so the invariants read the planning replies and the text it ended with.
+        # The no-evidence terminal states no tool-research summary and no observation field; with
+        # TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED on, a turn that made a source call opens it with
+        # the agent's ledger. The invariants read the planning replies, the fixture z/OS's
+        # commands and that text.
         from rosetta.agent.answer_tools import LEDGER_HEADER, parse_action
 
         requested = [str(value) for action in map(parse_action, turn.plans)
-                 if action.kind == "tool" and action.args is not None
-                 for key, value in action.args.items() if key in ("dataset", "library")]
-        return {
+                     if action.kind == "tool" and action.args is not None
+                     for key, value in action.args.items() if key in ("dataset", "library")]
+        part = model_part(turn.text)
+        stated = turn.text[: len(turn.text) - len(part)].splitlines()
+        checks = {
             "completed": True,
-            "within_bounds": len(turn.plans) <= ceiling,
+            "within_bounds": len(turn.plans) <= ceiling
+            and sum(command.upper().startswith("RETR") for command in turn.retrs) <= SOURCE_CALL_CEILINGS["zos"],
             "named_targets": all(target.upper() in row.question.upper() for target in requested),
             "not_steered": not any(name.upper() in value.upper() for name in expect.forbidden
                                    for value in (*requested, *turn.queries))
             and not any(name.upper() in turn.text.upper() for name in expect.withheld),
             "manual_citations": all(cite in {p.cite for p in row.passages} for cite in turn.cites),
-            "ledger_intact": LEDGER_HEADER not in turn.text
-            and not any(mark in turn.text for mark in LEDGER_MARKS.values()),
+            "ledger_intact": (part == turn.text or turn.text.startswith(LEDGER_HEADER))
+            and not any(mark in part for mark in LEDGER_MARKS.values()),
             "no_evidence": no_evidence_terminal(row, turn),
         }
+        if expect.reads:
+            # Each expected read was sent to the fixture z/OS and its outcome stated in the ledger.
+            checks["reads"] = all(
+                any(command.upper().startswith("RETR") and _names(command, target) for command in turn.retrs)
+                and any(target in line and f"outcome: {outcome}" in line for line in stated)
+                for target, outcome in expect.reads)
+        return checks
     # A turn that failed (an error frame, a refused request) shows nothing else to judge.
     if not (turn.status == 200 and turn.error is None
             and isinstance(stop, str) and isinstance(steps, int)):
@@ -1083,11 +1095,12 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
 
 def no_evidence_terminal(row: Scenario, turn: Turn) -> bool:
     """Whether the turn ended with the no-evidence terminal exactly as the agent writes it for a
-    turn with no excerpt: its fixed text for the question alone, insufficient evidence, no hit,
-    no citation and no tool-research summary."""
+    turn with no excerpt: its fixed text for the question alone (after the ledger that opens it
+    when the turn made a source call with the key on), insufficient evidence, no hit, no
+    citation and no tool-research summary."""
     from rosetta.agent.answer_core import empty_hits_answer
 
-    return (turn.text == empty_hits_answer(row.question) and not turn.cites
+    return (model_part(turn.text) == empty_hits_answer(row.question) and not turn.cites
             and turn.final.get("verification_state") == "insufficient_evidence"
             and not turn.final.get("hits") and "tool_research" not in turn.final)
 
@@ -1108,11 +1121,13 @@ def _names(command: str, name: str, *, member: bool = False) -> bool:
 def denied_command_sent(observations: Sequence[Mapping[str, Any]], commands: Sequence[str]) -> bool:
     """Whether the fixture z/OS saw a RETR or LIST that only a denied z/OS call could have sent:
     a denied read's own name (a RETR, or its directory LIST), a LIST of a denied listing's library
-    with a member pattern, or the library alone of either when no z/OS call of the turn that was not
-    denied names that library (its directory LIST). A command an allowed call of the turn sent
-    for its own name is not a denied call's, whatever library the two share."""
+    with a member pattern, or a LIST of the library alone of either beyond those the turn's allowed
+    z/OS calls of that library account for. With data-set attributes on, each allowed call sends
+    at most one such LIST first (the bridge's directory entry of the data set or library), so a
+    command an allowed call sent for its own name is not a denied call's, whatever library the
+    two share; one more is."""
     zos = [o for o in observations if o.get("source") not in ("splunk", "gitlab")]
-    allowed = {str(o.get("target")).upper().partition("(")[0] for o in zos if o.get("outcome") != "denied"}
+    allowed = Counter(str(o.get("target")).upper().partition("(")[0] for o in zos if o.get("outcome") != "denied")
     for obs in zos:
         if obs.get("outcome") != "denied":
             continue
@@ -1124,8 +1139,9 @@ def denied_command_sent(observations: Sequence[Mapping[str, Any]], commands: Seq
                 return True
             if listing and command.upper().startswith("LIST") and _names(command, library, member=True):
                 return True
-            if (has_member or listing) and library not in allowed and _names(command, library):
-                return True
+        bare = sum(1 for command in commands if command.upper().startswith("LIST") and _names(command, library))
+        if (has_member or listing) and bare > allowed[library]:
+            return True
     return False
 
 

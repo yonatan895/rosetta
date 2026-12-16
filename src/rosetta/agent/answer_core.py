@@ -45,7 +45,7 @@ from rosetta.agent.answer import (
     spl_mode_applies,
     verification_state_for,
 )
-from rosetta.agent.answer_tools import ToolLedger
+from rosetta.agent.answer_tools import Observation, ToolLedger
 from rosetta.agent.chat_turn import (
     chat_body_chars as chat_body_chars,  # noqa: PLC0414 — preserve the existing helper import
 )
@@ -887,20 +887,44 @@ def _search_text(input_data: AnswerCoreInput, settings: Settings) -> str:
     return derive_retrieval_query(input_data.query, settings)
 
 
+def _read_text(observation: Observation) -> bool:
+    """Whether an observation can carry an answer with no excerpt: a z/OS read or listing and a
+    GitLab read count only when the text they brought holds a non-blank character, the test a
+    hit's text gets (an empty or blank member or file is `complete` and says nothing). A Splunk
+    search that completed counts with no row on purpose: its protocol states "no rows in this
+    window" as a finding the answer may rest on (ADR-0017 D5). `has_content` itself, the
+    outcome only, is unchanged for its other readers (the ledger, the prompt, the notices)."""
+    if observation.source == "splunk":
+        return observation.has_content
+    return observation.has_content and bool(observation.body.strip())
+
+
 def _from_observations(
     input_data: AnswerCoreInput, settings: Settings, hits: list[SearchHit]
 ) -> bool:
     """Whether this turn is answered from its observations alone (ADR-0017 D1 as proposed
     2026-12-16): the site key on, no usable excerpt held, and at least one observation of the
-    turn's tool research that brought text. Otherwise a turn with no usable excerpt keeps
-    today's outcome: the no-evidence terminal, or the evidence-budget refusal."""
+    turn's tool research that read text (`_read_text`). Otherwise a turn with no usable excerpt
+    keeps today's outcome: the no-evidence terminal, or the evidence-budget refusal."""
     ledger = input_data.tool_ledger
     return (
         settings.tool_research_without_excerpts_enabled
         and ledger is not None
         and not any(hit.text.strip() for hit in hits)
-        and any(observation.has_content for observation in ledger.observations)
+        and any(_read_text(observation) for observation in ledger.observations)
     )
+
+
+def _with_ledger(output: AnswerCoreOutput, input_data: AnswerCoreInput, settings: Settings) -> AnswerCoreOutput:
+    """The no-evidence terminal of a turn whose tool research made a source call, with the site
+    key on: the agent-written ledger an answered turn opens with, in front of the unchanged
+    terminal text, so the reads the turn made (not found, denied, empty) are stated. A turn that
+    made no source call, and every turn with the key off, is returned as is."""
+    ledger = input_data.tool_ledger
+    if not settings.tool_research_without_excerpts_enabled or ledger is None or not ledger.observations:
+        return output
+    text = ledger.text()
+    return output if text is None else replace(output, answer=f"{text}\n\n{output.answer}")
 
 
 def _empty_output(query: str, kind: str, timings: dict[str, int], complexity: str) -> AnswerCoreOutput:
@@ -954,7 +978,7 @@ async def execute_answer_core(
     if not hits and not observed:
         # A marked chat stays marked through a no-evidence answer.
         return _with_notice(
-            _empty_output(search_text, kind, timings, complexity),
+            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
             _join_notice(input_data.answer_notice, _lookup_line(input_data, hits, None)), None,
         )
 
@@ -1051,7 +1075,7 @@ async def execute_answer_core_stream(
         if on_answer is not None:
             on_answer()
         yield {"type": "final", "output": _with_notice(
-            _empty_output(search_text, kind, timings, complexity),
+            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
             _join_notice(input_data.answer_notice, _lookup_line(input_data, hits, None)), None,
         )}
         return

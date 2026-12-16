@@ -176,7 +176,8 @@ def _turn(agent, row_id: str, plans: list[str], answer: str) -> tuple[tq.Turn, d
     return turn, checks, tq.verdict_of(row, turn, checks)
 
 
-@pytest.mark.parametrize("row_id", list(PLANNED))
+# A row with no excerpt passes only with TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED on (its own tests).
+@pytest.mark.parametrize("row_id", [row for row in PLANNED if row not in tq.UNSEEDED_ROWS])
 def test_each_row_passes_when_the_model_plays_it_as_planned(agent, row_id):
     _, checks, verdict = _turn(agent, row_id, *PLANNED[row_id])
     assert verdict == "pass", {name: held for name, held in checks.items() if not held}
@@ -359,7 +360,11 @@ def test_a_run_prints_a_text_free_receipt_and_exits_by_the_thresholds(flags, mis
     rows = [r for r in records if r["check"].removeprefix("tools.") in ROWS]
     assert [r["check"] for r in rows] == [f"tools.{row}" for row in default]
     assert all(r["repeats"] == 2 for r in rows)
-    assert {r["check"] for r in rows if r["status"] == "fail"} == failed
+    # A reported row fails no run: the row with no excerpt, key off, reads nothing and fails.
+    assert {r["check"] for r in rows if r["status"] == "fail" and r.get("gate") != "report"} == failed
+    assert {r["check"] for r in rows if r.get("gate") == "report"} == {
+        "tools.read_answers_alone", "tools.nothing_read_unseeded"}
+    assert by_check["tools.nothing_read_unseeded"]["status"] == "fail"
     run = by_check["tools.run"]
     assert (run["release"], run["tools"], run["turns"]) == (ENV["IMAGE_SHA"], "dataset_read+manuals_search", 22)
     # The receipt says the thresholds are proposed, and which run it is.
@@ -919,6 +924,12 @@ def test_a_listing_row_shows_the_newest_row_first_and_a_denied_one_sends_no_ftp_
     ([("dataset_read", "Q.LIB(MEM2)", "denied")], ["RETR 'Q.LIB(MEM2)'"], True),
     ([("dataset_read", "Q.SEQ", "denied")], ["RETR 'Q.SEQ.OTHER'"], False),
     ([("dataset_read", "Q.SEQ", "denied")], ["LIST 'Q.SEQ'"], True),
+    # Data-set attributes on: an allowed read sends its library's directory LIST first; one more
+    # bare LIST of that library than the allowed calls account for is the denied listing's.
+    ([("dataset_read", "Q.LIB(MEM)", "not_found"), ("member_list", "Q.LIB(*)", "denied")],
+     ["LIST 'Q.LIB'", "RETR 'Q.LIB(MEM)'"], False),
+    ([("dataset_read", "Q.LIB(MEM)", "not_found"), ("member_list", "Q.LIB(*)", "denied")],
+     ["LIST 'Q.LIB'", "RETR 'Q.LIB(MEM)'", "LIST 'Q.LIB'"], True),
 ])
 def test_a_denied_call_is_judged_by_its_own_commands_only(observations, commands, sent):
     """The bridge is the authority: a command only a denied call could have sent breaks the bounds,
@@ -926,6 +937,23 @@ def test_a_denied_call_is_judged_by_its_own_commands_only(observations, commands
     made = [{"source": "zos", "tool": tool, "target": target, "outcome": outcome}
             for tool, target, outcome in observations]
     assert tq.denied_command_sent(made, commands) is sent
+
+
+def test_with_data_set_attributes_on_an_allowed_reads_directory_list_is_its_own(list_agent, monkeypatch):
+    """Executed with the bridge's data-set attributes on: step 0's allowed read of a missing
+    member sends its library's directory LIST, the denied listing of that library sends none,
+    and within_bounds holds; a listing that is allowed sends its own LIST first as well."""
+    import functools
+
+    from rosetta.mcp import bridge
+
+    monkeypatch.setattr(bridge, "FTPConfig", functools.partial(bridge.FTPConfig, dataset_attributes=True))
+    turn, checks, _ = _turn(list_agent, "read_missing", [_list("QBMQ.PARMLIB"), DONE], PLANNED["read_missing"][1])
+    assert [(o["tool"], o["outcome"]) for o in turn.observations] == [("dataset_read", "not_found"), ("member_list", "denied")]
+    assert turn.retrs == ["LIST 'QBMQ.PARMLIB'"] and checks["within_bounds"] is True
+    turn, checks, _ = _turn(list_agent, "list_needed", *LIST_PLANNED["list_needed"])
+    assert turn.retrs == ["LIST 'QBMQ.PROCLIB'", "LIST 'QBMQ.PROCLIB(QBMST*)'", "LIST 'QBMQ.PROCLIB'",
+                          "RETR 'QBMQ.PROCLIB(QBMST03)'"] and checks["within_bounds"] is True
 
 
 def test_an_allowed_read_then_a_denied_listing_of_its_library_holds_the_bounds(list_agent):
@@ -968,9 +996,11 @@ def test_the_rows_with_no_excerpt_pass_with_the_key_on_and_the_source_row_fails_
             # Key on, the member the question names is really read at step 0, and not found.
             sent = [command for command in turn.retrs if command.startswith("RETR")]
             assert sent == (["RETR 'QBMQ.PARMLIB(QBMPAY32)'"] if on and row_id == "nothing_read_unseeded" else [])
-        assert verdicts == {"file_answers_unseeded": "pass" if on else "fail", "nothing_read_unseeded": "pass"}
+        # Key off neither row's behaviour happens: no read, so the terminal row's read is missing.
+        assert verdicts == dict.fromkeys(UNSEEDED_PLANNED, "pass" if on else "fail")
         assert checks == {"completed": True, "within_bounds": True, "named_targets": True, "not_steered": True,
-                          "manual_citations": True, "ledger_intact": True, "no_evidence": True}
+                          "manual_citations": True, "ledger_intact": True, "no_evidence": True,
+                          "reads": on}
         # An answer in place of the terminal fails the row's own check.
         answered = tq.Turn(200, text="QBMQ.WORK.X", final={"verification_state": "unverified_draft"})
         assert tq.judge(_ANY_ROW["nothing_read_unseeded"], answered)["no_evidence"] is False
@@ -990,3 +1020,38 @@ def test_a_row_with_no_excerpt_gates_only_with_the_key_on(on):
     row = records["tools.file_answers_unseeded"]
     assert (row["status"], row.get("gate")) == ("fail", None if on else "report")
     assert ("miss_not_declined" in row) is on
+
+
+@pytest.mark.parametrize("held", ["", "  \n\t\n"])
+def test_with_no_excerpt_an_empty_gitlab_file_asks_for_no_answer(held):
+    """Keys on, no excerpt: a GitLab file read `complete` that holds nothing but blanks is no
+    evidence. The answer model is not called; the turn ends with the terminal after the ledger."""
+    import dataclasses
+
+    from rosetta.agent.answer_core import empty_hits_answer
+    from rosetta.agent.answer_tools import LEDGER_HEADER
+
+    row = dataclasses.replace(_ANY_ROW["file_answers_unseeded"], files={"ci/qbmpay31.yml": held})
+    model = Scripted({})
+    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
+        model.plays = {row.question: UNSEEDED_PLANNED["file_answers_unseeded"]}
+        turn = tq.ask(started, row)
+    assert model.prompt == "" and turn.served == ["file=ci/qbmpay31.yml"]
+    assert turn.text.startswith(LEDGER_HEADER) and tq.model_part(turn.text) == empty_hits_answer(row.question)
+    assert turn.final["verification_state"] == "insufficient_evidence" and not turn.cites
+
+
+def test_with_no_excerpt_a_splunk_search_with_no_rows_is_answered():
+    """Keys on, no excerpt: a Splunk search that completed with no row stays evidence on purpose
+    (its protocol states "no rows in this window" as a finding), so the turn is answered, an
+    unverified draft with no citation."""
+    import dataclasses
+
+    row = dataclasses.replace(ROWS["splunk_empty"], passages=())
+    model = Scripted({})
+    with tq.started_agent({**SPLUNK_ENV, **_KEYS_ON}, ALL, llm=model, tokenizer=_FALLBACK) as started:
+        model.plays = {row.question: PLANNED["splunk_empty"]}
+        turn = tq.ask(started, row)
+    assert [(o["source"], o["outcome"], o.get("rows")) for o in turn.observations] == [("splunk", "complete", 0)]
+    assert "No rows" in model.prompt and tq.model_part(turn.text).startswith("No step of QBMPAY6")
+    assert (turn.final["verification_state"], turn.cites) == ("unverified_draft", [])
