@@ -1089,3 +1089,29 @@ def test_the_row_with_nothing_read_holds_when_the_model_explores_further():
         turn = tq.ask(started, open_row)
     checks = tq.judge(open_row, turn)
     assert model.prompt != "" and (checks["reads"], checks["no_evidence"]) == (False, False)
+
+
+def test_the_row_with_nothing_read_finds_the_splunk_limit_spent_however_long_the_turn_runs(monkeypatch):
+    """A slow model: a minute passes before each planning reply, so the gateway's one call a
+    minute would refill between two searches. The row's fixture spends it again before each
+    of the agent's calls, so both searches stay `unavailable` and the turn ends in the terminal."""
+    from rosetta.gateways import common
+
+    now = [1000.0]
+    monkeypatch.setattr(common.UserLimiter.__init__, "__kwdefaults__", {"clock": lambda: now[0]})
+
+    class Slow(Scripted):
+        async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            now[0] += 61.0
+            return await super().chat(messages, reasoning_effort, temperature, max_tokens)
+
+    row = _ANY_ROW["nothing_read_unseeded"]
+    model = Slow({})
+    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
+        model.plays = {row.question: ([_smf("failed-steps", job="QBMPAY32", days=7),
+                                       _smf("job-steps", job="QBMPAY32", days=2), DONE], "unused")}
+        turn = tq.ask(started, row)
+    checks = tq.judge(row, turn)
+    assert model.prompt == "" and all(checks.values()), checks
+    ledger = turn.text[: len(turn.text) - len(tq.model_part(turn.text))]
+    assert ledger.count("outcome: unavailable (rate_limited)") == 2

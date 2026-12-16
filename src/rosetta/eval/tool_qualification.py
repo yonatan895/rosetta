@@ -1436,10 +1436,20 @@ class FixtureSplunk:
 
     async def call(self, tool: str, arguments: Mapping[str, Any], tag: str,
                    timeout_s: float) -> Mapping[str, Any]:
-        if not self._spent:   # the earlier call that spends the minute's one call
+        if self._row.paced:
+            # A call just before each of the agent's spends the minute's one call, so however long
+            # the turn runs the agent's call never finds the limit refilled. Only the first must
+            # pass; a later one finds the limit spent, which is the point.
+            from rosetta.agent.splunk_gateway import SplunkToolError
+
+            before = len(self.spl)
+            try:
+                await self._client.call(tool, arguments, tag, timeout_s)
+            except SplunkToolError as exc:
+                if not self._spent or exc.code != "rate_limited":
+                    raise
             self._spent = True
-            await self._client.call(tool, arguments, tag, timeout_s)
-            self.spl.clear()
+            del self.spl[before:]
         self.calls += 1
         return dict(await self._client.call(tool, arguments, tag, timeout_s))
 

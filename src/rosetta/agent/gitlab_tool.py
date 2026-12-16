@@ -254,13 +254,18 @@ class GitLabObservation:
         if not self.has_content:
             return False
         start, end = self.text_span or (0, len(self.body))
-        log = self.tool == READ_JOB_LOG
-        if log:
-            start = max(start, omitted_chars)
-        else:
-            end = min(end, len(self.body) - max(0, omitted_chars))
-        return any(line.strip() and not (log and GATEWAY_LINE_RE.match(line))
-                   for line in self.body[start:end].split("\n"))
+        log, cut = self.tool == READ_JOB_LOG, max(0, omitted_chars)
+        # A log keeps its end and a file its start; the prompt's cut may split a line, so each
+        # line is classified whole, then only its part the prompt kept is tested.
+        start, end = (max(start, cut), end) if log else (start, min(end, len(self.body) - cut))
+        at = 0
+        for line in self.body.split("\n"):
+            first, at = at, at + len(line) + 1
+            if (log and GATEWAY_LINE_RE.match(line)) or not line.strip():
+                continue
+            if self.body[max(first, start):min(first + len(line), end)].strip():
+                return True
+        return False
 
     @property
     def named(self) -> str:

@@ -3720,6 +3720,10 @@ def test_a_blank_job_log_brings_no_text_whatever_lines_the_gateway_adds(log, com
     obs = _job_log(log, complete=complete)
     assert obs.has_content and all(line.partition("{")[0] in obs.body for line in lines)
     assert obs.brought_text() is False
+    # Nor does a cut of the prompt that keeps only part of the gateway's last line.
+    for budget in range(1, 21):
+        _, omitted = obs.prompt_block(budget)
+        assert obs.brought_text(omitted) is False, budget
     # The same log ending in lines of its own brings them, between the gateway's lines.
     assert _job_log(log + b"STEP02 RC=0008\n" * 3000, complete=complete).brought_text() is True
 
