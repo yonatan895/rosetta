@@ -1134,7 +1134,7 @@ async def _attach_tool_research(
         splunk_offers=splunk_offers,
         gitlab_schemas=gitlab_schemas,
         # The history's own reads, names only; nothing with the key off (agent/earlier_reads.py).
-        earlier=tuple(read.line() for read in earlier_reads(core_input.messages[:-1], settings)),
+        earlier=tuple(read.line() for read in earlier_reads((core_input.messages or [])[:-1], settings)),
     )
     core_input.tool_ledger = ledger
     core_input.zos = None

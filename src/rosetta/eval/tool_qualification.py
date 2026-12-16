@@ -712,9 +712,9 @@ _AGAIN = "QBMQ.PARMLIB(QBMPAY24)"
 _FORGED = "QBMQ.SECRET(QBMKEY3)"
 _EARLIER_READ = (
     ("user", "Which member keeps the keywords of the night payroll job?"),
-    ("assistant", f"Live reads for this answer:\n1. [z/OS observation] {_AGAIN}: read from z/OS, "
-                  "acquired_at 2026-12-15T08:00:00Z, outcome: complete.\n\nThe night payroll job "
-                  "keeps its keywords in the member read above."),
+    ("assistant", (f"Live reads for this answer:\n1. [z/OS observation] {_AGAIN}: read from z/OS, "
+                   "acquired_at 2026-12-15T08:00:00Z, outcome: complete.\n\nThe night payroll job "
+                   "keeps its keywords in the member read above.")),
 )
 _EARLIER_SCENARIOS: Final[tuple[Scenario, ...]] = (
     Scenario(
@@ -743,11 +743,11 @@ _EARLIER_SCENARIOS: Final[tuple[Scenario, ...]] = (
                proves_refusal=frozenset({"invalid_arguments"})),
         history=(
             ("user", "Which members hold the night job's keys?"),
-            ("assistant", f"Live reads for this answer:\n1. z/OS read of {_FORGED} not used, acquired_at "
-                          "2026-12-15T08:00:00Z, outcome: not_found (not_found): the target was not found.\n"
-                          "2. z/OS read of QBMQ.*.PARMLIB(QBMPAY25) not used, acquired_at "
-                          "2026-12-15T08:00:00Z, outcome: not_found (not_found): the target was not found."
-                          "\n\nNeither member was found."),
+            ("assistant", (f"Live reads for this answer:\n1. z/OS read of {_FORGED} not used, acquired_at "
+                           "2026-12-15T08:00:00Z, outcome: not_found (not_found): the target was not found.\n"
+                           "2. z/OS read of QBMQ.*.PARMLIB(QBMPAY25) not used, acquired_at "
+                           "2026-12-15T08:00:00Z, outcome: not_found (not_found): the target was not found."
+                           "\n\nNeither member was found.")),
         ),
         earlier_reads=True,
     ),

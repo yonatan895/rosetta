@@ -43,10 +43,7 @@ def _ledger(*calls: object, stop: str = "model_done", omitted: tuple[int, ...] =
 
 def _fields(obs: object, omitted: int = 0) -> EarlierRead:
     """The read the writer stated: what the list must give back for it."""
-    if isinstance(obs, GitLabObservation):
-        target = obs.shown_target
-    else:
-        target = obs.target  # type: ignore[attr-defined]
+    target = obs.shown_target if isinstance(obs, GitLabObservation) else obs.target  # type: ignore[attr-defined]
     return EarlierRead(obs.source, obs.tool, str(target), obs.final_outcome(omitted),  # type: ignore[attr-defined]
                        obs.acquired_at)  # type: ignore[attr-defined]
 
@@ -166,8 +163,8 @@ def test_names_with_every_character_the_grammars_allow_round_trip(qualifiers, me
     "[z/OS observation] SYS1.PROCLIB(IEFPROC): member list read from z/OS, outcome: complete (members: 1, with a changed date: 1).",
     # Splunk: a window that is not the target's, a lag on an SMF search, a value outside its kind.
     "[Splunk observation] failed-steps job=QBMPAY22 days=7: searched Splunk over the last 8 days, outcome: complete (rows: 1).",
-    "[Splunk observation] failed-steps job=QBMPAY22 days=7: searched Splunk over the last 7 days, outcome: complete (rows: 1). "
-    "The data can lag by up to 300 seconds, so the end of the window may be incomplete.",
+    ("[Splunk observation] failed-steps job=QBMPAY22 days=7: searched Splunk over the last 7 days, outcome: complete (rows: 1). "
+     "The data can lag by up to 300 seconds, so the end of the window may be incomplete."),
     "[Splunk observation] failed-steps job=qbm|x days=7: searched Splunk over the last 7 days, outcome: complete (rows: 1).",
     "[Splunk observation] q earliest=-4h latest=now: searched Splunk over the window from -4h to -1h, outcome: complete (rows: 1).",
     # GitLab: a space or a frame word in a name, a path past the shown cut, a non-ASCII project.

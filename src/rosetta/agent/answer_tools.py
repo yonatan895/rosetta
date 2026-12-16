@@ -698,30 +698,24 @@ async def run_tool_research(
         )
         if not offered and reached is not None:
             return _finish(reached)
-        def _plan(shown: Sequence[str]) -> list[ChatMessage]:
-            return build_plan_messages(
-                searched=searched, catalogue=offered, observations=observations, hits=held,
-                searches=searches,
-                splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
-                earlier=shown,
-            )
-
-        messages = _plan(earlier)
+        # The earlier reads never cost a step its prompt: all of them first, then the newest half,
+        # and so on to none, so a prompt without them is tried last. With none, one check.
+        fits = False
         try:
             async with asyncio.timeout(remaining):
-                fits = await asyncio.to_thread(
-                    _planning_prompt_fits_sync, messages, settings, deps.tokenizer, plan_effort,
-                    settings.tool_research_plan_max_tokens,
-                )
-                # The earlier reads never cost a step its prompt: the oldest go first.
-                kept = len(earlier)
-                while not fits and kept:
-                    kept //= 2
-                    messages = _plan(earlier[len(earlier) - kept:])
+                for halved in range(len(earlier).bit_length() + 1):
+                    messages = build_plan_messages(
+                        searched=searched, catalogue=offered, observations=observations, hits=held,
+                        searches=searches,
+                        splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
+                        earlier=earlier[len(earlier) - (len(earlier) >> halved):],
+                    )
                     fits = await asyncio.to_thread(
                         _planning_prompt_fits_sync, messages, settings, deps.tokenizer, plan_effort,
                         settings.tool_research_plan_max_tokens,
                     )
+                    if fits:
+                        break
         except TimeoutError:
             return _finish("stage_budget")
         if not fits:

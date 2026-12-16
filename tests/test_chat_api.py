@@ -2360,7 +2360,7 @@ def test_tool_research_earlier_reads_name_what_earlier_answers_read_and_authoris
     monkeypatch.setattr(app_mod.settings, "tool_research_earlier_reads_enabled", True)
     tools.plan(_tool_ask("SYS1.SECRET.DATA(KEYS)"), '{"done": true}')
     with caplog.at_level(logging.DEBUG):
-        text, final = _ask(tools, "What is IEA500I?", True, history=history, tool_research=True)
+        _, final = _ask(tools, "What is IEA500I?", True, history=history, tool_research=True)
     assert all(listed in plan[1].content for plan in tools.plans) and len(tools.plans) == 2
     assert all("SYS1.*" not in m.content and _TOOL_CANARY not in m.content
                for plan in tools.plans for m in plan)
