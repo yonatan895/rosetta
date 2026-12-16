@@ -8,11 +8,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from typing import TYPE_CHECKING, Any
 
 from qdrant_client import models
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from rosetta.ingest.page_workers import PageWorkers
     from rosetta.ports import QdrantReader
 
 SEAL_SCHEMA = 1
@@ -62,7 +66,10 @@ def _collection_digest(
     excluded_id: str | None,
     *,
     page_size: int = DEFAULT_SEAL_PAGE_SIZE,
+    readers: PageWorkers | None = None,
 ) -> dict:
+    if readers is not None and readers.count > 1:
+        return _root(binding, role, _fanned_leaves(client, collection, excluded_id, page_size, readers))
     # Hold only ids and fixed-size hashes, never corpus text/vectors; sorted ids make
     # the root independent of page order.
     leaves: dict[str, bytes] = {}
@@ -97,6 +104,10 @@ def _collection_digest(
             raise ValueError("stalled content seal scan")
         offsets.add(token)
         offset = next_offset
+    return _root(binding, role, leaves)
+
+
+def _root(binding: list[str], role: str, leaves: dict[str, bytes]) -> dict:
     root = hashlib.sha256(_json(["build-content-seal", SEAL_SCHEMA, binding, role, len(leaves)]))
     for identity in sorted(leaves):
         # Fixed-width leaf hashes already commit to the exact typed ID.
@@ -104,28 +115,98 @@ def _collection_digest(
     return {"count": len(leaves), "sha256": root.hexdigest()}
 
 
+def _seal_page(page: tuple[str, list[str], str | None]) -> list[tuple[str, bytes]]:
+    """Worker half of a fanned-out seal read: one page of ids to its (identity, leaf) pairs,
+    with the serial loop's per-page checks, exception types and messages."""
+    from rosetta.ingest import page_workers
+
+    collection, ids, excluded_id = page
+    points = page_workers.worker_client().retrieve(
+        collection, ids, with_payload=True, with_vectors=True)
+    if len(set(ids)) != len(ids) or sorted(str(p.id) for p in points) != sorted(ids):
+        raise ValueError("incomplete content seal projection")
+    out: list[tuple[str, bytes]] = []
+    for point in points:
+        if not isinstance(point.id, str):
+            raise TypeError("invalid content seal point identity")
+        if point.id == excluded_id:
+            continue
+        out.append((_json(point.id).decode("utf-8"), _point_digest(point)))
+    return out
+
+
+def _fanned_leaves(
+    client: QdrantReader, collection: str, excluded_id: str | None, page_size: int,
+    readers: PageWorkers,
+) -> dict[str, bytes]:
+    """The serial scan's leaves, with each page's retrieve and digests done by a reader
+    process; the parent keeps the ids-only scroll and the id, duplicate and stall checks."""
+    from rosetta.ingest.page_workers import log_pass, run_pages
+
+    started = time.monotonic()
+    leaves: dict[str, bytes] = {}
+
+    def pages() -> Iterator[tuple[str, list[str], str | None]]:
+        offsets: set[str] = set()
+        offset = None
+        while True:
+            records, next_offset = client.scroll(
+                collection, limit=page_size, offset=offset, with_payload=False,
+            )
+            ids: list[str] = []
+            for record in records:
+                if not isinstance(record.id, str):
+                    raise TypeError("content seal requires application string point IDs")
+                ids.append(record.id)
+            if ids:
+                yield collection, ids, excluded_id
+            if next_offset is None:
+                return
+            token = _json(next_offset).decode("utf-8")
+            if not records or token in offsets:
+                raise ValueError("stalled content seal scan")
+            offsets.add(token)
+            offset = next_offset
+
+    def take(pairs: list[tuple[str, bytes]]) -> None:
+        for identity, leaf in pairs:
+            if identity in leaves:
+                raise ValueError("duplicate content seal point")
+            leaves[identity] = leaf
+
+    run_pages(readers, pages(), _seal_page, take)
+    log_pass("seal_read", collection, readers, len(leaves), started)
+    return leaves
+
+
 def data_seal(
     client: QdrantReader, collection: str, *, build_id: str, alias: str, physical: str,
     gen_fp: str, corpus_fp: str, page_size: int = DEFAULT_SEAL_PAGE_SIZE,
+    readers: PageWorkers | None = None,
 ) -> dict:
     """Data half of a content seal over `collection`, bound to the named build; with
-    another build's binding it checks `collection` holds exactly that build's points."""
+    another build's binding it checks `collection` holds exactly that build's points.
+    `readers` with a count over 1 reads the pages in that many processes; same result."""
     binding = [build_id, alias, physical, gen_fp, corpus_fp]
-    return _collection_digest(client, collection, binding, "data", None, page_size=page_size)
+    return _collection_digest(client, collection, binding, "data", None, page_size=page_size,
+                              readers=readers)
 
 
 def capture_content_seal(
     client: QdrantReader, *, build_id: str, alias: str, physical: str,
     gen_fp: str, corpus_fp: str, receipt_id: str,
     page_size: int = DEFAULT_SEAL_PAGE_SIZE,
+    readers: PageWorkers | None = None,
 ) -> dict:
     """Capture verified immutable bytes, bound to the complete build identity."""
     binding = [build_id, alias, physical, gen_fp, corpus_fp]
     return {
         "schema": SEAL_SCHEMA,
         "data": data_seal(client, physical, build_id=build_id, alias=alias, physical=physical,
-                          gen_fp=gen_fp, corpus_fp=corpus_fp, page_size=page_size),
+                          gen_fp=gen_fp, corpus_fp=corpus_fp, page_size=page_size,
+                          readers=readers),
         "control": _collection_digest(
             client, physical + "__completions", binding, "control", receipt_id, page_size=page_size,
+            readers=readers,
         ),
     }

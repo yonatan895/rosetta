@@ -1610,6 +1610,7 @@ readers:
 | `ingest_text_md_enabled` / `ingest_text_txt_enabled` / `ingest_max_text_bytes` / `ingest_max_text_line_chars` | `true` / `false` / 8388608 (1024-67108864) / 16384 (256-1000000) | text documents beside PDFs: which suffixes ingest walks, and the per-document refusals that have no unbounded value (`docs/ingest.md` §§1, 2, 9). Ingest Job only; site tunables `INGEST_TEXT_MD_ENABLED`, `INGEST_TEXT_TXT_ENABLED`, `INGEST_MAX_TEXT_BYTES`, `INGEST_MAX_TEXT_LINE_CHARS` |
 | ingest-only (`ingest_workers` = CPU-1, counting the cgroup quota and affinity, `batch_size` 128, `ingest_upsert_streams` 4, `ingest_copy_request_bytes` 24 MiB, `ingest_bulk_load` false, `bm25_model`, `bm25_cache_dir` unset, `contextual_*` incl. `context_llm_timeout_s` 30.0 / `context_max_chars` 500 / `context_cache_path` unset) | — | ingest; see `docs/ingest.md` §§6–9 |
 | `ingest_dense_reuse` | `fresh` (or `report`) | ingest: whether a `--reingest` build also reports what taking live's stored dense vectors would save; it stores nothing different; operator key `INGEST_DENSE_REUSE`, an operational [site tunable](deploy.md#site-tunables) of the ingest Job; see [dense reuse](ingest.md#dense-reuse) |
+| `ingest_seal_readers` / `ingest_copy_streams` / `ingest_swap_index_wait_s` | 1 (1-16) / 1 (1-16) / 0 (0-7200) | ingest: worker processes that read a content seal's pages and copy the staging data's pages (1: in the ingest process, as before; seals, receipts and the id-set check unchanged), and the seconds the alias switch may wait for the new data collection to report green (0: no wait); operator keys `INGEST_SEAL_READERS`, `INGEST_COPY_STREAMS`, `INGEST_SWAP_INDEX_WAIT_S`, operational [site tunables](deploy.md#site-tunables) of the ingest Job; see [page workers](ingest.md#page-workers) and [index wait](ingest.md#swap-index-wait) |
 | `dense_quantization` | `scalar_int8` (or `turboquant_bits4`) | ingest: the dense quantization a new data generation is created with; operator key `DENSE_QUANTIZATION`, a measured [site tunable](deploy.md#site-tunables) of the ingest Job; see [dense quantization](deploy.md#dense-quantization) |
 | `zowe_mcp_enabled` / `zowe_mcp_base_url` / `zowe_mcp_auth_token` / `zowe_mcp_pipe_secret` / `zowe_mcp_timeout_s` / `zowe_mcp_max_bytes` / `zowe_mcp_dry_run` | `false` (client not constructed unless enabled) / unset / unset / unset / 15.0 / 262144 / `false` | live-state client (default off; on, the Docs routes plan one `dataset_read` per turn that names a dataset and carries the docs Pipe's read secret, and `zowe_mcp_dry_run` plans without calling; `zowe_mcp_auth_token` is a Secret reference for bridge bearer auth and `zowe_mcp_pipe_secret` one for the Pipe's read secret (unset or unusable: no request makes the ordinary Docs read; a read in an admitted tool-research turn is admitted by the mode's own secret), both never logged; contract: [source observations](#source-observations)). `zowe_mcp_timeout_s` has the operator key `ZOWE_MCP_TIMEOUT_S`, a [site tunable](deploy.md#site-tunables) |
 
@@ -3030,6 +3031,12 @@ trap queries stay on the manuals path.
   member `LIB(MEMBER)` of a listed library, never the bare library or a prefix
   match; it validates qualifiers and members before any FTP command (refusing quotes,
   wildcards, relative GDG references, and PDS-without-member `NLST` fallback).
+  Each read, and the site probe's data set check, sends one `RETR` of the whole
+  fully qualified name inside one pair of quotes, a member inside them
+  (`RETR 'LIB(MEMBER)'`; `RETR 'DSN'` for a sequential data set). Those are the
+  defaults of the site keys `MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM`
+  (`src/rosetta/mcp/name_forms.py`; [deploy](deploy.md#zos-name-forms)), which the
+  reads and the `LIST` of an entry or of members all use.
   Opt-in `job_status` and `jes_spool_read` require exact targets checked against
   bridge-side JES jobname/owner prefix allowlists (`MCP_JES_JOBNAME_PREFIXES`,
   `MCP_JES_OWNER_PREFIXES`), and `jes_spool_read` verifies both prefix and DD

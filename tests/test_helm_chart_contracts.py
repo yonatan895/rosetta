@@ -4227,6 +4227,23 @@ def test_zos_listing_and_attributes_render_only_when_set_and_reach_the_bridge(zo
     assert config.enabled_tools == ("dataset_read", "member_list")
 
 
+def test_zos_name_forms_render_only_when_set_and_reach_the_bridge(zos_chart, monkeypatch):
+    from rosetta.mcp import __main__ as bridge_main
+
+    default = env_map(_zos(zos_chart)["Deployment", "rag-mcp-ftp"], "bridge")
+    assert not {"MCP_FTP_DATASET_FORM", "MCP_FTP_MEMBER_FORM"} & set(default)
+    env = env_map(_zos(zos_chart, ftp={"datasetForm": "//'{dsn}'", "memberForm": "'{dsn}'({member})"})[
+        "Deployment", "rag-mcp-ftp"], "bridge")
+    for name, entry in env.items():
+        if "value" in entry:
+            monkeypatch.setenv(name, entry["value"])
+    monkeypatch.setenv("MCP_FTP_USER", "u")
+    monkeypatch.setenv("MCP_FTP_PASSWORD", "p")
+    config = bridge_main._config_from_env()
+    assert (config.dataset_form, config.member_form) == ("//'{dsn}'", "'{dsn}'({member})")
+    assert config.wire_name("USER.JCL", "JOBCARD") == "'USER.JCL'(JOBCARD)"
+
+
 def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
     docs = _zos(zos_chart)
     env = env_map(docs["Deployment", "rag-agent"])
@@ -4573,6 +4590,7 @@ ZOS_REFUSED = [
     ("listing-without-library", {"enabledTools": ["dataset_read", "member_list"]}, {},
      "zosRead.enabledTools names member_list but zosRead.libraryAllowlist is empty: the bridge would deny every listing"),
     ("attributes-not-bool", {"datasetAttributes": "true"}, {}, "at '/zosRead/datasetAttributes'"),
+    ("member-form-joined", {}, {"memberForm": "'{dsn}{member}'"}, "at '/zosRead/ftp/memberForm'"),
 ]
 
 

@@ -1370,3 +1370,53 @@ install selects 1/1/1. Configurations with the list set, 1/1/1, and dry runs
 of the ingest are unchanged ([deploy](deploy.md#collection-policy)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-15 A z/OS member read names the member inside the quoted data set name
+
+The z/OS bridge's `dataset_read` of a library member, and the site probe's
+data set check (`--site-probe --dataset LIB(MEMBER)`), now send the whole
+fully qualified name inside one pair of quotes, `RETR 'LIB(MEMBER)'`, the
+form z/OS FTP reads. They used to send `RETR 'LIB'(MEMBER)`, with the member
+after the closing quote, which z/OS FTP refuses, so member reads failed.
+Sequential reads (`RETR 'DSN'`), member listings,
+the allowlists, the names a request may give, tool texts and error messages
+are unchanged; no setting changes. The test-only mock z/OS (`--mock`) now
+refuses the old form as a malformed name, with a 501 reply.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-16 Seal readers, copy streams and an index wait for publish runs
+
+Three new operational site tunables of the ingest Job, each off at its default, so a
+release that only adds them publishes exactly as before:
+
+- `INGEST_SEAL_READERS` (1 to 16, default 1): worker processes that read the pages of each
+  content seal pass of a publish run (the carry guard, the publication seal and its checks).
+- `INGEST_COPY_STREAMS` (1 to 16, default 1): worker processes that copy the pages of the
+  staging data copy. The control-collection copy stays in the ingest process.
+- `INGEST_SWAP_INDEX_WAIT_S` (0 to 7200, default 0): seconds the run may wait, just before
+  the alias switch, for the new data collection to report green; it switches either way and
+  logs `action: swap_index_wait`. At 0 nothing is read or logged.
+
+Seals, receipts, the copy's exact id-set check and every existing message are unchanged; a
+fanned-out pass logs one `seal_read` or `copy` line. Try a value in a test namespace and
+size the ingest pod for the extra processes first
+([deploy](deploy.md#page-workers), [ingest](ingest.md#page-workers)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-16 The z/OS bridge's name forms on the FTP wire are site keys
+
+`ZOS_FTP_DATASET_FORM` and `ZOS_FTP_MEMBER_FORM` (chart
+`zosRead.ftp.datasetForm` and `zosRead.ftp.memberForm`, bridge
+`MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM`) set how the bridge writes
+a data set and a member name in every `RETR` and `LIST`. Unset, nothing
+renders and every command is unchanged: `'{dsn}'` and `'{dsn}({member})'`.
+A form may only quote the one validated name, optionally after `//`, with the
+member in parentheses inside or right after the quotes; anything else is
+refused at validate, render and bridge start-up. When the site probe's data
+set check is refused in the configured form, the probe tries the other known
+forms once each and prints the `airgap.env` line of the one that read. Set a
+key only from that line ([deploy](deploy.md#zos-name-forms)).
+
+Nothing is removed from the extension surface.

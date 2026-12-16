@@ -783,10 +783,12 @@ def test_the_text_phrase_index_on_the_pinned_server(
         _drop_publish_fixture(qdrant_url, PHRASE_ALIAS)
 
 
-@pytest.mark.parametrize("dim", [32, 1024, 4096])
-def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim):
+@pytest.mark.parametrize(("dim", "streams"), [(32, 1), (1024, 1), (4096, 1), (32, 3)])
+def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim, streams):
     """Premise of the carry seal guard: Qdrant normalises COSINE vectors on insert, yet a
-    points-API clone, chained twice, must read back bit-identical on the pinned image."""
+    points-API clone, chained twice, must read back bit-identical on the pinned image, also
+    when copy streams copy its pages in worker processes (at the 1 MiB request floor, so each
+    page is written in several requests)."""
     import random
 
     from qdrant_client import QdrantClient, models
@@ -796,9 +798,10 @@ def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim):
     from rosetta.ingest.seal import data_seal
 
     rng = random.Random(1372 + dim)
-    names = [f"sim-bitstab-{dim}-{tag}-{uuid.uuid4().hex[:8]}" for tag in ("a", "b", "c")]
+    names = [f"sim-bitstab-{dim}-{streams}-{tag}-{uuid.uuid4().hex[:8]}" for tag in ("a", "b", "c")]
     settings = Settings(_env_file=None, qdrant_url=qdrant_url, qdrant_collection=names[0],
-                        embed_mode="hash", allow_hash_mode=True)
+                        embed_mode="hash", allow_hash_mode=True,
+                        ingest_copy_request_bytes=1024 * 1024 if streams > 1 else 24 * 1024 * 1024)
     client = QdrantClient(url=qdrant_url, timeout=60)
     count = 3000 if dim < 4096 else 1500
     try:
@@ -820,8 +823,8 @@ def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim):
             ))
         for start in range(0, count, 250):
             client.upsert(names[0], points=points[start:start + 250], wait=True)
-        clone_collection(client, settings, names[0], names[1])
-        clone_collection(client, settings, names[1], names[2])
+        clone_collection(client, settings, names[0], names[1], streams=streams)
+        clone_collection(client, settings, names[1], names[2], streams=streams)
 
         def stored(name):
             out = {}
@@ -847,6 +850,84 @@ def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim):
         for name in names:
             with suppress(Exception):
                 client.delete_collection(name)
+        client.close()
+
+
+def _seed_page_worker_pair(client, name, points, controls):
+    from qdrant_client import models
+
+    from rosetta.ingest.qdrant_io import collection_vector_configs
+
+    vectors_config, sparse_config = collection_vector_configs(8)
+    for collection, count in ((name, points), (name + "__completions", controls)):
+        if not count:
+            continue
+        client.create_collection(collection, vectors_config=vectors_config,
+                                 sparse_vectors_config=sparse_config)
+        client.upsert(collection, wait=True, points=[models.PointStruct(
+            id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"pages|{collection}|{i}")),
+            vector={"dense": [((i * 7 + k) % 11 + 1) / 11 for k in range(8)],
+                    "bm25": models.SparseVector(indices=[i + 1], values=[0.5 + i % 3])},
+            payload={"doc_id": f"d{i % 5}", "text": f"chunk {i}"}) for i in range(count)])
+
+
+def test_seal_readers_give_the_serial_seal_on_real_server(qdrant_url):
+    """INGEST_SEAL_READERS over 1 reads the pages in worker processes: the same stored content
+    gives the same seal, data and control halves, the receipt point still excluded."""
+    from qdrant_client import QdrantClient
+
+    from rosetta.config import Settings
+    from rosetta.ingest.page_workers import PageWorkers
+    from rosetta.ingest.seal import capture_content_seal
+
+    name = f"sim-sealreaders-{uuid.uuid4().hex[:8]}"
+    client = QdrantClient(url=qdrant_url, timeout=60)
+    settings = Settings(_env_file=None, qdrant_url=qdrant_url, qdrant_collection=name,
+                        embed_mode="hash", allow_hash_mode=True)
+    try:
+        _seed_page_worker_pair(client, name, 450, 12)
+        receipt = str(uuid.uuid5(uuid.NAMESPACE_URL, f"pages|{name}__completions|3"))
+        args = {"build_id": "b" * 32, "alias": "alias", "physical": name, "gen_fp": "g" * 16,
+                "corpus_fp": "c" * 12, "receipt_id": receipt, "page_size": 100}
+        serial = capture_content_seal(client, **args)
+        fanned = capture_content_seal(client, **args, readers=PageWorkers(settings, 3))
+        assert (serial["data"]["count"], serial["control"]["count"]) == (450, 11)
+        assert fanned == serial
+    finally:
+        for collection in (name, name + "__completions"):
+            with suppress(Exception):
+                client.delete_collection(collection)
+        client.close()
+
+
+def test_copy_streams_fail_whole_on_a_failing_worker_and_a_fresh_copy_verifies(qdrant_url):
+    """A copy worker that cannot reach Qdrant fails the whole copy with its own transport error
+    (not a lost-pool error) and nothing is reported copied; once the empty target is removed,
+    a copy with reachable workers verifies the exact id set."""
+    from qdrant_client import QdrantClient
+    from qdrant_client.http.exceptions import ResponseHandlingException
+
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import clone_collection
+
+    src, dst = (f"sim-copystreams-{tag}-{uuid.uuid4().hex[:8]}" for tag in ("src", "dst"))
+    client = QdrantClient(url=qdrant_url, timeout=60)
+    good = Settings(_env_file=None, qdrant_url=qdrant_url, qdrant_collection=src,
+                    embed_mode="hash", allow_hash_mode=True, ingest_scan_page_size=100)
+    unreachable = good.model_copy(update={"qdrant_url": f"http://127.0.0.1:{_free_port()}"})
+    try:
+        _seed_page_worker_pair(client, src, 450, 0)
+        with pytest.raises(ResponseHandlingException):
+            clone_collection(client, unreachable, src, dst, streams=2)
+        assert client.count(dst, exact=True).count == 0
+        client.delete_collection(dst)
+        clone_collection(client, good, src, dst, streams=3)
+        ids = {str(p.id) for p in client.scroll(dst, limit=1000)[0]}
+        assert ids == {str(p.id) for p in client.scroll(src, limit=1000)[0]} and len(ids) == 450
+    finally:
+        for collection in (src, dst):
+            with suppress(Exception):
+                client.delete_collection(collection)
         client.close()
 
 

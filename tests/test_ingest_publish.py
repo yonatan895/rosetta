@@ -3743,6 +3743,140 @@ def test_content_seal_refuses_incomplete_scan(damage):
         capture_content_seal(fake, build_id="b", alias="a", physical="physical", gen_fp="g", corpus_fp="c", receipt_id="receipt")
 
 
+@pytest.mark.parametrize(("bound", "green_at", "reads", "sleeps"), [
+    (0, None, 0, []),
+    (30, 3, 3, [5.0, 5.0]),
+    (12, None, 4, [5.0, 5.0, 2.0]),
+])
+def test_swap_index_wait_is_bounded_and_never_refuses_the_switch(
+    tmp_path, monkeypatch, capsys, bound, green_at, reads, sleeps
+):
+    """INGEST_SWAP_INDEX_WAIT_S: at 0 the switch reads no collection status and logs no wait;
+    with a bound it reads the new data collection's status every 5 s until green or the bound,
+    then switches either way and says which."""
+    import functools
+
+    from rosetta.ingest import publish, run_ingest
+
+    events: list[tuple] = []
+    now = [0.0]
+
+    class _Indexing(PublishFake):
+        def get_collection(self, name):
+            class _Info(SimpleNamespace):
+                @property
+                def status(self):
+                    events.append(("status", name))
+                    seen = sum(1 for event in events if event[0] == "status")
+                    green = green_at is not None and seen >= green_at
+                    return models.CollectionStatus.GREEN if green else models.CollectionStatus.YELLOW
+
+            return _Info(**vars(super().get_collection(name)))
+
+    def sleep(seconds):
+        events.append(("sleep", seconds))
+        now[0] += seconds
+
+    real_swap = run_ingest.swap_alias_to
+
+    def swap(*args, **kwargs):
+        events.append(("swap",))
+        return real_swap(*args, **kwargs)
+
+    monkeypatch.setattr(run_ingest, "wait_for_index_green", functools.partial(
+        publish.wait_for_index_green, clock=lambda: now[0], sleep=sleep))
+    monkeypatch.setattr(run_ingest, "swap_alias_to", swap)
+    monkeypatch.setenv("INGEST_SWAP_INDEX_WAIT_S", str(bound))
+    fake, _, _ = _published_one(tmp_path, monkeypatch, store=_Indexing())
+    published = fake.aliases[ALIAS]
+    assert events[-1] == ("swap",) and fake.collections[published]
+    assert [event for event in events if event[0] == "status"] == [("status", published)] * reads
+    assert [event[1] for event in events if event[0] == "sleep"] == sleeps
+    waits = [json.loads(line[line.index("{"):]) for line in capsys.readouterr().err.splitlines()
+             if '"swap_index_wait"' in line]
+    if bound == 0:
+        assert waits == []
+    else:
+        assert [(w["ready"], w["waited_s"], w["bound_s"], w["collection"]) for w in waits] == [
+            (green_at is not None, sum(sleeps), bound, published)]
+
+
+@pytest.mark.parametrize("pool", ["works", "cannot-start"])
+def test_page_worker_keys_reach_the_publish_passes(tmp_path, monkeypatch, capsys, pool):
+    """INGEST_COPY_STREAMS and INGEST_SEAL_READERS from the environment fan out the staging
+    copy, the carry guard and the publication seal of an incremental publish, which carries
+    and publishes as at 1; a seal pool that cannot start a worker fails the run and never
+    reads as a seal mismatch that disables carry."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from rosetta.ingest import page_workers
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+
+    class _CannotStart(ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            raise RuntimeError("can't start new thread")
+
+    # One thread: the fake store is not thread-safe; production workers are processes.
+    executor = ThreadPoolExecutor if pool == "works" else _CannotStart
+    monkeypatch.setattr(page_workers, "_new_pool", lambda workers: executor(1))
+    monkeypatch.setattr(page_workers, "worker_client", lambda: fake)
+    monkeypatch.setenv("INGEST_SEAL_READERS", "2")
+    if pool == "works":
+        monkeypatch.setenv("INGEST_COPY_STREAMS", "2")
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    capsys.readouterr()
+    if pool == "works":
+        assert _run_main(monkeypatch, corpus, progress) == 0
+    else:
+        with pytest.raises(page_workers.PageWorkerLost):
+            _run_main(monkeypatch, corpus, progress)
+    err = capsys.readouterr().err
+    passes = [record for record in (json.loads(line) for line in err.splitlines() if line.startswith("{"))
+              if record.get("action") in ("copy", "seal_read")]
+    assert '"disabled"' not in err
+    if pool == "works":
+        gen2 = fake.aliases[ALIAS]
+        assert gen2 != gen1
+        for doc in (DOC_A, DOC_B):
+            _assert_carried(fake, gen2, doc, gen1)
+        assert [(p["action"], p["collection"], p["workers"]) for p in passes] == [
+            ("copy", gen2, 2), ("seal_read", gen2, 2), ("seal_read", gen2, 2),
+            ("seal_read", gen2 + "__completions", 2)]
+        assert passes[0]["points"] == len(fake.collections[gen1])
+    else:
+        assert fake.aliases[ALIAS] == gen1 and passes == []
+
+
+def test_content_seal_readers_keep_the_projection_refusal(monkeypatch):
+    """With seal readers each page is retrieved in a reader; a reader whose retrieve returns
+    fewer points than the page's ids still raises the incomplete-projection error."""
+    import uuid
+    from concurrent.futures import ThreadPoolExecutor
+
+    from rosetta.ingest import page_workers
+    from rosetta.ingest.seal import capture_content_seal
+
+    fake = PublishFake()
+    fake.collections = {"physical__completions": [], "physical": [
+        models.Record(id=str(uuid.UUID(int=n + 1)), payload={"n": n},
+                      vector={"dense": [0.25], "bm25": models.SparseVector(indices=[1], values=[1.0])})
+        for n in range(250)]}
+    lost = str(uuid.UUID(int=180))
+
+    class _ShortReader(PublishFake):
+        def retrieve(self, collection, ids, **kwargs):
+            return [p for p in fake.retrieve(collection, ids, **kwargs) if str(p.id) != lost]
+
+    monkeypatch.setattr(page_workers, "_new_pool", lambda workers: ThreadPoolExecutor(workers.count))
+    monkeypatch.setattr(page_workers, "worker_client", _ShortReader)
+    readers = page_workers.PageWorkers(_settings(), 3)
+    with pytest.raises(ValueError, match="^incomplete content seal projection$"):
+        capture_content_seal(fake, build_id="b", alias="a", physical="physical", gen_fp="g",
+                             corpus_fp="c", receipt_id="receipt", page_size=100, readers=readers)
+
+
 
 def test_completed_binding_without_seal_is_not_retroactively_certified(tmp_path, monkeypatch):
     from copy import deepcopy

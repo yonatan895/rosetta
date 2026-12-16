@@ -1308,6 +1308,22 @@ cannot schedule on one node — proven).
   release: validate refuses it with the registry's text and the ingest pod, given it
   directly, refuses to start with
   `INGEST_DENSE_REUSE=reuse is not available in this release: set fresh or report`.
+- <a id="page-workers"></a>Page workers (site tunables `INGEST_SEAL_READERS` and
+  `INGEST_COPY_STREAMS`, ingest Job, class operational, integers 1–16, default 1). At 1
+  a publish run reads each content seal and copies the staging data in the ingest process,
+  as before. Above 1 that many worker processes read the seal's pages and copy the staging
+  data's pages; the seal, its checks, the receipts and the copy's exact id-set check are
+  unchanged ([ingest](ingest.md#page-workers)). The Qdrant server sees up to that many
+  reads or writes at once, and each worker holds up to a page of points: size the ingest
+  pod's CPU and memory for it and try a value in a test namespace first. Setting or
+  unsetting them never starts a build.
+- <a id="swap-index-wait"></a>Index wait before the switch (site tunable
+  `INGEST_SWAP_INDEX_WAIT_S`, ingest Job, class operational, seconds 0–7200, default 0).
+  The publish path otherwise does not wait for Qdrant to finish building the new
+  generation's indexes. Above 0 a run waits, just before the alias switch, until the new
+  data collection reports green on every peer it reads, at most that long, then switches
+  either way and logs `action: swap_index_wait` with `ready` true or false
+  ([ingest](ingest.md#swap-index-wait)).
 - The agent runs 3 replicas (production patch changes only replica
   count, env, and pull secrets — FastAPI needs no GPU). The ingest Job is
   one-shot with a 24h deadline: caller corpus PVC read-only plus an
@@ -4416,7 +4432,9 @@ repeats the refusals for a direct `helm` render in
   only) or `MCP_FTP_CA_FILE` (ftps only), `MCP_FTP_ENCODING`,
   `MCP_DATASET_ALLOWLIST`, `MCP_LIBRARY_ALLOWLIST` (only when
   `ZOS_READ_LIBRARY_ALLOWLIST` is set), `MCP_ENABLED_TOOLS`, the optional JES prefix
-  lists, `MCP_DATASET_ATTRIBUTES` (only when `ZOS_READ_DATASET_ATTRIBUTES=true`)
+  lists, `MCP_DATASET_ATTRIBUTES` (only when `ZOS_READ_DATASET_ATTRIBUTES=true`),
+  `MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM` (each only when its
+  `ZOS_FTP_*_FORM` key is set; see [name forms](#zos-name-forms))
   and `MCP_NODE_IP` (the node's address, from the downward API's
   `status.hostIP`, which the probes print). With `ZOS_BRIDGE_NODES` set
   (`zosRead.nodeNames`) the pod also gets a required node affinity on
@@ -4657,6 +4675,11 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`; with `member_list` in `ZOS_READ_ENABLED_TOOLS` add `--library <allowlisted library>`, with a JES tool `--job-id <JOBnnnnn>` of a job the JES prefix allowlists admit).
    The site probe makes one logon per run. Record the receipt (ids, codes and
    counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
+   When the data set check is refused (a 5xx reply) in the configured name form,
+   the probe tries the other known forms once each on the same target and, when
+   one reads, records `zos.dataset_name_form` and prints that form's
+   `airgap.env` line to stderr ([name forms](#zos-name-forms)). The check's own
+   verdict stays the configured form's.
    Before it connects, each probe prints the pod's node address to stderr, for
    example `mcp bridge probe: node address 192.0.2.17: the source address the
    z/OS side normally sees when the bridge has no dedicated egress address`
@@ -4664,6 +4687,18 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    the permitted set before the site probe's one logon; under A the z/OS side
    sees the `EgressIP` instead. Neither the `--probe` JSON line nor the
    receipt carries it.
+   <a id="zos-name-forms"></a>**Name forms.** `ZOS_FTP_DATASET_FORM` and
+   `ZOS_FTP_MEMBER_FORM` (`zosRead.ftp.datasetForm`, `zosRead.ftp.memberForm`)
+   say how the bridge writes a name on the FTP wire, for every read and listing;
+   the verbs stay in code. Unset, the forms are `'{dsn}'` and `'{dsn}({member})'`
+   (the whole name in one pair of quotes), and every command is unchanged. A data
+   set form is `'{dsn}'`, optionally after `//`; a member form puts `({member})`
+   right after `{dsn}` inside the quotes or right after the closing quote,
+   optionally after `//`; at most 32 characters. Any other form, `{dsn}` unquoted
+   or after `/` included, is refused at validate and render and by the bridge at
+   start-up, naming the key. The placeholders take only names the allowlists
+   admit, so a form never reaches another data set. Write a value double-quoted,
+   as the probe prints it, for example `ZOS_FTP_MEMBER_FORM="'{dsn}'({member})"`.
 5. With the dry run still on, ask one Docs question that names the member in
    Open WebUI (through the docs Pipe), and check that the agent logs a planned
    read (a `live_fetch` line with `degraded: dry_run` and an `audit_tag`). A
