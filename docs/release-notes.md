@@ -1479,8 +1479,8 @@ the reads that earlier answers' ledgers state (source, tool, target, outcome and
 outcomes only), so a follow-up such as "read that member again" can be planned without the
 user typing the name. Turn it on by setting the key in `airgap.env` and re-running
 `airgap:deploy`; turn it off by removing the line and deploying again. The cost is a longer
-planning prompt on follow-ups, one line per listed read; a prompt that would not fit lists
-fewer. What it does not do: it does not carry an earlier read's text (a follow-up reads again),
+planning prompt on follow-ups, one line per listed read, and at most one more prompt count per
+planning step: a prompt the list does not fit is sent without it. What it does not do: it does not carry an earlier read's text (a follow-up reads again),
 does not change the answer prompt, and authorises no read: the tool list, the ceilings and each
 source's allowlist decide every call as before ([deploy](deploy.md#earlier-reads), ADR-0017 D1
 as proposed). The tool qualification gains three follow-up rows; two gate a run only with the

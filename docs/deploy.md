@@ -3523,8 +3523,13 @@ at most the second key's count of the newest, so the planner can read again a me
 answer read without the user typing its name. Names and outcomes only: no earlier read's text,
 which a follow-up still has to read again. The list authorises nothing: the tool list, the
 ceilings and each source's allowlist decide every read as before
-([agent contract](agent.md#tool-directed-research)). The cost is a longer planning prompt on
-follow-ups (one line per listed read); a prompt that would not fit lists fewer. Before
+([agent contract](agent.md#tool-directed-research)); only reads of tools, Splunk templates and
+GitLab projects this request offers are listed. The cost is a longer planning prompt on
+follow-ups (one line per listed read, computed once per turn), and at most one more prompt count
+per planning step: when the prompt with the list does not fit, the prompt without it is counted
+and sent, and that count is never started once the stage budget is spent. With
+`LLM_TOKEN_COUNT_SOURCE` counting by request, that is at most one more tokenizer request per
+planning step. Before
 switching it on, run the [qualification](eval.md#tool-research-qualification) with the key set
 in the agent's environment: its follow-up rows then gate the run. Going back: remove the lines
 and re-run `airgap:deploy`.

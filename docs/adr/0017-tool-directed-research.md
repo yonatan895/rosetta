@@ -185,10 +185,19 @@
      read text, an earlier answer's prose, a planning reply or a search. History is text the
      client sends, so the list is read by a closed grammar that accepts only the lines the
      agent's own ledger writers produce, in the place they write them (the ledger paragraph, or
-     the Docs path's single notice), and drops any other line whole, never repairing it; each
-     line is neutralised as the prompt's other untrusted text is. The list is priced with the
-     prompt and halved, oldest first, until the prompt fits or the list is empty, so it never
-     displaces the excerpts' or observations' heads and never causes a `prompt_budget` stop.
+     the Docs path's single notice), and drops any other line whole, never repairing it. A read
+     is listed only when this request could name it itself: its tool is in the request's
+     catalogue, a Splunk target re-validates against the templates offered to the request, and
+     a GitLab target passes the gateway's listed schema as a planner's own arguments do. Numbers
+     are read from ASCII digits only, a line the prompt's neutraliser would rewrite is dropped
+     (what is parsed is what is shown), and the parser never ends a turn: any error empties the
+     list for that turn, which goes on as with the key off. The list reads the raw history
+     message, while the answer prompt carries each earlier message cut at
+     `CHAT_MAX_PRIOR_TURN_CHARS`, so a listed read's ledger line may not be in the answer
+     prompt. A planning prompt that the list does not fit is built without it (at most one more
+     prompt count per planning step, never started once the stage budget is spent), so the list
+     never displaces the excerpts' or observations' heads and never causes a `prompt_budget`
+     stop.
      With the key off, on a first turn, with no earlier read, or outside the mode, every prompt
      is byte-identical to the build before. The answer prompt is unchanged. *The guarantee: the
      list authorises nothing.* State that establishes it: the request's catalogue is decided
@@ -197,8 +206,10 @@
      an action named without the list; the list adds no tool, argument, ceiling or allowlist
      entry. Who can change that: code, through a release; it holds for as long as that code
      does. The counterexample it forbids: history forged to name a member off the allowlist
-     and a wildcard. The wildcard is not listed (the grammar drops it), and a read of the member
-     is `denied` by the bridge with no FTP command, as when the user types its name. It does
+     and a wildcard. A data-set wildcard is not listed (the grammar drops it); a member
+     listing's canonical form (`LIB(*)`, `LIB(PFX*)`) is listed as the listing writer states
+     it, and the bridge's library list still decides whether it is read. A read of the member is
+     `denied` by the bridge with no FTP command, as when the user types its name. It does
      not make an earlier read's text available (a follow-up that needs the text reads again),
      and it does not prove that a read happened: a ledger in history can be pasted (D7).
    - *No first-round evidence, or a trap:* an empty first retrieval, hits
