@@ -5482,18 +5482,29 @@ def _work_files_outside(root: Path, skip: str) -> dict[Path, bytes]:
 
 def _published_content(fake: PublishFake) -> dict:
     """The serving generation's stored content: every data and control point (id, payload,
-    vectors), with the receipt left out (it binds a fresh build id each run)."""
-    from rosetta.ingest.publish import publication_metadata_point_id
+    vectors) without the receipt (it binds a fresh build id each run) and without a marker's
+    finish time, the data's content seal under one fixed binding, and whether the stored
+    publication seal verifies."""
+    from rosetta.ingest.publish import publication_metadata_point_id, verify_publication_seal
+    from rosetta.ingest.seal import data_seal
 
     live = fake.aliases[ALIAS]
     receipt = publication_metadata_point_id(live + "__completions")
-    return {
-        role: sorted(
-            (p.model_dump() for p in fake.collections[name] if str(p.id) != receipt),
-            key=lambda d: str(d["id"]),
-        )
+
+    def stored(point) -> dict:
+        dumped = point.model_dump()
+        dumped["payload"] = {k: v for k, v in (dumped["payload"] or {}).items() if k != "finished_at"}
+        return dumped
+
+    content: dict = {
+        role: sorted((stored(p) for p in fake.collections[name] if str(p.id) != receipt),
+                     key=lambda d: str(d["id"]))
         for role, name in (("data", live), ("control", live + "__completions"))
     }
+    content["data_seal"] = data_seal(fake, live, build_id="fixed", alias=ALIAS, physical="fixed",
+                                     gen_fp="fixed", corpus_fp="fixed")
+    content["seal_verifies"] = verify_publication_seal(fake, live + "__completions")
+    return content
 
 
 def _uninterrupted_run(tmp_path, monkeypatch, fake: PublishFake, corpus: Path, progress: Path) -> dict:
