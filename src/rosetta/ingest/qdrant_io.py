@@ -589,7 +589,8 @@ def clone_collection(
                 pending.result()
     with stage_timing.timed("readback_seconds"):
         got = _point_ids(client, settings, dst)
-    stage_timing.count(copied={dst: len(want)})
+    # The staging copy and its control copy count apart: points, control_points.
+    stage_timing.count(**{"control_points" if dst.endswith("__completions") else "points": len(want)})
     if got != want:
         raise RuntimeError(
             f"copy {src!r} -> {dst!r} unverified: {len(got)} of {len(want)} point ids match "

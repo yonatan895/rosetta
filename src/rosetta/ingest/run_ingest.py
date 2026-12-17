@@ -1443,7 +1443,8 @@ def _plan(
     # Identity gate (issue #361): dedup byte-identical copies and
     # abort on cross-revision doc_id collisions before any parse,
     # delete, or upsert. Deterministic for identical inputs.
-    walk_entries = _gate_planned_entries(src, walk_entries)
+    with stage_timing.timed("identity_seconds"):
+        walk_entries = _gate_planned_entries(src, walk_entries)
     inventory = load_inventory(progress)
     # Lineage map (docs/ingest.md, refresh lineage rule): the revisions a refresh of each
     # path may replace, for precise refresh replacement in the upsert
@@ -2581,7 +2582,8 @@ def _run_publish(
     # Identity gate (issue #361) before the corpus fingerprint and staging:
     # publication certifies the gated corpus — a colliding or duplicated
     # walk must fail here, never after a staging generation was cloned.
-    prewalked = _gate_planned_entries(src, prewalked)
+    with stage_timing.stage("identity", documents=len(prewalked)):
+        prewalked = _gate_planned_entries(src, prewalked)
     # Writer ownership (issue #405 R2): one target-held lock spans staging
     # resolution through alias cutover — including retirement planning
     # below, so two serialized publishers sharing the progress directory
@@ -3146,14 +3148,14 @@ def _build_and_cut_over(
         raise RuntimeError("candidate build state changed during preparation; refusing mutation")
     verified_state: dict[str, Any] = {}
     if not sealed:
-        if forced:
-            # A forced build re-embeds what an earlier unforced attempt of
-            # it carried (issue #1372): drop those markers before planning,
-            # so no later attempt, forced or not, can skip over them.
-            dropped = delete_carried_completions(client, staging_settings)
-            if dropped:
-                log.info(json.dumps({"action": "carry_revoked", "staging": staging, "markers": dropped}))
         with stage_timing.stage("carry_seal", collection=staging) as carry_stage:
+            if forced:
+                # A forced build re-embeds what an earlier unforced attempt of
+                # it carried (issue #1372): drop those markers before planning,
+                # so no later attempt, forced or not, can skip over them.
+                dropped = delete_carried_completions(client, staging_settings)
+                if dropped:
+                    log.info(json.dumps({"action": "carry_revoked", "staging": staging, "markers": dropped}))
             carry_from = _carry_ancestor(client, staging_settings, live=live, mode=mode, forced=forced)
             carry_stage.count(carry=carry_from is not None)
         log.info(

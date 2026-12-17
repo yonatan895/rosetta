@@ -6911,12 +6911,12 @@ def test_every_publish_logs_each_stage_and_a_summary_that_adds_up(tmp_path, monk
     into summed worker and upsert-stream seconds."""
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _two_doc_corpus(corpus)
-    build = ["scan", "resolve", "copy", "carry_seal", "preflight", "plan"]
+    build = ["scan", "identity", "resolve", "copy", "carry_seal", "preflight", "plan"]
     publish = ["gates", "verify", "catalog", "seal"]
     expected = {
         "full_ingest": [*build, "documents", "migration", *publish, "swap"],
         "publish_add_one": [*build, "carry_markers", "documents", *publish, "snapshot", "swap"],
-        "rerun": ["scan", "resolve", "gates", "verify", "seal_verify"],
+        "rerun": ["scan", "identity", "resolve", "gates", "verify", "seal_verify"],
     }
     seen = {}
     for scenario, names in expected.items():
@@ -6947,10 +6947,8 @@ def test_every_publish_logs_each_stage_and_a_summary_that_adds_up(tmp_path, monk
     assert docs["worker_seconds"]["parse"] > 0
 
     add, live = seen["publish_add_one"]
-    gen = fake.aliases[ALIAS]
-    assert add["copy"]["mode"] == "cloned" and add["copy"]["copied"] == {
-        gen: len(fake.collections[live]),
-        gen + "__completions": len(fake.collections[live + "__completions"])}
+    assert (add["copy"]["mode"], add["copy"]["points"], add["copy"]["control_points"]) == (
+        "cloned", len(fake.collections[live]), len(fake.collections[live + "__completions"]))
     assert add["carry_seal"]["carry"] is True and add["carry_markers"]["markers"] == 2
     assert add["documents"]["documents"] == 1 and add["seal"]["points"] == len(staged)
     assert seen["rerun"][0]["seal_verify"]["points"] == len(staged)

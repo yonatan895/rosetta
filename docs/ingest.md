@@ -2294,7 +2294,8 @@ monotonic wall seconds rounded to the millisecond.
   `workers × seconds` means the parse workers were busy all along; a `stream_seconds`
   total near `upsert_streams × seconds` means the writes were. Counts: `documents`
   (queued), `pages`, `chunks` (points written), `dense_requests` (POSTs to the
-  embedding endpoint; 0 with hash embeddings), `workers`, `upsert_streams`.
+  embedding endpoint that answered; a document's failed call adds none; 0 with hash
+  embeddings), `workers`, `upsert_streams`.
   - `worker_seconds`: `parse` (private copy, parse, chunking and bounds), `context`
     (contextual prefixes, only with `CONTEXTUAL_EMBED_ENABLED`), `dense` (waiting for
     dense vectors: the endpoint's answers, or hash compute), `sparse` (local BM25,
@@ -2303,22 +2304,23 @@ monotonic wall seconds rounded to the millisecond.
   - `stream_seconds`: `lock_wait` (revision lock), `check` (completion check),
     `delete` (old markers and points), `upsert` (point writes), `verify` (read-back of
     the written points), `marker` (completion marker write).
-- **Other parts:** `plan` has `verify_seconds` when it verifies skips and carries in
-  one payload pass; `copy` has `mode`, `copied` (points per collection copied) and
-  `readback_seconds` (the id-set check); `carry_seal` has `carry`; `carry_seal`,
+- **Other parts:** `plan` has `identity_seconds` (the identity gate again) and
+  `verify_seconds` when it verifies skips and carries in one payload pass; `copy` has `mode`, `points` and `control_points` (points copied into
+  the data and the control collection) and `readback_seconds` (the id-set check); `carry_seal` has `carry`; `carry_seal`,
   `seal` and `seal_verify` have `points` (data points read with vectors); `verify`
   has `reused` (the migration's payload pass was reused).
 
 | Stage | What it does | What makes it slow | Key that affects it |
 |---|---|---|---|
 | `scan` | Walks and hashes the corpus (publish; a dry run scans inside `plan`) | Corpus bytes, corpus volume read speed | — |
+| `identity` | Opens every document to resolve its id; collapses byte-identical copies and refuses colliding ids (publish; `plan` repeats the gate, its `identity_seconds`) | Documents opened | — |
 | `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
-| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `QDRANT_INGEST_TIMEOUT_S` |
-| `carry_seal` | Decides whether the build carries: for an unforced build over a copied staging, reads every staging point with vectors and compares it with live's seal | Points × vector size | `INGEST_SEAL_READERS` |
+| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS` |
+| `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal | Points × vector size | `INGEST_SEAL_READERS` |
 | `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
 | `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |
 | `carry_markers` | A staging marker per carried document, then its older markers deleted | Carried documents × control writes | — |
-| `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `EMBED_TIMEOUT_S`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE` |
+| `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE` |
 | `migration` | A new representation contract: proves every point belongs to a verified document, then commits | Points (payload, no vectors) | — |
 | `retire` | Applies approved removals | Points removed | `INGEST_RETIRE_DOCS` |
 | `gates` | Distribution and placement checks (cluster state, no point data) | Peers asked | — |
