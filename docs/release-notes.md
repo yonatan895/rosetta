@@ -1524,9 +1524,10 @@ that many carried documents in one request, then read and sweep them in one read
 delete: about three calls per chunk, and fewer when a chunk's estimated request size
 reaches `ingest_copy_request_bytes`. The markers, the published generation and its
 content seal are the same at every value; the run's `carry` log lines are unchanged.
-What to expect: on a single-node lab server the carry step took a fifth or less of its
-unbatched time at 64; a replicated cluster's waited writes cost more per call, so try a
-value in a test namespace first. After a crash inside a chunk, the rerun publishes with up
+What to expect: on a single-node lab server with 4096-dimension markers the carry step took
+about a fifth of its unbatched time at 64, and no less at 256 (the request bodies, not the
+call count, then set its time); a replicated cluster's waited writes cost more per call, so
+try a value in a test namespace first. After a crash inside a chunk, the rerun publishes with up
 to one inert ancestor marker per document of that chunk (one at a time leaves at most
 one), and the next carry removes them; nothing is removed by hand. To turn it off, remove
 the line and re-run `airgap:deploy` ([deploy](deploy.md#carry-batch),
