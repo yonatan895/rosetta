@@ -5729,7 +5729,6 @@ def _fail_doc_b_upsert(patched) -> None:
     ("key_off", ()),
     ("foreign_point", ()),
     ("ingest_write", ()),
-    ("completion_error", ()),
     ("forced_mid_copy", ()),
     ("forced_mid_copy", ("--reingest",)),
     ("forced_embedded", ()),
@@ -5741,7 +5740,7 @@ def test_an_interrupted_copy_the_rerun_cannot_prove_is_left_and_the_run_goes_on_
         tmp_path, monkeypatch, capsys, case, rerun):
     """Wherever the rerun cannot show the staging is an unfinished copy of live by an unforced
     build (the key off; a point live does not hold; a record of a build write in its control;
-    an error while completing; a forced build, before or after it embedded; a first publication
+    a forced build, before or after it embedded; a first publication
     with no live), staging is not completed and the rerun's outcome (exit or error, documents
     parsed, collections, published content) equals the run with INGEST_FINISH_INTERRUPTED_COPY
     off: no new error, no embedded work rewritten."""
@@ -5769,10 +5768,6 @@ def test_an_interrupted_copy_the_rerun_cannot_prove_is_left_and_the_run_goes_on_
         fake.collections[staging + "__completions"] = [models.PointStruct(
             id="00000000-0000-4000-8000-00000000f1f1", vector={"dense": [0.0] * fake.dim},
             payload={"doc_id": DOC_A, "target_collection": staging})]
-    elif case == "completion_error":
-        def broken(*args, **kwargs):
-            raise RuntimeError("synthetic read failure")
-        monkeypatch.setattr("rosetta.ingest.qdrant_io.finish_copy", broken)
     before_rerun = {name: [p.model_dump() for p in points] for name, points in fake.collections.items()}
 
     as_before = _run_on_a_copy(tmp_path, monkeypatch, fake, corpus, progress, *rerun,
@@ -5786,13 +5781,86 @@ def test_an_interrupted_copy_the_rerun_cannot_prove_is_left_and_the_run_goes_on_
     assert on == as_before
     if case == "key_off":
         assert as_before["outcome"] == 0 and as_before["parsed"] == ["doc_a", "doc_b", "doc_c"]
-    expected_reason = {"foreign_point": "foreign_points", "ingest_write": "ingest_write",
-                       "completion_error": "error:RuntimeError"}.get(case)
+    expected_reason = {"foreign_point": "foreign_points", "ingest_write": "ingest_write"}.get(case)
     if expected_reason is None:
         assert lines == []
     else:
         assert [(line["result"], line["reason"]) for line in lines] == [("kept", expected_reason)]
 
+
+
+def _fail_while_finishing(patched, fake: PublishFake, where: str) -> None:
+    """The rerun's own finishing step meets an error: while it reads the leftover's point ids,
+    in a store write part way through the data it finishes (half the batch stored), or as a
+    lost copy worker."""
+    from rosetta.ingest import qdrant_io
+    from rosetta.ingest.page_workers import PageWorkerLost
+
+    if where == "reading":
+        def unreadable(*args, **kwargs):
+            raise ConnectionError("synthetic upstream text")
+        patched.setattr(qdrant_io, "_point_ids", unreadable)
+    elif where == "store_write":
+        real = fake.upsert
+
+        def upsert(collection, *, points, wait=True):
+            if _staging_data(fake, fake._physical(collection)):
+                real(collection, points=list(points)[: max(1, len(points) // 2)], wait=wait)
+                raise ConnectionError("synthetic upstream text")
+            return real(collection, points=points, wait=wait)
+
+        patched.setattr(fake, "upsert", upsert)
+    else:
+        assert where == "lost_copy_worker"
+
+        def lost(*args, **kwargs):
+            raise PageWorkerLost("synthetic upstream text")
+        patched.setattr(qdrant_io, "finish_copy", lost)
+
+
+@pytest.mark.parametrize("where", ["reading", "store_write", "lost_copy_worker"])
+def test_an_error_while_finishing_an_interrupted_copy_fails_the_run_and_the_next_rerun_finishes_it(
+        tmp_path, monkeypatch, capsys, where):
+    """An error while the rerun establishes what the leftover is or finishes the copy fails the
+    run with one fixed message (no upstream text), logs result "failed" with the error's type,
+    deletes nothing and leaves the alias and the publish state file in place; the next ordinary
+    rerun finishes the copy, carries every unchanged document and publishes what an
+    uninterrupted run does."""
+    from rosetta.ingest.publish import INTERRUPTED_COPY_FAILED, publish_state_path
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    reference = _uninterrupted_run(tmp_path, monkeypatch, fake, corpus, progress)
+    with monkeypatch.context() as patched:
+        _crash_in_copy(patched, fake, kind="data")
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress)
+    staging = next(n for n in fake.collections if _staging_data(fake, n))
+    left = {name: {str(p.id) for p in points} for name, points in fake.collections.items()}
+
+    parsed = _capture_parses(monkeypatch)
+    capsys.readouterr()
+    with monkeypatch.context() as patched:
+        _fail_while_finishing(patched, fake, where)
+        with pytest.raises(RuntimeError) as failed:
+            _run_main(monkeypatch, corpus, progress)
+    assert str(failed.value) == INTERRUPTED_COPY_FAILED and failed.value.__cause__ is None
+    assert "synthetic" not in INTERRUPTED_COPY_FAILED
+    reason = {"reading": "ConnectionError", "store_write": "ConnectionError",
+              "lost_copy_worker": "PageWorkerLost"}[where]
+    assert [(line["result"], line["reason"]) for line in _interrupted_copy_lines(capsys)] == [
+        ("failed", "error:" + reason)]
+    assert parsed == [] and fake.aliases[ALIAS] == gen1 and publish_state_path(progress, ALIAS).exists()
+    now = {name: {str(p.id) for p in points} for name, points in fake.collections.items()}
+    assert set(now) == set(left) and all(left[name] <= now[name] for name in left), "nothing deleted"
+
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == staging and parsed == ["doc_c"]
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, staging, doc, gen1)
+    assert _published_content(fake) == reference["content"]
+    assert [line["result"] for line in _interrupted_copy_lines(capsys)] == ["finished"]
 
 
 @pytest.mark.parametrize("case", ["alias_moved", "manual_cleanup"])

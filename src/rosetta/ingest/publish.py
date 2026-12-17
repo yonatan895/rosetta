@@ -845,6 +845,12 @@ def _ingest_wrote_into(client: QdrantReader, staging: str, staging_completions: 
             return False
 
 
+# The run's error when finishing an interrupted copy fails; fixed text, no upstream detail.
+INTERRUPTED_COPY_FAILED = (
+    "the interrupted staging copy could not be finished; nothing was deleted: run the ingest again"
+)
+
+
 def finish_interrupted_copy(
     client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None
 ) -> None:
@@ -853,23 +859,25 @@ def finish_interrupted_copy(
     can find live's sealed content there. Acts only on the staging `ensure_staging` would then
     repair (it exists, holds no build binding and no manifest of its own, and live has one)
     and only when that staging is provably part of a copy of live: no sign of an ingest write
-    in its control collection and every staging point id one of live's. Anything else, and any
-    error, leaves staging as found and the run goes on as before (the carry guard then refuses
-    and every document is re-embedded); it never raises and never creates or deletes a
-    collection."""
+    in its control collection and every staging point id one of live's. Anything else leaves
+    staging as found and the run goes on as before (the carry guard then refuses and every
+    document is re-embedded). An error while establishing that proof or finishing the copy
+    fails the run with INTERRUPTED_COPY_FAILED, the leftover as it is, so the next rerun
+    finishes it; the reads that decide whether there is such a staging at all are
+    ensure_staging's own and fail as they do there. It never creates or deletes a collection."""
     from rosetta.ingest.qdrant_io import _point_ids, finish_copy
     from rosetta.ingest.representation import read_manifest
 
     staging = staging_settings.qdrant_collection
     staging_completions = completion_collection_name(staging_settings)
     page_size = staging_settings.ingest_scan_page_size
-    result, reason = "kept", None
+    if (live is None or not client.collection_exists(staging)
+            or read_build_binding(client, staging_completions) is not None
+            or read_manifest(client, staging_completions) is not None
+            or read_manifest(client, completion_collection_for(live)) is None):
+        return  # not the staging ensure_staging repairs: nothing to finish, nothing logged
+    result, reason, failed = "kept", None, False
     try:
-        if (live is None or not client.collection_exists(staging)
-                or read_build_binding(client, staging_completions) is not None
-                or read_manifest(client, staging_completions) is not None
-                or read_manifest(client, completion_collection_for(live)) is None):
-            return  # not the staging ensure_staging repairs: nothing to finish, nothing logged
         if _ingest_wrote_into(client, staging, staging_completions, page_size):
             reason = "ingest_write"
         elif not _point_ids(client, staging_settings, staging) <= _point_ids(client, staging_settings, live):
@@ -878,12 +886,14 @@ def finish_interrupted_copy(
             result = "finished"
         else:
             reason = "ids_differ"
-    except Exception as exc:  # noqa: BLE001 - the run goes on as before; the carry guard decides
-        reason = f"error:{type(exc).__name__}"
+    except Exception as exc:  # noqa: BLE001 - any error fails the run with one fixed message
+        result, reason, failed = "failed", f"error:{type(exc).__name__}", True
     line: dict[str, Any] = {"action": "interrupted_copy", "staging": staging, "live": live, "result": result}
     if reason is not None:
         line["reason"] = reason
     log.info(json.dumps(line))
+    if failed:
+        raise RuntimeError(INTERRUPTED_COPY_FAILED) from None
 
 
 def _transfer_staging_metadata(

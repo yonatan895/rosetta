@@ -1920,24 +1920,33 @@ thread pool.
   with live's. The carry guard then judges the staging as it judges a fresh copy, so the build
   carries every unchanged document and embeds only new or changed ones. A crash inside that
   completion is finished the same way by the run after it. The run logs
-  `action: interrupted_copy` with `staging`, `live` and `result` `finished`, or `kept`
-  with a `reason`.
+  `action: interrupted_copy` with `staging`, `live` and `result` `finished`, `kept`
+  with a `reason`, or `failed` (below).
   - **Only a provable unfinished copy.** It completes only when the key is on, the publish
     state file named this staging before the run started, no attempt of the build ran forced
     (a forced build carries nothing, and its staging may hold re-embedded points under live's
     ids), live has a manifest, the staging's control collection has no manifest point of its
     own and no record naming the staging (no build has written into it), and every staging
     point id is one of live's. Otherwise (`reason` `ingest_write` or `foreign_points`),
-    when the ids still differ after the completion (`ids_differ`), or on any error
-    (`error:<type>`), the staging is left as found (or as far as the completion got, only
-    live's points) and the run goes on as before: the carry guard refuses and every document
-    is re-embedded. It never creates or deletes a collection and never raises.
+    or when the ids still differ after the completion (`ids_differ`), the staging is left
+    as found (or as far as the completion got, only live's points) and the run goes on as
+    before: the carry guard refuses and every document is re-embedded. It never creates or
+    deletes a collection.
+  - **An error stops the run.** An error while the run reads the leftover to establish that
+    proof, or while it finishes the copy (a Qdrant error or timeout, a lost copy stream),
+    logs `result` `failed` with `reason` `error:<type>` and fails the run with the fixed
+    message `the interrupted staging copy could not be finished; nothing was deleted: run the ingest again`. Nothing is deleted and the leftover stays as far as the completion
+    got, only live's points; the remedy is the next ordinary run, which finishes the copy.
+    The reads that decide whether there is such a staging at all (its build binding, its and
+    live's manifests) are `ensure_staging`'s own and fail the run as they do there.
   - **Parameters.** The completed staging keeps what the interrupted attempt created it with:
     its dense quantization form, as any recorded build (step 1), and its shard and replica
     policy, which the distribution gate checks before the switch as for any staging.
   - **Already converging.** A crash after the data copy (before or during the control copy,
-    or before the carry decision) leaves complete data: the control records are copied again
-    and the carry guard passes, as before.
+    or before the carry decision) leaves complete data. With the key on, the rerun still
+    finishes the copy: one more full pass that rewrites every data point with the same id and
+    content; then the control records are copied again and the carry guard passes. With the
+    key off there is no such pass.
   - **A writer of the dead run.** Copy streams exit within a second of their parent's death,
     but a request already sent, and in the explicit 1/1/1 copy the server's queue of
     unacknowledged `wait=False` writes, is still applied by Qdrant. Such a write is one of

@@ -1345,8 +1345,10 @@ cannot schedule on one node — proven).
   state file left in place. The rerun finishes the copy, logs `action: interrupted_copy` with
   `result: finished`, carries every unchanged document and embeds only new or changed ones.
   When it cannot show the leftover is that unfinished copy (a forced build, a build write in
-  it, a point the serving generation does not hold, an error) it logs `result: kept` with a
-  `reason` and re-embeds every document, as before. Hands are still needed after a hand
+  it, a point the serving generation does not hold) it logs `result: kept` with a `reason`
+  and re-embeds every document, as before. An error while it proves or finishes the copy
+  (Qdrant, a timeout, a lost copy stream) stops the run with `result: failed` and the fixed
+  message `the interrupted staging copy could not be finished; nothing was deleted: run the ingest again`; nothing is deleted, and running the ingest again finishes the copy. Hands are still needed after a hand
   re-point of the serving alias between the crash and the rerun (the run refuses with
   `live target no longer matches the recorded build predecessor`): delete the unfinished
   generation, its `__completions` control collection and the publish state file on

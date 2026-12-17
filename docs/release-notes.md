@@ -1572,11 +1572,14 @@ set, the next ordinary run finishes the copy in place, logs `action: interrupted
 it publishes the same content an uninterrupted run would. After an interrupted copy: run the
 ingest again, and leave the publish state file where it is. The rerun leaves the copy alone
 and re-embeds every document, as before, when it cannot show the leftover is that unfinished
-copy (a forced build, a build write in it, a point the serving generation does not hold, an
-error); it then logs `result: kept` with a `reason`. Hands are still needed after a hand
-re-point of the serving alias between the crash and the rerun, which refuses as before: delete
-the unfinished generation, its `__completions` control collection and the publish state file
-together, then run again ([ingest](ingest.md#interrupted-copy)). To back it out, set
+copy (a forced build, a build write in it, a point the serving generation does not hold); it
+then logs `result: kept` with a `reason`. An error while it proves or finishes the copy
+(Qdrant, a timeout, a lost copy stream) stops the run, logs `result: failed` and ends with
+the fixed message `the interrupted staging copy could not be finished; nothing was deleted: run the ingest again`: nothing is deleted, and running the ingest again finishes the
+copy. Hands are still needed after a hand re-point of the serving alias between the crash and
+the rerun, which refuses as before: delete the unfinished generation, its `__completions`
+control collection and the publish state file together, then run again
+([ingest](ingest.md#interrupted-copy)). To back it out, set
 `INGEST_FINISH_INTERRUPTED_COPY=false` in `airgap.env` and re-run `airgap:deploy`; setting or
 unsetting it never starts a build.
 
