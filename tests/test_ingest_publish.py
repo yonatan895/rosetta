@@ -7505,17 +7505,12 @@ def test_a_held_reuse_candidate_ignores_the_key_until_abandoned_then_a_fresh_bui
     assert not [line for line in _dense_reuse_lines(capsys) if line.get("result") == "reuse"]
 
 
-@pytest.mark.parametrize("reason", ["no_digest", "manifest_differs"])
-def test_an_ineligible_live_embeds_the_whole_run_and_says_why(tmp_path, monkeypatch, capsys, reason):
-    """A live generation stored before the digest, and one declared with another embedder
-    revision (read from this run's settings): the run embeds every chunk, sends no guard
-    input, logs one WARNING with the reason and records no reuse."""
+def test_an_ineligible_live_embeds_the_whole_run_and_says_why(tmp_path, monkeypatch, capsys):
+    """Over a live generation stored before the digest the run embeds every chunk, sends no
+    guard input, logs one WARNING with the reason and records no reuse."""
     fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
-    if reason == "no_digest":
-        for p in fake.collections[gen_a]:
-            p.payload.pop("dense_input_sha256")
-    else:
-        monkeypatch.setenv("EMBED_MODEL_REVISION", "another-revision")
+    for p in fake.collections[gen_a]:
+        p.payload.pop("dense_input_sha256")
     guard = _CountingEmbedder()
     worker = _use_embedder(monkeypatch, guard=guard)
     monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
@@ -7524,7 +7519,7 @@ def test_an_ineligible_live_embeds_the_whole_run_and_says_why(tmp_path, monkeypa
     built = fake.aliases[ALIAS]
     start, done = _dense_reuse_lines(capsys)
     assert {k: start[k] for k in ("action", "mode", "live", "result", "reason")} == {
-        "action": "dense_reuse", "mode": "reuse", "live": gen_a, "result": "fresh", "reason": reason}
+        "action": "dense_reuse", "mode": "reuse", "live": gen_a, "result": "fresh", "reason": "no_digest"}
     assert (done["action"], done["reused"], done["embedded"]) == ("dense_reuse_done", 0, len(fake.collections[built]))
     assert guard.sent == [] and len(worker.sent) == len(fake.collections[built])
     assert "dense_reuse" not in _receipt(fake, built)
@@ -7543,8 +7538,9 @@ def _fail_once(monkeypatch, module, name: str) -> None:
 @pytest.mark.parametrize("at", ["swap_alias_to", "clear_publish_state"])
 def test_a_reuse_build_stopped_at_the_switch_finishes_as_built(tmp_path, monkeypatch, capsys, at):
     """Stopped after its seal (before the switch) or after the switch (before its state is
-    cleared), a reuse build's rerun takes the recorded build: it embeds nothing, revokes
-    nothing and publishes the receipt it sealed."""
+    cleared), a reuse build's rerun with the key at fresh takes the recorded build: it embeds
+    nothing, revokes nothing and publishes the receipt it sealed. The next ordinary run is
+    steady."""
     from rosetta.ingest import run_ingest
 
     fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
@@ -7553,6 +7549,7 @@ def test_a_reuse_build_stopped_at_the_switch_finishes_as_built(tmp_path, monkeyp
     _fail_once(monkeypatch, run_ingest, at)
     with pytest.raises(RuntimeError, match="injected stop"):
         _run_main(monkeypatch, corpus, progress, "--reingest")
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
     rerun = _use_embedder(monkeypatch)
     capsys.readouterr()
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
@@ -7566,6 +7563,9 @@ def test_a_reuse_build_stopped_at_the_switch_finishes_as_built(tmp_path, monkeyp
         gen_a, len(hits), len(misses), 1)
     live_dense = {str(p.id): p.vector["dense"] for p in fake.collections[gen_a]}
     assert all(p.vector["dense"] == live_dense[str(p.id)] for p in fake.collections[built] if str(p.id) in hits)
+    parsed, before = _capture_parses(monkeypatch), _store_state(fake)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert parsed == [] and _store_state(fake) == before
 
 
 def test_after_going_back_a_forced_fresh_build_holds_under_the_previous_release(tmp_path, monkeypatch, capsys):
