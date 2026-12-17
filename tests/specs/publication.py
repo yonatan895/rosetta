@@ -8,7 +8,8 @@ Steps and the code they stand for
 Publisher `P<i>` (`run_ingest._run_publish` -> `_run_publish_locked`):
   lock+resolve  `acquire_publish_lock`, `_resolve_publication`, `write_publish_state`;
                 a recorded build that already serves goes to `_recertify_live`
-  clone         `ensure_staging` (`clone_collection`; skipped when staging data exists)
+  clone         `ensure_staging` (`clone_collection`; skipped when staging data exists, whose
+                unfinished copy `finish_interrupted_copy` completes in place: no new state)
   stage         `_transfer_staging_metadata` and the build (`_run_impl`), or a sealed
                 candidate's `verify_publication_seal`/`verify_build_catalog`
   recheck       the pre-swap `resolve_live_collection` recheck

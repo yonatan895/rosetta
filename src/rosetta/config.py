@@ -636,6 +636,10 @@ class Settings(BaseSettings):
     # Processes that copy the pages of the staging data copy (docs/ingest.md#page-workers);
     # 1 copies them in the ingest process itself.
     ingest_copy_streams: int = Field(default=1, ge=1, le=16)
+    # A rerun finishes, in place, the staging data copy an interrupted run of the same build
+    # left part way, so the build can still carry (docs/ingest.md#interrupted-copy); false
+    # leaves that copy as it is and the carry guard re-embeds every document, as before.
+    ingest_finish_interrupted_copy: bool = True
     # Carried documents whose markers one request writes and sweeps (docs/ingest.md#carry-batch);
     # 1 writes and sweeps them one document at a time.
     ingest_carry_batch: int = Field(default=1, ge=1, le=256)
