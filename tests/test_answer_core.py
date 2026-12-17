@@ -802,6 +802,48 @@ def test_default_window_cap_never_exceeds_the_window(complexity, verified):
     assert _output_cap(widest, "complex", prepared) == 32768
 
 
+@pytest.mark.parametrize(("content_chars", "verified", "prompt_tokens", "ceiling", "cap"), [
+    # Verified at the verify limit (16384 - 5000 - 128): the room is exactly today's cap.
+    (100, True, 11256, 12000, 5000),
+    # Verified, room 16384 - 6000 - 128 = 10256 lies between today's cap and the ceiling.
+    (100, True, 6000, 12000, 10256),
+    # Verified, room 15256 above the ceiling: the ceiling.
+    (100, True, 1000, 12000, 12000),
+    # A ceiling below today's cap never lowers it.
+    (100, True, 1000, 3000, 5000),
+    # Unverified: the byte bound 1028 leaves 15228, above the ceiling.
+    (1000, False, 1000, 12000, 12000),
+    # Unverified: the byte bound 6028 leaves 10228, below the ceiling.
+    (6000, False, 1500, 12000, 10228),
+    # Unverified, the byte bound leaves 4999, less than today's cap: none, as with the key unset.
+    (11229, False, 6000, 12000, None),
+    (1000, False, None, 12000, None),
+])
+def test_output_ceiling_raises_the_cap_to_the_room_the_prompt_leaves(
+    content_chars, verified, prompt_tokens, ceiling, cap
+):
+    prepared = _prepared_prompt("x" * content_chars, verified=verified, prompt_tokens=prompt_tokens)
+    settings = _settings(**_CAP_BUDGET, llm_answer_output_ceiling=ceiling)
+    assert _output_cap(settings, "simple", prepared) == cap
+    if cap is not None:
+        used = prompt_tokens if verified else _prompt_token_upper_bound(prepared.messages)
+        assert used + cap + settings.llm_token_safety_margin <= settings.llm_max_model_len
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["post", "stream"])
+async def test_output_ceiling_reaches_the_answer_request(mode):
+    """Verified count 900 of a 16384 window: room 16384 - 900 - 128 = 15356, the ceiling 12000 binds."""
+
+    class _Verified(_FixedEstimate):
+        remote_confirmed = True
+
+    settings = _settings(llm_stream=False, llm_answer_output_ceiling=12000, **_CAP_BUDGET)
+    output, bodies = await _core_bodies(settings, _Verified(900), mode)
+    assert output.budget_verified and len(bodies) == 1
+    assert bodies[0]["max_tokens"] == 12000
+
+
 _LONG_PROSE = [ChatMessage(role="user", content="p" * 31000)]
 _LONG_CHAT = [
     ChatMessage(role="system", content="s" * 2000),

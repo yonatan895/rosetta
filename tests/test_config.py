@@ -434,6 +434,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_reserved_output_tokens": 2560,
     "llm_thinking_reserve_tokens_simple": 8192,
     "llm_thinking_reserve_tokens_complex": 8192,
+    "llm_answer_output_ceiling": 0,
     "llm_token_safety_margin": 128,
     "llm_max_chunk_tokens_narrative": 1200,
     "llm_tokenize_timeout_s": 5.0,

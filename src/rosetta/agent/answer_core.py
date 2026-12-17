@@ -545,15 +545,23 @@ def _output_cap(settings: Settings, complexity: str, prepared: PreparedPrompt) -
     """Completion cap bounding `real prompt + cap <= window - safety margin`, or None.
 
     Estimator-only counts send the full cap only if it fits beside the byte upper
-    bound, else none: a smaller cap would cut answers (the bound overstates ~4x)."""
+    bound, else none: a smaller cap would cut answers (the bound overstates ~4x).
+    LLM_ANSWER_OUTPUT_CEILING set raises the full cap to the room the prompt leaves (the
+    verified count, else the byte upper bound), up to the ceiling; never below the full cap,
+    and never where the byte bound leaves less than it."""
     thinking = (
         settings.llm_thinking_reserve_tokens_complex
         if complexity == "complex"
         else settings.llm_thinking_reserve_tokens_simple
     )
     full = settings.llm_reserved_output_tokens + thinking
+    ceiling = settings.llm_answer_output_ceiling
     if prepared.budget_verified:
-        return full
+        if not ceiling or prepared.prompt_tokens is None:
+            return full
+        # The verified count already holds the image reserve (the prompt build's counted()).
+        room = settings.llm_max_model_len - prepared.prompt_tokens - settings.llm_token_safety_margin
+        return max(full, min(ceiling, room))
     if prepared.prompt_tokens is None:
         return None
     room = (
@@ -562,7 +570,9 @@ def _output_cap(settings: Settings, complexity: str, prepared: PreparedPrompt) -
         - _image_tokens(settings, prepared.messages)
         - settings.llm_token_safety_margin
     )
-    return full if room >= full else None
+    if room < full:
+        return None
+    return max(full, min(ceiling, room)) if ceiling else full
 
 
 async def _build_prepared_prompt(

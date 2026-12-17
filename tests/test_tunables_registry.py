@@ -484,11 +484,12 @@ def test_what_is_set_is_described_and_measured_keys_away_from_the_default_are_na
     operational = [entry for entry in tunables.TUNABLES if entry.klass == "operational"]
     assert measured and operational
     # At its default a measured key is set and not named; an operational key is never named.
-    at_default = {entry.name: tunables.shown(entry.default) for entry in measured}
+    # A default outside the operator range (unset_means) is reached only by unset.
+    at_default = {entry.name: tunables.shown(entry.default) for entry in measured if not entry.unset_means}
     moved = {entry.name: tunables.shown(sample(entry)) for entry in tunables.TUNABLES}
     assert tunables.off_baseline({**at_default, **{entry.name: moved[entry.name] for entry in operational}}) == []
     assert tunables.off_baseline(moved) == sorted(entry.name for entry in measured)
-    one = measured[0]
+    one = next(entry for entry in measured if entry.name in at_default)
     assert tunables.describe({one.name: at_default[one.name]}) == [f"Site tunables set: {one.name}={at_default[one.name]}"]
     done = run_tool("tunables.py", "--describe", "==> ", env=moved)
     assert done.returncode == 0 and done.stderr == ""

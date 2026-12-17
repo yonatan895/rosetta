@@ -222,6 +222,14 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=299,
             unset_means="keeps no bound of its own (the model client's timeout and the request "
                         "deadline, as before)"),
+    # The final answer call's output cap beside the two reserves (docs/agent.md#answer-output-ceiling).
+    Tunable("LLM_ANSWER_OUTPUT_CEILING", "int", 0, _AGENT, "measured",
+            "Highest max_tokens of the final answer call. Set, its cap rises from the output reserve "
+            "plus the thinking reserve to the window room the counted prompt leaves, up to this value; "
+            "prompt packing is unchanged and a value at or below the reserves' sum changes nothing. "
+            "The answer call's timeouts still bound how long it may run (docs/agent.md#answer-output-ceiling).",
+            minimum=1, maximum=1048576,
+            unset_means="keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve"),
     Tunable("ANSWER_EXPAND_BUDGET", "int", 16, _AGENT, "measured",
             "Reading-order neighbours neighbour expansion adds per turn; ANSWER_EXPAND_ENABLED=false "
             "adds none.",
