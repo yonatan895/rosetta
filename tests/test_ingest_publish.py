@@ -5677,30 +5677,54 @@ def test_a_rerun_after_a_crash_inside_the_staging_copy_carries_and_publishes_wha
         _assert_carried(fake, gen3, doc, gen2)
 
 
-@pytest.mark.parametrize("point", ["mid_data", "mid_data_two_streams"])
+@pytest.mark.parametrize("point", ["mid_data", "mid_data_two_streams", "finish_fails"])
 def test_finishing_an_interrupted_copy_is_timed_in_the_copy_stage(tmp_path, monkeypatch, capsys, point):
     """The rerun's completion of an interrupted copy runs inside the copy stage: after the
     stage's start line, before its end line, and its reads, writes, readback and points are
-    on that line like any copy's; its own interrupted_copy line is unchanged."""
+    on that line like any copy's; its own interrupted_copy line is unchanged. When finishing
+    fails, the copy stage ends the ordinary way (its line with its seconds, marked failed, at
+    WARNING) and the run fails with the fixed message, its summary naming the copy stage."""
+    from rosetta.ingest.publish import INTERRUPTED_COPY_FAILED
+
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     if point == "mid_data_two_streams":
         _two_copy_streams(monkeypatch, fake)
     gen1 = fake.aliases[ALIAS]
     _build_doc_with_id(corpus, "doc_c", DOC_C)
     with monkeypatch.context() as patched:
-        _inject_copy_crash(patched, fake, point)
+        _inject_copy_crash(patched, fake, "mid_data" if point == "finish_fails" else point)
         with pytest.raises(KeyboardInterrupt):
             _run_main(monkeypatch, corpus, progress)
+    staging = next(n for n in fake.collections if _staging_data(fake, n))
     capsys.readouterr()
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    if point == "finish_fails":
+        with monkeypatch.context() as patched:
+            _fail_while_finishing(patched, fake, "store_write")
+            with pytest.raises(RuntimeError) as failed:
+                _run_main(monkeypatch, corpus, progress)
+        assert str(failed.value) == INTERRUPTED_COPY_FAILED
+    else:
+        assert _run_main(monkeypatch, corpus, progress) == 0
     records = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
     at = {key: i for i, r in enumerate(records)
           for key in [{"stage_start": f"start:{r.get('stage')}", "stage": f"end:{r.get('stage')}",
                        "interrupted_copy": "finish"}.get(r.get("action"))] if key}
     assert at["start:copy"] < at["finish"] < at["end:copy"]
     finish, copy = records[at["finish"]], records[at["end:copy"]]
-    assert {k: v for k, v in finish.items() if k not in ("ts", "level", "logger")} == {
-        "action": "interrupted_copy", "staging": fake.aliases[ALIAS], "live": gen1, "result": "finished"}
+    result = "failed" if point == "finish_fails" else "finished"
+    assert {k: v for k, v in finish.items() if k not in ("ts", "level", "logger", "reason")} == {
+        "action": "interrupted_copy", "staging": staging, "live": gen1, "result": result}
+    assert copy["seconds"] >= 0 and copy["collection"] == staging
+    if point == "finish_fails":
+        assert finish["reason"] == "error:ConnectionError"
+        assert copy["failed"] is True and copy["level"] == "WARNING" and "mode" not in copy
+        [summary] = [r for r in records if r.get("action") == "stages"]
+        assert summary["result"] == "failed" and summary["failed_stage"] == "copy"
+        assert summary["stages"][-1] == {"stage": "copy", "seconds": copy["seconds"], "failed": True}
+        later = [r for r in records[at["end:copy"] + 1:] if r.get("action") in ("stage", "stage_start")]
+        assert later == [] and fake.aliases[ALIAS] == gen1
+        return
+    assert "reason" not in finish and "failed" not in copy
     assert copy["mode"] == "repaired" and copy["points"] == len(fake.collections[gen1])
     assert copy["read_requests"] >= 1 and copy["write_requests"] >= 1
     assert copy["read_seconds"] >= 0 and copy["write_seconds"] >= 0 and copy["readback_seconds"] >= 0
