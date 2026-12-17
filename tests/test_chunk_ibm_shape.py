@@ -621,6 +621,15 @@ def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(sh
         assert is_bar_row(original) or is_heading_row(original) or original.lstrip().startswith("//")
 
 
+def test_a_rexx_string_literal_ends_at_its_line_end():
+    """A REXX string literal cannot span lines, so a quote left open (an apostrophe in a word)
+    ends at its line end instead of swallowing the rest of the paragraph into one statement."""
+    from rosetta.ingest.chunk import _split_rexx_statements
+
+    text = "/* REXX */\nsay 'the job ended\nx = 1\ny = x + 1"
+    assert _split_rexx_statements(text) == ["/* REXX */", "say 'the job ended", "x = 1", "y = x + 1"]
+
+
 def test_rexx_fixture_statements_never_split(rexx_pdf):
     from scripts.make_synthetic_pdf import REXX_LINES
 

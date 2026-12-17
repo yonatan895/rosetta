@@ -779,8 +779,11 @@ for citations and filters.
   is never glued).
 - REXX splitting: `;` and line splits that skip nested `/* */` (TSO/E-safe),
   honor quoted strings with `''` escapes, and follow `,` continuations;
-  unterminated constructs swallow to end (fail-safe toward larger, never
-  split).
+  an unterminated comment swallows to the end (fail-safe toward larger,
+  never split). A string literal ends at its line end, as REXX literals
+  cannot span lines, so a quote left open (an apostrophe in a word, common
+  in prose a keyword rule reads as REXX) splits at the line end instead of
+  swallowing the rest of the region.
 - Table regions (`detect_table_region`): column blocks per the
   shared `classify.is_table_block` rule (one rule, one helper) that are NOT
   code (JCL continuations carry wide indents that read as columns, so code

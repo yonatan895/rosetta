@@ -628,10 +628,11 @@ def _split_jcl_statements(text: str) -> list[str]:
 def _split_rexx_statements(text: str) -> list[str]:
     """Split a REXX region on `;` and line ends, but never inside `/* */`
     comments (which nest per TSO/E), string literals (with `''` escape
-    handling), or before a `,` line-continuation. Comment/string state
-    tracks across lines; an unterminated comment or string swallows to the
-    end — fail-safe toward fewer, larger statements, never a split inside
-    an ambiguous construct."""
+    handling), or before a `,` line-continuation. Comment state tracks
+    across lines, and an unterminated comment swallows to the end: fail-safe
+    toward fewer, larger statements. A string literal ends at its line end,
+    as REXX literals cannot span lines, so a quote left open (an apostrophe
+    in a word) never swallows the rest of the region."""
     statements: list[str] = []
     cur: list[str] = []
     in_comment = 0
@@ -679,7 +680,8 @@ def _split_rexx_statements(text: str) -> list[str]:
             else:
                 cur.append(line[i])
                 i += 1
-        if not in_comment and quote is None:
+        quote = None  # a REXX literal never continues past its line end
+        if not in_comment:
             joined = "".join(cur)
             if joined.strip().endswith(","):
                 cur.append("\n")

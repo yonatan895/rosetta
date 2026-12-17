@@ -1556,7 +1556,9 @@ listing is no longer typed `table` because its continuation cards are
 indented: it is `narrative`, as a listing without indents already was; a
 table of bar rows stays `table`. No chunk is now longer than 3,902 characters
 (the limit, the 400-character overlap and a separator), whatever the
-document holds.
+document holds. In a REXX region a quote left open (an apostrophe in a word) now
+ends at its line end, as REXX strings do, instead of gluing the rest of the
+region into one statement.
 
 **Re-embed.** The extraction rules version changes: the next ingest
 re-embeds every corpus, as the upgrade across a rules change describes
