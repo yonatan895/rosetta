@@ -501,7 +501,8 @@ class Settings(BaseSettings):
     # Highest max_tokens of the final answer call (0: unset, the cap is the two reserves). Set,
     # the cap rises to the window room the counted prompt leaves, never below the reserves' sum
     # and never on room the byte upper bound cannot show (docs/agent.md#answer-output-ceiling).
-    llm_answer_output_ceiling: int = Field(default=0, ge=0, le=1_048_576)
+    # The top is the largest max_tokens the two reserves can already send.
+    llm_answer_output_ceiling: int = Field(default=0, ge=0, le=131_072)
     llm_token_safety_margin: int = Field(default=128, ge=0, le=1024)
     # Complex-path narrative cap above the largest chunk (~1150 tokens); a higher cap changes
     # nothing.

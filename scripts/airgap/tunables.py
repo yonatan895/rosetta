@@ -228,8 +228,10 @@ TUNABLES: tuple[Tunable, ...] = (
             "plus the thinking reserve to the window room the counted prompt leaves, up to this value; "
             "prompt packing is unchanged and a value at or below the reserves' sum changes nothing. "
             "A turn carrying images keeps that sum: an image's cost is a reserve, not a count. "
+            "LLM_MAX_MODEL_LEN must not exceed the window the endpoint serves, and this value must not "
+            "exceed the endpoint's own output limit. "
             "The answer call's timeouts still bound how long it may run (docs/agent.md#answer-output-ceiling).",
-            minimum=1, maximum=1048576,
+            minimum=1, maximum=131072,
             unset_means="keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve"),
     Tunable("ANSWER_EXPAND_BUDGET", "int", 16, _AGENT, "measured",
             "Reading-order neighbours neighbour expansion adds per turn; ANSWER_EXPAND_ENABLED=false "

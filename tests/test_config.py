@@ -796,6 +796,18 @@ def test_image_token_reserve_bounds_match_the_operator_key(monkeypatch, raw, acc
             Settings(_env_file=None)
 
 
+@pytest.mark.parametrize(("raw", "accepted"), [("131072", True), ("131073", False)])
+def test_answer_output_ceiling_tops_at_the_largest_cap_the_reserves_send(monkeypatch, raw, accepted):
+    """65536 + 65536: the largest max_tokens the two reserves can already send; the operator
+    range lies inside this one."""
+    monkeypatch.setenv("LLM_ANSWER_OUTPUT_CEILING", raw)
+    if accepted:
+        assert Settings(_env_file=None).llm_answer_output_ceiling == int(raw)
+    else:
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None)
+
+
 @pytest.mark.parametrize(("efforts", "default", "lowest"), [
     ("medium,high", "medium", "medium"),
     ("high,xhigh", "high", "high"),

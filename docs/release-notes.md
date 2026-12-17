@@ -1537,7 +1537,7 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-17 Answer output ceiling, off by default
 
-`LLM_ANSWER_OUTPUT_CEILING` (1 to 1048576, unset by default), a new measured site tunable
+`LLM_ANSWER_OUTPUT_CEILING` (1 to 131072, the two reserves' highest sum, unset by default), a new measured site tunable
 of the agent, for answers that end `generation_incomplete` with `finish_reason: length`
 because reasoning spent the output cap. Unset, nothing renders and every answer request is
 byte-identical: the cap stays `LLM_RESERVED_OUTPUT_TOKENS` plus the path's thinking reserve.
@@ -1547,6 +1547,8 @@ below the sum. A turn carrying images keeps the sum, because an image's cost is 
 count. An estimator-only prompt is priced by its byte upper bound, as before; where that
 bound leaves less than the sum, the answer still runs without a cap, as it does today
 ([agent](agent.md#answer-output-ceiling), [deploy](deploy.md#answer-cut-off-by-length)).
+A site that sets it keeps two preconditions: `LLM_MAX_MODEL_LEN` must not exceed the window the
+endpoint serves, and the value must not exceed the endpoint's own output limit.
 Turn it on by setting the key in `airgap.env` and re-running `airgap:deploy`; off by removing
 the line and deploying again. Cost: a long generation may run longer before it ends, so keep the
 value within what the served decode rate delivers inside `answer_timeout_s` and the request or
