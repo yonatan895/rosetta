@@ -7743,4 +7743,11 @@ def test_after_going_back_a_forced_fresh_build_holds_or_switches_under_the_previ
     stored = read_manifest(fake, serving + "__completions")
     assert compare_manifests(stored, build_manifest(_settings(), _OLD_RULES))[0] == "reembed_required"
     assert compare_manifests(stored, build_manifest(_settings(), extraction_rules_version()))[0] == "compatible"
+    # The next ordinary run (INGEST_REINGEST removed) ends the forced request and embeds nothing.
+    after = _use_embedder(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    actions = {json.loads(line).get("action") for line in capsys.readouterr().err.splitlines() if line.startswith("{")}
+    assert after.sent == [] and fake.aliases[ALIAS] == serving
+    assert {"forced_record_cleared"} <= actions
 
