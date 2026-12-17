@@ -2829,16 +2829,18 @@ tokenizer share; a later named profile can carry its own instance.
     length limit twice." A retry that cannot run, or a retry reply that is
     malformed but not cut, ends the loop as `malformed_reply`, as with the key
     off. A reply cut by its cap that does parse is acted on. The retry belongs
-    to its step: one `answer.tool_step` span and one planning frame. Each cut
-    reply that does not parse logs `tool research planning call ended on the
+    to its step: one `answer.tool_step` span and one planning frame. Each
+    planning reply cut by its cap logs `tool research planning call ended on the
     length limit` (research mode: `research planning call ended on the length
     limit`), key on or off.
   - *Prompts.* Neither text reaches a prompt. Before any reader of a chat
     request's messages sees them (the answer, condensing, the earlier-reads
-    list, the state of play), an assistant message loses the exact cut-off line
-    where it ends a line (followed by a line end or the message's end) and
-    states a ledger line of `plan_length` as the `malformed_reply` one, so
-    every prompt holds the bytes it held without these keys.
+    list, the state of play), an assistant message loses every line that is
+    exactly the cut-off line (surrounding spaces and up to two line ends before
+    it included), and states a ledger line of `plan_length` as the
+    `malformed_reply` one, so every prompt holds what it held without these
+    keys. An assistant message that held nothing but the cut-off line is left
+    out.
 - **Discovery:** `probe_gateway.py --probe-args`, run in the agent pod, sends
   one fixed synthetic prompt under each candidate argument set (no arguments,
   the configured request, each served effort on both transports, the two common

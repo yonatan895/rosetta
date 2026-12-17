@@ -978,31 +978,38 @@ CUT_OFF_LINE: Final = "[The answer was cut off at the length limit before it fin
 CUT_OFF_SUFFIX: Final = f"\n\n{CUT_OFF_LINE}"
 # The line as a client holding the shown text sends it back: its own paragraph, followed by the
 # citations list or nothing.
-_CUT_OFF_IN_HISTORY: Final = re.compile(r"\n\n" + re.escape(CUT_OFF_LINE) + r"(?=\n|[ \t\r]*\Z)")
+# The cut-off line as a whole line of an assistant message a client sends back, with up to the
+# two line ends before it: wherever a client placed it, and whatever it trimmed around it.
+_CUT_OFF_IN_HISTORY: Final = re.compile(
+    r"(?:\r?\n){0,2}^[ \t]*" + re.escape(CUT_OFF_LINE) + r"[ \t]*(?=\r?$)", re.MULTILINE)
 
 
 # The ledger's stop line of a loop a cut planning call ended (LLM_LENGTH_RETRY_ENABLED), and the
 # line a loop that ends on a planning reply it cannot parse states, which a prompt holds in its place.
 _PLAN_LENGTH_STOP: Final = f"The investigation ended early: {STOP_SENTENCES['plan_length']}."
 _MALFORMED_STOP: Final = f"The investigation ended early: {STOP_SENTENCES['malformed_reply']}."
-_PLAN_LENGTH_IN_HISTORY: Final = re.compile(rf"^{re.escape(_PLAN_LENGTH_STOP)}$", re.MULTILINE)
+_PLAN_LENGTH_IN_HISTORY: Final = re.compile(
+    rf"^([ \t]*){re.escape(_PLAN_LENGTH_STOP)}(?=[ \t]*\r?$)", re.MULTILINE)
 
 
 def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     """The messages a chat request sends, as every prompt is built from them. An assistant
-    message loses the agent's cut-off line (CUT_OFF_SUFFIX, exact text) that ended its shown
-    text, and states the ledger's plan_length stop line as the malformed_reply one, so neither
-    text of length recovery reaches a prompt: a prompt holds what it held before them. Any other
-    message is returned as it is."""
+    message loses each line that is exactly the agent's cut-off line (CUT_OFF_LINE), with the
+    line ends before it, and states the ledger's plan_length stop line as the malformed_reply
+    one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
+    them. An assistant message left blank, one that held nothing but the cut-off line, is left
+    out. Any other message is returned as it is."""
     kept: list[ChatMessage] = []
     for message in messages:
         content = message.content
         if message.role == "assistant":
             if CUT_OFF_LINE in content:
                 content = _CUT_OFF_IN_HISTORY.sub("", content)
+                if not content.strip():
+                    continue
             if _PLAN_LENGTH_STOP in content:
-                content = _PLAN_LENGTH_IN_HISTORY.sub(_MALFORMED_STOP, content)
-        if content != message.content and content.strip():
+                content = _PLAN_LENGTH_IN_HISTORY.sub(lambda m: m.group(1) + _MALFORMED_STOP, content)
+        if content != message.content:
             message = message.model_copy(update={"content": content})
         kept.append(message)
     return kept

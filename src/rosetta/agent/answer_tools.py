@@ -807,8 +807,9 @@ async def run_tool_research(
                 return _finish(cast(ToolStopReason, reply))
             action = parse_action(_reply_text(reply))
             retried = False
-            if action.kind == "malformed" and plan_cut(reply):
+            if plan_cut(reply):
                 log.warning("tool research planning call ended on the length limit")
+            if action.kind == "malformed" and plan_cut(reply):
                 cap = await _retry_cap(messages) if settings.llm_length_retry_enabled else None
                 if cap is not None:
                     # Once, inside the stage's time (docs/agent.md#length-recovery).
@@ -817,7 +818,7 @@ async def run_tool_research(
                     if isinstance(reply, str):
                         return _finish(cast(ToolStopReason, reply))
                     action = parse_action(_reply_text(reply))
-                    if action.kind == "malformed" and plan_cut(reply):
+                    if plan_cut(reply):
                         log.warning("tool research planning call ended on the length limit")
             notes.ended()
 

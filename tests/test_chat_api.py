@@ -4942,25 +4942,33 @@ def _plans_as(tools, monkeypatch, replies: list[ChatResult]) -> None:
 def test_a_plan_length_stop_sends_every_prompt_a_malformed_reply_stop_sends(tools, monkeypatch):
     """The same turn ending plan_length (key on, cut twice) and malformed_reply (key off, cut
     once): the answer prompt is the same, the ledger differs by its stop sentence alone, and a
-    follow-up holding either ledger in its history asks the planner and the answer model the
-    same (earlier reads on, so the ledger's reads reach the planning prompt)."""
+    follow-up holding either ledger in its history (the first with the cut-off line too) asks
+    the condensing call, the planner and the answer model the same (earlier reads on, so the
+    ledger's reads reach the planning prompt)."""
     from rosetta.agent.answer_tools import STOP_SENTENCES
 
     cut = ChatResult(content='{"tool": "dataset_read", "args": {"datas', finish_reason="length")
     done = ChatResult(content='{"done": true}', finish_reason="stop")
     monkeypatch.setattr(app_mod.settings, "tool_research_earlier_reads_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", False)
     seen = []
-    for key, replies in ((True, [cut, cut]), (False, [cut])):
+    # The plan_length turn's text as a client stores a cut answer: with the cut-off line.
+    for key, replies, tail in ((True, [cut, cut], CUT_OFF_SUFFIX), (False, [cut], "")):
         monkeypatch.setattr(app_mod.settings, "llm_length_retry_enabled", key)
         _plans_as(tools, monkeypatch, replies)
         text, final = _ask(tools, _ZOS_QUESTION, True, tool_research=True)
         answer_prompt = _final_prompt(tools, True)
         tools.plans.clear()
         _plans_as(tools, monkeypatch, [done])
-        history = [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": text}]
+        history = [{"role": "user", "content": _ZOS_QUESTION},
+                   {"role": "assistant", "content": text + tail}]
+        condensed = len(tools.fake_llm.chat_calls)
         _ask(tools, "What does it set?", True, history=history, tool_research=True)
+        condense = [call["messages"] for call in tools.fake_llm.chat_calls[condensed:]]
+        assert len(condense) == 1
         seen.append((final["tool_research"]["stop_reason"], text, answer_prompt,
-                     list(tools.plans), _final_prompt(tools, True)))
+                     list(tools.plans), _final_prompt(tools, True), condense))
         tools.plans.clear()
     (stop_a, text_a, *prompts_a), (stop_b, text_b, *prompts_b) = seen
     assert (stop_a, stop_b) == ("plan_length", "malformed_reply")
@@ -4972,6 +4980,7 @@ def test_a_plan_length_stop_sends_every_prompt_a_malformed_reply_stop_sends(tool
                for m in prompts_a[1][0])
     assert prompts_a == prompts_b
     assert STOP_SENTENCES["plan_length"] not in repr(prompts_a)
+    assert CUT_OFF_LINE not in repr(prompts_a)
 
 
 
@@ -4988,13 +4997,19 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
         ("assistant", f"A{CUT_OFF_SUFFIX}"),
         ("assistant", f"A{CUT_OFF_SUFFIX}{_LIST}"),
         ("assistant", f"A{CUT_OFF_SUFFIX} and more"),
+        ("assistant", f"A\r\n\r\n{CUT_OFF_LINE}\r\n"),
+        ("assistant", f"A\n\n\n  {CUT_OFF_LINE} "),   # a model's own list cut, then trimmed
+        ("assistant", f"{CUT_OFF_LINE}{_LIST}"),
+        ("assistant", CUT_OFF_SUFFIX),                    # nothing else: left out
+        ("assistant", CUT_OFF_LINE),
         ("assistant", f"{ledger}\n\nA"),
+        ("assistant", f"{ledger}\r\n\r\nA"),
         ("assistant", f"{ledger} and more\n\nA"),
         ("user", "Q"),
     ]
     request = app_mod.ChatRequest.model_validate(
         {"messages": [{"role": role, "content": content} for role, content in sent]})
+    stated = f"Live reads for this answer:\n1. a read\n{malformed}"
     assert [m.content for m in request.messages] == [
-        f"A{CUT_OFF_SUFFIX}", "A", f"A{_LIST}", f"A{CUT_OFF_SUFFIX} and more",
-        f"Live reads for this answer:\n1. a read\n{malformed}\n\nA",
-        f"{ledger} and more\n\nA", "Q"]
+        f"A{CUT_OFF_SUFFIX}", "A", f"A{_LIST}", f"A{CUT_OFF_SUFFIX} and more", "A\r\n", "A\n",
+        _LIST, f"{stated}\n\nA", f"{stated}\r\n\r\nA", f"{ledger} and more\n\nA", "Q"]

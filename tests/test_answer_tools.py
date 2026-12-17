@@ -3853,7 +3853,7 @@ def _cut(content: str = _CUT) -> ChatResult:
     (True, [_cut(), _cut()], "plan_length", [512, 1024], 2),
     (True, [_cut(), "not an action"], "malformed_reply", [512, 1024], 1),
     # A reply the agent can parse is acted on, whatever its finish.
-    (True, [_cut('{"done": true}')], "model_done", [512], 0),
+    (True, [_cut('{"done": true}')], "model_done", [512], 1),
 ], ids=["key-off", "retry-done", "cut-twice", "retry-malformed", "parsed"])
 async def test_a_planning_reply_cut_by_the_length_limit_is_asked_once_more_at_twice_its_cap(
     key: bool, replies: list[object], stop: str, caps: list[int], logged: int,

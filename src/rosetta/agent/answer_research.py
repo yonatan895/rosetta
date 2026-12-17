@@ -492,8 +492,9 @@ async def run_research(
                 return _finish(cast(ResearchStopReason, chat_res))
             decision = parse_plan_reply(_reply_text(chat_res))
             retried = False
-            if decision.kind == "malformed" and plan_cut(chat_res):
+            if plan_cut(chat_res):
                 log.warning("research planning call ended on the length limit")
+            if decision.kind == "malformed" and plan_cut(chat_res):
                 cap = await _retry_cap(deps, plan_messages, plan_effort, settings.research_plan_max_tokens,
                                        stage_deadline - clock()) if settings.llm_length_retry_enabled else None
                 if cap is not None:
@@ -504,7 +505,7 @@ async def run_research(
                     if isinstance(chat_res, str):
                         return _finish(cast(ResearchStopReason, chat_res))
                     decision = parse_plan_reply(_reply_text(chat_res))
-                    if decision.kind == "malformed" and plan_cut(chat_res):
+                    if plan_cut(chat_res):
                         log.warning("research planning call ended on the length limit")
             notes.ended()
 

@@ -715,3 +715,25 @@ def test_a_member_listing_line_is_refused_with_the_strip_key_on_or_off():
     for strip in (False, True):
         with pytest.raises(state_of_play.ObservationChat):
             state_of_play.plan(chat, strip_zos=strip, room_tokens=10**6)
+
+
+
+def test_a_state_of_play_reads_an_answer_without_the_agents_length_lines(run):
+    """The cut-off line and a plan_length ledger line a client sends back reach the state of
+    play's prompt as the answer read before length recovery (docs/agent.md#length-recovery)."""
+    from rosetta.agent.answer_core import CUT_OFF_SUFFIX
+    from rosetta.agent.answer_tools import STOP_SENTENCES
+
+    def chat(stop: str, tail: str) -> list[dict]:
+        answer = (f"Live reads for this answer:\n1. a read\n"
+                  f"The investigation ended early: {STOP_SENTENCES[stop]}.\n\nA cut answer{tail}")
+        return [{"role": "user", "content": "q"}, {"role": "assistant", "content": answer},
+                {"role": "user", "content": "Where do we stand?"}]
+
+    asked = []
+    for stop, tail in (("plan_length", CUT_OFF_SUFFIX), ("malformed_reply", "")):
+        res, model, _, _ = run(chat(stop, tail), env=ON)
+        assert res.status_code == 200
+        asked.append(model.calls[0]["messages"])
+    assert asked[0] == asked[1]
+    assert "A cut answer" in repr(asked[0])

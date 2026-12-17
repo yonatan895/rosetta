@@ -176,7 +176,7 @@
      ADR-0013's planner reply is: any other key, wrapper or prose is
      `malformed_reply` and ends the loop. The agent sends no `tools`
      request argument (point 3, decided 2026-12-03).
-     **Amended 2026-12-17 (maintainer):** behind the site key
+     *Proposed amendment (2026-12-17, pending the maintainer):* behind the site key
      `LLM_LENGTH_RETRY_ENABLED` (off by default), a reply cut by the length
      limit that does not parse is asked once more, in the same step, with
      twice its cap (at most 32768 and the room the prompt leaves), inside the
@@ -432,7 +432,7 @@
      (same tool and arguments), or on a failed planning call. It then makes
      the one answer call with everything held. Nothing is repaired or
      retried (except a reply cut by the length limit, once, behind its key:
-     D1's amendment of 2026-12-17), and no partial answer is invented.
+     D1's proposed amendment of 2026-12-17), and no partial answer is invented.
      **Decided 2026-12-08 (maintainer):** a bound is also reached when no
      catalogue tool is left to offer. The loop then ends without a planning
      call, so the model is not asked whether it is done. The stop reason is
