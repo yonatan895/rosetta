@@ -68,8 +68,20 @@
     guard figures bound how far apart those are at the run's start.
   - A build that took vectors keeps taking them only while the key stays `reuse` and every
     attempt is `--reingest`; once refused, revoked or recorded off, it never turns back on.
+  - Replacing a distrusted reuse-built generation costs one full embed either way: during it
+    either the reuse-built generation serves, or the previous release serves and the rebuild
+    is held until the operator switches; the unheld form of the second path switches under
+    the previous release. Both ways store the previous, the reuse-built and the new
+    generation at once, and the keep rule refuses to dispose of the first two before the
+    switch, so the vector store needs free memory and disk for one more generation; the
+    operator checks it before starting. Accepting this limit is the maintainer's decision.
 - **Rollback (operator):** set `INGEST_DENSE_REUSE` back to `fresh` (or remove it). A build in
-  progress then drops its markers at its next attempt and embeds every document. A published
-  generation built with reuse is rebuilt whole by `--reingest` with `fresh`, or the previous
-  generation, which is retained, is put back with the documented rollback
-  ([install and ops](../install_and_ops.md#upgrade-across-a-rules-change)).
+  progress then drops its markers at its next attempt and embeds every document; a published
+  generation is not touched by the key. A published generation built with reuse is replaced by
+  [a rebuild](../install_and_ops.md#distrusted-reuse-build), in one of two ways. In place: one
+  ordinary run (which ends the spent `--reingest` request), then `--reingest` with `fresh`,
+  while the reuse-built generation keeps serving until the fully embedded one switches. Or
+  go back: the previous generation (if still retained) is put back with the previous
+  release, then `--reingest` with `fresh` and the hold key builds and holds a fully
+  embedded generation while the previous release serves, and the operator switches to it
+  with the same ingest without the hold key before this release's deploy.

@@ -2516,10 +2516,68 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   gives the counts, which B's publication receipt keeps (`generations.sh list --format json`
   shows them as `dense_reuse`). The conditions, reasons and residual risk are in
   [dense reuse](ingest.md#dense-reuse) and
-  [ADR-0023](adr/0023-dense-reuse-across-rules-change.md). To go back, set the key to
-  `fresh`: a build in progress then embeds every document at its next run; a published
-  generation built with reuse is replaced by another `INGEST_REINGEST=true` build with
-  `fresh`, or by the rollback to A's retained generation below.
+  [ADR-0023](adr/0023-dense-reuse-across-rules-change.md). Setting the key back to `fresh`
+  makes a build in progress embed every document at its next run; it does not touch a
+  generation already published.
+  <a id="distrusted-reuse-build"></a>**If you distrust a published generation built with
+  reuse** (its receipt has `dense_reuse`), replace it with a fully embedded one, either in
+  place (B serves during the rebuild) or after going back (A serves). Both ways need room
+  for a third generation: from the clone to the switch Qdrant holds A, B and the new one,
+  and at every step before the switch `generations.sh list` (keep 1) shows A and B protected
+  (`LIVE` or `KEEP_N`), which `generations.sh dispose` refuses (`E_NOT_DISPOSABLE`), so
+  neither can be disposed of first. Check the vector store's free memory and disk
+  for one more generation before starting. After the switch, `generations.sh list` shows B
+  `RETAINED` protected `KEEP_N` and A `disposable`.
+
+  In place; B's reuse-built generation keeps serving until the fully embedded one switches:
+  1. Run one ordinary ingest of B, with `INGEST_REINGEST` removed from airgap.env:
+     `sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=<pvc>`. The Job logs
+     `forced_record_cleared` and `publish` `already_live` and embeds nothing. This ends
+     the `--reingest` request of B's build, which is otherwise spent ("`--reingest` asks
+     once", [ingest](ingest.md#what-a-publish-run-builds)): `--reingest` right after B's
+     build logs only `reingest_already_published`, embeds nothing, and B stays.
+     `INGEST_DENSE_REUSE` left at `reuse` for this run is harmless: an ordinary run never
+     takes a stored vector.
+  2. Set `INGEST_REINGEST=true` and `INGEST_DENSE_REUSE=fresh` (or remove the key; it must
+     not be `reuse` for this run) and run `airgap:ingest` again. The Job clones B into a new
+     generation named as B's with `_1` added (`publish_stage` `mode: cloned`), re-embeds
+     every document (`done` with every chunk upserted and `carried: 0`; no `dense_reuse`
+     line) and switches (`publish` with `previous` B). `generations.sh list --format json`
+     shows the live generation with no `dense_reuse` key, and B retained with its object.
+  3. Remove `INGEST_REINGEST`: the next ordinary ingest logs `forced_record_cleared` and
+     embeds nothing.
+
+  After going back; A serves throughout the rebuild, and the rebuild is held until you
+  switch:
+  1. Check with `sh scripts/airgap/generations.sh list` that A's build is listed
+     `RETAINED` (protected `KEEP_N` while it is the newest superseded build), then go back
+     to A with [going back](#going-back) below, A's deploy included; the re-point prints
+     `STATE re-pointed: alias mainframe_manuals -> <A's generation> (was <B's generation>,
+     kept)`. B's `airgap:pipeline` and `airgap:deploy` then stop at the forward refusal
+     (`E_RULES_CHANGED`) and build nothing.
+  2. In B's workspace set `INGEST_REINGEST=true`, `INGEST_DENSE_REUSE=fresh` (or remove the
+     key) and `INGEST_HOLD_BEFORE_SWITCH=true`, and run `airgap:ingest`. The Job clones into
+     B's name with `_1` added (`publish_stage` `mode: cloned`), re-embeds every document
+     (`done` with every chunk upserted and `carried: 0`), seals it and logs `publish_held`;
+     the alias stays on A and the list shows the new generation `SEALED`. The refusal you
+     read in step 1 says an ingest with `INGEST_REINGEST` while B is not live re-embeds the
+     whole corpus into a third generation: here that third, fully embedded generation is
+     exactly what is wanted, which is why this one path keeps the key.
+  3. Switch: remove `INGEST_HOLD_BEFORE_SWITCH` (keep `INGEST_REINGEST=true` and `fresh`)
+     and run `airgap:ingest` again. It embeds nothing and switches to the sealed generation
+     (`publish` with `previous` A and `staging_mode: sealed`).
+  4. Run `airgap:deploy` from B's workspace.
+  5. Remove `INGEST_REINGEST`: the next ordinary ingest logs `forced_record_cleared` and
+     `publish` `already_live` and embeds nothing; the live receipt has no `dense_reuse`.
+
+  On this path, from the held state, the short step (`airgap:pipeline` without the hold
+  key) and `airgap:deploy` refuse (`E_RULES_CHANGED`) and change nothing, and a re-point
+  to the held generation is refused (`E_REPOINT_NOT_PUBLISHED`) with a message that points
+  to the ingest without the hold key, which is step 3. The refusal's advice to point the
+  alias forward to B is not followed here, because B is the reuse-built generation this
+  path keeps from serving. Keep the hold key in step 2: without it the same run switches
+  the alias to the new generation (`publish` with `previous` A) while A's release is still
+  deployed.
 - **Change nothing under the corpus between the steps.** The build records the
   corpus it was built from; a changed corpus is refused by the short step
   ("publish state records staging … for different inputs") with the alias
@@ -2631,7 +2689,7 @@ Both forms:
   refuses while A is the newest superseded build (`KEEP_N`, also with
   `--allow-below-keep`): they stay until A is no longer kept, so size the
   snapshot volume for them.
-- **Going back** (the pipeline prints this line with A's generation): with no
+- <a id="going-back"></a>**Going back** (the pipeline prints this line with A's generation): with no
   ingest Job running, from B's workspace,
   `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <A's generation>`
   (one atomic alias call, only to a generation that served under the alias:
@@ -2647,7 +2705,7 @@ Both forms:
   ordinary ingest refuses (`fails verification … operator intervention
   required`) and changes nothing, because the inventory on `ingest-work`
   holds B's records: add documents again after re-upgrading.
-- **Retrying the upgrade after going back:** B's generation is kept, so point
+- <a id="retrying-after-going-back"></a>**Retrying the upgrade after going back:** B's generation is kept, so point
   the alias forward again, with nothing embedded:
   `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <B's generation>`,
   then `airgap:deploy` from B's workspace; B's next ordinary ingest embeds only
