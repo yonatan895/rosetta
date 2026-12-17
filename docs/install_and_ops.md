@@ -2522,8 +2522,11 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   as built when the hold key is removed, whatever the key says. To drop a held reuse build,
   abandon it: remove the publish-state file `publish-<alias>.json` on `ingest-work` (the
   abandon step under "Change nothing under the corpus between the steps" below), which
-  removes the record of the held build; its sealed generation stays in Qdrant as a retained
-  generation. Then run the `INGEST_REINGEST=true` build again with `fresh`: it embeds every
+  removes the record of the held build; the abandoned build stays in Qdrant, which
+  `generations.sh list` shows as `SEALED` (`NOT_RETAINED`) and `generations.sh dispose` refuses
+  (`E_NOT_DISPOSABLE`), and it holds a full collection's storage until it and its
+  `__completions` companion are deleted directly in Qdrant with the writer credentials. Then
+  run the `INGEST_REINGEST=true` build again with `fresh`: it embeds every
   document. The key does not touch a generation already published.
   <a id="distrusted-reuse-build"></a>**If you distrust a published generation built with
   reuse** (its receipt has `dense_reuse`), replace it with a fully embedded one, either in
@@ -2596,9 +2599,12 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   corpus it was built from; a changed corpus is refused by the short step
   ("publish state records staging … for different inputs") with the alias
   untouched. Put the same files back and run the short step, or start a new
-  build: removing the state file on `ingest-work` abandons the held build, whose
-  sealed generation then stays in Qdrant as a retained generation until it is
-  disposed of ([retained generations](deploy.md#generations-job)).
+  build: removing the state file on `ingest-work` abandons the held build. The
+  abandoned build stays in Qdrant: `generations.sh list` shows it as `SEALED`
+  (`NOT_RETAINED`), `generations.sh dispose` refuses it (`E_NOT_DISPOSABLE`), no
+  command of this release removes it, and it holds a full collection's storage until
+  it and its `__completions` companion are deleted directly in Qdrant with the writer
+  credentials.
 - **A during the hold:** query A and restart A's agent as usual. Do not add,
   retire or re-embed documents with A: its ingest refuses (`publish state
   records staging … for different inputs`), because B's build writes its

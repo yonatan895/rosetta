@@ -1564,8 +1564,11 @@ refusal is gone.
   embeds every document at its next run. A build already sealed and held keeps the vectors it
   was built with and switches as built when the hold key is removed, whatever the key says;
   to drop it, abandon it by removing the publish-state file on `ingest-work`
-  ([abandon step](install_and_ops.md#upgrade-across-a-rules-change); its sealed generation
-  stays retained), then run the `INGEST_REINGEST=true` build again with `fresh`, which
+  ([abandon step](install_and_ops.md#upgrade-across-a-rules-change); the abandoned build stays
+  in Qdrant, which `generations.sh list` shows as `SEALED` (`NOT_RETAINED`) and
+  `generations.sh dispose` refuses (`E_NOT_DISPOSABLE`), and it holds a full collection's
+  storage until it and its `__completions` companion are deleted directly in Qdrant with the
+  writer credentials), then run the `INGEST_REINGEST=true` build again with `fresh`, which
   embeds every document. A published generation is not touched. To replace a
   published reuse-built generation, follow
   [a distrusted reuse build](install_and_ops.md#distrusted-reuse-build); it costs one full

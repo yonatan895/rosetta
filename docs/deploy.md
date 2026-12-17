@@ -1315,7 +1315,10 @@ cannot schedule on one node — proven).
   sealed and held keeps the vectors it was built with and switches as built when the hold key
   is removed, whatever the key says. To drop such a build, abandon it by removing the
   publish-state file on `ingest-work` ([install and ops](install_and_ops.md#upgrade-across-a-rules-change);
-  its sealed generation stays retained), then run the `--reingest` build again with `fresh`,
+  the abandoned build stays in Qdrant, which `generations.sh list` shows as `SEALED`
+  (`NOT_RETAINED`) and `generations.sh dispose` refuses (`E_NOT_DISPOSABLE`), and it holds a
+  full collection's storage until it and its `__completions` companion are deleted directly in
+  Qdrant with the writer credentials), then run the `--reingest` build again with `fresh`,
   which embeds every document.
 - <a id="page-workers"></a>Page workers (site tunables `INGEST_SEAL_READERS` and
   `INGEST_COPY_STREAMS`, ingest Job, class operational, integers 1–16, default 1). At 1
