@@ -5765,6 +5765,46 @@ def test_an_interrupted_copy_the_rerun_cannot_prove_is_left_and_the_run_goes_on_
         assert [(line["result"], line["reason"]) for line in lines] == [("kept", expected_reason)]
 
 
+
+@pytest.mark.parametrize("case", ["alias_moved", "manual_cleanup"])
+def test_after_an_interrupted_copy_a_moved_alias_still_refuses_and_the_manual_cleanup_still_carries(
+        tmp_path, monkeypatch, case):
+    """A hand re-point of the serving alias between the crash and the rerun is refused before
+    any write, as before (the recorded build's predecessor no longer serves). Deleting the
+    unfinished generation, its control collection and the publish state file, the manual steps
+    of earlier releases, still lets the next run copy afresh and carry."""
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_d", DOC_D)
+    with monkeypatch.context() as patched:
+        _crash_in_copy(patched, fake, kind="data")
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress)
+    staging = next(n for n in fake.collections if _staging_data(fake, n))
+    parsed = _capture_parses(monkeypatch)
+    if case == "alias_moved":
+        fake.aliases[ALIAS] = gen1
+        stored = {name: [p.model_dump() for p in points] for name, points in fake.collections.items()}
+        with pytest.raises(RuntimeError, match="live target no longer matches the recorded build predecessor"):
+            _run_main(monkeypatch, corpus, progress)
+        assert parsed == [] and fake.aliases[ALIAS] == gen1
+        assert {name: [p.model_dump() for p in points] for name, points in fake.collections.items()} == stored
+        return
+    for name in (staging, staging + "__completions"):
+        fake.collections.pop(name, None)
+    publish_state_path(progress, ALIAS).unlink()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 not in (gen1, gen2) and parsed == ["doc_d"]
+    for doc in (DOC_A, DOC_B, DOC_C):
+        _assert_carried(fake, gen3, doc, gen2)
+
+
 def test_sidecar_without_forced_flag_never_carries(tmp_path, monkeypatch):
     """A recorded build from an older release has no `forced` field: it reads
     as forced, so its retry embeds every document."""
