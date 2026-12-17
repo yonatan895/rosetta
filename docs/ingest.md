@@ -771,7 +771,17 @@ for citations and filters.
   `/* rexx` header, unbalanced `/*` vs `*/`, or a keyword
   fallback — ≥2 line-initial REXX keywords plus an assignment or `;`, so
   balanced samples without headers still detect while "Do not"/"If" prose
-  without code signals stays prose; console via indent;
+  without code signals stays prose. The two headerless triggers (an
+  unbalanced `/*`, the keyword fallback) are vetoed for a paragraph that
+  reads as prose (`_reads_as_prose`): with closed comments, a comment
+  opened at a line start, any other `/*` and same-line literals removed, it
+  has a sentence break, at least 85% letters and blanks, no assignment line
+  and no mid-line statement `;`. The veto is off when two or more lines read
+  as code in any language (braces, a comment delimiter at a line edge, a
+  CLIST `&VAR`, a `//` card, `||`, `==`, `¬=`, or a line of six words or
+  fewer ending in `;`), so code inside prose stays line-atomic; a `/* REXX`
+  header is never vetoed. A vetoed paragraph moves whole, or is cut at line
+  ends when oversize, and takes a word-start overlap. Console via indent;
   precedence JCL > REXX > console; empty input yields no region.
 - JCL splitting: `//`-cards open a statement, deeply-indented `//` lines
   continue it; a bare `//` rejoins the next line when that line contains `=`

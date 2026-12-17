@@ -80,6 +80,23 @@ _REXX_KEYWORD_RE = re.compile(
     re.IGNORECASE,
 )
 _REXX_ASSIGN_RE = re.compile(r"^\s*[A-Za-z_][\w.]*\s*=[^=]")
+# The prose veto on the two headerless REXX triggers (_reads_as_prose). Manual prose opens lines
+# with "Do not", "Call", "Return" and ends clauses with ";", and mentions "/*" in sentences.
+_REXX_VETO_KEYWORDS = (
+    r"(?:say|do|end|parse|pull|push|queue|exit|return|address|trace|signal|call|select|when"
+    r"|otherwise|nop|drop|interpret|if|then|else|iterate|leave|arg)"
+)
+# A ";" mid-line before a keyword or an assignment is a statement break, not a clause break.
+_REXX_MID_SEMICOLON_RE = re.compile(r";[ \t]*(?:" + _REXX_VETO_KEYWORDS + r"\b|[A-Za-z_][\w.]*[ \t]*=[^=])", re.IGNORECASE)
+_SAME_LINE_LITERAL_RE = re.compile(r"'(?:[^'\n]|'')*'|\"(?:[^\"\n]|\"\")*\"")
+# A comment opened at a line start and never closed runs to the end of the paragraph.
+_OPEN_COMMENT_LINE_RE = re.compile(r"^[ \t]*/\*.*\Z", re.DOTALL | re.MULTILINE)
+# Two lower-case letters suffice: a longer run before the stop matches exactly when its last two
+# do, and a fixed count cannot backtrack over a long lower-case run.
+_SENTENCE_BREAK_RE = re.compile(r"[a-z]{2}[.?!:]\s+[A-Z][a-z]")
+# A line that reads as code in any language: braces, a comment delimiter at a line edge, a CLIST
+# variable, a JCL card, concatenation or a comparison operator (or a short line ending in ";").
+_CODE_LINE_RE = re.compile(r"[{}]|^\s*/\*|\*/\s*$|&[A-Za-z]|^\s*//|\|\||¬=|==")
 # A SYSIN-adjacency chain breaks at sentence punctuation (issue #216):
 # data records do not end lines with `.`/`?`/`!`/`:`; prose explanations
 # do. A missed break only makes prose line-atomic (text preserved); a
@@ -132,8 +149,10 @@ def detect_code_region(text: str) -> str | None:
     "console", or None (prose path). Precedence is JCL, then REXX, then
     console: a `//*` JCL comment line also carries `/*`, so JCL must win.
     REXX needs its header or a line-unbalanced `/*` (a real block comment);
-    prose merely mentioning a complete `/*...*/` pair stays prose. Console
-    is sustained indentation without stronger markers."""
+    prose merely mentioning a complete `/*...*/` pair stays prose, and the
+    two headerless triggers are vetoed for a paragraph that reads as prose
+    (`_reads_as_prose`). Console is sustained indentation without stronger
+    markers."""
     lines = _nonblank_lines(text)
     if not lines:
         return None
@@ -147,18 +166,57 @@ def detect_code_region(text: str) -> str | None:
     # only consequence is line-wise (never mid-word) overflow splits.
     if any(_JCL_DD_DATA_RE.match(line) for line in stripped):
         return "jcl"
-    if _REXX_HEADER_RE.search(text) or any(
-        line.count("/*") > line.count("*/") for line in lines
-    ):
+    if _REXX_HEADER_RE.search(text):
+        return "rexx"
+    if any(line.count("/*") > line.count("*/") for line in lines) and not _reads_as_prose(text):
         return "rexx"
     keyword_lines = sum(1 for line in lines if _REXX_KEYWORD_RE.match(line))
-    if keyword_lines >= 2 and (
-        any(_REXX_ASSIGN_RE.match(line) for line in lines) or ";" in text
+    if (
+        keyword_lines >= 2
+        and (any(_REXX_ASSIGN_RE.match(line) for line in lines) or ";" in text)
+        and not _reads_as_prose(text)
     ):
         return "rexx"
     if sum(1 for line in lines if line[:1].isspace()) / len(lines) >= 0.6:
         return "console"
     return None
+
+
+def _without_closed_comments(text: str) -> str:
+    """`text` with each closed `/* ... */` comment replaced by a blank, in one pass: an opener is
+    closed by the nearest `*/` after it, and once an opener has no `*/` after it, no later one
+    has. (A lazy comment regex rescans to the end for every unclosed opener.)"""
+    parts: list[str] = []
+    done = 0
+    while (start := text.find("/*", done)) >= 0 and (end := text.find("*/", start + 2)) >= 0:
+        parts += (text[done:start], " ")
+        done = end + 2
+    parts.append(text[done:])
+    return "".join(parts)
+
+
+def _reads_as_prose(text: str) -> bool:
+    """The veto on the two headerless REXX triggers (an unbalanced `/*`, two keyword-led lines
+    with an assignment or a `;`): with closed comments, a comment opened at a line start, any
+    other `/*` and same-line literals removed, the paragraph has a sentence break, at least 85%
+    letters and blanks, no assignment line and no mid-line statement `;`. Off when two or more
+    lines read as code in any language (`_CODE_LINE_RE`), so code inside prose keeps its
+    line-atomic packing. A `/* REXX` header is never vetoed."""
+    lines = _nonblank_lines(_SAME_LINE_LITERAL_RE.sub(" ", text))
+    code_lines = sum(
+        1 for line in lines if _CODE_LINE_RE.search(line) or (line.rstrip().endswith(";") and len(line.split()) <= 6)
+    )
+    if code_lines >= 2:
+        return False
+    rest = _OPEN_COMMENT_LINE_RE.sub(" ", _without_closed_comments(text)).replace("/*", " ")
+    rest = _SAME_LINE_LITERAL_RE.sub(" ", rest)
+    flat = rest.replace("\n", " ")
+    if not flat.strip():
+        return False
+    letters = sum(1 for ch in flat if ch.isalpha() or ch == " ") / len(flat)
+    if any(_REXX_ASSIGN_RE.match(line) for line in _nonblank_lines(rest)) or _REXX_MID_SEMICOLON_RE.search(rest):
+        return False
+    return bool(_SENTENCE_BREAK_RE.search(flat)) and letters >= 0.85
 
 
 def _is_dd_data_para(text: str) -> bool:

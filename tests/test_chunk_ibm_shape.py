@@ -630,6 +630,63 @@ def test_a_rexx_string_literal_ends_at_its_line_end():
     assert _split_rexx_statements(text) == ["/* REXX */", "say 'the job ended", "x = 1", "y = x + 1"]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "Do not restart the system before the dump is taken; the operator\n"
+            "Call the support center when the message repeats. Return the\n"
+            "form to the owner after the review.",
+            None, id="prose-led-by-keywords-with-a-clause-semicolon",
+        ),
+        pytest.param(
+            "Code /* in columns 1 and 2 to end the in-stream data. The reader\nstops there and the job goes on.",
+            None, id="prose-mentioning-a-comment-opener",
+        ),
+        pytest.param("do while more\n  call next\nend;", "rexx", id="code-without-a-sentence-break"),
+        pytest.param(
+            "Do the step below when the value is set; it stops otherwise. The code reads:\n"
+            "call setup(x);\nif (x == 1) {\n}",
+            "rexx", id="code-lines-inside-prose-keep-the-trigger",
+        ),
+        pytest.param("/* REXX */\nSay the word. Then exit the dialog now.", "rexx", id="header-never-vetoed"),
+        pytest.param(
+            "Call the desk. Then wait for the clerk now.\nReturn the form. Then exit the dialog.\ncount = count + 1",
+            "rexx", id="prose-with-an-assignment-line",
+        ),
+    ],
+)
+def test_a_paragraph_that_reads_as_prose_is_not_rexx_by_a_headerless_trigger(text, expected):
+    """Manual prose opens lines with "Do not", "Call", "Return", ends clauses with ";" and
+    mentions "/*": the two headerless REXX triggers no longer make it REXX when it reads as prose
+    (a sentence break, mostly letters, no assignment, no statement ";"), unless two or more of its
+    lines read as code; a /* REXX header always counts."""
+    from rosetta.ingest.chunk import detect_code_region
+
+    assert detect_code_region(text) == expected
+
+
+def test_the_prose_veto_removes_comments_in_one_pass_however_many_openers_are_unclosed():
+    """Closed comments are removed by one scan of the paragraph: 1,000 unclosed `/*` openers take
+    as many substring searches as 10 (a lazy comment regex rescans to the end for each)."""
+    from rosetta.ingest.chunk import detect_code_region
+
+    class Counted(str):
+        finds = 0
+
+        def find(self, *args):
+            Counted.finds += 1
+            return super().find(*args)
+
+    searches = []
+    for openers in (10, 1000):
+        Counted.finds = 0
+        text = Counted("\n".join("Do not restart the system before the dump /* the operator waits" for _ in range(openers)))
+        assert detect_code_region(text) == "rexx"
+        searches.append(Counted.finds)
+    assert 0 < searches[0] == searches[1]
+
+
 def test_rexx_fixture_statements_never_split(rexx_pdf):
     from scripts.make_synthetic_pdf import REXX_LINES
 
