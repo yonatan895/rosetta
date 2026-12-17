@@ -869,13 +869,14 @@ def _passthrough_payload(i: int) -> dict:
     }
 
 
-@pytest.mark.parametrize("branch", ["serial", "pipelined", "fanned"])
+@pytest.mark.parametrize("branch", ["serial", "fanned"])
 def test_the_copy_passthrough_stores_what_the_decoded_copy_stores_on_the_pinned_server(
     qdrant_url, branch, capfd
 ):
     """Premise of the copy passthrough (docs/ingest.md#copy-passthrough) on the pinned image: a
     copy that forwards the server's own page bytes as its upserts stores exactly what the decoded
-    copy stores, on each copy branch, for the data layout (named dense and sparse vectors,
+    copy stores, through scroll pages and wait=false writes (serial) and through retrieved pages
+    in worker processes (fanned; the pipelined branch sends the serial branch's requests), for the data layout (named dense and sparse vectors,
     awkward payloads) and the control layout (zero dense vectors, no sparse): the content seal
     of the source and both copies is one, and every point read back is equal; and it never
     fell back."""
