@@ -641,6 +641,33 @@ def delete_carried_completions(client: QdrantPoints, settings: Settings) -> int:
     return len(ids)
 
 
+def delete_bound_completions(client: QdrantPoints, settings: Settings) -> int:
+    """Remove every document marker bound to this staging, carried or written; returns the
+    count. A revoked dense reuse (docs/ingest.md#dense-reuse) re-embeds every document, so no
+    attempt may skip over one an earlier attempt completed. The manifest, the receipt and
+    markers bound to another generation stay."""
+    name = completion_collection_name(settings)
+    if not client.collection_exists(name):
+        return 0
+    points = scroll_all_points(
+        client,
+        name,
+        scroll_filter=None,
+        with_payload=["doc_id", "target_collection", "record_type"],
+        page_size=settings.ingest_scan_page_size,
+    )
+    ids: list[int | str | uuid.UUID] = [
+        p.id
+        for p in points
+        if (p.payload or {}).get("doc_id")
+        and "record_type" not in (p.payload or {})
+        and (p.payload or {}).get("target_collection") == settings.qdrant_collection
+    ]
+    if ids:
+        client.delete(name, points_selector=models.PointIdsList(points=ids), wait=True)
+    return len(ids)
+
+
 def delete_superseded_completions(
     client: QdrantPoints, settings: Settings, doc_id: str, source_rev: str, keep_id: str
 ) -> None:
