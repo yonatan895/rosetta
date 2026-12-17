@@ -175,6 +175,11 @@ def test_a_tool_turn_records_every_call_once_in_order_with_no_text(recorded):
     calls = [s for s in spans if s.name in ("model.call", "tool.call")]
     assert len(calls) == len(line["calls"]) and all(under_root(s) for s in calls)
     assert root.attributes["rag.turn_model_calls"] == 8 and root.attributes["rag.turn_stop"] == "model_done"
+    # The wall time is the request's own: the root span runs inside it, from just after the
+    # request id is bound to just after the line is written.
+    root_ms = (root.end_time - root.start_time) / 1e6
+    assert root_ms - 2 <= totals["wall_ms"] <= root_ms + 50
+    assert all("prompt_tokens" not in c for c in line["calls"] if c.get("kind") == "tool_planning")
     # The record's own surfaces: every line, every attribute of the call spans and the turn
     # span's rag.turn_* totals (an upstream finish string the answer span already carries as it
     # came is outside the record).
@@ -285,8 +290,11 @@ def test_a_turn_ending_early_records_each_call_with_the_class_it_ended_in(record
     assert (second["stop"], second["totals"]["outcome"]) == ("stage_budget", "ok")
 
 
-def test_a_fault_inside_the_record_leaves_the_turn_as_it_was(recorded, monkeypatch):
-    """Every call span failing to start: the turn's answer, stop and steps are those of the same
+@pytest.mark.parametrize("at", ["start_span", "_span_attributes", "observation_outcome",
+                                "finish_class", "totals"])
+def test_a_fault_inside_the_record_leaves_the_turn_as_it_was(recorded, monkeypatch, at):
+    """A fault where a call opens, where it closes, where a source call or a model reply is
+    read, or where the turn is summed: the turn's answer, stop and steps are those of the same
     turn recorded, and the fault is one fixed line for the turn."""
     handler, _, _ = recorded
     row = _marked_row()
@@ -299,7 +307,7 @@ def test_a_fault_inside_the_record_leaves_the_turn_as_it_was(recorded, monkeypat
         def fails(*args, **kwargs):
             raise RuntimeError(f"{MARK} span")
 
-        monkeypatch.setattr(turn_record, "start_span", fails)
+        monkeypatch.setattr(turn_record, at, fails)
         turns.append(tq.ask(agent, row))
     def seen(turn: tq.Turn) -> tuple:   # the reads' acquisition times are the clock's
         return turn.status, re.sub(r"acquired_at \S+", "", turn.text), turn.summary

@@ -168,10 +168,13 @@ class TurnRecord:
             entry.fields.update({k: v for k, v in fields.items() if v is not None})
         span = entry.span
         if span is not None:
-            span.set_attributes(_span_attributes(entry.fields, t1 - entry.t0))
-            if entry.fields.get("outcome") not in ("ok", "empty"):
-                span.set_status(trace.Status(trace.StatusCode.ERROR, str(entry.fields.get("outcome"))))
-            span.end()
+            try:
+                span.set_attributes(_span_attributes(entry.fields, t1 - entry.t0))
+                if entry.fields.get("outcome") not in ("ok", "empty"):
+                    span.set_status(trace.Status(trace.StatusCode.ERROR,
+                                                 str(entry.fields.get("outcome"))))
+            finally:
+                span.end()
 
 
 def current() -> TurnRecord | None:
@@ -276,13 +279,14 @@ class ModelCall:
             ttft = _count(ttft_ms)
             if ttft is not None:
                 ttft = max(0, ttft - int((self.attempt_t0 - self.first_t0) * 1000))
-            self.record.close(
-                self.entry, outcome="ok", finish=finish_class(finish),
-                prompt_tokens=_count(getattr(usage, "prompt_tokens", None)),
-                completion_tokens=_count(getattr(usage, "completion_tokens", None)),
-                reasoning_tokens=_count(getattr(usage, "reasoning_tokens", None)),
-                ttft_ms=ttft,
-            )
+            tokens = {key: _count(getattr(usage, key, None))
+                      for key in ("prompt_tokens", "completion_tokens", "reasoning_tokens")}
+            if not tokens["prompt_tokens"]:
+                # A served call always has a prompt: zero is usage the endpoint did not report
+                # (the client fills it with zeros), so the call has no token fields.
+                tokens = {}
+            self.record.close(self.entry, outcome="ok", finish=finish_class(finish),
+                              ttft_ms=ttft, **tokens)
         except Exception as exc:  # noqa: BLE001
             _fault(self.record, exc)
 

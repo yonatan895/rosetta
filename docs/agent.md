@@ -1862,8 +1862,8 @@ bound, so concurrent turns never share one.
 ```json
 {"request_id": "…", "action": "turn_calls", "calls": [
   {"at_ms": 2, "ms": 0, "type": "model", "kind": "tool_planning", "attempt": 1, "stream": false,
-   "cap": null, "effort": "low", "outcome": "ok", "finish": "stop", "prompt_tokens": 0,
-   "completion_tokens": 0, "reasoning_tokens": 0},
+   "cap": 512, "effort": "low", "outcome": "ok", "finish": "stop", "prompt_tokens": 1830,
+   "completion_tokens": 41, "reasoning_tokens": 0},
   {"at_ms": 2, "ms": 2, "type": "tool", "tool": "dataset_read", "step": 1, "outcome": "ok",
    "items": 1, "chars": 22, "bytes": 22, "kept_chars": 22}],
  "totals": {"wall_ms": 18, "model_ms": 0, "tool_ms": 8, "unattributed_ms": 10, "model_calls": 8,
@@ -1879,7 +1879,7 @@ bound, so concurrent turns never share one.
   `condense`, `image_read`, `state_of_play`, `prompt_count` (a remote `/tokenize` or a
   one-token usage count), else `other`. The call site names the kind; `cap` and `effort` are
   what the model adapter forwarded (`cap` is null for a client that takes none). Tokens are
-  the endpoint's usage; `finish` is a closed word (`stop`, `length`, `content_filter`,
+  the endpoint's usage, absent when it reported none (a zero prompt count); `finish` is a closed word (`stop`, `length`, `content_filter`,
   `tool_calls`, else `other`), never the upstream string.
 - `tool`: `retrieval` (each first-retrieval leg, with `legs`: its stage milliseconds),
   `identifier_lookups`, `neighbour_expansion`, `read_whole`, `manuals_search` (model-written or
