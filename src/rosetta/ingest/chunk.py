@@ -232,7 +232,8 @@ def _cap_entry(entry: str) -> list[str]:
     it. Emitted whole, a dump-listing "entry" reached 5,813 chars / 4,081
     tokens and overflowed the 4096-token embed window. The first piece
     keeps the code line with the lines after it, so the entry is still
-    detected there; a single line over the cap stays whole.
+    detected there; a single line over the cap stays one piece here and is cut by `_cut_line`
+    when blocks are built.
     """
     if len(entry) <= SECTION_MAX_CHARS:
         return [entry]
@@ -871,15 +872,44 @@ def _line_spans(piece: str) -> tuple[UnitSpan, ...]:
     return tuple(spans)
 
 
+# Where a line longer than the cap may be cut when no blank is near: after one of these.
+_LINE_CUT_DELIMITERS = ",;)(=|"
+
+
+def _cut_line(line: str) -> list[str]:
+    """A line longer than SECTION_MAX_CHARS in pieces of at most SECTION_MAX_CHARS, in order and
+    together the line: each cut at the end of the last run of blanks in the second half of the
+    window, else after the last of `_LINE_CUT_DELIMITERS` there (a JCL operand, a REXX clause, a
+    bar cell), else at the cap (a run with neither, such as a hex string)."""
+    pieces: list[str] = []
+    start = 0
+    while len(line) - start > SECTION_MAX_CHARS:
+        low, high = start + SECTION_MAX_CHARS // 2, start + SECTION_MAX_CHARS
+        window = line[low:high]
+        blank = None
+        for blank in _WHITESPACE_RE.finditer(window):
+            pass
+        if blank is not None:
+            cut = low + blank.end()
+        else:
+            delimiter = max(window.rfind(d) for d in _LINE_CUT_DELIMITERS)
+            cut = low + delimiter + 1 if delimiter >= 0 else high
+        pieces.append(line[start:cut])
+        start = cut
+    pieces.append(line[start:])
+    return pieces
+
+
 def _cut_atomic(text: str, carry_first: bool) -> list[tuple[str, tuple[UnitSpan, ...]]]:
     """Pieces of an atomic item longer than SECTION_MAX_CHARS, each at most SECTION_MAX_CHARS,
     cut between lines and never inside one: a JCL statement at card ends, a REXX statement at
     line ends. With `carry_first` (a JCL statement) each piece after the first opens with a copy
     of the statement's first card, which names the statement (`//STEPLIB DD`, `//STEP01
     EXEC`), when that card is at most a quarter of the cap and fits beside the piece's first
-    line; the copy is the only text a piece repeats. A line longer than the cap is a piece of its
-    own. Every piece stores one atomic span per line, the carried card first; past
-    _MAX_STORED_SPANS packing redetects instead (`_stored_spans`)."""
+    line; the copy is the only text a piece repeats. Every piece stores one atomic span per line,
+    the carried card first; past _MAX_STORED_SPANS packing redetects instead (`_stored_spans`).
+    A line longer than the cap is cut by `_cut_line` into pieces of its own, which store no spans:
+    like an oversize prose slice, a piece of a line is no whole unit."""
     lines = text.split("\n")
     head = lines[0]
     carry = carry_first and len(head) <= SECTION_MAX_CHARS // 4
@@ -897,7 +927,7 @@ def _cut_atomic(text: str, carry_first: bool) -> list[tuple[str, tuple[UnitSpan,
     for n, line in enumerate(lines):
         if len(line) > SECTION_MAX_CHARS:
             flush()
-            pieces.append((line, _line_spans(line)))
+            pieces.extend((piece, ()) for piece in _cut_line(line))
             continue
         if current and size + 1 + len(line) > SECTION_MAX_CHARS:
             flush()
@@ -1003,23 +1033,24 @@ def _build_blocks(
                 span = _block_span(current)
                 blocks.append((span[0], span[1], joined, _item_spans(current, offsets)))
                 current, current_ix, current_len = [], [], 0
-            if atomic and index not in row_items and "\n" in text:
-                # A statement longer than the section cap is cut between its lines, never inside
-                # one (_cut_atomic); the overlap chain restarts after it rather than seeding from
-                # a piece.
+            if atomic and index not in row_items:
+                # A statement longer than the section cap is cut between its lines, a line longer
+                # than the cap at a blank or a delimiter (_cut_atomic); the overlap chain restarts
+                # after it rather than seeding from a piece.
                 for piece, spans in _cut_atomic(text, index in jcl_items):
                     blocks.append((page_idx, page_idx, piece, spans))
-            elif atomic and index not in row_items:
-                # A single line longer than the section cap is emitted whole.
-                blocks.append((page_idx, page_idx, text, (UnitSpan(0, len(text), UNIT_ATOMIC),)))
             else:
-                # Prose and a table row over the cap are cut by size, as prose always was: a whole
-                # row over the packing cap could never reach an answer. Each piece of a data row
-                # opens with its table's header when the two fit the overlap-seeded bound.
+                # Prose is cut by size every SECTION_MAX_CHARS; a table row over the cap is cut as a
+                # line is (_cut_line): a whole row over the packing cap could never reach an
+                # answer. Each piece of a data row opens with its table's header when the two fit
+                # the overlap-seeded bound.
                 table = table_of.get(index)
                 header = header_of[table] if table is not None and table != index else None
-                for i in range(0, len(text), SECTION_MAX_CHARS):
-                    piece = text[i : i + SECTION_MAX_CHARS]
+                if index in row_items:
+                    parts = _cut_line(text)
+                else:
+                    parts = [text[i : i + SECTION_MAX_CHARS] for i in range(0, len(text), SECTION_MAX_CHARS)]
+                for piece in parts:
                     if header is not None and len(header) + 1 + len(piece) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS:
                         piece = f"{header}\n{piece}"
                     blocks.append((page_idx, page_idx, piece, ()))

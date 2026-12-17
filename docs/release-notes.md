@@ -1544,7 +1544,12 @@ that document's ingest. It is now cut between cards into pieces of at most
 3,500 characters, never inside a card; each piece of a JCL statement after
 the first opens with a copy of the statement's first card, so every piece
 still names its DD or EXEC, and an answer packs whole cards of it
-([ingest](ingest.md#4-chunking-chunkpy)).
+([ingest](ingest.md#4-chunking-chunkpy)). A single line longer than the
+limit (a long PARM card, a REXX literal, a console or SYSIN line, a line of a
+code entry) and a table row longer than it are cut at a blank, else after a
+delimiter, else at the limit. No chunk is now longer than 3,902 characters
+(the limit, the 400-character overlap and a separator), whatever the
+document holds.
 
 **Re-embed.** The extraction rules version changes: the next ingest
 re-embeds every corpus, as the upgrade across a rules change describes

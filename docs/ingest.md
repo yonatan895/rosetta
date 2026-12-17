@@ -171,12 +171,15 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   `heading_path` is capped at `chunk.HEADING_PATH_MAX_CHARS = 512` by
   dropping the outermost ancestors whole, keeping the leaf (a 5,000-char
   bookmark used to store a 5,000-char `heading_path`). Both bounds plus the
-  maximal context prefix fit the embed window (`tests/test_embed_budget.py`):
-  a body is not capped at `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS` (a
-  code line longer than the cap is emitted whole), so the check uses
-  the longest measured real body, 4,594 chars (measured census; the worst
-  real embed input measured 4,678 chars), plus 15%: 200 + 512 + 500 + 5,283
-  plus header is about 6,520 chars, under the 6,809-char budget.
+  maximal context prefix and the body bound bound the embedded string
+  (`tests/test_embed_budget.py`): no body passes
+  `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + 2` = 3,902 chars on any input
+  (§4), so with header labels at the 255-char name bound a dense input is at
+  most 5,885 chars. Under the embedder's byte-level tokenizer (an assumption
+  the test names) that is at most 5,886 tokens for ASCII text, inside an
+  8,192-token window. Text outside ASCII (up to four bytes a character) and
+  the local development profile's 4,096-token window are not covered by
+  that bound.
   A page label is decoded,
   sanitized and collapsed the same way; one longer than
   `PAGE_LABEL_MAX_CHARS = 32` is absent rather than truncated, since a cut
@@ -702,9 +705,12 @@ different revisions do not collide; same-revision writers still need coordinatio
 scheme never changes; the payload `doc_id` stays the printed family key
 for citations and filters.
 
-- Budgets: `SECTION_MAX_CHARS = 3500` with a 400-char overlap. 3500 (not
-  6000) keeps table/code pages inside 4096-token embedders; the worst-case
-  embedded-string budgets are pinned by `tests/test_embed_budget.py`.
+- Budgets: `SECTION_MAX_CHARS = 3500` with a 400-char overlap. No chunk
+  body passes `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + 2` (3,902 chars:
+  an overlap seed, its separator and an item at the cap) on any input; the
+  property test in `tests/test_chunk_ibm_shape.py` holds every emission
+  path to it, and `tests/test_embed_budget.py` bounds the embedded string
+  from it (§2).
 - **Id-stability warning:** the ordinal resets per section and `page_start`
   is a 0-based index, not the printed label. Renaming a heading, reordering
   the TOC, or inserting a section re-IDs every later chunk in that section
@@ -784,9 +790,9 @@ for citations and filters.
   paragraph, except that a code rule never cuts it. Rows are atomic like
   code statements: overflow splits at row boundaries (one line is one row)
   and the overlap backs off to whole rows. A row within `SECTION_MAX_CHARS`
-  is never split; a longer one is cut by size into `SECTION_MAX_CHARS`
-  pieces, in order, as oversize prose is (a whole row over the answer
-  packing cap could never be packed). Known limit: the bar-row rule also
+  is never split; a longer one is cut in order as a long line is (see
+  oversize statements below), since a whole row over the answer packing cap
+  could never be packed. Known limit: the bar-row rule also
   takes bar text that is not a table (long ASCII boxes, in-stream records
   delimited by bars, shell pipelines with a bar at a line's start and
   end), typing it `table` and, for a run of two or more such lines,
@@ -835,7 +841,8 @@ for citations and filters.
   code entry longer than `SECTION_MAX_CHARS` is cut at line boundaries, with
   the code line kept in the first piece: an entry is an explanation, not a
   statement, and emitted whole a dump-listing "entry" overflowed the
-  4096-token embed window. A manual without the label stores no codes, and
+  4096-token embed window. A single line over the cap is cut as any long
+  line is (oversize statements below). A manual without the label stores no codes, and
   those lookups take the NL path. The value is written to
   the point payload on every upsert — indexing the field without writing it
   leaves the index empty and every code query silently falling back.
@@ -852,8 +859,8 @@ for citations and filters.
   legacy path.
 - Overlap: the next chunk restarts from the blind 400-char tail **unless**
   that cut lands inside an atomic (code/table) item — then it backs off to
-  whole trailing items, possibly empty. Oversize prose and oversize table
-  rows are char-sliced every 3500.
+  whole trailing items, possibly empty. Oversize prose is char-sliced every
+  3500.
 - Oversize statements (`_cut_atomic`): a code statement longer than
   `SECTION_MAX_CHARS` is cut between its lines, never inside one (a JCL
   statement at card ends, a REXX statement at line ends), into pieces of at
@@ -864,8 +871,12 @@ for citations and filters.
   fits beside the piece's first line; that copy is the only repeated text.
   Each piece stores one atomic unit span per line over its stripped text, the
   carried card first, so packing keeps whole cards (past
-  `_MAX_STORED_SPANS` it redetects). A single line longer than the cap is
-  emitted whole.
+  `_MAX_STORED_SPANS` it redetects). A line longer than the cap (`_cut_line`:
+  a JCL card, a REXX literal, a console line, a SYSIN record, a code entry's
+  line, alone or inside a statement, and a table row) is cut in the second
+  half of each window, after its last run of blanks there, else after the
+  last of `, ; ) ( = |` there, else at the cap; its pieces are the line in
+  order and store no unit spans (a piece of a line is no whole unit).
 - Paragraphs split on blank lines; empties dropped with page tracking. Each
   block tracks its page span (min/max over composing items) and stores it as
   physical PDF pages `page_start`/`page_end` (0-based, inclusive),

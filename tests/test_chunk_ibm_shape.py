@@ -4,9 +4,16 @@ import re
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from rosetta.ingest.chrome import strip_chrome
-from rosetta.ingest.chunk import make_chunks, outline_sections
+from rosetta.ingest.chunk import (
+    SECTION_MAX_CHARS,
+    SPLIT_OVERLAP_CHARS,
+    make_chunks,
+    outline_sections,
+)
 from rosetta.ingest.ibm_pdf import parse_pdf
 
 
@@ -250,8 +257,8 @@ def test_oversize_atomic_regions_split_between_whole_units():
     for statement in statements:
         assert statement in joined
     giant = "//LONG EXEC PGM=X,PARM='" + "Y" * (SECTION_MAX_CHARS + 500) + "'"
-    [whole] = _chunked_pages(giant)
-    assert whole.text == giant, "an oversize single statement is never sliced"
+    # No blank or delimiter in the second half of the window: cut at the cap.
+    assert [c.text for c in _chunked_pages(giant)] == [giant[:SECTION_MAX_CHARS], giant[SECTION_MAX_CHARS:]]
 
     from rosetta.ingest.chunk import _split_blocks
 
@@ -285,6 +292,26 @@ def test_oversize_atomic_regions_split_between_whole_units():
     assert detect_table_region(jcl) is False
     assert detect_table_region("Plain narrative prose about system parameters.") is False
     assert detect_table_region("") is False
+
+
+_CARD = "//S1 EXEC PGM=X,PARM='"
+
+
+@pytest.mark.parametrize(
+    ("line", "cut"),
+    [
+        pytest.param(_CARD + "A" * (3000 - len(_CARD)) + " " + "B" * 1000 + "'", 3001, id="last-blank"),
+        pytest.param(_CARD + "A" * (3000 - len(_CARD)) + "," + "B" * 1000 + "'", 3001, id="last-delimiter"),
+        pytest.param(_CARD + "A" * (2000 - len(_CARD)) + " " + "B" * 999 + "," + "C" * 1000 + "'", 2001, id="blank-before-delimiter"),
+        pytest.param(_CARD + "A" * (1000 - len(_CARD)) + " " + "B" * 3000 + "'", SECTION_MAX_CHARS, id="blank-in-first-half-only"),
+    ],
+)
+def test_a_line_over_the_size_limit_is_cut_at_its_last_blank_else_delimiter_else_the_limit(line, cut):
+    """A card longer than SECTION_MAX_CHARS is cut in the second half of each window: after its
+    last run of blanks there, else after its last delimiter there, else at the limit; the pieces
+    are the line, in order."""
+    assert len(line) > SECTION_MAX_CHARS
+    assert [c.text for c in _chunked_pages(line)] == [line[:cut], line[cut:]]
 
 
 def _dd_concatenation(cards: int, pad: str = "") -> list[str]:
@@ -332,6 +359,199 @@ def test_a_piece_of_a_cut_statement_packs_whole_cards_under_a_smaller_cap():
     kept = [line.strip() for line in stripped[start:end].split("\n")]
     assert start == 0 and kept[0] == cards[0] and 20 < len(kept) < len(piece.units)
     assert set(kept) <= set(cards)
+
+
+# The body bound: an overlap seed (at most SPLIT_OVERLAP_CHARS), its separator and an item at the
+# cap. No emission path passes it (the property below), so the embed input is bounded by
+# construction (tests/test_embed_budget.py).
+_BODY_BOUND = SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + 2
+
+_WS_RE = re.compile(r"\s+")
+_HEBREW = "אבגדהוזחטיכלמנסעפצקרשת"
+
+
+class _Section:
+    """Generated section text, every word unique, so the stream can be aligned unambiguously."""
+
+    def __init__(self, rnd) -> None:
+        self.rnd = rnd
+        self.n = 0
+
+    def word(self) -> str:
+        self.n += 1
+        k = self.rnd.random()
+        if k < 0.1:
+            return "".join(self.rnd.choice(_HEBREW) for _ in range(3)) + str(self.n)
+        return "".join(self.rnd.choice("abcdefghij") for _ in range(self.rnd.randint(1, 6))) + str(self.n)
+
+    def words(self, k: int) -> str:
+        return " ".join(self.word() for _ in range(k))
+
+    def run(self, n: int, alphabet: str) -> str:
+        """A run of n characters with no blank: an identifier-like token (each position random)."""
+        return "".join(self.rnd.choice(alphabet) for _ in range(n))
+
+    def long_line(self) -> str:
+        n = self.rnd.randint(3_600, 20_000)
+        k = self.rnd.random()
+        if k < 0.3:
+            return self.run(n, "0123456789ABCDEF")  # no blank, no delimiter: cut hard
+        if k < 0.5:
+            return self.run(n, "ABCDEFGH,()=")  # delimiters only
+        return self.words(n // 6)[:n]
+
+    def maybe_long(self, line: str) -> str:
+        return self.long_line() if self.rnd.random() < 0.08 else line
+
+
+def _gen_prose(s):
+    return ["\n".join(s.maybe_long(s.words(s.rnd.randint(3, 14))) for _ in range(s.rnd.randint(1, 90)))]
+
+
+def _gen_one_enormous_line(s):
+    return [s.words(s.rnd.randint(1_000, 6_000))]
+
+
+def _gen_token_60k(s):
+    return [s.run(60_000, "0123456789ABCDEF")]
+
+
+def _gen_jcl(s):
+    cards = [f"//S{s.n}  EXEC PGM=P{s.word()}" + ("," + s.long_line() if s.rnd.random() < 0.05 else "")]
+    for _ in range(s.rnd.randint(1, 500)):
+        k = s.rnd.random()
+        if k < 0.7:
+            cards.append(f"//         DD DISP=SHR,DSN=A.B{s.word()}" + ("," + s.long_line() if s.rnd.random() < 0.02 else ""))
+        elif k < 0.85:
+            cards.append(f"//D{s.word()} DD DSN=X.Y,DISP=SHR")
+        else:
+            cards.append(f"//            PARM{s.word()}='V',")
+    return ["\n".join(cards)]
+
+
+def _gen_only_continuations(s):
+    return ["\n".join(f"//         DD DISP=SHR,DSN=C.{s.word()}" for _ in range(s.rnd.randint(100, 600)))]
+
+
+def _gen_sysin(s):
+    data = "\n".join(s.maybe_long("  " + s.run(s.rnd.randint(5, 70), "ABCD0123")) for _ in range(s.rnd.randint(1, 80)))
+    return [f"//S{s.word()} EXEC PGM=X\n//SYSIN DD *\n  R{s.word()}", data]
+
+
+def _gen_rexx(s):
+    lines = ["/* REXX */"]
+    for _ in range(s.rnd.randint(1, 200)):
+        k = s.rnd.random()
+        if k < 0.7:
+            lines.append(f"x{s.word()} = 1; say '{s.maybe_long(s.word())}'")
+        elif k < 0.85:
+            lines.append(f"call f {s.word()},")
+        else:
+            lines.append("/* " + s.maybe_long(s.word()) + (" */" if s.rnd.random() < 0.7 else ""))
+    return ["\n".join(lines)]
+
+
+def _gen_console(s):
+    return ["\n".join("  " + s.maybe_long(s.words(s.rnd.randint(1, 8))) for _ in range(s.rnd.randint(2, 150)))]
+
+
+def _gen_code_entries(s):
+    out = []
+    for code in s.rnd.sample(["0C4", "0C1", "806", "A78", "U4038"], s.rnd.randint(1, 5)):
+        body = "\n".join(s.maybe_long(s.words(10)) for _ in range(s.rnd.randint(0, 60)))
+        out.append(f"{code}\nExplanation: {s.maybe_long(s.words(12))}\n{body}")
+    return ["\n".join(out)]
+
+
+def _gen_column_table(s):
+    rows = ["Parameter   Default   Meaning"] if s.rnd.random() < 0.7 else []
+    rows += [f"{s.word()}   {s.word()}   " + s.maybe_long(s.word() + "  " + s.word()) for _ in range(s.rnd.randint(2, 150))]
+    return ["\n".join(rows)]
+
+
+def _gen_bar_table(s):
+    rows = ["| Name | Value |", "| --- | --- |"]
+    rows += [f"| {s.word()} | {s.maybe_long(s.word())} |" for _ in range(s.rnd.randint(1, 150))]
+    return ["\n".join(rows)]
+
+
+def _gen_tabs_and_form_feeds(s):
+    return ["\n".join("\t".join(s.words(1) for _ in range(8)) for _ in range(s.rnd.randint(1, 200))),
+            "\f".join(s.words(s.rnd.randint(50, 400)) for _ in range(s.rnd.randint(1, 15)))]
+
+
+def _gen_mixed_prose_jcl(s):
+    return [s.words(8) + "\n" + _gen_jcl(s)[0] + "\n" + s.words(5) + "."]
+
+
+def _gen_no_blank_lines(s):
+    return ["\n".join(s.words(s.rnd.randint(4, 14)) for _ in range(s.rnd.randint(50, 400)))]
+
+
+_SHAPES = [
+    _gen_prose, _gen_one_enormous_line, _gen_token_60k, _gen_jcl, _gen_only_continuations, _gen_sysin,
+    _gen_rexx, _gen_console, _gen_code_entries, _gen_column_table, _gen_bar_table,
+    _gen_tabs_and_form_feeds, _gen_mixed_prose_jcl, _gen_no_blank_lines,
+]
+
+
+def _aligned(source: str, texts: list[str]) -> list[str] | None:
+    """Whitespace-insensitive reading of a section's chunks: each chunk is an optional carried
+    copy of one source line (a table's heading row, a JCL statement's first card), then an
+    overlap (a suffix of what the chunks before it already hold), then the next stretch of the
+    source. Returns the carried lines, or None when the chunks do not give the source back."""
+    S = _WS_RE.sub("", source)
+    lines = {_WS_RE.sub("", ln) for ln in source.split("\n") if ln.strip()}
+    p, carried = 0, []
+    for text in texts:
+        c = _WS_RE.sub("", text)
+        first = _WS_RE.sub("", text.lstrip().split("\n", 1)[0])
+        for j in range(len(c)):
+            if not S.startswith(c[j:], p):
+                continue
+            head = c[:j]
+            if S[:p].endswith(head):
+                break
+            if first in lines and head.startswith(first) and S[:p].endswith(head[len(first):]):
+                carried.append(first)
+                break
+        else:
+            return None
+        p += len(c) - j
+    return carried if p == len(S) else None
+
+
+@settings(max_examples=40, derandomize=True, database=None, deadline=None)
+@given(st.lists(st.sampled_from(_SHAPES), min_size=1, max_size=6), st.integers(0, 2**32 - 1))
+def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(shapes, seed):
+    """Adversarial sections (one enormous line, no blank lines, only continuation cards, a
+    60,000-character token, tabs, form feeds, mixed Hebrew and Latin, table rows, SYSIN data,
+    code entries, REXX, console, mixed prose and JCL): every chunk body is at most _BODY_BOUND,
+    and the chunks give the section's text back. Whitespace rule: compared with every whitespace
+    character removed (paragraphs are stripped and rejoined, a cut keeps its blanks on either
+    side). Overlaps and carried copies are not new text; each carried copy is a heading row of a
+    table or a JCL card."""
+    import random
+
+    from rosetta.ingest.classify import is_bar_row, is_heading_row
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+
+    rnd = random.Random(seed)
+    s = _Section(rnd)
+    paras = [para for shape in shapes for para in shape(s)]
+    pages = ["\n\n".join(paras[i::2]) for i in range(2)] if len(paras) > 1 and rnd.random() < 0.5 else ["\n\n".join(paras)]
+    parsed = ParsedDoc(
+        path=Path("bound.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title="Bound",
+        product="z/OS", version="9.9", vendor="IBM", toc=[[1, "Bound", 1]], page_count=len(pages),
+    )
+    chunks = make_chunks(parsed, pages, [None] * len(pages))
+    assert max(len(c.text) for c in chunks) <= _BODY_BOUND
+    carried = _aligned("\n".join(pages), [c.text for c in chunks])
+    assert carried is not None, "the chunks do not give the section's text back"
+    source_lines = {_WS_RE.sub("", ln): ln for page in pages for ln in page.split("\n")}
+    for line in carried:
+        original = source_lines[line]
+        assert is_bar_row(original) or is_heading_row(original) or original.lstrip().startswith("//")
 
 
 def test_rexx_fixture_statements_never_split(rexx_pdf):
@@ -916,14 +1136,20 @@ def test_a_row_over_the_size_limit_is_split_by_size_and_every_piece_reaches_the_
         taken.append(text[selected[0] : selected[1]])
     for head, rows in ((bar_head, bar), (None, step), (col_head, col)):
         for row in rows:
-            pieces = [row] if len(row) <= SECTION_MAX_CHARS else [
-                row[i : i + SECTION_MAX_CHARS] for i in range(0, len(row), SECTION_MAX_CHARS)
-            ]
-            for piece in pieces:
-                holder = [t for t in taken if piece.strip() in t]  # packing reads stripped text
-                assert holder, f"a piece of {row[:8]!r} is not packable"
-                if head is not None and len(row) > SECTION_MAX_CHARS:
-                    assert any(t.startswith(head + "\n") for t in holder), f"{row[:8]!r} piece lacks its header"
+            key = re.search(r"[bsc]\d+ keeps", row).group()
+            holders = [n for n, c in enumerate(chunks) if key in c.text]
+            if len(row) <= SECTION_MAX_CHARS:
+                assert any(row.strip() in taken[n] for n in holders)  # packing reads stripped text
+                continue
+            pieces = []
+            for n in holders:
+                text = chunks[n].text
+                if head is not None:
+                    assert text.startswith(head + "\n"), f"{row[:8]!r} piece lacks its header"
+                    text = text[len(head) + 1 :]
+                assert taken[n] == chunks[n].text.strip(), f"a piece of {row[:8]!r} is not packed whole"
+                pieces.append(text)
+            assert "".join(pieces) == row and all(len(piece) <= SECTION_MAX_CHARS for piece in pieces)
 
 
 def test_a_piece_of_a_long_row_carries_the_header_only_where_the_two_fit():
@@ -933,12 +1159,17 @@ def test_a_piece_of_a_long_row_carries_the_header_only_where_the_two_fit():
     row = "| R1 | " + "keeps the archive pool count and the restart window " * 170 + "|"
     assert len(head) > SPLIT_OVERLAP_CHARS and len(row) > 2 * SECTION_MAX_CHARS
     chunks = _chunked_pages(f"{head}\n| R0 | short |\n{row}")
-    pieces = [row[i : i + SECTION_MAX_CHARS] for i in range(0, len(row), SECTION_MAX_CHARS)]
-    for piece in pieces:
-        holder = next(c for c in chunks if piece.strip() in c.text)
+    pieces, carries = [], []
+    for holder in chunks:
         carried = holder.text.startswith(head + "\n")
+        piece = holder.text[len(head) + 1 :] if carried else holder.text
+        if piece not in row:
+            continue
         assert carried is (len(head) + 1 + len(piece) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS)
         assert len(holder.text) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS
+        pieces.append(piece)
+        carries.append(carried)
+    assert "".join(pieces) == row and set(carries) == {True, False}
 
 
 def test_an_overlap_never_opens_a_chunk_with_rows_of_a_table_that_has_ended():
