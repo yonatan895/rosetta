@@ -670,8 +670,8 @@ def test_split_points_cuts_each_point_exactly():
     (b'{"result":{"points":[{"payload":{},"id":1,"vector":{}}],"next_page_offset":null},"status":"ok"}',
      "point"),
     (b'{"result":{"points":[{"id":1,"vector":[1.0]}],"next_page_offset":null},"status":"ok"}', "point"),
-    (b'{"result":{"points":[{"id":1,"vector":{}}, {"id":2,"vector":{}}],"next_page_offset":null},'
-     b'"status":"ok"}', "point"),
+    ((b'{"result":{"points":[{"id":1,"vector":{}}, {"id":2,"vector":{}}],"next_page_offset":null},'
+      b'"status":"ok"}'), "point"),
 ], ids=["envelope-order", "envelope-key", "status", "truncated", "extra-point-key", "id-not-first",
         "unnamed-vector", "whitespace"])
 def test_split_points_refuses_shapes_it_was_not_proven_on(body, reason):
