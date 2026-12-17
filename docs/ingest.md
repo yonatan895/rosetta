@@ -917,7 +917,12 @@ for citations and filters.
   block's pages and the parts of its unit spans they hold, and take the
   next ordinals. It bites only on text of more than one byte a character
   under long titles and headings (pointed Hebrew, presentation forms); no
-  chunk of the local manuals changes.
+  chunk of the local manuals changes. Labels too long for any body (only
+  command-line labels are unbounded) leave the body whole: the dense input
+  goes to the embedding endpoint whole, as before this rule. The input bound
+  (`EMBED_MAX_INPUT_CHARS`, `embed_max_input_chars`, off by default)
+  refuses such a document before any embed call when it is set below the
+  input's length.
 - Paragraphs split on blank lines; empties dropped with page tracking. Each
   block tracks its page span (min/max over composing items) and stores it as
   physical PDF pages `page_start`/`page_end` (0-based, inclusive),

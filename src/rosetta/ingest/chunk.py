@@ -994,7 +994,9 @@ def _cap_input_bytes(
     is cut at a character boundary by `_cut_index` in the second half of the longest prefix that
     fits, line end first, and never between a letter and its marks; the pieces keep the block's
     pages and the parts of its spans they hold. Text a byte-level tokenizer reads takes at most
-    one token a byte, so such an input fits an 8,192-token window with its end token."""
+    one token a byte, so such an input fits an 8,192-token window with its end token. Labels too
+    long for any body leave the body whole: the input goes to the endpoint whole, unless the
+    ingest's input bound (`embed_max_input_chars`, off by default) refuses it first."""
     budget = EMBED_INPUT_MAX_BYTES - prefix_bytes
     capped: list[tuple[int, int, str, tuple[UnitSpan, ...]]] = []
     for page_start, page_end, text, spans in blocks:
@@ -1007,6 +1009,10 @@ def _cap_input_bytes(
             end, used = start, 0
             while end < len(text) and used + (size := _nfc_bytes(text[end])) <= budget:
                 used, end = used + size, end + 1
+            if end == start:
+                # Not one character fits beside the labels (only labels given on the command line
+                # are unbounded): the rest stays whole.
+                break
             cut = _cut_index(text, start + (end - start) // 2, end, line_ends=True)
             while cut - 1 > start and (unicodedata.combining(text[cut]) or _nfc_bytes(text[start:cut]) > budget):
                 cut -= 1  # a mark stays with its letter; NFC can join characters across the cut

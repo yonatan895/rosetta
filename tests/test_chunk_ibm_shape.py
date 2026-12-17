@@ -446,6 +446,19 @@ def test_a_dense_input_never_passes_8191_nfc_bytes_and_its_body_is_cut_at_a_line
     assert all(not unicodedata.combining(c.text[0]) for c in chunks)
 
 
+def test_labels_too_long_for_any_body_leave_the_body_whole():
+    """Product, version and doc id given on the ingest command line have no bound in code: when
+    they alone pass the byte bound, no cut can help, so the body stays whole (and goes to the
+    endpoint whole, unless `embed_max_input_chars` is set) instead of being cut forever."""
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+
+    parsed = ParsedDoc(
+        path=Path("SA22-0000-00.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title="Labels",
+        product="p" * 9000, version="9.9", vendor="IBM", toc=[[1, "Labels", 1]], page_count=1,
+    )
+    assert [c.text for c in make_chunks(parsed, ["one short paragraph"], [None])] == ["one short paragraph"]
+
+
 _CARD = "//S1 EXEC PGM=X,PARM='"
 
 
