@@ -9,6 +9,7 @@ Run ``R`` (``run_ingest._run_publish_locked`` -> ``_run_impl``):
           (``find_completion`` + ``verify_doc``/``verify_doc_points``) or the carry (``carry_marker``
           + ``verify_marker``, only while ``_carry_ancestor``'s seal guard holds)
   carry   ``_write_carries``: ``write_completion(carried_from=...)``, ``delete_superseded_completions``
+          (with ``ingest_carry_batch`` over 1, per chunk: ``write_carried_completions``)
   work    worker phase; other documents written (only the carry-guard effect is kept); beside a
           parsed tracked document they are written as results complete, up to ``end``
   parse   ``_parse_one``; a failure is an ``error`` record without ``source_rev``
