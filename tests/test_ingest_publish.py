@@ -5507,10 +5507,11 @@ def _published_content(fake: PublishFake) -> dict:
     return content
 
 
-def _uninterrupted_run(tmp_path, monkeypatch, fake: PublishFake, corpus: Path, progress: Path) -> dict:
-    """What one uninterrupted run publishes from the current store and work files: run on
-    copies, then put the work files back as they were. Returns its published content and the
-    documents it parsed."""
+def _run_on_a_copy(tmp_path, monkeypatch, fake: PublishFake, corpus: Path, progress: Path, *extra: str,
+                   env: dict[str, str] | None = None) -> dict:
+    """One run from the current store and work files, made on copies (the work files are put
+    back as they were afterwards). Returns its exit or error, the documents it parsed, the
+    collections it left and what the alias then serves."""
     import copy
 
     from rosetta.ingest import run_ingest
@@ -5520,42 +5521,129 @@ def _uninterrupted_run(tmp_path, monkeypatch, fake: PublishFake, corpus: Path, p
     parsed = _capture_parses(monkeypatch)
     with monkeypatch.context() as patched:
         patched.setattr(run_ingest, "_get_qdrant", lambda settings: twin)
-        assert _run_main(monkeypatch, corpus, progress) == 0
+        for key, value in (env or {}).items():
+            patched.setenv(key, value)
+        try:
+            outcome: object = _run_main(monkeypatch, corpus, progress, *extra)
+        except Exception as exc:  # noqa: BLE001 - the outcome under comparison
+            outcome = (type(exc).__name__, str(exc))
     for path in _work_files_outside(tmp_path, corpus.name):
         if path not in files:
             path.unlink()
     for path, data in files.items():
         path.write_bytes(data)
-    return {"content": _published_content(twin), "parsed": list(parsed), "alias_moves": len(twin.alias_calls)}
+    return {
+        "outcome": outcome, "parsed": sorted(parsed), "collections": sorted(twin.collections),
+        "content": _published_content(twin) if ALIAS in twin.aliases else None,
+        "alias_moves": len(twin.alias_calls),
+    }
 
 
-def _crash_mid_copy(patched, fake: PublishFake, *, collection_kind: str) -> None:
+def _uninterrupted_run(tmp_path, monkeypatch, fake: PublishFake, corpus: Path, progress: Path) -> dict:
+    """What one uninterrupted run publishes from the current store and work files."""
+    result = _run_on_a_copy(tmp_path, monkeypatch, fake, corpus, progress)
+    assert result["outcome"] == 0
+    return result
+
+
+def _crash_in_copy(patched, fake: PublishFake, *, kind: str, keep: str = "half") -> None:
     """The process dies inside the staging copy: the first upsert into a staging collection of
-    `collection_kind` ("data" or "control") stores only the first half of its batch, as a
-    request cut off part way can leave it, then the run ends without any cleanup."""
+    `kind` ("data" or "control") stores the first half of its batch (`keep="half"`, as a request
+    cut off part way can leave it) or nothing (`keep="none"`), then the run ends without any
+    cleanup (KeyboardInterrupt passes every `except Exception`)."""
     real = fake.upsert
 
     def upsert(collection, *, points, wait=True):
         name = fake._physical(collection)
         is_control = name.endswith("__completions")
-        staging = _staging_data(fake, name.removesuffix("__completions"))
-        if staging and is_control == (collection_kind == "control") and len(points) > 1:
-            real(collection, points=list(points)[: len(points) // 2], wait=wait)
-            raise KeyboardInterrupt
+        if _staging_data(fake, name.removesuffix("__completions")) and is_control == (kind == "control"):
+            if keep == "half" and len(points) > 1:
+                real(collection, points=list(points)[: len(points) // 2], wait=wait)
+                raise KeyboardInterrupt
+            if keep == "none":
+                raise KeyboardInterrupt
         return real(collection, points=points, wait=wait)
 
     patched.setattr(fake, "upsert", upsert)
 
 
+def _crash_before(patched, owner, name: str, when=lambda *a, **k: True) -> None:
+    real = getattr(owner, name)
+
+    def crashed(*args, **kwargs):
+        if when(*args, **kwargs):
+            raise KeyboardInterrupt
+        return real(*args, **kwargs)
+
+    patched.setattr(owner, name, crashed)
+
+
+def _single_shard_policy(monkeypatch, fake: PublishFake) -> None:
+    """The explicit one-node 1/1/1 policy: the copy pipelines wait=False upserts. The double
+    has no cluster view, so the placement gate (its own tests above) passes here."""
+    from rosetta.ingest import run_ingest
+
+    monkeypatch.setattr(run_ingest, "verify_staging_placement", lambda *a, **k: [])
+    for key in _POLICY_KEYS:
+        monkeypatch.setenv(key, "1")
+    real = fake.get_collection
+
+    def get_collection(name):
+        info = real(name)
+        info.config.params.write_consistency_factor = 1
+        return info
+
+    monkeypatch.setattr(fake, "get_collection", get_collection)
+
+
+def _two_copy_streams(monkeypatch, fake: PublishFake) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from rosetta.ingest import page_workers, run_ingest
+
+    # One thread: the fake store is not thread-safe; production workers are processes.
+    monkeypatch.setattr(page_workers, "_new_pool", lambda workers: ThreadPoolExecutor(1))
+    # Whichever store the run talks to (the reference run uses a copy).
+    monkeypatch.setattr(page_workers, "worker_client", lambda: run_ingest._get_qdrant(None))
+    monkeypatch.setenv("INGEST_COPY_STREAMS", "2")
+
+
+def _inject_copy_crash(patched, fake: PublishFake, point: str) -> None:
+    from rosetta.ingest import run_ingest
+
+    if point == "staging_created":
+        _crash_in_copy(patched, fake, kind="data", keep="none")
+    elif point in ("mid_data", "mid_data_single_shard", "mid_data_two_streams", "twice"):
+        _crash_in_copy(patched, fake, kind="data")
+    elif point == "before_control":
+        _crash_before(patched, fake, "create_collection", lambda name, **k: name.endswith("__completions"))
+    elif point == "mid_control":
+        _crash_in_copy(patched, fake, kind="control")
+    else:
+        assert point == "before_carry_decision"
+        _crash_before(patched, run_ingest, "_carry_ancestor")
+
+
+@pytest.mark.parametrize("point", [
+    "staging_created", "mid_data", "mid_data_single_shard", "mid_data_two_streams",
+    "before_control", "mid_control", "before_carry_decision", "twice",
+])
 def test_a_rerun_after_a_crash_inside_the_staging_copy_carries_and_publishes_what_an_uninterrupted_run_does(
-        tmp_path, monkeypatch):
-    """The copy of live into a new generation dies with part of the points written; the next
-    ordinary run, with the publish state file left in place, finishes the copy, carries every
-    unchanged document, embeds only the new one and publishes the uninterrupted run's content;
-    the run after it is ordinary too."""
+        tmp_path, monkeypatch, point):
+    """The copy of live into a new generation dies at one point (the staging created and
+    empty; part way through the data on each copy branch; between the data and the control
+    copy; part way through the control copy; after both, before the carry decision; or part
+    way through the data and then again inside the rerun's own completion). The next ordinary
+    run, with the publish state file left in place, completes the copy, carries every unchanged
+    document, embeds only the new one and publishes the uninterrupted run's content with one
+    alias move; the run after it is ordinary too."""
     from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    if point == "mid_data_single_shard":
+        _single_shard_policy(monkeypatch, fake)
+    elif point == "mid_data_two_streams":
+        _two_copy_streams(monkeypatch, fake)
     gen1 = fake.aliases[ALIAS]
     _build_doc_with_id(corpus, "doc_c", DOC_C)
     reference = _uninterrupted_run(tmp_path, monkeypatch, fake, corpus, progress)
@@ -5563,13 +5651,15 @@ def test_a_rerun_after_a_crash_inside_the_staging_copy_carries_and_publishes_wha
 
     parsed = _capture_parses(monkeypatch)
     alias_moves = len(fake.alias_calls)
-    with monkeypatch.context() as patched:
-        _crash_mid_copy(patched, fake, collection_kind="data")
-        with pytest.raises(KeyboardInterrupt):
-            _run_main(monkeypatch, corpus, progress)
+    for _attempt in range(2 if point == "twice" else 1):
+        with monkeypatch.context() as patched:
+            _inject_copy_crash(patched, fake, point)
+            with pytest.raises(KeyboardInterrupt):
+                _run_main(monkeypatch, corpus, progress)
+        assert fake.aliases[ALIAS] == gen1 and publish_state_path(progress, ALIAS).exists()
     staging = next(n for n in fake.collections if _staging_data(fake, n))
-    assert 0 < len(fake.collections[staging]) < len(fake.collections[gen1]), "the copy stopped part way"
-    assert fake.aliases[ALIAS] == gen1 and publish_state_path(progress, ALIAS).exists()
+    if point.startswith("mid_data") or point == "twice":
+        assert 0 < len(fake.collections[staging]) < len(fake.collections[gen1]), "the copy stopped part way"
 
     assert _run_main(monkeypatch, corpus, progress) == 0
     gen2 = fake.aliases[ALIAS]
@@ -5585,6 +5675,94 @@ def test_a_rerun_after_a_crash_inside_the_staging_copy_carries_and_publishes_wha
     assert gen3 != gen2 and parsed == ["doc_c", "doc_d"]
     for doc in (DOC_A, DOC_B, DOC_C):
         _assert_carried(fake, gen3, doc, gen2)
+
+
+def _interrupted_copy_lines(capsys) -> list[dict]:
+    return [record for record in (json.loads(line) for line in capsys.readouterr().err.splitlines()
+                                  if line.startswith("{")) if record.get("action") == "interrupted_copy"]
+
+
+def _fail_doc_b_upsert(patched) -> None:
+    """DOC_B's points fail to store; DOC_A's are already embedded into the staging."""
+    from rosetta.ingest import run_ingest
+
+    real = run_ingest._upsert_one
+
+    def failing(doc, *args, **kwargs):
+        if doc.doc_id == DOC_B:
+            raise RuntimeError("synthetic connection interruption")
+        return real(doc, *args, **kwargs)
+
+    patched.setattr(run_ingest, "_upsert_one", failing)
+
+
+@pytest.mark.parametrize(("case", "rerun"), [
+    ("key_off", ()),
+    ("foreign_point", ()),
+    ("ingest_write", ()),
+    ("completion_error", ()),
+    ("forced_mid_copy", ()),
+    ("forced_mid_copy", ("--reingest",)),
+    ("forced_embedded", ()),
+    ("forced_embedded", ("--reingest",)),
+    ("first_embedded", ()),
+    ("first_embedded", ("--reingest",)),
+])
+def test_an_interrupted_copy_the_rerun_cannot_prove_is_left_and_the_run_goes_on_as_before(
+        tmp_path, monkeypatch, capsys, case, rerun):
+    """Wherever the rerun cannot show the staging is an unfinished copy of live by an unforced
+    build (the key off; a point live does not hold; a record of a build write in its control;
+    an error while completing; a forced build, before or after it embedded; a first publication
+    with no live), staging is not completed and the rerun's outcome (exit or error, documents
+    parsed, collections, published content) equals the run with INGEST_FINISH_INTERRUPTED_COPY
+    off: no new error, no embedded work rewritten."""
+    monkeypatch.setenv("INGEST_UPSERT_STREAMS", "1")
+    if case == "first_embedded":
+        fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+        _two_doc_corpus(corpus)
+    else:
+        fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+        _build_doc_with_id(corpus, "doc_c", DOC_C)
+    first = ("--reingest",) if case.startswith("forced") else ()
+    with monkeypatch.context() as patched:
+        if case.endswith("_embedded"):
+            _fail_doc_b_upsert(patched)
+            assert _run_main(monkeypatch, corpus, progress, *first) == 1
+        else:
+            _crash_in_copy(patched, fake, kind="data")
+            with pytest.raises(KeyboardInterrupt):
+                _run_main(monkeypatch, corpus, progress, *first)
+    staging = next(n for n in fake.collections if _staging_data(fake, n))
+    if case == "foreign_point":
+        fake.collections[staging].append(
+            fake.collections[staging][0].model_copy(update={"id": "00000000-0000-4000-8000-00000000f0f0"}))
+    elif case == "ingest_write":
+        fake.collections[staging + "__completions"] = [models.PointStruct(
+            id="00000000-0000-4000-8000-00000000f1f1", vector={"dense": [0.0] * fake.dim},
+            payload={"doc_id": DOC_A, "target_collection": staging})]
+    elif case == "completion_error":
+        def broken(*args, **kwargs):
+            raise RuntimeError("synthetic read failure")
+        monkeypatch.setattr("rosetta.ingest.qdrant_io.finish_copy", broken)
+    before_rerun = {name: [p.model_dump() for p in points] for name, points in fake.collections.items()}
+
+    as_before = _run_on_a_copy(tmp_path, monkeypatch, fake, corpus, progress, *rerun,
+                               env={"INGEST_FINISH_INTERRUPTED_COPY": "false"})
+    assert {name: [p.model_dump() for p in points] for name, points in fake.collections.items()} == before_rerun
+    capsys.readouterr()
+    on = _run_on_a_copy(tmp_path, monkeypatch, fake, corpus, progress, *rerun,
+                        env={"INGEST_FINISH_INTERRUPTED_COPY": "true"} if case != "key_off" else
+                        {"INGEST_FINISH_INTERRUPTED_COPY": "false"})
+    lines = _interrupted_copy_lines(capsys)
+    assert on == as_before
+    if case == "key_off":
+        assert as_before["outcome"] == 0 and as_before["parsed"] == ["doc_a", "doc_b", "doc_c"]
+    expected_reason = {"foreign_point": "foreign_points", "ingest_write": "ingest_write",
+                       "completion_error": "error:RuntimeError"}.get(case)
+    if expected_reason is None:
+        assert lines == []
+    else:
+        assert [(line["result"], line["reason"]) for line in lines] == [("kept", expected_reason)]
 
 
 def test_sidecar_without_forced_flag_never_carries(tmp_path, monkeypatch):
