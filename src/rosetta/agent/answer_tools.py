@@ -697,10 +697,12 @@ def build_plan_messages(
 
 
 class InFlight:
-    """The loop's reads in flight, held per source for every turn that is given this object (the
-    agent process holds one, so the bound is the process's, whatever the number of turns): a
-    read waits for a slot of its source, first come first served. Used only above one read
-    per step; step 0 and the ordinary read are not counted."""
+    """The further reads of the loop's steps in flight, held per source for every turn that is
+    given this object (the agent process holds one, so the bound is the process's, whatever the
+    number of turns). The first read of a step takes no slot: a step of one read is made as at
+    one read per step, whatever other turns do. Each further read of the step waits for a slot
+    of its source, first come first served. Used only above one read per step; step 0 and the
+    ordinary read are not counted."""
 
     def __init__(self, settings: Settings) -> None:
         self._slots = {
@@ -838,8 +840,9 @@ async def run_tool_research(
     ceilings = {source: lane.most(settings) for source, lane in SOURCES.items() if lane.lane == "read"}
     max_searches = SOURCES["manuals"].most(settings)
     # Reads one planning reply may name. At 1 the reply forms, the prompt and every call are
-    # as before; above it the reads of a step run at the same time, each inside its source's
-    # limit of reads in flight (the caller's, shared by the process's turns, or this call's own).
+    # as before; above it the reads of a step run at the same time, each one after the first
+    # inside its source's limit of further reads in flight (the caller's, shared by the
+    # process's turns, or this call's own).
     per_step = min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step)
     limits = None if per_step <= 1 else in_flight or InFlight(settings)
     # Research mode's packed cap (ADR-0013 D4; the rule is `answer_research.packed_room`, on
@@ -959,14 +962,16 @@ async def run_tool_research(
         "read": _read_one, "search": _search_one,
     }
 
-    async def _make(one: _Read, step: int, *, solo: bool) -> Observation | _Searched | None:
-        """One admitted read, started when its source has a slot free. None when the stage's
-        time ran out first, also while it waited for the slot: it is then never made."""
-        slot = None if limits is None else limits.slot(one.source)
+    async def _make(one: _Read, step: int, *, solo: bool,
+                    further: bool) -> Observation | _Searched | None:
+        """One admitted read. The first of a step is made at once, as at one read per step; a
+        further one is started when its source has a slot free. None when the stage's time ran
+        out first, also while it waited for the slot: it is then never made."""
+        slot = limits.slot(one.source) if limits is not None and further else None
         if slot is not None:
             try:
-                # The limit is the process's: other turns' reads may hold every slot for longer
-                # than this stage may wait.
+                # The limit is the process's: other turns' further reads may hold every slot
+                # for longer than this stage may wait.
                 async with asyncio.timeout(max(0.0, _left())):
                     await slot.acquire()
             except TimeoutError:
@@ -1120,17 +1125,19 @@ async def run_tool_research(
             # thread may still finish and write its own audit line) and a search as not
             # finished, adding nothing. A search's failure, its own timeout included,
             # propagates as the caller's retrieval failure. A step of one read is that read,
-            # awaited here; the reads of a larger step run at the same time, each waiting for
-            # its source's slot, and what they returned is taken up in the order named.
+            # awaited here; the reads of a larger step run at the same time, each one after the
+            # first waiting for its source's slot, and what they returned is taken up in the
+            # order named.
             solo = len(named) == 1
             if solo:
-                made = [await _make(admitted[0], step, solo=True)]
+                made = [await _make(admitted[0], step, solo=True, further=False)]
             else:
                 # One progress step for the whole step: a read when a source is read.
                 notes.started(next(
                     (kind for kind in ("read", "search")
                      if any(SOURCES[one.source].lane == kind for one in admitted)), "read"))
-                made = await _together([_make(one, step, solo=False) for one in admitted])
+                made = await _together([_make(one, step, solo=False, further=place > 0)
+                                        for place, one in enumerate(admitted)])
                 notes.ended()
             last_called = tuple(one.tool for one, result in zip(admitted, made, strict=True)
                                 if result is not None)

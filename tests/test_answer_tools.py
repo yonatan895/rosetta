@@ -3997,17 +3997,37 @@ async def test_each_read_of_a_reply_is_checked_alone_and_only_a_reply_all_refuse
     assert text.count("observation]") == 3 and "arguments that are not permitted" in text
 
 
-async def test_reads_named_past_a_ceiling_are_refused_and_those_under_it_still_run():
-    """Six z/OS reads named with two left under the source's ceiling: the first two named run,
-    the other four are refused as the limit, and the tool is not offered again."""
+_SIX_MEMBERS = [f"A.B(M{n})" for n in range(6)]
+
+
+@pytest.mark.parametrize(("named", "keys", "total", "made", "refused", "gone"), [
+    (_SIX_MEMBERS, {"tool_research_max_zos_calls": 3}, 12,
+     _SIX_MEMBERS[:2], ("source_call_limit",) * 4, "dataset_read"),
+    (_SIX_MEMBERS, {}, 3, _SIX_MEMBERS[:2], ("source_call_limit",) * 4, "dataset_read"),
+    (["IEA111I", "IEA222I", "IEA333I"], {"tool_research_max_searches": 2}, 12,
+     ["IEA111I", "IEA222I"], ("search_limit",), "manuals_search"),
+    (["IEA111I", "IEA111I", "IEA222I"], {}, 12, ["IEA111I", "IEA222I"], ("duplicate_query",), None),
+], ids=["the source's ceiling", "the total of source calls", "the search ceiling",
+        "the same search twice"])
+async def test_reads_named_past_a_ceiling_are_refused_and_those_under_it_still_run(
+    monkeypatch, named: list[str], keys: dict[str, int], total: int, made: list[str],
+    refused: tuple[str, ...], gone: str | None,
+):
+    """One reply names more reads than a ceiling leaves, step 0's read counted: two z/OS reads
+    left under the source's ceiling or under the total of source calls, two searches allowed,
+    or the same search named twice. Each read is counted against the ones admitted before it
+    in the reply: those under the ceiling run, the others are refused under its reason, and a
+    tool with no call left is not offered again."""
+    monkeypatch.setattr(answer_tools, "MAX_SOURCE_CALLS", total)
     reads = Reads()
-    model = ScriptedModel(_batch(*[_ask(f"A.B(M{n})") for n in range(6)]), '{"done": true}')
-    ledger = await _run_search(
-        model, Searches(), reads, step0=_obs("SYS1.PARMLIB(IEASYS00)"),
-        settings=_fan_settings(tool_research_max_zos_calls=3))
-    assert [target for _, target, _ in reads.calls] == ["A.B(M0)", "A.B(M1)"]
-    assert ledger.refused == ((1, "source_call_limit"),) * 4 and len(ledger.observations) == 3
-    assert "- dataset_read" not in _tools_section(model.calls[1]["messages"])
+    searches = Searches({query: [_hit(f"new-{query}", query)] for query in named})
+    asks = [_ask(name) if "(" in name else _search_ask(name) for name in named]
+    model = ScriptedModel(_batch(*asks), '{"done": true}')
+    ledger = await _run_search(model, searches, reads, step0=_obs("SYS1.PARMLIB(IEASYS00)"),
+                               settings=_fan_settings(**keys))
+    assert [target for _, target, _ in reads.calls] + [query for query, _ in searches.calls] == made
+    assert ledger.refused == tuple((1, reason) for reason in refused)
+    assert gone is None or f"- {gone}" not in _tools_section(model.calls[1]["messages"])
     assert ledger.stop_reason == "model_done"
 
 
@@ -4038,9 +4058,9 @@ async def test_a_search_that_finds_nothing_new_beside_a_read_ends_the_loop_with_
 
 
 async def test_reads_in_flight_are_held_per_source_across_the_turns_that_share_the_limit():
-    """Two turns at once, each naming three z/OS reads and a search, share one limit of two z/OS
-    reads in flight: never more than two run at once over both turns, every read is made, and a
-    search runs beside them."""
+    """Two turns at once, each naming three z/OS reads and a search, share one limit of two
+    further z/OS reads in flight: beside the first read of each turn's step, never more than two
+    run at once over both turns, every read is made, and a search runs beside them."""
     settings = _fan_settings(tool_research_zos_in_flight=2)
     shared = answer_tools.InFlight(settings)
     flying = {"zos": 0, "manuals": 0}
@@ -4063,25 +4083,32 @@ async def test_reads_in_flight_are_held_per_source_across_the_turns_that_share_t
                                  settings=settings, in_flight=shared)
 
     ledgers = await asyncio.gather(turn("ONE"), turn("TWO"))
-    assert most == {"zos": 2, "manuals": 2} and any(beside)
+    assert most == {"zos": 2 + 2, "manuals": 2} and any(beside)
     assert [[o.target for o in ledger.observations] for ledger in ledgers] == [
         [f"A.{name}(M{n})" for n in range(3)] for name in ("ONE", "TWO")]
 
 
-async def test_a_read_still_waiting_for_its_turn_when_the_stage_budget_ends_is_not_started():
-    """Another turn holds the one z/OS slot of the process and does not give it back: the two
-    reads of this turn wait no longer than the stage budget, are never made or counted, and the
-    loop ends as the budget does. The wait is the budget itself, on the event loop's clock."""
+@pytest.mark.parametrize(("reply", "ends"), [
+    (_ask("A.B(ONE)"), "model_done"),
+    (_batch(_ask("A.B(ONE)"), _ask("A.B(TWO)")), "stage_budget"),
+], ids=["a step of one read", "a step of two"])
+async def test_only_a_further_read_of_a_step_waits_for_a_slot_and_no_longer_than_the_stage_budget(
+    reply: str, ends: str,
+):
+    """Another turn's further reads hold the one z/OS slot of the process and do not give it
+    back. The first read of a step takes no slot: a step of one read is made as at one read per
+    step and the loop goes on. A second read named beside it waits no longer than the stage
+    budget, is never made or counted, and the loop ends as the budget does. The wait is the
+    budget itself, on the event loop's clock."""
     settings = _fan_settings(tool_research_zos_in_flight=1, tool_research_stage_budget_s=0.2)
     shared = answer_tools.InFlight(settings)
     await shared.slot("zos").acquire()
     reads = Reads()
-    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _ask("A.B(TWO)")),
-                          AssertionError("a second planning call"))
     async with asyncio.timeout(5):
-        ledger = await _run(model, reads, settings=settings, in_flight=shared)
-    assert (ledger.stop_reason, ledger.observations, reads.calls) == ("stage_budget", (), [])
-    assert ledger.refused == ()
+        ledger = await _run(ScriptedModel(reply, '{"done": true}'), reads, settings=settings,
+                            in_flight=shared)
+    assert (ledger.stop_reason, [o.target for o in ledger.observations]) == (ends, ["A.B(ONE)"])
+    assert reads.calls == [("dataset_read", "A.B(ONE)", 1)] and ledger.refused == ()
 
 
 async def test_cancelling_a_step_cancels_every_read_in_flight_and_a_failed_search_fails_the_turn():

@@ -3571,8 +3571,8 @@ def test_tool_research_a_reply_naming_several_reads_runs_them_as_one_step_in_the
 ):
     """ADR-0017 (proposed amendment of 2026-12-17), with TOOL_RESEARCH_READS_PER_STEP above 1: a
     z/OS read, a manuals search and a read the agent refuses, named in one planning reply. The two
-    that pass their checks are made in that one step, inside the agent's limit of reads in
-    flight, and stated in the order named; the refused one is counted, sends no FTP command and
+    that pass their checks are made in that one step, the second inside the agent's limit of
+    further reads in flight, and stated in the order named; the refused one is counted, sends no FTP command and
     stops neither; each call has its own audit line under the step's number; the stream states
     one read step for them."""
     import logging
@@ -3612,8 +3612,9 @@ def test_tool_research_a_reply_naming_several_reads_runs_them_as_one_step_in_the
         "1 search started", "1 search done", "2 planning started", "2 planning done",
         "3 read started", "3 read done", "4 planning started", "4 planning done",
         "5 answering started"]
-    # Each waited its turn at the agent's own limit of reads in flight, shared by its turns.
-    assert sorted(taken) == ["manuals", "zos"]
+    # The first read of the step takes no slot; the one beside it waited its turn at the agent's
+    # own limit, shared by its turns.
+    assert taken == ["manuals"]
     # The planning prompt offers the second reply form; the next one states both results.
     assert searching.plans[0][0].content == answer_tools.plan_system_prompt(3)
     assert _read_line(1, "BIG.DATA.SET") in searching.plans[1][1].content
