@@ -337,7 +337,12 @@ restores the snapshot over whatever the file assigned; empty stays unset
   ([output ceiling](agent.md#answer-output-ceiling)). Either way a longer cap is
   a longer possible wait: keep it within what the served decode rate delivers
   in the answer call's time bounds (same section). The site's value is to be
-  measured; the release recommends none.
+  measured; the release recommends none. `LLM_LENGTH_RETRY_ENABLED` (off by
+  default) asks a cut answer once more at the lowest offered effort when none of
+  it was shown, and a cut planning reply once more at twice its cap; an answer
+  cut after its text was shown ends with a fixed line saying so
+  (`ANSWER_CUT_OFF_LINE_ENABLED`, on by default;
+  [length recovery](agent.md#length-recovery)).
   The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
   the Settings 0 = unbounded) takes the same path through `model_config.embedding_overrides` into
   `models.embedding.maxInputChars`. That one value renders into the agent

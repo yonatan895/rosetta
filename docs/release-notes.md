@@ -1556,3 +1556,23 @@ space). Planning calls keep their own caps (`TOOL_RESEARCH_PLAN_MAX_TOKENS`,
 `RESEARCH_PLAN_MAX_TOKENS`).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-17 Length recovery for cut answers and planning replies
+
+Two new site tunables of the agent. `LLM_LENGTH_RETRY_ENABLED` (measured, off by default)
+asks a final answer that ended with `finish_reason: length` before any of its text was shown
+once more, with the same messages and cap at the lowest offered effort, when at least half of the
+turn's time bound is left; and asks a tool-research or research-mode planning reply cut the same
+way, that does not parse, once more at twice its cap (at most 32768 and the room the prompt
+leaves), inside the stage's time. A second cut planning reply ends the loop with the new stop
+reason `plan_length`; with the key off the loop ends as `malformed_reply`, as before.
+`ANSWER_CUT_OFF_LINE_ENABLED` (operational, on by default) ends an answer that was cut after
+some of its text was shown with a blank line and the fixed line
+`[The answer was cut off at the length limit before it finished.]`; such an answer stays
+`generation_incomplete`, and an answer that does not end on length is unchanged. Neither line
+reaches a prompt, also when a client sends it back in chat history
+([agent](agent.md#length-recovery)). Turn the retry on by setting the key in `airgap.env` and
+re-running `airgap:deploy`; turn the line off with `ANSWER_CUT_OFF_LINE_ENABLED=false`.
+Cost: one more model call on a cut turn, inside the time the turn or stage has left.
+
+Nothing is removed from the extension surface.

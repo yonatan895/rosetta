@@ -290,7 +290,14 @@ one answer call. Each decision names the alternative considered.
 6. **D6, failure and fallback follow the HTTP/model contract.** The planning
    call is an optional reasoning call like condensation and selection (C15):
    one attempt, no retry, under the stage budget and the request deadline,
-   and made only when first-round evidence exists (D4, C23). A
+   and made only when first-round evidence exists (D4, C23).
+   **Amended 2026-12-17 (maintainer):** behind the site key
+   `LLM_LENGTH_RETRY_ENABLED` (off by default), a reply cut by the length
+   limit that does not parse is asked once more with twice its cap (at most
+   32768 and the room the prompt leaves), inside the stage budget; a second
+   such reply ends the loop with the stop reason `plan_length`. With the key
+   off, or when no retry can run, it is a malformed reply as before
+   ([length recovery](../agent.md#length-recovery)). A
    transport error, timeout, empty or malformed reply ends the loop, and the
    answer uses the evidence held; no new client error and no fabricated query.
    A failed follow-up search is a retrieval fault like any other: the existing

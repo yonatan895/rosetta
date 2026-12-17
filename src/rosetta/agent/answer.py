@@ -2375,8 +2375,10 @@ def is_model_timeout(exc: BaseException) -> bool:
 
 
 def _ended_without_content(state: _SseStreamState) -> bool:
-    """Explicit non-`stop` finish with no content: final, since a re-ask would end the same way.
-    An empty `stop` is a channel defect and keeps its recovery POST."""
+    """Explicit non-`stop` finish with no content: final here, since a re-ask with the same
+    arguments would end the same way (the answer core's length retry, behind its key, asks at a
+    lower effort: docs/agent.md#length-recovery). An empty `stop` is a channel defect and keeps
+    its recovery POST."""
     return not state.content_parts and state.finish_reason not in (None, "stop")
 
 
