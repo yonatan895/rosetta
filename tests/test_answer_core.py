@@ -4,6 +4,7 @@ condensation gate and the empty-hits stream shape."""
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import re
@@ -23,6 +24,7 @@ from rosetta.agent.answer import (
     build_messages,
 )
 from rosetta.agent.answer_core import (
+    CUT_OFF_LINE,
     AnswerCoreDeps,
     AnswerCoreInput,
     LLMChatError,
@@ -35,6 +37,7 @@ from rosetta.agent.answer_core import (
     resolve_search_query,
     retrieve_planned,
 )
+from rosetta.agent.answer_tools import ToolLedger
 from rosetta.agent.core_ports import ModelDone, ModelToken, RetrievalResult
 from rosetta.agent.model_adapter import ModelAdapter
 from rosetta.agent.tokenizer import FallbackTokenizer, VllmTokenizer, build_tokenizer
@@ -800,6 +803,48 @@ def test_default_window_cap_never_exceeds_the_window(complexity, verified):
     widest = _settings(llm_reserved_output_tokens=16384, llm_thinking_reserve_tokens_complex=16384)
     prepared = _prepared_prompt("d" * (settings.chat_max_body_chars + 32768), prompt_tokens=1)
     assert _output_cap(widest, "complex", prepared) == 32768
+
+
+@pytest.mark.parametrize(("content_chars", "verified", "prompt_tokens", "ceiling", "cap"), [
+    # Verified at the verify limit (16384 - 5000 - 128): the room is exactly today's cap.
+    (100, True, 11256, 12000, 5000),
+    # Verified, room 16384 - 6000 - 128 = 10256 lies between today's cap and the ceiling.
+    (100, True, 6000, 12000, 10256),
+    # Verified, room 15256 above the ceiling: the ceiling.
+    (100, True, 1000, 12000, 12000),
+    # A ceiling below today's cap never lowers it.
+    (100, True, 1000, 3000, 5000),
+    # Unverified: the byte bound 1028 leaves 15228, above the ceiling.
+    (1000, False, 1000, 12000, 12000),
+    # Unverified: the byte bound 6028 leaves 10228, below the ceiling.
+    (6000, False, 1500, 12000, 10228),
+    # Unverified, the byte bound leaves 4999, less than today's cap: none, as with the key unset.
+    (11229, False, 6000, 12000, None),
+    (1000, False, None, 12000, None),
+])
+def test_output_ceiling_raises_the_cap_to_the_room_the_prompt_leaves(
+    content_chars, verified, prompt_tokens, ceiling, cap
+):
+    prepared = _prepared_prompt("x" * content_chars, verified=verified, prompt_tokens=prompt_tokens)
+    settings = _settings(**_CAP_BUDGET, llm_answer_output_ceiling=ceiling)
+    assert _output_cap(settings, "simple", prepared) == cap
+    if cap is not None:
+        used = prompt_tokens if verified else _prompt_token_upper_bound(prepared.messages)
+        assert used + cap + settings.llm_token_safety_margin <= settings.llm_max_model_len
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["post", "stream"])
+async def test_output_ceiling_reaches_the_answer_request(mode):
+    """Verified count 900 of a 16384 window: room 16384 - 900 - 128 = 15356, the ceiling 12000 binds."""
+
+    class _Verified(_FixedEstimate):
+        remote_confirmed = True
+
+    settings = _settings(llm_stream=False, llm_answer_output_ceiling=12000, **_CAP_BUDGET)
+    output, bodies = await _core_bodies(settings, _Verified(900), mode)
+    assert output.budget_verified and len(bodies) == 1
+    assert bodies[0]["max_tokens"] == 12000
 
 
 _LONG_PROSE = [ChatMessage(role="user", content="p" * 31000)]
@@ -3934,3 +3979,177 @@ async def test_at_the_defaults_an_answer_and_a_chat_follow_up_ask_what_they_aske
     # Selection's 40 candidates (one leg; an anchored follow-up's two), 16 packed, and two model
     # requests: the selection call with no cap, the answer call with 2,560 + 8,192 tokens.
     assert seen == [([40], 16, [None, 10752]), ([40, 40], 16, [None, 10752])]
+
+
+
+# ---------------------------------------------------------------- length recovery (answer call)
+_DONE = f"Reissue the command.\nCitations:\n{agent_hit().cite}"
+
+
+class _LengthModel:
+    """An answer model whose calls end as scripted, one (text, finish) per call; a stream gives
+    the text as one token. Records each call's messages, effort and cap; `hold` names a call
+    that never ends, `fail` one that raises before any text, `stall` a stream that never ends
+    after its text, and `closed` counts the streams the caller closed."""
+
+    def __init__(self, *script, hold: int | None = None, fail: int | None = None,
+                 stall: int | None = None):
+        self.script = list(script)
+        self.calls: list[dict] = []
+        self.hold, self.fail, self.stall, self.closed = hold, fail, stall, 0
+
+    async def _next(self, messages, effort, cap):
+        self.calls.append({"messages": messages, "effort": effort, "cap": cap})
+        if len(self.calls) == self.fail:
+            raise RuntimeError("model failed")
+        if len(self.calls) == self.hold:
+            await asyncio.Event().wait()
+        return self.script[len(self.calls) - 1]
+
+    async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+        text, finish = await self._next(messages, reasoning_effort, max_tokens)
+        return ChatResult(content=text, finish_reason=finish, usage=TokenUsage())
+
+    async def stream(self, messages, reasoning_effort, temperature, max_tokens=None):
+        try:
+            text, finish = await self._next(messages, reasoning_effort, max_tokens)
+            yield ModelToken(text, None)
+            if len(self.calls) == self.stall:
+                await asyncio.Event().wait()
+            yield ModelDone(finish, TokenUsage(), None)
+        finally:
+            self.closed += 1
+
+
+async def _length_turn(model, mode, *, source=None, deadline=None, **settings_overrides):
+    """One turn through the core against `model`: the final output and the text tokens shown.
+    `deadline` is (seconds left, the request's deadline)."""
+    deps = replace(
+        _deps(_settings(**settings_overrides), model, lambda *_a, **_k: ([_hit()], "identifier", {})),
+        llm=model, tokenizer=_ConfirmedCount(),
+    )
+    source = source or AnswerCoreInput(query="IEA500I")
+    kwargs = {} if deadline is None else {
+        "deadline_left": lambda: deadline[0], "deadline_s": deadline[1]}
+    if mode == "json":
+        return await execute_answer_core(source, deps, **kwargs), []
+    events = [event async for event in execute_answer_core_stream(source, deps, **kwargs)]
+    return events[-1]["output"], [e["delta"] for e in events if e["type"] == "token"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("mode", "first"), [("json", "Reissue the"), ("stream", "")])
+async def test_a_length_finish_with_nothing_shown_is_asked_once_more_at_the_lowest_effort(mode, first):
+    model = _LengthModel((first, "length"), (_DONE, "stop"))
+    output, shown = await _length_turn(model, mode, llm_length_retry_enabled=True)
+    lowest = _settings().reasoning_depth_effort("quick")
+    assert [call["effort"] for call in model.calls] == ["medium", lowest]
+    # The same messages and the same cap, the ceiling's included.
+    assert model.calls[1]["messages"] == model.calls[0]["messages"]
+    assert model.calls[1]["cap"] == model.calls[0]["cap"] == 10752
+    assert (output.finish_reason, output.verification_state, output.answer) == (
+        "stop", "accepted", "Reissue the command.")
+    assert (output.length_retry, output.cut_off, output.reasoning_effort) == (True, False, lowest)
+    assert shown == ([] if mode == "json" else [_DONE])
+
+
+_TOOL_TURN = {"tool_ledger": ToolLedger((), "model_done", 1)}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("mode", "first", "overrides", "source", "deadline", "calls"), [
+    ("json", ("Reissue the", "length"), {"llm_length_retry_enabled": False}, {}, None, 1),
+    ("json", ("Reissue the", "length"), {}, {"reasoning_effort": "low"}, None, 1),
+    # An effort that is not sent would make the retry the same request.
+    ("json", ("Reissue the", "length"), {"llm_effort_transport": "none"}, {}, None, 1),
+    # The first content frame reached the client just before the cut.
+    ("stream", ("Reissue the", "length"), {}, {}, None, 1),
+    # Half the request's deadline left starts the retry; less does not.
+    ("json", ("", "length"), {}, {}, (49.9, 100.0), 1),
+    ("json", ("", "length"), {}, {}, (50.0, 100.0), 2),
+    # A tool-research answer's bound is the answer reserve (232 s by default), not the deadline.
+    ("stream", ("", "length"), {}, _TOOL_TURN, (116.0, 900.0), 2),
+    # No more than the retry's margin left: it would end before it could answer.
+    ("json", ("", "length"), {}, {}, (1.0, None), 1),
+], ids=["key-off", "already-lowest", "effort-not-sent", "text-shown", "under-share", "at-share",
+        "tool-at-reserve-share", "no-time-left"])
+async def test_a_length_retry_runs_only_with_the_key_a_lower_effort_nothing_shown_and_time_left(
+        mode, first, overrides, source, deadline, calls):
+    model = _LengthModel(first, (_DONE, "stop"))
+    await _length_turn(model, mode, source=AnswerCoreInput(query="IEA500I", **source),
+                       deadline=deadline, **{"llm_length_retry_enabled": True, **overrides})
+    assert len(model.calls) == calls
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("second", "kept", "effort"), [
+    ("Reissue", "Reissue the command", "medium"),
+    ("Reissue the command now", "Reissue the command now", "low"),
+])
+async def test_when_both_calls_are_cut_the_longer_text_is_kept(second, kept, effort):
+    model = _LengthModel(("Reissue the command", "length"), (second, "length"))
+    output, _ = await _length_turn(model, "json", llm_length_retry_enabled=True)
+    assert (output.answer, output.finish_reason, output.verification_state) == (
+        kept, "length", "generation_incomplete")
+    assert (output.reasoning_effort, output.length_retry, output.cut_off) == (effort, True, True)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("mode", "retry", "answer", "logged"), [
+    ("json", "error", "Reissue the", "RuntimeError"),
+    ("json", "hang", "Reissue the", "TimeoutError"),
+    ("json", ("", "stop"), "Reissue the", None),
+    ("json", ("Citations:\n- SA22", "content_filter"), "Reissue the", None),
+    ("stream", "error", "", "RuntimeError"),
+    ("stream", "hang", "", "TimeoutError"),
+    # Its text reached the client, then its time ran out: that text ends as a cut answer.
+    ("stream", "stall", "Reissue the command.", "TimeoutError"),
+    ("stream", ("", "stop"), "", None),
+], ids=["json-error", "json-time", "json-empty-stop", "json-no-answer-text", "stream-error",
+        "stream-time", "stream-time-after-text", "stream-empty-stop"])
+async def test_a_retry_that_fails_or_brings_no_text_never_leaves_less_than_the_key_off(
+        mode, retry, answer, logged, caplog):
+    """The retry runs in the turn's time less LENGTH_RETRY_MARGIN_S (here 0.05 s of 1.05 s left),
+    so the turn still answers with the first call's cut answer, as with the key off."""
+    first = ("" if mode == "stream" else "Reissue the", "length")
+    model = _LengthModel(first, retry if isinstance(retry, tuple) else (_DONE, "stop"),
+                         fail=2 if retry == "error" else None, hold=2 if retry == "hang" else None,
+                         stall=2 if retry == "stall" else None)
+    with caplog.at_level("WARNING", logger="rosetta.agent.answer_core"):
+        output, _ = await _length_turn(model, mode, deadline=(1.05, 2.0),
+                                       llm_length_retry_enabled=True)
+    assert (len(model.calls), output.answer, output.finish_reason, output.verification_state) == (
+        2, answer, "length", "generation_incomplete")
+    assert output.cut_off is bool(answer)
+    assert [r.getMessage() for r in caplog.records] == (
+        [f"answer length retry failed ({logged})"] if logged else [])
+
+
+@pytest.mark.anyio
+async def test_a_client_that_leaves_during_the_retry_closes_the_retrys_model_stream():
+    model = _LengthModel(("", "length"), (_DONE, "stop"), hold=2)
+    deps = replace(_stream_deps(model), llm=model,
+                   settings=_settings(llm_length_retry_enabled=True))
+    events = execute_answer_core_stream(AnswerCoreInput(query="IEA500I"), deps)
+    pending = asyncio.ensure_future(anext(events))
+    while len(model.calls) < 2:
+        await asyncio.sleep(0)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert model.closed == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("mode", "first", "overrides"), [
+    ("stream", ("", "length"), {}),
+    ("stream", ("Reissue the", "length"), {"answer_cut_off_line_enabled": False}),
+    # No answer text, no line: what a client receives is the base's empty cut answer.
+    ("json", ("   \nCitations:\n- SA22", "length"), {}),
+])
+async def test_the_cut_off_line_is_owed_only_after_answer_text_of_a_length_finish(
+        mode, first, overrides):
+    output, shown = await _length_turn(_LengthModel(first), mode, **overrides)
+    assert output.cut_off is False
+    # Never parsed as the answer's text, never among the shown tokens the core yields.
+    assert CUT_OFF_LINE not in output.answer and not any(CUT_OFF_LINE in d for d in shown)

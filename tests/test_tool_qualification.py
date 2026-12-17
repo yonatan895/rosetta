@@ -792,7 +792,7 @@ class Stalled(Scripted):
         return await super().chat(messages, reasoning_effort, temperature, max_tokens)
 
 
-def test_planning_calls_the_stage_budget_cut_are_reported_apart_from_invalid_replies():
+def test_planning_calls_the_stage_budget_cut_are_reported_apart_from_invalid_replies(capfd):
     """One planning call cut by a 2 s stage budget (short, and still long enough for the call to
     start on a loaded host), one malformed reply, one call that failed: the cut call is reported apart, the
     other two together, and the valid-action figure and its rule are unchanged."""
@@ -808,6 +808,16 @@ def test_planning_calls_the_stage_budget_cut_are_reported_apart_from_invalid_rep
              for row in ("not_needed", "search_needed", "read_needed")}
     assert stops == {"not_needed": ["stop_stage_budget"], "search_needed": ["stop_malformed_reply"],
                      "read_needed": ["stop_plan_error"]}
+    # Where each turn's time went, from its turn record: the cut planning call holds most of
+    # the turn; the run sums the three turns.
+    cut = records["tools.not_needed"]
+    assert (cut["turns_recorded"], cut["tool_planning_per_turn"], cut["answer_per_turn"],
+            cut["retrieval_per_turn"]) == (1, "1.0", "1.0", "1.0")
+    assert cut["tool_planning_ms_worst"] >= 1500 and cut["share_model_permille"] >= 700
+    assert abs(sum(cut[f"share_{part}_permille"] for part in ("model", "tool", "unattributed"))
+               - 1000) <= 3
+    assert records["tools.run"]["turns_recorded"] == 3
+    assert '"turn_calls"' not in capfd.readouterr().err   # the run's level (WARNING) prints none
     assert records["tools.valid_actions"] == {
         "probe": "tools", "check": "tools.valid_actions", "status": "fail", "valid": 0,
         "planning_calls": 3, "permille": 0, "required_permille": 900, "budget_cut": 1, "invalid": 2,
@@ -1237,3 +1247,13 @@ def test_the_follow_up_rows_gate_only_with_the_earlier_reads_key_on(earlier):
     assert (row["status"], row.get("gate"), row["miss_reads"]) == ("fail", None if earlier else "report", 1)
     assert records["tools.earlier_read_key_off"]["gate"] == "report"
     assert records["tools.earlier_forged"].get("gate") == (None if earlier else "report")
+
+
+
+def test_a_planning_call_asked_again_after_a_length_cut_is_not_a_step():
+    """LLM_LENGTH_RETRY_ENABLED: a cut reply the agent could not parse, followed by another call,
+    is the same step asked again; a cut reply it parsed, or the last one, is a step."""
+    cut = '{"tool": "dataset_read", "args": {"datas'
+    assert tq.Turn(200, plans=[cut, DONE], cut=[True, False]).retried == 1
+    assert tq.Turn(200, plans=[cut, DONE], cut=[False, False]).retried == 0
+    assert tq.Turn(200, plans=[DONE, cut], cut=[True, True]).retried == 0

@@ -433,6 +433,9 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_reserved_output_tokens": 2560,
     "llm_thinking_reserve_tokens_simple": 8192,
     "llm_thinking_reserve_tokens_complex": 8192,
+    "llm_answer_output_ceiling": 0,
+    "llm_length_retry_enabled": False,
+    "answer_cut_off_line_enabled": True,
     "llm_token_safety_margin": 128,
     "llm_max_chunk_tokens_narrative": 1200,
     "llm_tokenize_timeout_s": 5.0,
@@ -789,6 +792,18 @@ def test_image_token_reserve_bounds_match_the_operator_key(monkeypatch, raw, acc
     monkeypatch.setenv("LLM_IMAGE_TOKEN_RESERVE", raw)
     if accepted:
         assert Settings(_env_file=None).llm_image_token_reserve == int(raw)
+    else:
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None)
+
+
+@pytest.mark.parametrize(("raw", "accepted"), [("131072", True), ("131073", False)])
+def test_answer_output_ceiling_tops_at_the_largest_cap_the_reserves_send(monkeypatch, raw, accepted):
+    """65536 + 65536: the largest max_tokens the two reserves can already send; the operator
+    range lies inside this one."""
+    monkeypatch.setenv("LLM_ANSWER_OUTPUT_CEILING", raw)
+    if accepted:
+        assert Settings(_env_file=None).llm_answer_output_ceiling == int(raw)
     else:
         with pytest.raises(ValidationError):
             Settings(_env_file=None)

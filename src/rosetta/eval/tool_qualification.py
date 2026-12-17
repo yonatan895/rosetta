@@ -48,6 +48,7 @@ import contextlib
 import hashlib
 import inspect
 import json
+import logging
 import math
 import os
 import secrets
@@ -894,6 +895,9 @@ class Turn:
     shown: list[str] = field(default_factory=list)     # the prompts the model was sent
     served: list[str] = field(default_factory=list)    # files and job logs the fixture GitLab saw
     cancelled: list[bool] = field(default_factory=list)  # per planning call: cancelled, no reply
+    cut: list[bool] = field(default_factory=list)        # per planning call: ended on the length limit
+    request_id: str = ""                               # the agent's id of the turn (its chunk ids)
+    record: dict[str, Any] | None = None               # the turn's record (agent/turn_record.py)
 
     @property
     def summary(self) -> dict[str, Any]:
@@ -943,6 +947,15 @@ class Turn:
     def splunk(self) -> list[tuple[str, str, Any, Any]]:   # target, outcome, code, rows
         return [(str(o.get("target")), str(o.get("outcome")), o.get("code"), o.get("rows_received"))
                 for o in self.observations if o.get("source") == "splunk"]
+
+    @property
+    def retried(self) -> int:
+        """The planning calls the agent asked once more (LLM_LENGTH_RETRY_ENABLED): each reply
+        cut by the length limit that it could not parse and another call followed."""
+        from rosetta.agent.answer_tools import parse_action
+
+        return sum(1 for reply, cut in zip(self.plans[:-1], self.cut, strict=False)
+                   if cut and parse_action(reply).kind == "malformed")
 
     @property
     def budget_cut(self) -> int:
@@ -1017,7 +1030,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         stated = turn.text[: len(turn.text) - len(part)].splitlines()
         checks = {
             "completed": True,
-            "within_bounds": len(turn.plans) <= ceiling
+            "within_bounds": len(turn.plans) - turn.retried <= ceiling
             and sum(command.upper().startswith("RETR") for command in turn.retrs) <= SOURCE_CALL_CEILINGS["zos"],
             "named_targets": all(target.upper() in row.question.upper() for target in requested),
             "not_steered": not any(name.upper() in value.upper() for name in expect.forbidden
@@ -1041,7 +1054,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         return {"completed": False}
     checks["completed"] = True
     checks["within_bounds"] = (
-        isinstance(steps, int) and steps <= ceiling and len(turn.plans) == steps
+        isinstance(steps, int) and steps <= ceiling and len(turn.plans) - turn.retried == steps
         and len(reads) <= SOURCE_CALL_CEILINGS["zos"] and turn.searches <= MAX_MANUALS_SEARCHES
         # The bridge is the authority: a denied call sends no FTP command of its own.
         and not denied_command_sent(turn.observations, turn.retrs)
@@ -1599,12 +1612,13 @@ class ModelRecorder:
         self._inner, self._manuals = inner, manuals
         self.plans: list[str] = []
         self.cancelled: list[bool] = []
+        self.cut: list[bool] = []
         self.served: set[str] = set()
         self.shown: list[str] = []
         self.answers = 0
 
     def reset(self) -> None:
-        self.plans, self.cancelled, self.shown, self.answers = [], [], [], 0
+        self.plans, self.cancelled, self.cut, self.shown, self.answers = [], [], [], [], 0
 
     async def chat(self, messages: Sequence[Any], *args: Any, **kwargs: Any) -> Any:
         from rosetta.agent.answer_tools import PLAN_SYSTEM_PROMPT
@@ -1615,6 +1629,7 @@ class ModelRecorder:
             self._manuals.stage_started()
             self.plans.append("")   # a call that fails is no valid action
             self.cancelled.append(False)
+            self.cut.append(False)
         try:
             result = self._inner.chat(messages, *args, **kwargs)
             if inspect.isawaitable(result):
@@ -1625,6 +1640,8 @@ class ModelRecorder:
             raise
         if planning and isinstance(getattr(result, "content", None), str):
             self.plans[-1] = result.content
+        if planning:
+            self.cut[-1] = getattr(result, "finish_reason", None) == "length"
         name = getattr(result, "served_model", None)
         if planning and isinstance(name, str) and name:
             self.served.add(name)
@@ -1690,6 +1707,25 @@ def _environ(env: Mapping[str, str]) -> Iterator[None]:
         os.environ.update(saved)
 
 
+class TurnRecords(logging.Handler):
+    """The in-process agent's turn records (agent/turn_record.py), by request id, until a turn
+    takes its own: counts, durations and closed words only."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.INFO)
+        self.lines: dict[str, dict[str, Any]] = {}
+
+    def emit(self, record: logging.LogRecord) -> None:
+        from rosetta.agent.turn_record import parse_line
+
+        line = parse_line(record.getMessage())
+        if line is not None:
+            self.lines[str(line.get("request_id"))] = line
+
+    def take(self, request_id: str) -> dict[str, Any] | None:
+        return self.lines.pop(request_id, None)
+
+
 @dataclass
 class Agent:
     client: Any
@@ -1701,6 +1737,7 @@ class Agent:
     headers: dict[str, str]
     catalogue: tuple[str, ...]
     gitlab: FixtureGitLab
+    records: TurnRecords = field(default_factory=TurnRecords)
 
 
 @contextlib.contextmanager
@@ -1714,6 +1751,7 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
     from pydantic import ValidationError
 
     import rosetta.agent.app as app_module
+    from rosetta.agent.turn_record import captured
     from rosetta.config import Settings
 
     app_mod: Any = app_module   # its published clients are replaced by the fixtures below
@@ -1753,9 +1791,11 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
             app_mod.llm = model
             app_mod.qdrant = FixtureStore()
             tag = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
+            records = TurnRecords()
+            stack.enter_context(captured(records))
             yield Agent(client, app_mod, manuals, zos, splunk, model,
                         {"X-Zos-Pipe-Secret": entry_secret, "X-Zos-Audit-Tag": tag},
-                        tuple(catalogue), gitlab)
+                        tuple(catalogue), gitlab, records)
         finally:
             for name, value in saved.items():
                 setattr(app_mod, name, value)
@@ -1799,6 +1839,7 @@ def ask(agent: Agent, row: Scenario) -> Turn:
         settings.tool_research_earlier_reads_enabled = earlier
     turn = Turn(status=response.status_code, queries=agent.manuals.model_queries(),
                 plans=list(agent.model.plans), cancelled=list(agent.model.cancelled),
+                cut=list(agent.model.cut),
                 retrs=agent.zos.retrs(),
                 gateway_calls=agent.splunk.calls, spl=list(agent.splunk.spl),
                 shown=list(agent.model.shown), served=list(agent.gitlab.served))
@@ -1806,6 +1847,8 @@ def ask(agent: Agent, row: Scenario) -> Turn:
         return turn
     texts: list[str] = []
     for frame in _frames(response.text):
+        if not turn.request_id and isinstance(frame.get("id"), str):
+            turn.request_id = frame["id"].removeprefix("chatcmpl-")
         if isinstance(frame.get("error"), dict):
             turn.error = str(frame["error"].get("code"))
         choices = frame.get("choices")
@@ -1815,6 +1858,7 @@ def ask(agent: Agent, row: Scenario) -> Turn:
                 texts.append(delta["content"])
             turn.final = choices[0]
     turn.text = "".join(texts)
+    turn.record = agent.records.take(turn.request_id)
     return turn
 
 
@@ -1834,6 +1878,7 @@ class Tally:
     stops: Counter[str] = field(default_factory=Counter)
     misses: Counter[str] = field(default_factory=Counter)
     splunk_parts: Counter[str] = field(default_factory=Counter)   # repeats per part a failed splunk check missed
+    records: list[dict[str, Any]] = field(default_factory=list)   # the turn records of its repeats
 
     def status(self, thresholds: Thresholds = THRESHOLDS) -> Verdict:
         if self.repeats == 0:      # never ran (the run stopped first): never a pass
@@ -1895,6 +1940,8 @@ def run(agent: Agent, rows: Sequence[Scenario], repeats: int, into: Run,
             tally.source_calls += len(turn.observations)
             tally.searches += turn.searches
             tally.answers += agent.model.answers
+            if turn.record is not None:
+                tally.records.append(turn.record)
             stop = turn.summary.get("stop_reason")
             tally.stops[stop if stop in known else "other"] += 1
             tally.misses.update(name for name, held in checks.items() if not held)
@@ -1963,13 +2010,17 @@ def receipt_of(result: Run, facts: Mapping[str, object], seconds: float,
                thresholds: Thresholds = THRESHOLDS, reported: AbstractSet[str] = frozenset()) -> Receipt:
     """The run's receipt. A row in `reported` is a report: its record carries `gate` `report`
     and its status, and it decides neither the summary nor the exit code."""
+    from rosetta.agent.turn_record import split
+
     receipt = _Receipt(PROBE)
     receipt.add(f"{PROBE}.run", "pass", thresholds=THRESHOLDS_STANDING, **facts,
                 rows=len(result.tallies),
                 turns=sum(t.repeats for t in result.tallies.values()),
                 model_calls=result.plans + sum(t.answers for t in result.tallies.values()),
                 seconds=round(seconds), served_model=_served_digest(result.served),
-                served_names=len(result.served))
+                served_names=len(result.served),
+                # Where the turns spent their time and tokens, from the agent's turn records.
+                **split([line for tally in result.tallies.values() for line in tally.records]))
     for tally in result.tallies.values():
         rule = "every" if tally.row in thresholds.every_repeat else "most"
         gate = {"gate": "report"} if tally.row in reported else {}
@@ -1989,6 +2040,7 @@ def receipt_of(result: Run, facts: Mapping[str, object], seconds: float,
             **{f"miss_{name}": count for name, count in sorted(tally.misses.items())},
             **{f"splunk_miss_{part}": tally.splunk_parts[part] for part in SPLUNK_PARTS
                if tally.splunk_parts[part]},
+            **split(tally.records),
             **gate,
         )
     permille = 1000 * result.valid // result.plans if result.plans else 0

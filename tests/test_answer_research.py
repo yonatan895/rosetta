@@ -1273,3 +1273,59 @@ async def test_image_turn_planner_sees_only_searched_text_not_raw_image_or_separ
     joined = "\n".join(m.content for m in plan_msgs)
     assert "RAW_SEPARATE_TRANSCRIPT_SHOULD_NOT_BE_PASSED" not in joined
     assert "IMG_SUMMARY" not in joined
+
+
+
+# --- length recovery: a planning reply cut by the length limit ------------------------------
+def _cut_plan(content: str = '{"query": "LFAREA siz') -> ChatResult:
+    return ChatResult(content=content, finish_reason="length")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("key", "plans", "stop", "caps"), [
+    (False, [_cut_plan()], "malformed_reply", [512]),
+    (True, [_cut_plan(), _cut_plan()], "plan_length", [512, 1024]),
+], ids=["key-off", "cut-twice"])
+async def test_a_research_planning_reply_cut_by_the_length_limit_is_asked_once_more(
+    trace_capture, caplog, key, plans, stop, caps
+):
+    tracer, exporter = trace_capture
+    h1 = _hit("c1", "Held excerpt.")
+    llm = FakeLLM([*plans, f"Held answer. [1]\n\nCitations:\n- {h1.cite}"])
+    deps = AnswerCoreDeps(settings=_research_settings(llm_length_retry_enabled=key), llm=llm,
+                          retrieve=FakeRetriever([RetrievalResult([h1], "nl", {})]),
+                          tokenizer=FallbackTokenizer())
+    with caplog.at_level("WARNING"), tracer.start_as_current_span("v1.chat") as root:
+        out = await execute_answer_core(
+            AnswerCoreInput(query="Question", messages=[ChatMessage(role="user", content="Question")],
+                            is_chat=True, research_mode=True),
+            deps, parent_span=root,
+        )
+    assert [call["max_tokens"] for call in llm.calls[:-1]] == caps
+    assert out.citations == [h1.cite]
+    root_span = next(s for s in exporter.get_finished_spans() if s.name == "v1.chat")
+    assert root_span.attributes["rag.research_stop_reason"] == stop
+    assert root_span.attributes["rag.research_rounds"] == 1
+    assert [r.getMessage() for r in caplog.records if "length limit" in r.getMessage()] == [
+        "research planning call ended on the length limit"] * plans.count(plans[0])
+
+
+
+@pytest.mark.anyio
+async def test_a_cut_research_planning_reply_is_not_asked_again_once_the_stage_time_is_spent():
+    now = [100.0]
+
+    def spent(_msgs):
+        now[0] += 35.0  # past the 30 s stage budget when the cut reply arrives
+        return _cut_plan()
+
+    llm = FakeLLM([spent])
+    _, outcome = await answer_research.run_research(
+        plan=answer_core.SearchPlan("literal", "Question"),
+        first=RetrievalResult([_hit("c1", "Held.")], "nl", {}),
+        source=AnswerCoreInput(query="Question", is_chat=True, research_mode=True),
+        deps=AnswerCoreDeps(settings=_research_settings(llm_length_retry_enabled=True), llm=llm,
+                            retrieve=FakeRetriever([]), tokenizer=FallbackTokenizer()),
+        clock=lambda: now[0],
+    )
+    assert (outcome.stop_reason, len(llm.calls)) == ("malformed_reply", 1)

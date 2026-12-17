@@ -300,6 +300,19 @@ def test_the_output_cap_bound_never_prices_base64():
     assert core_mod._image_tokens(settings, prepared.messages) == 6144
 
 
+def test_a_counted_image_prompt_keeps_the_unset_cap_under_the_output_ceiling():
+    """The image is priced by its reserve, not counted, so the room it leaves is unknown."""
+    caps = []
+    for ceiling in (0, 100000):
+        settings = _on(llm_max_model_len=32768, llm_answer_output_ceiling=ceiling)
+        prepared = build_chat_messages(
+            [ChatMessage(role="user", content="why?")], [agent_hit()], tokenizer=_CountingTokenizer(),
+            settings=settings, images=_turn(settings))
+        assert prepared.budget_verified
+        caps.append(core_mod._output_cap(settings, "simple", prepared))
+    assert caps == [2560 + 8192] * 2
+
+
 def test_a_failed_read_still_attaches_the_image_without_a_transcript():
     settings = _on()
     turn = _turn(settings, read=None)
@@ -619,6 +632,23 @@ def test_text_turns_are_unchanged_with_images_on(gateway_client):
     assert bodies[True] == bodies[False]
 
 
+def test_the_output_ceiling_raises_text_turns_and_leaves_image_turns_as_unset(gateway_client, monkeypatch):
+    url = _url(_png(64, 32, seed=11))
+    turns = {"image": _parts("what do I do?", url), "text": "IEA500I?"}
+    sent = {}
+    for kind, content in turns.items():
+        for ceiling in ("", "100000"):
+            monkeypatch.delenv("LLM_ANSWER_OUTPUT_CEILING", raising=False)
+            gateway = _Gateway(_READ, _ANSWER)
+            client = gateway_client(gateway, {**_ON, **({"LLM_ANSWER_OUTPUT_CEILING": ceiling} if ceiling else {})})
+            res = client.post("/v1/chat", json={"messages": [{"role": "user", "content": content}]})
+            assert res.status_code == 200
+            (sent[kind, ceiling],) = gateway.answers()
+    assert sent["image", "100000"] == sent["image", ""]
+    assert sent["image", ""]["max_tokens"] == sent["text", ""]["max_tokens"] == 2560 + 8192
+    assert sent["text", "100000"]["max_tokens"] == 100000
+
+
 def test_a_failed_or_empty_read_is_labelled_by_type_only():
     async def refused(messages, **kwargs):
         raise RuntimeError("upstream said: " + TRANSCRIPT_MARKER)
@@ -750,3 +780,39 @@ def test_read_images_shares_one_stage_timeout_budget_and_keeps_completed_reads()
         assert turn2.timed_out and turn2.failed and turn2.error == "TimeoutError"
 
     asyncio.run(run())
+
+
+
+class _CutOnceGateway(_Gateway):
+    """The first answer call ends on the length limit with no text; later ones answer."""
+
+    def handler(self, request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        if body["messages"][0]["content"] != img.IMAGE_READ_SYSTEM_PROMPT and not self.answers():
+            self.bodies.append(body)
+            frames = [{"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}]
+            if body.get("stream"):
+                sse = "".join(f"data: {json.dumps(f)}\n\n" for f in frames) + "data: [DONE]\n\n"
+                return httpx2.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+            return httpx2.Response(200, json={"choices": [
+                {"message": {"content": ""}, "finish_reason": "length"}]})
+        return super().handler(request)
+
+
+def test_a_length_retry_sends_the_cap_its_first_call_sent_on_image_and_text_turns(
+        gateway_client, monkeypatch):
+    """With the output ceiling set, the retry of an answer cut before any text was shown carries
+    the first call's cap: today's on an image turn, the raised one on a text turn
+    (docs/agent.md#length-recovery, #answer-output-ceiling)."""
+    turns = {"image": _parts("what do I do?", _url(_png(64, 32, seed=11))), "text": "IEA500I?"}
+    for kind, content in turns.items():
+        gateway = _CutOnceGateway(_READ, _ANSWER)
+        client = gateway_client(gateway, {**_ON, "LLM_ANSWER_OUTPUT_CEILING": "100000",
+                                          "LLM_LENGTH_RETRY_ENABLED": "true"})
+        res = client.post("/v1/chat", json={"messages": [{"role": "user", "content": content}]})
+        assert res.status_code == 200
+        first, retry = gateway.answers()
+        cap = 2560 + 8192 if kind == "image" else 100000
+        assert (first["max_tokens"], retry["max_tokens"]) == (cap, cap)
+        assert (first["reasoning_effort"], retry["reasoning_effort"]) == ("medium", "low")
+        assert first["messages"] == retry["messages"]
