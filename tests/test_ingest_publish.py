@@ -3824,6 +3824,7 @@ def test_content_seal_schema_2_never_rounds_a_value():
     # Outside the magnitudes the reading is computed for, and past float32 itself.
     assert seal_mod._float32_bytes([3e-15]) is None and seal_mod._float32_bytes([1e7]) is None
     assert seal_mod._float32_bytes([1e39]) is None
+    assert seal_mod._float32_bytes([1e-50]) is None  # its float32 is zero; the value is not
 
     def leaf_of(dense):
         point = SimpleNamespace(id="i", payload={}, vector={"dense": dense})
