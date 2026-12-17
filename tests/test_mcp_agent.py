@@ -533,6 +533,8 @@ def test_tool_research_catalogue_is_set_by_the_real_lifespan(
     with TestClient(app_mod.app) as client:
         assert client.get("/healthz").status_code == 503  # listening; only Qdrant is absent
         assert app_mod.tool_catalogue == catalogue
+        # With the mode on, the limit of reads in flight is the process's, made once here.
+        assert (app_mod.tool_reads_in_flight is not None) == (mode == "on")
     lines = [x for x in capsys.readouterr().err.splitlines() if "tool_research_catalogue" in x]
     # The existing probe lists once; the mode adds one list and its own count-only lines.
     assert len(listed) == (2 if mode == "on" else 1)

@@ -3571,14 +3571,23 @@ def test_tool_research_a_reply_naming_several_reads_runs_them_as_one_step_in_the
 ):
     """ADR-0017 (proposed amendment of 2026-12-17), with TOOL_RESEARCH_READS_PER_STEP above 1: a
     z/OS read, a manuals search and a read the agent refuses, named in one planning reply. The two
-    that pass their checks are made in that one step and stated in the order named; the refused
-    one is counted, sends no FTP command and stops neither; each call has its own audit line
-    under the step's number; the stream states one read step for them."""
+    that pass their checks are made in that one step, inside the agent's limit of reads in
+    flight, and stated in the order named; the refused one is counted, sends no FTP command and
+    stops neither; each call has its own audit line under the step's number; the stream states
+    one read step for them."""
     import logging
 
     from rosetta.agent import answer_tools
 
+    taken: list[str] = []
+
+    class Slots(answer_tools.InFlight):
+        def slot(self, source: str):
+            taken.append(source)
+            return super().slot(source)
+
     monkeypatch.setattr(app_mod.settings, "tool_research_reads_per_step", 3)
+    monkeypatch.setattr(app_mod, "tool_reads_in_flight", Slots(app_mod.settings))
     searching.mock_search.by_query[_FOLLOWUP] = [_hit(), _followup_hit()]
     searching.plan(json.dumps({"reads": [json.loads(_tool_ask("BIG.DATA.SET")),
                                          json.loads(_search_ask(_FOLLOWUP)),
@@ -3603,6 +3612,8 @@ def test_tool_research_a_reply_naming_several_reads_runs_them_as_one_step_in_the
         "1 search started", "1 search done", "2 planning started", "2 planning done",
         "3 read started", "3 read done", "4 planning started", "4 planning done",
         "5 answering started"]
+    # Each waited its turn at the agent's own limit of reads in flight, shared by its turns.
+    assert sorted(taken) == ["manuals", "zos"]
     # The planning prompt offers the second reply form; the next one states both results.
     assert searching.plans[0][0].content == answer_tools.plan_system_prompt(3)
     assert _read_line(1, "BIG.DATA.SET") in searching.plans[1][1].content

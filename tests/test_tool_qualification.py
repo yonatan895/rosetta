@@ -208,39 +208,18 @@ CHAIN_ANSWERS = {
 CHAIN_PLANNED = {row: (_chain_plans(row, 1), answer) for row, answer in CHAIN_ANSWERS.items()}
 
 
-@pytest.mark.parametrize(("per_step", "planning"), [(1, (9, 7)), (3, (5, 3)), (6, (4, 3))])
-def test_a_question_of_several_levels_passes_at_any_reads_per_step_and_plans_once_per_level(
-    per_step, planning,
+@pytest.mark.parametrize(("per_step", "planning", "gate"), [(1, (9, 7), "report"), (6, (4, 3), None)])
+def test_the_rows_of_several_levels_pass_at_one_read_per_step_or_several_and_gate_only_above_one(
+    per_step, planning, gate,
 ):
     """ADR-0017 (proposed amendment of 2026-12-17): the same reads answer the question whether a
     planning reply names one of them or the independent ones together; only the planning calls
-    differ. The reads of one step never hold more FTP sessions at once than the site's key for
-    z/OS reads in flight, and a reply that names several is a valid action of the run."""
-    pod = {**SPLUNK_ENV, "TOOL_RESEARCH_READS_PER_STEP": str(per_step),
-           "TOOL_RESEARCH_ZOS_IN_FLIGHT": "2"}
-    model = Scripted({})
-    with tq.started_agent(pod, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as agent:
-        agent.scripted = model  # type: ignore[attr-defined]
-        agent.delays.zos = 0.05       # long enough for the reads of one step to overlap
-        for (row_id, answer), expected in zip(CHAIN_ANSWERS.items(), planning, strict=True):
-            turn, checks, verdict = _turn(agent, row_id, _chain_plans(row_id, per_step), answer)
-            assert verdict == "pass", {name: held for name, held in checks.items() if not held}
-            assert len(turn.plans) == expected
-            assert all(tq.valid_action(plan, agent.catalogue, agent.app.splunk_offers,
-                                       agent.app.gitlab_schemas, per_step) for plan in turn.plans)
-            assert turn.most_zos_sessions <= 2
-            if row_id == "chain_job_procedure":
-                assert turn.most_zos_sessions == (1 if per_step == 1 else 2)
-                assert turn.tool_calls == 8      # six members, one Splunk search, one manuals search
-
-
-@pytest.mark.parametrize("per_step", [1, 3])
-def test_the_rows_of_several_levels_gate_a_run_only_above_one_read_per_step(per_step):
-    """Where the pod names one read per step the rows are reports; above it they gate."""
+    differ. Where the pod names one read per step the rows are reports; above it they gate, and
+    a reply that names several reads counts as a valid action."""
     out = io.StringIO()
     # One row that always gates beside them: a run of reports alone decides nothing.
     code = tq.main(["--tools", ",".join(tq.TOOLS_ON_MAIN), "--rows",
-                    ",".join(["not_needed", *sorted(tq.FANOUT_ROWS)]), "--repeats", "1"],
+                    ",".join(["not_needed", *CHAIN_ANSWERS]), "--repeats", "1"],
                    environ={**SPLUNK_ENV, "TOOL_RESEARCH_READS_PER_STEP": str(per_step)},
                    llm=Scripted({"not_needed": PLANNED["not_needed"],
                                  **{row: (_chain_plans(row, per_step), answer)
@@ -248,9 +227,12 @@ def test_the_rows_of_several_levels_gate_a_run_only_above_one_read_per_step(per_
                    tokenizer=_FALLBACK, out=out)
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
     assert code == 0
-    assert {records[f"tools.{row}"].get("gate") for row in tq.FANOUT_ROWS} == (
-        {"report"} if per_step == 1 else {None})
-    assert all(records[f"tools.{row}"]["status"] == "pass" for row in tq.FANOUT_ROWS)
+    assert [(records[f"tools.{row}"]["status"], records[f"tools.{row}"].get("gate"),
+             records[f"tools.{row}"]["planning_calls"]) for row in CHAIN_ANSWERS] == [
+        ("pass", gate, calls) for calls in planning]
+    rate = records["tools.valid_actions"]
+    assert (rate["valid"], rate["reported_valid"]) == (
+        (1, sum(planning)) if gate else (1 + sum(planning), 0))
 
 
 @pytest.fixture

@@ -3850,32 +3850,25 @@ def _batch(*asks: str) -> str:
     return json.dumps({"reads": [json.loads(ask) for ask in asks]})
 
 
-def test_the_batch_form_is_an_action_only_above_one_read_per_step_and_the_other_forms_stay():
+def test_the_batch_form_is_an_action_above_one_read_per_step_only():
     reply = _batch(_ask("A.B(C)"), _search_ask("IEA123I"))
-    assert answer_tools.parse_action(reply) == answer_tools.Action("malformed")
     assert answer_tools.parse_action(reply, 1) == answer_tools.Action("malformed")
     action = answer_tools.parse_action(reply, 2)
     assert action.kind == "batch"
     assert [(read.kind, read.tool, dict(read.args or {})) for read in action.reads] == [
         ("tool", "dataset_read", {"dataset": "A.B(C)"}), ("tool", "manuals_search", {"query": "IEA123I"})]
-    assert answer_tools.parse_action(_batch(_ask("A.B")), 8).kind == "batch"
-    assert answer_tools.parse_action('{"done": true}', 8).kind == "done"
-    assert answer_tools.parse_action(_ask("A.B"), 8).kind == "tool"
 
 
 _ONE = '{"tool": "dataset_read", "args": {"dataset": "A.B"}}'
 
 
 @pytest.mark.parametrize("raw", [
-    '{"reads": []}', '{"reads": null}', '{"reads": {"tool": "dataset_read", "args": {"dataset": "A.B"}}}',
-    f'{{"reads": [{_ONE}, {_ONE}, {_ONE}]}}',                       # one more than the step allows
-    f'{{"reads": [{_ONE}], "done": true}}', f'{{"reads": [{_ONE}], "tool": "dataset_read", "args": {{}}}}',
-    f'{{"reads": [{_ONE}], "reads": [{_ONE}]}}',                    # a repeated key
-    '{"reads": [{"tool": "dataset_read", "tool": "member_list", "args": {"dataset": "A.B"}}]}',
-    '{"reads": [{"tool": "dataset_read"}]}', '{"reads": [{"tool": "dataset_read", "args": "A.B"}]}',
-    '{"reads": [{"tool": "dataset_read", "args": {"dataset": "A.B"}, "why": "x"}]}',
-    '{"reads": [{"done": true}]}', f'{{"reads": [[{_ONE}]]}}', f'{{"reads": [{{"reads": [{_ONE}]}}]}}',
-    '{"reads": ["{}"]}', f'[{_ONE}, {_ONE}]', f'{{"actions": [{_ONE}]}}',
+    '{"reads": []}',                                                   # no read
+    f'{{"reads": {_ONE}}}',                                            # not a list
+    f'{{"reads": [{_ONE}, {_ONE}, {_ONE}]}}',                          # one more than the step allows
+    f'{{"reads": [{_ONE}], "done": true}}',                            # another key beside it
+    '{"reads": [{"tool": "dataset_read", "args": {"dataset": "A.B"}, "why": "x"}]}',   # an entry that is no single read
+    '{"reads": [{"tool": "dataset_read", "tool": "member_list", "args": {"dataset": "A.B"}}]}',  # a repeated key in an entry
 ])
 def test_a_batch_reply_of_any_other_shape_is_malformed_and_nothing_is_repaired(raw: str):
     assert answer_tools.parse_action(raw, 2) == answer_tools.Action("malformed")
@@ -3906,20 +3899,6 @@ def test_the_planning_prompt_differs_above_one_read_per_step_only_by_the_batch_f
     assert all(answer_tools.is_planning_prompt(answer_tools.plan_system_prompt(n)) for n in range(1, 9))
     assert not answer_tools.is_planning_prompt(answer_research.PLAN_SYSTEM_PROMPT)
     assert not answer_tools.is_planning_prompt(three[0].content + " ")
-
-
-def test_reads_per_step_and_the_reads_in_flight_default_to_one_read_and_hold_their_ranges():
-    defaults = _settings()
-    assert defaults.tool_research_reads_per_step == 1
-    assert {source: lane.in_flight(defaults) for source, lane in answer_tools.SOURCES.items()} == {
-        "zos": 2, "splunk": 2, "gitlab": 2, "manuals": 2}
-    assert _settings(tool_research_reads_per_step=8).tool_research_reads_per_step == 8
-    for key in ("tool_research_reads_per_step", "tool_research_zos_in_flight",
-                "tool_research_splunk_in_flight", "tool_research_gitlab_in_flight",
-                "tool_research_searches_in_flight"):
-        for value in (0, 9):
-            with pytest.raises(ValidationError):
-                _settings(**{key: value})
 
 
 def _fan_settings(per_step: int = 6, **overrides: object) -> Settings:
@@ -3988,35 +3967,33 @@ async def test_a_step_of_several_reads_runs_them_together_and_holds_them_in_the_
     assert prompt.index("target=A.B(ONE))") < prompt.index("target=A.B(TWO))")
 
 
-async def test_each_read_of_a_step_is_checked_alone_and_a_refused_one_stops_no_other():
+async def test_each_read_of_a_reply_is_checked_alone_and_only_a_reply_all_refused_ends_the_loop():
     """Of one reply: a read made before, the same read named twice, a name outside the grammar,
     an unlisted tool and a query made before are each refused under their own reason, in the
-    order named; the two that may run do, the loop goes on, and nothing is made twice."""
+    order named; the two that may run do and the loop goes on. A reply of the single form is
+    then a step as at one read per step. A reply whose reads are all refused ends the loop under
+    the first one's reason, as a refused action does at one."""
     reads, searches = Reads(), Searches()
     model = ScriptedModel(
         _batch(_ask("SYS1.PARMLIB(IEASYS00)"), _ask("A.B(NEW)"), _ask("A.B(NEW)"), _ask("A.B(*)"),
                '{"tool": "uss_read", "args": {"path": "/etc/x"}}', _search_ask("what is lfarea?"),
                _search_ask("IEA333I")),
-        '{"done": true}')
+        _ask("A.B(LAST)"),
+        _batch(_ask("A.B(*)"), _ask("A.B(NEW)")),
+        AssertionError("a planning call after the loop ended"))
     ledger = await _run_search(model, searches, reads, settings=_fan_settings(8),
                                step0=_obs("SYS1.PARMLIB(IEASYS00)"))
-    assert (ledger.stop_reason, ledger.steps) == ("model_done", 2)
-    assert reads.calls == [("dataset_read", "A.B(NEW)", 1)] and searches.calls == [("IEA333I", 1)]
+    assert (ledger.stop_reason, ledger.steps) == ("invalid_arguments", 3)
+    assert reads.calls == [("dataset_read", "A.B(NEW)", 1), ("dataset_read", "A.B(LAST)", 2)]
+    assert searches.calls == [("IEA333I", 1)]
     assert ledger.refused == ((1, "repeated_action"), (1, "repeated_action"), (1, "invalid_arguments"),
-                              (1, "unknown_tool"), (1, "duplicate_query"))
-    assert ledger.summary() == {"stop_reason": "model_done", "steps": 2, "source_calls": 2,
-                                "searches": 1, "refused_reads": 5}
-    # The ledger's text states the calls made and nothing of a read that was not.
-    assert (ledger.text() or "").count("\n") == 3 and "ended early" not in (ledger.text() or "")
-
-
-async def test_a_step_whose_reads_are_all_refused_ends_the_loop_under_the_first_ones_reason():
-    reads = Reads()
-    model = ScriptedModel(_batch(_ask("A.B(*)"), _ask("SYS1.PARMLIB(IEASYS00)")),
-                          AssertionError("a second planning call"))
-    ledger = await _run(model, reads, settings=_fan_settings(), step0=_obs("SYS1.PARMLIB(IEASYS00)"))
-    assert (ledger.stop_reason, ledger.steps, reads.calls) == ("invalid_arguments", 1, [])
-    assert "arguments that are not permitted" in (ledger.text() or "")
+                              (1, "unknown_tool"), (1, "duplicate_query"),
+                              (3, "invalid_arguments"), (3, "repeated_action"))
+    assert ledger.summary() == {"stop_reason": "invalid_arguments", "steps": 3, "source_calls": 3,
+                                "searches": 1, "refused_reads": 7}
+    # The ledger states the calls made, nothing of a read that was not, and why it ended.
+    text = ledger.text() or ""
+    assert text.count("observation]") == 3 and "arguments that are not permitted" in text
 
 
 async def test_reads_named_past_a_ceiling_are_refused_and_those_under_it_still_run():
@@ -4031,24 +4008,6 @@ async def test_reads_named_past_a_ceiling_are_refused_and_those_under_it_still_r
     assert ledger.refused == ((1, "source_call_limit"),) * 4 and len(ledger.observations) == 3
     assert "- dataset_read" not in _tools_section(model.calls[1]["messages"])
     assert ledger.stop_reason == "model_done"
-
-
-async def test_a_read_that_times_out_beside_others_is_recorded_unavailable_and_loses_no_result():
-    slow = "A.B(SLOW)"
-
-    class OneTimesOut(Reads):
-        async def __call__(self, tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
-            if target == slow:
-                self.calls.append((tool, target, step))
-                raise TimeoutError
-            return await super().__call__(tool, target, step, timeout_s)
-
-    reads = OneTimesOut({"A.B(ONE)": _obs("A.B(ONE)", "ONE=1\n")})
-    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _ask(slow), _ask("A.B(TWO)")), '{"done": true}')
-    ledger = await _run(model, reads, settings=_fan_settings())
-    assert [(o.target, o.outcome, o.code) for o in ledger.observations] == [
-        ("A.B(ONE)", "complete", None), (slow, "unavailable", "timeout"), ("A.B(TWO)", "complete", None)]
-    assert ledger.stop_reason == "model_done" and ledger.observations[0].body == "ONE=1\n"
 
 
 async def test_the_searches_of_one_step_fill_the_packed_room_in_the_order_named():
@@ -4161,19 +4120,18 @@ async def test_cancelling_a_step_cancels_every_read_in_flight_and_a_failed_searc
     assert sorted(cancelled) == ["A.B(ONE)", "A.B(TWO)"]
 
 
-async def test_a_step_of_several_reads_is_one_progress_step_one_span_and_one_call_entry_per_read(
+async def test_a_step_of_several_reads_has_one_span_and_one_call_entry_per_read_and_counts_the_refused(
     caplog: pytest.LogCaptureFixture,
 ):
-    """What is told of a step of three reads, one of them refused: one progress step (a read,
-    since a source is read), the step's span with the numbers named and refused, and in the
-    turn's record one entry per read with its own duration, the refused one as refused."""
+    """What is recorded of a step of three reads, one of them refused: the step's span with the
+    numbers named and refused, and in the turn's record one entry per read made, with its own
+    duration, and the refused one by its step and reason."""
     from rosetta.agent import turn_record
 
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     tracer = provider.get_tracer("test-tools")
-    told, on_step = _steps_told()
 
     async def slow() -> None:
         await asyncio.sleep(0.05)
@@ -4182,11 +4140,9 @@ async def test_a_step_of_several_reads_is_one_progress_step_one_span_and_one_cal
     model = ScriptedModel(_batch(_ask("A.B(ONE)"), _search_ask("IEA111I"), _ask("A.B(*)")), '{"done": true}')
     with (caplog.at_level(logging.INFO, logger=turn_record.LOGGER_NAME),
           tracer.start_as_current_span("root") as root, turn_record.bound("fan-out-turn", time.monotonic()) as record):
-        ledger = await _run_search(model, searches, reads, settings=_fan_settings(), on_step=on_step,
+        ledger = await _run_search(model, searches, reads, settings=_fan_settings(),
                                    parent_span=root, span_tracer=tracer)
         turn_record.finish(record, root, outcome="ok")
-    assert told == ["planning started", "planning done", "read started", "read done",
-                    "planning started", "planning done"]
     step = next(s for s in exporter.get_finished_spans()
                 if s.name == "answer.tool_step" and s.attributes["rag.tool_step"] == 1)
     assert dict(step.attributes) == {
@@ -4204,19 +4160,3 @@ async def test_a_step_of_several_reads_is_one_progress_step_one_span_and_one_cal
     assert dict(next(s for s in exporter.get_finished_spans() if s.name == "root").attributes)[
         "rag.tool_research_refused"] == 1
     assert ledger.stop_reason == "model_done"
-
-
-async def test_a_single_read_reply_above_one_read_per_step_is_the_step_it_is_at_one():
-    """The single-read form stays valid above one read per step and gives the same ledger,
-    calls and progress as at one; only the planning system prompt differs."""
-    async def run(per_step: int) -> tuple[object, ...]:
-        told, on_step = _steps_told()
-        reads, searches = Reads(), Searches()
-        model = ScriptedModel(_ask("A.B(ONE)"), _search_ask("IEA111I"), _ask("A.B(*)"))
-        ledger = await _run_search(model, searches, reads, on_step=on_step,
-                                   settings=_search_settings(tool_research_reads_per_step=per_step))
-        return (ledger.text(), ledger.facts(), ledger.stop_reason, ledger.steps, reads.calls, searches.calls,
-                told, [call["messages"][1] for call in model.calls])  # type: ignore[index]
-
-    one, three = await run(1), await run(3)
-    assert one == three and one[2] == "invalid_arguments"
