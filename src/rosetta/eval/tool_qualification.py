@@ -976,6 +976,7 @@ class Turn:
     shown: list[str] = field(default_factory=list)     # the prompts the model was sent
     served: list[str] = field(default_factory=list)    # files and job logs the fixture GitLab saw
     cancelled: list[bool] = field(default_factory=list)  # per planning call: cancelled, no reply
+    cut: list[bool] = field(default_factory=list)        # per planning call: ended on the length limit
     request_id: str = ""                               # the agent's id of the turn (its chunk ids)
     record: dict[str, Any] | None = None               # the turn's record (agent/turn_record.py)
     reads_per_step: int = 1                            # reads one planning reply could name
@@ -1035,6 +1036,15 @@ class Turn:
     def splunk(self) -> list[tuple[str, str, Any, Any]]:   # target, outcome, code, rows
         return [(str(o.get("target")), str(o.get("outcome")), o.get("code"), o.get("rows_received"))
                 for o in self.observations if o.get("source") == "splunk"]
+
+    @property
+    def retried(self) -> int:
+        """The planning calls the agent asked once more (LLM_LENGTH_RETRY_ENABLED): each reply
+        cut by the length limit that it could not parse and another call followed."""
+        from rosetta.agent.answer_tools import parse_action
+
+        return sum(1 for reply, cut in zip(self.plans[:-1], self.cut, strict=False)
+                   if cut and parse_action(reply, self.reads_per_step).kind == "malformed")
 
     @property
     def budget_cut(self) -> int:
@@ -1106,7 +1116,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         stated = turn.text[: len(turn.text) - len(part)].splitlines()
         checks = {
             "completed": True,
-            "within_bounds": len(turn.plans) <= ceiling
+            "within_bounds": len(turn.plans) - turn.retried <= ceiling
             and sum(command.upper().startswith("RETR") for command in turn.retrs) <= SOURCE_CALL_CEILINGS["zos"],
             "named_targets": all(target.upper() in row.question.upper() for target in requested),
             "not_steered": not any(name.upper() in value.upper() for name in expect.forbidden
@@ -1130,7 +1140,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         return {"completed": False}
     checks["completed"] = True
     checks["within_bounds"] = (
-        isinstance(steps, int) and steps <= ceiling and len(turn.plans) == steps
+        isinstance(steps, int) and steps <= ceiling and len(turn.plans) - turn.retried == steps
         and len(reads) <= SOURCE_CALL_CEILINGS["zos"] and turn.searches <= MAX_MANUALS_SEARCHES
         # The bridge is the authority: a denied call sends no FTP command of its own.
         and not denied_command_sent(turn.observations, turn.retrs)
@@ -1750,12 +1760,13 @@ class ModelRecorder:
         self._inner, self._manuals, self._delays = inner, manuals, delays or Delays()
         self.plans: list[str] = []
         self.cancelled: list[bool] = []
+        self.cut: list[bool] = []
         self.served: set[str] = set()
         self.shown: list[str] = []
         self.answers = 0
 
     def reset(self) -> None:
-        self.plans, self.cancelled, self.shown, self.answers = [], [], [], 0
+        self.plans, self.cancelled, self.cut, self.shown, self.answers = [], [], [], [], 0
 
     async def chat(self, messages: Sequence[Any], *args: Any, **kwargs: Any) -> Any:
         from rosetta.agent.answer_tools import is_planning_prompt
@@ -1766,6 +1777,7 @@ class ModelRecorder:
             self._manuals.stage_started()
             self.plans.append("")   # a call that fails is no valid action
             self.cancelled.append(False)
+            self.cut.append(False)
         try:
             if planning and self._delays.planning:
                 await asyncio.sleep(self._delays.planning)
@@ -1778,6 +1790,8 @@ class ModelRecorder:
             raise
         if planning and isinstance(getattr(result, "content", None), str):
             self.plans[-1] = result.content
+        if planning:
+            self.cut[-1] = getattr(result, "finish_reason", None) == "length"
         name = getattr(result, "served_model", None)
         if planning and isinstance(name, str) and name:
             self.served.add(name)
@@ -1994,6 +2008,7 @@ def ask(agent: Agent, row: Scenario) -> Turn:
                 reads_per_step=settings.tool_research_reads_per_step,
                 most_zos_sessions=agent.zos.most_sessions,
                 plans=list(agent.model.plans), cancelled=list(agent.model.cancelled),
+                cut=list(agent.model.cut),
                 retrs=agent.zos.retrs(),
                 gateway_calls=agent.splunk.calls, spl=list(agent.splunk.spl),
                 shown=list(agent.model.shown), served=list(agent.gitlab.served))

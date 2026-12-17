@@ -189,6 +189,51 @@ def test_a_tool_turn_records_every_call_once_in_order_with_no_text(recorded):
     assert MARK.lower() not in blob.lower()
 
 
+def test_a_length_retry_is_recorded_as_its_own_call_of_its_kind(
+        recorded, monkeypatch, synthetic_pdf, servable_representation_gate):
+    """With the length retry on, a research turn whose planning reply is cut twice and whose
+    buffered answer is cut and asked again: each call once, under its own kind, with its own
+    finish and effort, in order; the totals count all four and the stop is plan_length."""
+    from rosetta.agent import answer_research
+    from rosetta.ports import ChatResult, TokenUsage
+    from tests.helpers_agent_local import agent_client, agent_hit
+
+    handler, _, _ = recorded
+    hit = agent_hit(text="IEA500I BEFORE IOS IOSCMDS COMMAND REJECTED")
+
+    def used(completion: int) -> TokenUsage:
+        return TokenUsage(prompt_tokens=10, completion_tokens=completion, total_tokens=10 + completion)
+
+    class CutModel:
+        def __init__(self) -> None:
+            self.answers = [ChatResult(content="Reissue the", finish_reason="length", usage=used(4)),
+                            ChatResult(content=f"Reissue the command.\n\nCitations:\n- {hit.cite}\n",
+                                       finish_reason="stop", usage=used(6))]
+
+        async def chat(self, messages, reasoning_effort=None, temperature=None):
+            if messages[0].content == answer_research.PLAN_SYSTEM_PROMPT:
+                return ChatResult(content='{"query": "IEA500I rea', finish_reason="length",
+                                  usage=used(3))
+            return self.answers.pop(0)
+
+    search = lambda *a, **k: ([hit], "identifier", {"embed_ms": 1, "qdrant_ms": 2})
+    with agent_client(monkeypatch, llm=CutModel(), search=search) as client:
+        for name in ("llm_length_retry_enabled", "research_mode_enabled"):
+            monkeypatch.setattr(app_mod.settings, name, True)
+        res = client.post("/v1/chat", json={"messages": [{"role": "user", "content": "What is IEA500I?"}],
+                                            "research_mode": True})
+    assert res.status_code == 200
+    (line,) = handler.lines
+    models = [(c["kind"], c["finish"], c["effort"]) for c in line["calls"] if c["type"] == "model"]
+    lowest = app_mod.settings.reasoning_depth_effort("quick")
+    assert [(kind, finish) for kind, finish, _ in models] == [
+        ("research_planning", "length"), ("research_planning", "length"),
+        ("answer", "length"), ("answer", "stop")]
+    assert models[2][2] != lowest == models[3][2]
+    assert (line["totals"]["model_calls"], line["totals"]["completion_tokens"], line["stop"]) == (
+        4, 16, "plan_length")
+
+
 def _post(agent, question: str) -> str:
     """One streamed tool-research turn of `question`, as the docs Pipe sends it; its request id."""
     response = agent.client.post(tq.CHAT_PATH, headers=agent.headers, json={

@@ -176,6 +176,15 @@
      ADR-0013's planner reply is: any other key, wrapper or prose is
      `malformed_reply` and ends the loop. The agent sends no `tools`
      request argument (point 3, decided 2026-12-03).
+     *Proposed amendment (2026-12-17):* behind the site key
+     `LLM_LENGTH_RETRY_ENABLED` (off by default), a reply cut by the length
+     limit that does not parse is asked once more, in the same step, with
+     twice its cap (at most 32768 and the room the prompt leaves), inside the
+     stage's time; a second such reply ends the loop with the stop reason
+     `plan_length`, whose ledger line is "The investigation ended early: a planning call reached the length limit twice." (the stop sentence the
+     maintainer approved on 2026-12-17). With the key off, or when no retry can
+     run, the reply is `malformed_reply` as above
+     ([length recovery](../agent.md#length-recovery)).
    - *What a planning call reads:* the request's searched texts as the
      search plan produced them (ADR-0013's rule), the tools still offered
      (the request's catalogue less every tool that can no longer be called,
@@ -424,7 +433,8 @@
      reply, on an action that fails validation (D3), on a repeated action
      (same tool and arguments), or on a failed planning call. It then makes
      the one answer call with everything held. Nothing is repaired or
-     retried, and no partial answer is invented.
+     retried (except a reply cut by the length limit, once, behind its key:
+     D1's proposed amendment of 2026-12-17), and no partial answer is invented.
      **Decided 2026-12-08 (maintainer):** a bound is also reached when no
      catalogue tool is left to offer. The loop then ends without a planning
      call, so the model is not asked whether it is done. The stop reason is
@@ -1516,7 +1526,9 @@ It changes these and no other, and only with the key above 1:
 - D1, "One action per step, one call in flight, no parallel calls, no
   retries" reads: one planning reply per step; the calls it names are in
   flight together, each one after the first inside its source's limit (F4);
-  no retries.
+  no retries but the one of D1's own proposed amendment of 2026-12-17 (a
+  reply cut by the length limit, behind its key), whose reply is read as the
+  first would be and may be either form.
 - D2, "a turn's calls are made one at a time" (the GitLab gateway paragraph)
   holds at 1. Above it the calls of one step are made together; the agent's
   own limit per source (F4) bounds what that adds, and the gateways' limits

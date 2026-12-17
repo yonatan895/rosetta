@@ -75,11 +75,13 @@ from rosetta.agent.answer import (
     truncation_alert_detail,
 )
 from rosetta.agent.answer_core import (
+    CUT_OFF_SUFFIX,
     AnswerCoreDeps,
     AnswerCoreInput,
     AnswerCoreOutput,
     LLMChatError,
     SearchPlan,
+    client_history,
     execute_answer_core,
     execute_answer_core_stream,
     local_search_queries,
@@ -912,7 +914,16 @@ def _output_log_fields(
         fields["stream"] = True
     if output.ttft_ms is not None:
         fields["ttft_ms"] = output.ttft_ms
+    if output.length_retry:
+        fields["length_retry"] = True
     return fields
+
+
+def _cut_off_text(output: AnswerCoreOutput) -> str:
+    """The fixed line that ends an answer's shown text when it ended on the length limit
+    (docs/agent.md#length-recovery), else nothing. Added where the response is written, never
+    to the parsed answer, its citations or the feedback record."""
+    return CUT_OFF_SUFFIX if output.cut_off else ""
 
 
 def _start_tool_catalogue(
@@ -1746,6 +1757,13 @@ class ChatRequest(BoundedRequestText):
     def _one_effort_selector(self) -> ChatRequest:
         if self.reasoning_depth is not None and self.reasoning_effort is not None:
             raise ValueError("reasoning_depth and reasoning_effort are exclusive")
+        return self
+
+    @model_validator(mode="after")
+    def _agent_lines_left_out(self) -> ChatRequest:
+        # Before any reader of the history: no prompt is built from the agent's own fixed
+        # lines a client sends back (docs/agent.md#length-recovery).
+        self.messages = client_history(self.messages)
         return self
 
 
@@ -2694,7 +2712,10 @@ async def _execute_core_or_raise(
     root_span = owner.span
     request_id = owner.request.state.request_id
     try:
-        return await execute_answer_core(core_input, deps, parent_span=root_span)
+        return await execute_answer_core(
+            core_input, deps, parent_span=root_span, deadline_left=owner.remaining,
+            deadline_s=owner.deadline_s,
+        )
     except PromptBudgetExceeded as exc:
         _span_error(root_span, exc)
         with use_span(root_span, end_on_exit=False):
@@ -2846,7 +2867,8 @@ async def _stream_answer_core(
     """The one SSE generator behind /v1/answer and /v1/chat; the route supplies the wire frames.
     Closed before a final or error frame, the turn is recorded as generation_incomplete."""
     core_events = execute_answer_core_stream(
-        core_input, deps, parent_span=owner.span, on_answer=owner.answer_begins
+        core_input, deps, parent_span=owner.span, on_answer=owner.answer_begins,
+        deadline_left=owner.remaining, deadline_s=owner.deadline_s,
     )
     bounded = _deadline_iter(owner, core_events)
     try:
@@ -2909,6 +2931,8 @@ def _answer_final_frames(
 
     final = {**output_final_payload(request_id, output, kind),
              **_zos_fields(owner.request, output), **_stage_fields(owner.request)}
+    if cut_off := _cut_off_text(output):
+        final["answer"] += cut_off
     root_span.set_attributes(
         _answer_span_attrs(
             kind,
@@ -2919,6 +2943,9 @@ def _answer_final_frames(
         )
     )
     _record_answered(owner, "answer", kind, output, llm_model)
+    if cut_off:
+        # The last text frame, before the terminal one.
+        yield format_sse_event("token", {"type": "token", "delta": cut_off, "token": cut_off})
     yield format_sse_event("final", final)
 
 
@@ -3037,7 +3064,7 @@ async def _answer_response(req, response, is_stream, owner):
         _record_answered(owner, "answer", kind, output, llm_model)
         return _json_with(response, AnswerResponse(
             request_id=request_id,
-            answer=output.answer,
+            answer=output.answer + _cut_off_text(output),
             **_answer_metadata(output),
         ), {**_zos_fields(request, output), **_stage_fields(request)})
 
@@ -3227,6 +3254,9 @@ def _chat_final_frames(
         yield format_openai_done()
         return
 
+    if cut_off := _cut_off_text(output):
+        # After the model's text and before the citations, so the last delta stays the list.
+        yield format_openai_chunk(chat_id, llm_model, delta_content=cut_off)
     if output.citations:
         if settings.answer_currency_line_enabled and (
                 lines := currency_lines(output.citations, output.hits)):
@@ -3705,6 +3735,7 @@ async def _chat_response(req, response, owner):
     # so the script returns as one language-tagged fence. Streams keep raw deltas.
     if output.script is not None:
         content += f"\n\n```{output.script_lang or ''}\n{output.script}\n```"
+    content += _cut_off_text(output)
     if output.citations:
         if settings.answer_currency_line_enabled:
             content += currency_text(currency_lines(output.citations, output.hits))

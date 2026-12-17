@@ -112,6 +112,8 @@ class ScriptedModel:
                 reply = await reply
         if isinstance(reply, BaseException):
             raise reply
+        if isinstance(reply, ChatResult):
+            return reply
         return ChatResult(content=str(reply), finish_reason="stop")
 
 
@@ -1089,12 +1091,15 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
     assert [n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)].count("ensure_future") == 1
     # One planning call site, one read call site and one search call site: a model never
     # calls a model, and the stage reaches retrieval only through the callable it is given.
+    # The planning call is awaited through `_plan`: once per step, and once more for a reply
+    # cut by the length limit (docs/agent.md#length-recovery), whose cap `_retry_cap` counts.
     awaited = [ast.unparse(n.value.func) for n in ast.walk(tree)
                if isinstance(n, ast.Await) and isinstance(n.value, ast.Call)]
     assert sorted(awaited) == [
         "_make",        # a step of one read
+        "_plan", "_plan", "_retry_cap",
         "_together",    # a step of several
-        "asyncio.to_thread", "asyncio.wait", "asyncio.wait", "deps.llm.chat",
+        "asyncio.to_thread", "asyncio.to_thread", "asyncio.wait", "asyncio.wait", "deps.llm.chat",
         "lanes[SOURCES[one.source].lane]",   # the read or the search, by the source's lane
         "read", "search",
         "slot.acquire"]  # a read's turn at its source's limit of reads in flight
@@ -4187,3 +4192,83 @@ async def test_a_step_of_several_reads_has_one_span_and_one_call_entry_per_read_
     assert dict(next(s for s in exporter.get_finished_spans() if s.name == "root").attributes)[
         "rag.tool_research_refused"] == 1
     assert ledger.stop_reason == "model_done"
+
+
+# --- length recovery: a planning reply cut by the length limit ------------------------------
+_CUT = '{"tool": "dataset_read", "args": {"datas'
+_LENGTH_LOG = "tool research planning call ended on the length limit"
+
+
+def _cut(content: str = _CUT) -> ChatResult:
+    return ChatResult(content=content, finish_reason="length")
+
+
+@pytest.mark.parametrize(("key", "replies", "stop", "caps", "logged"), [
+    (False, [_cut()], "malformed_reply", [512], 1),
+    (True, [_cut(), '{"done": true}'], "model_done", [512, 1024], 1),
+    (True, [_cut(), _cut()], "plan_length", [512, 1024], 2),
+    (True, [_cut(), "not an action"], "malformed_reply", [512, 1024], 1),
+    # A reply the agent can parse is acted on, whatever its finish.
+    (True, [_cut('{"done": true}')], "model_done", [512], 1),
+], ids=["key-off", "retry-done", "cut-twice", "retry-malformed", "parsed"])
+async def test_a_planning_reply_cut_by_the_length_limit_is_asked_once_more_at_twice_its_cap(
+    key: bool, replies: list[object], stop: str, caps: list[int], logged: int,
+    caplog: pytest.LogCaptureFixture,
+):
+    model = ScriptedModel(*replies, AssertionError("a third planning call"))
+    with caplog.at_level(logging.WARNING):
+        ledger = await _run(model, Reads(), settings=_settings(llm_length_retry_enabled=key))
+    assert (ledger.stop_reason, ledger.steps) == (stop, 1)
+    assert [call["max_tokens"] for call in model.calls] == caps
+    assert all(call["messages"] == model.calls[0]["messages"] for call in model.calls)
+    assert [r.getMessage() for r in caplog.records] == [_LENGTH_LOG] * logged
+    if stop == "plan_length":
+        assert ledger.text() == (
+            "The investigation ended early: a planning call reached the length limit twice.")
+
+
+@pytest.mark.parametrize(("cap", "room", "retry_cap"), [
+    (20000, None, 32768),   # the cap keys' maximum
+    (4000, 6000, 6000),     # the room the prompt leaves in the window
+    (4000, 4000, None),     # no room above the cap: not asked again
+])
+async def test_the_retry_cap_is_twice_the_cap_up_to_the_keys_maximum_and_the_windows_room(
+    cap: int, room: int | None, retry_cap: int | None,
+):
+    settings = _settings(llm_length_retry_enabled=True, tool_research_plan_max_tokens=cap)
+    if room is not None:
+        probe = ScriptedModel('{"done": true}')
+        await _run(probe, Reads(), settings=settings)
+        bound = answer_research._planning_prompt_bound_sync(
+            probe.calls[0]["messages"], settings, None, settings.reasoning_depth_effort("quick"))
+        settings = settings.model_copy(
+            update={"llm_max_model_len": bound + settings.llm_token_safety_margin + room})
+    model = ScriptedModel(_cut(), '{"done": true}')
+    ledger = await _run(model, Reads(), settings=settings)
+    assert [call["max_tokens"] for call in model.calls] == [cap, *([retry_cap] if retry_cap else [])]
+    assert ledger.stop_reason == ("model_done" if retry_cap else "malformed_reply")
+
+
+async def test_a_cut_planning_reply_is_not_asked_again_once_the_stage_time_is_spent():
+    now = [0.0]
+
+    def spent() -> ChatResult:
+        now[0] = 21.0   # past the 20 s stage budget when the cut reply arrives
+        return _cut()
+
+    model = ScriptedModel(spent, AssertionError("a second planning call"))
+    ledger = await _run(model, Reads(), settings=_settings(llm_length_retry_enabled=True),
+                        clock=lambda: now[0])
+    assert (ledger.stop_reason, len(model.calls)) == ("malformed_reply", 1)
+
+
+async def test_the_planning_call_asked_once_more_after_a_cut_reply_may_name_several_reads():
+    """Length recovery with several reads per step, both site keys on: the reply of the one
+    more planning call is read as the first would be, so the reads it names together run as
+    one step, and the loop goes on at the first cap."""
+    named = _batch(_ask("A.B(ONE)"), _ask("A.B(TWO)"))
+    model, reads = ScriptedModel(_cut(named[:40]), named, '{"done": true}'), Reads()
+    ledger = await _run(model, reads, settings=_fan_settings(llm_length_retry_enabled=True))
+    assert (ledger.stop_reason, ledger.steps) == ("model_done", 2)
+    assert reads.calls == [("dataset_read", "A.B(ONE)", 1), ("dataset_read", "A.B(TWO)", 1)]
+    assert [call["max_tokens"] for call in model.calls] == [512, 1024, 512]

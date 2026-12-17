@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import re
@@ -11,9 +12,16 @@ import pytest
 
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import build_chat_messages, condense_query
+from rosetta.agent.answer_core import CUT_OFF_LINE, CUT_OFF_SUFFIX
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
-from tests.helpers_agent_local import agent_client, agent_hit, answer_frames, chat_frames
+from tests.helpers_agent_local import (
+    agent_client,
+    agent_hit,
+    answer_frames,
+    chat_frames,
+    sse_events,
+)
 
 _FIXED_422 = {"code": "invalid_request", "message": "request body failed validation"}
 
@@ -4875,3 +4883,207 @@ def test_a_listing_only_turn_names_no_read_and_stays_a_live_zos_turn(listing, ca
     assert docs_pipe._status_text(final).endswith(
         " · Includes a z/OS observation — live text, not a manual citation")
     assert final["feedback_suppressed"] is True and listing.feedback.records == []
+
+
+
+# ---------------------------------------------------------------- length recovery (transports)
+_CUT_TEXT = "Follow the recovery procedure by reissuing"
+_MODEL_CITES = "\n\nCitations:\n- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6\n"
+_LIST = "\n\n**Citations:**\n- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
+
+
+class CutLLM:
+    """Every answer call ends on `finish` after some text with a cited section; records each
+    call's messages."""
+
+    def __init__(self, finish: str = "length"):
+        self.finish = finish
+        self.calls: list[list[ChatMessage]] = []
+
+    def chat(self, messages, reasoning_effort=None, temperature=None):
+        self.calls.append(messages)
+        return ChatResult(content=_CUT_TEXT + _MODEL_CITES, finish_reason=self.finish,
+                          usage=TokenUsage())
+
+    async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+        self.calls.append(messages)
+        yield {"type": "token", "delta": _CUT_TEXT, "ttft_ms": 5}
+        yield {"type": "token", "delta": _MODEL_CITES}
+        yield {"type": "done", "finish_reason": self.finish, "usage": TokenUsage(), "ttft_ms": 5}
+
+
+def _cut_turns(client) -> dict[str, object]:
+    """What each transport shows for one turn: the chat stream's content deltas and terminal
+    chunk, the chat JSON content, the answer JSON answer, the answer stream's events."""
+    body = {"messages": [{"role": "user", "content": "What is IEA500I?"}]}
+    chat_sse = answer_frames(client.post("/v1/chat/completions", json={**body, "stream": True}).text)
+    answer_sse = sse_events(client.post("/v1/answer?stream=true", json={"query": "What is IEA500I?"}).text)
+    return {
+        "chat_sse": [f["choices"][0]["delta"].get("content") for f in chat_sse],
+        "chat_sse_final": chat_sse[-1]["choices"][0],
+        "chat_json": client.post("/v1/chat/completions", json=body).json(),
+        "answer_json": client.post("/v1/answer", json={"query": "What is IEA500I?"}).json(),
+        "answer_sse": answer_sse,
+    }
+
+
+def test_a_cut_answer_ends_what_each_transport_shows_with_the_cut_off_line(
+        monkeypatch, synthetic_pdf, servable_representation_gate):
+    finish, shown = "length", True
+    with agent_client(monkeypatch, llm=CutLLM(finish), search=MockSearch().search) as client:
+        seen = _cut_turns(client)
+    suffix = CUT_OFF_SUFFIX
+    # Chat stream: after the model's text, before the validated list, which stays the last delta;
+    # nothing after the terminal chunk.
+    assert seen["chat_sse"] == [_CUT_TEXT, _MODEL_CITES, *([suffix] if shown else []), _LIST, None]
+    assert seen["chat_sse_final"]["finish_reason"] == finish
+    chat = seen["chat_json"]
+    assert chat["choices"][0]["message"]["content"] == _CUT_TEXT + suffix + _LIST
+    answer = seen["answer_json"]
+    assert answer["answer"] == _CUT_TEXT + suffix
+    names = [name for name, _ in seen["answer_sse"]]
+    final = seen["answer_sse"][-1][1]
+    assert names[-1] == "final" and final["answer"] == _CUT_TEXT + suffix
+    tokens = [payload["delta"] for name, payload in seen["answer_sse"] if name == "token"]
+    assert tokens == [_CUT_TEXT, _MODEL_CITES, *([suffix] if shown else [])]
+    # The line is not answer text: the same citations, and a cut answer stays incomplete.
+    for payload in (chat, answer, final, seen["chat_sse_final"]):
+        assert payload["verification_state"] == "generation_incomplete"
+        assert len(payload["citations"]) == 1
+
+
+class _HangingRetryLLM:
+    """The first answer call ends on the length limit (buffered: with text; streamed: with none),
+    and the retry never ends."""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def chat(self, messages, reasoning_effort=None, temperature=None):
+        self.calls += 1
+        if self.calls > 1:
+            await asyncio.Event().wait()
+        return ChatResult(content=_CUT_TEXT, finish_reason="length", usage=TokenUsage())
+
+    async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+        self.calls += 1
+        if self.calls > 1:
+            await asyncio.Event().wait()
+        yield {"type": "done", "finish_reason": "length", "usage": TokenUsage(), "ttft_ms": 5}
+
+
+@pytest.mark.parametrize("route", ["answer-json", "chat-json", "chat-stream", "tool-research"])
+def test_a_retry_that_outlasts_the_turn_ends_with_the_cut_answer_not_the_deadline(
+        tools, monkeypatch, route):
+    """With 1.5 s of deadline the retry has 0.5 s (LENGTH_RETRY_MARGIN_S): the turn ends as with
+    the key off, 200 with the cut answer or the stream's final frame, never 504 or an error frame."""
+    llm = _HangingRetryLLM()
+    for name, value in {"request_deadline_s": 1.5, "llm_length_retry_enabled": True,
+                        "tool_research_answer_reserve_s": 1.0}.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    monkeypatch.setattr(app_mod, "llm", llm)
+    question = "What is IEA500I?"
+    if route == "answer-json":
+        res = tools.post("/v1/answer", json={"query": question}, headers=_PIPE_HEADERS)
+        assert res.status_code == 200
+        answer, state = res.json()["answer"], res.json()["verification_state"]
+    else:
+        stream = route != "chat-json"
+        body = {"tool_research": True} if route == "tool-research" else {}
+        answer, final = _ask(tools, question, stream, **body)
+        state = final["verification_state"]
+    assert llm.calls == 2 and state == "generation_incomplete"
+    shown = _CUT_TEXT + CUT_OFF_SUFFIX if route.endswith("json") else ""
+    assert answer.endswith(shown)
+
+
+def _plans_as(tools, monkeypatch, replies: list[ChatResult]) -> None:
+    """Planning calls of the `tools` client answer with `replies` in order (their finish kept)."""
+    from rosetta.agent import answer_tools
+
+    answer = tools.fake_llm.chat
+    script = list(replies)
+
+    def chat(messages, **kwargs):
+        if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
+            tools.plans.append(messages)
+            return script.pop(0)
+        return answer(messages, **kwargs)
+
+    monkeypatch.setattr(tools.fake_llm, "chat", chat)
+
+
+def test_a_plan_length_stop_sends_every_prompt_a_malformed_reply_stop_sends(tools, monkeypatch):
+    """The same turn ending plan_length (key on, cut twice) and malformed_reply (key off, cut
+    once): the answer prompt is the same, the ledger differs by its stop sentence alone, and a
+    follow-up holding either ledger in its history (the first with the cut-off line too) asks
+    the condensing call, the planner and the answer model the same (earlier reads on, so the
+    ledger's reads reach the planning prompt)."""
+    from rosetta.agent.answer_tools import STOP_SENTENCES
+
+    cut = ChatResult(content='{"tool": "dataset_read", "args": {"datas', finish_reason="length")
+    done = ChatResult(content='{"done": true}', finish_reason="stop")
+    monkeypatch.setattr(app_mod.settings, "tool_research_earlier_reads_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", False)
+    seen = []
+    # The plan_length turn's text as a client stores a cut answer: with the cut-off line.
+    for key, replies, tail in ((True, [cut, cut], CUT_OFF_SUFFIX), (False, [cut], "")):
+        monkeypatch.setattr(app_mod.settings, "llm_length_retry_enabled", key)
+        _plans_as(tools, monkeypatch, replies)
+        text, final = _ask(tools, _ZOS_QUESTION, True, tool_research=True)
+        answer_prompt = _final_prompt(tools, True)
+        tools.plans.clear()
+        _plans_as(tools, monkeypatch, [done])
+        history = [{"role": "user", "content": _ZOS_QUESTION},
+                   {"role": "assistant", "content": text + tail}]
+        condensed = len(tools.fake_llm.chat_calls)
+        _ask(tools, "What does it set?", True, history=history, tool_research=True)
+        condense = [call["messages"] for call in tools.fake_llm.chat_calls[condensed:]]
+        assert len(condense) == 1
+        seen.append((final["tool_research"]["stop_reason"], text, answer_prompt,
+                     list(tools.plans), _final_prompt(tools, True), condense))
+        tools.plans.clear()
+    (stop_a, text_a, *prompts_a), (stop_b, text_b, *prompts_b) = seen
+    assert (stop_a, stop_b) == ("plan_length", "malformed_reply")
+    sentence = "The investigation ended early: {}."
+    assert sentence.format(STOP_SENTENCES["plan_length"]) in text_a
+    assert text_a.replace(sentence.format(STOP_SENTENCES["plan_length"]),
+                          sentence.format(STOP_SENTENCES["malformed_reply"])) == text_b
+    assert any(m.content.startswith("Reads stated by earlier answers") or "Reads stated" in m.content
+               for m in prompts_a[1][0])
+    assert prompts_a == prompts_b
+    assert STOP_SENTENCES["plan_length"] not in repr(prompts_a)
+    assert CUT_OFF_LINE not in repr(prompts_a)
+
+
+
+def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_lines(chat_client):
+    """Every reader of a chat request's messages (the answer, condensing, earlier reads, the
+    state of play) gets them from this one validation: exact lines of assistant messages only."""
+    from rosetta.agent.answer_tools import STOP_SENTENCES
+
+    plan_length = f"The investigation ended early: {STOP_SENTENCES['plan_length']}."
+    malformed = f"The investigation ended early: {STOP_SENTENCES['malformed_reply']}."
+    ledger = f"Live reads for this answer:\n1. a read\n{plan_length}"
+    sent = [
+        ("user", f"A{CUT_OFF_SUFFIX}"),
+        ("assistant", f"A{CUT_OFF_SUFFIX}"),
+        ("assistant", f"A{CUT_OFF_SUFFIX}{_LIST}"),
+        ("assistant", f"A{CUT_OFF_SUFFIX} and more"),
+        ("assistant", f"A\r\n\r\n{CUT_OFF_LINE}\r\n"),
+        ("assistant", f"A\n\n\n  {CUT_OFF_LINE} "),   # a model's own list cut, then trimmed
+        ("assistant", f"{CUT_OFF_LINE}{_LIST}"),
+        ("assistant", CUT_OFF_SUFFIX),                    # nothing else: left out
+        ("assistant", CUT_OFF_LINE),
+        ("assistant", f"{ledger}\n\nA"),
+        ("assistant", f"{ledger}\r\n\r\nA"),
+        ("assistant", f"{ledger} and more\n\nA"),
+        ("user", "Q"),
+    ]
+    request = app_mod.ChatRequest.model_validate(
+        {"messages": [{"role": role, "content": content} for role, content in sent]})
+    stated = f"Live reads for this answer:\n1. a read\n{malformed}"
+    assert [m.content for m in request.messages] == [
+        f"A{CUT_OFF_SUFFIX}", "A", f"A{_LIST}", f"A{CUT_OFF_SUFFIX} and more", "A\r\n", "A\n",
+        _LIST, f"{stated}\n\nA", f"{stated}\r\n\r\nA", f"{ledger} and more\n\nA", "Q"]

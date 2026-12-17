@@ -20,7 +20,7 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
@@ -29,8 +29,11 @@ from rosetta.agent.answer import is_model_timeout
 from rosetta.agent.answer_research import (
     StepNotes,
     _planning_prompt_fits_sync,
+    _reply_text,
     normalize_query,
     packed_room,
+    plan_cut,
+    plan_retry_cap_sync,
     screen_followup_query,
 )
 from rosetta.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
@@ -183,6 +186,7 @@ type ToolStopReason = Literal[
     "plan_timeout",
     "plan_error",
     "malformed_reply",
+    "plan_length",
     "unknown_tool",
     "invalid_arguments",
     "path_with_space",
@@ -211,6 +215,7 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "plan_timeout": "a planning call timed out",
     "plan_error": "a planning call failed",
     "malformed_reply": "the model's next step was not a valid action",
+    "plan_length": "a planning call reached the length limit twice",
     "unknown_tool": "the model asked for a tool that is not offered",
     "invalid_arguments": "the model asked for a read with arguments that are not permitted",
     "path_with_space": "the model asked for a GitLab file whose path holds a space, which is not read",
@@ -985,6 +990,45 @@ async def run_tool_research(
             if slot is not None:
                 slot.release()
 
+    async def _plan(messages: list[ChatMessage], cap: int, left: float) -> Any:
+        """One planning call within `left` seconds: its reply, or the stop its failure ends the
+        loop with (ADR-0017 D2)."""
+        try:
+            async with asyncio.timeout(left) as plan_timeout:
+                with model_kind("tool_planning"):
+                    return await deps.llm.chat(
+                        messages,
+                        reasoning_effort=plan_effort,
+                        temperature=0.0,
+                        max_tokens=cap,
+                    )
+        except TimeoutError:
+            if plan_timeout.expired():
+                return "stage_budget"
+            log.warning("tool research planning call timed out")
+            return "plan_timeout"
+        except Exception as exc:  # noqa: BLE001 — a failed planning call ends the loop (ADR-0017 D2)
+            if is_model_timeout(exc):
+                log.warning("tool research planning call timed out (%s)", error_type(exc))
+                return "plan_timeout"
+            log.warning("tool research planning call failed (%s)", error_type(exc))
+            return "plan_error"
+
+    async def _retry_cap(messages: list[ChatMessage]) -> int | None:
+        """The cap of the one retry of a planning call cut by the length limit, counted in the
+        stage's time; None when there is no time or no room."""
+        left = _left()
+        if left <= 0:
+            return None
+        try:
+            async with asyncio.timeout(left):
+                return await asyncio.to_thread(
+                    plan_retry_cap_sync, messages, settings, deps.tokenizer, plan_effort,
+                    settings.tool_research_plan_max_tokens,
+                )
+        except TimeoutError:
+            return None
+
     while True:
         if steps >= max_steps:
             return _finish("step_limit")
@@ -1041,32 +1085,29 @@ async def run_tool_research(
             attributes={"rag.tool_step": step, "rag.tool_step_action": "none"},
         ) as step_span:
             notes.started("planning")
-            try:
-                async with asyncio.timeout(remaining) as plan_timeout:
-                    with model_kind("tool_planning"):
-                        reply = await deps.llm.chat(
-                            messages,
-                            reasoning_effort=plan_effort,
-                            temperature=0.0,
-                            max_tokens=settings.tool_research_plan_max_tokens,
-                        )
-            except TimeoutError:
-                if plan_timeout.expired():
-                    return _finish("stage_budget")
-                log.warning("tool research planning call timed out")
-                return _finish("plan_timeout")
-            except Exception as exc:  # noqa: BLE001 — a failed planning call ends the loop (ADR-0017 D2)
-                if is_model_timeout(exc):
-                    log.warning("tool research planning call timed out (%s)", error_type(exc))
-                    return _finish("plan_timeout")
-                log.warning("tool research planning call failed (%s)", error_type(exc))
-                return _finish("plan_error")
+            reply = await _plan(messages, settings.tool_research_plan_max_tokens, remaining)
+            if isinstance(reply, str):
+                return _finish(cast(ToolStopReason, reply))
+            action = parse_action(_reply_text(reply), per_step)
+            retried = False
+            if plan_cut(reply):
+                log.warning("tool research planning call ended on the length limit")
+            if action.kind == "malformed" and plan_cut(reply):
+                cap = await _retry_cap(messages) if settings.llm_length_retry_enabled else None
+                if cap is not None:
+                    # Once, inside the stage's time (docs/agent.md#length-recovery).
+                    retried = True
+                    reply = await _plan(messages, cap, _left())
+                    if isinstance(reply, str):
+                        return _finish(cast(ToolStopReason, reply))
+                    action = parse_action(_reply_text(reply), per_step)
+                    if plan_cut(reply):
+                        log.warning("tool research planning call ended on the length limit")
             notes.ended()
 
-            action = parse_action(reply.content if isinstance(reply.content, str) else "", per_step)
             step_span.set_attribute("rag.tool_step_action", action.kind)
             if action.kind == "malformed":
-                return _finish("malformed_reply")
+                return _finish("plan_length" if retried and plan_cut(reply) else "malformed_reply")
             if action.kind == "done":
                 return _finish("model_done")
             # Each read the reply names is checked alone, in the order named, before any call:

@@ -1307,3 +1307,13 @@ def test_the_follow_up_rows_gate_only_with_the_earlier_reads_key_on(earlier):
     assert (row["status"], row.get("gate"), row["miss_reads"]) == ("fail", None if earlier else "report", 1)
     assert records["tools.earlier_read_key_off"]["gate"] == "report"
     assert records["tools.earlier_forged"].get("gate") == (None if earlier else "report")
+
+
+
+def test_a_planning_call_asked_again_after_a_length_cut_is_not_a_step():
+    """LLM_LENGTH_RETRY_ENABLED: a cut reply the agent could not parse, followed by another call,
+    is the same step asked again; a cut reply it parsed, or the last one, is a step."""
+    cut = '{"tool": "dataset_read", "args": {"datas'
+    assert tq.Turn(200, plans=[cut, DONE], cut=[True, False]).retried == 1
+    assert tq.Turn(200, plans=[cut, DONE], cut=[False, False]).retried == 0
+    assert tq.Turn(200, plans=[DONE, cut], cut=[True, True]).retried == 0

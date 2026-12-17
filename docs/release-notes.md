@@ -1535,6 +1535,53 @@ the line and re-run `airgap:deploy` ([deploy](deploy.md#carry-batch),
 
 Nothing is removed from the extension surface.
 
+## 2026-12-17 Answer output ceiling, off by default
+
+`LLM_ANSWER_OUTPUT_CEILING` (1 to 131072, the two reserves' highest sum, unset by default), a new measured site tunable
+of the agent, for answers that end `generation_incomplete` with `finish_reason: length`
+because reasoning spent the output cap. Unset, nothing renders and every answer request is
+byte-identical: the cap stays `LLM_RESERVED_OUTPUT_TOKENS` plus the path's thinking reserve.
+Set, that sum stays what the prompt budget holds out, so packing does not change, and the cap
+sent rises to the room the counted prompt leaves in the window, up to the key's value and never
+below the sum. A turn carrying images keeps the sum, because an image's cost is a reserve, not a
+count. An estimator-only prompt is priced by its byte upper bound, as before; where that
+bound leaves less than the sum, the answer still runs without a cap, as it does today
+([agent](agent.md#answer-output-ceiling), [deploy](deploy.md#answer-cut-off-by-length)).
+A site that sets it keeps two preconditions: `LLM_MAX_MODEL_LEN` must not exceed the window the
+endpoint serves, and the value must not exceed the endpoint's own output limit.
+Turn it on by setting the key in `airgap.env` and re-running `airgap:deploy`; off by removing
+the line and deploying again. Cost: a long generation may run longer before it ends, so keep the
+value within what the served decode rate delivers inside `answer_timeout_s` and the request or
+tool-research deadlines; above that a runaway answer ends as a timeout instead of a length finish.
+The value for a site is left to measurement there; without the key, raising
+`LLM_RESERVED_OUTPUT_TOKENS` remains the way to give answers more room (it also takes prompt
+space). Planning calls keep their own caps (`TOOL_RESEARCH_PLAN_MAX_TOKENS`,
+`RESEARCH_PLAN_MAX_TOKENS`).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-17 Length recovery for cut answers and planning replies
+
+Two new site tunables of the agent. `LLM_LENGTH_RETRY_ENABLED` (measured, off by default)
+asks a final answer that ended with `finish_reason: length` before any of its text was shown
+once more, with the same messages and cap at the lowest offered effort (not when that effort was
+already used or efforts are not sent), when at least half of the turn's time bound is left, in
+its own time that ends before the turn's deadline; a retry that fails or brings no answer text
+leaves the first cut answer, as with the key off; and asks a tool-research or research-mode planning reply cut the same
+way, that does not parse, once more at twice its cap (at most 32768 and the room the prompt
+leaves), inside the stage's time. A second cut planning reply ends the loop with the new stop
+reason `plan_length`; with the key off the loop ends as `malformed_reply`, as before.
+`ANSWER_CUT_OFF_LINE_ENABLED` (operational, on by default) ends an answer that was cut after
+some of its text was shown with a blank line and the fixed line
+`[The answer was cut off at the length limit before it finished.]`; such an answer stays
+`generation_incomplete`, and an answer that does not end on length is unchanged. Neither line
+reaches a prompt, also when a client sends it back in chat history
+([agent](agent.md#length-recovery)). Turn the retry on by setting the key in `airgap.env` and
+re-running `airgap:deploy`; turn the line off with `ANSWER_CUT_OFF_LINE_ENABLED=false`.
+Cost: one more model call on a cut turn, inside the time the turn or stage has left.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-17 Every turn records its model and tool calls
 
 Each `/v1/answer` and `/v1/chat*` turn now writes one `turn_calls` log line (logger
