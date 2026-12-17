@@ -294,6 +294,25 @@ def test_oversize_atomic_regions_split_between_whole_units():
     assert detect_table_region("") is False
 
 
+_PROSE_LINES = [f"Line {i:02d} keeps the archive pool count for the restart window ".ljust(100, "x") for i in range(60)]
+
+
+@pytest.mark.parametrize(
+    ("para", "cut"),
+    [
+        pytest.param("\n".join(_PROSE_LINES), 34 * 101, id="last-line-end"),
+        pytest.param("a" * 1000 + "\n" + "b" * 2000 + " " + "c" * 3000, 3002, id="no-line-end-in-the-second-half"),
+    ],
+)
+def test_an_oversize_paragraph_is_cut_at_its_last_line_end_else_as_a_long_line(para, cut):
+    """A paragraph longer than SECTION_MAX_CHARS (a page that extracts without a blank line, a
+    member read as prose) is cut after its last line end in the second half of each window, so
+    no line is cut in two; with none there it is cut as a long line is. Lines of 100 characters:
+    the 34th ends at character 3,433, the last line end before the cap."""
+    assert len(para) > SECTION_MAX_CHARS
+    assert [c.text for c in _chunked_pages(para)] == [para[:cut], para[cut:]]
+
+
 _CARD = "//S1 EXEC PGM=X,PARM='"
 
 

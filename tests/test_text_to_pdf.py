@@ -701,3 +701,31 @@ def test_cli_check_exit_codes(tmp_path, capsys):
     assert t2p.main(["check", str(good), str(bad)]) == 2
     out = capsys.readouterr().out
     assert '"doc_id": "ZZ23-1385-07"' in out and "See ZZ23" not in out
+
+
+def test_a_library_of_long_members_stores_every_card_and_statement_whole_within_the_bound(tmp_path):
+    """The member-library shape that passed the embedding window: a procedure whose STEPLIB is
+    one 400-card DD concatenation and a PARMLIB-style keyword list of 400 statements, through
+    the library converter and the PDF ingest path. No chunk passes the body bound (the cap, an
+    overlap seed and its separator), no card or statement is cut in two (only a chunk's first
+    line may be an overlap's partial line), and every piece of the concatenation opens with its
+    first card."""
+    from rosetta.ingest.chunk import SPLIT_OVERLAP_CHARS
+
+    proc = [
+        "//ZZPROC   PROC",
+        "//STEP01   EXEC PGM=ZZPROG3",
+        "//STEPLIB  DD DISP=SHR,DSN=TEST.ZZ.L0000",
+        *(f"//         DD DISP=SHR,DSN=TEST.ZZ.L{i:04d}" for i in range(1, 400)),
+        "//SYSPRINT DD SYSOUT=*",
+    ]
+    keys = [f"ZZKEY{i:04d}=(V{i:04d},OPT{i % 7})," for i in range(400)]
+    result = convert_library(tmp_path, {"ZZPROC": "\n".join(proc) + "\n", "ZZKEYS": "\n".join(keys) + "\n"})
+    _, chunks = ingest(result.path, corpus_root=tmp_path / "corpus")
+    assert max(len(c.text) for c in chunks) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + 2
+    source = {*proc, *keys}
+    stored = [line.strip() for c in chunks for line in c.text.split("\n")[1:] if line.strip()]
+    assert [line for line in stored if line not in source and any(line in s for s in source)] == []
+    assert source <= {line.strip() for c in chunks for line in c.text.split("\n")}
+    pieces = [c.text.strip() for c in chunks if "TEST.ZZ.L" in c.text]
+    assert len(pieces) > 4 and all(p.startswith(proc[2] + "\n") for p in pieces)

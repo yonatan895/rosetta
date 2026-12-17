@@ -876,16 +876,23 @@ def _line_spans(piece: str) -> tuple[UnitSpan, ...]:
 _LINE_CUT_DELIMITERS = ",;)(=|"
 
 
-def _cut_line(line: str) -> list[str]:
-    """A line longer than SECTION_MAX_CHARS in pieces of at most SECTION_MAX_CHARS, in order and
-    together the line: each cut at the end of the last run of blanks in the second half of the
+def _cut_line(line: str, line_ends: bool = False) -> list[str]:
+    """A line (with `line_ends`, a prose paragraph) longer than SECTION_MAX_CHARS in pieces of at
+    most SECTION_MAX_CHARS, in order and together the text: each cut at the end of the last run of blanks in the second half of the
     window, else after the last of `_LINE_CUT_DELIMITERS` there (a JCL operand, a REXX clause, a
-    bar cell), else at the cap (a run with neither, such as a hex string)."""
+    bar cell), else at the cap (a run with neither, such as a hex string). With `line_ends` (an
+    oversize prose paragraph) a line end in the second half of the window comes first, so no line
+    is cut in two when one ends there."""
     pieces: list[str] = []
     start = 0
     while len(line) - start > SECTION_MAX_CHARS:
         low, high = start + SECTION_MAX_CHARS // 2, start + SECTION_MAX_CHARS
         window = line[low:high]
+        line_end = window.rfind("\n") if line_ends else -1
+        if line_end >= 0:
+            pieces.append(line[start : low + line_end + 1])
+            start = low + line_end + 1
+            continue
         blank = None
         for blank in _WHITESPACE_RE.finditer(window):
             pass
@@ -1040,17 +1047,13 @@ def _build_blocks(
                 for piece, spans in _cut_atomic(text, index in jcl_items):
                     blocks.append((page_idx, page_idx, piece, spans))
             else:
-                # Prose is cut by size every SECTION_MAX_CHARS; a table row over the cap is cut as a
-                # line is (_cut_line): a whole row over the packing cap could never reach an
-                # answer. Each piece of a data row opens with its table's header when the two fit
-                # the overlap-seeded bound.
+                # Prose over the cap is cut at its last line end in each window, else as a line is;
+                # a table row over the cap is cut as a line is (_cut_line): a whole row over the
+                # packing cap could never reach an answer. Each piece of a data row opens with its
+                # table's header when the two fit the overlap-seeded bound.
                 table = table_of.get(index)
                 header = header_of[table] if table is not None and table != index else None
-                if index in row_items:
-                    parts = _cut_line(text)
-                else:
-                    parts = [text[i : i + SECTION_MAX_CHARS] for i in range(0, len(text), SECTION_MAX_CHARS)]
-                for piece in parts:
+                for piece in _cut_line(text, line_ends=index not in row_items):
                     if header is not None and len(header) + 1 + len(piece) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS:
                         piece = f"{header}\n{piece}"
                     blocks.append((page_idx, page_idx, piece, ()))

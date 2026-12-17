@@ -859,8 +859,11 @@ for citations and filters.
   legacy path.
 - Overlap: the next chunk restarts from the blind 400-char tail **unless**
   that cut lands inside an atomic (code/table) item — then it backs off to
-  whole trailing items, possibly empty. Oversize prose is char-sliced every
-  3500.
+  whole trailing items, possibly empty. A prose paragraph longer than
+  `SECTION_MAX_CHARS` (a page that extracts without blank lines, a member
+  read as prose) is cut after its last line end in the second half of each
+  window, else as a long line is (oversize statements, below), so no line is
+  cut in two where one ends there; its pieces store no unit spans.
 - Oversize statements (`_cut_atomic`): a code statement longer than
   `SECTION_MAX_CHARS` is cut between its lines, never inside one (a JCL
   statement at card ends, a REXX statement at line ends), into pieces of at

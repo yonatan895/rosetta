@@ -1547,7 +1547,10 @@ still names its DD or EXEC, and an answer packs whole cards of it
 ([ingest](ingest.md#4-chunking-chunkpy)). A single line longer than the
 limit (a long PARM card, a REXX literal, a console or SYSIN line, a line of a
 code entry) and a table row longer than it are cut at a blank, else after a
-delimiter, else at the limit. No chunk is now longer than 3,902 characters
+delimiter, else at the limit. A paragraph longer than the limit (a page or a
+member stored without blank lines, such as a keyword or data set list) is
+cut at a line end instead of every 3,500 characters, so its statements and
+words are no longer cut in two. No chunk is now longer than 3,902 characters
 (the limit, the 400-character overlap and a separator), whatever the
 document holds.
 
