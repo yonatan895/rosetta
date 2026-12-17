@@ -2241,7 +2241,7 @@ def tools(zos, monkeypatch):
     answer = zos.fake_llm.chat
 
     def chat(messages, **kwargs):
-        if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
+        if answer_tools.is_planning_prompt(messages[0].content):
             zos.plans.append(messages)
             return ChatResult(content=script.pop(0), finish_reason="stop")
         return answer(messages, **kwargs)
@@ -3564,6 +3564,49 @@ def test_tool_research_progress_states_each_step_the_stage_made_and_nothing_of_i
     for secret in ("BIG.DATA", "NOT.ALLOWED", "SYS1", "IEASYS00", _QUERY_CANARY, "IEA500I", "LFAREA",
                    "GDGBASE", "dataset_read", "manuals_search", "args", "everything", stop):
         assert secret not in wire
+
+
+def test_tool_research_a_reply_naming_several_reads_runs_them_as_one_step_in_the_order_named(
+    searching, monkeypatch, caplog,
+):
+    """ADR-0017 (proposed amendment of 2026-12-17), with TOOL_RESEARCH_READS_PER_STEP above 1: a
+    z/OS read, a manuals search and a read the agent refuses, named in one planning reply. The two
+    that pass their checks are made in that one step and stated in the order named; the refused
+    one is counted, sends no FTP command and stops neither; each call has its own audit line
+    under the step's number; the stream states one read step for them."""
+    import logging
+
+    from rosetta.agent import answer_tools
+
+    monkeypatch.setattr(app_mod.settings, "tool_research_reads_per_step", 3)
+    searching.mock_search.by_query[_FOLLOWUP] = [_hit(), _followup_hit()]
+    searching.plan(json.dumps({"reads": [json.loads(_tool_ask("BIG.DATA.SET")),
+                                         json.loads(_search_ask(_FOLLOWUP)),
+                                         json.loads(_tool_ask("BIG.*"))]}), '{"done": true}')
+    payload = {"messages": [{"role": "user", "content": "What is IEA500I?"}], "stream": True,
+               "tool_research": True}
+    with caplog.at_level(logging.INFO):
+        res = searching.post("/v1/chat/completions", json=payload, headers=_TOOL_HEADERS)
+    assert res.status_code == 200, res.text
+    frames = [f["choices"][0] for f in answer_frames(res.text) if f["choices"]]
+    text = "".join(f.get("delta", {}).get("content") or "" for f in frames)
+    assert text.startswith(
+        f"{_TOOL_HEADER}\n{_read_line(1, 'BIG.DATA.SET')}\n{_search_line(2, 2, 1, 1)}\n\n")
+    assert frames[-1]["tool_research"] == {
+        "stop_reason": "model_done", "steps": 2, "source_calls": 1, "searches": 1, "refused_reads": 1}
+    assert _retrs(searching) == ["RETR 'BIG.DATA.SET'"]
+    assert sorted((a["step"], a["source"], a["tools"], a["targets"], a["degraded"])
+                  for a in _tool_audits(caplog)) == [
+        (1, "manuals", ["manuals_search"], [], None),
+        (1, "zos", ["dataset_read"], ["BIG.DATA.SET"], None)]
+    assert _progress(res) == [
+        "1 search started", "1 search done", "2 planning started", "2 planning done",
+        "3 read started", "3 read done", "4 planning started", "4 planning done",
+        "5 answering started"]
+    # The planning prompt offers the second reply form; the next one states both results.
+    assert searching.plans[0][0].content == answer_tools.plan_system_prompt(3)
+    assert _read_line(1, "BIG.DATA.SET") in searching.plans[1][1].content
+    assert _plan_search_line(2, 2, 1) in searching.plans[1][1].content
 
 
 class _NoZosSetting:
