@@ -2566,6 +2566,9 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   3. Switch: remove `INGEST_HOLD_BEFORE_SWITCH` (keep `INGEST_REINGEST=true` and `fresh`)
      and run `airgap:ingest` again. It embeds nothing and switches to the sealed generation
      (`publish` with `previous` A and `staging_mode: sealed`).
+     From this switch until step 4, A's agent refuses the generation it reads (it is of B's
+     rules): A's pods answer the fixed `representation_unavailable` 503 and a restarted A pod
+     does not start. Run step 4 at once.
   4. Run `airgap:deploy` from B's workspace.
   5. Remove `INGEST_REINGEST`: the next ordinary ingest logs `forced_record_cleared` and
      `publish` `already_live` and embeds nothing; the live receipt has no `dense_reuse`.
@@ -2575,9 +2578,13 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   to the held generation is refused (`E_REPOINT_NOT_PUBLISHED`) with a message that points
   to the ingest without the hold key, which is step 3. The refusal's advice to point the
   alias forward to B is not followed here, because B is the reuse-built generation this
-  path keeps from serving. Keep the hold key in step 2: without it the same run switches
-  the alias to the new generation (`publish` with `previous` A) while A's release is still
-  deployed.
+  path keeps from serving. Keep the hold key in step 2. No entry refuses step 2's ingest
+  without it: `airgap:ingest` with `INGEST_REINGEST=true` while A serves is the run the
+  refusal in step 1 warns of, and it re-embeds the whole corpus into a third generation.
+  Without the hold that run also switches the alias to the new generation as soon as it is
+  sealed (`publish` with `previous` A), while A's release is still deployed: from then until
+  B's `airgap:deploy`, A's pods answer the fixed 503 and a restarted A pod does not start,
+  as after step 3, but at whatever time the embed ends.
 - **Change nothing under the corpus between the steps.** The build records the
   corpus it was built from; a changed corpus is refused by the short step
   ("publish state records staging … for different inputs") with the alias

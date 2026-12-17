@@ -1512,26 +1512,6 @@ source's allowlist decide every call as before ([deploy](deploy.md#earlier-reads
 as proposed). The tool qualification gains three follow-up rows; two gate a run only with the
 key on, and the third is always reported ([eval](eval.md#tool-research-qualification)).
 
-## 2026-12-17 Dense reuse can keep stored vectors across a rules change (off)
-
-The site tunable `INGEST_DENSE_REUSE` of the ingest Job takes a third value, `reuse`
-([ingest](ingest.md#dense-reuse), [ADR-0023](adr/0023-dense-reuse-across-rules-change.md),
-proposed). With it, a `--reingest` build across an extraction-rules change takes the live
-generation's stored dense vector for each chunk whose point id and dense input digest match,
-embeds only the rest and recomputes every sparse vector, when live's declared embedder and
-settings equal the build's and the embedding endpoint reproduces a sample of 200 stored
-inputs; otherwise the whole run embeds, with one logged reason. A generation built with it
-records a `dense_reuse` object (source, counts, guard figures) in its publication receipt,
-and `generations.sh list --format json` shows it. The default stays `fresh`: nothing changes
-for a site that does not set the key. `report` no longer holds every fresh vector of a
-document until it ends, only the figures. Before this release the ingest pod refused
-`reuse` at start-up; that refusal is gone. No vector, point id, chunk key, `chunk_type`,
-manifest field or rules version changes.
-
-Nothing is removed from the extension surface.
-
-Nothing is removed from the extension surface.
-
 ## 2026-12-17 Carried documents' markers in batches
 
 `INGEST_CARRY_BATCH` (1 to 256, default 1), a new operational site tunable of the ingest
@@ -1550,5 +1530,38 @@ to one inert ancestor marker per document of that chunk (one at a time leaves at
 one), and the next carry removes them; nothing is removed by hand. To turn it off, remove
 the line and re-run `airgap:deploy` ([deploy](deploy.md#carry-batch),
 [ingest](ingest.md#carry-batch)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-17 Dense reuse can keep stored vectors across a rules change, off by default
+
+The operational site tunable `INGEST_DENSE_REUSE` of the ingest Job takes a third value,
+`reuse` ([ingest](ingest.md#dense-reuse), [deploy](deploy.md#dense-reuse),
+[ADR-0023](adr/0023-dense-reuse-across-rules-change.md), proposed). Unset, `fresh` and
+`report` embed, store and write exactly as before; nothing changes for a site that does not
+set it, except that `report` now keeps only its figures, not a document's fresh vectors, until
+the document ends. Before this release the ingest pod refused `reuse` at start-up; that
+refusal is gone.
+
+- **What it does.** A `--reingest` build across an extraction-rules change takes the live
+  generation's stored dense vector for each chunk whose point id and dense input digest match,
+  embeds only the rest and recomputes every sparse vector. It does so only when live's
+  declared embedder and settings equal the build's and the embedding endpoint reproduces a
+  sample of 200 stored inputs; otherwise the whole run embeds and says why. No point id, chunk
+  key, `chunk_type`, stored field, manifest field or rules version changes.
+- **To use it.** Set `INGEST_DENSE_REUSE=reuse` in `airgap.env` beside `INGEST_REINGEST=true`
+  for the build of an upgrade across a rules change
+  ([upgrade](install_and_ops.md#upgrade-across-a-rules-change)). A live generation built
+  before the dense input digest was stored has nothing to take: the run embeds everything
+  (`reason: no_digest`).
+- **To check it.** The Job's `action: dense_reuse` line says `result: reuse` or
+  `result: fresh` with a `reason`; `dense_reuse_doc` and `dense_reuse_done` give the counts;
+  the published generation's receipt keeps a `dense_reuse` object (source, counts, guard
+  figures, chain), which `generations.sh list --format json` shows.
+- **To go back.** Remove the key (or set `fresh`): a build in progress drops its markers and
+  embeds every document at its next run; a published generation is not touched. To replace a
+  published reuse-built generation, follow
+  [a distrusted reuse build](install_and_ops.md#distrusted-reuse-build); it costs one full
+  embed and room for a third generation.
 
 Nothing is removed from the extension surface.
