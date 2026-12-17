@@ -1123,10 +1123,9 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   phrase match are expected from the pinned client and proved by the sim lane
   (`tests/test_integration_sim.py::test_the_text_phrase_index_on_the_pinned_server`), not
   observed on the dev host; its memory and build time on a production-size collection are
-  not measured. A crash while the carried generation is being copied makes the next run
-  re-parse and re-embed every document, as any interrupted clone does; deleting the
-  partial generation, its `__completions` control collection and the publish state file
-  before the rerun lets it carry again.
+  not measured. A crash while the carried generation is being copied is finished by the
+  next ordinary run, which then carries as an uninterrupted one does
+  ([interrupted copy](#interrupted-copy)).
 - `ensure_collection` verifies the stored dim against settings on both the
   named-vector and single-vector schemas, raising `DimMismatchError`.
 - Bulk indexing raises the threshold to 2³⁰ KB vs the 20000 default — and
@@ -1886,6 +1885,50 @@ thread pool.
   in its own form: before the switch the run logs `action: dense_quantization` with
   `candidate`, its form and the selected one (a held candidate always logs it), and the next
   run builds the selected form by clone and carry, a third generation.
+- <a id="interrupted-copy"></a>**A rerun after an interrupted copy** (`ensure_staging`,
+  `_finish_interrupted_copy`, `qdrant_io.finish_copy`; site tunable
+  `INGEST_FINISH_INTERRUPTED_COPY` of the ingest Job, default `true`). A build cloned from
+  live copies live's data into the staging (`clone_collection`), then live's control
+  records (`_transfer_staging_metadata`), and only then writes. A run that dies during the
+  data copy (the Job, or one of its copy streams) leaves the staging with part of live's
+  points and no manifest of its own. The next ordinary run resumes the recorded build (step 1
+  above, publish state file in place) and, before it copies the control records again,
+  finishes the data copy in place: live's payload indexes (one the staging has stays as it
+  is), then every live point upserted again by id, then a comparison of the staging's ids
+  with live's. The carry guard then judges the staging as it judges a fresh copy, so the build
+  carries every unchanged document and embeds only new or changed ones. A crash inside that
+  completion is finished the same way by the run after it. The run logs
+  `action: interrupted_copy` with `staging`, `live` and `result` `finished`, or `kept`
+  with a `reason`.
+  - **Only a provable unfinished copy.** It completes only when the key is on, the publish
+    state file named this staging before the run started, no attempt of the build ran forced
+    (a forced build carries nothing, and its staging may hold re-embedded points under live's
+    ids), live has a manifest, the staging's control collection has no manifest point of its
+    own and no record naming the staging (no build has written into it), and every staging
+    point id is one of live's. Otherwise (`reason` `ingest_write` or `foreign_points`),
+    when the ids still differ after the completion (`ids_differ`), or on any error
+    (`error:<type>`), the staging is left as found (or as far as the completion got, only
+    live's points) and the run goes on as before: the carry guard refuses and every document
+    is re-embedded. It never creates or deletes a collection and never raises.
+  - **Parameters.** The completed staging keeps what the interrupted attempt created it with:
+    its dense quantization form, as any recorded build (step 1), and its shard and replica
+    policy, which the distribution gate checks before the switch as for any staging.
+  - **Already converging.** A crash after the data copy (before or during the control copy,
+    or before the carry decision) leaves complete data: the control records are copied again
+    and the carry guard passes, as before.
+  - **A writer of the dead run.** Copy streams exit within a second of their parent's death,
+    but a request already sent, and in the explicit 1/1/1 copy the server's queue of
+    unacknowledged `wait=False` writes, is still applied by Qdrant. Such a write is one of
+    live's points with live's content, the same as the completion writes; the id comparison
+    and the carry guard run after the completion.
+  - **When the manual steps are still the answer.** The serving alias was re-pointed between
+    the crash and the rerun: the run refuses (`live target no longer matches the recorded
+    build predecessor`) before any write. To abandon the recorded build, delete the unfinished
+    generation, its `__completions` control collection and the publish state file together
+    (the state file alone, with the collections kept, is refused as an unrecorded unfinished
+    build); the next run copies live afresh and carries. With the key off, deleting the
+    generation and its control collection is enough for the next run to carry; the state file
+    may stay.
 - <a id="dense-reuse"></a>**Dense reuse, report only** (`ingest/dense_reuse.py`, site
   tunable `INGEST_DENSE_REUSE` of the ingest Job: `fresh`, the default, or `report`;
   `reuse` is refused at start-up). A change of the extraction rules forces a full

@@ -480,6 +480,12 @@ TUNABLES: tuple[Tunable, ...] = (
             "verified by its exact point id set; the Qdrant server sees up to this many writes at "
             "once (docs/ingest.md#page-workers).",
             minimum=1, maximum=16),
+    # A rerun after an interrupted staging copy (docs/ingest.md#interrupted-copy).
+    Tunable("INGEST_FINISH_INTERRUPTED_COPY", "bool", True, ("ingest",), "operational",
+            "A publish run that resumes its own recorded build and finds the staging data copy an "
+            "interrupted attempt left part way finishes that copy from the live generation, so "
+            "the build still carries every unchanged document; false leaves the copy as found and "
+            "the run re-embeds every document, as before (docs/ingest.md#interrupted-copy)."),
     # A bounded wait for index building before the alias switch (docs/ingest.md#swap-index-wait).
     Tunable("INGEST_SWAP_INDEX_WAIT_S", "int", 0, ("ingest",), "operational",
             "Seconds a publish run may wait, just before the alias switch, for the new data "
