@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import AsyncGenerator, Callable
-from dataclasses import dataclass, replace
+from contextlib import aclosing
+from dataclasses import dataclass, field, replace
 from itertools import zip_longest
-from typing import Any, Literal, Protocol, TypedDict
+from typing import Any, Final, Literal, Protocol, TypedDict
 
 from opentelemetry import trace
 from opentelemetry.context import Context
@@ -65,7 +67,7 @@ from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.config import REASONING_EFFORTS, ReasoningEffort, Settings
 from rosetta.logs import error_type
-from rosetta.ports import ChatMessage, Tokenizer, TokenUsage
+from rosetta.ports import ChatMessage, ChatResult, Tokenizer, TokenUsage
 from rosetta.retrieve.filters import parse_query
 from rosetta.retrieve.hebrew import marker_prefixes
 from rosetta.retrieve.query import SearchHit, window_slot
@@ -494,6 +496,12 @@ class AnswerCoreOutput:
     # (TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED; ADR-0017 D1 as proposed 2026-12-16): the
     # transports finalize it as an answer, not as the no-evidence terminal. False otherwise.
     observations_only: bool = False
+    # The answer call was asked once more after a length finish with nothing shown
+    # (LLM_LENGTH_RETRY_ENABLED); the output is the call kept (docs/agent.md#length-recovery).
+    length_retry: bool = False
+    # The answer ended on the length limit after model text reached the client: the transports
+    # end what they show with CUT_OFF_LINE (ANSWER_CUT_OFF_LINE_ENABLED). Never parsed or stored.
+    cut_off: bool = False
 
 
 class CoreToken(TypedDict):
@@ -964,10 +972,122 @@ def _empty_output(query: str, kind: str, timings: dict[str, int], complexity: st
     )
 
 
+# The fixed line a transport appends after shown answer text when the answer ended on the length
+# limit; a blank line before it. A client's copy of it in history is dropped before any prompt.
+CUT_OFF_LINE: Final = "[The answer was cut off at the length limit before it finished.]"
+CUT_OFF_SUFFIX: Final = f"\n\n{CUT_OFF_LINE}"
+# The line as a client holding the shown text sends it back: its own paragraph, followed by the
+# citations list or nothing.
+_CUT_OFF_IN_HISTORY: Final = re.compile(r"\n\n" + re.escape(CUT_OFF_LINE) + r"(?=\n|[ \t\r]*\Z)")
+
+
+def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
+    """The messages a chat request sends, as every prompt is built from them: an assistant
+    message loses the agent's cut-off line (CUT_OFF_SUFFIX, exact text) that ended its shown
+    text, so the line never reaches a prompt. Any other message is returned as it is."""
+    kept: list[ChatMessage] = []
+    for message in messages:
+        if message.role == "assistant" and CUT_OFF_LINE in message.content:
+            content = _CUT_OFF_IN_HISTORY.sub("", message.content)
+            if content.strip():
+                message = message.model_copy(update={"content": content})
+        kept.append(message)
+    return kept
+
+
+# A length retry starts only while at least this share of the bound the answer runs in is left:
+# the tool-research answer reserve on a tool-research turn, else the request's deadline.
+LENGTH_RETRY_TIME_SHARE: Final = 0.5
+
+
+def _length_retry_effort(
+    settings: Settings,
+    input_data: AnswerCoreInput,
+    effort: ReasoningEffort,
+    finish_reason: str | None,
+    deadline_left: Callable[[], float | None] | None,
+    deadline_s: float | None,
+) -> ReasoningEffort | None:
+    """The effort a final answer call that ended on `finish_reason` with nothing shown is asked
+    once more at, None when it is not: the lowest offered, never the effort already used, and
+    only while the time left is at least LENGTH_RETRY_TIME_SHARE of the answer's bound."""
+    lowest = settings.reasoning_depth_effort("quick")
+    if (not settings.llm_length_retry_enabled or finish_reason != "length" or lowest is None
+            or lowest == effort):
+        return None
+    left = deadline_left() if deadline_left is not None else None
+    if left is not None:
+        bound = (settings.tool_research_answer_reserve_s if input_data.tool_ledger is not None
+                 else deadline_s)
+        if left <= 0 or (bound and left < LENGTH_RETRY_TIME_SHARE * bound):
+            return None
+    return lowest
+
+
+def _cut_off(settings: Settings, finish_reason: str, content: str) -> bool:
+    """Whether the transports end the shown answer with CUT_OFF_LINE."""
+    return settings.answer_cut_off_line_enabled and finish_reason == "length" and bool(content)
+
+
+async def _answer_call(
+    deps: AnswerCoreDeps,
+    prepared: PreparedPrompt,
+    effort: ReasoningEffort,
+    temperature: float,
+    cap: int | None,
+    llm_model: str,
+    root_ctx: Context | None,
+    *,
+    retry: bool = False,
+) -> ChatResult:
+    """One buffered answer call inside its `llm.chat` span; a failure is LLMChatError."""
+    attributes: dict[str, Any] = {"llm.model": llm_model, "llm.reasoning_effort": effort}
+    if retry:
+        attributes["llm.length_retry"] = True
+    with start_as_current_span(
+        tracer,
+        "llm.chat",
+        kind=SpanKind.CLIENT,
+        context=root_ctx,
+        attributes=attributes,
+    ) as llm_span:
+        try:
+            chat_res = await deps.llm.chat(
+                prepared.messages,
+                reasoning_effort=effort,
+                temperature=temperature,
+                max_tokens=cap,
+            )
+            llm_span.set_attributes(
+                {
+                    "llm.ttft_ms": chat_res.ttft_ms if chat_res.ttft_ms is not None else 0,
+                    "llm.finish_reason": chat_res.finish_reason,
+                    "llm.prompt_tokens": chat_res.usage.prompt_tokens,
+                    "llm.completion_tokens": chat_res.usage.completion_tokens,
+                    "llm.reasoning_tokens": chat_res.usage.reasoning_tokens,
+                    "llm.total_tokens": chat_res.usage.total_tokens,
+                }
+            )
+        except Exception as exc:
+            llm_span.add_event("exception", {"exception.type": error_type(exc)})
+            llm_span.set_status(Status(StatusCode.ERROR, error_type(exc)))
+            raise LLMChatError(exc) from exc
+    return chat_res
+
+
+def _kept(first: ChatResult, again: ChatResult) -> bool:
+    """Whether the retry's result is kept: any finish but length, else the longer text (a tie
+    keeps the retry), so a cut answer is never replaced by a shorter cut one."""
+    return again.finish_reason != "length" or len(again.content.strip()) >= len(first.content.strip())
+
+
 async def execute_answer_core(
     input_data: AnswerCoreInput,
     deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None,
+    *,
+    deadline_left: Callable[[], float | None] | None = None,
+    deadline_s: float | None = None,
 ) -> AnswerCoreOutput:
     """Execute the non-streaming core pipeline: retrieval, prompt build, LLM inference, and citation parsing."""
     settings = deps.settings
@@ -1013,50 +1133,46 @@ async def execute_answer_core(
         )
 
     t0 = time.monotonic()
-    with start_as_current_span(
-        tracer,
-        "llm.chat",
-        kind=SpanKind.CLIENT,
-        context=root_ctx,
-        attributes={"llm.model": llm_model, "llm.reasoning_effort": effort},
-    ) as llm_span:
+    cap = _output_cap(settings, complexity, prepared)
+    chat_res = await _answer_call(deps, prepared, effort, temperature, cap, llm_model, root_ctx)
+    # Nothing of a buffered answer has reached the client: a length finish may be asked again.
+    lower = _length_retry_effort(
+        settings, input_data, effort, chat_res.finish_reason, deadline_left, deadline_s
+    )
+    retry = lower is not None
+    used: ReasoningEffort = effort
+    if lower is not None:
         try:
-            chat_res = await deps.llm.chat(
-                prepared.messages,
-                reasoning_effort=effort,
-                temperature=temperature,
-                max_tokens=_output_cap(settings, complexity, prepared),
+            again = await _answer_call(
+                deps, prepared, lower, temperature, cap, llm_model, root_ctx, retry=True
             )
-            llm_span.set_attributes(
-                {
-                    "llm.ttft_ms": chat_res.ttft_ms if chat_res.ttft_ms is not None else 0,
-                    "llm.finish_reason": chat_res.finish_reason,
-                    "llm.prompt_tokens": chat_res.usage.prompt_tokens,
-                    "llm.completion_tokens": chat_res.usage.completion_tokens,
-                    "llm.reasoning_tokens": chat_res.usage.reasoning_tokens,
-                    "llm.total_tokens": chat_res.usage.total_tokens,
-                }
-            )
-        except Exception as exc:
-            llm_span.add_event("exception", {"exception.type": error_type(exc)})
-            llm_span.set_status(Status(StatusCode.ERROR, error_type(exc)))
-            raise LLMChatError(exc) from exc
+        except LLMChatError as exc:
+            # The cut answer stands, as with the key off.
+            log.warning("answer length retry failed (%s)", error_type(exc.__cause__ or exc))
+        else:
+            if _kept(chat_res, again):
+                chat_res, used = again, lower
 
     llm_ms = int((time.monotonic() - t0) * 1000)
-    return _with_tools(_with_notice(_finalize_answer(
+    output = _finalize_answer(
         chat_res.content,
         prepared,
         hits=hits,
         kind=kind,
         timings=timings,
         complexity=complexity,
-        reasoning_effort=effort,
+        reasoning_effort=used,
         finish_reason=chat_res.finish_reason,
         usage=chat_res.usage,
         llm_ms=llm_ms,
         ttft_ms=chat_res.ttft_ms,
         observations_only=observed,
-    ), *_answer_notice(input_data, prepared, hits)), input_data, prepared)
+    )
+    if retry or _cut_off(settings, chat_res.finish_reason, chat_res.content):
+        output = replace(output, length_retry=retry,
+                         cut_off=_cut_off(settings, chat_res.finish_reason, chat_res.content))
+    return _with_tools(_with_notice(output, *_answer_notice(input_data, prepared, hits)),
+                       input_data, prepared)
 
 
 async def execute_answer_core_stream(
@@ -1065,6 +1181,8 @@ async def execute_answer_core_stream(
     parent_span: trace.Span | None = None,
     *,
     on_answer: Callable[[], None] | None = None,
+    deadline_left: Callable[[], float | None] | None = None,
+    deadline_s: float | None = None,
 ) -> AsyncGenerator[CoreEvent]:
     """Execute the streaming core pipeline: yields token deltas, then terminal citation/metadata record.
 
@@ -1125,70 +1243,41 @@ async def execute_answer_core_stream(
         yield {"type": "token", "delta": f"{notice}\n\n", "ttft_ms": None}
 
     t0 = time.monotonic()
-    ttft_ms: int | None = None
-    content_parts: list[str] = []
-    # Complete only with an explicit non-empty done finish; None means incomplete.
-    finish_reason: str | None = None
-    usage = TokenUsage()
+    cap = _output_cap(settings, complexity, prepared)
+    call = _StreamCall()
 
     if on_answer is not None:
         on_answer()
-    stream_gen = deps.llm.stream(
-        prepared.messages, effort, temperature, _output_cap(settings, complexity, prepared)
+    # Closed with the turn: a client that leaves closes the model's stream at once.
+    async with aclosing(_stream_call(deps, prepared, effort, temperature, cap, llm_model,
+                                     root_ctx, t0, call)) as first_events:
+        async for event in first_events:
+            yield event
+    finish_reason = call.finish_reason
+    # Only a call that ended on length before any of its text reached the client is asked again.
+    lower = None if call.content_parts else _length_retry_effort(
+        settings, input_data, effort, finish_reason, deadline_left, deadline_s
     )
-
-    with start_as_current_span(
-        tracer,
-        "llm.chat",
-        kind=SpanKind.CLIENT,
-        context=root_ctx,
-        attributes={"llm.model": llm_model, "llm.reasoning_effort": effort},
-    ) as llm_span:
+    retry = lower is not None
+    used: ReasoningEffort = effort
+    if lower is not None:
+        again = _StreamCall()
         try:
-            async for item in stream_gen:
-                # Runtime boundary: a second terminal must not erase a finish or add late text.
-                if (finish_reason is not None or not isinstance(item, (ModelToken, ModelDone))
-                        or (item.ttft_ms is not None and type(item.ttft_ms) is not int)):
-                    raise TruncatedStreamError(len(content_parts), REASON_MALFORMED_FRAME)
-                if isinstance(item, ModelToken):
-                    if not isinstance(item.delta, str):
-                        raise TruncatedStreamError(len(content_parts), REASON_MALFORMED_FRAME)
-                    if item.delta:
-                        if ttft_ms is None:
-                            ttft_ms = item.ttft_ms or int((time.monotonic() - t0) * 1000)
-                        content_parts.append(item.delta)
-                        yield {"type": "token", "delta": item.delta, "ttft_ms": ttft_ms}
-                else:
-                    if (not isinstance(item.finish_reason, str) or not item.finish_reason
-                            or not isinstance(item.usage, TokenUsage)):
-                        raise TruncatedStreamError(len(content_parts), REASON_MALFORMED_FRAME)
-                    finish_reason = item.finish_reason
-                    usage = item.usage
-                    if ttft_ms is None and item.ttft_ms is not None:
-                        ttft_ms = item.ttft_ms
-
-            if finish_reason is None:
-                # No valid done item arrived: never finalize tokens as "stop".
-                raise TruncatedStreamError(len(content_parts), REASON_MISSING_FINISH)
-
-            llm_span.set_attributes(
-                {
-                    "llm.ttft_ms": ttft_ms if ttft_ms is not None else 0,
-                    "llm.finish_reason": finish_reason,
-                    "llm.prompt_tokens": usage.prompt_tokens,
-                    "llm.completion_tokens": usage.completion_tokens,
-                    "llm.reasoning_tokens": usage.reasoning_tokens,
-                    "llm.total_tokens": usage.total_tokens,
-                }
-            )
+            async with aclosing(_stream_call(deps, prepared, lower, temperature, cap, llm_model,
+                                             root_ctx, t0, again, retry=True)) as retry_events:
+                async for event in retry_events:
+                    yield event
         except Exception as exc:
-            llm_span.add_event("exception", {"exception.type": error_type(exc)})
-            llm_span.set_status(Status(StatusCode.ERROR, error_type(exc)))
-            raise
-        finally:
-            await stream_gen.aclose()
+            if again.content_parts:
+                raise
+            # Nothing of the retry was shown: the cut answer stands, as with the key off.
+            log.warning("answer length retry failed (%s)", error_type(exc))
+        else:
+            call, used = again, lower
+    if call.finish_reason is None:
+        raise TruncatedStreamError(len(call.content_parts), REASON_MISSING_FINISH)
 
-    full_content = "".join(content_parts)
+    full_content = "".join(call.content_parts)
     llm_ms = int((time.monotonic() - t0) * 1000)
     output = _finalize_answer(
         full_content,
@@ -1197,13 +1286,101 @@ async def execute_answer_core_stream(
         kind=kind,
         timings=timings,
         complexity=complexity,
-        reasoning_effort=effort,
-        finish_reason=finish_reason,
-        usage=usage,
+        reasoning_effort=used,
+        finish_reason=call.finish_reason,
+        usage=call.usage,
         llm_ms=llm_ms,
-        ttft_ms=ttft_ms,
+        ttft_ms=call.ttft_ms,
         observations_only=observed,
     )
+    if retry or _cut_off(settings, call.finish_reason, full_content):
+        output = replace(output, length_retry=retry,
+                         cut_off=_cut_off(settings, call.finish_reason, full_content))
     yield {"type": "final", "output": _with_tools(
         _with_notice(output, notice, zos_facts), input_data, prepared
     )}
+
+
+@dataclass
+class _StreamCall:
+    """What one streamed answer call delivered."""
+
+    content_parts: list[str] = field(default_factory=list)
+    # Complete only with an explicit non-empty done finish; None means incomplete.
+    finish_reason: str | None = None
+    usage: TokenUsage = field(default_factory=TokenUsage)
+    ttft_ms: int | None = None
+
+
+async def _stream_call(
+    deps: AnswerCoreDeps,
+    prepared: PreparedPrompt,
+    effort: ReasoningEffort,
+    temperature: float,
+    cap: int | None,
+    llm_model: str,
+    root_ctx: Context | None,
+    t0: float,
+    call: _StreamCall,
+    *,
+    retry: bool = False,
+) -> AsyncGenerator[CoreEvent]:
+    """One streamed answer call inside its `llm.chat` span: yields its token events and records
+    its text, finish and usage in `call`. A retry's first-token time counts from `t0`, the
+    first call's start."""
+    stream_gen = deps.llm.stream(prepared.messages, effort, temperature, cap)
+    attributes: dict[str, Any] = {"llm.model": llm_model, "llm.reasoning_effort": effort}
+    if retry:
+        attributes["llm.length_retry"] = True
+    content_parts = call.content_parts
+    with start_as_current_span(
+        tracer,
+        "llm.chat",
+        kind=SpanKind.CLIENT,
+        context=root_ctx,
+        attributes=attributes,
+    ) as llm_span:
+        try:
+            async for item in stream_gen:
+                # Runtime boundary: a second terminal must not erase a finish or add late text.
+                if (call.finish_reason is not None or not isinstance(item, (ModelToken, ModelDone))
+                        or (item.ttft_ms is not None and type(item.ttft_ms) is not int)):
+                    raise TruncatedStreamError(len(content_parts), REASON_MALFORMED_FRAME)
+                if isinstance(item, ModelToken):
+                    if not isinstance(item.delta, str):
+                        raise TruncatedStreamError(len(content_parts), REASON_MALFORMED_FRAME)
+                    if item.delta:
+                        if call.ttft_ms is None:
+                            call.ttft_ms = ((None if retry else item.ttft_ms)
+                                            or int((time.monotonic() - t0) * 1000))
+                        content_parts.append(item.delta)
+                        yield {"type": "token", "delta": item.delta, "ttft_ms": call.ttft_ms}
+                else:
+                    if (not isinstance(item.finish_reason, str) or not item.finish_reason
+                            or not isinstance(item.usage, TokenUsage)):
+                        raise TruncatedStreamError(len(content_parts), REASON_MALFORMED_FRAME)
+                    call.finish_reason = item.finish_reason
+                    call.usage = item.usage
+                    if call.ttft_ms is None and item.ttft_ms is not None and not retry:
+                        call.ttft_ms = item.ttft_ms
+
+            if call.finish_reason is None:
+                # No valid done item arrived: never finalize tokens as "stop".
+                raise TruncatedStreamError(len(content_parts), REASON_MISSING_FINISH)
+
+            llm_span.set_attributes(
+                {
+                    "llm.ttft_ms": call.ttft_ms if call.ttft_ms is not None else 0,
+                    "llm.finish_reason": call.finish_reason,
+                    "llm.prompt_tokens": call.usage.prompt_tokens,
+                    "llm.completion_tokens": call.usage.completion_tokens,
+                    "llm.reasoning_tokens": call.usage.reasoning_tokens,
+                    "llm.total_tokens": call.usage.total_tokens,
+                }
+            )
+        except Exception as exc:
+            llm_span.add_event("exception", {"exception.type": error_type(exc)})
+            llm_span.set_status(Status(StatusCode.ERROR, error_type(exc)))
+            raise
+        finally:
+            await stream_gen.aclose()

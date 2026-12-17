@@ -11,9 +11,10 @@ import pytest
 
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import build_chat_messages, condense_query
+from rosetta.agent.answer_core import CUT_OFF_LINE, CUT_OFF_SUFFIX
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
-from tests.helpers_agent_local import agent_client, agent_hit, answer_frames, chat_frames
+from tests.helpers_agent_local import agent_client, agent_hit, answer_frames, chat_frames, sse_events
 
 _FIXED_422 = {"code": "invalid_request", "message": "request body failed validation"}
 
@@ -4820,3 +4821,96 @@ def test_a_listing_only_turn_names_no_read_and_stays_a_live_zos_turn(listing, ca
     assert docs_pipe._status_text(final).endswith(
         " · Includes a z/OS observation — live text, not a manual citation")
     assert final["feedback_suppressed"] is True and listing.feedback.records == []
+
+
+
+# ---------------------------------------------------------------- length recovery (transports)
+_CUT_TEXT = "Follow the recovery procedure by reissuing"
+_MODEL_CITES = "\n\nCitations:\n- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6\n"
+_LIST = "\n\n**Citations:**\n- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
+
+
+class CutLLM:
+    """Every answer call ends on `finish` after some text with a cited section; records each
+    call's messages."""
+
+    def __init__(self, finish: str = "length"):
+        self.finish = finish
+        self.calls: list[list[ChatMessage]] = []
+
+    def chat(self, messages, reasoning_effort=None, temperature=None):
+        self.calls.append(messages)
+        return ChatResult(content=_CUT_TEXT + _MODEL_CITES, finish_reason=self.finish,
+                          usage=TokenUsage())
+
+    async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+        self.calls.append(messages)
+        yield {"type": "token", "delta": _CUT_TEXT, "ttft_ms": 5}
+        yield {"type": "token", "delta": _MODEL_CITES}
+        yield {"type": "done", "finish_reason": self.finish, "usage": TokenUsage(), "ttft_ms": 5}
+
+
+def _cut_turns(client) -> dict[str, object]:
+    """What each transport shows for one turn: the chat stream's content deltas and terminal
+    chunk, the chat JSON content, the answer JSON answer, the answer stream's events."""
+    body = {"messages": [{"role": "user", "content": "What is IEA500I?"}]}
+    chat_sse = answer_frames(client.post("/v1/chat/completions", json={**body, "stream": True}).text)
+    answer_sse = sse_events(client.post("/v1/answer?stream=true", json={"query": "What is IEA500I?"}).text)
+    return {
+        "chat_sse": [f["choices"][0]["delta"].get("content") for f in chat_sse],
+        "chat_sse_final": chat_sse[-1]["choices"][0],
+        "chat_json": client.post("/v1/chat/completions", json=body).json(),
+        "answer_json": client.post("/v1/answer", json={"query": "What is IEA500I?"}).json(),
+        "answer_sse": answer_sse,
+    }
+
+
+@pytest.mark.parametrize(("finish", "env", "shown"), [
+    ("length", {}, True),
+    ("length", {"ANSWER_CUT_OFF_LINE_ENABLED": "false"}, False),
+    ("stop", {}, False),
+], ids=["cut", "line-off", "complete"])
+def test_a_cut_answer_ends_what_each_transport_shows_with_the_cut_off_line(
+        monkeypatch, synthetic_pdf, servable_representation_gate, finish, env, shown):
+    with agent_client(monkeypatch, llm=CutLLM(finish), search=MockSearch().search, env=env) as client:
+        seen = _cut_turns(client)
+    suffix = CUT_OFF_SUFFIX if shown else ""
+    # Chat stream: after the model's text, before the validated list, which stays the last delta;
+    # nothing after the terminal chunk.
+    assert seen["chat_sse"] == [_CUT_TEXT, _MODEL_CITES, *([suffix] if shown else []), _LIST, None]
+    assert seen["chat_sse_final"]["finish_reason"] == finish
+    chat = seen["chat_json"]
+    assert chat["choices"][0]["message"]["content"] == _CUT_TEXT + suffix + _LIST
+    answer = seen["answer_json"]
+    assert answer["answer"] == _CUT_TEXT + suffix
+    names = [name for name, _ in seen["answer_sse"]]
+    final = seen["answer_sse"][-1][1]
+    assert names[-1] == "final" and final["answer"] == _CUT_TEXT + suffix
+    tokens = [payload["delta"] for name, payload in seen["answer_sse"] if name == "token"]
+    assert tokens == [_CUT_TEXT, _MODEL_CITES, *([suffix] if shown else [])]
+    # The line is not answer text: the same citations, and a cut answer stays incomplete.
+    state = "generation_incomplete" if finish == "length" else "accepted"
+    for payload in (chat, answer, final, seen["chat_sse_final"]):
+        assert payload["verification_state"] == state
+        assert len(payload["citations"]) == 1
+
+
+def test_the_cut_off_line_a_client_sends_back_never_reaches_a_prompt(
+        monkeypatch, synthetic_pdf, servable_representation_gate):
+    """The assistant turn as a client holding the shown text stores it, with and without the
+    line: every model request of the follow-up (condensing included) is the same."""
+    asked = []
+    llm = ChatFakeLLM()
+    env = {"CHAT_CONDENSE_ENABLED": "true", "CHAT_FOLLOWUP_ANCHOR_ENABLED": "false"}
+    with agent_client(monkeypatch, llm=llm, search=MockSearch().search, env=env) as client:
+        for suffix in (CUT_OFF_SUFFIX, ""):
+            llm.chat_calls.clear()
+            res = client.post("/v1/chat/completions", json={"messages": [
+                {"role": "user", "content": "What is IEA500I?"},
+                {"role": "assistant", "content": _CUT_TEXT + suffix + _LIST},
+                {"role": "user", "content": "How do I recover from that message?"},
+            ]})
+            assert res.status_code == 200
+            asked.append([call["messages"] for call in llm.chat_calls])
+    assert len(asked[0]) == 2 and asked[0] == asked[1]
+    assert CUT_OFF_LINE not in repr(asked)
