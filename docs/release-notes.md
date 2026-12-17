@@ -1513,3 +1513,25 @@ as proposed). The tool qualification gains three follow-up rows; two gate a run 
 key on, and the third is always reported ([eval](eval.md#tool-research-qualification)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-17 Answer output ceiling, off by default
+
+`LLM_ANSWER_OUTPUT_CEILING` (1 to 1048576, unset by default), a new measured site tunable
+of the agent, for answers that end `generation_incomplete` with `finish_reason: length`
+because reasoning spent the output cap. Unset, nothing renders and every answer request is
+byte-identical: the cap stays `LLM_RESERVED_OUTPUT_TOKENS` plus the path's thinking reserve.
+Set, that sum stays what the prompt budget holds out, so packing does not change, and the cap
+sent rises to the room the counted prompt leaves in the window, up to the key's value and never
+below the sum. An estimator-only prompt is priced by its byte upper bound, as before; where that
+bound leaves less than the sum, the answer still runs without a cap, as it does today
+([agent](agent.md#answer-output-ceiling), [deploy](deploy.md#answer-cut-off-by-length)).
+Turn it on by setting the key in `airgap.env` and re-running `airgap:deploy`; off by removing
+the line and deploying again. Cost: a long generation may run longer before it ends, so keep the
+value within what the served decode rate delivers inside `answer_timeout_s` and the request or
+tool-research deadlines; above that a runaway answer ends as a timeout instead of a length finish.
+The value for a site is left to measurement there; without the key, raising
+`LLM_RESERVED_OUTPUT_TOKENS` remains the way to give answers more room (it also takes prompt
+space). Planning calls keep their own caps (`TOOL_RESEARCH_PLAN_MAX_TOKENS`,
+`RESEARCH_PLAN_MAX_TOKENS`).
+
+Nothing is removed from the extension surface.

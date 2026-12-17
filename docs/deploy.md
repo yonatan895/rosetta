@@ -324,6 +324,20 @@ restores the snapshot over whatever the file assigned; empty stays unset
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
   4096..33554432) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
+  <a id="answer-cut-off-by-length"></a>**Answers cut off by length.** The answer
+  call's `max_tokens` is `LLM_RESERVED_OUTPUT_TOKENS` plus the path's thinking
+  reserve, and reasoning spends it before the visible answer: an answer that
+  ends `generation_incomplete` with `finish_reason: length` (the agent's
+  `finish_reason_non_stop` alert) ran out of it. Two ways to give it room, both
+  without a release: raise `LLM_RESERVED_OUTPUT_TOKENS` (every extra token also
+  comes out of the prompt budget, which at the default 262,144-token window is
+  felt only by prompts that nearly fill it), or set the measured site tunable
+  `LLM_ANSWER_OUTPUT_CEILING`, which raises the cap to the room the counted
+  prompt leaves, up to its value, and takes nothing from the prompt budget
+  ([output ceiling](agent.md#answer-output-ceiling)). Either way a longer cap is
+  a longer possible wait: keep it within what the served decode rate delivers
+  in the answer call's time bounds (same section). The site's value is to be
+  measured; the release recommends none.
   The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
   the Settings 0 = unbounded) takes the same path through `model_config.embedding_overrides` into
   `models.embedding.maxInputChars`. That one value renders into the agent
