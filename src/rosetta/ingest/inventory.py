@@ -9,8 +9,9 @@ from __future__ import annotations
 import time
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Any
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 
 class InventoryRecord(BaseModel):
@@ -35,6 +36,9 @@ class InventoryRecord(BaseModel):
     # Source revision: vendor|product|version|sha256 (normalized); None on older records.
     source_rev: str | None = None
     finished_at: float = Field(default_factory=time.time)
+    # A parse worker's per-step seconds (stage_timing.StepClock), carried back to the parent with
+    # the record and taken off it there; never written to the inventory.
+    _timing: Any = PrivateAttr(default=None)
 
 
 # Statuses that certify a committed document; the writer records `skipped` only for one
