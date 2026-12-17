@@ -224,10 +224,11 @@ TUNABLES: tuple[Tunable, ...] = (
                         "deadline, as before)"),
     # The final answer call's output cap beside the two reserves (docs/agent.md#answer-output-ceiling).
     Tunable("LLM_ANSWER_OUTPUT_CEILING", "int", 0, _AGENT, "measured",
-            "Highest max_tokens of the final answer call. Set, its cap rises from the output reserve "
-            "plus the thinking reserve to the window room the counted prompt leaves, up to this value; "
-            "prompt packing is unchanged and a value at or below the reserves' sum changes nothing. "
-            "A turn carrying images keeps that sum: an image's cost is a reserve, not a count. "
+            "Raises the final answer call's max_tokens from the output reserve plus the thinking reserve "
+            "to the window room the counted prompt leaves, up to this value; prompt packing is unchanged "
+            "and a value at or below the reserves' sum changes nothing. A turn carrying images keeps that "
+            "sum: an image's cost is a reserve, not a count. A large prompt whose count could not be "
+            "verified is still sent with no cap, as before. "
             "LLM_MAX_MODEL_LEN must not exceed the window the endpoint serves, and this value must not "
             "exceed the endpoint's own output limit. "
             "The answer call's timeouts still bound how long it may run (docs/agent.md#answer-output-ceiling).",

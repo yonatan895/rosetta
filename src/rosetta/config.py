@@ -498,9 +498,10 @@ class Settings(BaseSettings):
     llm_thinking_reserve_tokens_simple: int = Field(default=8192, ge=0, le=65536)
     # Unpriced thinking truncated 0.81 of complex rows at a 4096 window.
     llm_thinking_reserve_tokens_complex: int = Field(default=8192, ge=0, le=65536)
-    # Highest max_tokens of the final answer call (0: unset, the cap is the two reserves). Set,
-    # the cap rises to the window room the counted prompt leaves, never below the reserves' sum
-    # and never on room the byte upper bound cannot show (docs/agent.md#answer-output-ceiling).
+    # Raises the final answer call's max_tokens (0: unset, the cap is the two reserves). Set, the
+    # cap rises to the window room the counted prompt leaves, never below the reserves' sum; an
+    # image turn keeps that sum, and a large prompt whose count could not be verified is still
+    # sent with no cap, as before (docs/agent.md#answer-output-ceiling).
     # The top is the largest max_tokens the two reserves can already send.
     llm_answer_output_ceiling: int = Field(default=0, ge=0, le=131_072)
     llm_token_safety_margin: int = Field(default=128, ge=0, le=1024)
