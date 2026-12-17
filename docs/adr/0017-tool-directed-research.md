@@ -1563,7 +1563,11 @@ It changes these and no other, and only with the key above 1:
   amended), and a call over either is an `unavailable` observation that
   counts and is not retried; a manuals search is an embedding and a Qdrant
   query on services every user shares. Step 0 and the ordinary read are not
-  counted. With several agent pods the bound is each pod's.
+  counted. With several agent pods the bound is each pod's. The limit counts
+  the reads the agent is waiting for: a z/OS read it stopped waiting for (its
+  timeout, the answer reserve, a client that left) gives its slot back at
+  once, while the bridge may hold that read's FTP session until the bridge's
+  own timeout, so for that long the sessions can exceed the key.
 - **F5. Order.** Whatever order the reads end in, observations, searches, the
   hits that fill the packed room, the ledger, the next planning prompt and the
   answer prompt take the order named. A search named after one that filled the
@@ -1572,8 +1576,10 @@ It changes these and no other, and only with the key above 1:
 - **F6. Time.** Each read keeps its own bound (its source's timeout, or less
   when the answer reserve comes first). A read that has started is not
   abandoned by the stage budget; the answer reserve cuts its wait and it is
-  recorded `unavailable`. A read still waiting for a slot when the stage's
-  time is spent is never made and the stage ends as `stage_budget`. A client
+  recorded `unavailable`. A read waits for a slot no longer than the stage
+  may still wait (the stage budget, or less when the answer reserve comes
+  first), whoever holds the slots; one still waiting then is never made and
+  the stage ends as `stage_budget`. A client
   disconnect cancels every read of the step and waits for each to end; a
   search that fails fails the turn as before, after the reads beside it are
   cancelled.

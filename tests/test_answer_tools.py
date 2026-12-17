@@ -1096,7 +1096,8 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "_together",    # a step of several
         "asyncio.to_thread", "asyncio.wait", "asyncio.wait", "deps.llm.chat",
         "lanes[SOURCES[one.source].lane]",   # the read or the search, by the source's lane
-        "read", "search"]
+        "read", "search",
+        "slot.acquire"]  # a read's turn at its source's limit of reads in flight
     assert "deps.retrieve" not in path.read_text(encoding="utf-8")
 
 
@@ -4068,20 +4069,19 @@ async def test_reads_in_flight_are_held_per_source_across_the_turns_that_share_t
 
 
 async def test_a_read_still_waiting_for_its_turn_when_the_stage_budget_ends_is_not_started():
-    """One z/OS read in flight at a time, and the first takes the whole stage budget: it is
-    kept, the two behind it are never made or counted, and the loop ends as the budget does."""
-    now = [0.0]
-
-    async def spend() -> None:
-        now[0] += 30.0
-
-    reads = Reads(wait=spend)
-    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _ask("A.B(TWO)"), _ask("A.B(THREE)")),
+    """Another turn holds the one z/OS slot of the process and does not give it back: the two
+    reads of this turn wait no longer than the stage budget, are never made or counted, and the
+    loop ends as the budget does. The wait is the budget itself, on the event loop's clock."""
+    settings = _fan_settings(tool_research_zos_in_flight=1, tool_research_stage_budget_s=0.2)
+    shared = answer_tools.InFlight(settings)
+    await shared.slot("zos").acquire()
+    reads = Reads()
+    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _ask("A.B(TWO)")),
                           AssertionError("a second planning call"))
-    ledger = await _run(model, reads, settings=_fan_settings(tool_research_zos_in_flight=1),
-                        clock=lambda: now[0])
-    assert (ledger.stop_reason, [o.target for o in ledger.observations]) == ("stage_budget", ["A.B(ONE)"])
-    assert reads.calls == [("dataset_read", "A.B(ONE)", 1)] and ledger.refused == ()
+    async with asyncio.timeout(5):
+        ledger = await _run(model, reads, settings=settings, in_flight=shared)
+    assert (ledger.stop_reason, ledger.observations, reads.calls) == ("stage_budget", (), [])
+    assert ledger.refused == ()
 
 
 async def test_cancelling_a_step_cancels_every_read_in_flight_and_a_failed_search_fails_the_turn():

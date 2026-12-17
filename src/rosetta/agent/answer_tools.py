@@ -711,16 +711,6 @@ class InFlight:
         return self._slots[source]
 
 
-class _NoWait:
-    """The slot of a step of one read at one read per step: nothing to wait for."""
-
-    async def __aenter__(self) -> None:
-        return None
-
-    async def __aexit__(self, *exc: object) -> None:
-        return None
-
-
 @dataclass(frozen=True)
 class _Read:
     """One read of a step that passed every check: its tool, its one argument, its source and
@@ -971,11 +961,23 @@ async def run_tool_research(
 
     async def _make(one: _Read, step: int, *, solo: bool) -> Observation | _Searched | None:
         """One admitted read, started when its source has a slot free. None when the stage's
-        time ran out before it could start: it is then never made."""
-        async with limits.slot(one.source) if limits is not None else _NoWait():
+        time ran out first, also while it waited for the slot: it is then never made."""
+        slot = None if limits is None else limits.slot(one.source)
+        if slot is not None:
+            try:
+                # The limit is the process's: other turns' reads may hold every slot for longer
+                # than this stage may wait.
+                async with asyncio.timeout(max(0.0, _left())):
+                    await slot.acquire()
+            except TimeoutError:
+                return None
+        try:
             if _left() <= 0:
                 return None
             return await lanes[SOURCES[one.source].lane](one, step, solo)
+        finally:
+            if slot is not None:
+                slot.release()
 
     while True:
         if steps >= max_steps:
