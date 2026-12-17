@@ -47,7 +47,7 @@ from rosetta.agent.answer import (
     spl_mode_applies,
     verification_state_for,
 )
-from rosetta.agent.answer_tools import ToolLedger
+from rosetta.agent.answer_tools import STOP_SENTENCES, ToolLedger
 from rosetta.agent.chat_turn import (
     chat_body_chars as chat_body_chars,  # noqa: PLC0414 — preserve the existing helper import
 )
@@ -981,16 +981,29 @@ CUT_OFF_SUFFIX: Final = f"\n\n{CUT_OFF_LINE}"
 _CUT_OFF_IN_HISTORY: Final = re.compile(r"\n\n" + re.escape(CUT_OFF_LINE) + r"(?=\n|[ \t\r]*\Z)")
 
 
+# The ledger's stop line of a loop a cut planning call ended (LLM_LENGTH_RETRY_ENABLED), and the
+# line a loop that ends on a planning reply it cannot parse states, which a prompt holds in its place.
+_PLAN_LENGTH_STOP: Final = f"The investigation ended early: {STOP_SENTENCES['plan_length']}."
+_MALFORMED_STOP: Final = f"The investigation ended early: {STOP_SENTENCES['malformed_reply']}."
+_PLAN_LENGTH_IN_HISTORY: Final = re.compile(rf"^{re.escape(_PLAN_LENGTH_STOP)}$", re.MULTILINE)
+
+
 def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
-    """The messages a chat request sends, as every prompt is built from them: an assistant
+    """The messages a chat request sends, as every prompt is built from them. An assistant
     message loses the agent's cut-off line (CUT_OFF_SUFFIX, exact text) that ended its shown
-    text, so the line never reaches a prompt. Any other message is returned as it is."""
+    text, and states the ledger's plan_length stop line as the malformed_reply one, so neither
+    text of length recovery reaches a prompt: a prompt holds what it held before them. Any other
+    message is returned as it is."""
     kept: list[ChatMessage] = []
     for message in messages:
-        if message.role == "assistant" and CUT_OFF_LINE in message.content:
-            content = _CUT_OFF_IN_HISTORY.sub("", message.content)
-            if content.strip():
-                message = message.model_copy(update={"content": content})
+        content = message.content
+        if message.role == "assistant":
+            if CUT_OFF_LINE in content:
+                content = _CUT_OFF_IN_HISTORY.sub("", content)
+            if _PLAN_LENGTH_STOP in content:
+                content = _PLAN_LENGTH_IN_HISTORY.sub(_MALFORMED_STOP, content)
+        if content != message.content and content.strip():
+            message = message.model_copy(update={"content": content})
         kept.append(message)
     return kept
 

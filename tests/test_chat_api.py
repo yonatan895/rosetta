@@ -14,7 +14,13 @@ from rosetta.agent.answer import build_chat_messages, condense_query
 from rosetta.agent.answer_core import CUT_OFF_LINE, CUT_OFF_SUFFIX
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
-from tests.helpers_agent_local import agent_client, agent_hit, answer_frames, chat_frames, sse_events
+from tests.helpers_agent_local import (
+    agent_client,
+    agent_hit,
+    answer_frames,
+    chat_frames,
+    sse_events,
+)
 
 _FIXED_422 = {"code": "invalid_request", "message": "request body failed validation"}
 
@@ -4914,3 +4920,81 @@ def test_the_cut_off_line_a_client_sends_back_never_reaches_a_prompt(
             asked.append([call["messages"] for call in llm.chat_calls])
     assert len(asked[0]) == 2 and asked[0] == asked[1]
     assert CUT_OFF_LINE not in repr(asked)
+
+
+
+def _plans_as(tools, monkeypatch, replies: list[ChatResult]) -> None:
+    """Planning calls of the `tools` client answer with `replies` in order (their finish kept)."""
+    from rosetta.agent import answer_tools
+
+    answer = tools.fake_llm.chat
+    script = list(replies)
+
+    def chat(messages, **kwargs):
+        if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
+            tools.plans.append(messages)
+            return script.pop(0)
+        return answer(messages, **kwargs)
+
+    monkeypatch.setattr(tools.fake_llm, "chat", chat)
+
+
+def test_a_plan_length_stop_sends_every_prompt_a_malformed_reply_stop_sends(tools, monkeypatch):
+    """The same turn ending plan_length (key on, cut twice) and malformed_reply (key off, cut
+    once): the answer prompt is the same, the ledger differs by its stop sentence alone, and a
+    follow-up holding either ledger in its history asks the planner and the answer model the
+    same (earlier reads on, so the ledger's reads reach the planning prompt)."""
+    from rosetta.agent.answer_tools import STOP_SENTENCES
+
+    cut = ChatResult(content='{"tool": "dataset_read", "args": {"datas', finish_reason="length")
+    done = ChatResult(content='{"done": true}', finish_reason="stop")
+    monkeypatch.setattr(app_mod.settings, "tool_research_earlier_reads_enabled", True)
+    seen = []
+    for key, replies in ((True, [cut, cut]), (False, [cut])):
+        monkeypatch.setattr(app_mod.settings, "llm_length_retry_enabled", key)
+        _plans_as(tools, monkeypatch, replies)
+        text, final = _ask(tools, _ZOS_QUESTION, True, tool_research=True)
+        answer_prompt = _final_prompt(tools, True)
+        tools.plans.clear()
+        _plans_as(tools, monkeypatch, [done])
+        history = [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": text}]
+        _ask(tools, "What does it set?", True, history=history, tool_research=True)
+        seen.append((final["tool_research"]["stop_reason"], text, answer_prompt,
+                     list(tools.plans), _final_prompt(tools, True)))
+        tools.plans.clear()
+    (stop_a, text_a, *prompts_a), (stop_b, text_b, *prompts_b) = seen
+    assert (stop_a, stop_b) == ("plan_length", "malformed_reply")
+    sentence = "The investigation ended early: {}."
+    assert sentence.format(STOP_SENTENCES["plan_length"]) in text_a
+    assert text_a.replace(sentence.format(STOP_SENTENCES["plan_length"]),
+                          sentence.format(STOP_SENTENCES["malformed_reply"])) == text_b
+    assert any(m.content.startswith("Reads stated by earlier answers") or "Reads stated" in m.content
+               for m in prompts_a[1][0])
+    assert prompts_a == prompts_b
+    assert STOP_SENTENCES["plan_length"] not in repr(prompts_a)
+
+
+
+def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_lines(chat_client):
+    """Every reader of a chat request's messages (the answer, condensing, earlier reads, the
+    state of play) gets them from this one validation: exact lines of assistant messages only."""
+    from rosetta.agent.answer_tools import STOP_SENTENCES
+
+    plan_length = f"The investigation ended early: {STOP_SENTENCES['plan_length']}."
+    malformed = f"The investigation ended early: {STOP_SENTENCES['malformed_reply']}."
+    ledger = f"Live reads for this answer:\n1. a read\n{plan_length}"
+    sent = [
+        ("user", f"A{CUT_OFF_SUFFIX}"),
+        ("assistant", f"A{CUT_OFF_SUFFIX}"),
+        ("assistant", f"A{CUT_OFF_SUFFIX}{_LIST}"),
+        ("assistant", f"A{CUT_OFF_SUFFIX} and more"),
+        ("assistant", f"{ledger}\n\nA"),
+        ("assistant", f"{ledger} and more\n\nA"),
+        ("user", "Q"),
+    ]
+    request = app_mod.ChatRequest.model_validate(
+        {"messages": [{"role": role, "content": content} for role, content in sent]})
+    assert [m.content for m in request.messages] == [
+        f"A{CUT_OFF_SUFFIX}", "A", f"A{_LIST}", f"A{CUT_OFF_SUFFIX} and more",
+        f"Live reads for this answer:\n1. a read\n{malformed}\n\nA",
+        f"{ledger} and more\n\nA", "Q"]

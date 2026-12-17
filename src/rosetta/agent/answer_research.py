@@ -14,7 +14,7 @@ import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
@@ -44,6 +44,7 @@ from rosetta.tracing import bind_module_tracer, start_as_current_span
 
 if TYPE_CHECKING:
     from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, SearchPlan
+    from rosetta.ports import ChatResult
 
 tracer: trace.Tracer = trace.get_tracer("rosetta.agent")
 bind_module_tracer(__name__, "tracer", "rosetta.agent")
@@ -51,6 +52,9 @@ log = logging.getLogger(__name__)
 
 # Bounded metadata prefix lengths in the planning prompt (matches answer_select).
 PLAN_LABEL_CHARS = 200
+# The highest cap a planning call cut by the length limit is asked again with: the planning
+# cap keys' maximum (RESEARCH_PLAN_MAX_TOKENS, TOOL_RESEARCH_PLAN_MAX_TOKENS).
+PLAN_RETRY_MAX_TOKENS: Final = 32768
 
 type ResearchMode = Literal["searched", "planned", "bypass"]
 type ResearchStopReason = Literal[
@@ -67,6 +71,7 @@ type ResearchStopReason = Literal[
     "plan_timeout",
     "plan_error",
     "malformed_reply",
+    "plan_length",
     "screen_unsearchable",
     "screen_trap",
     "screen_too_long",
@@ -250,25 +255,59 @@ def _planning_prompt_fits_sync(
     )
     if prompt_limit <= 0:
         return False
+    bound = _planning_prompt_bound_sync(messages, settings, tokenizer, effort)
+    return bound is not None and bound <= prompt_limit
 
+
+def plan_retry_cap_sync(
+    messages: list[ChatMessage],
+    settings: Settings,
+    tokenizer: Tokenizer | None,
+    effort: ReasoningEffort | None,
+    cap: int,
+) -> int | None:
+    """The cap a planning call cut by the length limit is asked again with: twice `cap`, at most
+    PLAN_RETRY_MAX_TOKENS and the room the prompt leaves in the window (the fit check's bound);
+    None when that is not above `cap`."""
+    bound = _planning_prompt_bound_sync(messages, settings, tokenizer, effort)
+    if bound is None:
+        return None
+    room = settings.llm_max_model_len - bound - settings.llm_token_safety_margin
+    doubled = min(2 * cap, PLAN_RETRY_MAX_TOKENS, room)
+    return doubled if doubled > cap else None
+
+
+def plan_cut(reply: object) -> bool:
+    """Whether a planning reply ended on the length limit."""
+    return getattr(reply, "finish_reason", None) == "length"
+
+
+def _planning_prompt_bound_sync(
+    messages: list[ChatMessage],
+    settings: Settings,
+    tokenizer: Tokenizer | None,
+    effort: ReasoningEffort | None,
+) -> int | None:
+    """The planning prompt's token count as the fit check takes it: the server's count, never
+    below the estimate; None when the window refuses the prompt."""
     conservative = (
         sum(conservative_tokens(f"{m.role}\n{m.content}") for m in messages)
         + 8 * len(messages)
         + 16
     )
     if tokenizer is None:
-        return conservative <= prompt_limit
+        return conservative
     try:
         counted = tokenizer.count_messages(messages, reasoning_effort=effort)
     except PromptWindowExceededError:
-        return False
+        return None
     except Exception as exc:  # noqa: BLE001 — planning prompt check must never fail the request
         log.warning("research planning token count failed (%s); using conservative bound", error_type(exc))
-        return conservative <= prompt_limit
+        return conservative
     if getattr(tokenizer, "remote_confirmed", False):
         est = sum(estimate_tokens(f"{m.role}\n{m.content}") for m in messages)
-        return max(counted, est) <= prompt_limit
-    return max(counted, conservative) <= prompt_limit
+        return max(counted, est)
+    return max(counted, conservative)
 
 
 def packed_room(cap: int, retrieved: int, added: int) -> int:
@@ -286,6 +325,54 @@ def _mode_for(rounds: int, searches: int) -> ResearchMode:
     if rounds > 0:
         return "planned"
     return "bypass"
+
+
+def _reply_text(reply: ChatResult) -> str:
+    return reply.content if isinstance(reply.content, str) else ""
+
+
+async def _plan_call(
+    deps: AnswerCoreDeps, messages: list[ChatMessage], effort: ReasoningEffort | None, cap: int,
+    left: float,
+) -> ChatResult | ResearchStopReason:
+    """One planning call within `left` seconds: its reply, or the stop its failure ends the
+    loop with (D6: an optional planning call falls back to held evidence)."""
+    try:
+        async with asyncio.timeout(left) as plan_timeout:
+            return await deps.llm.chat(
+                messages,
+                reasoning_effort=effort,
+                temperature=0.0,
+                max_tokens=cap,
+            )
+    except TimeoutError:
+        if plan_timeout.expired():
+            return "stage_budget"
+        log.warning("research planning call timed out")
+        return "plan_timeout"
+    except Exception as exc:  # noqa: BLE001 — D6: optional planning call falls back to held evidence
+        if is_model_timeout(exc):
+            log.warning("research planning call timed out (%s)", error_type(exc))
+            return "plan_timeout"
+        log.warning("research planning call failed (%s)", error_type(exc))
+        return "plan_error"
+
+
+async def _retry_cap(
+    deps: AnswerCoreDeps, messages: list[ChatMessage], effort: ReasoningEffort | None, cap: int,
+    left: float,
+) -> int | None:
+    """The cap of the one retry of a planning call cut by the length limit (plan_retry_cap_sync),
+    counted within `left` seconds; None when there is no time or no room."""
+    if left <= 0:
+        return None
+    try:
+        async with asyncio.timeout(left):
+            return await asyncio.to_thread(
+                plan_retry_cap_sync, messages, deps.settings, deps.tokenizer, effort, cap
+            )
+    except TimeoutError:
+        return None
 
 
 async def run_research(
@@ -399,31 +486,30 @@ async def run_research(
             },
         ) as round_span:
             notes.started("planning")
-            try:
-                async with asyncio.timeout(remaining) as plan_timeout:
-                    chat_res = await deps.llm.chat(
-                        plan_messages,
-                        reasoning_effort=plan_effort,
-                        temperature=0.0,
-                        max_tokens=settings.research_plan_max_tokens,
-                    )
-            except TimeoutError:
-                if plan_timeout.expired():
-                    return _finish("stage_budget")
-                log.warning("research planning call timed out")
-                return _finish("plan_timeout")
-            except Exception as exc:  # noqa: BLE001 — D6: optional planning call falls back to held evidence
-                if is_model_timeout(exc):
-                    log.warning("research planning call timed out (%s)", error_type(exc))
-                    return _finish("plan_timeout")
-                log.warning("research planning call failed (%s)", error_type(exc))
-                return _finish("plan_error")
+            chat_res = await _plan_call(deps, plan_messages, plan_effort,
+                                        settings.research_plan_max_tokens, remaining)
+            if isinstance(chat_res, str):
+                return _finish(cast(ResearchStopReason, chat_res))
+            decision = parse_plan_reply(_reply_text(chat_res))
+            retried = False
+            if decision.kind == "malformed" and plan_cut(chat_res):
+                log.warning("research planning call ended on the length limit")
+                cap = await _retry_cap(deps, plan_messages, plan_effort, settings.research_plan_max_tokens,
+                                       stage_deadline - clock()) if settings.llm_length_retry_enabled else None
+                if cap is not None:
+                    # Once, inside the stage budget (docs/agent.md#length-recovery).
+                    retried = True
+                    chat_res = await _plan_call(deps, plan_messages, plan_effort, cap,
+                                                stage_deadline - clock())
+                    if isinstance(chat_res, str):
+                        return _finish(cast(ResearchStopReason, chat_res))
+                    decision = parse_plan_reply(_reply_text(chat_res))
+                    if decision.kind == "malformed" and plan_cut(chat_res):
+                        log.warning("research planning call ended on the length limit")
             notes.ended()
 
-            content = chat_res.content if isinstance(chat_res.content, str) else ""
-            decision = parse_plan_reply(content)
             if decision.kind == "malformed":
-                return _finish("malformed_reply")
+                return _finish("plan_length" if retried and plan_cut(chat_res) else "malformed_reply")
             if decision.kind == "done" or decision.query is None:
                 return _finish("model_done")
 
