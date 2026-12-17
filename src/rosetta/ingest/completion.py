@@ -518,17 +518,59 @@ def write_completion(
         content_digest=content_digest,
         carried_from=carried_from,
     )
+    client.upsert(name, points=[completion_point(settings, record)], wait=True)
+    return record
+
+
+def completion_point(settings: Settings, record: CompletionRecord) -> models.PointStruct:
+    """A marker as stored: its deterministic id, a dummy dense vector of the record's dimension
+    and the record as payload (no `carried_from` key for an own write)."""
     dummy_dim = record.dense_dim or 1
-    point = models.PointStruct(
-        id=completion_point_id(settings.qdrant_collection, doc_id, source_rev, record.generation_id),
+    return models.PointStruct(
+        id=completion_point_id(
+            settings.qdrant_collection, record.doc_id, record.source_rev, record.generation_id
+        ),
         vector={
             "dense": [0.0] * dummy_dim,
             "bm25": models.SparseVector(indices=[0], values=[1.0]),
         },
-        payload=record.model_dump(exclude={"carried_from"} if carried_from is None else None),
+        payload=record.model_dump(exclude={"carried_from"} if record.carried_from is None else None),
     )
-    client.upsert(name, points=[point], wait=True)
-    return record
+
+
+def write_carried_completions(
+    client: QdrantPoints, settings: Settings, points: list[models.PointStruct]
+) -> None:
+    """One chunk of carried markers (built by `completion_point`) in three calls: one waited
+    upsert of the chunk, then one read of the control collection restricted to the chunk's
+    doc_ids (paged to exhaustion), then one waited delete of every marker of the chunk's
+    (doc_id, source_rev) pairs other than the one just written for that pair. Markers of other
+    revisions under the same doc_ids are left alone. The per-document form is
+    `write_completion` then `delete_superseded_completions`; both leave the same points."""
+    name = completion_collection_name(settings)
+    client.upsert(name, points=points, wait=True)
+    keep: dict[tuple[object, object], str] = {}
+    for point in points:
+        payload = point.payload or {}
+        keep[(payload.get("doc_id"), payload.get("source_rev"))] = str(point.id)
+    doc_ids = sorted({str(doc_id) for doc_id, _ in keep})
+    found = scroll_all_points(
+        client,
+        name,
+        scroll_filter=models.Filter(
+            must=[models.FieldCondition(key="doc_id", match=models.MatchAny(any=doc_ids))]
+        ),
+        with_payload=["doc_id", "source_rev"],
+        page_size=settings.ingest_scan_page_size,
+    )
+    ids: list[int | str | uuid.UUID] = []
+    for p in found:
+        payload = p.payload or {}
+        kept = keep.get((payload.get("doc_id"), payload.get("source_rev")))
+        if kept is not None and str(p.id) != kept:
+            ids.append(p.id)
+    if ids:
+        client.delete(name, points_selector=models.PointIdsList(points=ids), wait=True)
 
 
 def carry_marker(

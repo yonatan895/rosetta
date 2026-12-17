@@ -1321,6 +1321,20 @@ cannot schedule on one node — proven).
   reads or writes at once, and each worker holds up to a page of points: size the ingest
   pod's CPU and memory for it and try a value in a test namespace first. Setting or
   unsetting them never starts a build.
+- <a id="carry-batch"></a>Carry batch (site tunable `INGEST_CARRY_BATCH`, ingest Job,
+  class operational, integers 1–256, default 1). An incremental publish gives every
+  document it carries from live its own marker in the new generation's control
+  collection; at 1 that costs four Qdrant calls per carried document, two of them waited
+  writes, so the step grows with the corpus, not with what changed. Above 1 the run
+  writes the markers of up to that many carried documents in one waited upsert, then
+  reads and sweeps that chunk in one read and one waited delete: about three calls per
+  chunk. A chunk is also cut when its estimated request size reaches
+  `ingest_copy_request_bytes` (24 MiB by default; about 240 markers at 4096 dimensions).
+  The markers, the published generation and its seal are the same at every value. Cost:
+  larger request bodies (each marker carries a dense-size dummy vector) and, after a crash
+  inside a chunk, up to one inert ancestor marker per document of that chunk until the
+  next carry removes it ([ingest](ingest.md#carry-batch)). To go back, remove the line and
+  re-run `airgap:deploy`; setting or unsetting it never starts a build.
 - <a id="swap-index-wait"></a>Index wait before the switch (site tunable
   `INGEST_SWAP_INDEX_WAIT_S`, ingest Job, class operational, seconds 0–7200, default 0).
   The publish path otherwise does not wait for Qdrant to finish building the new

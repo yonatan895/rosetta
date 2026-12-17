@@ -40,6 +40,7 @@ from typing import Any, NamedTuple, Self
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
+from qdrant_client import models
 from qdrant_client.http.exceptions import UnexpectedResponse
 
 from rosetta.config import Settings, load_settings, qdrant_pool_limits
@@ -67,7 +68,9 @@ from rosetta.ingest.completion import (
     carry_marker,
     completion_collection_for,
     completion_collection_name,
+    completion_point,
     completion_point_id,
+    completion_record,
     delete_bound_completions,
     delete_carried_completions,
     delete_completion,
@@ -84,6 +87,7 @@ from rosetta.ingest.completion import (
     source_labels,
     stale_completion_markers,
     verify_doc_points,
+    write_carried_completions,
     write_completion,
 )
 from rosetta.ingest.context import (
@@ -174,6 +178,7 @@ from rosetta.ingest.publish import (
     write_publish_state,
 )
 from rosetta.ingest.qdrant_io import (
+    byte_bounded_batches,
     delete_by_revision,
     dense_quantization_form,
     ensure_collection,
@@ -1672,7 +1677,20 @@ def _write_carries(
     the two steps leaves an inert ancestor marker the next carry or refresh
     of that revision sweeps. Coverage re-verifies every walked document
     against its staging-bound marker before any cutover. No inventory record
-    is appended (as for a planner skip)."""
+    is appended (as for a planner skip).
+
+    `ingest_carry_batch` over 1 writes the markers of up to that many carried
+    documents in one request (fewer when the request's estimated bytes reach
+    `ingest_copy_request_bytes`), then reads and sweeps that chunk's other
+    markers in one read and one delete, chunk by chunk in plan order; a crash
+    between a chunk's write and its delete leaves one inert ancestor marker per
+    document of that chunk (docs/ingest.md#carry-batch)."""
+    if settings.ingest_carry_batch > 1:
+        _write_carry_chunks(
+            client, settings, carries, ancestor=ancestor, rules_v=rules_v,
+            src_labels=src_labels, stats=stats,
+        )
+        return
     for carry in carries:
         marker = carry.marker
         written = write_completion(
@@ -1704,6 +1722,54 @@ def _write_carries(
                 {"path": carry.path, "sha256": marker.sha256, "action": "carry", "ancestor": ancestor}
             )
         )
+
+
+def _write_carry_chunks(
+    client: QdrantPoints,
+    settings: Settings,
+    carries: tuple[_Carry, ...],
+    *,
+    ancestor: str,
+    rules_v: str,
+    src_labels: str,
+    stats: _RunStats,
+) -> None:
+    """`_write_carries` in chunks: the same markers, written, read and swept per chunk. A
+    chunk is the next carries in plan order, up to the key's count and within the copy
+    request budget; at most one chunk's markers are held at a time."""
+    size = settings.ingest_carry_batch
+    remaining = iter(carries)
+    pending: list[tuple[_Carry, models.PointStruct]] = []
+    while True:
+        while len(pending) < size and (carry := next(remaining, None)) is not None:
+            marker = carry.marker
+            record = completion_record(
+                settings,
+                doc_id=marker.doc_id,
+                sha256=marker.sha256,
+                rules_v=rules_v,
+                source_labels=src_labels,
+                source_rev=marker.source_rev,
+                expected_chunks=marker.expected_chunks,
+                chunk_ids_digest=marker.chunk_ids_digest,
+                content_digest=marker.content_digest,
+                carried_from=ancestor,
+            )
+            pending.append((carry, completion_point(settings, record)))
+        if not pending:
+            return
+        chunk = byte_bounded_batches([point for _, point in pending], settings.ingest_copy_request_bytes)[0]
+        written, pending = pending[: len(chunk)], pending[len(chunk) :]
+        write_carried_completions(client, settings, chunk)
+        for carry, _ in written:
+            stats.files_ok += 1
+            stats.carried += 1
+            log.info(
+                json.dumps(
+                    {"path": carry.path, "sha256": carry.marker.sha256, "action": "carry",
+                     "ancestor": ancestor}
+                )
+            )
 
 
 @dataclass(frozen=True)
