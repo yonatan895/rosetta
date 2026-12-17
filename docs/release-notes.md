@@ -1534,3 +1534,44 @@ the line and re-run `airgap:deploy` ([deploy](deploy.md#carry-batch),
 [ingest](ingest.md#carry-batch)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-17 Dense reuse can keep stored vectors across a rules change, off by default
+
+The operational site tunable `INGEST_DENSE_REUSE` of the ingest Job takes a third value,
+`reuse` ([ingest](ingest.md#dense-reuse), [deploy](deploy.md#dense-reuse),
+[ADR-0023](adr/0023-dense-reuse-across-rules-change.md), proposed). Unset, `fresh` and
+`report` embed, store and write exactly as before; nothing changes for a site that does not
+set it, except that `report` now keeps only its figures, not a document's fresh vectors, until
+the document ends. Before this release the ingest pod refused `reuse` at start-up; that
+refusal is gone.
+
+- **What it does.** A `--reingest` build across an extraction-rules change takes the live
+  generation's stored dense vector for each chunk whose point id and dense input digest match,
+  embeds only the rest and recomputes every sparse vector. It does so only when live's
+  declared embedder and settings equal the build's and the embedding endpoint reproduces a
+  sample of 200 stored inputs; otherwise the whole run embeds and says why. No point id, chunk
+  key, `chunk_type`, stored field, manifest field or rules version changes.
+- **To use it.** Set `INGEST_DENSE_REUSE=reuse` in `airgap.env` beside `INGEST_REINGEST=true`
+  for the build of an upgrade across a rules change
+  ([upgrade](install_and_ops.md#upgrade-across-a-rules-change)). A live generation built
+  before the dense input digest was stored has nothing to take: the run embeds everything
+  (`reason: no_digest`).
+- **To check it.** The Job's `action: dense_reuse` line says `result: reuse` or
+  `result: fresh` with a `reason`; `dense_reuse_doc` and `dense_reuse_done` give the counts;
+  the published generation's receipt keeps a `dense_reuse` object (source, counts, guard
+  figures, chain), which `generations.sh list --format json` shows.
+- **To go back.** Remove the key (or set `fresh`): a build not yet sealed drops its markers and
+  embeds every document at its next run. A build already sealed and held keeps the vectors it
+  was built with and switches as built when the hold key is removed, whatever the key says;
+  to drop it, abandon it by removing the publish-state file on `ingest-work`
+  ([abandon step](install_and_ops.md#upgrade-across-a-rules-change); the abandoned build stays
+  in Qdrant, which `generations.sh list` shows as `SEALED` (`NOT_RETAINED`) and
+  `generations.sh dispose` refuses (`E_NOT_DISPOSABLE`), and it holds a full collection's
+  storage until it and its `__completions` companion are deleted directly in Qdrant with the
+  writer credentials), then run the `INGEST_REINGEST=true` build again with `fresh`, which
+  embeds every document. A published generation is not touched. To replace a
+  published reuse-built generation, follow
+  [a distrusted reuse build](install_and_ops.md#distrusted-reuse-build); it costs one full
+  embed and room for a third generation.
+
+Nothing is removed from the extension surface.

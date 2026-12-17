@@ -13,6 +13,7 @@ import logging
 import math
 import re
 import time
+from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 
 import httpx2
@@ -277,17 +278,21 @@ def embed_batch(
     title: str,
     embedder: Embedder,
     contexts: dict[str, str] | None = None,
+    reused: Mapping[str, list[float]] | None = None,
 ) -> list[tuple[list[float], SparseVector]]:
     """Dense + sparse vectors for a batch of chunks, aligned by index. Which leg takes the
     contextual prefix (dense only) is `embed_text`'s rule, as is the dense string whose
-    digest each point stores."""
-    dense_texts = [
-        dense_embed_input(
-            c, product, version, title, contexts.get(c.chunk_id) if contexts else None
-        )
-        for c in chunks
-    ]
-    dense = embedder.dense(dense_texts)
+    digest each point stores. `reused` maps a point id to the stored dense vector dense reuse
+    took for it (docs/ingest.md#dense-reuse): only the other chunks' dense strings are sent, and
+    every chunk's sparse vector is computed."""
+    taken = reused or {}
+    misses = [c for c in chunks if str(c.chunk_id) not in taken]
+    fresh = embedder.dense([
+        dense_embed_input(c, product, version, title, contexts.get(c.chunk_id) if contexts else None)
+        for c in misses
+    ]) if misses else []
+    by_id = dict(zip((str(c.chunk_id) for c in misses), fresh, strict=True))
+    dense = [taken[k] if k in taken else by_id[k] for k in (str(c.chunk_id) for c in chunks)]
     sparse_texts = [sparse_embed_input(c, product, version, title) for c in chunks]
     sparse = embedder.sparse(sparse_texts)
     return list(zip(dense, sparse, strict=True))

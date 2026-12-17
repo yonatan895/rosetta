@@ -1167,15 +1167,16 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   `embed_batch` sends the same string and `payload.point_payload` stores its digest,
   for every point, in every embed mode. It is a record of what was embedded, nothing
   more: never indexed, filtered, ranked on, embedded or logged, and no skip, carry,
-  completion marker, manifest, generation fingerprint or serving check reads it; only the
-  report of [dense reuse](#dense-reuse) reads it, from the live generation. A
+  completion marker, manifest, generation fingerprint or serving check reads it; only
+  [dense reuse](#dense-reuse) reads it, from the live generation. A
   carried point keeps the value its build wrote; the content seal covers it as part
   of the payload. It binds only the string handed to the embedder: anything the
   embedding server does after it (an instruction prefix, truncation, pooling, the
   weights behind the model name) is not bound. A point written before the field has
   none; such a generation is of an earlier rules version (§9), so ordinary ingest
-  refuses it and `--reingest` rebuilds it whole. No stored vector is taken by this
-  digest: a rules change still re-embeds every chunk, whatever `INGEST_DENSE_REUSE` says.
+  refuses it and `--reingest` rebuilds it whole. A stored vector is taken by this digest
+  only with `INGEST_DENSE_REUSE=reuse` and under its conditions; otherwise a rules change
+  re-embeds every chunk.
 - <a id="reading-position"></a>`reading_position`: the chunk's index in its document's
   `make_chunks` output (§4), 0 to n-1 per source revision with no gap or repeat: its place in
   the document's reading order across sections and pages, a page where several sections
@@ -1893,8 +1894,10 @@ thread pool.
      earlier release's own ingest still runs afterwards; only a build recorded for these
      inputs (step 1) resumes. This refusal comes before step 1's refusal of a record for
      other inputs. A live generation whose points carry no `rules_v` (before rules
-     versioning) is not read here and is refused by the build's gate, after the copy. `--reingest` re-embeds every document and carries nothing:
-     nothing is carried across a rules change, whatever the key. `dense_quantization` decides only the form that staging
+     versioning) is not read here and is refused by the build's gate, after the copy. `--reingest` re-processes every document and carries nothing:
+     nothing is carried across a rules change, whatever the key; with `INGEST_DENSE_REUSE=reuse`
+     an unchanged chunk's dense vector is taken from live instead of embedded
+     ([dense reuse](#dense-reuse-take)). `dense_quantization` decides only the form that staging
      is created in, so an upgrade with the key set builds once, in the key's form.
   4. A live generation of these inputs: a real `--reingest` or retirements build a repair
      generation; otherwise a known live form that differs from `dense_quantization` builds a
@@ -1908,14 +1911,16 @@ thread pool.
   in its own form: before the switch the run logs `action: dense_quantization` with
   `candidate`, its form and the selected one (a held candidate always logs it), and the next
   run builds the selected form by clone and carry, a third generation.
-- <a id="dense-reuse"></a>**Dense reuse, report only** (`ingest/dense_reuse.py`, site
-  tunable `INGEST_DENSE_REUSE` of the ingest Job: `fresh`, the default, or `report`;
-  `reuse` is refused at start-up). A change of the extraction rules forces a full
-  re-embed of the corpus, though most chunks' dense inputs are byte-identical across it.
-  Dense reuse would let such a rebuild take a chunk's dense vector from the live generation
-  when the point id and the stored [`dense_input_sha256`](#dense-input-digest) equal this
-  build's and the declared embedder is the same. Taking a stored vector is not built:
-  `report` measures what it would take, and stores nothing different.
+- <a id="dense-reuse"></a>**Dense reuse** (`ingest/dense_reuse.py`, site tunable
+  `INGEST_DENSE_REUSE` of the ingest Job: `fresh`, the default, `report` or `reuse`;
+  [ADR-0023](adr/0023-dense-reuse-across-rules-change.md), proposed). A change of the
+  extraction rules forces a full re-embed of the corpus, though most chunks' dense inputs
+  are byte-identical across it. Dense reuse lets such a rebuild take a chunk's dense vector
+  from the live generation when the point id and the stored
+  [`dense_input_sha256`](#dense-input-digest) equal this build's and the declared embedder
+  is the same. `report` measures what it would take and stores nothing different; `reuse`
+  takes it (**Reuse** below). The items up to **What it never does** describe `report`;
+  `reuse` shares its eligibility, guard and lookup.
   - **When it runs.** Only in a forced build attempt (`--reingest`) with the key at
     `report`, once at the attempt's start, before planning. With `fresh`, on an
     unforced attempt (a spent `--reingest` included: "What a publish run builds", step 2)
@@ -1958,9 +1963,69 @@ thread pool.
     chunk is embedded and written exactly as with `fresh`: the stored points, markers,
     manifest, staging name, rules version and generation fingerprint are the same for both
     values (the key is in none of them), and the next ordinary run after a report build is
-    as after any other. Cost: one payload scan of live, a read of up to 200 points and one
-    embedding request of up to 200 inputs at the start, then one read of each document's
-    chunk points from live.
+    as after any other. Cost: one payload scan of live, a read of up to 200 points and up to
+    200 inputs embedded at the start (in requests of at most `embed_request_max_inputs`),
+    then one read of each document's chunk points from live.
+  - <a id="dense-reuse-take"></a>**Reuse** (`reuse`; `Reuse`, `decide`, `take`,
+    `written_matches`). A forced build (`--reingest`) with the key at `reuse` decides once
+    per attempt, before planning: a new build before its first publish-state record, a
+    resumed one after its staging is resolved. The decision is the eligibility above, with
+    live's dense size and distance compared with the ones this build creates, then the drift
+    guard; it passes only when every check passes, and the build records `dense_reuse: on`
+    in its publish-state record (`off` otherwise). Then:
+    - Before each document is embedded, its chunks' points are read from live by id
+      (`retrieve`, 256 ids per request; digest and dense vector) and a chunk whose stored
+      digest equals its own takes that vector; only the misses' dense strings are sent
+      (`embed_batch(reused=...)`). Sparse vectors are computed for every chunk. Vectors are
+      read only from `previous`, never from the staging (whose clone of live loses the
+      revision's points before the upsert) nor from another generation.
+    - After the document's points are verified and before its completion marker, up to 8
+      of its taken points (seeded by the source revision) are read back from the staging
+      and from live and compared component for component. A difference raises: the document
+      fails with no marker, the record becomes `revoking` and the run stops after it.
+    - A resumed attempt of a build recorded `on` takes vectors again only if the key is
+      still `reuse`, the attempt is forced, and eligibility and the guard pass again;
+      otherwise the record becomes `revoking`. A `revoking` record makes the attempt
+      delete every completion marker bound to the staging, then record `off`, so every
+      document is embedded. `off` never turns back on for that build; a new build decides
+      afresh. A sealed (held) candidate switches as built whatever the key says.
+    - Counts: before each document's upsert, one line (`doc_id`, `source_rev`, `reused`,
+      `embedded`) is appended to `publish-<alias>.dense-reuse.jsonl` beside the publish
+      state; the last line per revision counts, so a resumed attempt counts each document
+      once. A new build removes the file, and the switch removes it with the state.
+    - **Receipt.** A build recorded `on` that took at least one vector writes a
+      `dense_reuse` object into its publication receipt: `source` (live's physical
+      collection), `source_build`, `documents`, `reused`, `embedded`, `guard` (as in the
+      log) and `chain` (1, or one more than live's own `chain`: reuse builds in a row). An
+      unforced build cloned from such a generation copies its object, since its carried
+      points keep those vectors; a forced build that took none records none. Readers of the
+      receipt read named keys only; the content seal, the build binding and the serving gate
+      do not read the object. `generations.sh list --format json` shows it as `dense_reuse`
+      for a generation that has one.
+    - **Logs** (fixed codes, never text). At each attempt's start one `action: dense_reuse`
+      line with `mode: reuse`, `live`, `result` (`reuse` or `fresh`), `reason` (null when
+      it reuses; an eligibility code, `guard_failed`, `guard_unusable`, `no_digest`, `error`
+      with `error_type`, or `recorded_off` for a build already recorded `off`) and `guard`;
+      INFO when it reuses, WARNING otherwise. Per document `action: dense_reuse_doc` with
+      `doc_id`, `chunks`, `reused`, `embedded`, or, when live could not be read for it,
+      WARNING `result: fresh`, `reason: lookup_error`, `error_type` (that document embeds
+      whole and the run goes on). A revocation logs WARNING `action: dense_reuse_revoked`
+      with `staging` and `reason` (`key`, `not_forced`, a decision reason, or
+      `written_differs`), and the next attempt's drop logs `action:
+      dense_reuse_markers_dropped` with `staging` and `markers`. After the attempt's
+      documents, `action: dense_reuse_done` with `mode: reuse`, `documents`, `chunks`,
+      `reused`, `embedded` and `errors` (per attempt; the receipt has the build's totals). An
+      attempt that fell back logs only the start line and this summary, with `reused` 0 and
+      no document lines.
+    - **Failure table.** Per run (embeds everything): not eligible, guard failed, unusable or
+      not run, any error before the verdict, a resumed attempt whose key or flag changed.
+      Per document (embeds that document): live unreadable for it. Per chunk (embeds that
+      chunk): no point with that id in live, no digest, a different digest. Per build
+      (revoked, every document embedded at the next attempt): a taken vector that does not
+      read back as live holds it.
+    - Cost: the guard's up to 200 inputs per attempt, one read of live per
+      document and one read of up to 8 points from each of two collections per document;
+      the embedding requests are the misses' plus the guard's.
 - **Rollback / disposal (operator actions, never automatic):** superseded
   data/control pairs and immutable build aliases remain retained; safety
   snapshots remain until an operator deletes them with the guarded

@@ -465,8 +465,11 @@ TUNABLES: tuple[Tunable, ...] = (
             "generation's stored dense vectors: fresh embeds every chunk; report embeds every "
             "chunk too, and also looks each chunk's stored vector up by point id and input digest, "
             "checks that the embedding endpoint reproduces a sample of them and logs what reuse "
-            "would take. Nothing stored differs (docs/ingest.md#dense-reuse).",
-            choices=("fresh", "report")),
+            "would take; reuse takes the stored vector of each chunk whose point id and input "
+            "digest match, when the declared embedder equals live's and the endpoint reproduces "
+            "the sample, and embeds the rest. Sparse vectors are always recomputed "
+            "(docs/ingest.md#dense-reuse).",
+            choices=("fresh", "report", "reuse")),
     # Worker processes of the full passes of publication (docs/ingest.md#page-workers).
     Tunable("INGEST_SEAL_READERS", "int", 1, ("ingest",), "operational",
             "Processes that read the pages of each content seal pass of a publish run (the carry "
