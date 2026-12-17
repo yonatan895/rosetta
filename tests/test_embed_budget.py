@@ -17,11 +17,15 @@ So no dense input passes EMBED_INPUT_MAX_CHARS = 5,885 characters.
 Tokens. Assumption: the embedding model's tokenizer is byte-level BPE without byte fallback (the
 Qwen3-Embedding tokenizer: NFC normalizer, byte-level pre-tokenizer, BPE), so each token covers
 at least one byte of the NFC-normalized UTF-8 text: an input takes at most as many tokens as it
-has bytes, plus the one end token the server appends. ASCII is one byte per character, so an
-ASCII input takes at most 5,886 tokens: inside an 8,192-token window (assumed for the production
-embedder) with 2,306 to spare. Not proven here: text outside ASCII (up to four bytes per
-character) and the local development profile's 4,096-token window
-(serve/profiles.QWEN3_EMBED_06B), where the largest real manual input measured 3,507 tokens.
+has bytes, plus the one end token the server appends. The chunker also holds every dense input
+without the contextual prefix to chunk.EMBED_INPUT_MAX_BYTES = 8,191 NFC bytes, whatever the
+script (chunk._cap_input_bytes cuts a body that would pass it), so any such input takes at most
+8,191 tokens and the end token: inside an 8,192-token window (assumed for the production
+embedder). ASCII is one byte per character, so the character bound alone already gives at most
+5,886 tokens there. Not proven here: an input with the contextual prefix (off by default; it can
+add up to four bytes per character of Settings.context_max_chars) outside ASCII, and the local
+development profile's 4,096-token window (serve/profiles.QWEN3_EMBED_06B), where the largest
+real manual input measured 3,507 tokens.
 
 This replaces an earlier premise, a floor of 1.9 characters per token against a 4,096-token
 window, which real manual chunks break (down to about one character per token: each digit is a

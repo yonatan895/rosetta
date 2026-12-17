@@ -1,6 +1,7 @@
 """Chunk contract tests: outline sections, chunk_id stability, classification."""
 
 import re
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from rosetta.ingest.chunk import (
     make_chunks,
     outline_sections,
 )
+from rosetta.ingest.embed_text import build_embed_text
 from rosetta.ingest.ibm_pdf import parse_pdf
 
 
@@ -392,6 +394,58 @@ def test_a_code_listing_is_never_typed_table_by_its_column_gaps(text, expected):
     assert chunk.chunk_type == expected
 
 
+_POINTS = "".join(chr(c) for c in range(0x05B0, 0x05BC))
+# Presentation forms: NFC maps each to a letter and its mark, so the input grows from 3 to 4 bytes.
+_PRESENTATION = "".join(chr(c) for c in (0xFB2A, 0xFB2B, 0xFB31, 0xFB3B, 0xFB44, 0xFB4A))
+
+
+def _pointed_words(rnd, n: int) -> str:
+    return " ".join(
+        "".join(rnd.choice(_HEBREW) + rnd.choice(_POINTS) for _ in range(rnd.randint(2, 5))) for _ in range(n)
+    )
+
+
+def _dense_bytes(parsed, chunk) -> int:
+    text = build_embed_text(parsed.product, parsed.version, chunk.doc_id, parsed.title, chunk.heading_path, chunk.text)
+    return len(unicodedata.normalize("NFC", text).encode("utf-8"))
+
+
+def test_a_dense_input_never_passes_8191_nfc_bytes_and_its_body_is_cut_at_a_line_end():
+    """Pointed Hebrew is up to two UTF-8 bytes a character (other scripts more once NFC
+    normalized, as the embedder's tokenizer reads them), so a body inside the character bound
+    can still put the dense input over 8,191 bytes, past what a byte-level tokenizer is proved to
+    fit in 8,192 tokens. Such a body is cut so that each chunk's whole NFC-normalized dense input
+    is at most 8,191 bytes: at its last line end in the second half of the byte window, never
+    between a letter and its marks; the chunks give the text back."""
+    import random
+
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+
+    rnd = random.Random(7)
+    headings = [_pointed_words(rnd, 30)[:160] for _ in range(3)]
+    title = _pointed_words(rnd, 40)[:199]
+
+    paras = ["\n".join(_pointed_words(rnd, 12)[:60] for _ in range(n)) for n in (49, 57)]
+    page = "\n\n".join(paras)
+    parsed = ParsedDoc(
+        path=Path("SA22-0000-00.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title=title,
+        product="z/OS", version="9.9", vendor="IBM", page_count=1,
+        toc=[[1, headings[0], 1], [2, headings[1], 1], [3, headings[2], 1]],
+    )
+    chunks = make_chunks(parsed, [page], [None])
+    seeded = build_embed_text(
+        parsed.product, parsed.version, chunks[0].doc_id, title, chunks[0].heading_path,
+        chunks[0].text[-SPLIT_OVERLAP_CHARS:] + "\n\n" + paras[1],
+    )
+    assert len(unicodedata.normalize("NFC", seeded).encode("utf-8")) > 8191, "the case must bite"
+    assert len(chunks) > 2
+    assert max(_dense_bytes(parsed, c) for c in chunks) <= 8191
+    assert _aligned(page, [c.text for c in chunks]) == []
+    source_lines = set(page.split("\n"))
+    assert all(c.text.split("\n")[-1] in source_lines for c in chunks)
+    assert all(not unicodedata.combining(c.text[0]) for c in chunks)
+
+
 _CARD = "//S1 EXEC PGM=X,PARM='"
 
 
@@ -582,6 +636,22 @@ def _gen_mixed_prose_jcl(s):
     return [s.words(8) + "\n" + _gen_jcl(s)[0] + "\n" + s.words(5) + "."]
 
 
+def _gen_pointed_hebrew(s):
+    def word() -> str:
+        s.n += 1
+        return "".join(s.rnd.choice(_HEBREW) + s.rnd.choice(_POINTS) for _ in range(s.rnd.randint(2, 6))) + str(s.n)
+
+    return ["\n".join(" ".join(word() for _ in range(s.rnd.randint(3, 12))) for _ in range(s.rnd.randint(1, 120)))]
+
+
+def _gen_presentation_forms(s):
+    def word() -> str:
+        s.n += 1
+        return "".join(s.rnd.choice(_PRESENTATION) for _ in range(s.rnd.randint(2, 8))) + str(s.n)
+
+    return ["\n".join(" ".join(word() for _ in range(s.rnd.randint(3, 12))) for _ in range(s.rnd.randint(1, 120)))]
+
+
 def _gen_keyword_prose(s):
     """Prose led by REXX keywords, with clause semicolons and apostrophes (the REXX veto, a quote
     left open), and a "/*" mentioned in a sentence."""
@@ -611,8 +681,8 @@ def _gen_no_blank_lines(s):
 _SHAPES = [
     _gen_prose, _gen_one_enormous_line, _gen_token_60k, _gen_jcl, _gen_only_continuations, _gen_sysin,
     _gen_rexx, _gen_console, _gen_code_entries, _gen_column_table, _gen_bar_table,
-    _gen_tabs_and_form_feeds, _gen_mixed_prose_jcl, _gen_no_blank_lines, _gen_keyword_prose,
-    _gen_short_block_then_paragraph_at_the_cap,
+    _gen_tabs_and_form_feeds, _gen_mixed_prose_jcl, _gen_no_blank_lines, _gen_pointed_hebrew,
+    _gen_presentation_forms, _gen_keyword_prose, _gen_short_block_then_paragraph_at_the_cap,
 ]
 
 
@@ -647,9 +717,11 @@ def _aligned(source: str, texts: list[str]) -> list[str] | None:
 def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(shapes, seed):
     """Adversarial sections (one enormous line, no blank lines, only continuation cards, a
     60,000-character token, tabs, form feeds, mixed Hebrew and Latin, table rows, SYSIN data,
-    code entries, REXX, console, mixed prose and JCL, prose led by REXX keywords, a short block
-    before a paragraph at the cap): every chunk body is at most _BODY_BOUND, and the chunks give
-    the section's text back. Whitespace rule: compared with every whitespace
+    code entries, REXX, console, mixed prose and JCL, pointed Hebrew, presentation forms, prose led
+    by REXX keywords, a short block before a paragraph at the cap), half of
+    them under a title and three headings of pointed Hebrew near their bounds: every chunk body is
+    at most _BODY_BOUND, every dense embed input at most 8,191 bytes NFC normalized, and the
+    chunks give the section's text back. Whitespace rule: compared with every whitespace
     character removed (paragraphs are stripped and rejoined, a cut keeps its blanks on either
     side). Overlaps and carried copies are not new text; each carried copy is a heading row of a
     table or a JCL card."""
@@ -662,12 +734,16 @@ def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(sh
     s = _Section(rnd)
     paras = [para for shape in shapes for para in shape(s)]
     pages = ["\n\n".join(paras[i::2]) for i in range(2)] if len(paras) > 1 and rnd.random() < 0.5 else ["\n\n".join(paras)]
+    long_labels = rnd.random() < 0.5
+    title = _pointed_words(rnd, 40)[:199] if long_labels else "Bound"
+    toc = [[k + 1, _pointed_words(rnd, 30)[:160], 1] for k in range(3)] if long_labels else [[1, "Bound", 1]]
     parsed = ParsedDoc(
-        path=Path("bound.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title="Bound",
-        product="z/OS", version="9.9", vendor="IBM", toc=[[1, "Bound", 1]], page_count=len(pages),
+        path=Path("bound.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title=title,
+        product="z/OS", version="9.9", vendor="IBM", toc=toc, page_count=len(pages),
     )
     chunks = make_chunks(parsed, pages, [None] * len(pages))
     assert max(len(c.text) for c in chunks) <= _BODY_BOUND
+    assert max(_dense_bytes(parsed, c) for c in chunks) <= 8191
     carried = _aligned("\n".join(pages), [c.text for c in chunks])
     assert carried is not None, "the chunks do not give the section's text back"
     source_lines = {_WS_RE.sub("", ln): ln for page in pages for ln in page.split("\n")}

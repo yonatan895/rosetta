@@ -177,9 +177,12 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   (§4), so with header labels at the 255-char name bound a dense input is at
   most 5,885 chars. Under the embedder's byte-level tokenizer (an assumption
   the test names) that is at most 5,886 tokens for ASCII text, inside an
-  8,192-token window. Text outside ASCII (up to four bytes a character) and
-  the local development profile's 4,096-token window are not covered by
-  that bound.
+  8,192-token window. Whatever the script, the chunker also holds every dense
+  input without the contextual prefix to `EMBED_INPUT_MAX_BYTES` = 8,191
+  bytes once NFC normalized, as the tokenizer reads it (`_cap_input_bytes`,
+  §4), so it takes at most 8,191 tokens and the end token. Not covered: the
+  contextual prefix (off by default) on text outside ASCII, and the local
+  development profile's 4,096-token window.
   A page label is decoded,
   sanitized and collapsed the same way; one longer than
   `PAGE_LABEL_MAX_CHARS = 32` is absent rather than truncated, since a cut
@@ -905,6 +908,16 @@ for citations and filters.
   half of each window, after its last run of blanks there, else after the
   last of `, ; ) ( = |` there, else at the cap; its pieces are the line in
   order and store no unit spans (a piece of a line is no whole unit).
+- Byte cap (`_cap_input_bytes`): after the blocks of a section are built,
+  a block whose dense embed input (header, title, heading path and body,
+  without the contextual prefix) would pass `EMBED_INPUT_MAX_BYTES` = 8,191
+  UTF-8 bytes once NFC normalized is cut into pieces that fit: in the second
+  half of the longest prefix that fits, after its last line end, else as a
+  long line is, never between a letter and its marks. Pieces keep the
+  block's pages and the parts of its unit spans they hold, and take the
+  next ordinals. It bites only on text of more than one byte a character
+  under long titles and headings (pointed Hebrew, presentation forms); no
+  chunk of the local manuals changes.
 - Paragraphs split on blank lines; empties dropped with page tracking. Each
   block tracks its page span (min/max over composing items) and stores it as
   physical PDF pages `page_start`/`page_end` (0-based, inclusive),

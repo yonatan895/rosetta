@@ -1564,7 +1564,11 @@ because its lines start with "Do", "Call" or "Return" and a clause ends with
 prose (two or more lines that read as code) and a `/* REXX` header still
 count. The last piece of a long paragraph, when shorter than 400
 characters, now joins the piece before it instead of standing alone, and a short block
-before a long paragraph is stored with it instead of alone and then again.
+before a long paragraph is stored with it instead of alone and then again. A chunk of text with more than one byte a character (pointed
+Hebrew, Hebrew presentation forms) under a long title and heading is also
+cut where its whole embedded string would pass 8,191 bytes, so no embedded
+string can pass the embedding model's 8,192-token window, whatever the
+script.
 
 **Re-embed.** The extraction rules version changes: the next ingest
 re-embeds every corpus, as the upgrade across a rules change describes

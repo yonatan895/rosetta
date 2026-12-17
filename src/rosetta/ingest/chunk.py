@@ -8,6 +8,7 @@ One Qdrant point = one chunk. Point id is UUID5 of
 from __future__ import annotations
 
 import re
+import unicodedata
 import uuid
 from collections import Counter
 from collections.abc import Callable
@@ -38,6 +39,9 @@ if TYPE_CHECKING:
 
 SECTION_MAX_CHARS = 3500
 SPLIT_OVERLAP_CHARS = 400
+# The whole dense embed input, NFC normalized, in UTF-8 bytes: a byte-level tokenizer takes at most
+# one token a byte, so the input and the end token fit an 8,192-token window (_cap_input_bytes).
+EMBED_INPUT_MAX_BYTES = 8191
 FRONT_MATTER_FRACTION = 0.15
 FRONT_MATTER_MIN_PAGES = 2
 # Issue #998: total heading_path bound. Elements are already bounded at
@@ -944,35 +948,85 @@ def _line_spans(piece: str) -> tuple[UnitSpan, ...]:
 _LINE_CUT_DELIMITERS = ",;)(=|"
 
 
+def _cut_index(text: str, low: int, high: int, line_ends: bool) -> int:
+    """Where to cut `text` within the window [low, high): with `line_ends`, after its last line
+    end; else at the end of its last run of blanks; else after the last of
+    `_LINE_CUT_DELIMITERS` (a JCL operand, a REXX clause, a bar cell); else at `high` (a run with
+    none of them, such as a hex string)."""
+    window = text[low:high]
+    line_end = window.rfind("\n") if line_ends else -1
+    if line_end >= 0:
+        return low + line_end + 1
+    blank = None
+    for blank in _WHITESPACE_RE.finditer(window):
+        pass
+    if blank is not None:
+        return low + blank.end()
+    delimiter = max(window.rfind(d) for d in _LINE_CUT_DELIMITERS)
+    return low + delimiter + 1 if delimiter >= 0 else high
+
+
 def _cut_line(line: str, line_ends: bool = False) -> list[str]:
     """A line (with `line_ends`, a prose paragraph) longer than SECTION_MAX_CHARS in pieces of at
-    most SECTION_MAX_CHARS, in order and together the text: each cut at the end of the last run of blanks in the second half of the
-    window, else after the last of `_LINE_CUT_DELIMITERS` there (a JCL operand, a REXX clause, a
-    bar cell), else at the cap (a run with neither, such as a hex string). With `line_ends` (an
-    oversize prose paragraph) a line end in the second half of the window comes first, so no line
-    is cut in two when one ends there."""
+    most SECTION_MAX_CHARS, in order and together the text, each cut by `_cut_index` in the second
+    half of the window: with `line_ends` (an oversize prose paragraph) at a line end first, so no
+    line is cut in two when one ends there."""
     pieces: list[str] = []
     start = 0
     while len(line) - start > SECTION_MAX_CHARS:
-        low, high = start + SECTION_MAX_CHARS // 2, start + SECTION_MAX_CHARS
-        window = line[low:high]
-        line_end = window.rfind("\n") if line_ends else -1
-        if line_end >= 0:
-            pieces.append(line[start : low + line_end + 1])
-            start = low + line_end + 1
-            continue
-        blank = None
-        for blank in _WHITESPACE_RE.finditer(window):
-            pass
-        if blank is not None:
-            cut = low + blank.end()
-        else:
-            delimiter = max(window.rfind(d) for d in _LINE_CUT_DELIMITERS)
-            cut = low + delimiter + 1 if delimiter >= 0 else high
+        cut = _cut_index(line, start + SECTION_MAX_CHARS // 2, start + SECTION_MAX_CHARS, line_ends)
         pieces.append(line[start:cut])
         start = cut
     pieces.append(line[start:])
     return pieces
+
+
+def _nfc_bytes(text: str) -> int:
+    return len(unicodedata.normalize("NFC", text).encode("utf-8"))
+
+
+def _cap_input_bytes(
+    blocks: list[tuple[int, int, str, tuple[UnitSpan, ...]]], prefix_bytes: int
+) -> list[tuple[int, int, str, tuple[UnitSpan, ...]]]:
+    """Blocks whose dense embed input (`prefix_bytes` of header, title and heading path, then the
+    body) is at most EMBED_INPUT_MAX_BYTES once NFC normalized, as the embedder's tokenizer reads
+    it. A body that would pass it (pointed Hebrew, presentation forms, long titles and headings)
+    is cut at a character boundary by `_cut_index` in the second half of the longest prefix that
+    fits, line end first, and never between a letter and its marks; the pieces keep the block's
+    pages and the parts of its spans they hold. Text a byte-level tokenizer reads takes at most
+    one token a byte, so such an input fits an 8,192-token window with its end token."""
+    budget = EMBED_INPUT_MAX_BYTES - prefix_bytes
+    capped: list[tuple[int, int, str, tuple[UnitSpan, ...]]] = []
+    for page_start, page_end, text, spans in blocks:
+        if _nfc_bytes(text) <= budget:
+            capped.append((page_start, page_end, text, spans))
+            continue
+        cuts: list[tuple[int, int]] = []
+        start = 0
+        while _nfc_bytes(text[start:]) > budget:
+            end, used = start, 0
+            while end < len(text) and used + (size := _nfc_bytes(text[end])) <= budget:
+                used, end = used + size, end + 1
+            cut = _cut_index(text, start + (end - start) // 2, end, line_ends=True)
+            while cut - 1 > start and (unicodedata.combining(text[cut]) or _nfc_bytes(text[start:cut]) > budget):
+                cut -= 1  # a mark stays with its letter; NFC can join characters across the cut
+            cuts.append((start, cut))
+            start = cut
+        cuts.append((start, len(text)))
+        for a, b in cuts:
+            piece = text[a:b]
+            lead = len(piece) - len(piece.lstrip())
+            body = piece.strip()
+            if not body:
+                continue
+            offset = a + lead
+            kept = tuple(
+                UnitSpan(max(s.start, offset) - offset, min(s.end, offset + len(body)) - offset, s.kind)
+                for s in spans
+                if min(s.end, offset + len(body)) > max(s.start, offset)
+            )
+            capped.append((page_start, page_end, body, kept))
+    return capped
 
 
 def _cut_atomic(text: str, carry_first: bool) -> list[tuple[str, tuple[UnitSpan, ...]]]:
@@ -1405,6 +1459,11 @@ def make_chunks(
         code_section = _is_code_section(paras)
 
         blocks = _build_blocks(paras, code_section)
+        # The recipe is the embedder's own; imported here because embed_text imports Chunk.
+        from rosetta.ingest.embed_text import build_embed_text
+
+        prefix = build_embed_text(parsed.product, parsed.version, doc_id, parsed.title, section.heading_path, "-")
+        blocks = _cap_input_bytes(blocks, _nfc_bytes(prefix) - 1)
         leaf_message_ids, leaf_members = _leaf_identifiers(
             section.leaf if section.leaf is not None
             else parsed.title if parsed.title_from_name

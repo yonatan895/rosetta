@@ -10,8 +10,8 @@ from __future__ import annotations
 from rosetta.serve.budget import HostSpec, ModelSpec, ProfileBundle
 
 # A 2048 window was rejected (measured worst case 2043 tokens). tests/test_embed_budget.py
-# bounds every embedded string at 5,885 characters, which proves an 8,192-token window for ASCII
-# text, not this 4096 one: the largest real manual input measured 3,507 tokens.
+# bounds every embedded string without the contextual prefix at 8,191 NFC bytes, which proves an
+# 8,192-token window, not this 4096 one: the largest real manual input measured 3,507 tokens.
 QWEN3_EMBED_06B = ModelSpec(
     model_id="Qwen/Qwen3-Embedding-0.6B",
     role="embed",
