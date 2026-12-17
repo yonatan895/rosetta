@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "set_from": "9244aa28dd13f696a4253f4751f631b67ccc4dd9",
+  "areas": {
+    "airgap": {"cases": 2146, "bytes": 1339278},
+    "answer": {"cases": 4174, "bytes": 2089096},
+    "ci": {"cases": 1099, "bytes": 1142835},
+    "corpus": {"cases": 2435, "bytes": 1686874},
+    "deploy": {"cases": 2891, "bytes": 1175073},
+    "devkit": {"cases": 1271, "bytes": 1458207},
+    "eval": {"cases": 1677, "bytes": 1139195},
+    "gap": {"cases": 448, "bytes": 391235},
+    "shared": {"cases": 0, "bytes": 39420},
+    "specs": {"cases": 203, "bytes": 351033},
+    "tools": {"cases": 2369, "bytes": 1061755}
+  }
+}
