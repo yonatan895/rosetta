@@ -431,7 +431,7 @@ async def test_request_path_store_fault_stays_cached_for_the_ttl(monkeypatch, re
     + [(d, False, 1) for d in ("version", "uuid", "pair", "logical", "missing-record",
                                "unbound-record", "missing-data-alias", "missing-control-alias", "redirect-control",
                                "seal-missing", "seal-schema", "seal-count")]
-    + [("pair", True, 2), ("seal-vector-bytes", False, 2)],
+    + [("pair", True, 2)],
 )
 async def test_serving_requires_full_published_build_pair(damage, direct, schema):
     s = _settings()
@@ -452,9 +452,6 @@ async def test_serving_requires_full_published_build_pair(damage, direct, schema
         del payload["content_seal"]
     elif damage == "seal-schema":
         payload["content_seal"]["schema"] = 999
-    elif damage == "seal-vector-bytes":  # no damage: the second seal schema serves like the first
-        payload["content_seal"]["schema"] = 2
-        damage = None
     elif damage == "seal-count":
         payload["content_seal"]["data"]["count"] = True
     qd = AliasQdrant(

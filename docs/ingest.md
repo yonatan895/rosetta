@@ -1225,6 +1225,67 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   partial pass, and the upserts are by id, so a rerun converges. Each completed pass logs
   one line: `action` `seal_read` or `copy`, `collection`, `workers`, `points`,
   `seconds`. The Qdrant server sees up to that many reads or writes at once.
+- <a id="seal-schema"></a>Seal schema (site key `INGEST_SEAL_SCHEMA`, 1 or 2, default 1;
+  `ingest/seal.py`). A content seal records the schema it was computed in, and both
+  schemas are accepted wherever a seal is decoded (ingest, disposal, listings, the serving
+  gate and the evidence service). The key decides one thing: the schema
+  `write_publication_metadata` writes a NEW seal in. Every check of a stored seal computes
+  in that seal's own schema, whatever the key says: the carry guard in the schema of live's
+  seal, a steady run and a resumed sealed build in the schema of the receipt they re-check,
+  disposal in the schema of each kept build. So a build sealed and stopped before the
+  switch is published by the rerun as it was sealed even when the key changed in between,
+  retained generations of either schema keep verifying, and turning the key on or off never
+  starts a build, fails a carry guard or re-embeds a document. Consequence: on the first
+  publish after the key changes, the carry guard still reads the staging copy in the old
+  schema (live's); only the new seal is in the new one. The saving of schema 2 on both
+  passes starts with the second publish.
+  Schema 1 hashes one JSON text of the id, the payload and every vector. Schema 2 covers the
+  same content, with vectors as bytes; a leaf is the SHA-256 of: a fixed 19-byte tag that
+  cannot begin a schema 1 leaf; the JSON of `[id, payload]` as in schema 1, behind its
+  length; the number of vectors; then per vector, names in sorted order, the JSON of the
+  name behind its length and one record: `D`, a count and that many little-endian IEEE 754
+  32-bit values (a dense vector); `T`, a length and schema 1's JSON of the list (a dense
+  vector kept as text); or `S`, a count, that many little-endian unsigned 32-bit indices
+  and the values as a `D` or `T` record (a sparse vector, index order as stored). Every
+  length and count is an unsigned 64-bit little-endian integer, so the bytes parse one way
+  only; the root binds the schema number as before.
+  Nothing is rounded. Qdrant stores 32-bit values and its REST API serves each as the
+  shortest decimal that names it, which the client reads as a double that is not the
+  32-bit value itself. A list goes in as a `D` record only when every value is exactly that
+  reading of its 32-bit value: the codec recomputes the reading from the 32 bits alone
+  (the nearest decimal of the fewest digits, nine down to the first count that no longer
+  maps back, over exact powers of ten) and compares. An accepted value is therefore a
+  function of its 32 bits, and two different accepted lists never share bytes. Any other
+  list of numbers (a value that merely rounds to the same 32 bits, such as the widened
+  32-bit value itself; an integer; a magnitude outside 1e-14 to 1e7) keeps schema 1's text
+  under the `T` tag: never rounded, never refused. A pass in schema 2 adds
+  `text_vectors`, the number of lists it kept as text, to its stage line (0 when every
+  vector went in as bytes; a pass in schema 1 has no such field): a large count means the
+  pass paid schema 1's cost, which is expected only from a store whose values are not
+  served as stored 32-bit values. Non-finite values refuse the seal as in schema 1.
+  Shapes without a frame (a multi-vector, a list holding anything but floats and
+  integers, a sparse vector that is not the client's model, indices outside 32 bits, a
+  vector name that is not a string) raise `unsupported content seal vector` and nothing is
+  sealed; under the carry guard that reads as a mismatch and disables carry. The schema 2
+  codec uses numpy, which the pinned Qdrant client already requires.
+  <a id="seal-schema-going-back"></a>Going back to a release from before this key: it
+  refuses a seal of schema 2 wherever it decodes one. Run against generations this code
+  sealed in schema 2, releases 3d0f92f8 and caba1cde both do this: the agent answers every
+  search and answer request with HTTP 503, code `representation_unavailable`, message
+  `the retrieval generation is not available`, and logs `representation_unavailable` with
+  `outcome` `unknown`; every ingest run (steady, with a new document, or `--reingest`)
+  stops with `invalid or unsupported build control record` and changes nothing; the
+  generations listing shows a retained schema 2 build under `not_managed` with reason
+  `INVALID_RECEIPT`, and its disposal is refused with `E_UNKNOWN_BUILD`. Nothing is
+  damaged: the newer release serves and publishes again as soon as it is back. Before going
+  back, with the newer release still installed: set `INGEST_SEAL_SCHEMA=1` (or remove the
+  line) and publish a generation, so that the serving generation is sealed in schema 1.
+  A run over an unchanged corpus builds nothing, so this needs a run that builds a
+  generation: one added or changed document (the rest carries) or `--reingest`. After
+  that publish the earlier release's steady run, incremental publish (it carries) and
+  `--reingest` were all run and work. Retained generations sealed in schema 2 stay
+  unmanaged for the earlier release: dispose of them with the newer release first, or
+  leave them until it is back; they are not rollback points for the earlier release.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
   (same dim, dummy vectors, keyword indexes on
@@ -1567,7 +1628,8 @@ thread pool.
   `action: carry_revoked`); a live generation
   exists and the staging is cloned, reused or repaired; the staging's data
   collection still equals live's sealed content, vectors included
-  (`publish.clone_matches_live_seal`, one full scan with vectors, its pages
+  (`publish.clone_matches_live_seal`, one full scan with vectors, computed in the
+  [schema of live's seal](#seal-schema), its pages
   read by `INGEST_SEAL_READERS` processes, see [page workers](#page-workers); a live
   build without a content seal never carries); and the staging contract,
   read before the build opens, is exactly this run's contract and committed
@@ -1794,7 +1856,9 @@ thread pool.
   not just completion markers: removing a whole revision and its completion
   still breaks the retained seal. The codec and schema are owned by
   `ingest/seal.py`: sorted JSON object keys, unchanged string/list contents,
-  finite stored numbers, typed point IDs and deterministic sorted leaf hashes.
+  finite stored numbers, typed point IDs and deterministic sorted leaf hashes
+  (seal schema 1; [seal schema 2](#seal-schema) covers the same content with each
+  vector as framed 32-bit values, and a stored seal is always checked in its own schema).
   The scan retains one page of content and one ID/hash entry per point (with
   [page workers](#page-workers), up to twice their number of pages); it does
   not write corpus text to local temporary files. Unreadable projections,
@@ -2391,7 +2455,9 @@ monotonic wall seconds rounded to the millisecond.
   copy writes one page while it reads the next; `INGEST_COPY_STREAMS` over 1 runs pages
   side by side); a `write_seconds` near `seconds` means the copy waited on writes, a
   `read_seconds` near it on reads. `carry_seal` has `carry`; `carry_seal`,
-  `seal` and `seal_verify` have `points` (data points read with vectors); `verify`
+  `seal` and `seal_verify` have `points` (data points read with vectors) and, when the
+  pass computes in [seal schema 2](#seal-schema), `text_vectors` (value lists it kept as
+  text, data and control points together; absent from a schema 1 pass); `verify`
   has `reused` (the migration's payload pass was reused).
 
 | Stage | What it does | What makes it slow | Key that affects it |
@@ -2400,7 +2466,7 @@ monotonic wall seconds rounded to the millisecond.
 | `identity` | Opens every document to resolve its id; collapses byte-identical copies and refuses colliding ids (publish; `plan` repeats the gate, its `identity_seconds`) | Documents opened | — |
 | `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
 | `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY` |
-| `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal | Points × vector size | `INGEST_SEAL_READERS` |
+| `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal, in the schema of that seal | Points × vector size | `INGEST_SEAL_READERS`; `INGEST_SEAL_SCHEMA` of the run that published live |
 | `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
 | `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |
 | `carry_markers` | A staging marker per carried document, then its older markers deleted, one document or a batch at a time | Carried documents × control writes | `INGEST_CARRY_BATCH` |
@@ -2410,7 +2476,7 @@ monotonic wall seconds rounded to the millisecond.
 | `gates` | Distribution and placement checks (cluster state, no point data) | Peers asked | — |
 | `verify` | Payload pass (or the migration's, reused) and every walked document verified | Points (payload, no vectors) | — |
 | `catalog` | Builds, writes and reads back the source catalog | Documents | — |
-| `seal` | Captures the content seal (every data and control point with vectors), writes the receipt | Points × vector size | `INGEST_SEAL_READERS` |
+| `seal` | Captures the content seal (every data and control point with vectors), writes the receipt | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_SEAL_SCHEMA` |
 | `seal_verify` | Recomputes a seal and checks the catalog (a rerun of the serving generation, a resumed sealed build) | Points × vector size | `INGEST_SEAL_READERS` |
 | `index_wait` | Waits for the new collection to report green before the switch | The server's index build | `INGEST_SWAP_INDEX_WAIT_S` |
 | `snapshot` | Server-side safety snapshot of the old live generation | Its size on disk | — |
