@@ -861,6 +861,8 @@ def test_the_passthrough_copy_writes_what_the_decoded_copy_writes(monkeypatch, c
     last is wait=false, elsewhere every write waits."""
     points = _awkward_points(250, dim=256)
     decoded, raw = _QdrantRest(points), _QdrantRest(points)
+    import json
+
     with caplog.at_level("INFO", logger="ingest"):
         want_decoded = _copy(decoded, monkeypatch, branch)
         want_raw = _copy(raw, monkeypatch, branch, ingest_copy_passthrough=True)
@@ -869,6 +871,11 @@ def test_the_passthrough_copy_writes_what_the_decoded_copy_writes(monkeypatch, c
     assert raw.stores["dst"] == decoded.stores["dst"] == raw.stores["src"]
     reads = [r for r in raw.requests if r.method == "POST"]
     assert len(reads) == 3 + (3 if branch == "fanned" else 0)  # pages (+ the parent's id scroll)
+    shown = {"with_payload": True, "with_vector": True}
+    for put in (r for r in raw.requests if r.method == "PUT"):  # the server's own point bytes
+        ids = [str(p["id"]) for p in json.loads(put.content)["points"]]
+        assert put.content == b'{"points":[' + b",".join(
+            _server_json(_QdrantRest._shown(raw.stores["src"][i], shown)) for i in ids) + b"]}"
     for server in (decoded, raw):
         waits = [w for _, _, w in server.writes]
         assert waits == (["false"] * (len(waits) - 1) + ["true"] if branch == "serial" else ["true"] * len(waits))
