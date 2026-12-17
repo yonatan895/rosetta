@@ -503,6 +503,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_seal_readers": 1,
     "ingest_copy_streams": 1,
     "ingest_finish_interrupted_copy": True,
+    "ingest_copy_passthrough": False,
     "ingest_carry_batch": 1,
     "ingest_swap_index_wait_s": 0,
     "ingest_bulk_load": False,

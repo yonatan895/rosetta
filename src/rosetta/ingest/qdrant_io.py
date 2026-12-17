@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
@@ -16,12 +17,13 @@ from qdrant_client import models
 from rosetta.config import DenseQuantization, Settings
 from rosetta.ingest import stage_timing
 from rosetta.ingest.chunk import Chunk
+from rosetta.ingest.copy_passthrough import Passthrough, RawBatch
 from rosetta.ingest.page_workers import PageWorkers, log_pass
 from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.ports import QdrantPoints, QdrantReader, SparseVector
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     # Annotation-only: ibm_pdf loads PyMuPDF, which the serving agent must not import.
     from rosetta.ingest.ibm_pdf import ParsedDoc
@@ -437,31 +439,136 @@ def byte_bounded_batches(
     return batches
 
 
+# A write batch of the copy: decoded points, or the server's own bytes of them (passthrough).
+type _CopyBatch = list[models.PointStruct] | RawBatch
+
+
+@dataclass(frozen=True)
+class _RawRead:
+    """A page the copy passthrough read: its point ids, its write batches and the next offset."""
+
+    ids: list[str]
+    batches: list[RawBatch]
+    next_offset: int | str | None
+
+    def __len__(self) -> int:
+        return len(self.ids)
+
+
+def _passthrough_read(
+    passthrough: Passthrough | None,
+    read: Callable[[Passthrough], Any],
+    budget: int,
+    calls: stage_timing.StepClock,
+) -> _RawRead | None:
+    """A page read by the copy passthrough, as write batches under budget; None when the
+    passthrough is off or has fallen back, or falls back on this page (the caller then reads
+    the page with its decoded call, which refuses a point too large for one request)."""
+    if passthrough is None or passthrough.reason is not None:
+        return None
+    with calls.call("read"):
+        page = read(passthrough)
+    if page is None:
+        return None
+    batches = page.batches(budget)
+    if batches is None:
+        passthrough.fall_back("size")
+        return None
+    return _RawRead(page.ids, batches, page.next_offset)
+
+
+def _page_batches(page: list[models.Record] | _RawRead, want: set[str], budget: int) -> list[_CopyBatch]:
+    """The write batches of a page read by scroll; its ids join want."""
+    if isinstance(page, _RawRead):
+        want.update(page.ids)
+        return list(page.batches)
+    return list(byte_bounded_batches(_records_to_points(page, want), budget))
+
+
+def _scroll_page(
+    client: QdrantPoints,
+    passthrough: Passthrough | None,
+    settings: Settings,
+    src: str,
+    offset: int | str | UUID | None,
+    calls: stage_timing.StepClock,
+) -> tuple[list[models.Record] | _RawRead, int | str | UUID | None]:
+    """One page of src with payload and vectors from offset, and the next offset: through the
+    copy passthrough while it holds, else by the client's scroll."""
+    limit = settings.ingest_scan_page_size
+    raw = _passthrough_read(
+        passthrough,
+        lambda through: through.scroll(
+            src, limit=limit, offset=str(offset) if isinstance(offset, UUID) else offset),
+        settings.ingest_copy_request_bytes,
+        calls,
+    )
+    if raw is not None:
+        return raw, raw.next_offset
+    with calls.call("read"):
+        page, next_offset = client.scroll(
+            src,
+            limit=limit,
+            with_payload=True,
+            with_vectors=True,
+            offset=offset,
+        )
+    return page, next_offset
+
+
+def _write(
+    client: QdrantPoints, passthrough: Passthrough | None, dst: str, batch: _CopyBatch, *, wait: bool
+) -> None:
+    if isinstance(batch, RawBatch):
+        if passthrough is None:
+            raise RuntimeError("a passthrough batch without its passthrough")
+        passthrough.upsert(dst, batch, wait=wait)
+    else:
+        client.upsert(dst, points=batch, wait=wait)
+
+
 def _upsert_each(
-    client: QdrantPoints, dst: str, batches: list[list[models.PointStruct]]
+    client: QdrantPoints, dst: str, batches: list[_CopyBatch], passthrough: Passthrough | None = None
 ) -> stage_timing.StepClock:
     """Upsert each batch with wait=True; returns the seconds and count of those writes."""
     calls = stage_timing.StepClock()
     for batch in batches:
         with calls.call("write"):
-            client.upsert(dst, points=batch, wait=True)
+            _write(client, passthrough, dst, batch, wait=True)
     return calls
 
 
-def _copy_page(page: tuple[str, str, list[Any], int]) -> tuple[list[str], stage_timing.StepClock]:
+# A copy worker's passthrough, kept for the worker's client (its fallback holds for the pass).
+_worker_passthrough: tuple[object, Passthrough] | None = None
+
+
+def _copy_page(
+    page: tuple[str, str, list[Any], int, bool],
+) -> tuple[list[str], stage_timing.StepClock]:
     """Worker half of a fanned-out copy: retrieve one page of src ids with payload and vectors,
     upsert them to dst in byte-bounded batches with wait=True; returns the ids written and the
-    seconds and count of its reads and writes."""
+    seconds and count of its reads and writes. With the copy passthrough on (the page's last
+    item) the page moves as the server's bytes while the passthrough holds."""
     from rosetta.ingest import page_workers
 
-    src, dst, ids, budget = page
+    global _worker_passthrough
+    src, dst, ids, budget, passthrough_on = page
     client = page_workers.worker_client()
     calls = stage_timing.StepClock()
+    passthrough = None
+    if passthrough_on:
+        if _worker_passthrough is None or _worker_passthrough[0] is not client:
+            _worker_passthrough = (client, Passthrough.of(client))
+        passthrough = _worker_passthrough[1]
+    raw = _passthrough_read(passthrough, lambda through: through.retrieve(src, ids), budget, calls)
+    if raw is not None:
+        calls.merge(_upsert_each(client, dst, list(raw.batches), passthrough))
+        return sorted(raw.ids), calls
     with calls.call("read"):
         records = client.retrieve(src, ids, with_payload=True, with_vectors=True)
     written: set[str] = set()
     calls.merge(
-        _upsert_each(client, dst, byte_bounded_batches(_records_to_points(records, written), budget))
+        _upsert_each(client, dst, list(byte_bounded_batches(_records_to_points(records, written), budget)))
     )
     return sorted(written), calls
 
@@ -483,7 +590,7 @@ def _fanned_copy(
     want: set[str] = set()
     written = 0
 
-    def pages() -> Iterator[tuple[str, str, list[Any], int]]:
+    def pages() -> Iterator[tuple[str, str, list[Any], int, bool]]:
         offset: int | str | UUID | None = None
         while True:
             with calls.call("read"):
@@ -497,7 +604,7 @@ def _fanned_copy(
             ids = [record.id for record in page]
             want.update(str(point_id) for point_id in ids)
             if ids:
-                yield src, dst, ids, settings.ingest_copy_request_bytes
+                yield src, dst, ids, settings.ingest_copy_request_bytes, settings.ingest_copy_passthrough
             if offset is None or not page:
                 return
 
@@ -545,51 +652,40 @@ def _copy_points(
     workers = PageWorkers(settings, streams)
     written = 0
     calls = stage_timing.StepClock()
+    # The parent's passthrough (docs/ingest.md#copy-passthrough); copy streams build their own.
+    passthrough = Passthrough.of(client) if settings.ingest_copy_passthrough and streams <= 1 else None
     if streams > 1:
         want, written = _fanned_copy(client, settings, src, dst, workers, calls)
     elif single_shard_unreplicated:
         pending_async = False
-        last_point: models.PointStruct | None = None
+        last_batch: _CopyBatch | None = None
         while True:
-            with calls.call("read"):
-                page, offset = client.scroll(
-                    src,
-                    limit=settings.ingest_scan_page_size,
-                    with_payload=True,
-                    with_vectors=True,
-                    offset=offset,
-                )
+            page, offset = _scroll_page(client, passthrough, settings, src, offset, calls)
             if page:
-                batches = byte_bounded_batches(_records_to_points(page, want), budget)
+                batches = _page_batches(page, want, budget)
                 for index, batch in enumerate(batches):
                     is_last = offset is None and index == len(batches) - 1
                     with calls.call("write"):
-                        client.upsert(dst, points=batch, wait=is_last)
+                        _write(client, passthrough, dst, batch, wait=is_last)
                     pending_async = not is_last
-                    last_point = batch[-1]
+                    last_batch = batch
             if offset is None or not page:
                 break
-        if pending_async and last_point is not None:
+        if pending_async and last_batch is not None:
+            tail: _CopyBatch = last_batch.tail() if isinstance(last_batch, RawBatch) else [last_batch[-1]]
             with calls.call("write"):
-                client.upsert(dst, points=[last_point], wait=True)
+                _write(client, passthrough, dst, tail, wait=True)
     else:
         with ThreadPoolExecutor(max_workers=1) as pool:
             pending: Future[Any] | None = None
             while True:
-                with calls.call("read"):
-                    page, offset = client.scroll(
-                        src,
-                        limit=settings.ingest_scan_page_size,
-                        with_payload=True,
-                        with_vectors=True,
-                        offset=offset,
-                    )
+                page, offset = _scroll_page(client, passthrough, settings, src, offset, calls)
                 if pending is not None:
                     calls.merge(pending.result())
                     pending = None
                 if page:
-                    batches = byte_bounded_batches(_records_to_points(page, want), budget)
-                    pending = pool.submit(_upsert_each, client, dst, batches)
+                    batches = _page_batches(page, want, budget)
+                    pending = pool.submit(_upsert_each, client, dst, batches, passthrough)
                 if offset is None or not page:
                     break
             if pending is not None:

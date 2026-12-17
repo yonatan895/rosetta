@@ -600,3 +600,310 @@ def test_an_unreadable_config_reads_as_unknown_and_int8_of_any_quantile_as_int8(
     other_quantile = models.ScalarQuantization(scalar=models.ScalarQuantizationConfig(
         type=models.ScalarType.INT8, quantile=0.95))
     assert dense_quantization_form(_reader(other_quantile), "c") == "scalar_int8"
+
+
+
+# ------------------------------------------------------------------ copy passthrough
+
+_HEBREW = "".join(chr(c) for c in (0x5E9, 0x5DC, 0x5D5, 0x5DD))
+
+
+def _awkward_points(count: int, dim: int = 8, start: int = 0) -> list[dict]:
+    """Stored points as the server returns them, with payloads a re-encode could alter or a
+    naive splitter could misread."""
+    import uuid
+
+    points = []
+    for i in range(start, start + count):
+        payload = {
+            "doc_id": f"d{i}",
+            "text": 'a "quoted" },{"id":1} [x] {y} \\ ' + _HEBREW + " \x01 tail\\",
+            "big": 2**63 - 1, "neg": -(2**62), "exp": 1.5e-300, "huge": 1e300, "zero": -0.0,
+            "nested": {"refs": [{"id": 7, "vector": [1, 2]}, {"id": "x"}], "deep": {"k": [[], {}]}},
+            "empty": [], "none": None, "flags": [True, False, None], "members": ["A]", "{B", '"'],
+        }
+        point_id: int | str = i if i % 3 == 0 else str(uuid.uuid5(uuid.NAMESPACE_URL, f"pt|{i}"))
+        points.append({"id": point_id, "payload": payload, "vector": {
+            "bm25": {"indices": [1, 4294967295 - i], "values": [0.5, 3.25e-05]},
+            "dense": [((-1) ** k) * (k + 1) * 1.0000001e-03 for k in range(dim)]}})
+    return points
+
+
+def _server_json(value) -> bytes:
+    import json
+
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _scroll_body(points, next_offset=None) -> bytes:
+    return _server_json({"result": {"points": points, "next_page_offset": next_offset}, "status": "ok",
+                         "time": 0.0012})
+
+
+def test_split_points_cuts_each_point_exactly():
+    """Each point's bytes are exactly that point (stdlib json is the oracle), with the id the
+    client reports, through strings holding brackets, quotes, escapes and the point separator,
+    nested objects with id and vector keys, integer and UUID ids, and an empty page."""
+    import json
+
+    from rosetta.ingest.copy_passthrough import parse_retrieve, parse_scroll
+
+    points = _awkward_points(7)
+    body = _scroll_body(points, "00000000-0000-4000-8000-000000000001")
+    page = parse_scroll(body)
+    assert [json.loads(body[a:b]) for a, b in page.spans] == points
+    assert page.ids == [str(p["id"]) for p in points]
+    assert page.next_offset == "00000000-0000-4000-8000-000000000001"
+    retrieved = parse_retrieve(_server_json({"result": points, "status": "ok", "time": 0.1}))
+    assert retrieved.ids == page.ids and retrieved.next_offset is None
+    empty = parse_scroll(_scroll_body([]))
+    assert (empty.spans, empty.ids, empty.next_offset) == ([], [], None)
+
+
+@pytest.mark.parametrize(("body", "reason"), [
+    (b'{"status":"ok","result":{"points":[],"next_page_offset":null},"time":0.1}', "envelope"),
+    (b'{"result":{"points":[],"next_page_offset":null},"status":"ok","time":0.1,"extra":1}', "envelope"),
+    (b'{"result":{"points":[],"next_page_offset":null},"status":"error","time":0.1}', "envelope"),
+    (b'{"result":{"points":[{"id":1,"vector":{"dense":[1.0]}}', "envelope"),
+    (b'{"result":{"points":[{"id":1,"vector":{},"shard_key":"a"}],"next_page_offset":null},"status":"ok"}',
+     "point"),
+    (b'{"result":{"points":[{"payload":{},"id":1,"vector":{}}],"next_page_offset":null},"status":"ok"}',
+     "point"),
+    (b'{"result":{"points":[{"id":1,"vector":[1.0]}],"next_page_offset":null},"status":"ok"}', "point"),
+    (b'{"result":{"points":[{"id":1,"vector":{}}, {"id":2,"vector":{}}],"next_page_offset":null},'
+     b'"status":"ok"}', "point"),
+], ids=["envelope-order", "envelope-key", "status", "truncated", "extra-point-key", "id-not-first",
+        "unnamed-vector", "whitespace"])
+def test_split_points_refuses_shapes_it_was_not_proven_on(body, reason):
+    from rosetta.ingest.copy_passthrough import Unproven, parse_scroll
+
+    with pytest.raises(Unproven) as caught:
+        parse_scroll(body)
+    assert caught.value.reason == reason
+
+
+def test_raw_batches_pack_exact_bytes_in_order_under_the_budget():
+    """Requests carry every point's own bytes, in order, each under the budget by its exact
+    size; a point that cannot fit one request alone gives no batches."""
+    import json
+
+    from rosetta.ingest.copy_passthrough import parse_scroll
+
+    points = _awkward_points(9, dim=64)
+    page = parse_scroll(_scroll_body(points))
+    budget = 3 * max(b - a for a, b in page.spans)
+    batches = page.batches(budget)
+    assert batches is not None and len(batches) == 3
+    assert [p for batch in batches for p in json.loads(batch.body)["points"]] == points
+    assert all(len(batch.body) <= budget for batch in batches)
+    assert sum(batch.count for batch in batches) == 9
+    assert json.loads(batches[-1].tail().body) == {"points": [points[-1]]}
+    assert page.batches(max(b - a for a, b in page.spans) + 12) is None
+
+
+class _QdrantRest:
+    """A Qdrant REST endpoint over httpx.MockTransport: scroll, retrieve and upsert on named
+    collections, answering in the server's compact JSON envelope. Records every request."""
+
+    def __init__(self, src_points, *, fail_write=None):
+        import threading
+
+        self.stores: dict[str, dict[str, dict]] = {"src": {str(p["id"]): p for p in src_points}}
+        self.requests: list = []
+        self.writes: list[tuple[str, int, str]] = []
+        self.fail_write = fail_write
+        self._lock = threading.Lock()
+
+    def client(self, **kwargs):
+        import httpx
+        from qdrant_client import QdrantClient
+
+        return QdrantClient(url="https://qdrant.test:6333", api_key="k", check_compatibility=False,
+                            transport=httpx.MockTransport(self.handle), **kwargs)
+
+    def _ordered(self, name):
+        return sorted(self.stores.setdefault(name, {}).values(), key=lambda p: str(p["id"]))
+
+    @staticmethod
+    def _shown(point, request):
+        out = {"id": point["id"]}
+        if request.get("with_payload"):
+            out["payload"] = point.get("payload", {})
+        if request.get("with_vector"):
+            out["vector"] = point["vector"]
+        out.update((k, v) for k, v in point.items() if k not in out and k not in ("payload", "vector"))
+        return out
+
+    def handle(self, request):
+        import json
+
+        import httpx
+
+        with self._lock:
+            self.requests.append(request)
+            parts = request.url.path.strip("/").split("/")
+            name = parts[1]
+            body = json.loads(request.content) if request.content else {}
+            if request.method == "PUT" and parts[2:] == ["points"]:
+                if self.fail_write is not None and len(self.writes) == self.fail_write:
+                    return httpx.Response(500, json={"status": {"error": "injected"}, "time": 0})
+                self.writes.append((name, len(body["points"]), request.url.params["wait"]))
+                for point in body["points"]:
+                    self.stores.setdefault(name, {})[str(point["id"])] = point
+                status = "completed" if request.url.params["wait"] == "true" else "acknowledged"
+                return httpx.Response(200, content=_server_json(
+                    {"result": {"operation_id": len(self.writes), "status": status}, "status": "ok", "time": 0}))
+            if parts[2:] == ["points", "scroll"]:
+                ordered = self._ordered(name)
+                ids = [str(p["id"]) for p in ordered]
+                offset = body.get("offset")
+                first = next((k for k, i in enumerate(ids) if i >= str(offset)), len(ids)) if offset is not None else 0
+                page = ordered[first:first + body["limit"]]
+                more = ordered[first + body["limit"]:first + body["limit"] + 1]
+                return httpx.Response(200, content=_scroll_body(
+                    [self._shown(p, body) for p in page], more[0]["id"] if more else None))
+            if parts[2:] == ["points"]:
+                store = self.stores.get(name, {})
+                found = [self._shown(store[str(i)], body) for i in body["ids"] if str(i) in store]
+                return httpx.Response(200, content=_server_json({"result": found, "status": "ok", "time": 0}))
+            return httpx.Response(404, json={"status": {"error": "not emulated"}, "time": 0})
+
+
+def test_passthrough_sends_the_clients_own_read_requests():
+    """The passthrough's scroll and retrieve are the client's requests byte for byte (URL,
+    query, headers including the api key, body); its upsert is the client's upsert request
+    with the points' bytes as the body."""
+    import json
+
+    from rosetta.ingest.copy_passthrough import Passthrough
+
+    server = _QdrantRest(_awkward_points(3))
+    client = server.client()
+    through = Passthrough.of(client)
+    assert through.reason is None
+    client.scroll("src", limit=2, with_payload=True, with_vectors=True, offset="o")
+    through.scroll("src", limit=2, offset="o")
+    client.retrieve("src", ["a", 3], with_payload=True, with_vectors=True)
+    through.retrieve("src", ["a", 3])
+
+    def seen(request):
+        return request.method, str(request.url), sorted(request.headers.items()), request.content
+
+    assert seen(server.requests[0]) == seen(server.requests[1])
+    assert seen(server.requests[2]) == seen(server.requests[3])
+    page = through.scroll("src", limit=3, offset=None)
+    [batch] = page.batches(1 << 20)
+    through.upsert("dst", batch, wait=False)
+    client.upsert("dst", points=[models.PointStruct(id=1, vector={})], wait=False)
+    raw, decoded = server.requests[-2:]
+
+    def head(request):
+        return request.method, str(request.url), sorted(
+            (k, v) for k, v in request.headers.items() if k != "content-length")
+
+    assert head(raw) == head(decoded) and raw.headers["api-key"] == "k"
+    assert json.loads(raw.content) == {"points": _awkward_points(3)}
+
+
+@pytest.mark.parametrize("response", [
+    {"status_code": 500, "json": {"status": {"error": "boom"}}},
+    {"status_code": 429, "json": {"status": {"error": "slow down"}}, "headers": {"Retry-After": "2"}},
+], ids=["server-error", "rate-limited"])
+def test_passthrough_reads_raise_what_the_client_raises(response):
+    """A failed read is the client's own exception, never a fallback to the decoded path."""
+    import httpx
+
+    from rosetta.ingest.copy_passthrough import Passthrough
+
+    server = _QdrantRest([])
+    server.handle = lambda request: httpx.Response(**response)
+    client = server.client()
+    errors = []
+    for read in (lambda: client.scroll("src", limit=1, with_payload=True, with_vectors=True),
+                 lambda: Passthrough.of(client).scroll("src", limit=1, offset=None)):
+        with pytest.raises(Exception) as caught:
+            read()
+        errors.append((type(caught.value), str(caught.value)))
+    assert errors[0] == errors[1]
+
+
+def test_a_client_without_the_rest_transport_copies_decoded_and_says_why(caplog):
+    from qdrant_client import QdrantClient
+
+    from rosetta.ingest.copy_passthrough import Passthrough
+
+    with caplog.at_level("INFO", logger="ingest"):
+        reasons = [Passthrough.of(c).reason for c in (
+            object(), QdrantClient(location=":memory:"),
+            QdrantClient(url="http://qdrant.test:6333", prefer_grpc=True, check_compatibility=False))]
+    assert reasons == ["client"] * 3
+    assert caplog.messages == ['{"action": "copy_passthrough", "result": "decoded", "reason": "client"}'] * 3
+
+
+def _copy(server, monkeypatch, branch, **overrides):
+    """Run the staging copy of src into dst on the emulated server through one branch."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from rosetta.ingest import page_workers
+    from rosetta.ingest.qdrant_io import _copy_points
+
+    client = server.client()
+    policy = (1, 1, 1) if branch == "serial" else (None, None, None)
+    settings = _settings(ingest_scan_page_size=100, ingest_copy_request_bytes=1 << 20,
+                         qdrant_shard_number=policy[0], qdrant_replication_factor=policy[1],
+                         qdrant_write_consistency_factor=policy[2], **overrides)
+    streams = 1
+    if branch == "fanned":
+        monkeypatch.setattr(page_workers, "_new_pool", lambda workers: ThreadPoolExecutor(2))
+        monkeypatch.setattr(page_workers, "worker_client", lambda: client)
+        streams = 2
+    want, _written, _workers, _started = _copy_points(client, settings, "src", "dst", streams)
+    return want
+
+
+@pytest.mark.parametrize("branch", ["serial", "pipelined", "fanned"])
+def test_the_passthrough_copy_writes_what_the_decoded_copy_writes(monkeypatch, caplog, branch):
+    """Every branch copies each point unchanged through raw requests only (one read per page,
+    no decoded re-read), with the branch's own acknowledgements: on 1/1/1 every write but the
+    last is wait=false, elsewhere every write waits."""
+    points = _awkward_points(250, dim=256)
+    decoded, raw = _QdrantRest(points), _QdrantRest(points)
+    with caplog.at_level("INFO", logger="ingest"):
+        want_decoded = _copy(decoded, monkeypatch, branch)
+        want_raw = _copy(raw, monkeypatch, branch, ingest_copy_passthrough=True)
+    assert not [m for m in caplog.messages if "copy_passthrough" in m]
+    assert want_raw == want_decoded == set(raw.stores["src"])
+    assert raw.stores["dst"] == decoded.stores["dst"] == raw.stores["src"]
+    reads = [r for r in raw.requests if r.method == "POST"]
+    assert len(reads) == 3 + (3 if branch == "fanned" else 0)  # pages (+ the parent's id scroll)
+    for server in (decoded, raw):
+        waits = [w for _, _, w in server.writes]
+        assert waits == (["false"] * (len(waits) - 1) + ["true"] if branch == "serial" else ["true"] * len(waits))
+
+
+def test_a_page_the_passthrough_was_not_proven_on_is_copied_decoded_from_there_on(monkeypatch, caplog):
+    """A stored point with a field outside the proven keys: that page is read again by the
+    client's scroll and the rest of the copy stays decoded, with one log line naming the
+    class; the copy is complete."""
+    points = _awkward_points(250, dim=16)
+    ordered = sorted(points, key=lambda p: str(p["id"]))
+    ordered[150]["order_value"] = 3
+    server = _QdrantRest(points)
+    with caplog.at_level("INFO", logger="ingest"):
+        want = _copy(server, monkeypatch, "pipelined", ingest_copy_passthrough=True)
+    assert [m for m in caplog.messages if "copy_passthrough" in m] == [
+        '{"action": "copy_passthrough", "result": "decoded", "reason": "point"}']
+    assert want == set(server.stores["src"]) == set(server.stores["dst"])
+    del ordered[150]["order_value"]
+    assert server.stores["dst"] == server.stores["src"]
+    scrolls = [r for r in server.requests if r.url.path.endswith("/scroll")]
+    assert len(scrolls) == 4  # page 2 read raw, then again decoded; page 3 decoded
+
+
+def test_a_server_error_mid_passthrough_copy_fails_the_copy(monkeypatch, caplog):
+    from qdrant_client.http.exceptions import UnexpectedResponse
+
+    server = _QdrantRest(_awkward_points(250, dim=16), fail_write=1)
+    with caplog.at_level("INFO", logger="ingest"), pytest.raises(UnexpectedResponse):
+        _copy(server, monkeypatch, "pipelined", ingest_copy_passthrough=True)
+    assert not [m for m in caplog.messages if "copy_passthrough" in m]
