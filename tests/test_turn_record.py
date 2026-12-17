@@ -10,6 +10,7 @@ import contextlib
 import json
 import logging
 import re
+import sys
 import threading
 
 import httpx2
@@ -17,9 +18,9 @@ import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import ProxyTracer, Tracer
 
-from rosetta.agent import answer_core as answer_core_mod
-from rosetta.agent import app as app_mod
+from rosetta import tracing as tracing_mod
 from rosetta.agent import turn_record
 from rosetta.agent.answer import HttpxLLMClient
 from rosetta.agent.model_adapter import ModelAdapter
@@ -66,8 +67,21 @@ def recorded(monkeypatch):
     provider.add_span_processor(SimpleSpanProcessor(exporter))
 
     def traced() -> None:
-        for module in (turn_record, app_mod, answer_core_mod):
-            monkeypatch.setattr(module, "tracer", provider.get_tracer("test"))
+        # Every module tracer the lifespan binds (tracing.bind_module_tracer), as one provider
+        # binds them in production: a tracer left on another provider (an earlier test's)
+        # would parent a call span on a span this exporter never sees.
+        for name, attr, scope in tracing_mod._tracer_bindings:
+            if name in sys.modules:
+                monkeypatch.setattr(sys.modules[name], attr, provider.get_tracer(scope))
+        # Any other module tracer must be an API proxy, which follows the one global provider
+        # (never set in tests): a tracer of its own provider cannot be rebound here.
+        bound = {(m, a) for m, a, _ in tracing_mod._tracer_bindings}
+        unbound = sorted(
+            f"{name}.{attr}" for name, module in list(sys.modules.items())
+            if name.startswith("rosetta.") for attr, value in list(vars(module).items())
+            if isinstance(value, Tracer) and not isinstance(value, ProxyTracer)
+            and (name, attr) not in bound)
+        assert unbound == [], "module tracers outside tracing.bind_module_tracer"
 
     handler = _Lines()
     logger = logging.getLogger(turn_record.LOGGER_NAME)
