@@ -452,13 +452,15 @@ class Settings(BaseSettings):
     # Several reads per planning step (ADR-0017, proposed amendment of 2026-12-17): above 1 one
     # planning reply may name up to this many reads, of any listed tools, and the loop runs them
     # at the same time; at 1 every prompt, request and response is as before. The in-flight keys
-    # hold, per source and for the whole agent process, how many of the loop's reads run at
-    # once (answer_tools.InFlight); they bind only above 1. Step 0 and the ordinary read are
-    # outside them.
+    # hold, per source and for the whole agent process, how many further reads of the loop's
+    # steps (every read of a step after its first, which takes no slot) run at once
+    # (answer_tools.InFlight); they bind only above 1. Step 0 and the ordinary read are outside
+    # them. Splunk and GitLab are 1: their gateways hold the agent to 3 and 4 calls in flight,
+    # and the chart runs 3 agent pods.
     tool_research_reads_per_step: int = Field(default=1, ge=1, le=8)
     tool_research_zos_in_flight: int = Field(default=2, ge=1, le=8)
-    tool_research_splunk_in_flight: int = Field(default=2, ge=1, le=8)
-    tool_research_gitlab_in_flight: int = Field(default=2, ge=1, le=8)
+    tool_research_splunk_in_flight: int = Field(default=1, ge=1, le=8)
+    tool_research_gitlab_in_flight: int = Field(default=1, ge=1, le=8)
     tool_research_searches_in_flight: int = Field(default=2, ge=1, le=8)
     # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
     # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one

@@ -1553,13 +1553,15 @@ Nothing is removed from the extension surface.
 ## 2026-12-17 Several reads per tool-research planning step, off by default
 
 `TOOL_RESEARCH_READS_PER_STEP` (1 to 8, default 1), a new measured site tunable of the agent, and
-four operational ones for the reads one agent pod has in flight per source:
-`TOOL_RESEARCH_ZOS_IN_FLIGHT`, `TOOL_RESEARCH_SPLUNK_IN_FLIGHT`, `TOOL_RESEARCH_GITLAB_IN_FLIGHT`
-and `TOOL_RESEARCH_SEARCHES_IN_FLIGHT` (each 1 to 8, default 2). Unset, nothing renders and every
+four operational ones for the further reads (every read of a step after its first) one agent pod
+has in flight per source: `TOOL_RESEARCH_ZOS_IN_FLIGHT` and `TOOL_RESEARCH_SEARCHES_IN_FLIGHT`
+(default 2), `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` and `TOOL_RESEARCH_GITLAB_IN_FLIGHT` (default 1),
+each 1 to 8. Unset, nothing renders and every
 prompt, call, ledger and log line is as before. With the first key above 1 the tool-research
 planner may name up to that many reads in one reply (a z/OS member, a Splunk search, a GitLab
 file and a manuals search together, for example); the agent checks each alone, runs them at the
-same time inside the in-flight limits, and states them in the order named. A question several
+same time (the first at once, the others inside the in-flight limits), and states them in the
+order named. A step of one read never waits for another user's reads. A question several
 reads deep then takes one planning call per level instead of one per read. Every ceiling is
 unchanged, and a read the agent refuses beside reads that ran no longer ends the turn's
 investigation: it is counted (`refused_reads` in the response summary, `refused` in the

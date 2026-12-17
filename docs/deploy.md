@@ -3584,19 +3584,24 @@ deploy, every prompt and every call are unchanged.
   A question several reads deep then needs a planning call per level instead of one per read.
   Every ceiling stands: `TOOL_RESEARCH_MAX_STEPS` and the per-source call ceilings bound a turn
   as before, and each read of a step counts.
-- `TOOL_RESEARCH_ZOS_IN_FLIGHT`, `TOOL_RESEARCH_SPLUNK_IN_FLIGHT`,
-  `TOOL_RESEARCH_GITLAB_IN_FLIGHT`, `TOOL_RESEARCH_SEARCHES_IN_FLIGHT` (each 1 to 8, default 2):
-  the reads of tool-research steps one agent pod has in flight per source, for all its users
-  together; a read over the limit waits its turn, no longer than the stage budget leaves, and
-  is not made when that runs out. The keys count the reads the agent is waiting for: a z/OS read
+- `TOOL_RESEARCH_ZOS_IN_FLIGHT` and `TOOL_RESEARCH_SEARCHES_IN_FLIGHT` (default 2),
+  `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` and `TOOL_RESEARCH_GITLAB_IN_FLIGHT` (default 1), each 1 to 8:
+  the further reads of tool-research steps one agent pod has in flight per source, for all its
+  users together. The first read of a step takes no slot, so a step of one read is made as with
+  the first key at 1, whatever other users ask; each further read of the step waits its turn,
+  no longer than the stage budget leaves, and is not made when that runs out. What the keys
+  bound is what several reads per step add, per pod and per source; beside it every concurrent
+  turn may have one more read in flight, as today, and nothing here bounds those.
+  A slot is held for a read the agent is waiting for: a z/OS read
   it gave up on (its timeout, the answer reserve, a client that left) frees its slot while the
   bridge may still hold that FTP session until the bridge's own timeout, so leave headroom under
   the FTP server's limit. They are read at start
   and used only with the first key above 1. What the defaults rest on: a z/OS read is one FTP
-  session of the bridge's user, so keep that key under the site FTP server's sessions for one
-  user; the Splunk gateway holds the agent to 3 searches in flight and the GitLab gateway to 4
-  calls, and a call over a gateway's limit comes back as a `busy` observation that counts and is
-  not retried, so keep each key under its gateway's limit divided by the agent pods.
+  session of the bridge's user, so keep that key, with the turns expected at once, under the
+  site FTP server's sessions for one user; the Splunk gateway holds the agent to 3 searches in
+  flight and the GitLab gateway to 4 calls, and a call over a gateway's limit comes back as a
+  `busy` observation that counts and is not retried, so keep each key at or under its gateway's
+  limit divided by the agent pods (1 at the chart's default of 3 pods).
 
 Turn it on: set `TOOL_RESEARCH_READS_PER_STEP=3` (or another value) and re-run `airgap:deploy`.
 Before that, run the [qualification](eval.md#tool-research-qualification) with the key set in the

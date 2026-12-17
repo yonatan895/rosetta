@@ -1515,10 +1515,12 @@ It changes these and no other, and only with the key above 1:
   call, or up to the key's number of tool calls named together.
 - D1, "One action per step, one call in flight, no parallel calls, no
   retries" reads: one planning reply per step; the calls it names are in
-  flight together, each inside its source's limit (F4); no retries.
+  flight together, each one after the first inside its source's limit (F4);
+  no retries.
 - D2, "a turn's calls are made one at a time" (the GitLab gateway paragraph)
-  holds at 1. Above it the agent's own limit of reads in flight per source
-  (F4) is what keeps its calls under the gateways' limits for it.
+  holds at 1. Above it the calls of one step are made together; the agent's
+  own limit per source (F4) bounds what that adds, and the gateways' limits
+  for the agent stay the authority over the total (G8).
 - "Why this is not an orchestration framework", "no parallel calls" reads: no
   parallel planning and no background work. One planning call at a time; tasks
   are started in one place only, for the reads one validated reply names, and
@@ -1551,11 +1553,17 @@ It changes these and no other, and only with the key above 1:
   reply was made; a reply whose reads are all refused ends the loop under the
   first one's reason, as a refused action does today.
 - **F4. Reads in flight.** The admitted reads of one step run at the same
-  time. Each first takes a slot of its source: `TOOL_RESEARCH_ZOS_IN_FLIGHT`,
-  `TOOL_RESEARCH_SPLUNK_IN_FLIGHT`, `TOOL_RESEARCH_GITLAB_IN_FLIGHT`,
-  `TOOL_RESEARCH_SEARCHES_IN_FLIGHT` (each 1 to 8, default 2). The limit is
-  the agent process's, shared by all its turns and read at start, because what
-  it protects is counted per caller, not per turn: a z/OS read is one FTP
+  time. The first of them is made at once, as the one read of a step is at 1:
+  a step of one read behaves as with the key at 1, whatever other turns do.
+  Each further read of the step first takes a slot of its source:
+  `TOOL_RESEARCH_ZOS_IN_FLIGHT` and `TOOL_RESEARCH_SEARCHES_IN_FLIGHT`
+  (default 2), `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` and
+  `TOOL_RESEARCH_GITLAB_IN_FLIGHT` (default 1), each 1 to 8. What the keys
+  bound is therefore the reads that several reads per step add: per agent pod
+  and per source, for all the pod's turns together. Beside those, every
+  concurrent turn may have one more read in flight, of any source, as today.
+  The slots are the agent process's, read at start, because what they
+  protect is counted per caller, not per turn: a z/OS read is one FTP
   session of the bridge's one user (the bridge opens one logon at a time and
   holds no session limit of its own, the site's FTP server does); the Splunk
   gateway holds the agent to 3 searches in flight and the GitLab gateway to 4
@@ -1563,8 +1571,8 @@ It changes these and no other, and only with the key above 1:
   amended), and a call over either is an `unavailable` observation that
   counts and is not retried; a manuals search is an embedding and a Qdrant
   query on services every user shares. Step 0 and the ordinary read are not
-  counted. With several agent pods the bound is each pod's. The limit counts
-  the reads the agent is waiting for: a z/OS read it stopped waiting for (its
+  counted. With several agent pods the bound is each pod's. A slot is held
+  for a read the agent is waiting for: a z/OS read it stopped waiting for (its
   timeout, the answer reserve, a client that left) gives its slot back at
   once, while the bridge may hold that read's FTP session until the bridge's
   own timeout, so for that long the sessions can exceed the key.
@@ -1572,14 +1580,18 @@ It changes these and no other, and only with the key above 1:
   hits that fill the packed room, the ledger, the next planning prompt and the
   answer prompt take the order named. A search named after one that filled the
   room adds nothing and is stated so; it is the cap, not a search that found
-  nothing new.
+  nothing new. A search that does find nothing new, named beside reads that
+  ran, ends the loop as `no_new_hits` where it would as a step's only action
+  (and the loop goes on without the search where it does so today); the reads
+  made beside it are kept: their observations, ledger lines and counts stand
+  and reach the answer.
 - **F6. Time.** Each read keeps its own bound (its source's timeout, or less
   when the answer reserve comes first). A read that has started is not
   abandoned by the stage budget; the answer reserve cuts its wait and it is
-  recorded `unavailable`. A read waits for a slot no longer than the stage
-  may still wait (the stage budget, or less when the answer reserve comes
-  first), whoever holds the slots; one still waiting then is never made and
-  the stage ends as `stage_budget`. A client
+  recorded `unavailable`. A further read (F4) waits for a slot no longer than
+  the stage may still wait (the stage budget, or less when the answer reserve
+  comes first), whoever holds the slots; one still waiting then is never made
+  and the stage ends as `stage_budget`. A client
   disconnect cancels every read of the step and waits for each to end; a
   search that fails fails the turn as before, after the reads beside it are
   cancelled.
@@ -1608,8 +1620,15 @@ It changes these and no other, and only with the key above 1:
   new text for the user and the model. **Open for the maintainer:** whether
   such a read gets a fixed ledger line.
 - G8 (the mode cannot starve a shared quota): the per-source ceilings bound a
-  turn as before; F4 bounds the pod's reads in flight below the gateways'
-  limits for the agent at the defaults.
+  turn as before. F4 bounds what this amendment adds: per agent pod and
+  source, at most the key's number of further reads in flight. At the
+  defaults and the chart's default of 3 agent pods that is 3 further Splunk
+  searches and 3 further GitLab reads, against the gateways' 3 searches and 4
+  calls in flight for the agent. F4 does not bound the first read of each
+  concurrent turn's step: as at 1, those grow with the turns in flight, and
+  the agent does not hold their sum under a gateway's limit. The gateways do:
+  a call over their limit is a `busy` observation that counts and is not
+  retried, at 1 and above.
 
 ### Not part of this amendment
 

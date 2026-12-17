@@ -423,20 +423,23 @@ TUNABLES: tuple[Tunable, ...] = (
             "step, as before (docs/deploy.md#reads-per-step).",
             minimum=1, maximum=8),
     Tunable("TOOL_RESEARCH_ZOS_IN_FLIGHT", "int", 2, _AGENT, "operational",
-            "z/OS reads of tool-research steps in flight at once, for all turns of one agent pod; "
-            "each is one FTP session of the bridge's user. Used above one read per step.",
+            "Further z/OS reads of tool-research steps (those after a step's first read) in "
+            "flight at once, for all turns of one agent pod; each is one FTP session of the "
+            "bridge's user. Used above one read per step.",
             minimum=1, maximum=8),
-    Tunable("TOOL_RESEARCH_SPLUNK_IN_FLIGHT", "int", 2, _AGENT, "operational",
-            "Splunk searches of tool-research steps in flight at once, for all turns of one agent "
-            "pod; keep it under the gateway's limit for the agent. Used above one read per step.",
+    Tunable("TOOL_RESEARCH_SPLUNK_IN_FLIGHT", "int", 1, _AGENT, "operational",
+            "Further Splunk searches of tool-research steps (those after a step's first read) in "
+            "flight at once, for all turns of one agent pod; keep it at or under the gateway's "
+            "limit for the agent divided by the agent pods. Used above one read per step.",
             minimum=1, maximum=8),
-    Tunable("TOOL_RESEARCH_GITLAB_IN_FLIGHT", "int", 2, _AGENT, "operational",
-            "GitLab reads of tool-research steps in flight at once, for all turns of one agent "
-            "pod; keep it under the gateway's limit for the agent. Used above one read per step.",
+    Tunable("TOOL_RESEARCH_GITLAB_IN_FLIGHT", "int", 1, _AGENT, "operational",
+            "Further GitLab reads of tool-research steps (those after a step's first read) in "
+            "flight at once, for all turns of one agent pod; keep it at or under the gateway's "
+            "limit for the agent divided by the agent pods. Used above one read per step.",
             minimum=1, maximum=8),
     Tunable("TOOL_RESEARCH_SEARCHES_IN_FLIGHT", "int", 2, _AGENT, "operational",
-            "Manuals searches of tool-research steps in flight at once, for all turns of one "
-            "agent pod. Used above one read per step.",
+            "Further manuals searches of tool-research steps (those after a step's first read) "
+            "in flight at once, for all turns of one agent pod. Used above one read per step.",
             minimum=1, maximum=8),
     # The z/OS bridge keeps its own 15 s copy of this timeout and holds its spool stream time
     # below it, so the key may only raise it.
