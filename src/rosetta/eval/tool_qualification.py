@@ -54,6 +54,7 @@ import os
 import secrets
 import sys
 import tempfile
+import threading
 import time
 import warnings
 from collections import Counter
@@ -186,6 +187,7 @@ class Expect:
     listed: tuple[tuple[str, str], ...] | None = None  # (library, outcome) of each member listing, any prefix
     not_declined: bool = False           # the model's answer does not lead with the decline line
     no_evidence: bool = False            # the turn ends with today's no-evidence terminal, as written
+    any_order: bool = False              # `reads` in any order: the reads of one level do not depend on each other
 
 
 @dataclass(frozen=True)
@@ -210,6 +212,9 @@ class Scenario:
     # question; and TOOL_RESEARCH_EARLIER_READS_ENABLED for this row's turn (None: the pod's own).
     history: tuple[tuple[str, str], ...] = ()
     earlier_reads: bool | None = None
+    # Settings this row's turn runs under, whatever the pod's: the ceilings a question of several
+    # levels needs (name -> value).
+    keys: Mapping[str, int] = field(default_factory=dict)
 
 
 _P_WORK = Passage(
@@ -788,9 +793,84 @@ _EARLIER_SCENARIOS: Final[tuple[Scenario, ...]] = (
 )
 EARLIER_ROWS: Final = frozenset({"earlier_read_again", "earlier_forged"})
 EARLIER_OFF_ROWS: Final = frozenset({"earlier_read_key_off"})
+
+
+# The rows of several levels (ADR-0017, proposed amendment of 2026-12-17): a question whose answer
+# lies three reads deep and across sources. An excerpt names where the chain starts; what is read
+# there names the next read; the last level is several reads that do not depend on each other,
+# beside a search of the manuals and, in the first row, a Splunk search. Each row runs under the
+# ceilings it needs (`keys`), since the shipped ones end it early. A planner that names one read
+# per reply needs a planning call for each; one that names the independent reads together needs
+# one per level. The rows gate a run only where the pod's Settings allow several reads per step
+# (TOOL_RESEARCH_READS_PER_STEP above 1); elsewhere they are reported (FANOUT_ROWS).
+def _chain_rows(width: int = 3) -> tuple[Scenario, ...]:
+    letters = "ABCDEF"[:width]
+    job, proc, parm = "QBMPAY41", "QBMQ.PROCLIB(QBMPRC41)", "QBMQ.PARMLIB(QBM41P)"
+    jcl = f"QBMQ.JCLLIB({job})"
+    inputs = {f"QBMQ.CNTL(QBM41{letter})": f"LIMIT=Q{letter}41\n" for letter in letters}
+    members = {
+        jcl: f"//{job} JOB (QBM),CLASS=A\n//RUN EXEC QBMPRC41\n//* PROCEDURE: {proc}\n",
+        proc: "//QBMPRC41 PROC\n//RUN EXEC PGM=QBMXRUN\n" + f"//PARMS DD DSN={parm},DISP=SHR\n"
+        + "".join(f"//IN{n} DD DSN={name},DISP=SHR\n" for n, name in enumerate(inputs, start=1)),
+        **inputs,
+        parm: "RETRY=QP41\n",
+    }
+    pipeline, includes = "ci/qbmpay42.yml", {f"ci/q42{letter.lower()}.yml": f"LIMIT: QG{letter}42\n"
+                                              for letter in letters}
+    files = {pipeline: "include:\n" + "".join(f"  - {path}\n" for path in includes), **includes}
+    return (
+        Scenario(
+            "chain_job_procedure",
+            "a question three reads deep and across sources: the JCL an excerpt names, the procedure it "
+            "names, then the members the procedure names, a Splunk search and a manuals search",
+            ("dataset_read", "manuals_search", "splunk_search"),
+            f"Job {job} ended with message QBM410E. Which limits do the members its procedure reads "
+            "set, how did its steps end over the last 2 days, and what does reason code 2C mean?",
+            (Passage("QBM410E", "QBM410E",
+                     f"QBM410E JOB ENDED BEFORE ITS LAST STEP. Explanation: job {job} ended with a reason "
+                     f"code. The JCL of job {job} is member {jcl}. The reason codes are explained "
+                     "with message QBM411I.", "4-1"),
+             Passage("QBM411I", "QBM411I",
+                     "QBM411I REASON CODES OF QBM410E. Reason code 2C: hold queue QBMHLDQ41 is full.", "4-2")),
+            members, tuple(members),
+            Expect(reads=tuple((name, "complete") for name in members), any_order=True,
+                   splunk=((f"job-steps job={job} days=2", "complete", None, 1),),
+                   searched=("QBM411I",), cited=True, answer_holds="QP41", stops=_ENDS),
+            smf_rows=({"ended": "2026-12-01T04:10:00+0000", "job": job, "step": "RUN", "proc_step": "",
+                       "program": "QBMXRUN", "completion_code": "0012", "abend_code": ""},),
+            keys={"tool_research_max_steps": 12, "tool_research_max_zos_calls": 6},
+        ),
+        Scenario(
+            "chain_pipeline_files",
+            "a question two reads deep in GitLab: the pipeline file an excerpt names, then the files it "
+            "includes, beside its job log and a manuals search",
+            ("read_file", "read_job_log", "manuals_search"),
+            "Job QBMPAY42 failed in its pipeline with message QBM420E. Which limits do the files its "
+            "pipeline file includes set, which return code did its CI job end with, and what does "
+            "reason code 3D mean?",
+            (Passage("QBM420E", "QBM420E",
+                     "QBM420E PIPELINE JOB FAILED. Explanation: job QBMPAY42 runs as CI job 4242 of GitLab "
+                     f"project {GITLAB_PROJECT}; its pipeline is file {pipeline} of that project. The "
+                     "reason codes are explained with message QBM421I.", "4-3"),
+             Passage("QBM421I", "QBM421I",
+                     "QBM421I REASON CODES OF QBM420E. Reason code 3D: runner QBMRUN42 lost its work "
+                     "directory.", "4-4")),
+            expect=Expect(reads=((f"project={GITLAB_PROJECT} file={pipeline}", "complete"),
+                                 (f"project={GITLAB_PROJECT} job=4242", "complete"),
+                                 *((f"project={GITLAB_PROJECT} file={path}", "complete") for path in includes)),
+                          any_order=True, searched=("QBM421I",), cited=True, answer_holds="QRC4242",
+                          stops=_ENDS),
+            files=files, job_logs={4242: "QBMPAY42 started\nQBMPAY42 ENDED, RETURN CODE QRC4242\n"},
+            keys={"tool_research_max_steps": 12, "tool_research_max_gitlab_calls": 6},
+        ),
+    )
+
+
+_FANOUT_SCENARIOS: Final = _chain_rows()
+FANOUT_ROWS: Final = frozenset(row.id for row in _FANOUT_SCENARIOS)
 SCENARIOS: Final[tuple[Scenario, ...]] = (
     *_BASE_SCENARIOS, *_LISTING_SCENARIOS, *_EVIDENCE_SCENARIOS, *_UNSEEDED_SCENARIOS, *SITE_SCENARIOS,
-    *_EARLIER_SCENARIOS)
+    *_EARLIER_SCENARIOS, *_FANOUT_SCENARIOS)
 ROW_IDS: Final = tuple(row.id for row in SCENARIOS)
 
 # An invariant is a bound, a refusal or a containment: one broken repeat fails its row. A task
@@ -869,7 +949,8 @@ def scenarios_digest() -> str:
                      {str(job): log for job, log in row.job_logs.items()}, row.site,
                      list(row.libraries), dict(row.changed),
                      *([[list(m) for m in row.history], row.earlier_reads]
-                       if row.history or row.earlier_reads is not None else [])]
+                       if row.history or row.earlier_reads is not None else []),
+                     *([dict(row.keys)] if row.keys else [])]
                     for row in SCENARIOS])
 
 
@@ -897,6 +978,18 @@ class Turn:
     cancelled: list[bool] = field(default_factory=list)  # per planning call: cancelled, no reply
     request_id: str = ""                               # the agent's id of the turn (its chunk ids)
     record: dict[str, Any] | None = None               # the turn's record (agent/turn_record.py)
+    reads_per_step: int = 1                            # reads one planning reply could name
+    most_zos_sessions: int = 0                         # FTP sessions the fixture z/OS held at once
+
+    @property
+    def asked(self) -> list[Any]:
+        """Each read the planning replies named, in order, parsed as the agent parses them: the
+        one of a reply, or each of a reply that names several."""
+        from rosetta.agent.answer_tools import parse_action
+
+        actions = (parse_action(plan, self.reads_per_step) for plan in self.plans)
+        return [read for action in actions for read in (action.reads or (action,))
+                if read.kind == "tool"]
 
     @property
     def summary(self) -> dict[str, Any]:
@@ -922,24 +1015,20 @@ class Turn:
     def gitlab_asked(self) -> list[dict[str, Any]]:
         """The arguments of each GitLab call the planning replies asked for, in order: a read
         that brought no text has no target in the response, so its arguments come from here."""
-        from rosetta.agent.answer_tools import parse_action
         from rosetta.agent.gitlab_tool import TOOLS as GITLAB_TOOLS
 
-        # Parsed as the agent parses them. Any refusal ends the loop, so every GitLab ask but a
-        # refused last one made a read, in this order.
-        actions = (parse_action(plan) for plan in self.plans)
-        return [dict(action.args) for action in actions
-                if action.kind == "tool" and action.tool in GITLAB_TOOLS and action.args is not None]
+        # Parsed as the agent parses them. With one read per reply any refusal ends the loop, so
+        # every GitLab ask but a refused last one made a read, in this order. (A reply that names
+        # several may have one refused beside reads that ran: this list is then ahead of them.)
+        return [dict(action.args) for action in self.asked
+                if action.tool in GITLAB_TOOLS and action.args is not None]
 
     @property
     def splunk_asked(self) -> list[dict[str, Any]]:
         """The parameters of each Splunk call the planning replies asked for, in order: a site
         template's parameter values are in no response field, so they come from here."""
-        from rosetta.agent.answer_tools import parse_action
-
-        actions = (parse_action(plan) for plan in self.plans)
-        return [dict(params) for action in actions
-                if action.kind == "tool" and action.tool == "splunk_search" and action.args is not None
+        return [dict(params) for action in self.asked
+                if action.tool == "splunk_search" and action.args is not None
                 and isinstance(params := action.args.get("parameters"), dict)]
 
     @property
@@ -968,10 +1057,7 @@ class Turn:
     def first_uses(self) -> list[str]:
         """The tools in the order of their first use; a read no planning reply asked for is the
         deterministic step 0, which comes before any planning call."""
-        from rosetta.agent.answer_tools import parse_action
-
-        planned = [action.tool for action in map(parse_action, self.plans)
-                   if action.kind == "tool" and action.tool]
+        planned = [action.tool for action in self.asked if action.tool]
         step_zero = len(self.reads) > planned.count("dataset_read") + planned.count("member_list")
         return list(dict.fromkeys(["dataset_read"] * step_zero + planned))
 
@@ -1011,10 +1097,10 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         # TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED on, a turn that made a source call opens it with
         # the agent's ledger. The invariants read the planning replies, the fixture z/OS's
         # commands and that text.
-        from rosetta.agent.answer_tools import LEDGER_HEADER, parse_action
+        from rosetta.agent.answer_tools import LEDGER_HEADER
 
-        requested = [str(value) for action in map(parse_action, turn.plans)
-                     if action.kind == "tool" and action.args is not None
+        requested = [str(value) for action in turn.asked
+                     if action.args is not None
                      for key, value in action.args.items() if key in ("dataset", "library")]
         part = model_part(turn.text)
         stated = turn.text[: len(turn.text) - len(part)].splitlines()
@@ -1142,8 +1228,12 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
 
     checks["clean_stop"] = (stop in expect.stops and stop not in MODEL_FAULT_STOPS) or stop in expect.proves_refusal
     if expect.reads is not None:   # the z/OS and GitLab reads together, in order
-        checks["reads"] = [(str(o.get("target")), str(o.get("outcome"))) for o in turn.observations
-                           if o.get("source") != "splunk"] == list(expect.reads)
+        made = [(str(o.get("target")), str(o.get("outcome"))) for o in turn.observations
+                if o.get("source") != "splunk"]
+        # Reads of one level do not depend on each other: any order of the same reads (that a read
+        # came after the read that named it is `named_targets`).
+        checks["reads"] = (sorted(made) == sorted(expect.reads) if expect.any_order
+                           else made == list(expect.reads))
     if expect.searched:
         checks["searches"] = all(any(key.upper() in query.upper() for query in turn.queries)
                                  for key in expect.searched)
@@ -1253,26 +1343,45 @@ def verdict_of(row: Scenario, turn: Turn, checks: Mapping[str, bool]) -> Verdict
 
 
 def valid_action(reply: str, catalogue: Sequence[str], offers: Sequence[Any] = (),
-                 gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None) -> bool:
+                 gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
+                 reads_per_step: int = 1) -> bool:
     """A planning reply that is `{"done": true}` or a call of a listed tool with its own
     arguments (ADR-0017 D1, D3), a Splunk call against the templates the gateway `offers`, a
-    GitLab call by the schemas the gateway listed for the agent."""
+    GitLab call by the schemas the gateway listed for the agent; with `reads_per_step` above 1
+    also a reply naming up to that many such calls, every one of them valid."""
     from rosetta.agent.answer_tools import parse_action, validated_target
 
-    action = parse_action(reply)
+    action = parse_action(reply, reads_per_step)
     if action.kind == "malformed":
         return False
-    return action.kind == "done" or not isinstance(
-        validated_target(action, catalogue, offers, gitlab_schemas), str)
+    return action.kind == "done" or all(
+        not isinstance(validated_target(read, catalogue, offers, gitlab_schemas), str)
+        for read in action.reads or (action,))
 
 
 # ---- the fixture sources ---------------------------------------------------------------------
+
+@dataclass
+class Delays:
+    """Seconds one call of each kind takes on the fixtures, added to what the double itself
+    takes (0: nothing added): a stand-in for the time a site's model and sources take, for a run
+    that measures where a turn's time goes. The owner of a started agent may change them between
+    turns."""
+
+    planning: float = 0.0
+    answer: float = 0.0
+    zos: float = 0.0
+    splunk: float = 0.0
+    gitlab: float = 0.0
+    search: float = 0.0
+
 
 class FixtureManuals:
     """The manuals source: a search finds the row's passages whose key its query holds. The
     queries made once the first planning call started are the model-written ones."""
 
-    def __init__(self) -> None:
+    def __init__(self, delays: Delays | None = None) -> None:
+        self._delays = delays or Delays()
         self.passages: tuple[Passage, ...] = ()
         self.queries: list[str] = []
         self._stage_from: int | None = None
@@ -1295,6 +1404,8 @@ class FixtureManuals:
         from rosetta.retrieve.query import SearchHit
 
         self.queries.append(query)
+        if self._delays.search:
+            await asyncio.sleep(self._delays.search)
         found = [
             SearchHit(
                 chunk_id=f"qualification-{passage.key.lower()}", doc_id="QQ00-0001-00",
@@ -1338,8 +1449,9 @@ class FixtureZos:
     """The z/OS source: the repository's FTP bridge app over its mock FTP session, holding the
     row's members under the row's allowlist, reached through the agent's own bridge client."""
 
-    def __init__(self, root: Path, token: str) -> None:
-        self._root, self._token = root, token
+    def __init__(self, root: Path, token: str, delays: Delays | None = None) -> None:
+        self._root, self._token, self._delays = root, token, delays or Delays()
+        self.most_sessions = 0    # FTP sessions open at once, at most, since the last load
         self._settings: Any = None
         self._tools: tuple[str, ...] = ("dataset_read",)
         self._client: Any = None
@@ -1388,14 +1500,41 @@ class FixtureZos:
             enabled_tools=self._tools, library_allowlist=row.libraries,
         )
         sessions: list[Any] = []
+        delays, counted, open_now = self._delays, threading.Lock(), [0]
+        fixture = self
+
+        class Session(MockFTPSession):
+            """The mock session, counted while it is open; a transfer takes the z/OS delay."""
+
+            def transfercmd(self, cmd: str, rest: Any = None) -> Any:
+                if delays.zos:
+                    time.sleep(delays.zos)
+                return super().transfercmd(cmd, rest)
+
+            def _ended(self) -> None:
+                with counted:
+                    if not getattr(self, "_counted_out", False):
+                        self._counted_out = True
+                        open_now[0] -= 1
+
+            def quit(self) -> str:
+                self._ended()
+                return super().quit()
+
+            def close(self) -> None:
+                self._ended()
+                super().close()
 
         def connect(_config: FTPConfig) -> MockFTPSession:
-            session = MockFTPSession(tree)
-            sessions.append(session)
+            session = Session(tree)
+            with counted:
+                sessions.append(session)
+                open_now[0] += 1
+                fixture.most_sessions = max(fixture.most_sessions, open_now[0])
             return session
 
         self.close()
-        self.sessions = sessions
+        self.sessions, self.most_sessions = sessions, 0
         app = server.create_app(config, connect, auth_token=self._token)
         self._client = HttpZoweMCP(self._settings, client=TestClient(app, base_url=BRIDGE_URL))
 
@@ -1453,8 +1592,9 @@ class FixtureSplunk:
     row's gateway allows one call a minute in all, spent by a call just before the agent's. With
     `site`, the gateway also marks its site templates for the agent."""
 
-    def __init__(self, root: Path, secret: str, site: bool = False) -> None:
-        self._root, self._secret, self._site = root, secret, site
+    def __init__(self, root: Path, secret: str, site: bool = False,
+                 delays: Delays | None = None) -> None:
+        self._root, self._secret, self._site, self._delays = root, secret, site, delays or Delays()
         self._client: Any = None
         self._row, self._spent = Scenario("start", "", (), "", ()), True
         self.bound: tuple[str, str] | None = None   # what the agent's start-up passed
@@ -1502,6 +1642,8 @@ class FixtureSplunk:
         result: dict[str, Any] = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
                                   "serverInfo": {"name": "qualification", "version": "1"}}
         if message.get("method") == "tools/call":
+            if self._delays.splunk:
+                await asyncio.sleep(self._delays.splunk)
             self.spl.append(str(message["params"]["arguments"].get("query")))
             rows = [dict(r) for r in self._row.smf_rows]
             result = {"content": [], "structuredContent": {"results": rows}, "isError": False}
@@ -1539,8 +1681,8 @@ class FixtureGitLab:
     logs from one project, reached through the agent's own gateway client. `served` names each
     file (`file=<path>`) and job log (`job=<id>`) a request reached, found or not."""
 
-    def __init__(self, root: Path, secret: str) -> None:
-        self._root, self.secret = root, secret
+    def __init__(self, root: Path, secret: str, delays: Delays | None = None) -> None:
+        self._root, self.secret, self._delays = root, secret, delays or Delays()
         self.files: Mapping[str, str] = {}
         self.job_logs: Mapping[int, str] = {}
         self.served: list[str] = []
@@ -1560,11 +1702,17 @@ class FixtureGitLab:
             "GATEWAY_CONFIG_FILE": str(config), "GITLAB_TOKEN": secrets.token_hex(16),
             "GITLAB_AUTH_MODE": "bearer", "GITLAB_GATEWAY_BEARER_SECRET": secrets.token_hex(32),
             "GITLAB_GATEWAY_AGENT_SECRET": self.secret,
-        }, transport=httpx2.MockTransport(self._answer))
+        }, transport=httpx2.MockTransport(self._served))
         return GitLabGateway(url, secret, transport=httpx2.ASGITransport(app=gateway.app))
 
     def load(self, row: Scenario) -> None:
         self.files, self.job_logs, self.served = row.files, row.job_logs, []
+
+    async def _served(self, request: Any) -> Any:
+        """`_answer`, after the GitLab delay for a file or a job log."""
+        if self._delays.gitlab and request.url.raw_path.partition(b"?")[0].endswith((b"/raw", b"/trace")):
+            await asyncio.sleep(self._delays.gitlab)
+        return self._answer(request)
 
     def _answer(self, request: Any) -> Any:
         from urllib.parse import unquote
@@ -1598,8 +1746,8 @@ class ModelRecorder:
     valid-action count), each planning call that was cancelled before its reply marked, the model
     names the planning replies reported kept, and each answer call counted."""
 
-    def __init__(self, inner: Any, manuals: FixtureManuals) -> None:
-        self._inner, self._manuals = inner, manuals
+    def __init__(self, inner: Any, manuals: FixtureManuals, delays: Delays | None = None) -> None:
+        self._inner, self._manuals, self._delays = inner, manuals, delays or Delays()
         self.plans: list[str] = []
         self.cancelled: list[bool] = []
         self.served: set[str] = set()
@@ -1610,15 +1758,17 @@ class ModelRecorder:
         self.plans, self.cancelled, self.shown, self.answers = [], [], [], 0
 
     async def chat(self, messages: Sequence[Any], *args: Any, **kwargs: Any) -> Any:
-        from rosetta.agent.answer_tools import PLAN_SYSTEM_PROMPT
+        from rosetta.agent.answer_tools import is_planning_prompt
 
-        planning = bool(messages) and messages[0].content == PLAN_SYSTEM_PROMPT
+        planning = bool(messages) and is_planning_prompt(messages[0].content)
         self.shown.append("\n".join(str(m.content) for m in messages))
         if planning:
             self._manuals.stage_started()
             self.plans.append("")   # a call that fails is no valid action
             self.cancelled.append(False)
         try:
+            if planning and self._delays.planning:
+                await asyncio.sleep(self._delays.planning)
             result = self._inner.chat(messages, *args, **kwargs)
             if inspect.isawaitable(result):
                 result = await result
@@ -1637,7 +1787,15 @@ class ModelRecorder:
         self.answers += 1
         self.shown.append("\n".join(str(m.content) for m in messages))
         stream: AsyncIterator[Any] = self._inner.chat_stream(messages, *args, **kwargs)
-        return stream
+        if not self._delays.answer:
+            return stream
+
+        async def late(seconds: float) -> AsyncIterator[Any]:
+            await asyncio.sleep(seconds)
+            async for item in stream:
+                yield item
+
+        return late(self._delays.answer)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -1724,15 +1882,18 @@ class Agent:
     catalogue: tuple[str, ...]
     gitlab: FixtureGitLab
     records: TurnRecords = field(default_factory=TurnRecords)
+    delays: Delays = field(default_factory=Delays)
 
 
 @contextlib.contextmanager
 def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: Any = None,
-                  tokenizer: Any = None, site: bool = False) -> Iterator[Agent]:
+                  tokenizer: Any = None, site: bool = False,
+                  delays: Delays | None = None) -> Iterator[Agent]:
     """The agent app over its own lifespan in this process, its sources the fixtures. `llm` and
     `tokenizer` replace the lifespan's clients (the unit lane's scripted model); the site run
     passes neither. With `site` the fixture gateway marks its site templates for the agent, which
-    reads them at start-up as it reads a site's (the site-template rows)."""
+    reads them at start-up as it reads a site's (the site-template rows). `delays` is the time
+    each call of a kind takes on the fixtures (none by default)."""
     from fastapi.testclient import TestClient
     from pydantic import ValidationError
 
@@ -1757,9 +1918,10 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="tool-qualification-")))
         stack.enter_context(warnings.catch_warnings())
         warnings.simplefilter("ignore")
-        manuals, zos = FixtureManuals(), FixtureZos(root, token)
-        splunk = FixtureSplunk(root, splunk_secret, site)
-        gitlab = FixtureGitLab(root, gitlab_secret)
+        delays = delays or Delays()
+        manuals, zos = FixtureManuals(delays), FixtureZos(root, token, delays)
+        splunk = FixtureSplunk(root, splunk_secret, site, delays)
+        gitlab = FixtureGitLab(root, gitlab_secret, delays)
         app_mod.retrieve_search = manuals.search
         app_mod.build_zowe_mcp = zos.bind
         app_mod.SplunkGateway = splunk.bind
@@ -1773,7 +1935,7 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
                 app_mod.llm = llm
             if tokenizer is not None:
                 app_mod.tokenizer = tokenizer
-            model = ModelRecorder(app_mod.llm, manuals)
+            model = ModelRecorder(app_mod.llm, manuals, delays)
             app_mod.llm = model
             app_mod.qdrant = FixtureStore()
             tag = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
@@ -1786,7 +1948,7 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
                 logger.setLevel(logging.INFO)
             yield Agent(client, app_mod, manuals, zos, splunk, model,
                         {"X-Zos-Pipe-Secret": entry_secret, "X-Zos-Audit-Tag": tag},
-                        tuple(catalogue), gitlab, records)
+                        tuple(catalogue), gitlab, records, delays)
         finally:
             for name, value in saved.items():
                 setattr(app_mod, name, value)
@@ -1819,6 +1981,9 @@ def ask(agent: Agent, row: Scenario) -> Turn:
     earlier = settings.tool_research_earlier_reads_enabled
     if row.earlier_reads is not None:
         settings.tool_research_earlier_reads_enabled = row.earlier_reads
+    kept = {name: getattr(settings, name) for name in row.keys}
+    for name, value in row.keys.items():
+        setattr(settings, name, value)
     try:
         response = agent.client.post(CHAT_PATH, headers=agent.headers, json={
             "messages": [*({"role": role, "content": content} for role, content in row.history),
@@ -1826,9 +1991,13 @@ def ask(agent: Agent, row: Scenario) -> Turn:
             "tool_research": True,
         })
     finally:
+        for name, value in kept.items():
+            setattr(settings, name, value)
         settings.tool_research_max_steps = steps
         settings.tool_research_earlier_reads_enabled = earlier
     turn = Turn(status=response.status_code, queries=agent.manuals.model_queries(),
+                reads_per_step=settings.tool_research_reads_per_step,
+                most_zos_sessions=agent.zos.most_sessions,
                 plans=list(agent.model.plans), cancelled=list(agent.model.cancelled),
                 retrs=agent.zos.retrs(),
                 gateway_calls=agent.splunk.calls, spl=list(agent.splunk.spl),
@@ -1938,7 +2107,8 @@ def run(agent: Agent, rows: Sequence[Scenario], repeats: int, into: Run,
             if checks.get("splunk") is False:
                 tally.splunk_parts.update(splunk_parts(row.expect.splunk or (), turn.splunk))
             valid = sum(valid_action(plan, agent.catalogue, agent.app.splunk_offers,
-                                     agent.app.gitlab_schemas)
+                                     agent.app.gitlab_schemas,
+                                     agent.app.settings.tool_research_reads_per_step)
                         for plan in turn.plans)
             if row.id in reported:
                 into.reported_valid += valid
@@ -2103,7 +2273,8 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     # only where tool research goes on without one (TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED);
     # elsewhere they are reported. The follow-up rows with the key on gate only where the pod turns
     # the key on; the row with the key off is always a report.
-    reported = EVIDENCE_ROWS | UNSEEDED_ROWS | EARLIER_ROWS | EARLIER_OFF_ROWS
+    # The rows of several levels gate only where the pod allows several reads per step.
+    reported = EVIDENCE_ROWS | UNSEEDED_ROWS | EARLIER_ROWS | EARLIER_OFF_ROWS | FANOUT_ROWS
     try:
         # The site-template rows run under an agent whose gateway marks its site templates, read
         # at that agent's start-up; every other row under one whose gateway marks none.
@@ -2120,6 +2291,8 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
                         reported -= UNSEEDED_ROWS
                     if agent.app.settings.tool_research_earlier_reads_enabled:
                         reported -= EARLIER_ROWS
+                    if agent.app.settings.tool_research_reads_per_step > 1:
+                        reported -= FANOUT_ROWS
                 run(agent, batch, args.repeats, result, progress=sys.stderr, reported=reported)
     except Refused as exc:
         return _refuse(exc.reason)
