@@ -2517,8 +2517,14 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   shows them as `dense_reuse`). The conditions, reasons and residual risk are in
   [dense reuse](ingest.md#dense-reuse) and
   [ADR-0023](adr/0023-dense-reuse-across-rules-change.md). Setting the key back to `fresh`
-  makes a build in progress embed every document at its next run; it does not touch a
-  generation already published.
+  reaches a build that is not yet sealed: its next run drops its markers and embeds every
+  document. A build already sealed and held keeps the vectors it was built with and switches
+  as built when the hold key is removed, whatever the key says. To drop a held reuse build,
+  abandon it: remove the publish-state file `publish-<alias>.json` on `ingest-work` (the
+  abandon step under "Change nothing under the corpus between the steps" below), which
+  removes the record of the held build; its sealed generation stays in Qdrant as a retained
+  generation. Then run the `INGEST_REINGEST=true` build again with `fresh`: it embeds every
+  document. The key does not touch a generation already published.
   <a id="distrusted-reuse-build"></a>**If you distrust a published generation built with
   reuse** (its receipt has `dense_reuse`), replace it with a fully embedded one, either in
   place (B serves during the rebuild) or after going back (A serves). Both ways need room
@@ -2566,9 +2572,10 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   3. Switch: remove `INGEST_HOLD_BEFORE_SWITCH` (keep `INGEST_REINGEST=true` and `fresh`)
      and run `airgap:ingest` again. It embeds nothing and switches to the sealed generation
      (`publish` with `previous` A and `staging_mode: sealed`).
-     From this switch until step 4, A's agent refuses the generation it reads (it is of B's
-     rules): A's pods answer the fixed `representation_unavailable` 503 and a restarted A pod
-     does not start. Run step 4 at once.
+     Within seconds of this switch (once A's agent reads the alias again) and until step 4,
+     A's agent refuses the generation it reads (it is of B's rules): A's pods answer the
+     fixed `representation_unavailable` 503 and a restarted A pod does not start. Run step 4
+     at once.
   4. Run `airgap:deploy` from B's workspace.
   5. Remove `INGEST_REINGEST`: the next ordinary ingest logs `forced_record_cleared` and
      `publish` `already_live` and embeds nothing; the live receipt has no `dense_reuse`.
@@ -2582,7 +2589,7 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   without it: `airgap:ingest` with `INGEST_REINGEST=true` while A serves is the run the
   refusal in step 1 warns of, and it re-embeds the whole corpus into a third generation.
   Without the hold that run also switches the alias to the new generation as soon as it is
-  sealed (`publish` with `previous` A), while A's release is still deployed: from then until
+  sealed (`publish` with `previous` A), while A's release is still deployed: within seconds and until
   B's `airgap:deploy`, A's pods answer the fixed 503 and a restarted A pod does not start,
   as after step 3, but at whatever time the embed ends.
 - **Change nothing under the corpus between the steps.** The build records the

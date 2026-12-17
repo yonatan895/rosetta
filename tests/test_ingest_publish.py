@@ -7514,6 +7514,42 @@ def test_a_held_reuse_candidate_switches_as_built_whatever_the_key(tmp_path, mon
     assert _receipt(fake, fake.aliases[ALIAS])["dense_reuse"]["reused"] > 0
 
 
+def test_a_held_reuse_candidate_ignores_the_key_until_abandoned_then_a_fresh_build_embeds_all(
+        tmp_path, monkeypatch, capsys):
+    """The key reaches a build not yet sealed only: a held reuse candidate rerun with the key at
+    fresh and the hold kept stays held, embeds nothing and keeps the vectors it took. Removing
+    the publish-state file on ingest-work abandons it; the next --reingest build with fresh then
+    embeds every chunk and publishes no reuse record."""
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
+    _use_embedder(monkeypatch)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    held = json.loads(publish_state_path(progress, ALIAS).read_text())["staging"]
+    taken = _receipt(fake, held)["dense_reuse"]
+    assert fake.aliases[ALIAS] == gen_a and taken["reused"] > 0
+
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
+    embedder = _use_embedder(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    actions = [json.loads(line).get("action") for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    assert "publish_held" in actions and embedder.sent == [] and fake.aliases[ALIAS] == gen_a
+    assert _receipt(fake, held)["dense_reuse"] == taken
+
+    publish_state_path(progress, ALIAS).unlink()  # the guide's abandon step
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    embedder = _use_embedder(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    serving = fake.aliases[ALIAS]
+    assert serving != gen_a and len(embedder.sent) == len(fake.collections[serving])
+    assert "dense_reuse" not in _receipt(fake, serving)
+    assert not [line for line in _dense_reuse_lines(capsys) if line.get("result") == "reuse"]
+
+
 def _digests_of(texts) -> set[str]:
     from rosetta.ingest.embed_text import dense_input_sha256
 

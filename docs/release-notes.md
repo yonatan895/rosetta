@@ -1512,6 +1512,8 @@ source's allowlist decide every call as before ([deploy](deploy.md#earlier-reads
 as proposed). The tool qualification gains three follow-up rows; two gate a run only with the
 key on, and the third is always reported ([eval](eval.md#tool-research-qualification)).
 
+Nothing is removed from the extension surface.
+
 ## 2026-12-17 Carried documents' markers in batches
 
 `INGEST_CARRY_BATCH` (1 to 256, default 1), a new operational site tunable of the ingest
@@ -1558,8 +1560,13 @@ refusal is gone.
   `result: fresh` with a `reason`; `dense_reuse_doc` and `dense_reuse_done` give the counts;
   the published generation's receipt keeps a `dense_reuse` object (source, counts, guard
   figures, chain), which `generations.sh list --format json` shows.
-- **To go back.** Remove the key (or set `fresh`): a build in progress drops its markers and
-  embeds every document at its next run; a published generation is not touched. To replace a
+- **To go back.** Remove the key (or set `fresh`): a build not yet sealed drops its markers and
+  embeds every document at its next run. A build already sealed and held keeps the vectors it
+  was built with and switches as built when the hold key is removed, whatever the key says;
+  to drop it, abandon it by removing the publish-state file on `ingest-work`
+  ([abandon step](install_and_ops.md#upgrade-across-a-rules-change); its sealed generation
+  stays retained), then run the `INGEST_REINGEST=true` build again with `fresh`, which
+  embeds every document. A published generation is not touched. To replace a
   published reuse-built generation, follow
   [a distrusted reuse build](install_and_ops.md#distrusted-reuse-build); it costs one full
   embed and room for a third generation.

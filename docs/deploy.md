@@ -1310,8 +1310,13 @@ cannot schedule on one node — proven).
   publication receipt of a generation built with it carries a `dense_reuse` object with the
   counts ([ADR-0023](adr/0023-dense-reuse-across-rules-change.md), proposed). Use it in a
   test namespace or the lab first. The key is not part of the manifest, the rules version or
-  the generation's name, so setting or unsetting it never starts a build; set back to `fresh`
-  mid-build, the next attempt embeds every document.
+  the generation's name, so setting or unsetting it never starts a build. Set back to `fresh`,
+  it reaches a build not yet sealed, whose next attempt embeds every document; a build already
+  sealed and held keeps the vectors it was built with and switches as built when the hold key
+  is removed, whatever the key says. To drop such a build, abandon it by removing the
+  publish-state file on `ingest-work` ([install and ops](install_and_ops.md#upgrade-across-a-rules-change);
+  its sealed generation stays retained), then run the `--reingest` build again with `fresh`,
+  which embeds every document.
 - <a id="page-workers"></a>Page workers (site tunables `INGEST_SEAL_READERS` and
   `INGEST_COPY_STREAMS`, ingest Job, class operational, integers 1–16, default 1). At 1
   a publish run reads each content seal and copies the staging data in the ingest process,

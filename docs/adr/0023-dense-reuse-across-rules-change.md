@@ -84,9 +84,13 @@
     generation at once, and the keep rule refuses to dispose of the first two before the
     switch, so the vector store needs free memory and disk for one more generation; the
     operator checks it before starting. Accepting this limit is the maintainer's decision.
-- **Rollback (operator):** set `INGEST_DENSE_REUSE` back to `fresh` (or remove it). A build in
-  progress then drops its markers at its next attempt and embeds every document; a published
-  generation is not touched by the key. A published generation built with reuse is replaced by
+- **Rollback (operator):** set `INGEST_DENSE_REUSE` back to `fresh` (or remove it). A build not
+  yet sealed then drops its markers at its next attempt and embeds every document. A build
+  already sealed and held keeps the vectors it was built with and switches as built when the
+  hold key is removed, whatever the key says; to drop it, the operator abandons it by removing
+  the publish-state file on `ingest-work` (the guide's abandon step; its sealed generation
+  stays retained) and then runs the `--reingest` build again with `fresh`, which embeds every
+  document. A published generation is not touched by the key. A published generation built with reuse is replaced by
   [a rebuild](../install_and_ops.md#distrusted-reuse-build), in one of two ways. In place: one
   ordinary run (which ends the spent `--reingest` request), then `--reingest` with `fresh`,
   while the reuse-built generation keeps serving until the fully embedded one switches. Or
