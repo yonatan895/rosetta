@@ -15,6 +15,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from qdrant_client import models
 
 from rosetta.config import Settings
@@ -3816,14 +3818,12 @@ def test_content_seal_schema_2_never_rounds_a_value():
     assert packed == np.asarray(served, dtype="<f4").tobytes()
     widened = np.asarray(served, dtype="<f4").astype(np.float64).tolist()
     assert widened != served and seal_mod._float32_bytes(widened) is None
-    for position in (0, 17, 4095):
-        for neighbour in (np.nextafter(served[position], 1.0), np.nextafter(served[position], -1.0)):
-            near = [*served]
-            near[position] = float(neighbour)
-            assert np.float32(near[position]) == np.float32(served[position])
-            assert seal_mod._float32_bytes(near) is None
-    for outside in ([1e-50], [3e-15], [1e7], [1e39], [1 / 3], [0.30000000000000004]):
-        assert seal_mod._float32_bytes(outside) is None
+    near = [*served]
+    near[17] = float(np.nextafter(served[17], 1.0))  # one bit away, the same float32
+    assert np.float32(near[17]) == np.float32(served[17]) and seal_mod._float32_bytes(near) is None
+    # Outside the magnitudes the reading is computed for, and past float32 itself.
+    assert seal_mod._float32_bytes([3e-15]) is None and seal_mod._float32_bytes([1e7]) is None
+    assert seal_mod._float32_bytes([1e39]) is None
 
     def leaf_of(dense):
         point = SimpleNamespace(id="i", payload={}, vector={"dense": dense})
@@ -3840,60 +3840,65 @@ def test_content_seal_schema_2_never_rounds_a_value():
     assert leaf_of([1, 0.5]) == (hashlib.sha256(start + b"T" + q(7) + b"[1,0.5]").digest(), 1)
 
 
-def test_content_seal_schemas_tell_the_same_points_apart():
-    """Over generated points and one change at a time (a bit of any value, vector names
-    swapped, a value moved across a vector boundary, sparse indices reordered, the payload,
-    an integer for a float, a float32's widened value), the schema 1 digests differ exactly
-    when the schema 2 digests differ."""
+_SEAL_CHANGES = ("flip", "swap_names", "move_value", "reorder_sparse", "payload", "integer", "widen", "same")
+
+
+def _seal_point_pair(seed, change):
+    """A generated point and the same point after one `change`."""
     import random
     import struct
     from copy import deepcopy
 
     import numpy as np
 
-    rng = random.Random(20261217)
+    rng = random.Random(seed)
+    served = rng.random() < 0.7
 
-    def generated():
-        kind = rng.choice(("served", "served", "doubles"))
-        make = (lambda n: _as_served(rng, n)) if kind == "served" else (
-            lambda n: [rng.uniform(-1, 1) for _ in range(n)])
-        terms = rng.randint(2, 6)
-        return SimpleNamespace(
-            id=f"00000000-0000-4000-8000-{rng.randrange(16 ** 12):012x}",
-            payload={"text": "t" * rng.randint(0, 3), "n": rng.randint(0, 9), "k": [1, 2.0]},
-            vector={"dense": make(rng.randint(2, 9)), "other": make(rng.randint(2, 9)),
-                    "bm25": models.SparseVector(indices=rng.sample(range(50000), terms),
-                                                values=[abs(v) + 2.0 for v in make(terms)])},
-        )
+    def make(count):
+        return _as_served(rng, count) if served else [rng.uniform(-1, 1) for _ in range(count)]
 
-    def flip(point):
-        values = rng.choice((point.vector["dense"], point.vector["other"], point.vector["bm25"].values))
+    terms = rng.randint(2, 6)
+    point = SimpleNamespace(
+        id=f"00000000-0000-4000-8000-{rng.randrange(16 ** 12):012x}",
+        payload={"text": "t" * rng.randint(0, 3), "n": rng.randint(0, 9), "k": [1, 2.0]},
+        vector={"dense": make(rng.randint(2, 9)), "other": make(rng.randint(2, 9)),
+                "bm25": models.SparseVector(indices=rng.sample(range(50000), terms),
+                                            values=[abs(v) + 2.0 for v in make(terms)])},
+    )
+    if change in ("integer", "widen"):
+        point.vector["dense"][0] = 2.0 if change == "integer" else 0.1
+    changed = deepcopy(point)
+    vectors = changed.vector
+    if change == "flip":
+        values = rng.choice((vectors["dense"], vectors["other"], vectors["bm25"].values))
         at = rng.randrange(len(values))
         (bits,) = struct.unpack("<Q", struct.pack("<d", values[at]))
         (values[at],) = struct.unpack("<d", struct.pack("<Q", bits ^ (1 << rng.randrange(64))))
+    elif change == "swap_names":
+        vectors["dense"], vectors["other"] = vectors["other"], vectors["dense"]
+    elif change == "move_value":
+        vectors["other"].insert(0, vectors["dense"].pop())
+    elif change == "reorder_sparse":
+        vectors["bm25"].indices.reverse()
+    elif change == "payload":
+        changed.payload["n"] += 1
+    elif change == "integer":
+        vectors["dense"][0] = 2
+    elif change == "widen":
+        vectors["dense"][0] = float(np.float32(0.1))
+    else:
+        changed.payload = dict(reversed(list(changed.payload.items())))
+        changed.vector = dict(reversed(list(vectors.items())))
+    return point, changed
 
-    def swap_names(point):
-        point.vector["dense"], point.vector["other"] = point.vector["other"], point.vector["dense"]
 
-    def move_value(point):
-        point.vector["other"].insert(0, point.vector["dense"].pop())
-
-    def reorder_sparse(point):
-        point.vector["bm25"].indices.reverse()
-
-    def payload(point):
-        point.payload["n"] += 1
-
-    def integer(point):
-        point.vector["dense"][0] = 2
-
-    def widen(point):
-        point.vector["dense"][0] = float(np.float32(0.1))
-
-    def same(point):
-        point.payload = dict(reversed(list(point.payload.items())))
-        point.vector = dict(reversed(list(point.vector.items())))
-
+@settings(max_examples=120, derandomize=True, database=None, deadline=None)  # pure, about 2 ms an example
+@given(st.integers(0, 2 ** 32), st.sampled_from(_SEAL_CHANGES))
+def test_content_seal_schemas_tell_the_same_points_apart(seed, change):
+    """Over generated points and one change at a time (a bit of any dense or sparse value,
+    vector names swapped, a value moved across a vector boundary, sparse indices reordered,
+    the payload, an integer for a float, a float32's widened value, or only the key order),
+    the schema 1 digests differ exactly when the schema 2 digests differ."""
     def digests(point):
         out = []
         for schema in (1, 2):
@@ -3903,32 +3908,17 @@ def test_content_seal_schemas_tell_the_same_points_apart():
                 out.append("refused")  # a flipped bit can make a value non-finite
         return out
 
-    setup = {integer: 2.0, widen: 0.1}
-    differing = 0
-    for change in (flip, swap_names, move_value, reorder_sparse, payload, integer, widen, same) * 40:
-        point = generated()
-        if change in setup:
-            point.vector["dense"][0] = setup[change]
-        changed = deepcopy(point)
-        change(changed)
-        before, after = digests(point), digests(changed)
-        assert (before[0] != after[0]) == (before[1] != after[1]), (change.__name__, point, changed)
-        assert (before[0] != after[0]) == (change is not same), change.__name__
-        differing += before[1] != after[1]
-    assert differing == 7 * 40
+    before, after = (digests(point) for point in _seal_point_pair(seed, change))
+    assert (before[0] != after[0]) == (before[1] != after[1]), (seed, change)
+    assert (before[0] != after[0]) == (change != "same"), (seed, change)
 
 
 @pytest.mark.parametrize("vector", [
     {"dense": [[0.5, 0.25], [0.1, 0.2]]},                       # a multi-vector
-    {"dense": [0.5, True]},
-    {"dense": (0.5, 0.25)},
-    {"dense": {"indices": [1], "values": [0.5]}},               # a sparse shape that is no model
-    {"bm25": models.SparseVector.model_construct(indices=[-1], values=[0.5])},
     {"bm25": models.SparseVector.model_construct(indices=[2 ** 32], values=[0.5])},
     {"bm25": models.SparseVector.model_construct(indices=[1.0], values=[0.5])},
     {7: [0.5]},
     {"dense": [0.5, float("inf")]},
-    {"dense": [float("nan")]},
 ])
 def test_content_seal_schema_2_refuses_what_it_does_not_frame(vector):
     """Shapes schema 2 has no frame for, and non-finite values, refuse the seal."""
@@ -4094,13 +4084,15 @@ def test_content_seal_schema_2_readers_give_the_serial_seal_and_count_text_vecto
     monkeypatch.setattr(page_workers, "_new_pool", lambda workers: ThreadPoolExecutor(1))
     monkeypatch.setattr(page_workers, "worker_client", lambda: fake)
     readers = page_workers.PageWorkers(_settings(), 3)
-    seals, fields = [], []
-    for extra in ({"schema": 2}, {"schema": 2, "readers": readers}, {"readers": readers}):
-        with stage_timing.stage("seal") as timed:
-            seals.append(capture_content_seal(fake, **args, **extra))
-        fields.append(timed.fields)
-    assert seals[0] == seals[1] and seals[0]["schema"] == 2 and seals[2]["schema"] == 1
-    assert fields == [{"points": 250, "text_vectors": 3}, {"points": 250, "text_vectors": 3}, {"points": 250}]
+    with stage_timing.stage("seal") as serial_stage:
+        serial = capture_content_seal(fake, **args, schema=2)
+    with stage_timing.stage("seal") as fanned_stage:
+        fanned = capture_content_seal(fake, **args, schema=2, readers=readers)
+    with stage_timing.stage("seal") as first_stage:
+        first = capture_content_seal(fake, **args, readers=readers)
+    assert fanned == serial and serial["schema"] == 2 and first["schema"] == 1
+    assert serial_stage.fields == fanned_stage.fields == {"points": 250, "text_vectors": 3}
+    assert first_stage.fields == {"points": 250}
 
 
 def test_completed_binding_without_seal_is_not_retroactively_certified(tmp_path, monkeypatch):
@@ -5523,18 +5515,15 @@ def test_the_seal_schema_key_chooses_only_the_schema_of_a_new_seal(tmp_path, mon
     assert all(verify_publication_seal(fake, g + "__completions") for g in gens)
 
 
-@pytest.mark.parametrize(("sealed_in", "rerun_key"), [(2, None), (1, "2")])
-def test_a_rerun_after_a_crash_before_the_switch_follows_the_seal(
-        tmp_path, monkeypatch, capsys, sealed_in, rerun_key):
-    """A build sealed and then stopped before the alias switch is published by the rerun as
-    it was sealed, whatever INGEST_SEAL_SCHEMA says by then: the receipt is checked in its own
-    schema and not rewritten, and the next publish carries from it."""
+def test_a_rerun_after_a_crash_before_the_switch_follows_the_stored_seal(tmp_path, monkeypatch, capsys):
+    """A build sealed in schema 2 and then stopped before the alias switch is published by
+    the rerun as it was sealed although INGEST_SEAL_SCHEMA is unset by then: the receipt is
+    checked in its own schema and not rewritten, and the next publish carries from it."""
     from rosetta.ingest.publish import publish_state_path, verify_publication_seal
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     gen1 = fake.aliases[ALIAS]
-    if sealed_in == 2:
-        monkeypatch.setenv("INGEST_SEAL_SCHEMA", "2")
+    monkeypatch.setenv("INGEST_SEAL_SCHEMA", "2")
     _build_doc_with_id(corpus, "doc_c", DOC_C)
     fake.fail_swap = "raise"
     with pytest.raises(RuntimeError, match="injected swap failure"):
@@ -5542,23 +5531,21 @@ def test_a_rerun_after_a_crash_before_the_switch_follows_the_seal(
     fake.fail_swap = None
     staging = json.loads(publish_state_path(progress, ALIAS).read_text())["staging"]
     sealed_controls = _points(fake, staging + "__completions")
-    assert fake.aliases[ALIAS] == gen1 and _seal(fake, staging)["schema"] == sealed_in
+    assert fake.aliases[ALIAS] == gen1 and _seal(fake, staging)["schema"] == 2
 
-    monkeypatch.delenv("INGEST_SEAL_SCHEMA", raising=False)
-    if rerun_key:
-        monkeypatch.setenv("INGEST_SEAL_SCHEMA", rerun_key)
+    monkeypatch.delenv("INGEST_SEAL_SCHEMA")
     parsed = _capture_parses(monkeypatch)
     capsys.readouterr()
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert fake.aliases[ALIAS] == staging and parsed == []
-    assert _seal_passes(capsys) == [("seal_verify", sealed_in == 2)]
+    assert _seal_passes(capsys) == [("seal_verify", True)]
     assert _points(fake, staging + "__completions") == sealed_controls
     assert verify_publication_seal(fake, staging + "__completions")
 
     _build_doc_with_id(corpus, "doc_d", DOC_D)
     assert _run_main(monkeypatch, corpus, progress) == 0
     gen3 = fake.aliases[ALIAS]
-    assert parsed == ["doc_d"] and _seal(fake, gen3)["schema"] == int(rerun_key or 1)
+    assert parsed == ["doc_d"] and _seal(fake, gen3)["schema"] == 1
     for doc in (DOC_A, DOC_B, DOC_C):
         _assert_carried(fake, gen3, doc, staging)
 

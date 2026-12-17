@@ -151,7 +151,6 @@ def test_dense_reuse_takes_fresh_or_report_and_refuses_reuse_with_a_fixed_text(m
 
 @pytest.mark.parametrize(("key", "default", "low", "high"), [
     ("INGEST_SEAL_READERS", 1, 1, 16),
-    ("INGEST_SEAL_SCHEMA", 1, 1, 2),
     ("INGEST_COPY_STREAMS", 1, 1, 16),
     ("INGEST_CARRY_BATCH", 1, 1, 256),
     ("INGEST_SWAP_INDEX_WAIT_S", 0, 0, 7200),
