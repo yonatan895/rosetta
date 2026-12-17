@@ -556,18 +556,18 @@ def _output_cap(settings: Settings, complexity: str, prepared: PreparedPrompt) -
     bound, else none: a smaller cap would cut answers (the bound overstates ~4x).
     LLM_ANSWER_OUTPUT_CEILING set raises the full cap to the room the prompt leaves (the
     verified count, else the byte upper bound), up to the ceiling; never below the full cap,
-    and never where the byte bound leaves less than it."""
+    never where the byte bound leaves less than it, and never on a prompt carrying images."""
     thinking = (
         settings.llm_thinking_reserve_tokens_complex
         if complexity == "complex"
         else settings.llm_thinking_reserve_tokens_simple
     )
     full = settings.llm_reserved_output_tokens + thinking
-    ceiling = settings.llm_answer_output_ceiling
+    # An image is priced by its reserve, not counted, so the room it leaves is unknown.
+    ceiling = 0 if image_count(prepared.messages) else settings.llm_answer_output_ceiling
     if prepared.budget_verified:
         if not ceiling or prepared.prompt_tokens is None:
             return full
-        # The verified count already holds the image reserve (the prompt build's counted()).
         room = settings.llm_max_model_len - prepared.prompt_tokens - settings.llm_token_safety_margin
         return max(full, min(ceiling, room))
     if prepared.prompt_tokens is None:

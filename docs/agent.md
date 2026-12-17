@@ -1120,7 +1120,8 @@ answers gate a run only with the key on ([eval](eval.md#tool-research-qualificat
   ([model request arguments and output cap](#model-request-arguments)).
   With `LLM_ANSWER_OUTPUT_CEILING` set, the cap may rise above that sum to the
   room the counted prompt leaves, while packing still holds out only the reserves
-  ([output ceiling](#answer-output-ceiling)).
+  ([output ceiling](#answer-output-ceiling)); a turn carrying images keeps that sum,
+  because an image's cost is a reserve, not a count.
   Neither guarantees completion; `finish_reason=length` still produces
   `generation_incomplete`.
 - `splunk_context` truncates at 4000 chars with a suffix before packing, so
@@ -1619,7 +1620,7 @@ readers:
 | `llm_reasoning_effort_simple` / `_complex` / `llm_temperature` | medium / medium / 0.2 | answer path |
 | `llm_reasoning_efforts` | `low,medium,xhigh` | served template's effort domain (Qwen3.8): the efforts `/v1/chat*` accepts; both efforts above must be members |
 | `llm_max_model_len` / `llm_reserved_output_tokens` / `llm_thinking_reserve_tokens_complex` / `llm_token_safety_margin` / `llm_max_chunk_tokens_narrative` / `llm_tokenize_timeout_s` | 262144 (512..1048576) / 2560 (128..65536) / 8192 (0..65536) / 128 (0..1024) / 1200 (50..2048) / 5.0 (up to 60) | tokenizer-path budgeting. `llm_max_model_len` must not exceed the served `--max-model-len`. With a server-verified prompt count the reserved output plus the path's thinking reserve is sent as `max_tokens` (prompt + cap stays inside the window minus the margin), so a runaway xhigh generation ends as `finish_reason: length` → `generation_incomplete`; an estimator-only prompt gets the same full cap only when its byte upper bound plus that cap fits, otherwise it runs uncapped (never a smaller cap) |
-| `llm_answer_output_ceiling` | 0 (unset; operator key 1..1048576) | the final answer call's highest `max_tokens`: unset, the cap is the reserved output plus the path's thinking reserve; set, the cap rises to the room the counted prompt leaves, up to this value, never below that sum ([output ceiling](#answer-output-ceiling)). Operator key `LLM_ANSWER_OUTPUT_CEILING`, a measured [site tunable](deploy.md#site-tunables) of the agent |
+| `llm_answer_output_ceiling` | 0 (unset; operator key 1..131072) | raises the final answer call's `max_tokens`: unset, the cap is the reserved output plus the path's thinking reserve; set, the cap rises to the room the counted prompt leaves, up to this value, never below that sum, except that a turn carrying images keeps that sum and a large prompt whose count could not be verified is still sent with no cap, as before ([output ceiling](#answer-output-ceiling)). Operator key `LLM_ANSWER_OUTPUT_CEILING`, a measured [site tunable](deploy.md#site-tunables) of the agent |
 | `llm_length_retry_enabled` | `false` | [length recovery](#length-recovery): one more call for a final answer cut by the length limit before any of it was shown (lowest offered effort) and for a planning reply cut by it (twice its cap, at most 32768); a second cut planning reply ends the loop as `plan_length`. Operator key `LLM_LENGTH_RETRY_ENABLED`, a measured [site tunable](deploy.md#site-tunables) of the agent |
 | `answer_cut_off_line_enabled` | `true` | [length recovery](#length-recovery): the fixed line after the shown text of an answer that ended on the length limit. Operator key `ANSWER_CUT_OFF_LINE_ENABLED`, an operational [site tunable](deploy.md#site-tunables) of the agent |
 | `llm_token_count_source` | `auto` | [token count sources](#token-count-sources): `tokenize` (`/tokenize`, else the estimator), `completion_usage` (a 1-token completion's `usage.prompt_tokens`), `auto` (per count: `/tokenize` until pinned as not served, then completion usage until pinned, else the estimator; a startup check names the source), `estimate` (never ask the server) |
@@ -1672,7 +1673,7 @@ nothing or needs its own decision.
 | --- | --- | --- | --- |
 | `llm_max_model_len` | 262144 | 512..1048576 (..262144) | the served window: never above the served `--max-model-len`; 1,048,576 is the largest window a served model offers |
 | `llm_reserved_output_tokens` / `llm_thinking_reserve_tokens_simple` / `_complex` | 2560 / 8192 / 8192 | 128..65536 / 0..65536 / 0..65536 (..16384 each) | the window (each reserve comes out of the prompt budget) and the gateway's load (their sum is the request's `max_tokens`) |
-| `llm_answer_output_ceiling` | 0 (unset) | 0..1048576, operator key 1..1048576 (new on 2026-12-17) | the window (the cap never passes the room the counted prompt leaves) and the answer call's time: see [output ceiling](#answer-output-ceiling) |
+| `llm_answer_output_ceiling` | 0 (unset) | 0..131072, operator key 1..131072 (new on 2026-12-17) | the window (the cap never passes the room the counted prompt leaves; 131072 is the largest `max_tokens` the two reserves can already send), the gateway's load (it is the request's `max_tokens`) and the answer call's time: see [output ceiling](#answer-output-ceiling) |
 | `llm_token_safety_margin` | 128 | 0..1024, not raised | a count's error, which does not grow with the window |
 | `prompt_max_context_chars` / `_complex` | 32000 / 32000 | 1000..2000000 (..50000) | memory of the estimator path: about half of what a 1,048,576-token window holds at 4 characters a token. No operator key: only the no-tokenizer fallback reads it |
 | `prompt_max_chunk_chars` / `_complex`, `llm_max_chunk_tokens_narrative`, `research_plan_excerpt_chars` | 4000 / 4000, 1200, 2000 | 500..10000 / 300..5000, 50..2048, 100..4000, not raised | nothing: a stored chunk is at most about 4,000 characters and 1,150 tokens (a 3,500-character section plus a prefix of at most 500), so a higher cap changes no excerpt |
@@ -2741,20 +2742,21 @@ tokenizer share; a later named profile can carry its own instance.
   text. Serve `/tokenize`, or select the completion-usage count
   (`LLM_TOKEN_COUNT_SOURCE`), to get the full cap on long prompts.
 - <a id="answer-output-ceiling"></a>**Output ceiling** (`LLM_ANSWER_OUTPUT_CEILING`,
-  a measured [site tunable](deploy.md#site-tunables) of the agent, 1..1048576,
-  unset by default). Reasoning shares the answer call's cap, so at a medium or
+  a measured [site tunable](deploy.md#site-tunables) of the agent, 1..131072,
+  unset by default; the top is the largest `max_tokens` the two reserves can
+  already send). Reasoning shares the answer call's cap, so at a medium or
   higher effort a long reasoning trace can spend the cap and leave a short or
   empty visible answer (`finish_reason: length`). Unset, nothing above changes
   and every request is byte-identical. Set to N, the two reserves stay the
   minimum held out of the prompt budget (packing, trimming and every window share
   are unchanged), and the cap sent is the full cap raised to the room the prompt
   leaves, up to N (`answer_core._output_cap`):
+  - a turn carrying images: the cap of the key unset, whatever the count. An
+    image is priced by `LLM_IMAGE_TOKEN_RESERVE`, a reserve, not a count, so the
+    room the prompt leaves is not known there.
   - server-verified count: `max(full, min(N, window − counted prompt − margin))`.
-    The count already holds the image reserve of a pasted image, which is an
-    estimate, not a count: on an image turn a cap that fills the room leaves only
-    the margin as slack.
   - estimator-only count whose byte upper bound leaves at least the full cap:
-    `max(full, min(N, window − upper bound − image tokens − margin))`.
+    `max(full, min(N, window − upper bound − margin))`.
   - estimator-only count whose byte upper bound leaves less than the full cap:
     no cap, exactly as with the key unset. Neither cap that could be sent there is
     safe: a smaller one cuts answers the uncapped call completes (the gate case
@@ -2765,6 +2767,10 @@ tokenizer share; a later named profile can carry its own instance.
   - no tokenizer: no cap, as before.
   A value at or below the reserves' sum changes nothing. The cap never goes below
   today's and never past the window by the count or bound that priced it.
+  A site that sets it keeps two preconditions: `LLM_MAX_MODEL_LEN` must not
+  exceed the window the endpoint serves, and N must not exceed the endpoint's own
+  output limit; otherwise the endpoint refuses the request and the answer fails
+  (`502 upstream_error`).
   **Time, not only tokens.** A larger cap lets a runaway generation run longer
   before it ends as `finish_reason: length`. The answer call's wait is bounded
   elsewhere: a buffered call (JSON `/v1/answer`, the non-streaming paths) by
