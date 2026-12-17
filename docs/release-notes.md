@@ -1513,3 +1513,25 @@ as proposed). The tool qualification gains three follow-up rows; two gate a run 
 key on, and the third is always reported ([eval](eval.md#tool-research-qualification)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-17 Every ingest run logs the wall time of each stage
+
+The ingest Job log now shows where a run spends its time. As each stage completes the run
+logs one `{"action":"stage",...}` line (its name, wall seconds and counts such as documents,
+points and embedding requests), and when the run ends it logs one `{"action":"stages",...}`
+summary listing the stages in order with their seconds, the run's total and the seconds no
+stage covered. A run that fails still logs its summary, at WARNING, naming the stage it failed
+in by name only. The document stage also gives the seconds parse workers and upsert streams
+spent on parsing, contextual prefixes, dense and sparse embedding, writes, verification and
+completion markers. The lines are always on and need no key; they add up to about twenty lines to a
+run's log and change nothing the run reads, writes, embeds or publishes, and no existing line
+changes. To read them after a run:
+
+```sh
+oc -n "$NAMESPACE" logs job/ingest | grep -E '"action":"stages?"'
+```
+
+The stages, what slows each and the keys that affect it are in
+[ingest](ingest.md#stage-timing).
+
+Nothing is removed from the extension surface.

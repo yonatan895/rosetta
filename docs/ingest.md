@@ -2265,10 +2265,80 @@ thread pool.
   up to 4 KiB (PIPE_BUF) whole, and worker lines are short JSON objects of ids,
   counts and timings, far below that.
 
+<a id="stage-timing"></a>
+### Stage timing
+
+Every run (publish, full ingest, rerun of a serving generation, dry run) logs one
+line per stage as the stage completes and one summary when the run ends, also when it
+raises or exits `1`. It is always on and has no key; nothing it does reads, writes or
+calls anything the run would not (`ingest/stage_timing.py`). Lines carry names,
+counts and seconds only, never document text, exception text or keys. Seconds are
+monotonic wall seconds rounded to the millisecond.
+
+- **Stage line:** `{"action":"stage","stage":<name>,"seconds":<wall>,...}` with the
+  stage's counts; `collection` names the collection it worked on. A stage an exception
+  left logs `"failed":true` at WARNING. A stage appears only when the run reaches it.
+- **Summary:** `{"action":"stages","result":"ok"|"failed","total_seconds":...,
+  "unattributed_seconds":...,"stages":[{"stage":...,"seconds":...},...]}`, stages in
+  run order, at WARNING when `result` is `failed`: the run raised, or exits non-zero
+  (failed documents: the `done` line counts them). `failed_stage` names the stage the
+  run's exception left, by name only; it is absent when the exception came between
+  stages or the run failed on documents. `unattributed_seconds` is the total less the
+  stages: the work between them (control reads, lock and sidecar writes, alias
+  re-reads). The stages are flat, so their seconds and the unattributed rest add up to
+  `total_seconds`; rank the stages by `seconds` to find where a run spends its time.
+- **Inside the document stage:** `seconds` is the stage's wall time. `worker_seconds`
+  sums, over every document, the time parse worker processes spent per step, and
+  `stream_seconds` the time the upsert streams (threads) spent; both are sums over
+  concurrent workers, so either can exceed `seconds`. A `worker_seconds` total near
+  `workers × seconds` means the parse workers were busy all along; a `stream_seconds`
+  total near `upsert_streams × seconds` means the writes were. Counts: `documents`
+  (queued), `pages`, `chunks` (points written), `dense_requests` (POSTs to the
+  embedding endpoint; 0 with hash embeddings), `workers`, `upsert_streams`.
+  - `worker_seconds`: `parse` (private copy, parse, chunking and bounds), `context`
+    (contextual prefixes, only with `CONTEXTUAL_EMBED_ENABLED`), `dense` (waiting for
+    dense vectors: the endpoint's answers, or hash compute), `sparse` (local BM25,
+    including its model load once per worker). A document that failed counts the steps
+    it finished.
+  - `stream_seconds`: `lock_wait` (revision lock), `check` (completion check),
+    `delete` (old markers and points), `upsert` (point writes), `verify` (read-back of
+    the written points), `marker` (completion marker write).
+- **Other parts:** `plan` has `verify_seconds` when it verifies skips and carries in
+  one payload pass; `copy` has `mode`, `copied` (points per collection copied) and
+  `readback_seconds` (the id-set check); `carry_seal` has `carry`; `carry_seal`,
+  `seal` and `seal_verify` have `points` (data points read with vectors); `verify`
+  has `reused` (the migration's payload pass was reused).
+
+| Stage | What it does | What makes it slow | Key that affects it |
+|---|---|---|---|
+| `scan` | Walks and hashes the corpus (publish; a dry run scans inside `plan`) | Corpus bytes, corpus volume read speed | — |
+| `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
+| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `QDRANT_INGEST_TIMEOUT_S` |
+| `carry_seal` | Decides whether the build carries: for an unforced build over a copied staging, reads every staging point with vectors and compares it with live's seal | Points × vector size | `INGEST_SEAL_READERS` |
+| `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
+| `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |
+| `carry_markers` | A staging marker per carried document, then its older markers deleted | Carried documents × control writes | — |
+| `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `EMBED_TIMEOUT_S`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE` |
+| `migration` | A new representation contract: proves every point belongs to a verified document, then commits | Points (payload, no vectors) | — |
+| `retire` | Applies approved removals | Points removed | `INGEST_RETIRE_DOCS` |
+| `gates` | Distribution and placement checks (cluster state, no point data) | Peers asked | — |
+| `verify` | Payload pass (or the migration's, reused) and every walked document verified | Points (payload, no vectors) | — |
+| `catalog` | Builds, writes and reads back the source catalog | Documents | — |
+| `seal` | Captures the content seal (every data and control point with vectors), writes the receipt | Points × vector size | `INGEST_SEAL_READERS` |
+| `seal_verify` | Recomputes a seal and checks the catalog (a rerun of the serving generation, a resumed sealed build) | Points × vector size | `INGEST_SEAL_READERS` |
+| `index_wait` | Waits for the new collection to report green before the switch | The server's index build | `INGEST_SWAP_INDEX_WAIT_S` |
+| `snapshot` | Server-side safety snapshot of the old live generation | Its size on disk | — |
+| `swap` | The one atomic alias call | Nothing | — |
+
+Not timed apart: the pages inside a fanned-out pass (its own `copy` or `seal_read`
+line and its stage give the wall time), the dense reuse report's lookups, and the server's
+index build after the switch, which is outside the run. To read a run's split:
+`oc -n "$NAMESPACE" logs job/ingest | grep -E '"action":"stages?"'`.
+
 Contract tests: `tests/test_run_ingest.py` (`main`, `resolve_workers`,
 `_DocLocks`, `_parse_one`), `tests/test_ingest_robustness.py`,
 `tests/test_ingest_completion.py` (failure boundaries),
-`tests/test_ingest_publish.py` (alias publication),
+`tests/test_ingest_publish.py` (alias publication, stage timing),
 `tests/test_ingest_identity.py` (dedup/collision planning gate),
 `tests/test_ingest_revisions.py` (revision coexistence/refresh/migration),
 `testing.md` pickle round-trip.
