@@ -488,6 +488,14 @@ TUNABLES: tuple[Tunable, ...] = (
             "verified by its exact point id set; the Qdrant server sees up to this many writes at "
             "once (docs/ingest.md#page-workers).",
             minimum=1, maximum=16),
+    # Carried documents' markers per request (docs/ingest.md#carry-batch).
+    Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
+            "Carried documents whose completion markers an incremental publish writes in one "
+            "request, then reads and sweeps in one read and one delete; 1 writes and sweeps them "
+            "one document at a time, as before. Fewer go in one request when its estimated size "
+            "reaches the copy request budget. The markers, the published generation and its seal "
+            "are the same at every value (docs/ingest.md#carry-batch).",
+            minimum=1, maximum=256),
     # A bounded wait for index building before the alias switch (docs/ingest.md#swap-index-wait).
     Tunable("INGEST_SWAP_INDEX_WAIT_S", "int", 0, ("ingest",), "operational",
             "Seconds a publish run may wait, just before the alias switch, for the new data "
