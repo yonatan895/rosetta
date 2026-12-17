@@ -796,15 +796,12 @@ def resolve_publish_staging(
 
 
 def ensure_staging(
-    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None,
-    *, finish_copy: bool = False,
+    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None
 ) -> str:
     """Prepare staging; returns sealed | reused | repaired | cloned | fresh. Reuse is safe
     because converge re-verifies every document; a staging missing its manifest gets live's
-    control records again when live carries one ("repaired"), and with `finish_copy` (the
-    caller's word that an earlier unforced attempt of this recorded build left it) its data
-    copy is first finished in place when nothing shows an ingest write
-    (_finish_interrupted_copy). Live is never modified."""
+    control records again when live carries one ("repaired"; finish_interrupted_copy, run
+    before this, may first have completed its data). Live is never modified."""
     from rosetta.ingest.qdrant_io import clone_collection
     from rosetta.ingest.representation import read_manifest
 
@@ -817,8 +814,6 @@ def ensure_staging(
         if read_manifest(client, staging_completions) is not None:
             return "reused"
         if live is not None and read_manifest(client, completion_collection_for(live)) is not None:
-            if finish_copy:
-                _finish_interrupted_copy(client, settings, staging_settings, live)
             _transfer_staging_metadata(client, settings, staging_settings, live)
             return "repaired"
         return "reused"
@@ -850,22 +845,31 @@ def _ingest_wrote_into(client: QdrantReader, staging: str, staging_completions: 
             return False
 
 
-def _finish_interrupted_copy(
-    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str
+def finish_interrupted_copy(
+    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None
 ) -> None:
-    """Finish in place the data copy an interrupted attempt of this build left in staging, so
-    the carry guard can find live's sealed content there. Only for a copy that is provably a
-    part of live's: no sign of an ingest write in its control collection and every staging
-    point id one of live's. Anything else, and any error, leaves staging as found and the run
-    goes on as before (the carry guard then refuses and every document is re-embedded); it
-    never raises and never creates or deletes a collection."""
+    """Before `ensure_staging` on a rerun of a recorded unforced build (the caller's word):
+    finish in place the data copy an interrupted attempt left in staging, so the carry guard
+    can find live's sealed content there. Acts only on the staging `ensure_staging` would then
+    repair (it exists, holds no build binding and no manifest of its own, and live has one)
+    and only when that staging is provably part of a copy of live: no sign of an ingest write
+    in its control collection and every staging point id one of live's. Anything else, and any
+    error, leaves staging as found and the run goes on as before (the carry guard then refuses
+    and every document is re-embedded); it never raises and never creates or deletes a
+    collection."""
     from rosetta.ingest.qdrant_io import _point_ids, finish_copy
+    from rosetta.ingest.representation import read_manifest
 
     staging = staging_settings.qdrant_collection
     staging_completions = completion_collection_name(staging_settings)
     page_size = staging_settings.ingest_scan_page_size
     result, reason = "kept", None
     try:
+        if (live is None or not client.collection_exists(staging)
+                or read_build_binding(client, staging_completions) is not None
+                or read_manifest(client, staging_completions) is not None
+                or read_manifest(client, completion_collection_for(live)) is None):
+            return  # not the staging ensure_staging repairs: nothing to finish, nothing logged
         if _ingest_wrote_into(client, staging, staging_completions, page_size):
             reason = "ingest_write"
         elif not _point_ids(client, staging_settings, staging) <= _point_ids(client, staging_settings, live):

@@ -1885,8 +1885,8 @@ thread pool.
   in its own form: before the switch the run logs `action: dense_quantization` with
   `candidate`, its form and the selected one (a held candidate always logs it), and the next
   run builds the selected form by clone and carry, a third generation.
-- <a id="interrupted-copy"></a>**A rerun after an interrupted copy** (`ensure_staging`,
-  `_finish_interrupted_copy`, `qdrant_io.finish_copy`; site tunable
+- <a id="interrupted-copy"></a>**A rerun after an interrupted copy** (`finish_interrupted_copy`
+  before `ensure_staging`, `qdrant_io.finish_copy`; site tunable
   `INGEST_FINISH_INTERRUPTED_COPY` of the ingest Job, default `true`). A build cloned from
   live copies live's data into the staging (`clone_collection`), then live's control
   records (`_transfer_staging_metadata`), and only then writes. A run that dies during the

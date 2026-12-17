@@ -147,6 +147,7 @@ from rosetta.ingest.publish import (
     corpus_fingerprint,
     delete_publication_metadata,
     ensure_staging,
+    finish_interrupted_copy,
     forced_record_names,
     forced_request_published,
     generation_fingerprint,
@@ -3076,10 +3077,11 @@ def _build_and_cut_over(
     )
     if resumed:
         log.info(json.dumps({"action": "publish_resume", "alias": alias, "staging": staging}))
-    # Only an unforced build's own recorded copy is finished in place: a forced build never
-    # carries, and its staging may hold re-embedded points under live's ids.
-    mode = ensure_staging(client, settings, staging_settings, live,
-                          finish_copy=settings.ingest_finish_interrupted_copy and resumed and not forced)
+    if settings.ingest_finish_interrupted_copy and resumed and not forced:
+        # Only an unforced build's own recorded copy is finished in place: a forced build never
+        # carries, and its staging may hold re-embedded points under live's ids.
+        finish_interrupted_copy(client, settings, staging_settings, live)
+    mode = ensure_staging(client, settings, staging_settings, live)
     if sealed != (mode == "sealed"):
         raise RuntimeError("candidate build state changed during preparation; refusing mutation")
     verified_state: dict[str, Any] = {}
