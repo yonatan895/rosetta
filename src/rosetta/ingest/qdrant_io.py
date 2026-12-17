@@ -511,35 +511,7 @@ def _fanned_copy(
     return want, written
 
 
-def clone_collection(
-    client: QdrantPoints,
-    settings: Settings,
-    src: str,
-    dst: str,
-    *,
-    quantization: DenseQuantization = DEFAULT_DENSE_QUANTIZATION,
-    streams: int = 1,
-) -> None:
-    """Copy src -> dst (dst must not exist) via scroll/upsert, covering every shard, in
-    byte-bounded requests (a page of 4096-dim points can exceed the server request limit);
-    raises unless dst then holds exactly src's point ids. dst is created with
-    `quantization`, whatever src's form; the stored float32 vectors copy unchanged.
-    `streams` over 1 copies the pages in that many processes (docs/ingest.md#page-workers)."""
-    if client.collection_exists(dst):
-        raise RuntimeError(f"copy target {dst!r} already exists — refusing to copy into it.")
-    info = client.get_collection(src)
-    vectors = info.config.params.vectors
-    dense = vectors.get("dense") if isinstance(vectors, dict) else None
-    if dense is None:
-        raise RuntimeError(f"copy source {src!r} has no named dense vector — refusing to copy it.")
-    vectors_config, sparse_vectors_config = collection_vector_configs(dense.size, quantization)
-    client.create_collection(
-        dst,
-        vectors_config=vectors_config,
-        sparse_vectors_config=sparse_vectors_config,
-        on_disk_payload=True,
-        **settings.collection_distribution_kwargs(),
-    )
+def _create_payload_indexes(client: QdrantPoints, info: Any, dst: str) -> None:
     for field, index in sorted((getattr(info, "payload_schema", None) or {}).items()):
         # A full-text index keeps its tokenizer and phrase setting; any other index is
         # recreated from its type, as before.
@@ -549,6 +521,16 @@ def clone_collection(
             else index.data_type
         )
         client.create_payload_index(dst, field_name=field, field_schema=schema)
+
+
+def _copy_points(
+    client: QdrantPoints, settings: Settings, src: str, dst: str, streams: int
+) -> tuple[set[str], int, PageWorkers, float]:
+    """Upsert every src point into dst; returns (src ids, points written by workers, the
+    workers, start time). Ids are kept, so a repeated copy rewrites the same points. Adds the
+    summed seconds and count of its reads of src and its writes to dst to the open stage
+    (docs/ingest.md#stage-timing); with streams over 1 they overlap, so their sum can exceed
+    the stage's wall time."""
     offset: int | str | UUID | None = None
     want: set[str] = set()
     # wait=False pipelining only on an explicit 1/1/1 policy: errors of wait=False batches go
@@ -562,8 +544,6 @@ def clone_collection(
     started = time.monotonic()
     workers = PageWorkers(settings, streams)
     written = 0
-    # Summed seconds and count of the reads of src and the writes to dst (docs/ingest.md#stage-timing);
-    # with streams over 1 they overlap, so their sum can exceed the stage's wall time.
     calls = stage_timing.StepClock()
     if streams > 1:
         want, written = _fanned_copy(client, settings, src, dst, workers, calls)
@@ -620,10 +600,50 @@ def clone_collection(
         read_requests=calls.counts.get("read_requests", 0),
         write_requests=calls.counts.get("write_requests", 0),
     )
+    return want, written, workers, started
+
+
+def _read_back(client: QdrantPoints, settings: Settings, dst: str, want: set[str]) -> set[str]:
+    """dst's point ids after a copy, timed as the open stage's readback_seconds; counts the
+    points copied (the staging copy and its control copy count apart: points, control_points)."""
     with stage_timing.timed("readback_seconds"):
         got = _point_ids(client, settings, dst)
-    # The staging copy and its control copy count apart: points, control_points.
     stage_timing.count(**{"control_points" if dst.endswith("__completions") else "points": len(want)})
+    return got
+
+
+def clone_collection(
+    client: QdrantPoints,
+    settings: Settings,
+    src: str,
+    dst: str,
+    *,
+    quantization: DenseQuantization = DEFAULT_DENSE_QUANTIZATION,
+    streams: int = 1,
+) -> None:
+    """Copy src -> dst (dst must not exist) via scroll/upsert, covering every shard, in
+    byte-bounded requests (a page of 4096-dim points can exceed the server request limit);
+    raises unless dst then holds exactly src's point ids. dst is created with
+    `quantization`, whatever src's form; the stored float32 vectors copy unchanged.
+    `streams` over 1 copies the pages in that many processes (docs/ingest.md#page-workers)."""
+    if client.collection_exists(dst):
+        raise RuntimeError(f"copy target {dst!r} already exists — refusing to copy into it.")
+    info = client.get_collection(src)
+    vectors = info.config.params.vectors
+    dense = vectors.get("dense") if isinstance(vectors, dict) else None
+    if dense is None:
+        raise RuntimeError(f"copy source {src!r} has no named dense vector — refusing to copy it.")
+    vectors_config, sparse_vectors_config = collection_vector_configs(dense.size, quantization)
+    client.create_collection(
+        dst,
+        vectors_config=vectors_config,
+        sparse_vectors_config=sparse_vectors_config,
+        on_disk_payload=True,
+        **settings.collection_distribution_kwargs(),
+    )
+    _create_payload_indexes(client, info, dst)
+    want, written, workers, started = _copy_points(client, settings, src, dst, streams)
+    got = _read_back(client, settings, dst, want)
     if got != want:
         raise RuntimeError(
             f"copy {src!r} -> {dst!r} unverified: {len(got)} of {len(want)} point ids match "
@@ -632,6 +652,20 @@ def clone_collection(
     if streams > 1:
         log_pass("copy", dst, workers, written, started)
 
+
+def finish_copy(
+    client: QdrantPoints, settings: Settings, src: str, dst: str, *, streams: int = 1
+) -> bool:
+    """Complete, in place, a `clone_collection` of src into dst that stopped part way: add
+    src's payload indexes (one dst already has stays as it is), then upsert every src point
+    again (same ids, so a point the stopped copy wrote is rewritten with the same content).
+    True when dst then holds exactly src's point ids. Never creates or deletes a collection
+    and never raises for a mismatch: the caller's carry guard decides what dst is worth."""
+    _create_payload_indexes(client, client.get_collection(src), dst)
+    want, written, workers, started = _copy_points(client, settings, src, dst, streams)
+    if streams > 1:
+        log_pass("copy", dst, workers, written, started)
+    return _read_back(client, settings, dst, want) == want
 
 def swap_alias_to(
     client: QdrantPoints, settings: Settings, new_physical: str, old_physical: str | None,

@@ -480,6 +480,12 @@ TUNABLES: tuple[Tunable, ...] = (
             "verified by its exact point id set; the Qdrant server sees up to this many writes at "
             "once (docs/ingest.md#page-workers).",
             minimum=1, maximum=16),
+    # A rerun after an interrupted staging copy (docs/ingest.md#interrupted-copy).
+    Tunable("INGEST_FINISH_INTERRUPTED_COPY", "bool", True, ("ingest",), "operational",
+            "A publish run that resumes its own recorded build and finds the staging data copy an "
+            "interrupted attempt left part way finishes that copy from the live generation, so "
+            "the build still carries every unchanged document; false leaves the copy as found and "
+            "the run re-embeds every document, as before (docs/ingest.md#interrupted-copy)."),
     # Carried documents' markers per request (docs/ingest.md#carry-batch).
     Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
             "Carried documents whose completion markers an incremental publish writes in one "

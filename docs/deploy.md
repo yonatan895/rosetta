@@ -1338,6 +1338,20 @@ cannot schedule on one node — proven).
   data collection reports green on every peer it reads, at most that long, then switches
   either way and logs `action: swap_index_wait` with `ready` true or false
   ([ingest](ingest.md#swap-index-wait)).
+- <a id="interrupted-copy"></a>A rerun after an interrupted copy (site tunable
+  `INGEST_FINISH_INTERRUPTED_COPY`, ingest Job, class operational, `true`/`false`, default
+  `true`). A publish run that died while it copied the serving generation into the new one
+  (the Job, or a copy stream) needs nothing by hand: run the ingest again, with the publish
+  state file left in place. The rerun finishes the copy, logs `action: interrupted_copy` with
+  `result: finished`, carries every unchanged document and embeds only new or changed ones.
+  When it cannot show the leftover is that unfinished copy (a forced build, a build write in
+  it, a point the serving generation does not hold, an error) it logs `result: kept` with a
+  `reason` and re-embeds every document, as before. Hands are still needed after a hand
+  re-point of the serving alias between the crash and the rerun (the run refuses with
+  `live target no longer matches the recorded build predecessor`): delete the unfinished
+  generation, its `__completions` control collection and the publish state file on
+  `ingest-work` together, then run again ([ingest](ingest.md#interrupted-copy)). `false`
+  restores the earlier behaviour; setting or unsetting it never starts a build.
 - The agent runs 3 replicas (production patch changes only replica
   count, env, and pull secrets — FastAPI needs no GPU). The ingest Job is
   one-shot with a 24h deadline: caller corpus PVC read-only plus an
@@ -5014,9 +5028,8 @@ type only); a server that scans instead answers more slowly, and past
 `RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (2000 by default) the search is again the ordinary one with
 that warning (expected from the client, proved by the sim lane, not observed on the dev
 host). A crash while a carried generation
-is being copied makes the next run re-embed every document, as for any clone; remove the
-partial generation, its control collection and the publish state file before the rerun
-and it carries instead ([ingest](ingest.md#dotted-name-phrase-index)). Turning a key off is
+is being copied is finished by the next ordinary run, which then carries; run it again
+([interrupted copy](#interrupted-copy)). Turning a key off is
 the rollback; the index stays and search does not read it while the agent key is off (its
 memory and build time on a production-size collection are not measured).
 
