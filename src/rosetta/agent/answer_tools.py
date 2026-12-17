@@ -118,10 +118,11 @@ def _gitlab_numbered(observation: Observation, number: int) -> Observation:
 class Source:
     """What the loop needs of one source to make one of its reads, looked up by the source's name
     in `SOURCES`: `lane` (a `read` returns an observation, a `search` ordinary retrieval hits),
-    `most` calls of one turn (the constant ceiling, lowered by its Setting), how many may be
-    `in_flight` at once, one read's own `timeout_s`, the observation of a read the answer reserve
-    `cut_short`, and `numbered`, which gives an observation its number among the turn's reads
-    of the source where the source's lines state one."""
+    `most` calls of one turn (the constant ceiling, lowered by its Setting), how many of the
+    steps' further reads may be `in_flight` at once, one read's own `timeout_s`, the
+    observation of a read the answer reserve `cut_short`, and `numbered`, which gives an
+    observation its number among the turn's reads of the source where the source's lines state
+    one."""
 
     lane: Literal["read", "search"]
     most: Callable[[Settings], int]

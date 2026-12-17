@@ -255,7 +255,8 @@ splunk_offers: tuple[SplunkOffer, ...] = ()
 # schemas the gateway lists for it, fixed in lifespan; None while no GitLab tool is listed.
 gitlab_gateway: GitLabGateway | None = None
 gitlab_schemas: dict | None = None
-# The loop's reads in flight, per source, shared by every tool-research turn of this process
+# The further reads of the loop's steps in flight (every read of a step after its first), per
+# source, shared by every tool-research turn of this process
 # (ADR-0017, the proposed amendment of 2026-12-17): made in lifespan, used only above one read
 # per step.
 tool_reads_in_flight: InFlight | None = None

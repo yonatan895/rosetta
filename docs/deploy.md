@@ -3597,8 +3597,8 @@ deploy, every prompt and every call are unchanged.
   bridge may still hold that FTP session until the bridge's own timeout, so leave headroom under
   the FTP server's limit. They are read at start
   and used only with the first key above 1. What the defaults rest on: a z/OS read is one FTP
-  session of the bridge's user, so keep that key, with the turns expected at once, under the
-  site FTP server's sessions for one user; the Splunk gateway holds the agent to 3 searches in
+  session of the bridge's user, so keep that key times the agent pods, plus the turns expected
+  at once, under the site FTP server's sessions for one user; the Splunk gateway holds the agent to 3 searches in
   flight and the GitLab gateway to 4 calls, and a call over a gateway's limit comes back as a
   `busy` observation that counts and is not retried, so keep each key at or under its gateway's
   limit divided by the agent pods (1 at the chart's default of 3 pods).
