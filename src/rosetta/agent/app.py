@@ -53,7 +53,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 from starlette.routing import BaseRoute
 
-from rosetta.agent import state_of_play, where_used
+from rosetta.agent import state_of_play, turn_record, where_used
 from rosetta.agent.admission import (
     AdmissionController,
     AdmissionRejected,
@@ -301,6 +301,9 @@ class _RequestSpan:
         # (`answer_begins`): until it has, a client that leaves is recorded as one that left
         # before the headers.
         self.before_answer = False
+        # How the request ended, for the turn record when no RED outcome names it (an error
+        # handler records after the span has ended).
+        self.outcome: str | None = None
 
     def remaining(self) -> float | None:
         """Seconds left of the total request deadline (None = no deadline;
@@ -334,6 +337,12 @@ class _RequestSpan:
                     if held:
                         record_admission(self.endpoint, delta=-1)
             finally:
+                if self.endpoint in ("answer", "chat"):
+                    turn_record.finish(
+                        getattr(self.request.state, "turn_record", None), self.span,
+                        outcome=getattr(self.request.state, "turn_outcome", None)
+                        or self.outcome or "unknown",
+                    )
                 self.span.end()
 
     def answer_begins(self) -> None:
@@ -557,9 +566,11 @@ def _request_span(request, span, endpoint, started):
         try:
             yield owner
         except asyncio.CancelledError, GeneratorExit:
+            owner.outcome = "client_disconnect"
             owner.abort()
             raise
         except AppError as exc:
+            owner.outcome = exc.code
             if not getattr(request.state, "red_recorded", False):
                 if exc.status >= 500:
                     _span_error(span, exc)
@@ -570,6 +581,7 @@ def _request_span(request, span, endpoint, started):
                 )
             raise
         except Exception as exc:
+            owner.outcome = "unhandled"
             if not getattr(request.state, "red_recorded", False):
                 _span_error(span, exc)
                 event = json_log(request.state.request_id, "unhandled", error=error_type(exc))
@@ -1043,7 +1055,9 @@ async def _attach_zos_observation(
         say = on_step if target is not None else None
         if say is not None:
             say("read", "started")
-        with use_span(owner.span, end_on_exit=False):
+        with (use_span(owner.span, end_on_exit=False),
+              turn_record.tool_call("dataset_read", step=step, active=target is not None)
+              as recorded):
             # An ordinary turn makes the call exactly as before tool research existed.
             observe = observe_docs_question if step is None and timeout_s is None else partial(
                 observe_docs_question, step=step, timeout_s=timeout_s)
@@ -1058,6 +1072,8 @@ async def _attach_zos_observation(
                         observation = await reading
                 except TimeoutError:
                     observation = None if target is None else cut_short_read(target)
+            if observation is not None:
+                recorded.observed(observation)
         if say is not None:
             say("read", "done")
         if observation is not None:
@@ -1951,6 +1967,12 @@ class RequestIdentityMiddleware:
             state = scope.setdefault("state", {})
             state["request_id"] = uuid.uuid4().hex[:12]
             state["started"] = time.monotonic()
+            # The turn record (agent/turn_record.py), current for everything this request runs;
+            # a turn's owner writes it once, at its end (_RequestSpan.end).
+            with turn_record.bound(state["request_id"], state["started"]) as record:
+                state["turn_record"] = record
+                await self.app(scope, receive, send)
+            return
         await self.app(scope, receive, send)
 
 
@@ -2025,6 +2047,7 @@ def _record_endpoint(
     if getattr(request.state, "red_recorded", False):
         return
     request.state.red_recorded = True
+    request.state.turn_outcome = outcome
     record_request(
         endpoint,
         outcome,
@@ -3372,7 +3395,8 @@ async def _read_turn_images(
         context=trace.set_span_in_context(owner.span),
         attributes={"rag.image_count": len(images)},
     ):
-        await read_images(deps.llm.chat, turn, settings, deadline_left_s=left)
+        await read_images(turn_record.named("image_read", deps.llm.chat), turn, settings,
+                          deadline_left_s=left)
     owner.span.set_attributes(dict(span_attributes(turn)))
     log.info(json_log(request_id, "image_read", **turn.log_fields()))
     if turn.typed or turn.usable_reads:
@@ -3771,7 +3795,8 @@ async def _state_of_play_stream(
     parts: list[str] = []
     finish: str | None = None
     ttft_ms: int | None = None
-    events = core_deps().llm.stream(draft.messages, effort, temperature, cap)
+    events = turn_record.named_stream("state_of_play", core_deps().llm.stream)(
+        draft.messages, effort, temperature, cap)
     bounded = _deadline_iter(owner, events)
     try:
         async for item in bounded:

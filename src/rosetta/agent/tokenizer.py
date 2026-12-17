@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx2
 
+from rosetta.agent import turn_record
 from rosetta.config import bearer_auth_headers
 from rosetta.model_args import DEFAULT_MODEL_REQUEST_ARGS, ModelRequestArgs, chat_request_body
 from rosetta.ports import ChatMessage
@@ -194,6 +195,8 @@ class _RemoteCount:
     """
 
     _label = "remote token count"
+    # The output cap a count request sends (the turn record states it): none for /tokenize.
+    _count_cap: int | None = None
 
     def __init__(
         self,
@@ -247,6 +250,16 @@ class _RemoteCount:
                 # Claim the probe so concurrent counts don't each pay the timeout.
                 self._retry_at = now + self._retry_after_s
         headers = bearer_auth_headers(self._api_key)
+        # One prompt count in the turn record (agent/turn_record.py): seconds and outcome only.
+        with turn_record.prompt_count(cap=self._count_cap) as call:
+            return self._remote_call(url, payload, parse, headers, probing, over_window_check, call)
+
+    def _remote_call(
+        self, url: str, payload: dict[str, Any], parse: Callable[[Any], int | None],
+        headers: dict[str, str], probing: bool,
+        over_window_check: Callable[[Any], PromptWindowExceededError | None] | None,
+        call: turn_record.ModelCall | None,
+    ) -> int | None:
         try:
             if self._client is not None:
                 resp = self._client.post(url, json=payload, timeout=self._timeout_s, headers=headers)
@@ -257,6 +270,7 @@ class _RemoteCount:
                 count = parse(resp.json())
                 if count is not None:
                     self._recovered(url, probing)
+                    turn_record.counted(call, count)
                     return count
                 # A 200 without a count means the route is not really served: pin.
                 self._downgrade(url, "no usable token count in response", mode="absent")
@@ -274,6 +288,7 @@ class _RemoteCount:
                         self._label,
                         url,
                     )
+                    turn_record.ended(call, "refused")
                     raise over_window
             if status in _ABSENT_STATUSES:
                 self._downgrade(url, f"status {status}", mode="absent")
@@ -444,6 +459,7 @@ class CompletionUsageTokenizer(_RemoteCount):
     """
 
     _label = "completion usage count"
+    _count_cap: int | None = COUNT_MAX_TOKENS
     # Duck-typed capability: the builder passes the request's temperature.
     counts_request_temperature = True
 

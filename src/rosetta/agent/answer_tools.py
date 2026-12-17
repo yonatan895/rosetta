@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
+from rosetta.agent import turn_record
 from rosetta.agent.answer import is_model_timeout
 from rosetta.agent.answer_research import (
     StepNotes,
@@ -633,6 +634,7 @@ async def run_tool_research(
 
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
         notes.ended()
+        turn_record.note_stop(stop_reason)
         ledger = ToolLedger(
             tuple(observations), stop_reason, steps, tuple(searches), tuple(added),
             search_timings,
@@ -761,7 +763,7 @@ async def run_tool_research(
             notes.started("planning")
             try:
                 async with asyncio.timeout(remaining) as plan_timeout:
-                    reply = await deps.llm.chat(
+                    reply = await turn_record.named("tool_planning", deps.llm.chat)(
                         messages,
                         reasoning_effort=plan_effort,
                         temperature=0.0,
@@ -818,29 +820,32 @@ async def run_tool_research(
                 # kept and the next check ends the loop. The answer reserve does cut the wait:
                 # the search is then stated as not finished and adds nothing. A failure,
                 # its own timeout included, propagates as the caller's retrieval failure.
-                try:
-                    async with asyncio.timeout(
-                        time_before_reserve(settings, deadline_left)
-                    ) as reserve:
-                        found = await search(target, step)
-                except TimeoutError:
-                    if not reserve.expired():
-                        raise
-                    made = ManualsSearch(len(observations), "unavailable")
-                else:
-                    room = _room()
-                    new_hits: list[SearchHit] = []
-                    for hit in found.hits:
-                        if hit.chunk_id not in seen_ids and len(new_hits) < room:
-                            seen_ids.add(hit.chunk_id)
-                            new_hits.append(hit)
-                    held.extend(new_hits)
-                    added.extend(new_hits)
-                    for key, value in found.timings.items():
-                        search_timings[key] = search_timings.get(key, 0) + value
-                    made = ManualsSearch(
-                        len(observations), "complete", len(found.hits), len(new_hits)
-                    )
+                with turn_record.tool_call("manuals_search", step=step) as recorded:
+                    try:
+                        async with asyncio.timeout(
+                            time_before_reserve(settings, deadline_left)
+                        ) as reserve:
+                            found = await search(target, step)
+                    except TimeoutError:
+                        if not reserve.expired():
+                            raise
+                        made = ManualsSearch(len(observations), "unavailable")
+                        recorded.set(outcome="timeout")
+                    else:
+                        room = _room()
+                        new_hits: list[SearchHit] = []
+                        for hit in found.hits:
+                            if hit.chunk_id not in seen_ids and len(new_hits) < room:
+                                seen_ids.add(hit.chunk_id)
+                                new_hits.append(hit)
+                        held.extend(new_hits)
+                        added.extend(new_hits)
+                        for key, value in found.timings.items():
+                            search_timings[key] = search_timings.get(key, 0) + value
+                        made = ManualsSearch(
+                            len(observations), "complete", len(found.hits), len(new_hits)
+                        )
+                        recorded.found(found, new_items=len(new_hits))
                 searches.append(made)
                 notes.ended()
                 step_span.set_attributes({
@@ -868,19 +873,21 @@ async def run_tool_research(
             bound = read_bound(settings, deadline_left, source)
             notes.started("read")
             observation: Observation
-            try:
-                async with asyncio.timeout(bound):
-                    observation = await read(tool, target, step, bound)
-            except TimeoutError:
-                observation = (
-                    splunk_cut_short(target) if source == "splunk"
-                    else gitlab_cut_short(tool, target) if source == "gitlab"
-                    else cut_short_listing(target) if tool == "member_list"
-                    else cut_short_read(target)
-                )
-            notes.ended()
-            if isinstance(observation, GitLabObservation):
-                observation = replace(observation, ordinal=calls[source])
+            with turn_record.tool_call(tool, step=step) as recorded:
+                try:
+                    async with asyncio.timeout(bound):
+                        observation = await read(tool, target, step, bound)
+                except TimeoutError:
+                    observation = (
+                        splunk_cut_short(target) if source == "splunk"
+                        else gitlab_cut_short(tool, target) if source == "gitlab"
+                        else cut_short_listing(target) if tool == "member_list"
+                        else cut_short_read(target)
+                    )
+                notes.ended()
+                if isinstance(observation, GitLabObservation):
+                    observation = replace(observation, ordinal=calls[source])
+                recorded.observed(observation)
             observations.append(observation)
             step_span.set_attributes(
                 {"rag.tool_step_source": source, "rag.tool_step_outcome": observation.outcome}
