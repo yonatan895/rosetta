@@ -2102,7 +2102,7 @@ def test_dense_reuse_takes_live_vectors_and_stores_what_fresh_stores_on_the_pinn
 
     monkeypatch.setenv("ALLOW_HASH_MODE", "true")
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
-    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", lambda max_workers, mp_context, **_: ThreadPoolExecutor(max_workers=max_workers))
     corpus = _dense_reuse_corpus(tmp_path / "corpus")
     current, real_chunks = rules_version.extraction_rules_version, run_ingest.make_chunks
 
