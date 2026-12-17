@@ -6925,8 +6925,10 @@ def test_every_publish_logs_each_stage_and_a_summary_that_adds_up(tmp_path, monk
         live_before = fake.aliases.get(ALIAS)
         capsys.readouterr()
         assert _run_main(monkeypatch, corpus, progress) == 0
-        stages, summary = _stage_lines(capsys.readouterr().err)
+        err = capsys.readouterr().err
+        stages, summary = _stage_lines(err)
         assert [s["stage"] for s in stages] == names, scenario
+        assert _stage_starts(err) == names
         assert [s["stage"] for s in summary["stages"]] == names
         assert [s["seconds"] for s in summary["stages"]] == [s["seconds"] for s in stages]
         assert summary["result"] == "ok" and "failed_stage" not in summary
@@ -6980,3 +6982,211 @@ def test_a_failed_publish_still_logs_its_summary(tmp_path, monkeypatch, capsys, 
         assert "injected" not in json.dumps([*stages, summary])
     else:
         assert "failed_stage" not in summary and summary["stages"][-1]["stage"] == "documents"
+
+
+def _stage_starts(err: str) -> list[str]:
+    return [r["stage"] for r in (json.loads(line) for line in err.splitlines() if line.startswith("{"))
+            if r.get("action") == "stage_start"]
+
+
+@pytest.mark.parametrize("branch", ["serial", "pipelined", "fanned"])
+def test_the_copy_line_splits_its_seconds_into_reads_and_writes(tmp_path, monkeypatch, capsys, branch):
+    """Each copy path (serial on a 1/1/1 policy, pipelined otherwise, fanned out over copy
+    streams) reports the summed seconds and the count of its reads of the live collections and
+    its writes to the staging ones, both copies together: a slow read lands in read_seconds and
+    a slower write in write_seconds, each request counted once."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from rosetta.ingest import page_workers, stage_timing
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    live = fake.aliases[ALIAS]
+    if branch == "serial":
+        for key in _POLICY_KEYS:
+            monkeypatch.setenv(key, "1")
+    if branch == "fanned":
+        # One thread: the fake store is not thread-safe; production workers are processes.
+        monkeypatch.setattr(page_workers, "_new_pool", lambda workers: ThreadPoolExecutor(1))
+        monkeypatch.setattr(page_workers, "worker_client", lambda: fake)
+        monkeypatch.setenv("INGEST_COPY_STREAMS", "2")
+    read_delay, write_delay = 0.02, 0.06
+    calls = {"read": 0, "write": 0}
+
+    def in_copy() -> bool:
+        return any(s.name == "copy" for s in stage_timing._open_stages())
+
+    def slowed(method, kind, delay):
+        def call(collection, *args, **kwargs):
+            if in_copy() and (kind == "write" or collection.startswith(live)):
+                calls[kind] += 1
+                time.sleep(delay)
+            return method(collection, *args, **kwargs)
+        return call
+
+    fake.scroll = slowed(fake.scroll, "read", read_delay)
+    fake.retrieve = slowed(fake.retrieve, "read", read_delay)
+    fake.upsert = slowed(fake.upsert, "write", write_delay)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    stages, _ = _stage_lines(capsys.readouterr().err)
+    [copy] = [s for s in stages if s["stage"] == "copy"]
+    assert (copy["read_requests"], copy["write_requests"]) == (calls["read"], calls["write"])
+    assert calls["read"] >= 2 and calls["write"] >= 2
+    for kind, delay in (("read", read_delay), ("write", write_delay)):
+        n = calls[kind]
+        assert delay * n - 0.002 <= copy[f"{kind}_seconds"] < delay * n + 0.01 * n + 0.05, kind
+    if branch != "fanned":
+        assert copy["read_seconds"] + copy["write_seconds"] <= copy["seconds"] + 0.002
+
+
+def _parse_one_with_a_slow_settings_load(task):
+    """A parse worker whose document takes a known extra time in its parse step (runs in the
+    spawned worker, which imports it by name)."""
+    import time
+
+    from rosetta.ingest import run_ingest
+
+    if not getattr(run_ingest, "_slowed_for_test", False):
+        real = run_ingest._load_worker_settings
+
+        def slow():
+            time.sleep(_INJECTED_DELAY)
+            return real()
+
+        run_ingest._load_worker_settings = slow
+        run_ingest._slowed_for_test = True
+    return run_ingest._parse_one(task)
+
+
+_INJECTED_DELAY = 0.3
+
+
+def test_an_injected_delay_lands_in_the_stage_that_names_it_and_nowhere_else(
+    tmp_path, monkeypatch, capsys
+):
+    """A delay put into the snapshot, into the alias swap and into a parse worker's parse step
+    shows in those two stages and that worker step, and in no other stage, worker step or
+    upsert-stream step (the document stage, which waits for the worker, holds it too)."""
+    import time
+
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+
+    def delayed(method):
+        def call(*args, **kwargs):
+            time.sleep(_INJECTED_DELAY)
+            return method(*args, **kwargs)
+        return call
+
+    fake.create_snapshot = delayed(fake.create_snapshot)
+    fake.update_collection_aliases = delayed(fake.update_collection_aliases)
+    monkeypatch.setattr(run_ingest, "_parse_one", _parse_one_with_a_slow_settings_load)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    stages, summary = _stage_lines(capsys.readouterr().err)
+    by_name = {s["stage"]: s for s in stages}
+    assert len(by_name) == len(stages)
+    delayed_stages = {"snapshot", "swap", "documents"}
+    assert all(by_name[name]["seconds"] >= _INJECTED_DELAY for name in delayed_stages)
+    assert {n: s["seconds"] for n, s in by_name.items() if n not in delayed_stages and s["seconds"] >= _INJECTED_DELAY} == {}
+    docs = by_name["documents"]
+    assert docs["worker_seconds"]["parse"] >= _INJECTED_DELAY
+    others = {**{k: v for k, v in docs["worker_seconds"].items() if k != "parse"}, **docs["stream_seconds"]}
+    assert others and all(seconds < _INJECTED_DELAY for seconds in others.values()), others
+    assert summary["unattributed_seconds"] < _INJECTED_DELAY
+
+
+_KILLED_RUN = """
+import os, signal, sys
+from pathlib import Path
+
+import pytest
+
+from tests.test_ingest_publish import DOC_C, _build_doc_with_id, _published_pair, _run_main
+
+with pytest.MonkeyPatch.context() as monkeypatch:
+    fake, corpus, progress = _published_pair(Path(sys.argv[1]), monkeypatch)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    fake.create_snapshot = lambda *args, **kwargs: os.kill(os.getpid(), signal.SIGTERM)
+    print("KILLED-RUN-STARTS", file=sys.stderr, flush=True)
+    _run_main(monkeypatch, corpus, progress)
+"""
+
+
+def test_a_killed_run_leaves_the_start_line_of_the_stage_it_was_in(tmp_path):
+    """No signal handler: a run killed by SIGTERM mid-stage logs no summary and no line for
+    that stage's end; its last stage line is the {"action": "stage_start"} of the stage it was
+    in, with nothing but the stage's name."""
+    import signal
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run([sys.executable, "-c", _KILLED_RUN, str(tmp_path)], cwd=root,
+                          capture_output=True, text=True, timeout=180, check=False)
+    assert proc.returncode == -signal.SIGTERM, proc.stderr[-2000:]
+    err = proc.stderr.split("KILLED-RUN-STARTS", 1)[1]
+    records = [json.loads(line) for line in err.splitlines() if line.startswith("{")]
+    stage_lines = [r for r in records if r.get("action") in ("stage", "stage_start", "stages")]
+    starts = [r["stage"] for r in stage_lines if r["action"] == "stage_start"]
+    ends = [r["stage"] for r in stage_lines if r["action"] == "stage"]
+    assert starts[:-1] == ends and starts[-1] == "snapshot"
+    last = stage_lines[-1]
+    assert {k: v for k, v in last.items() if k not in ("ts", "level", "logger")} == {
+        "action": "stage_start", "stage": "snapshot"}
+
+
+def test_an_error_inside_the_timing_code_never_fails_or_alters_the_run(tmp_path, monkeypatch, capsys):
+    """A stage field that cannot be encoded loses that stage's line to one fixed line and
+    nothing else: the run publishes as it would, its summary still names every stage. Inside a
+    failing stage the run's own exception passes on unchanged; an embedder whose request count
+    cannot be read still returns its vectors, and every other attribute passes through."""
+    from rosetta.ingest import stage_timing
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    real_snapshot = fake.create_snapshot
+
+    def snapshot(*args, **kwargs):
+        stage_timing.count(unencodable=object())
+        return real_snapshot(*args, **kwargs)
+
+    fake.create_snapshot = snapshot
+    live_before = fake.aliases[ALIAS]
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    err = capsys.readouterr().err
+    assert fake.aliases[ALIAS] != live_before
+    _assert_carried(fake, fake.aliases[ALIAS], DOC_A, live_before)
+    stages, summary = _stage_lines(err)
+    failures = [line for line in err.splitlines() if "stage_timing_failed" in line]
+    assert len(failures) == 1
+    assert {k: v for k, v in json.loads(failures[0]).items() if k not in ("ts", "level", "logger")} == {
+        "action": "stage_timing_failed"}
+    assert "snapshot" not in [s["stage"] for s in stages]
+    assert [s["stage"] for s in summary["stages"]][-2:] == ["snapshot", "swap"]
+    assert summary["result"] == "ok"
+
+    with pytest.raises(KeyError, match="the run's own"), stage_timing.stage("direct", bad=object()):
+        raise KeyError("the run's own")
+
+    class _Inner:
+        requests = "not a number"
+        model = "inner-model"
+
+        def dense(self, texts):
+            return [[1.0] for _ in texts]
+
+        def dense_query(self, queries):
+            return ["q" for _ in queries]
+
+    clock = stage_timing.StepClock()
+    timed = stage_timing.TimedEmbedder(_Inner(), clock)
+    assert timed.dense(["a", "b"]) == [[1.0], [1.0]]
+    assert (timed.model, timed.dense_query(["x"]), timed.requests) == ("inner-model", ["q"], "not a number")
+    with pytest.raises(AttributeError):
+        _ = timed.missing
