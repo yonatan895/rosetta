@@ -1120,7 +1120,8 @@ answers gate a run only with the key on ([eval](eval.md#tool-research-qualificat
   ([model request arguments and output cap](#model-request-arguments)).
   With `LLM_ANSWER_OUTPUT_CEILING` set, the cap may rise above that sum to the
   room the counted prompt leaves, while packing still holds out only the reserves
-  ([output ceiling](#answer-output-ceiling)).
+  ([output ceiling](#answer-output-ceiling)); a turn carrying images keeps that sum,
+  because an image's cost is a reserve, not a count.
   Neither guarantees completion; `finish_reason=length` still produces
   `generation_incomplete`.
 - `splunk_context` truncates at 4000 chars with a suffix before packing, so
@@ -2747,12 +2748,12 @@ tokenizer share; a later named profile can carry its own instance.
   minimum held out of the prompt budget (packing, trimming and every window share
   are unchanged), and the cap sent is the full cap raised to the room the prompt
   leaves, up to N (`answer_core._output_cap`):
+  - a turn carrying images: the cap of the key unset, whatever the count. An
+    image is priced by `LLM_IMAGE_TOKEN_RESERVE`, a reserve, not a count, so the
+    room the prompt leaves is not known there.
   - server-verified count: `max(full, min(N, window − counted prompt − margin))`.
-    The count already holds the image reserve of a pasted image, which is an
-    estimate, not a count: on an image turn a cap that fills the room leaves only
-    the margin as slack.
   - estimator-only count whose byte upper bound leaves at least the full cap:
-    `max(full, min(N, window − upper bound − image tokens − margin))`.
+    `max(full, min(N, window − upper bound − margin))`.
   - estimator-only count whose byte upper bound leaves less than the full cap:
     no cap, exactly as with the key unset. Neither cap that could be sent there is
     safe: a smaller one cuts answers the uncapped call completes (the gate case

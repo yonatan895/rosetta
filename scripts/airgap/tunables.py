@@ -227,6 +227,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "Highest max_tokens of the final answer call. Set, its cap rises from the output reserve "
             "plus the thinking reserve to the window room the counted prompt leaves, up to this value; "
             "prompt packing is unchanged and a value at or below the reserves' sum changes nothing. "
+            "A turn carrying images keeps that sum: an image's cost is a reserve, not a count. "
             "The answer call's timeouts still bound how long it may run (docs/agent.md#answer-output-ceiling).",
             minimum=1, maximum=1048576,
             unset_means="keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve"),

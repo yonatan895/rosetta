@@ -1543,7 +1543,8 @@ because reasoning spent the output cap. Unset, nothing renders and every answer 
 byte-identical: the cap stays `LLM_RESERVED_OUTPUT_TOKENS` plus the path's thinking reserve.
 Set, that sum stays what the prompt budget holds out, so packing does not change, and the cap
 sent rises to the room the counted prompt leaves in the window, up to the key's value and never
-below the sum. An estimator-only prompt is priced by its byte upper bound, as before; where that
+below the sum. A turn carrying images keeps the sum, because an image's cost is a reserve, not a
+count. An estimator-only prompt is priced by its byte upper bound, as before; where that
 bound leaves less than the sum, the answer still runs without a cap, as it does today
 ([agent](agent.md#answer-output-ceiling), [deploy](deploy.md#answer-cut-off-by-length)).
 Turn it on by setting the key in `airgap.env` and re-running `airgap:deploy`; off by removing
