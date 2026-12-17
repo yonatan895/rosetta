@@ -486,6 +486,14 @@ TUNABLES: tuple[Tunable, ...] = (
             "interrupted attempt left part way finishes that copy from the live generation, so "
             "the build still carries every unchanged document; false leaves the copy as found and "
             "the run re-embeds every document, as before (docs/ingest.md#interrupted-copy)."),
+    # Carried documents' markers per request (docs/ingest.md#carry-batch).
+    Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
+            "Carried documents whose completion markers an incremental publish writes in one "
+            "request, then reads and sweeps in one read and one delete; 1 writes and sweeps them "
+            "one document at a time, as before. Fewer go in one request when its estimated size "
+            "reaches the copy request budget. The markers, the published generation and its seal "
+            "are the same at every value (docs/ingest.md#carry-batch).",
+            minimum=1, maximum=256),
     # A bounded wait for index building before the alias switch (docs/ingest.md#swap-index-wait).
     Tunable("INGEST_SWAP_INDEX_WAIT_S", "int", 0, ("ingest",), "operational",
             "Seconds a publish run may wait, just before the alias switch, for the new data "

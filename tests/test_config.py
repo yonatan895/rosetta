@@ -152,6 +152,7 @@ def test_dense_reuse_takes_fresh_or_report_and_refuses_reuse_with_a_fixed_text(m
 @pytest.mark.parametrize(("key", "default", "low", "high"), [
     ("INGEST_SEAL_READERS", 1, 1, 16),
     ("INGEST_COPY_STREAMS", 1, 1, 16),
+    ("INGEST_CARRY_BATCH", 1, 1, 256),
     ("INGEST_SWAP_INDEX_WAIT_S", 0, 0, 7200),
 ])
 def test_publish_pass_keys_default_to_todays_run_and_refuse_out_of_range(monkeypatch, key, default, low, high):
@@ -502,6 +503,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_seal_readers": 1,
     "ingest_copy_streams": 1,
     "ingest_finish_interrupted_copy": True,
+    "ingest_carry_batch": 1,
     "ingest_swap_index_wait_s": 0,
     "ingest_bulk_load": False,
     "ingest_alias_publish": True,
