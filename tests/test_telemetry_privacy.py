@@ -325,7 +325,9 @@ def test_neighbour_expansion_off_leaves_the_request_as_it_was(
     assert "[1]" in llm.prompts[0] and "[2]" not in llm.prompts[0]
     spans = exporter.get_finished_spans()
     root = next(s for s in spans if s.name == root_name)
-    assert sorted(k for k in root.attributes if not k.startswith("rag.select")) == root_keys
+    # The turn record's totals (rag.turn_*) are on every turn's root, the stage on or off.
+    assert sorted(k for k in root.attributes
+                  if not k.startswith(("rag.select", "rag.turn_"))) == root_keys
     assert "answer.expand" not in {s.name for s in spans}
     assert resp.headers.get("server-timing", "").split(", ")[:2] == (
         ["embed;dur=1", "qdrant;dur=2"] if timing else [""])

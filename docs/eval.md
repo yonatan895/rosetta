@@ -1818,7 +1818,18 @@ with the mode off: the module switches the mode on for its own process only.
   the reported rows are reported (their key off, and `earlier_read_key_off` always), their planning replies are outside `valid`,
   `planning_calls`, `budget_cut`, `invalid` and the rate: they are counted apart, after every
   other field, as `reported_valid` and `reported_planning_calls` (0 only when no row is reported; `earlier_read_key_off` always is).
-  The `served_*`, `splunk_miss_*`, `budget_cut`, `invalid` and `reported_*` fields were added after the first
+  Last in each row's record (before `gate`) and in `tools.run`, the split of the turns'
+  [turn records](agent.md#turn-record): `turns_recorded`, `turn_ms_median`, `turn_ms_worst`,
+  `share_model_permille`, `share_tool_permille`, `share_unattributed_permille` (of the summed
+  turn time), `prompt_tokens_per_turn`, `completion_tokens_per_turn`,
+  `reasoning_tokens_per_turn`, and per model kind or tool `<name>_per_turn` (calls per turn,
+  one decimal), `<name>_ms_median` and `<name>_ms_worst`. The answer evaluation's in-process
+  rows carry the turn's record (`turn_record`) and the same split of it (`turn_split`), its
+  metrics the split of all rows (`turn_split`) and its summary a `turn time` line; a run
+  against a deployed agent has none of them. A row or run with no recorded turn reports
+  `turns_recorded` 0 and no other split field. Token figures are of the usage the calls
+  reported; a call that reported none adds nothing.
+  The `served_*`, `splunk_miss_*`, `budget_cut`, `invalid`, `reported_*` and split fields were added after the first
   receipts, after every earlier field of their record; the earlier fields and the receipt's
   `schema` (1) are unchanged. Then the summary, whose status and counts are those of the records
   that gate, with `reported`, the number of reported rows' records, after them. No question, passage, member,

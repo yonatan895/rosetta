@@ -25,6 +25,7 @@ from rosetta.agent import (
     answer_select,
     answer_whole,
     identifier_lookups,
+    turn_record,
 )
 from rosetta.agent.answer import (
     REASON_MALFORMED_FRAME,
@@ -196,7 +197,8 @@ async def resolve_search_query(
     history = _condensed_from(input_data, deps.settings)
     if history is not None:
         ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
-        with start_as_current_span(tracer, "chat.condense", kind=SpanKind.CLIENT, context=ctx):
+        with (start_as_current_span(tracer, "chat.condense", kind=SpanKind.CLIENT, context=ctx),
+              turn_record.model_kind("condense")):
             return await condense_query(deps.llm, history, deps.settings)
     return derive_retrieval_query(input_data.query, deps.settings)
 
@@ -302,14 +304,18 @@ async def _retrieve_legs(
 ) -> tuple[RetrievalResult, RetrievalResult | None]:
     """A plan's searches, unfused, run concurrently; either leg failing fails the turn."""
     async def _run_leg(query: str) -> RetrievalResult:
-        if limit is None:
-            return await deps.retrieve(
-                query, product=source.product, version=source.version, settings=deps.settings,
-            )
-        return await deps.retrieve(
-            query, product=source.product, version=source.version, settings=deps.settings,
-            limit=limit,
-        )
+        with turn_record.tool_call("retrieval") as call:
+            if limit is None:
+                found = await deps.retrieve(
+                    query, product=source.product, version=source.version, settings=deps.settings,
+                )
+            else:
+                found = await deps.retrieve(
+                    query, product=source.product, version=source.version, settings=deps.settings,
+                    limit=limit,
+                )
+            call.found(found)
+            return found
 
     if plan.anchor is None:
         return await _run_leg(plan.query), None
@@ -370,16 +376,17 @@ async def retrieve_for_answer(
         found = replace(found, research_searches=research.searches, select_offered=offered,
                         select_fallback=fallback)
     if deps.settings.identifier_lookups_enabled and deps.lookup is not None:
-        found = await identifier_lookups.run_identifier_lookups(
-            source.query, found, lookup=deps.lookup, product=source.product,
-            version=source.version, settings=deps.settings, parent_span=parent_span,
-        )
+        with turn_record.tool_call("identifier_lookups"):
+            found = await identifier_lookups.run_identifier_lookups(
+                source.query, found, lookup=deps.lookup, product=source.product,
+                version=source.version, settings=deps.settings, parent_span=parent_span,
+            )
     ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
     if deps.settings.answer_expand_enabled:
         with start_as_current_span(
             tracer, "answer.expand", kind=SpanKind.CLIENT, context=ctx,
             attributes={"rag.expand_parents": len(found.hits)},
-        ):
+        ), turn_record.tool_call("neighbour_expansion"):
             hits, expanded = await answer_expand.expand_hits(
                 deps.neighbours, deps.settings, found.hits,
                 product=source.product, version=source.version,
@@ -392,7 +399,7 @@ async def retrieve_for_answer(
         with start_as_current_span(
             tracer, "answer.read_whole", kind=SpanKind.CLIENT, context=ctx,
             attributes={"rag.read_whole_parents": len(found.hits)},
-        ):
+        ), turn_record.tool_call("read_whole"):
             hits, whole = await answer_whole.read_whole(
                 deps.neighbours, deps.settings, found.hits,
                 product=source.product, version=source.version, deadline_left=deadline_left,
@@ -444,7 +451,7 @@ async def _retrieve_selected(
         with start_as_current_span(
             tracer, "answer.select", kind=SpanKind.CLIENT, context=ctx,
             attributes={"rag.select_candidates": len(found.hits)},
-        ):
+        ), turn_record.model_kind("candidate_selection"):
             hits, outcome = await answer_select.select_candidates(
                 deps.llm, settings, plan.query, plan.anchor, found.hits, pinned, budget_s=budget_s
             )
@@ -844,6 +851,8 @@ def _read_notice(
     if zos is None:
         return input_data.answer_notice, None
     omitted = prepared.zos_omitted_chars
+    if zos.has_content:
+        turn_record.prompt_kept([zos], [omitted])
     notice = zos.notice(omitted)
     if input_data.answer_notice is not None and not zos.has_content:
         # A marked chat stays marked when this turn's own read brought no text.
@@ -867,6 +876,8 @@ def _with_tools(
     ledger = input_data.tool_ledger
     if ledger is None:
         return output
+    turn_record.prompt_kept([o for o in ledger.observations if o.has_content],
+                            prepared.zos_omitted_each)
     return replace(
         output,
         observations=ledger.facts(prepared.zos_omitted_each),
@@ -1086,7 +1097,7 @@ async def _answer_call(
         attributes=attributes,
     ) as llm_span:
         try:
-            chat_res = await deps.llm.chat(
+            chat_res = await turn_record.named("answer", deps.llm.chat)(
                 prepared.messages,
                 reasoning_effort=effort,
                 temperature=temperature,
@@ -1385,7 +1396,9 @@ async def _stream_call(
     """One streamed answer call inside its `llm.chat` span: yields its token events and records
     its text, finish and usage in `call`. A retry's first-token time counts from `t0`, the
     first call's start."""
-    stream_gen = deps.llm.stream(prepared.messages, effort, temperature, cap)
+    stream_gen = turn_record.named_stream("answer", deps.llm.stream)(
+        prepared.messages, effort, temperature, cap
+    )
     attributes: dict[str, Any] = {"llm.model": llm_model, "llm.reasoning_effort": effort}
     if retry:
         attributes["llm.length_retry"] = True

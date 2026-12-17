@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Final, Literal, cast
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
+from rosetta.agent import turn_record
 from rosetta.agent.answer import is_model_timeout
 from rosetta.agent.chat_turn import has_lone_surrogate, is_unsearchable_query
 from rosetta.agent.core_ports import RetrievalResult
@@ -339,7 +340,7 @@ async def _plan_call(
     loop with (D6: an optional planning call falls back to held evidence)."""
     try:
         async with asyncio.timeout(left) as plan_timeout:
-            return await deps.llm.chat(
+            return await turn_record.named("research_planning", deps.llm.chat)(
                 messages,
                 reasoning_effort=effort,
                 temperature=0.0,
@@ -405,6 +406,7 @@ async def run_research(
 
     def _finish(stop_reason: ResearchStopReason) -> tuple[RetrievalResult, ResearchOutcome]:
         notes.ended()
+        turn_record.note_stop(stop_reason)
         outcome = ResearchOutcome(
             mode=_mode_for(rounds, searches),
             rounds=rounds,
@@ -529,12 +531,14 @@ async def run_research(
             # Once started, a follow-up search is not aborted by the stage budget, only by its own
             # timeouts and the request deadline; retrieval failure propagates as 502 upstream_error.
             notes.started("search")
-            followup = await deps.retrieve(
-                followup_query,
-                product=source.product,
-                version=source.version,
-                settings=settings,
-            )
+            with turn_record.tool_call("manuals_search", step=round_num) as recorded:
+                followup = await deps.retrieve(
+                    followup_query,
+                    product=source.product,
+                    version=source.version,
+                    settings=settings,
+                )
+                recorded.found(followup)
             notes.ended()
             for key, value in followup.timings.items():
                 timings[key] = timings.get(key, 0) + value

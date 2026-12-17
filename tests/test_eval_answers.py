@@ -1051,6 +1051,35 @@ def test_run_query_joins_answer_signals() -> None:
     assert row["inferred_indices"] == []
 
 
+def test_an_in_process_turn_record_reaches_its_row_and_the_split(tmp_path) -> None:
+    """The turn record's line, before or after the answer line, joins its row by request id;
+    the summary splits the recorded turns' time; rows without a record (a deployed agent) add
+    no field."""
+    record = {"calls": [{"at_ms": 0, "ms": 40, "type": "tool", "tool": "retrieval", "outcome": "ok"},
+                        {"at_ms": 41, "ms": 900, "type": "model", "kind": "answer", "outcome": "ok",
+                         "prompt_tokens": 900}],
+              "totals": {"wall_ms": 1000, "model_ms": 900, "tool_ms": 40, "unattributed_ms": 60,
+                         "prompt_tokens": 900, "outcome": "ok"}, "stop": None}
+    rows = []
+    for order in ((record, {"finish_reason": "stop"}), ({"finish_reason": "stop"}, record)):
+        cap = AnswerCapture()
+        for payload in order:
+            line = {"action": "turn_calls", **payload} if payload is record else payload
+            cap.emit(_answer_log_record(**line))
+        assert cap.signals["r1"]["finish_reason"] == "stop"
+        rows.append(run_query(_StubClient(_answer_payload()), _entry(), cap.signals))
+    plain = run_query(_StubClient(_answer_payload()), _entry())
+    assert rows[0]["turn_record"] == rows[1]["turn_record"] == record
+    assert "turn_split" not in plain and "turn_split" not in summarize([plain])
+    split = summarize([*rows, plain])["turn_split"]
+    assert (split["turns_recorded"], split["share_model_permille"], split["share_tool_permille"],
+            split["share_unattributed_permille"], split["answer_per_turn"],
+            split["retrieval_ms_worst"], split["prompt_tokens_per_turn"]) == (2, 900, 40, 60, "1.0", 40, 900)
+    write_summary(tmp_path / "summary.md", rows, summarize(rows))
+    assert "- turn time: 2 turns, median 1000 ms, model 900‰, tool 40‰, unattributed 60‰" in (
+        tmp_path / "summary.md").read_text()
+
+
 def test_run_query_without_signals_leaves_nones() -> None:
     row = run_query(_StubClient(_answer_payload(answer="Plain prose, no header.")), _entry())
     assert row["query_complexity"] is None

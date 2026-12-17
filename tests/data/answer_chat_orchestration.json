@@ -88,7 +88,13 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
-     "rag.stream": false
+     "rag.stream": false,
+     "rag.turn_completion_tokens": 0,
+     "rag.turn_model_calls": 0,
+     "rag.turn_outcome": "prompt_budget_exceeded",
+     "rag.turn_prompt_tokens": 0,
+     "rag.turn_reasoning_tokens": 0,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [
@@ -124,7 +130,13 @@
      "rag.has_script": true,
      "rag.hits": 1,
      "rag.query_kind": "identifier",
-     "rag.stream": false
+     "rag.stream": false,
+     "rag.turn_completion_tokens": 25,
+     "rag.turn_model_calls": 1,
+     "rag.turn_outcome": "ok",
+     "rag.turn_prompt_tokens": 10,
+     "rag.turn_reasoning_tokens": 5,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [],
@@ -148,7 +160,13 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
-     "rag.stream": false
+     "rag.stream": false,
+     "rag.turn_completion_tokens": 0,
+     "rag.turn_model_calls": 1,
+     "rag.turn_outcome": "upstream_error",
+     "rag.turn_prompt_tokens": 0,
+     "rag.turn_reasoning_tokens": 0,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [
@@ -181,7 +199,13 @@
      "http.request_id": "feedfacecafe",
      "rag.hits": 0,
      "rag.query_kind": "identifier",
-     "rag.stream": false
+     "rag.stream": false,
+     "rag.turn_completion_tokens": 0,
+     "rag.turn_model_calls": 0,
+     "rag.turn_outcome": "ok",
+     "rag.turn_prompt_tokens": 0,
+     "rag.turn_reasoning_tokens": 0,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [],
@@ -210,7 +234,13 @@
      "rag.has_script": true,
      "rag.hits": 1,
      "rag.query_kind": "identifier",
-     "rag.stream": false
+     "rag.stream": false,
+     "rag.turn_completion_tokens": 25,
+     "rag.turn_model_calls": 1,
+     "rag.turn_outcome": "ok",
+     "rag.turn_prompt_tokens": 10,
+     "rag.turn_reasoning_tokens": 5,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [],
@@ -236,7 +266,13 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
-     "rag.stream": true
+     "rag.stream": true,
+     "rag.turn_completion_tokens": 0,
+     "rag.turn_model_calls": 0,
+     "rag.turn_outcome": "prompt_budget_exceeded",
+     "rag.turn_prompt_tokens": 0,
+     "rag.turn_reasoning_tokens": 0,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [
@@ -274,7 +310,13 @@
      "rag.has_script": true,
      "rag.hits": 1,
      "rag.query_kind": "identifier",
-     "rag.stream": true
+     "rag.stream": true,
+     "rag.turn_completion_tokens": 25,
+     "rag.turn_model_calls": 1,
+     "rag.turn_outcome": "ok",
+     "rag.turn_prompt_tokens": 10,
+     "rag.turn_reasoning_tokens": 5,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [],
@@ -303,7 +345,13 @@
      "http.request_id": "feedfacecafe",
      "rag.hits": 0,
      "rag.query_kind": "identifier",
-     "rag.stream": true
+     "rag.stream": true,
+     "rag.turn_completion_tokens": 0,
+     "rag.turn_model_calls": 0,
+     "rag.turn_outcome": "ok",
+     "rag.turn_prompt_tokens": 0,
+     "rag.turn_reasoning_tokens": 0,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [],
@@ -334,7 +382,13 @@
      "rag.has_script": true,
      "rag.hits": 1,
      "rag.query_kind": "identifier",
-     "rag.stream": true
+     "rag.stream": true,
+     "rag.turn_completion_tokens": 25,
+     "rag.turn_model_calls": 1,
+     "rag.turn_outcome": "ok",
+     "rag.turn_prompt_tokens": 10,
+     "rag.turn_reasoning_tokens": 5,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [],
@@ -360,7 +414,13 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
-     "rag.stream": true
+     "rag.stream": true,
+     "rag.turn_completion_tokens": 0,
+     "rag.turn_model_calls": 1,
+     "rag.turn_outcome": "upstream_error",
+     "rag.turn_prompt_tokens": 0,
+     "rag.turn_reasoning_tokens": 0,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [
@@ -393,7 +453,13 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
-     "rag.stream": true
+     "rag.stream": true,
+     "rag.turn_completion_tokens": 0,
+     "rag.turn_model_calls": 1,
+     "rag.turn_outcome": "upstream_error",
+     "rag.turn_prompt_tokens": 0,
+     "rag.turn_reasoning_tokens": 0,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [
@@ -554,7 +620,13 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
-     "rag.stream": false
+     "rag.stream": false,
+     "rag.turn_completion_tokens": 0,
+     "rag.turn_model_calls": 1,
+     "rag.turn_outcome": "upstream_error",
+     "rag.turn_prompt_tokens": 0,
+     "rag.turn_reasoning_tokens": 0,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [
@@ -586,7 +658,13 @@
      "http.request_id": "feedfacecafe",
      "rag.hits": 0,
      "rag.query_kind": "identifier",
-     "rag.stream": false
+     "rag.stream": false,
+     "rag.turn_completion_tokens": 0,
+     "rag.turn_model_calls": 0,
+     "rag.turn_outcome": "ok",
+     "rag.turn_prompt_tokens": 0,
+     "rag.turn_reasoning_tokens": 0,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [],
@@ -609,7 +687,13 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
-     "rag.stream": false
+     "rag.stream": false,
+     "rag.turn_completion_tokens": 25,
+     "rag.turn_model_calls": 1,
+     "rag.turn_outcome": "ok",
+     "rag.turn_prompt_tokens": 10,
+     "rag.turn_reasoning_tokens": 5,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [],
@@ -632,7 +716,13 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
-     "rag.stream": true
+     "rag.stream": true,
+     "rag.turn_completion_tokens": 0,
+     "rag.turn_model_calls": 0,
+     "rag.turn_outcome": "prompt_budget_exceeded",
+     "rag.turn_prompt_tokens": 0,
+     "rag.turn_reasoning_tokens": 0,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [
@@ -662,7 +752,13 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
-     "rag.stream": true
+     "rag.stream": true,
+     "rag.turn_completion_tokens": 25,
+     "rag.turn_model_calls": 1,
+     "rag.turn_outcome": "ok",
+     "rag.turn_prompt_tokens": 10,
+     "rag.turn_reasoning_tokens": 5,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [],
@@ -688,7 +784,13 @@
      "http.request_id": "feedfacecafe",
      "rag.hits": 0,
      "rag.query_kind": "identifier",
-     "rag.stream": true
+     "rag.stream": true,
+     "rag.turn_completion_tokens": 0,
+     "rag.turn_model_calls": 0,
+     "rag.turn_outcome": "ok",
+     "rag.turn_prompt_tokens": 0,
+     "rag.turn_reasoning_tokens": 0,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [],
@@ -711,7 +813,13 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
-     "rag.stream": true
+     "rag.stream": true,
+     "rag.turn_completion_tokens": 25,
+     "rag.turn_model_calls": 1,
+     "rag.turn_outcome": "ok",
+     "rag.turn_prompt_tokens": 10,
+     "rag.turn_reasoning_tokens": 5,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [],
@@ -764,7 +872,13 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
-     "rag.stream": true
+     "rag.stream": true,
+     "rag.turn_completion_tokens": 0,
+     "rag.turn_model_calls": 1,
+     "rag.turn_outcome": "upstream_error",
+     "rag.turn_prompt_tokens": 0,
+     "rag.turn_reasoning_tokens": 0,
+     "rag.turn_tool_calls": 1
     },
     "ended": true,
     "events": [

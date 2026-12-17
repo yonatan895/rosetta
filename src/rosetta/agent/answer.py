@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 log = logging.getLogger(__name__)
 
+from rosetta.agent import turn_record
 from rosetta.agent.chat_turn import prepare_chat_turn
 from rosetta.agent.gitlab_tool import SYSTEM_PROMPT_GITLAB_EXTENSION, GitLabObservation
 from rosetta.agent.images import (
@@ -2627,6 +2628,7 @@ class HttpxLLMClient:
 
         # A deliberate second full think: an empty/failed content channel is a server-side
         # parsing defect, not a transient fault, so this never runs on the happy path.
+        turn_record.note_fallback()
         resp = await self._async_http().post(
             f"{base_url.rstrip('/')}/chat/completions",
             json=body,
@@ -2690,6 +2692,7 @@ class HttpxLLMClient:
                 reason or "empty stream",
             )
             # stream=False: with the streaming body a compliant backend answers SSE, not JSON.
+            turn_record.note_fallback()
             fallback_body = _chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=False)
             resp = await self._async_http().post(
                 f"{base_url.rstrip('/')}/chat/completions",
@@ -2792,6 +2795,7 @@ class HttpxLLMClient:
                 raise
             except (httpx2.HTTPError, json.JSONDecodeError, KeyError, ValueError, OSError, TruncatedStreamError) as exc:
                 log.warning("streaming chat failed (%s); falling back to non-streaming POST", error_type(exc))
+            turn_record.note_fallback()
 
         resp = self._sync_http().post(
             f"{base_url.rstrip('/')}/chat/completions",

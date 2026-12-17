@@ -1581,3 +1581,18 @@ re-running `airgap:deploy`; turn the line off with `ANSWER_CUT_OFF_LINE_ENABLED=
 Cost: one more model call on a cut turn, inside the time the turn or stage has left.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-17 Every turn records its model and tool calls
+
+Each `/v1/answer` and `/v1/chat*` turn now writes one `turn_calls` log line (logger
+`rosetta.turn_calls`, INFO) and one `model.call` or `tool.call` span per call: every model call
+(answer, planning, selection, condensing, image read, state of play, prompt count) and every
+retrieval, search and source read, in order, with its duration, tokens, cap, effort, time to
+first token, a closed finish class and an outcome class, then the turn's wall time split into
+model, tool and unattributed time ([agent](agent.md#turn-record)). Numbers and closed words
+only; no prompt, body, timeout or stop changes. It is always on, with no key. A site that
+forwards agent logs sees one more INFO line per turn; one that keeps only WARNING and above
+sees none. The tool qualification's records and the answer evaluation's rows and summary gain
+the split ([eval](eval.md#tool-research-qualification)).
+
+Nothing is removed from the extension surface.
