@@ -3851,9 +3851,9 @@ def _batch(*asks: str) -> str:
 
 
 def test_the_batch_form_is_an_action_above_one_read_per_step_only():
-    reply = _batch(_ask("A.B(C)"), _search_ask("IEA123I"))
-    assert answer_tools.parse_action(reply, 1) == answer_tools.Action("malformed")
-    action = answer_tools.parse_action(reply, 2)
+    # At one read per step the form does not exist, even naming one read.
+    assert answer_tools.parse_action(_batch(_ask("A.B(C)")), 1) == answer_tools.Action("malformed")
+    action = answer_tools.parse_action(_batch(_ask("A.B(C)"), _search_ask("IEA123I")), 2)
     assert action.kind == "batch"
     assert [(read.kind, read.tool, dict(read.args or {})) for read in action.reads] == [
         ("tool", "dataset_read", {"dataset": "A.B(C)"}), ("tool", "manuals_search", {"query": "IEA123I"})]
