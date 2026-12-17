@@ -743,7 +743,6 @@ def test_a_carried_chunk_leaves_what_the_per_document_carry_leaves(monkeypatch):
     from rosetta.ingest.completion import (
         completion_point,
         completion_point_id,
-        completion_record,
         delete_superseded_completions,
         write_carried_completions,
         write_completion,

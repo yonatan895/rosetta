@@ -5586,9 +5586,9 @@ class _Recorder:
         return call
 
 
-@pytest.mark.parametrize(("batch", "chunk"), [(None, 1), (2, 2), (256, 2)])
+@pytest.mark.parametrize(("batch", "per_chunk"), [(None, 1), (2, 2), (256, 2)])
 def test_the_carry_step_makes_todays_calls_unset_and_three_per_chunk_above_one(
-    tmp_path, monkeypatch, batch, chunk
+    tmp_path, monkeypatch, batch, per_chunk
 ):
     """Unset: per carried document, in plan order, a waited upsert of its marker, an existence
     check, a doc_id read and a waited delete of its ancestor marker. Above 1: per chunk, one
@@ -5632,7 +5632,7 @@ def test_the_carry_step_makes_todays_calls_unset_and_three_per_chunk_above_one(
                 ["doc_id", "source_rev"], 1000, None)
 
     expected = []
-    chunks = [ancestors[i:i + chunk] for i in range(0, len(ancestors), chunk)]
+    chunks = [ancestors[i:i + per_chunk] for i in range(0, len(ancestors), per_chunk)]
     for chunk in chunks:
         written = [completion_point_id(gen2, d, r, g) for d, r, g in chunk]
         swept = [completion_point_id(gen1, d, r, g) for d, r, g in chunk]
