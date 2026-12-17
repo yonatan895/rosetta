@@ -7261,27 +7261,35 @@ def test_the_copy_line_splits_its_seconds_into_reads_and_writes(tmp_path, monkey
     import time
     from concurrent.futures import ThreadPoolExecutor
 
-    from rosetta.ingest import page_workers, stage_timing
+    from rosetta.ingest import page_workers, qdrant_io
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
-    live = fake.aliases[ALIAS]
-    if branch == "serial":
-        for key in _POLICY_KEYS:
-            monkeypatch.setenv(key, "1")
+    copying: dict[str, str] = {}  # the src and dst of the copy in progress
+    real_clone = qdrant_io.clone_collection
+
+    def clone(client, settings, src, dst, **kwargs):
+        if branch == "serial":  # the copy alone sees a 1/1/1 policy; the run's gates do not
+            settings = settings.model_copy(update={
+                "qdrant_shard_number": 1, "qdrant_replication_factor": 1,
+                "qdrant_write_consistency_factor": 1})
+        copying.update(src=src, dst=dst)
+        try:
+            return real_clone(client, settings, src, dst, **kwargs)
+        finally:
+            copying.clear()
+
+    monkeypatch.setattr(qdrant_io, "clone_collection", clone)
     if branch == "fanned":
         # One thread: the fake store is not thread-safe; production workers are processes.
         monkeypatch.setattr(page_workers, "_new_pool", lambda workers: ThreadPoolExecutor(1))
         monkeypatch.setattr(page_workers, "worker_client", lambda: fake)
         monkeypatch.setenv("INGEST_COPY_STREAMS", "2")
     read_delay, write_delay = 0.02, 0.06
-    calls = {"read": 0, "write": 0}
-
-    def in_copy() -> bool:
-        return any(s.name == "copy" for s in stage_timing._open_stages())
+    calls = {"read": 0, "write": 0}  # requests to the copy's src and its dst
 
     def slowed(method, kind, delay):
         def call(collection, *args, **kwargs):
-            if in_copy() and (kind == "write" or collection.startswith(live)):
+            if collection == copying.get("src" if kind == "read" else "dst"):
                 calls[kind] += 1
                 time.sleep(delay)
             return method(collection, *args, **kwargs)
@@ -7300,7 +7308,7 @@ def test_the_copy_line_splits_its_seconds_into_reads_and_writes(tmp_path, monkey
     for kind, delay in (("read", read_delay), ("write", write_delay)):
         n = calls[kind]
         assert delay * n - 0.002 <= copy[f"{kind}_seconds"] < delay * n + 0.01 * n + 0.05, kind
-    if branch != "fanned":
+    if branch == "serial":  # one request at a time: the summed calls fit in the stage
         assert copy["read_seconds"] + copy["write_seconds"] <= copy["seconds"] + 0.002
 
 
@@ -7311,6 +7319,7 @@ def _parse_one_with_a_slow_settings_load(task):
 
     from rosetta.ingest import run_ingest
 
+    parse_one = _REAL_PARSE_ONE or run_ingest._parse_one  # a forked worker inherits the patch
     if not getattr(run_ingest, "_slowed_for_test", False):
         real = run_ingest._load_worker_settings
 
@@ -7320,10 +7329,11 @@ def _parse_one_with_a_slow_settings_load(task):
 
         run_ingest._load_worker_settings = slow
         run_ingest._slowed_for_test = True
-    return run_ingest._parse_one(task)
+    return parse_one(task)
 
 
 _INJECTED_DELAY = 0.3
+_REAL_PARSE_ONE = None  # set by the test before it patches; a spawned worker imports it unset
 
 
 def test_an_injected_delay_lands_in_the_stage_that_names_it_and_nowhere_else(
@@ -7347,6 +7357,7 @@ def test_an_injected_delay_lands_in_the_stage_that_names_it_and_nowhere_else(
 
     fake.create_snapshot = delayed(fake.create_snapshot)
     fake.update_collection_aliases = delayed(fake.update_collection_aliases)
+    monkeypatch.setitem(globals(), "_REAL_PARSE_ONE", run_ingest._parse_one)
     monkeypatch.setattr(run_ingest, "_parse_one", _parse_one_with_a_slow_settings_load)
     capsys.readouterr()
     assert _run_main(monkeypatch, corpus, progress) == 0
