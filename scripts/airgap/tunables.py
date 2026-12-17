@@ -484,8 +484,10 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("INGEST_FINISH_INTERRUPTED_COPY", "bool", True, ("ingest",), "operational",
             "A publish run that resumes its own recorded build and finds the staging data copy an "
             "interrupted attempt left part way finishes that copy from the live generation, so "
-            "the build still carries every unchanged document; false leaves the copy as found and "
-            "the run re-embeds every document, as before (docs/ingest.md#interrupted-copy)."),
+            "the build still carries every unchanged document; an error while it finishes stops "
+            "the run, deleting nothing, and running the ingest again finishes it; false leaves "
+            "the copy as found and the run re-embeds every document, as before "
+            "(docs/ingest.md#interrupted-copy)."),
     # Carried documents' markers per request (docs/ingest.md#carry-batch).
     Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
             "Carried documents whose completion markers an incremental publish writes in one "
