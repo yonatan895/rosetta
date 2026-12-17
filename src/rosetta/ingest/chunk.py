@@ -1115,13 +1115,19 @@ def _build_blocks(
                 for piece, spans in _cut_atomic(text, index in jcl_items):
                     blocks.append((page_idx, page_idx, piece, spans))
             else:
-                # Prose over the cap is cut at its last line end in each window, else as a line is;
+                # Prose over the cap is cut at its last line end in each window, else as a line is,
+                # a remainder under the overlap joining the piece before it;
                 # a table row over the cap is cut as a line is (_cut_line): a whole row over the
                 # packing cap could never reach an answer. Each piece of a data row opens with its
                 # table's header when the two fit the overlap-seeded bound.
                 table = table_of.get(index)
                 header = header_of[table] if table is not None and table != index else None
-                for piece in _cut_line(text, line_ends=index not in row_items):
+                parts = _cut_line(text, line_ends=index not in row_items)
+                if index not in row_items and header is None and len(parts) > 1 and len(parts[-1]) < SPLIT_OVERLAP_CHARS:
+                    # A remainder shorter than the overlap joins the piece before it (at most
+                    # SECTION_MAX_CHARS + 399) rather than standing alone as a fragment.
+                    parts[-2:] = [parts[-2] + parts[-1]]
+                for piece in parts:
                     if header is not None and len(header) + 1 + len(piece) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS:
                         piece = f"{header}\n{piece}"
                     blocks.append((page_idx, page_idx, piece, ()))

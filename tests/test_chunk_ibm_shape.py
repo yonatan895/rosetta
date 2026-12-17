@@ -335,6 +335,14 @@ def test_an_oversize_paragraph_is_cut_at_its_last_line_end_else_as_a_long_line(p
     assert [c.text for c in _chunked_pages(para)] == [para[:cut], para[cut:]]
 
 
+def test_a_slice_remainder_under_the_overlap_joins_the_slice_before_it():
+    """The last piece of an oversize paragraph, when shorter than the overlap (400), joins the
+    piece before it (at most SECTION_MAX_CHARS + 399 characters) instead of standing alone as a
+    fragment: 70 lines of 100 characters leave 200 after cuts at lines 34 and 68."""
+    para = "\n".join(_PROSE_LINES[i % len(_PROSE_LINES)] for i in range(70))
+    assert [c.text for c in _chunked_pages(para)] == [para[: 34 * 101], para[34 * 101 :]]
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [

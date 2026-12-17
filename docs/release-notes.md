@@ -1562,7 +1562,8 @@ region into one statement. A paragraph of prose is no longer read as REXX
 because its lines start with "Do", "Call" or "Return" and a clause ends with
 ";", or because it mentions "/*": it is chunked as prose, while code inside
 prose (two or more lines that read as code) and a `/* REXX` header still
-count.
+count. The last piece of a long paragraph, when shorter than 400
+characters, now joins the piece before it instead of standing alone.
 
 **Re-embed.** The extraction rules version changes: the next ingest
 re-embeds every corpus, as the upgrade across a rules change describes

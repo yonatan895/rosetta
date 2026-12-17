@@ -879,7 +879,9 @@ for citations and filters.
   `SECTION_MAX_CHARS` (a page that extracts without blank lines, a member
   read as prose) is cut after its last line end in the second half of each
   window, else as a long line is (oversize statements, below), so no line is
-  cut in two where one ends there; its pieces store no unit spans.
+  cut in two where one ends there; its pieces store no unit spans. A last
+  piece shorter than the overlap (400) joins the piece before it (at most
+  3,899 chars) rather than standing alone as a fragment.
 - Oversize statements (`_cut_atomic`): a code statement longer than
   `SECTION_MAX_CHARS` is cut between its lines, never inside one (a JCL
   statement at card ends, a REXX statement at line ends), into pieces of at
