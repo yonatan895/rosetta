@@ -582,6 +582,28 @@ def _gen_mixed_prose_jcl(s):
     return [s.words(8) + "\n" + _gen_jcl(s)[0] + "\n" + s.words(5) + "."]
 
 
+def _gen_keyword_prose(s):
+    """Prose led by REXX keywords, with clause semicolons and apostrophes (the REXX veto, a quote
+    left open), and a "/*" mentioned in a sentence."""
+    lead = ["Do not", "Call", "Return", "Say", "Exit", "Parse", "Select"]
+    lines = [
+        f"{s.rnd.choice(lead)} {s.words(s.rnd.randint(3, 9))}; the {s.word()} isn't {s.word()}. Then {s.words(3)}."
+        for _ in range(s.rnd.randint(2, 40))
+    ]
+    if s.rnd.random() < 0.3:
+        lines.append(f"Code /* in column 1 to end the {s.word()} data. It stops there.")
+    return ["\n".join(lines)]
+
+
+def _gen_short_block_then_paragraph_at_the_cap(s):
+    """A block shorter than the overlap before a paragraph that does not fit beside it, and a
+    paragraph whose last line-end cut leaves a remainder under the overlap."""
+    short = s.words(s.rnd.randint(2, 40))
+    near_cap = s.words(SECTION_MAX_CHARS // 4)[: SECTION_MAX_CHARS - s.rnd.randint(0, 60)]
+    remainder = "\n".join(s.words(9) for _ in range(s.rnd.randint(60, 75)))
+    return [short, near_cap, remainder]
+
+
 def _gen_no_blank_lines(s):
     return ["\n".join(s.words(s.rnd.randint(4, 14)) for _ in range(s.rnd.randint(50, 400)))]
 
@@ -589,7 +611,8 @@ def _gen_no_blank_lines(s):
 _SHAPES = [
     _gen_prose, _gen_one_enormous_line, _gen_token_60k, _gen_jcl, _gen_only_continuations, _gen_sysin,
     _gen_rexx, _gen_console, _gen_code_entries, _gen_column_table, _gen_bar_table,
-    _gen_tabs_and_form_feeds, _gen_mixed_prose_jcl, _gen_no_blank_lines,
+    _gen_tabs_and_form_feeds, _gen_mixed_prose_jcl, _gen_no_blank_lines, _gen_keyword_prose,
+    _gen_short_block_then_paragraph_at_the_cap,
 ]
 
 
@@ -624,8 +647,9 @@ def _aligned(source: str, texts: list[str]) -> list[str] | None:
 def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(shapes, seed):
     """Adversarial sections (one enormous line, no blank lines, only continuation cards, a
     60,000-character token, tabs, form feeds, mixed Hebrew and Latin, table rows, SYSIN data,
-    code entries, REXX, console, mixed prose and JCL): every chunk body is at most _BODY_BOUND,
-    and the chunks give the section's text back. Whitespace rule: compared with every whitespace
+    code entries, REXX, console, mixed prose and JCL, prose led by REXX keywords, a short block
+    before a paragraph at the cap): every chunk body is at most _BODY_BOUND, and the chunks give
+    the section's text back. Whitespace rule: compared with every whitespace
     character removed (paragraphs are stripped and rejoined, a cut keeps its blanks on either
     side). Overlaps and carried copies are not new text; each carried copy is a heading row of a
     table or a JCL card."""
