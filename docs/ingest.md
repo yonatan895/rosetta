@@ -2269,12 +2269,15 @@ thread pool.
 ### Stage timing
 
 Every run (publish, full ingest, rerun of a serving generation, dry run) logs one
-line per stage as the stage completes and one summary when the run ends, also when it
-raises or exits `1`. It is always on and has no key; nothing it does reads, writes or
+line as each stage starts, one as it completes, and one summary when the run ends, also
+when it raises, exits non-zero or is interrupted from the keyboard. A killed run (SIGTERM,
+SIGKILL, an evicted pod) logs no summary and no end line for the stage it was in: its last
+`stage_start` line names that stage; no signal handler is installed. It is always on and has no key; nothing it does reads, writes or
 calls anything the run would not (`ingest/stage_timing.py`). Lines carry names,
 counts and seconds only, never document text, exception text or keys. Seconds are
 monotonic wall seconds rounded to the millisecond.
 
+- **Start line:** `{"action":"stage_start","stage":<name>}`, nothing else.
 - **Stage line:** `{"action":"stage","stage":<name>,"seconds":<wall>,...}` with the
   stage's counts; `collection` names the collection it worked on. A stage an exception
   left logs `"failed":true` at WARNING. A stage appears only when the run reaches it.
@@ -2306,7 +2309,14 @@ monotonic wall seconds rounded to the millisecond.
     the written points), `marker` (completion marker write).
 - **Other parts:** `plan` has `identity_seconds` (the identity gate again) and
   `verify_seconds` when it verifies skips and carries in one payload pass; `copy` has `mode`, `points` and `control_points` (points copied into
-  the data and the control collection) and `readback_seconds` (the id-set check); `carry_seal` has `carry`; `carry_seal`,
+  the data and the control collection), `readback_seconds` (the id-set check) and the
+  summed seconds and count of its requests, both collections together: `read_seconds`
+  and `read_requests` (reads of live: scrolls and, in a fanned-out copy, each page's
+  retrieve), `write_seconds` and `write_requests` (upserts to staging). Summed call
+  seconds can exceed the stage's wall `seconds` when requests overlap (the pipelined
+  copy writes one page while it reads the next; `INGEST_COPY_STREAMS` over 1 runs pages
+  side by side); a `write_seconds` near `seconds` means the copy waited on writes, a
+  `read_seconds` near it on reads. `carry_seal` has `carry`; `carry_seal`,
   `seal` and `seal_verify` have `points` (data points read with vectors); `verify`
   has `reused` (the migration's payload pass was reused).
 
@@ -2333,9 +2343,12 @@ monotonic wall seconds rounded to the millisecond.
 | `swap` | The one atomic alias call | Nothing | — |
 
 Not timed apart: the pages inside a fanned-out pass (its own `copy` or `seal_read`
-line and its stage give the wall time), the dense reuse report's lookups, and the server's
-index build after the switch, which is outside the run. To read a run's split:
-`oc -n "$NAMESPACE" logs job/ingest | grep -E '"action":"stages?"'`.
+line and its stage give the wall time; a fanned-out copy's request seconds are still
+summed), the dense reuse report's lookups, and the server's index build after the switch,
+which is outside the run. If the timing code itself fails it logs
+`{"action":"stage_timing_failed"}` in place of the line it could not write and the run goes
+on unchanged. To read a run's split:
+`oc -n "$NAMESPACE" logs job/ingest | grep -E '"action":"stage(s|_start)?"'`.
 
 Contract tests: `tests/test_run_ingest.py` (`main`, `resolve_workers`,
 `_DocLocks`, `_parse_one`), `tests/test_ingest_robustness.py`,

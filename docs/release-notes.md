@@ -1516,19 +1516,22 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-17 Every ingest run logs the wall time of each stage
 
-The ingest Job log now shows where a run spends its time. As each stage completes the run
-logs one `{"action":"stage",...}` line (its name, wall seconds and counts such as documents,
+The ingest Job log now shows where a run spends its time. As each stage starts the run logs
+`{"action":"stage_start","stage":...}`; as it completes, one `{"action":"stage",...}` line (its name, wall seconds and counts such as documents,
 points and embedding requests), and when the run ends it logs one `{"action":"stages",...}`
 summary listing the stages in order with their seconds, the run's total and the seconds no
-stage covered. A run that fails still logs its summary, at WARNING, naming the stage it failed
-in by name only. The document stage also gives the seconds parse workers and upsert streams
+stage covered. A run that raises, exits non-zero or is interrupted from the keyboard still logs
+its summary, at WARNING, naming the stage it failed in by name only. A killed run (SIGTERM,
+SIGKILL, an evicted pod) logs no summary; its last `stage_start` line shows the stage it was
+in. The copy stage also gives the summed seconds and count of its reads and its writes. The
+document stage also gives the seconds parse workers and upsert streams
 spent on parsing, contextual prefixes, dense and sparse embedding, writes, verification and
-completion markers. The lines are always on and need no key; they add up to about twenty lines to a
+completion markers. The lines are always on and need no key; they add about forty lines to a
 run's log and change nothing the run reads, writes, embeds or publishes, and no existing line
 changes. To read them after a run:
 
 ```sh
-oc -n "$NAMESPACE" logs job/ingest | grep -E '"action":"stages?"'
+oc -n "$NAMESPACE" logs job/ingest | grep -E '"action":"stage(s|_start)?"'
 ```
 
 The stages, what slows each and the keys that affect it are in
