@@ -30,10 +30,8 @@ disabled on short docs on purpose.
 <a id="writing-effective-tests"></a>
 ## Writing effective tests
 
-- One parametrized case per distinct outcome or boundary, never looped: two
-  cases are the same when they take the same branches and assert the same
-  outcome.
-- No cross products: keep one grid cell per branch or boundary.
+- One case per branch, boundary or outcome, parametrized, never looped, no
+  cross products: same branches and same asserted outcome are one case.
 - Never wait on a clock the test can replace (inject the time, deadline or
   event); a wait that must stay says why in one line.
 - A fake server or worker stops at once (a short `poll_interval` or an event),
@@ -42,8 +40,9 @@ disabled on short docs on purpose.
 - Pin what a unit does, not how its source is spelled or ordered: no list to
   edit per added file, no time budget on a spec model run with a Broken flag;
   repository-policy scans (citations, imports, extension surface) are excepted.
-- Keep a reviewer's or exploratory probe only if it found a defect, in the
-  owning suite, never in a file named after an agent or round.
+- Proof of one change, a reviewer's or exploratory probe included, goes in
+  the pull request, not `tests/`; one that found a defect joins the owning
+  suite, never a file named after an agent or round.
 - A test with any node over 5 s in the CI unit shard's durations says why in
   its docstring.
 - Cases guarding security, data loss, stored identity or refusal before change
@@ -80,7 +79,6 @@ CI re-run the download holds several `evidence-unit-N-attempt-M` artifacts per
 shard; the generator keeps only the latest attempt of each shard. Malformed
 input exits 1 with one fixed message. Unlisted
 (fast or new) tests weigh `default_ms` and still land in exactly one shard.
-No extra pytest dependency or runtime model/service is needed.
 Request-counter assertions compare the scrape before and after each request:
 the metrics provider persists across lifespans, so an absolute total of one
 would depend on which earlier tests ran. The metrics suite repeats requests
@@ -384,8 +382,8 @@ gate-l1/L1 checks stay the PR gate.
 <a id="evidence-design"></a>
 ## Counterexamples, evidence and consolidation
 
-**CI claims discipline:** A documented merge obligation is not automatically
-enforced CI: do not claim checks are automated in CI unless implemented.
+**CI claims discipline:** Do not claim a check is automated in CI unless it is
+implemented.
 PR CI enforces deterministic lint and type checking (`ci.yml` `lint` job running
 `ruff check src tests` plus the `CI_LINT_SCRIPTS` list in `taskfiles/quality.yml`, `mypy src`, and `mypy --follow-imports=silent` over the same scripts), safe PR concurrency cancellation, and profile-selected
 review environments with runtime manifests (`candidate-manifest.json`). The reviewer job gates its
@@ -514,11 +512,10 @@ For streaming recovery, assert yielded events and fallback-call counts through t
 
 A test earns its place:
 
-1. **Owner first.** Extend the test that owns the guarantee (owner contract;
-   the live contract-to-owner index is the [context map](agent-workflow.md#context-map)
-   plus the owner docs; the [2026-10-16 ledger](records/2026-10-16-test-justification-ledger.md)
-   is a dated snapshot, not an index). Add a test or file only when none
-   exists, and say so.
+1. **Owner first.** Extend the test that owns the guarantee (index: the
+   [context map](agent-workflow.md#context-map) plus the owner docs; the
+   [2026-10-16 ledger](records/2026-10-16-test-justification-ledger.md) is a
+   dated snapshot). Add a test or file only when none exists, and say so.
 2. **Prove it.** Name the line it protects and show it fails when that line is
    mutated; a test that survives, or names no line, protects nothing. Note
    equivalent mutants.
@@ -541,6 +538,9 @@ A test earns its place:
 7. **Property tests** (Hypothesis, dev profile only) sit in the parser's own suite
    with `derandomize=True, database=None`, a stated example budget and a
    justified `deadline`; a found counterexample is kept as an `@example`.
+8. **Ceiling.** `tests/suite-ceiling.json` caps cases and test bytes per area;
+   `scripts/suite_ceiling.py` (header: map, modes, reset) checks it in each
+   pipeline's first unit job.
 
 Homes: completion/publication/representation/serving suites own those
 boundaries; API/chat/stream suites own adapters; air-gap shell suites own

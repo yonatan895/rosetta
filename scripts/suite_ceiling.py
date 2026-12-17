@@ -1,0 +1,264 @@
+"""Ceiling on the size of the test suite: collected cases and bytes of test code, per area.
+
+tests/suite-ceiling.json holds one line of numbers per area. check fails when an area
+holds more cases or bytes than its line, when a test file belongs to no area, and when
+the file is not exactly what this script writes. A number goes down on its own
+(lower); raising one is an edit of its line, or set --commit after merges, and
+check --base names every raised line in its summary.
+
+  python scripts/suite_ceiling.py check [--nodes FILE] [--base REV] [--summary FILE]
+  python scripts/suite_ceiling.py lower [--nodes FILE]
+  python scripts/suite_ceiling.py set --commit REV [--nodes FILE]
+
+Cases are pytest's collected node ids for tests, no marker filter: read from FILE (the
+evidence.json of a CI unit shard, or pytest --collect-only -q output) or, without it,
+from one collection run here. Bytes are the tracked tests/**/*.py files. Exit 1: over a
+ceiling. Exit 2: the numbers, the area map or the collection cannot be used.
+
+Reset after merges, on a clean checkout of the commit to measure, then commit the file:
+  python scripts/suite_ceiling.py set --commit HEAD
+GitHub's first unit shard checks the collection it already recorded and, on a pull
+request, states base against head per area in the job summary (one more collection, of
+the base). GitLab's first test job collects once and prints the head table to its log:
+its clone does not promise the base commit, so the delta is GitHub's alone.
+Standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CEILING = 'tests/suite-ceiling.json'
+KINDS = ('cases', 'bytes')
+# Area -> name prefixes. A file's name is its path under tests/ without .py and, at the top
+# level, without test_ or helpers_; the longest prefix ending at _, / or the name's end wins.
+AREAS = {
+    'airgap': 'airgap chart_lifecycle check_live check_pod_images e2e image kube_forward '
+              'local_gateway local_openobserve local_stack posix_shells run_local_vllm signing_closure '
+              'sim_qdrant task_artifact',
+    'answer': 'agent answer budget chat earlier_reads evidence feedback live logging logs metric metrics ops '
+              'probe_gateway prompt redaction_props request_bounds sanitize serving_gate state_of_play stream '
+              'telemetry_privacy timeouts tokenizer tracing vllm_server_contract',
+    'ci': 'acceptance agent_context agent_doctor ci devtools failfast hazard_sensitivity hygiene local_selection '
+          'local_verify parallel_guard review_tooling suite_ceiling taskfile_contracts tooling_local',
+    'corpus': 'bm25_weights builder chunk classify code_entries contextual docx embed_budget generated_documents '
+              'generic_pdf hash_embed identifiers ingest integration_sim name_sweep parser publication_lifecycle '
+              'qdrant query representation rerank rewrite rules_version run_ingest screen sim_parallel simulator '
+              'split synthetic_png text_doc text_to_pdf',
+    'deploy': 'adfs check_defaults_diff config dependency egress_gate extension_surface ha_cluster helm '
+              'license_inventory manifest map_values openshift_identities placement release tunables '
+              'workspace_manifests',
+    'devkit': 'advisor agents broker_load devkit isolation_proof opencode specs/agent specs/agents specs_agent',
+    'eval': 'bench book_check capture_pool eval gold harness load loadtest miss_triage packing_diagnostic paraphrase '
+            'render_report replay_sweep site spot_check tool_qualification venue verify_golden',
+    'gap': 'gap',
+    'shared': '__init__ conftest fakes fixtures',
+    'specs': 'specs',
+    'tools': 'fake gateway mcp openwebui',
+}
+PREFIXES = {prefix: area for area, words in AREAS.items() for prefix in words.split()}
+assert len(PREFIXES) == sum(len(words.split()) for words in AREAS.values()), 'a prefix names two areas'
+
+Numbers = dict[str, dict[str, int]]
+
+
+class Refusal(Exception):
+    """The numbers, the area map or the collection cannot be used."""
+
+
+def area_of(path: str) -> str | None:
+    name = path[len('tests/'):-len('.py')]
+    if '/' not in name:
+        name = re.sub(r'^(test|helpers)_', '', name)
+    matches = [prefix for prefix in PREFIXES if name == prefix or name.startswith((prefix + '_', prefix + '/'))]
+    return PREFIXES[max(matches, key=len)] if matches else None
+
+
+def git(root: Path, *args: str) -> str:
+    return subprocess.run(['git', *args], cwd=root, check=True, capture_output=True, text=True).stdout
+
+
+def sizes_at(root: Path, rev: str | None) -> dict[str, int]:
+    """Bytes of each tracked tests/**/*.py: of the working tree, or of the tree of rev."""
+    if rev is None:
+        paths = git(root, 'ls-files', '-z', '--', 'tests').split('\0')
+        return {path: (root / path).stat().st_size for path in paths
+                if path.endswith('.py') and (root / path).is_file()}
+    rows = (row.split('\t', 1) for row in git(root, 'ls-tree', '-r', '-l', '-z', rev, '--', 'tests').split('\0') if row)
+    return {path: int(meta.split()[3]) for meta, path in rows if path.endswith('.py')}
+
+
+def node_lines(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.startswith('tests/') and '::' in line]
+
+
+def collect(root: Path) -> list[str]:
+    """Every node id pytest collects under tests, with the unit lane's plugins and no marker filter."""
+    path = os.pathsep.join(filter(None, [str(root / 'src'), os.environ.get('PYTHONPATH')]))
+    env = {**os.environ, 'PYTHONPATH': path, 'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1', 'ORT_DISABLE_TELEMETRY': '1'}
+    env.pop('PYTEST_ADDOPTS', None)
+    done = subprocess.run([sys.executable, '-m', 'pytest', '--collect-only', '-q', '-p', 'anyio.pytest_plugin',
+                           '-p', 'no:cacheprovider', '-o', 'addopts=', 'tests'],
+                          cwd=root, env=env, capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise Refusal(f'the collection failed (pytest exit {done.returncode})')
+    return node_lines(done.stdout)
+
+
+def read_nodes(path: Path) -> list[str]:
+    try:
+        text = path.read_text(encoding='utf-8')
+        if not text.lstrip().startswith('{'):
+            return node_lines(text)
+        nodes = json.loads(text)['unit_coverage']['collect']['all']
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise Refusal(f'{path} holds no collection record') from error
+    if not (isinstance(nodes, list) and all(isinstance(node, str) for node in nodes)):
+        raise Refusal(f'{path} holds no collection record')
+    return nodes
+
+
+def measure(sizes: dict[str, int], nodes: list[str], *, strict: bool = True) -> Numbers:
+    """Cases and bytes per area. strict: a file with no area is refused."""
+    if strict and not nodes:
+        raise Refusal('no collected cases')
+    files = [node.split('::', 1)[0] for node in nodes]
+    if strict:
+        unmapped = sorted({path for path in [*sizes, *files] if area_of(path) is None})
+        if unmapped:
+            raise Refusal('no area for ' + ', '.join(unmapped) + ': add its name prefix to AREAS in ' + Path(__file__).name)
+    totals: Numbers = {area: dict.fromkeys(KINDS, 0) for area in [*AREAS, 'unmapped']}
+    for path, size in sizes.items():
+        totals[area_of(path) or 'unmapped']['bytes'] += size
+    for path in files:
+        totals[area_of(path) or 'unmapped']['cases'] += 1
+    if strict or totals['unmapped'] == dict.fromkeys(KINDS, 0):
+        del totals['unmapped']
+    return totals
+
+
+def render(numbers: Numbers, commit: str) -> str:
+    rows = [f'    "{area}": {{"cases": {numbers[area]["cases"]}, "bytes": {numbers[area]["bytes"]}}}' for area in AREAS]
+    return ('{\n  "schema_version": 1,\n  "set_from": "' + commit + '",\n  "areas": {\n' + ',\n'.join(rows) + '\n  }\n}\n')
+
+
+def parse(text: str) -> tuple[Numbers, str]:
+    """The numbers and the commit they were set from; refused unless text is exactly what render writes."""
+    try:
+        data = json.loads(text)
+        commit, areas = data['set_from'], data['areas']
+        if not (data['schema_version'] == 1 and re.fullmatch('[0-9a-f]{40}', commit) and list(areas) == list(AREAS)
+                and all(list(row) == list(KINDS) and all(type(row[kind]) is int and row[kind] >= 0 for kind in KINDS)
+                        for row in areas.values())):
+            raise ValueError('shape')
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise Refusal(f'{CEILING} is not a ceiling file: one line per area of AREAS, whole numbers') from error
+    if render(areas, commit) != text:
+        raise Refusal(f'{CEILING} is not the text this script writes for its numbers (a repeated or reordered line?)')
+    return areas, commit
+
+
+def base_numbers(root: Path, rev: str) -> tuple[Numbers | None, Numbers | None, bool]:
+    """For the summary only: the numbers of rev, its ceiling, and whether its cases could be collected."""
+    try:
+        sizes = sizes_at(root, rev)
+    except subprocess.CalledProcessError:
+        return None, None, False
+    try:
+        ceiling: Numbers | None = parse(git(root, 'show', f'{rev}:{CEILING}'))[0]
+    except (Refusal, subprocess.CalledProcessError):
+        ceiling = None
+    nodes = None
+    with tempfile.TemporaryDirectory(prefix='suite-ceiling-') as scratch:
+        tree = Path(scratch) / 'base'
+        try:
+            git(root, 'worktree', 'add', '--detach', str(tree), rev)
+            nodes = collect(tree)
+        except (Refusal, subprocess.CalledProcessError, OSError):
+            nodes = None
+        finally:
+            subprocess.run(['git', 'worktree', 'remove', '--force', str(tree)], cwd=root, check=False, capture_output=True)
+    numbers = measure(sizes, nodes or [], strict=False)
+    return numbers, ceiling, nodes is not None
+
+
+def summary(head: Numbers, ceiling: Numbers, over: list[str], base: Numbers | None, base_ceiling: Numbers | None,
+            base_cases: bool) -> str:
+    def cell(area: str, kind: str) -> str:
+        now = head[area][kind]
+        if base is None or (kind == 'cases' and not base_cases):
+            return f'{now:,}'
+        before = base.get(area, dict.fromkeys(KINDS, 0))[kind]
+        return f'{before:,} -> {now:,} ({now - before:+,})'
+
+    out = ['### Test suite size', '', '| area | cases | ceiling | bytes of test code | ceiling |', '|---|---|---|---|---|']
+    out += [f'| {area} | {cell(area, "cases")} | {ceiling[area]["cases"]:,} | {cell(area, "bytes")} '
+            f'| {ceiling[area]["bytes"]:,} |' for area in AREAS]
+    total = {kind: sum(head[area][kind] for area in AREAS) for kind in KINDS}
+    out += [f'| all | {total["cases"]:,} | | {total["bytes"]:,} | |', '']
+    if base is not None and not base_cases:
+        out += ['Base cases were not collected, so the cases column is the head alone.', '']
+    for area in (AREAS if base_ceiling else ()):
+        for kind in KINDS:
+            if base_ceiling and ceiling[area][kind] > base_ceiling[area][kind]:
+                out.append(f'CEILING RAISED: {area} {kind} {base_ceiling[area][kind]:,} -> {ceiling[area][kind]:,}')
+    out += over or ['Every area is within its ceiling.']
+    return '\n'.join(out) + '\n'
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('mode', choices=('check', 'lower', 'set'))
+    parser.add_argument('--nodes', type=Path, help='a unit evidence.json or pytest --collect-only -q output')
+    parser.add_argument('--base', default='', help='check: revision to state the delta against (empty: none)')
+    parser.add_argument('--summary', type=Path, help='check: file the summary is appended to')
+    parser.add_argument('--commit', help='set: the commit, checked out here, that the numbers are taken from')
+    parser.add_argument('--root', type=Path, default=ROOT, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    root, target = args.root, args.root / CEILING
+    try:
+        if args.mode == 'set':
+            if not args.commit:
+                raise Refusal('set needs --commit')
+            commit = git(root, 'rev-parse', '--verify', args.commit + '^{commit}').strip()
+            dirty = git(root, 'status', '--porcelain', '--untracked-files=all', '--', 'tests', f':(exclude){CEILING}')
+            if commit != git(root, 'rev-parse', 'HEAD').strip() or dirty.strip():
+                raise Refusal(f'set takes its numbers from a clean checkout of {args.commit}: check it out first')
+            numbers = measure(sizes_at(root, None), read_nodes(args.nodes) if args.nodes else collect(root))
+            target.write_text(render(numbers, commit), encoding='utf-8')
+            print(f'{CEILING} set from {commit}')
+            return 0
+        try:
+            ceiling, commit = parse(target.read_text(encoding='utf-8'))
+        except OSError as error:
+            raise Refusal(f'{CEILING} is missing') from error
+        head = measure(sizes_at(root, None), read_nodes(args.nodes) if args.nodes else collect(root))
+    except (Refusal, subprocess.CalledProcessError) as error:
+        print(f'FAIL: {error}', file=sys.stderr)
+        return 2
+    over = [f'OVER THE CEILING: {area} holds {head[area][kind]:,} {kind}, its ceiling is {ceiling[area][kind]:,} '
+            f'({head[area][kind] - ceiling[area][kind]:+,})'
+            for area in AREAS for kind in KINDS if head[area][kind] > ceiling[area][kind]]
+    if args.mode == 'lower':
+        lowered = {area: {kind: min(head[area][kind], ceiling[area][kind]) for kind in KINDS} for area in AREAS}
+        target.write_text(render(lowered, commit), encoding='utf-8')
+        print('\n'.join(over or [f'{CEILING}: no number is above the suite']))
+        return 1 if over else 0
+    base, base_ceiling, base_cases = base_numbers(root, args.base) if args.base else (None, None, False)
+    text = summary(head, ceiling, over, base, base_ceiling, base_cases)
+    print(text, end='')
+    if args.summary:
+        with args.summary.open('a', encoding='utf-8') as handle:
+            handle.write(text)
+    return 1 if over else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

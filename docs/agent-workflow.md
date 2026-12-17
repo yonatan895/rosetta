@@ -179,7 +179,7 @@ scope/base/outcome; contract/impact (defaults, API/schema, identities, operation
 requirements, rollback); evidence table (claim/counterexample, test/command,
 tested SHA, result, location); limits/issue owners; self-review. Distinguish
 observed results, static reasoning, proposed tests and checks not run. Group
-related evidence; no artifact is required for every trivial assertion. Tests carry their
+related evidence; trivial assertions need no artifact. Tests carry their
 [admission](testing.md#test-admission) evidence.
 Do not write blanket `Fixes`/`Closes` for a partly addressed parent.
 
@@ -209,6 +209,7 @@ For each material finding, record:
 ID | location | preconditions and original counterexample | impact
    | expected boundary result | exact evidence and minimal test
    | disposition | authorized decision link if scope/behavior is accepted instead.
+A test request names a wrong implementation the suite passes.
 
 On re-review, preserve the original input/preconditions and expected outcome.
 A narrower passing case does not close the original finding. Neither a comment

@@ -46,6 +46,8 @@ UNIT_PLUGIN_ARGS = ['-p', 'anyio.pytest_plugin', '-p', 'tests.ci_shard']
 UNIT_SHARD_ARGS = [*UNIT_PLUGIN_ARGS, '--unit-shard=$CI_NODE_INDEX', '--unit-shards=$CI_NODE_TOTAL',
                    '--unit-durations=tests/unit-durations.json']
 AUTOLOAD_OFF = 'export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1'
+# GitHub's first unit shard checks the suite ceiling from its collection record; GitLab's first test job collects.
+CEILING_LINE = 'if [ "$CI_NODE_INDEX" = 1 ]; then python scripts/suite_ceiling.py check; fi'
 # The plugin set GitHub's native unit evidence must record (scripts/unit_evidence.py).
 GITHUB_UNIT_PLUGINS = ['_pytest', 'anyio.pytest_plugin', 'tests/ci_shard.py', 'tests/conftest.py']
 # Job timeouts: each job's GitHub counterpart (workflow, job). A GitLab timeout
@@ -515,6 +517,10 @@ def violations(doc):
     test_flags = [t for t in rest if any(t == f or t.startswith(f + '=') for f in NARROWING_FLAGS)]
     if test_flags:
         found.append(f'test: selection narrowed by {test_flags}')
+    ceiling = [s for s in lines(all_jobs['test']) if 'suite_ceiling.py' in s]
+    github_ceiling = [s for s in GITHUB['jobs']['unit']['steps'] if 'suite_ceiling.py' in s.get('run', '')]
+    if ceiling != [CEILING_LINE] or len(github_ceiling) != 1 or ' check ' not in github_ceiling[0]['run']:
+        found.append('test: one job of each pipeline must check the suite ceiling')
     if not any(s.startswith('python scripts/agent_doctor.py --python') for s in lines(all_jobs['test'])):
         found.append('test: prerequisite doctor missing')
     if 'TASK_CONTRACTS_REQUIRE_RUNNER' not in all_jobs['test'].get('variables', {}):
@@ -955,6 +961,7 @@ NEGATIVE_CONTROLS = {
     'round-robin instead of the durations layout': lambda d: set_unit_line(
         d, UNIT_LINE.replace(' --unit-durations=tests/unit-durations.json', '')),
     'extra plugin in the unit lane': lambda d: set_unit_line(d, UNIT_LINE + ' -p no:randomly'),
+    'suite ceiling not checked': lambda d: d['test']['script'].remove(CEILING_LINE),
     'doctor removed': lambda d: d['test']['script'].remove(
         'python scripts/agent_doctor.py --python "$(command -v python)"'),
     'runner contracts allowed to skip': lambda d: d['test']['variables'].clear(),
