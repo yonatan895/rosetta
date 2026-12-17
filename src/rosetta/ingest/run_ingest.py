@@ -40,6 +40,7 @@ from typing import Any, NamedTuple, Self
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
+from qdrant_client import models
 from qdrant_client.http.exceptions import UnexpectedResponse
 
 from rosetta.config import Settings, load_settings, qdrant_pool_limits
@@ -1692,41 +1693,42 @@ def _write_carry_chunks(
     src_labels: str,
     stats: _RunStats,
 ) -> None:
-    """`_write_carries` in chunks: the same markers, written, read and swept per chunk."""
+    """`_write_carries` in chunks: the same markers, written, read and swept per chunk. A
+    chunk is the next carries in plan order, up to the key's count and within the copy
+    request budget; at most one chunk's markers are held at a time."""
     size = settings.ingest_carry_batch
-    for start in range(0, len(carries), size):
-        group = carries[start : start + size]
-        points = [
-            completion_point(
+    remaining = iter(carries)
+    pending: list[tuple[_Carry, models.PointStruct]] = []
+    while True:
+        while len(pending) < size and (carry := next(remaining, None)) is not None:
+            marker = carry.marker
+            record = completion_record(
                 settings,
-                completion_record(
-                    settings,
-                    doc_id=carry.marker.doc_id,
-                    sha256=carry.marker.sha256,
-                    rules_v=rules_v,
-                    source_labels=src_labels,
-                    source_rev=carry.marker.source_rev,
-                    expected_chunks=carry.marker.expected_chunks,
-                    chunk_ids_digest=carry.marker.chunk_ids_digest,
-                    content_digest=carry.marker.content_digest,
-                    carried_from=ancestor,
-                ),
+                doc_id=marker.doc_id,
+                sha256=marker.sha256,
+                rules_v=rules_v,
+                source_labels=src_labels,
+                source_rev=marker.source_rev,
+                expected_chunks=marker.expected_chunks,
+                chunk_ids_digest=marker.chunk_ids_digest,
+                content_digest=marker.content_digest,
+                carried_from=ancestor,
             )
-            for carry in group
-        ]
-        done = 0
-        for chunk in byte_bounded_batches(points, settings.ingest_copy_request_bytes):
-            write_carried_completions(client, settings, chunk)
-            for carry in group[done : done + len(chunk)]:
-                stats.files_ok += 1
-                stats.carried += 1
-                log.info(
-                    json.dumps(
-                        {"path": carry.path, "sha256": carry.marker.sha256, "action": "carry",
-                         "ancestor": ancestor}
-                    )
+            pending.append((carry, completion_point(settings, record)))
+        if not pending:
+            return
+        chunk = byte_bounded_batches([point for _, point in pending], settings.ingest_copy_request_bytes)[0]
+        written, pending = pending[: len(chunk)], pending[len(chunk) :]
+        write_carried_completions(client, settings, chunk)
+        for carry, _ in written:
+            stats.files_ok += 1
+            stats.carried += 1
+            log.info(
+                json.dumps(
+                    {"path": carry.path, "sha256": carry.marker.sha256, "action": "carry",
+                     "ancestor": ancestor}
                 )
-            done += len(chunk)
+            )
 
 
 @dataclass(frozen=True)
