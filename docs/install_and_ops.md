@@ -2609,8 +2609,9 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   retire or re-embed documents with A: its ingest refuses (`publish state
   records staging … for different inputs`), because B's build writes its
   publish-state file on `ingest-work` before its first embed. A's message
-  suggests removing that file: do not. Removing it throws away the held build
-  (the short step then re-embeds everything into another generation) and A's
+  suggests removing that file: do not. Removing it abandons the held build, which
+  stays in Qdrant as described above (the short step then re-embeds everything into another
+  generation), and A's
   ingest still refuses, now on B's inventory records.
 - **An ordinary ingest of B while A serves** (`airgap:ingest` from B's workspace) is
   refused (`extraction-rules mismatch`) before any write: no publish-state file, no copy
