@@ -1225,6 +1225,36 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   partial pass, and the upserts are by id, so a rerun converges. Each completed pass logs
   one line: `action` `seal_read` or `copy`, `collection`, `workers`, `points`,
   `seconds`. The Qdrant server sees up to that many reads or writes at once.
+- <a id="copy-passthrough"></a>Copy passthrough (site key `INGEST_COPY_PASSTHROUGH`,
+  `true`/`false`, default `false`; `ingest/copy_passthrough.py`). Off, every copy reads
+  points into client objects and encodes them again to write them, as above. On, the staging
+  data copy, its control copy and the finishing step of an [interrupted copy](#interrupted-copy)
+  move each page as the bytes the server sent: the read is the request the client's scroll (or,
+  in a copy stream, retrieve) sends, through the same client (URL, credentials, TLS, timeouts,
+  pool limits, default `Accept-Encoding`), and its body is kept as bytes; a string-aware bracket
+  scan cuts the points array into each point's bytes without parsing a number; the response
+  around the array is parsed and must be exactly the proven envelope (`result` first, status
+  `ok`, no key but `result`, `status`, `time` and a null `usage`), and each point must
+  start with its id (a lower-case UUID or an unsigned integer) and hold only `id`, `payload`
+  and an object `vector`. Each upsert body is those points' bytes, joined, in requests of at
+  most `ingest_copy_request_bytes` by exact size, sent through the client's own upsert request
+  and response parsing; each branch keeps its acknowledgement rule (`wait=False` but the last
+  on an explicit 1/1/1 policy, `wait=True` otherwise and in copy streams), and the exact id-set
+  check, the stage's read and write seconds and counts, and the carry guard's seal of the copy
+  are unchanged. **Fallback:** what does not match exactly makes the copy log
+  `{"action": "copy_passthrough", "result": "decoded", "reason": <class>}` once (per copy stream
+  with streams) and read that page again, and every later one, the decoded way: `client` (no
+  REST client to forward through: local mode, a gRPC client), `envelope` (another response
+  shape), `point` (another key on a point, such as the `shard_key` of a collection with custom
+  sharding, an id of another form, an unnamed vector), `size` (one point over the request
+  budget; the decoded path then refuses it with `PointTooLargeError`, as before). The exact
+  sizing can copy a point whose worst-case estimate the decoded path would refuse. A transport
+  or server error is raised as the client raises it, never a fallback. Same-content proof on the
+  pinned image:
+  `tests/test_integration_sim.py::test_the_copy_passthrough_stores_what_the_decoded_copy_stores_on_the_pinned_server`
+  (each branch, the data and the control layout: one content seal, equal points read back, no
+  fallback); hermetic cases in `tests/test_qdrant_io.py`. Setting or unsetting it never starts a
+  build.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
   (same dim, dummy vectors, keyword indexes on
@@ -2399,7 +2429,7 @@ monotonic wall seconds rounded to the millisecond.
 | `scan` | Walks and hashes the corpus (publish; a dry run scans inside `plan`) | Corpus bytes, corpus volume read speed | — |
 | `identity` | Opens every document to resolve its id; collapses byte-identical copies and refuses colliding ids (publish; `plan` repeats the gate, its `identity_seconds`) | Documents opened | — |
 | `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
-| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY` |
+| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH` |
 | `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal | Points × vector size | `INGEST_SEAL_READERS` |
 | `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
 | `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |
