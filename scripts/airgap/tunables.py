@@ -116,6 +116,11 @@ class Tunable:
     # deadline's interim bound). `minimum`/`maximum` stay the range without it, and its message.
     lifted_by: str = ""
     lifted_maximum: int | float | None = None
+    # A boolean whose true needs the operator boolean key `needs` true as well (the one
+    # dependent switch: ADR-0017 D1's (as proposed) answer from observations alone needs the wording of the
+    # Live Evidence Protocol). True without it is refused with needs_message(), here and by the
+    # agent's Settings; false, or unset, needs nothing.
+    needs: str = ""
 
     @property
     def names_pattern(self) -> str:
@@ -143,6 +148,10 @@ class Tunable:
         lifted = (f" without {self.lifted_by}=true ({shown(self.minimum)} to {shown(self.lifted_maximum)} with it)"  # type: ignore[arg-type]
                    if self.lifted_by else "")
         return f"{self.name} must be {noun}{self.shown_range()}{lifted}"
+
+    def needs_message(self) -> str:
+        """The refusal of this key true without the key it needs: names only, never a value."""
+        return f"{self.name}=true needs {self.needs}=true"
 
     def parse(self, raw: str, values: Mapping[str, str] | None = None) -> Value:
         """The operator's text as the typed value, or ValueError with the fixed message.
@@ -388,12 +397,26 @@ TUNABLES: tuple[Tunable, ...] = (
             "Model-written manuals searches of a tool-research turn, apart from the first retrieval "
             "(ADR-0017 D2).",
             minimum=1, maximum=4),
+    # Tool research when the manuals have nothing (docs/agent.md#tool-directed-research).
+    Tunable("TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED", "bool", False, _AGENT, "measured",
+            "With a source tool listed, a tool-research turn whose first retrieval finds no usable "
+            "excerpt still plans and reads, a fruitless follow-up search no longer ends the loop, and "
+            "an answer may rest on what was read alone; needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true "
+            "(docs/deploy.md#tool-research-without-excerpts).",
+            needs="ANSWER_OBSERVATION_EVIDENCE_ENABLED"),
     Tunable("TOOL_RESEARCH_LISTING_ROWS", "int", 50, _AGENT, "measured",
             "Member rows of one member_list result a tool-research planning call sees, newest changed first.",
             minimum=1, maximum=100),
     Tunable("TOOL_RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of each tool-research planning call.",
             minimum=32, maximum=32768),
+    Tunable("TOOL_RESEARCH_EARLIER_READS_ENABLED", "bool", False, _AGENT, "measured",
+            "Each planning call of a follow-up tool-research turn also lists the reads that earlier "
+            "answers of the chat state in their ledgers: names and outcomes only, never read text. "
+            "The list authorises no read."),
+    Tunable("TOOL_RESEARCH_EARLIER_READS_MAX", "int", 12, _AGENT, "measured",
+            "Earlier reads one planning call lists at most, the newest kept.",
+            minimum=1, maximum=24),
     # The z/OS bridge keeps its own 15 s copy of this timeout and holds its spool stream time
     # below it, so the key may only raise it.
     Tunable("ZOWE_MCP_TIMEOUT_S", "float", 15.0, _AGENT, "operational",
@@ -532,8 +555,12 @@ BY_NAME: dict[str, Tunable] = {entry.name: entry for entry in TUNABLES}
 def _set(values: Mapping[str, str]) -> dict[str, Value]:
     """The tunables the operator set, by key, as accepted values (empty is unset). Raises
     ValueError with the fixed message of the first refused key."""
-    return {entry.name: entry.parse(values[entry.name], values) for entry in TUNABLES
-            if values.get(entry.name, "") != ""}
+    chosen = {entry.name: entry.parse(values[entry.name], values) for entry in TUNABLES
+              if values.get(entry.name, "") != ""}
+    for entry in TUNABLES:
+        if entry.needs and chosen.get(entry.name) is True and chosen.get(entry.needs, BY_NAME[entry.needs].default) is not True:
+            raise ValueError(entry.needs_message())
+    return chosen
 
 
 def overrides(values: Mapping[str, str]) -> dict[str, dict[str, Value]]:

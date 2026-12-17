@@ -432,6 +432,11 @@ class Settings(BaseSettings):
     tool_research_listing_rows: int = Field(default=50, ge=1, le=100)
     # Model-written manuals searches per answer, apart from the first retrieval.
     tool_research_max_searches: int = Field(default=2, ge=1, le=4)
+    # With a source tool in the catalogue, a turn the manuals cannot seed still gets an
+    # investigation and an answer from what it read (ADR-0017 D1 as proposed 2026-12-16; the
+    # rule is answer_tools.run_tool_research's). Needs answer_observation_evidence_enabled, the
+    # only wording that lets an answer rest on an observation alone. Off: every turn unchanged.
+    tool_research_without_excerpts_enabled: bool = False
     tool_research_stage_budget_s: float = Field(default=20.0, gt=0.0, le=900.0, allow_inf_nan=False)
     # Time kept for the one answer call after the stage: start-up counts it, and at run
     # time no wait of the stage runs into it (answer_tools.time_before_reserve).
@@ -439,6 +444,11 @@ class Settings(BaseSettings):
         default=232.0, ge=0.0, le=3600.0, allow_inf_nan=False
     )
     tool_research_plan_max_tokens: int = Field(default=8192, ge=32, le=32768)
+    # Earlier reads (ADR-0017 D1, proposed amendment of 2026-12-16): each planning prompt of a
+    # follow-up lists the reads earlier answers of the chat state, names and outcomes only
+    # (agent/earlier_reads.py). The most listed can only lower earlier_reads.MAX_EARLIER_READS.
+    tool_research_earlier_reads_enabled: bool = False
+    tool_research_earlier_reads_max: int = Field(default=12, ge=1, le=24)
     # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
     # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one
     # search at most this long. Both are required while splunk_search is listed; never logged.
@@ -726,6 +736,12 @@ class Settings(BaseSettings):
             )
         if names and not self.tool_research_enabled:
             raise ValueError("TOOL_RESEARCH_TOOLS requires TOOL_RESEARCH_ENABLED")
+        if self.tool_research_without_excerpts_enabled and not self.answer_observation_evidence_enabled:
+            # The registry's needs_message, word for word: an answer from live observations
+            # alone needs the evidence key's wording (ADR-0017 D1 as proposed 2026-12-16).
+            raise ValueError(
+                "TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true"
+            )
         if not self.tool_research_enabled:
             return self
         # Each guard is its source's, so it holds for every tool of that source (ADR-0017 D3, D4).

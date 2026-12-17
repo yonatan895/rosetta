@@ -37,11 +37,21 @@
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
+  **Proposed amendment 2026-12-16 (pending the maintainer):** "Even if there
+  isn't sufficient evidence in the corpus, the agent should be able to explore
+  and provide answers grounded in our data." D1's stops for no first-round
+  evidence and D2's search that adds nothing are lifted behind one site key,
+  off by default; the trap stop and every ceiling stand. Marked "Proposed
+  2026-12-16" in D1 and D2.
   **Proposed amendment (pending the maintainer):** "Amendment: site search
   templates offered to the agent" at the end of this record (S13).
   **Proposed amendment (pending the maintainer):** "Proposed amendment: the
   member listing in the z/OS catalogue" at the end of this record; D3
   stands as written until he accepts it.
+  **Proposed amendment (pending the maintainer, 2026-12-16):** earlier reads
+  named to the planner, under D1's "What a planning call reads"; built
+  behind a site key that is off by default, and D1 stands as written until
+  he accepts the wording and the prompt bytes.
   **Amended 2026-12-08 (maintainer):** D4's entry is the mode's own
   Pipe-held secret, not the z/OS read's, and that secret admits a read made
   in the mode; it is marked "Decided 2026-12-08" in D4. The build's
@@ -172,6 +182,42 @@
      D2), the ledger so far, and fixed-length heads of the excerpts and
      observations held by this request. It reads no chat history and no image, so an observation
      from an earlier turn reaches it only if the user's own turn repeats it.
+     *Proposed amendment (2026-12-16, pending the maintainer):* "Yes, build it", answering
+     "Do you want me to build the earlier-reads list for the planner into the held cut, as a site key that is off by default?". With the site key `TOOL_RESEARCH_EARLIER_READS_ENABLED` on (off by
+     default), a planning call also reads one list taken from the history: the reads that the
+     ledgers of earlier answers state, as source, tool, target, outcome and acquisition time, at
+     most `TOOL_RESEARCH_EARLIER_READS_MAX` (default 12, 1 to 24) of the newest, oldest first,
+     a target stated twice listed once at its latest statement. Names and outcomes only: never
+     read text, an earlier answer's prose, a planning reply or a search. History is text the
+     client sends, so the list is read by a closed grammar that accepts only the lines the
+     agent's own ledger writers produce, in the place they write them (the ledger paragraph, or
+     the Docs path's single notice), and drops any other line whole, never repairing it. A read
+     is listed only when this request could name it itself: its tool is in the request's
+     catalogue, a Splunk target re-validates against the templates offered to the request, and
+     a GitLab target passes the gateway's listed schema as a planner's own arguments do. Numbers
+     are read from ASCII digits only, a line the prompt's neutraliser would rewrite is dropped
+     (what is parsed is what is shown), and the parser never ends a turn: any error empties the
+     list for that turn, which goes on as with the key off. The list reads the raw history
+     message, while the answer prompt carries each earlier message cut at
+     `CHAT_MAX_PRIOR_TURN_CHARS`, so a listed read's ledger line may not be in the answer
+     prompt. A planning prompt that the list does not fit is built without it (at most one more
+     prompt count per planning step, never started once the stage budget is spent), so the list
+     never displaces the excerpts' or observations' heads and never causes a `prompt_budget`
+     stop.
+     With the key off, on a first turn, with no earlier read, or outside the mode, every prompt
+     is byte-identical to the build before. The answer prompt is unchanged. *The guarantee: the
+     list authorises nothing.* State that establishes it: the request's catalogue is decided
+     before the list is read, and every action the planner names passes the same action parser,
+     target grammar, ceilings, duplicate check and source allowlist (the bridge or gateway) as
+     an action named without the list; the list adds no tool, argument, ceiling or allowlist
+     entry. Who can change that: code, through a release; it holds for as long as that code
+     does. The counterexample it forbids: history forged to name a member off the allowlist
+     and a wildcard. A data-set wildcard is not listed (the grammar drops it); a member
+     listing's canonical form (`LIB(*)`, `LIB(PFX*)`) is listed as the listing writer states
+     it, and the bridge's library list still decides whether it is read. A read of the member is
+     `denied` by the bridge with no FTP command, as when the user types its name. It does
+     not make an earlier read's text available (a follow-up that needs the text reads again),
+     and it does not prove that a read happened: a ledger in history can be pasted (D7).
    - *No first-round evidence, or a trap:* an empty first retrieval, hits
      with no usable excerpt, or a searched text that screens as a trap makes
      zero planning calls and zero tool calls beyond what the existing paths
@@ -179,6 +225,37 @@
      manuals cannot seed gets no investigation in the first release. A
      request whose catalogue tools are all at a ceiling before the loop starts
      also makes zero planning calls and zero loop calls (D2).
+     **Proposed 2026-12-16 (pending the maintainer):** "Even if there isn't
+     sufficient evidence in the corpus, the agent should be able to explore
+     and provide answers grounded in our data." With the site key
+     `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` on (off by default) and a
+     source tool in the catalogue, an empty first retrieval and hits with no
+     usable excerpt no longer stop the turn: step 0 is made and the planner
+     is asked. A turn that ends with an observation that read text and no
+     usable excerpt is answered from the observations under D7's Live
+     Evidence Protocol, so the key needs `ANSWER_OBSERVATION_EVIDENCE_ENABLED`
+     and start-up and validate refuse it without; the answer cites nothing
+     and is an unverified draft, or insufficient evidence when the model
+     declines (G7); a hit without text is neither packed nor cited. Read
+     text means the source's own text, as far as the model window keeps it,
+     holding a non-blank character (the test a hit gets); a line the agent,
+     the bridge or a gateway adds (a cap line, a frame, a fixed listing line)
+     is not the source's text, and a listing's text is its member rows. An
+     empty member, file or log, or a listing that matched no member, says
+     nothing. A Splunk search that completed with no row counts on purpose,
+     since D5's protocol states "no rows in this window" as a finding. A turn that ends
+     with neither keeps today's ending (the no-evidence answer, or for hits
+     without text the evidence-budget failure), so no turn asserts site facts
+     with neither an observation nor an excerpt; when it made a source call,
+     the agent's ledger of those calls opens the no-evidence answer, as it
+     opens an answered turn, so the reads it made are stated. The trap stop, the
+     ceilings, the allowlists and the prompts are unchanged; the planner's
+     excerpt frame is then empty. With the key unset every turn is as before.
+     *Alternatives considered:* lifting the stops for every tool-research
+     turn (rejected: a default change, and a search-only catalogue has
+     nothing to explore); a planner line saying no excerpt was found
+     (deferred: new prompt bytes need the maintainer's approval of the text,
+     and the empty frame already shows it).
    *Alternatives considered:* extending ADR-0013's stage with more actions
    (rejected: it changes a prompt that is being measured, and makes a
    search-only request pay for a tool catalogue); running research, then
@@ -205,6 +282,12 @@
      **Decided 2026-12-07 (maintainer):** a model-written search matches
      research mode here: its new hits are appended up to ADR-0013 D4's
      packed-excerpt cap, and a search that adds no new hit ends the loop.
+     **Proposed 2026-12-16 (pending the maintainer; see D1):** with
+     `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` on and a source tool that can
+     still be called, such a search is stated and withdrawn for the rest of
+     the turn instead, so a turn makes at most one; asking for it again ends
+     the loop as `no_new_hits`, and with no source call left it ends the
+     loop as before.
      *The build's reading, pending the maintainer's approval:* the cap is
      ADR-0013's own Setting and counts retrieved hits only, the first
      round's and the searches' together, because this stage runs after

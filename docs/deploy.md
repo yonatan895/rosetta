@@ -3511,6 +3511,52 @@ unchanged. Before switching it on, run the
 environment: the rows where only the observation answers then gate the run. Going back:
 remove the line and re-run `airgap:deploy`.
 
+<a id="tool-research-without-excerpts"></a>
+**Tool research when the manuals have nothing.** Off by default. One optional `airgap.env`
+key, a [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED`
+(`true`/`false`), which needs `ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`: validate, the
+mapper and the agent's start-up refuse it true without that key
+(`TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`),
+since only that key's wording lets an answer rest on what was read alone. Unset renders no
+variable, and every turn, prompt, call and client text is unchanged. With it on and a source
+tool (`dataset_read`, `member_list`, `splunk_search`, `read_file`, `read_job_log`) in
+`TOOL_RESEARCH_TOOLS`, a tool-research turn whose first retrieval finds no usable excerpt still
+makes step 0 and plans, a model-written manuals search that adds nothing no longer ends the
+loop while a source can still be called (the search is then not offered again in that turn),
+and a turn that read text is answered from it, with no citation (an empty z/OS member, GitLab
+file or job log, or a listing that matched no member, is no text, whatever cap lines the
+bridge, the gateway or the agent added; a Splunk search with no row is a finding). A turn whose reads brought
+no text ends with the same no-evidence text as with the key off, opened by the list of the
+reads it made ([agent contract](agent.md#tool-directed-research)). With `manuals_search` the only tool
+listed the key changes nothing. Cost: a question the manuals cannot answer now takes up to
+`TOOL_RESEARCH_MAX_STEPS` planning calls and its source calls, within the same ceilings and
+stage budget. Before switching it on, run the
+[qualification](eval.md#tool-research-qualification) with both keys set: the rows with no
+excerpt then gate the run. Going back: remove the line and re-run `airgap:deploy`.
+
+<a id="earlier-reads"></a>
+**Earlier reads named to the tool-research planner.** Off by default. Two optional
+`airgap.env` keys, [site tunables](#site-tunables) of the agent:
+`TOOL_RESEARCH_EARLIER_READS_ENABLED` (`true`/`false`) and
+`TOOL_RESEARCH_EARLIER_READS_MAX` (1 to 24, default 12). Unset renders no variable:
+manifests, release values, the output of validate and deploy, and every prompt are unchanged.
+With the first on, each planning call of a follow-up tool-research turn also lists the reads
+that earlier answers of the chat state in their ledgers (source, tool, target, outcome, time),
+at most the second key's count of the newest, so the planner can read again a member an earlier
+answer read without the user typing its name. Names and outcomes only: no earlier read's text,
+which a follow-up still has to read again. The list authorises nothing: the tool list, the
+ceilings and each source's allowlist decide every read as before
+([agent contract](agent.md#tool-directed-research)); only reads of tools, Splunk templates and
+GitLab projects this request offers are listed. The cost is a longer planning prompt on
+follow-ups (one line per listed read, computed once per turn), and at most one more prompt count
+per planning step: when the prompt with the list does not fit, the prompt without it is counted
+and sent, and that count is never started once the stage budget is spent. With
+`LLM_TOKEN_COUNT_SOURCE` counting by request, that is at most one more tokenizer request per
+planning step. Before
+switching it on, run the [qualification](eval.md#tool-research-qualification) with the key set
+in the agent's environment: its follow-up rows then gate the run. Going back: remove the lines
+and re-run `airgap:deploy`.
+
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the
 base and derived digests, the licence record, the re-run of every ADR-0007 condition, and an
@@ -4893,7 +4939,11 @@ else follows from the entry.
   mode's stage budget against the request deadline ([research mode](#owui-research-mode)),
   and tool research's stage budget and answer reserve against its deadline
   ([tool research](#owui-tool-research)). Validate and the mapper refuse those combinations
-  too, before any change.
+  too, before any change. One switch needs another (`needs` in its entry):
+  `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true` without `ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`
+  is refused by validate, the mapper and the agent's start-up with
+  `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`
+  ([without excerpts](#tool-research-without-excerpts)).
 - **A direct Helm caller.** Validate and the mapper refuse the text form; the chart sees a
   YAML value and refuses one of the wrong type or outside the range, a key the registry does
   not declare and a pod the entry does not list, and its refusal shows the number. So a

@@ -3603,3 +3603,230 @@ def test_live_evidence_is_priced_in_the_observation_share_at_the_fit_boundary():
     off, on = smallest_whole(False), smallest_whole(True)
     assert omitted(off, True) > 0
     assert abs((on - off) - estimate_tokens(SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION)) <= 1
+
+
+# --- without excerpts (ADR-0017 D1 as proposed 2026-12-16): TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED ---
+
+
+def _unseeded(**overrides: object) -> Settings:
+    """Both tools listed, the evidence key and the site key on."""
+    return _search_settings(**{"answer_observation_evidence_enabled": True,
+                               "tool_research_without_excerpts_enabled": True, **overrides})
+
+
+@pytest.mark.parametrize(("hits", "stop"), [([], "no_hits"), ([_hit(text="  \n")], "no_usable_excerpts")])
+async def test_without_excerpts_a_turn_the_manuals_cannot_seed_is_planned_with_what_it_holds(
+    hits: list[SearchHit], stop: str,
+):
+    """With a source tool listed the planner is asked with the query and an empty excerpt frame
+    (no new prompt text); with the key off, or the manuals search alone listed, the stop before
+    the loop is today's, with no planning call."""
+    from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_close, data_open
+
+    model, reads = ScriptedModel(_ask("SYS1.DATA.ONE"), '{"done": true}'), Reads()
+    ledger = await _run(model, reads, hits=hits, settings=_unseeded(), catalogue=_BOTH)
+    assert (ledger.stop_reason, ledger.steps, reads.calls) == ("model_done", 2, [("dataset_read", "SYS1.DATA.ONE", 1)])
+    first = model.calls[0]["messages"][1].content  # type: ignore[index]
+    assert f"{data_open(EXCERPTS_DATA)}\n\n{data_close(EXCERPTS_DATA)}" in first
+    for settings, catalogue in ((_search_settings(), _BOTH),
+                                (_unseeded(tool_research_tools="manuals_search"), ("manuals_search",))):
+        model = ScriptedModel(AssertionError("no planning call"))
+        ledger = await _run(model, Reads(), hits=hits, settings=settings, catalogue=catalogue)
+        assert (ledger.stop_reason, ledger.steps, model.calls) == (stop, 0, [])
+
+
+async def test_without_excerpts_a_fruitless_search_is_withdrawn_while_a_source_can_still_be_called():
+    """The search that added nothing is recorded as today and not offered again; the loop goes on
+    with the source tools. Asking for the search again ends the loop under no_new_hits, and with
+    no source call left a fruitless search ends it as before."""
+    searches, reads = Searches({"LFAREA again": []}), Reads()
+    model = ScriptedModel(_search_ask("LFAREA again"), _ask("SYS1.DATA.ONE"), '{"done": true}')
+    ledger = await _run_search(model, searches, reads, settings=_unseeded())
+    assert (ledger.stop_reason, ledger.steps, len(searches.calls), len(reads.calls)) == ("model_done", 3, 1, 1)
+    assert ledger.searches == (answer_tools.ManualsSearch(0, "complete", hits=0, new_hits=0),)
+    assert "- manuals_search:" in _tools_section(model.calls[0]["messages"])
+    assert [_tools_section(call["messages"]).count("- manuals_search:") for call in model.calls[1:]] == [0, 0]
+    assert ledger.text() == (
+        f"Live reads for this answer:\n1. {_SEARCH_DONE.format(0, 0, 0)}\n"
+        "2. [z/OS observation] SYS1.DATA.ONE: read from z/OS, acquired_at 2026-12-03T10:00:00Z, outcome: complete.")
+    again = ScriptedModel(_search_ask("LFAREA again"), _search_ask("LFAREA other"), AssertionError("a third call"))
+    ledger = await _run_search(again, Searches({"LFAREA again": []}), settings=_unseeded())
+    assert (ledger.stop_reason, ledger.steps, len(ledger.searches)) == ("no_new_hits", 2, 1)
+    last = ScriptedModel(_search_ask("LFAREA again"), AssertionError("a second planning call"))
+    ledger = await _run_search(last, Searches({"LFAREA again": []}), step0=_obs("SYS1.DATA.Z"),
+                               settings=_unseeded(tool_research_max_zos_calls=1))
+    assert (ledger.stop_reason, ledger.steps) == ("no_new_hits", 1)
+
+
+
+# --- what counts as a read's own text (TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED) ---------------------
+
+def _listing_from_bridge(rows: tuple, **listing: object) -> live_state.ZosListing:
+    """A listing the bridge renders from typed rows, read by the agent."""
+    from rosetta.mcp import bridge
+    from rosetta.mcp.directory import MemberListing
+
+    fields = {"form": "statistics", "rows": rows, "left_out": 0, "stopped": False, "lines_read": len(rows)}
+    rendered = bridge._render_member_list(MemberListing(**{**fields, **listing}), _LIB, None, 4096)  # type: ignore[arg-type]
+    return live_state.listing_from_result(f"{_LIB}(*)", rendered, _NOW, max_bytes=262144, max_rows=50,
+                                          max_chars=4000)
+
+
+def test_a_listing_brings_text_only_with_a_member_row():
+    """A listing's own text is its member rows: one that matched no member (the bridge's
+    "No member matches."), one whose directory lines were all left out, or one the bridge
+    stopped reading before any row, holds only fixed lines and brings none; a cut of the
+    prompt that leaves no row brings none either."""
+    from rosetta.mcp import bridge
+    from rosetta.mcp.directory import MemberRow
+
+    empty = _listing_from_bridge(())
+    assert bridge.LISTING_EMPTY_LINE in empty.body and empty.outcome == "complete"
+    assert empty.brought_text() is False
+    assert _listing_from_bridge((), left_out=3, lines_read=3).brought_text() is False
+    assert _listing_from_bridge((), stopped=True, lines_read=9).brought_text() is False
+    one = _listing_from_bridge((MemberRow("IEASYS03", "2026/12/01 10:15", 120),))
+    assert one.brought_text() is True and one.shown_rows() == 1
+    assert one.brought_text(len(one.body) - one.body.index("IEASYS03")) is False
+
+
+def _gitlab_read(tool: str, output: str, limits: object | None = None) -> gitlab_tool.GitLabObservation:
+    """What the gateway renders for one text and the agent reads from it."""
+    from rosetta.gateways.common import Limits, ToolOutput, render_untrusted
+
+    framed, _ = render_untrusted("gitlab", tool, ToolOutput(text=output), limits or Limits())  # type: ignore[arg-type]
+    target = "project=a/b job=1" if tool == gitlab_tool.READ_JOB_LOG else "project=a/b file=c"
+    return gitlab_tool.observation_from_result(tool, target, {"content": [{"type": "text", "text": framed}]})
+
+
+def _job_log(log: bytes, *, complete: bool = True, limits: object | None = None) -> gitlab_tool.GitLabObservation:
+    from rosetta.gateways.common import Limits, UpstreamTail
+
+    limits = limits or Limits()
+    tail = limits.max_result_bytes // 2  # type: ignore[attr-defined]
+    text = gitlab_gw.job_log_text(UpstreamTail(log[-(tail + 1 + gitlab_gw.JOB_LOG_LOOKBEHIND_BYTES):], len(log),
+                                               complete), tail, limits)  # type: ignore[arg-type]
+    return _gitlab_read(gitlab_tool.READ_JOB_LOG, text, limits)
+
+
+@pytest.mark.parametrize(("log", "complete", "lines"), [
+    (b" \n" * 150_000, True, (gitlab_gw.JOB_LOG_OMITTED,)),
+    (b"\n" * 1000, False, (gitlab_gw.JOB_LOG_UNREAD, gitlab_gw.JOB_LOG_STOPPED)),
+    (b"  \t\n" * 100_000, False, (gitlab_gw.JOB_LOG_UNREAD, gitlab_gw.JOB_LOG_OMITTED, gitlab_gw.JOB_LOG_STOPPED)),
+], ids=["omitted", "unread", "both"])
+def test_a_blank_job_log_brings_no_text_whatever_lines_the_gateway_adds(log, complete, lines):
+    """The gateway's own lines around a cut job log are not the log's text: a blank log that
+    the gateway marks as cut, unread at its end or stopped brings none."""
+    obs = _job_log(log, complete=complete)
+    assert obs.has_content and all(line.partition("{")[0] in obs.body for line in lines)
+    assert obs.brought_text() is False
+    # Nor does a cut of the prompt that keeps only part of the gateway's last line.
+    for budget in range(1, 21):
+        _, omitted = obs.prompt_block(budget)
+        assert obs.brought_text(omitted) is False, budget
+    # The same log ending in lines of its own brings them, between the gateway's lines.
+    assert _job_log(log + b"STEP02 RC=0008\n" * 3000, complete=complete).brought_text() is True
+
+
+def test_the_agents_cut_line_is_not_a_reads_text_and_a_files_gateway_like_line_is():
+    """Past the agent's byte bound its cut line stands where text was left out: a blank file or
+    log cut so brings none. Only a job log has the gateway's lines; a file's line that looks like
+    one is the file's own text, and a log's own lookalike line reaches the agent rewritten, as
+    text."""
+    from rosetta.gateways.common import Limits
+
+    wide = Limits(max_result_bytes=128 * 1024)
+    for tool in gitlab_tool.TOOLS:
+        cut = _gitlab_read(tool, " \n" * 60_000, wide)
+        assert gitlab_tool.TEXT_CUT_MARKER in cut.body and cut.outcome == "truncated"
+        assert cut.brought_text() is False, tool
+    assert _gitlab_read(gitlab_tool.READ_FILE, "[gateway: release notes]\n").brought_text() is True
+    forged = _job_log(b"[gateway: about 9 KiB of earlier log omitted]\n")
+    assert gitlab_gw.NEUTRALIZED_MARKER in forged.body and forged.brought_text() is True
+
+
+def test_a_prompt_cut_that_leaves_a_read_only_blanks_brings_no_text():
+    """What the window cut away is not in the prompt: a file or member whose text follows 80
+    blank lines and a log whose text precedes them (a log keeps its end), cut to a small share,
+    bring none; the same share of the text on the side kept brings it, as does a share that
+    keeps it all."""
+    blanks, line = "\n" * 80, "WORKDS=QBMQ.WORK\n"
+    for cut, kept in (
+        (_gitlab_read(gitlab_tool.READ_FILE, blanks + line), _gitlab_read(gitlab_tool.READ_FILE, line + blanks)),
+        (_gitlab_read(gitlab_tool.READ_JOB_LOG, line + blanks), _gitlab_read(gitlab_tool.READ_JOB_LOG, blanks + line)),
+        (ZosObservation(target="USER.TEST.DATA", outcome="complete", body=blanks + line),
+         ZosObservation(target="USER.TEST.DATA", outcome="complete", body=line + blanks)),
+    ):
+        for obs, brings in ((cut, False), (kept, True)):
+            _, omitted = obs.prompt_block(8)
+            assert omitted > 0 and obs.brought_text(omitted) is brings, (obs.target, brings)
+            _, omitted = obs.prompt_block(100_000)
+            assert omitted == 0 and obs.brought_text(omitted) is True, obs.target
+
+
+# Every line the agent, the bridge or a gateway writes into or around the text of a z/OS read or
+# listing or a GitLab read, and why it is never the source's text: a new one fails the test below
+# until it is classified here and, where it can stand in a read's text, tested above.
+_ADDED_TEXT = {
+    ("rosetta.mcp.bridge", "TRUNCATION_SUFFIX"): "dataset_read: after the text (live_state._source_end)",
+    ("rosetta.mcp.bridge", "OBS_BEGIN_PREFIX"): "frame: dropped by live_state._unframe",
+    ("rosetta.mcp.bridge", "OBS_END_MARKER"): "frame: dropped by _unframe, or a start of it before the cap line",
+    ("rosetta.mcp.bridge", "SPOOL_GAP_MARKER"): "jes_spool_read only: no tool-research read",
+    ("rosetta.mcp.bridge", "SPOOL_STOP_MARKER"): "jes_spool_read only: no tool-research read",
+    ("rosetta.mcp.bridge", "LISTING_ORDER_LINE"): "member_list: not a member row",
+    ("rosetta.mcp.bridge", "LISTING_NO_DATES_LINE"): "member_list: not a member row",
+    ("rosetta.mcp.bridge", "LISTING_EMPTY_LINE"): "member_list: not a member row",
+    ("rosetta.mcp.bridge", "LISTING_LEFT_OUT_LINE"): "member_list: not a member row",
+    ("rosetta.mcp.bridge", "LISTING_NOT_SHOWN_LINE"): "member_list: not a member row",
+    ("rosetta.mcp.bridge", "LISTING_LINE_CAP_LINE"): "member_list: not a member row",
+    ("rosetta.agent.live_state", "TRUNCATION_SUFFIX"): "the bridge's, pinned equal",
+    ("rosetta.agent.live_state", "OBS_BEGIN_PREFIX"): "the bridge's, pinned equal",
+    ("rosetta.agent.live_state", "OBS_END_MARKER"): "the bridge's, pinned equal",
+    ("rosetta.agent.live_state", "LIVE_CAP_MARKER"): "dataset_read: after the text (_source_end)",
+    ("rosetta.agent.live_state", "LISTING_NOT_SHOWN_LINE"): "member_list: not a member row",
+    ("rosetta.agent.live_state", "ZOS_PROMPT_CUT_MARKER"): "prompt time: after the cut omitted_chars counts",
+    ("rosetta.agent.live_state", "ZOS_OBSERVATION_MARKER"): "ledger and notices: outside the body",
+    ("rosetta.agent.live_state", "ZOS_HISTORY_NOTICE"): "a later turn's notice: outside the body",
+    ("rosetta.agent.gitlab_tool", "TEXT_CUT_MARKER"): "outside text_span",
+    ("rosetta.agent.gitlab_tool", "PROMPT_CUT_MARKER"): "prompt time: after the cut omitted_chars counts",
+    ("rosetta.agent.gitlab_tool", "OBS_BEGIN_PREFIX"): "frame: prompt time, outside the body",
+    ("rosetta.agent.gitlab_tool", "OBS_END_MARKER"): "frame: prompt time, outside the body",
+    ("rosetta.agent.gitlab_tool", "GITLAB_OBSERVATION_MARKER"): "ledger: outside the body",
+    ("rosetta.gateways.gitlab", "JOB_LOG_OMITTED"): "read_job_log: GATEWAY_LINE_RE",
+    ("rosetta.gateways.gitlab", "JOB_LOG_UNREAD"): "read_job_log: GATEWAY_LINE_RE",
+    ("rosetta.gateways.gitlab", "JOB_LOG_STOPPED"): "read_job_log: GATEWAY_LINE_RE",
+    ("rosetta.gateways.gitlab", "CONTINUE_LINE"): "list tools' rows only: never read_file or read_job_log",
+    ("rosetta.gateways.gitlab", "CONTINUE_PAST_LIMIT"): "list tools' rows only: never read_file or read_job_log",
+    ("rosetta.gateways.gitlab", "NEUTRALIZED_MARKER"): "replaces a line of the log's own: text",
+    ("rosetta.gateways.gitlab", "REDACTED"): "replaces characters already there",
+    ("rosetta.gateways.gitlab", "API_PREFIX"): "a URL path: never in a read's text",
+    ("rosetta.gateways.common", "REDACTED"): "replaces characters already there",
+}
+
+
+def test_every_line_added_to_a_reads_text_is_classified():
+    """A fixed line a producer of a read's text defines is in `_ADDED_TEXT` with its reason, and
+    the rules that reason names hold for it: the gateway's job-log lines are what the agent takes
+    as the gateway's, the agent's mirror of that rule is the gateway's own, and no listing line
+    reads as a member row."""
+    import importlib
+
+    from rosetta.mcp import bridge
+
+    found = set()
+    for module in {name for name, _ in _ADDED_TEXT}:
+        for name, value in vars(importlib.import_module(module)).items():
+            if (isinstance(value, str) and name.isupper() and not name.startswith("_")
+                    and not name.endswith("QUALIFIER")
+                    and (re.search(r"(MARKER|SUFFIX|PREFIX|_LINE|NOTICE)$|^JOB_LOG_|^CONTINUE_", name)
+                         or value.lstrip("\n").startswith(("[", "---")))):
+                found.add((module, name))
+    assert found == set(_ADDED_TEXT)
+    gateway = gitlab_gw._MARKER_LOOKALIKE_RE
+    assert (gitlab_tool.GATEWAY_LINE_RE.pattern, gitlab_tool.GATEWAY_LINE_RE.flags) == (gateway.pattern, gateway.flags)
+    for line in (gitlab_gw.JOB_LOG_OMITTED, gitlab_gw.JOB_LOG_UNREAD, gitlab_gw.JOB_LOG_STOPPED):
+        assert gitlab_tool.GATEWAY_LINE_RE.match(line.format("about 1 KiB").rstrip("\n"))
+    assert not gitlab_tool.GATEWAY_LINE_RE.match(gitlab_gw.NEUTRALIZED_MARKER)
+    for module, name in _ADDED_TEXT:
+        if module == "rosetta.mcp.bridge" and name.startswith("LISTING_"):
+            assert not live_state._LISTING_ROW_RE.fullmatch(getattr(bridge, name).format(n=1)), name
