@@ -1,10 +1,11 @@
-"""Ceiling on the size of the test suite: collected cases and bytes of test code, per area.
+"""The size of the test suite, per area: collected cases and bytes of test code, held at a ceiling.
 
-tests/suite-ceiling.json holds one line of numbers per area. check fails when an area
-holds more cases or bytes than its line, when a test file belongs to no area, and when
-the file is not exactly what this script writes. A number goes down on its own
-(lower); raising one is an edit of its line, or set --commit after merges, and
-check --base names every raised line in its summary.
+tests/suite-ceiling.json holds one line of numbers per area: the size of the suite at that
+commit. check fails when an area holds more than its line (raise the line: an edit the
+reviewer sees, named in the summary of check --base), when it holds less (run lower),
+when a test file belongs to no area, and when the file is not exactly what this script
+writes. So a change that removes tests lowers its lines with lower, a change that adds
+tests raises them by hand, and a train sets the file once with set.
 
   python scripts/suite_ceiling.py check [--nodes FILE] [--base REV] [--summary FILE]
   python scripts/suite_ceiling.py lower [--nodes FILE]
@@ -12,17 +13,17 @@ check --base names every raised line in its summary.
 
 Cases are pytest's collected node ids for tests, no marker filter: read from FILE (the
 evidence.json of a CI unit shard, or pytest --collect-only -q output) or, without it,
-from one collection run here. Bytes are the tracked tests/**/*.py files. Exit 1: over a
-ceiling. Exit 2: the numbers, the area map or the collection cannot be used.
+from one collection run here. Bytes are the tracked tests/**/*.py files. Exit 1: an area
+is not at its line. Exit 2: the numbers, the area map or the collection cannot be used.
 
-Reset after merges, on a clean checkout of the commit to measure, then commit the file:
+Set after merges, on a clean checkout of the commit to measure, then commit the file:
   python scripts/suite_ceiling.py set --commit HEAD
 GitHub's first unit shard checks the collection it already recorded and, on a pull
 request, states base against head per area in the job summary (one more collection, of
 the base). GitLab's first test job collects once and prints the head table to its log:
-its clone does not promise the base commit, so the delta is GitHub's alone. The numbers
-are GitHub's collection; the kit image has no dash and collects fewer cases
-(tests/helpers_posix_shells.py), so there the case check is the looser one, bytes exact.
+its clone does not promise the base commit, so the delta is GitHub's alone. A collection
+run here lists GitHub's cases on every host: it sets GITHUB_ACTIONS=true, which
+tests/helpers_posix_shells.py reads where dash or a C compiler is missing. It runs no test.
 Standard library only.
 """
 from __future__ import annotations
@@ -104,7 +105,8 @@ def node_lines(text: str) -> list[str]:
 def collect(root: Path) -> list[str]:
     """Every node id pytest collects under tests, with the unit lane's plugins and no marker filter."""
     path = os.pathsep.join(filter(None, [str(root / 'src'), os.environ.get('PYTHONPATH')]))
-    env = {**os.environ, 'PYTHONPATH': path, 'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1', 'ORT_DISABLE_TELEMETRY': '1'}
+    env = {**os.environ, 'PYTHONPATH': path, 'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1', 'ORT_DISABLE_TELEMETRY': '1',
+           'GITHUB_ACTIONS': 'true'}
     env.pop('PYTEST_ADDOPTS', None)
     done = subprocess.run([sys.executable, '-m', 'pytest', '--collect-only', '-q', '-p', 'anyio.pytest_plugin',
                            '-p', 'no:cacheprovider', '-o', 'addopts=', 'tests'],
@@ -167,16 +169,12 @@ def parse(text: str) -> tuple[Numbers, str]:
     return areas, commit
 
 
-def base_numbers(root: Path, rev: str) -> tuple[Numbers | None, Numbers | None, bool]:
-    """For the summary only: the numbers of rev, its ceiling, and whether its cases could be collected."""
+def base_numbers(root: Path, rev: str) -> tuple[Numbers | None, bool]:
+    """For the summary only: the numbers of rev, and whether its cases could be collected."""
     try:
         sizes = sizes_at(root, rev)
     except subprocess.CalledProcessError:
-        return None, None, False
-    try:
-        ceiling: Numbers | None = parse(git(root, 'show', f'{rev}:{CEILING}'))[0]
-    except (Refusal, subprocess.CalledProcessError):
-        ceiling = None
+        return None, False
     nodes = None
     with tempfile.TemporaryDirectory(prefix='suite-ceiling-') as scratch:
         tree = Path(scratch) / 'base'
@@ -187,12 +185,30 @@ def base_numbers(root: Path, rev: str) -> tuple[Numbers | None, Numbers | None, 
             nodes = None
         finally:
             subprocess.run(['git', 'worktree', 'remove', '--force', str(tree)], cwd=root, check=False, capture_output=True)
-    numbers = measure(sizes, nodes or [], strict=False)
-    return numbers, ceiling, nodes is not None
+    return measure(sizes, nodes or [], strict=False), nodes is not None
 
 
-def summary(head: Numbers, ceiling: Numbers, over: list[str], base: Numbers | None, base_ceiling: Numbers | None,
-            base_cases: bool) -> str:
+def raised(root: Path, rev: str, ceiling: Numbers) -> list[str]:
+    """Each line of ceiling above its line at rev, or the one sentence saying why none can be named."""
+    try:
+        git(root, 'rev-parse', '--verify', '--quiet', rev + '^{commit}')
+    except subprocess.CalledProcessError:
+        return [f'The base {rev} is not in this checkout: no delta is stated and raised lines are not named.']
+    try:
+        text = git(root, 'show', f'{rev}:{CEILING}')
+    except subprocess.CalledProcessError:
+        return [f'The base has no {CEILING}: every line is new.']
+    try:
+        before = {area: {kind: int(row[kind]) for kind in KINDS} for area, row in json.loads(text)['areas'].items()}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return [f'The {CEILING} of the base cannot be read: raised lines are not named.']
+    return [f'CEILING RAISED: {area} {kind} {format(before[area][kind], ",") if area in before else "no line"}'
+            f' -> {ceiling[area][kind]:,}'
+            for area in AREAS for kind in KINDS if area not in before or ceiling[area][kind] > before[area][kind]]
+
+
+def summary(head: Numbers, ceiling: Numbers, verdicts: list[str], base: Numbers | None, base_cases: bool,
+            notes: list[str]) -> str:
     def cell(area: str, kind: str) -> str:
         now = head[area][kind]
         if base is None or (kind == 'cases' and not base_cases):
@@ -207,11 +223,7 @@ def summary(head: Numbers, ceiling: Numbers, over: list[str], base: Numbers | No
     out += [f'| all | {total["cases"]:,} | | {total["bytes"]:,} | |', '']
     if base is not None and not base_cases:
         out += ['Base cases were not collected, so the cases column is the head alone.', '']
-    for area in (AREAS if base_ceiling else ()):
-        for kind in KINDS:
-            if base_ceiling and ceiling[area][kind] > base_ceiling[area][kind]:
-                out.append(f'CEILING RAISED: {area} {kind} {base_ceiling[area][kind]:,} -> {ceiling[area][kind]:,}')
-    out += over or ['Every area is within its ceiling.']
+    out += notes + (verdicts or ['Every area is at its ceiling.'])
     return '\n'.join(out) + '\n'
 
 
@@ -245,21 +257,23 @@ def main(argv: list[str] | None = None) -> int:
     except (Refusal, subprocess.CalledProcessError) as error:
         print(f'FAIL: {error}', file=sys.stderr)
         return 2
-    over = [f'OVER THE CEILING: {area} holds {head[area][kind]:,} {kind}, its ceiling is {ceiling[area][kind]:,} '
-            f'({head[area][kind] - ceiling[area][kind]:+,})'
-            for area in AREAS for kind in KINDS if head[area][kind] > ceiling[area][kind]]
+    sizes = [(area, kind, head[area][kind], ceiling[area][kind]) for area in AREAS for kind in KINDS]
+    over = [f'OVER THE CEILING: {area} holds {now:,} {kind}, its ceiling is {line:,} ({now - line:+,}): '
+            f'raise its line in {CEILING}' for area, kind, now, line in sizes if now > line]
+    above = [f'ABOVE THE SUITE: {area} ceiling is {line:,} {kind}, the suite holds {now:,} ({now - line:+,}): '
+             f'run python scripts/suite_ceiling.py lower' for area, kind, now, line in sizes if now < line]
     if args.mode == 'lower':
-        lowered = {area: {kind: min(head[area][kind], ceiling[area][kind]) for kind in KINDS} for area in AREAS}
-        target.write_text(render(lowered, commit), encoding='utf-8')
-        print('\n'.join(over or [f'{CEILING}: no number is above the suite']))
+        target.write_text(render({area: {kind: min(head[area][kind], ceiling[area][kind]) for kind in KINDS}
+                                  for area in AREAS}, commit), encoding='utf-8')
+        print('\n'.join(over or [f'{CEILING}: every area is at its ceiling']))
         return 1 if over else 0
-    base, base_ceiling, base_cases = base_numbers(root, args.base) if args.base else (None, None, False)
-    text = summary(head, ceiling, over, base, base_ceiling, base_cases)
+    base, base_cases = base_numbers(root, args.base) if args.base else (None, False)
+    text = summary(head, ceiling, over + above, base, base_cases, raised(root, args.base, ceiling) if args.base else [])
     print(text, end='')
     if args.summary:
         with args.summary.open('a', encoding='utf-8') as handle:
             handle.write(text)
-    return 1 if over else 0
+    return 1 if over or above else 0
 
 
 if __name__ == '__main__':

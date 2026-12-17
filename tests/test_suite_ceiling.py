@@ -48,6 +48,14 @@ def test_an_area_over_its_ceiling_fails_and_only_that_area_is_named(checkout, ca
     assert len(over) == 1 and over[0].startswith('OVER THE CEILING: deploy holds') and f' {kind}, ' in over[0]
 
 
+def test_a_line_above_the_suite_fails_and_names_the_command_that_lowers_it(checkout, capsys):
+    capsys.readouterr()
+    assert run(checkout, 'check', nodes=NODES[:2]) == 1
+    above = [line for line in capsys.readouterr().out.splitlines() if line.startswith('ABOVE THE SUITE')]
+    assert above == [('ABOVE THE SUITE: corpus ceiling is 1 cases, the suite holds 0 (-1): '
+                      'run python scripts/suite_ceiling.py lower')]
+
+
 def test_a_test_file_that_belongs_to_no_area_is_refused_by_name(checkout, capsys):
     (checkout / 'tests/test_zzunknown_thing.py').write_text('def test_d():\n    pass\n')
     git(checkout, 'add', 'tests')
@@ -75,20 +83,34 @@ def test_lower_takes_numbers_down_and_never_up(checkout):
     assert run(checkout, 'check', nodes=grown_and_shrunk) == 1
 
 
+GROWN = CONFIG + '''
+
+import os
+
+import pytest
+
+
+@pytest.mark.parametrize('shell', ['bash', 'dash'] if os.environ.get('GITHUB_ACTIONS') == 'true' else ['bash'])
+def test_new(shell):
+    pass
+'''
+
+
 def test_the_summary_states_base_against_head_and_names_a_raised_line(checkout, capsys, monkeypatch):
-    """Both trees are collected for real here: the head in place, the base in a scratch worktree."""
+    """Both trees are collected for real here, the base in a scratch worktree, and as GitHub collects them."""
     monkeypatch.setattr(tempfile, 'tempdir', str(checkout.parent))
-    (checkout / 'tests/test_config.py').write_text(CONFIG + '\n\ndef test_new():\n    pass\n')
+    monkeypatch.delenv('GITHUB_ACTIONS', raising=False)
+    (checkout / 'tests/test_config.py').write_text(GROWN)
     target = checkout / sc.CEILING
-    size = (checkout / 'tests/test_config.py').stat().st_size
     raised = target.read_text().replace(f'"deploy": {{"cases": 2, "bytes": {len(CONFIG)}}}',
-                                        f'"deploy": {{"cases": 3, "bytes": {size}}}')
+                                        f'"deploy": {{"cases": 4, "bytes": {len(GROWN)}}}')
     target.write_text(raised)
     capsys.readouterr()
     assert sc.main(['check', '--base', 'HEAD', '--summary', str(checkout / 'summary.md'), '--root', str(checkout)]) == 0
     out = capsys.readouterr().out
-    assert f'| deploy | 2 -> 3 (+1) | 3 | {len(CONFIG):,} -> {size:,} ({size - len(CONFIG):+,}) | {size:,} |' in out
-    assert 'CEILING RAISED: deploy cases 2 -> 3' in out and '| corpus | 1 -> 1 (+0) |' in out
+    grown = len(GROWN) - len(CONFIG)
+    assert f'| deploy | 2 -> 4 (+2) | 4 | {len(CONFIG):,} -> {len(GROWN):,} ({grown:+,}) | {len(GROWN):,} |' in out
+    assert 'CEILING RAISED: deploy cases 2 -> 4' in out and '| corpus | 1 -> 1 (+0) |' in out
     assert (checkout / 'summary.md').read_text() == out
     assert 'suite-ceiling-' not in subprocess.run(['git', 'worktree', 'list'], cwd=checkout, check=True,
                                                  capture_output=True, text=True).stdout

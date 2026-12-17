@@ -538,9 +538,9 @@ A test earns its place:
 7. **Property tests** (Hypothesis, dev profile only) sit in the parser's own suite
    with `derandomize=True, database=None`, a stated example budget and a
    justified `deadline`; a found counterexample is kept as an `@example`.
-8. **Ceiling.** `tests/suite-ceiling.json` caps cases and test bytes per area;
-   `scripts/suite_ceiling.py` (header: map, modes, reset) checks it in each
-   pipeline's first unit job.
+8. **Ceiling.** `tests/suite-ceiling.json` states each area's cases and test
+   bytes; `scripts/suite_ceiling.py` checks it (first unit job, both
+   pipelines); a train sets it once.
 
 Homes: completion/publication/representation/serving suites own those
 boundaries; API/chat/stream suites own adapters; air-gap shell suites own
