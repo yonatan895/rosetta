@@ -1905,7 +1905,8 @@ bound, so concurrent turns never share one.
 - `outcome`: `ok`, `empty` (completed with nothing of the source's own), `refused` (a rule
   denied it), `unavailable`, `timeout` (its own timeout or the answer reserve), `cancelled`
   (the stage budget or the turn stopped it), `error`, `fallback`, and `unfinished` for a call
-  still running when the turn ended (it adds nothing afterwards).
+  still running when the turn ended (it adds nothing afterwards). A model call the agent's own
+  timer stops (the stage budget, the length retry's own time) is `cancelled`, not `timeout`.
 - `totals`: `model_ms` is the union of the model calls' intervals, `tool_ms` the union of all
   calls' less that, `unattributed_ms` the rest of `wall_ms` (prompt building, judging,
   streaming to the client). The token totals sum the usage the calls reported (a call that
