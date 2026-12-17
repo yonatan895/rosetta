@@ -418,6 +418,7 @@ def write_publication_metadata(
         receipt_id=publication_metadata_point_id(completions_collection),
         page_size=settings.ingest_scan_page_size,
         readers=seal_readers(settings),
+        schema=settings.ingest_seal_schema,  # the only place the key is read: a new seal
     )
     # Deep copies: a transport mutating the payload must not alias the returned seal.
     build_fields = {
@@ -508,8 +509,9 @@ def verify_publication_seal(
     page_size: int = DEFAULT_SEAL_PAGE_SIZE,
     readers: PageWorkers | None = None,
 ) -> bool:
-    """Recompute the content seal and compare it with the receipt; False when unsealed
-    (schema 1), raises on mismatch. A rollback consumer must require True, never backfill."""
+    """Recompute the content seal, in the stored seal's own schema, and compare it with the
+    receipt; False when unsealed (build schema 1), raises on mismatch. A rollback consumer
+    must require True, never backfill."""
     payload = read_publication_record(client, completions_collection)
     if payload is None or "content_seal" not in payload:
         return False
@@ -520,6 +522,7 @@ def verify_publication_seal(
         receipt_id=publication_metadata_point_id(completions_collection),
         page_size=page_size,
         readers=readers,
+        schema=payload["content_seal"]["schema"],
     )
     if observed != payload["content_seal"]:
         raise RuntimeError("stored build content does not match its seal")
@@ -531,7 +534,8 @@ def clone_matches_live_seal(
     readers: PageWorkers | None = None,
 ) -> bool:
     """Carry guard: True only when `staging` holds exactly the data live's receipt
-    sealed; False when live is unsealed. A points-API clone reads vectors back
+    sealed, computed in the schema of live's seal whatever a new seal would be written in;
+    False when live is unsealed. A points-API clone reads vectors back
     bit-identical on the pinned Qdrant, so a fresh clone of an untouched live passes."""
     from rosetta.ingest.seal import data_seal
 
@@ -544,6 +548,7 @@ def clone_matches_live_seal(
         client, staging, build_id=binding.build_id, alias=binding.alias, physical=binding.physical,
         gen_fp=binding.gen_fp, corpus_fp=binding.corpus_fp, page_size=page_size,
         readers=readers,
+        schema=payload["content_seal"]["schema"],
     )
     return observed == payload["content_seal"].get("data")
 

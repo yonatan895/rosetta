@@ -151,6 +151,7 @@ def test_dense_reuse_takes_fresh_or_report_and_refuses_reuse_with_a_fixed_text(m
 
 @pytest.mark.parametrize(("key", "default", "low", "high"), [
     ("INGEST_SEAL_READERS", 1, 1, 16),
+    ("INGEST_SEAL_SCHEMA", 1, 1, 2),
     ("INGEST_COPY_STREAMS", 1, 1, 16),
     ("INGEST_CARRY_BATCH", 1, 1, 256),
     ("INGEST_SWAP_INDEX_WAIT_S", 0, 0, 7200),
@@ -501,6 +502,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_scan_page_size": 1000,
     "ingest_copy_request_bytes": 25165824,  # 24 MiB, under the 32 MiB server limit
     "ingest_seal_readers": 1,
+    "ingest_seal_schema": 1,
     "ingest_copy_streams": 1,
     "ingest_finish_interrupted_copy": True,
     "ingest_carry_batch": 1,

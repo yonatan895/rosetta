@@ -85,7 +85,7 @@ class AdminPeer(Peer):
         return True  # snapshot files stay in store.snapshots: orphaned
 
 
-def sealed(store, build_id, physical, finished_at, **kw):
+def sealed(store, build_id, physical, finished_at, seal_schema=1, **kw):
     publish(store, build_id, physical, finished_at, **kw)
     control = physical + "__completions"
     rid = publication_metadata_point_id(control)
@@ -93,7 +93,7 @@ def sealed(store, build_id, physical, finished_at, **kw):
     receipt["build_schema"] = 2
     receipt["content_seal"] = capture_content_seal(
         AdminPeer(store, 0), build_id=build_id, alias=ALIAS, physical=physical, gen_fp="g", corpus_fp="c",
-        receipt_id=rid)
+        receipt_id=rid, schema=seal_schema)
 
 
 def world(peers: int = 1) -> Store:
@@ -435,6 +435,32 @@ def test_a_kept_build_that_fails_its_seal_refuses_the_disposal(tmp_path, capsys,
     else:
         store.collections[C2]["extra-point"] = {"doc_id": "x"}
     _refused(store, tmp_path, capsys, "E_KEPT_UNVERIFIED")
+
+
+def test_builds_sealed_in_schema_2_are_kept_verified_and_retired_like_schema_1(tmp_path, capsys):
+    """A kept build's seal is checked in the schema it was sealed in, and a retired build's
+    tombstone carries its seal as stored, whichever schema that is."""
+    store = Store()
+    sealed(store, G1, P1, 100.0, seal_schema=2)
+    sealed(store, G2, P2, 200.0, seal_schema=2)
+    sealed(store, G3, P3, 300.0, live=True)
+    receipt = copy.deepcopy(store.collections[C1][publication_metadata_point_id(C1)])
+    assert receipt["content_seal"]["schema"] == 2
+    rc, lines = dispose(store, tmp_path)
+    assert rc == 0, lines
+    record = tombstone(store)
+    assert decode_tombstone(record, C1) is record and record["state"] == "retired"
+    assert record["content_seal"] == receipt["content_seal"]
+    assert record["keep"]["kept_build_ids"] == [G2] and record["completion"]["kept_unverified"] == []
+    gens = listing(store, tmp_path)
+    assert gens[G1]["phase"] == "retired" and gens[G2]["phase"] == "retained" and gens[G3]["live"]
+
+    # The kept schema 2 build is really read: once its data differs, nothing else is disposed.
+    sealed(store, G0, P0, 50.0)
+    next(iter(store.collections[P2].values()))["text"] = "changed"
+    store.calls.clear()
+    capsys.readouterr()
+    _refused(store, tmp_path, capsys, "E_KEPT_UNVERIFIED", build_id=G0)
 
 
 def test_a_tie_or_a_missing_time_at_the_keep_boundary_is_protected(tmp_path, capsys):
