@@ -992,7 +992,8 @@ def _cap_input_bytes(
     body) is at most EMBED_INPUT_MAX_BYTES once NFC normalized, as the embedder's tokenizer reads
     it. A body that would pass it (pointed Hebrew, presentation forms, long titles and headings)
     is cut at a character boundary by `_cut_index` in the second half of the longest prefix that
-    fits, line end first, and never between a letter and its marks; the pieces keep the block's
+    fits, line end first, and never between a letter and its marks unless a run of marks fills
+    that half; the pieces keep the block's
     pages and the parts of its spans they hold. Text a byte-level tokenizer reads takes at most
     one token a byte, so such an input fits an 8,192-token window with its end token. Labels too
     long for any body leave the body whole: the input goes to the endpoint whole, unless the
@@ -1006,16 +1007,28 @@ def _cap_input_bytes(
         cuts: list[tuple[int, int]] = []
         start = 0
         while _nfc_bytes(text[start:]) > budget:
-            end, used = start, 0
-            while end < len(text) and used + (size := _nfc_bytes(text[end])) <= budget:
-                used, end = used + size, end + 1
+            # The longest prefix that fits, measured on the substring itself: the NFC form of a
+            # run is not the sum of its characters' (marks compose with and reorder around their
+            # neighbours), so every size here is of the text as it is cut. text[start:end] fits;
+            # text[start:over] does not.
+            end, over = start, len(text)
+            while over - end > 1:
+                mid = (end + over) // 2
+                end, over = (mid, over) if _nfc_bytes(text[start:mid]) <= budget else (end, mid)
             if end == start:
                 # Not one character fits beside the labels (only labels given on the command line
                 # are unbounded): the rest stays whole.
                 break
-            cut = _cut_index(text, start + (end - start) // 2, end, line_ends=True)
-            while cut - 1 > start and (unicodedata.combining(text[cut]) or _nfc_bytes(text[start:cut]) > budget):
-                cut -= 1  # a mark stays with its letter; NFC can join characters across the cut
+            low = start + (end - start) // 2
+            cut = _cut_index(text, low, end, line_ends=True)
+            # A mark stays with its letter: the cut backs off over marks within the window's
+            # second half; a run of marks that fills it is cut where the window put the cut. A
+            # shorter prefix never takes more bytes, so the cut fits.
+            back = cut
+            while back - 1 > low and unicodedata.combining(text[back]):
+                back -= 1
+            if not unicodedata.combining(text[back]):
+                cut = back
             cuts.append((start, cut))
             start = cut
         cuts.append((start, len(text)))

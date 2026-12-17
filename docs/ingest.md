@@ -913,7 +913,8 @@ for citations and filters.
   without the contextual prefix) would pass `EMBED_INPUT_MAX_BYTES` = 8,191
   UTF-8 bytes once NFC normalized is cut into pieces that fit: in the second
   half of the longest prefix that fits, after its last line end, else as a
-  long line is, never between a letter and its marks. Pieces keep the
+  long line is, never between a letter and its marks unless a run of marks
+  without a letter fills that half. Pieces keep the
   block's pages and the parts of its unit spans they hold, and take the
   next ordinals. It bites only on text of more than one byte a character
   under long titles and headings (pointed Hebrew, presentation forms); no

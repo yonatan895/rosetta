@@ -446,6 +446,27 @@ def test_a_dense_input_never_passes_8191_nfc_bytes_and_its_body_is_cut_at_a_line
     assert all(not unicodedata.combining(c.text[0]) for c in chunks)
 
 
+def test_the_byte_cap_keeps_marks_with_their_letters_unless_a_run_of_marks_fills_the_window():
+    """With no line end, blank or delimiter in the window, the byte cap backs its cut off over
+    marks to the letter they follow; a run of marks that fills the window's second half is cut
+    where the window ends rather than one mark a chunk."""
+    import random
+
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+
+    rnd = random.Random(7)
+    parsed = ParsedDoc(
+        path=Path("SA22-0000-00.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title=_pointed_words(rnd, 40)[:199],
+        product="z/OS", version="9.9", vendor="IBM", page_count=1,
+        toc=[[k + 1, _pointed_words(rnd, 30)[:160], 1] for k in range(3)],
+    )
+    letters = "".join(rnd.choice(_HEBREW) + "".join(rnd.sample(_POINTS, rnd.randint(0, 2))) for _ in range(1900))
+    chunks = make_chunks(parsed, [letters], [None])
+    assert len(chunks) > 1 and not any(unicodedata.combining(c.text[0]) for c in chunks)
+    marks = make_chunks(parsed, [chr(0x301) * 3900], [None])
+    assert max(_dense_bytes(parsed, c) for c in marks) <= 8191 and len(marks) == 3
+
+
 def test_labels_too_long_for_any_body_leave_the_body_whole():
     """Product, version and doc id given on the ingest command line have no bound in code: when
     they alone pass the byte bound, no cut can help, so the body stays whole (and goes to the
@@ -665,6 +686,27 @@ def _gen_presentation_forms(s):
     return ["\n".join(" ".join(word() for _ in range(s.rnd.randint(3, 12))) for _ in range(s.rnd.randint(1, 120)))]
 
 
+# Pieces whose NFC form differs from them, in either direction: precomposed and decomposed
+# letters, marks that compose or reorder (e with acute and dot below grows), marks without a base
+# and in runs, Hangul jamo that compose (shrinks), letters NFC decomposes (grows).
+_NFC_PIECES = [
+    "\u00e9", "e\u0301", "\u00e9\u0323", "e\u0323\u0301", "\u0301", "\u0323\u0301\u0308\u0323",
+    "\u1100\u1161", "\u1112\u1175\u11ab", "\u0958", "\ufb2a", "\u05e9\u05c1\u05b8", "a",
+]
+
+
+def _gen_mixed_normalization(s):
+    main = s.rnd.choice(_NFC_PIECES)  # one piece dominates a paragraph, so its change adds up
+
+    def word(pieces: int) -> str:
+        s.n += 1
+        return "".join(main if s.rnd.random() < 0.85 else s.rnd.choice(_NFC_PIECES) for _ in range(pieces)) + str(s.n)
+
+    if s.rnd.random() < 0.3:
+        return [word(s.rnd.randint(500, 2500))]
+    return ["\n".join(" ".join(word(s.rnd.randint(3, 12)) for _ in range(s.rnd.randint(3, 14))) for _ in range(s.rnd.randint(20, 120)))]
+
+
 def _gen_keyword_prose(s):
     """Prose led by REXX keywords, with clause semicolons and apostrophes (the REXX veto, a quote
     left open), and a "/*" mentioned in a sentence."""
@@ -695,7 +737,7 @@ _SHAPES = [
     _gen_prose, _gen_one_enormous_line, _gen_token_60k, _gen_jcl, _gen_only_continuations, _gen_sysin,
     _gen_rexx, _gen_console, _gen_code_entries, _gen_column_table, _gen_bar_table,
     _gen_tabs_and_form_feeds, _gen_mixed_prose_jcl, _gen_no_blank_lines, _gen_pointed_hebrew,
-    _gen_presentation_forms, _gen_keyword_prose, _gen_short_block_then_paragraph_at_the_cap,
+    _gen_presentation_forms, _gen_mixed_normalization, _gen_keyword_prose, _gen_short_block_then_paragraph_at_the_cap,
 ]
 
 
@@ -730,7 +772,8 @@ def _aligned(source: str, texts: list[str]) -> list[str] | None:
 def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(shapes, seed):
     """Adversarial sections (one enormous line, no blank lines, only continuation cards, a
     60,000-character token, tabs, form feeds, mixed Hebrew and Latin, table rows, SYSIN data,
-    code entries, REXX, console, mixed prose and JCL, pointed Hebrew, presentation forms, prose led
+    code entries, REXX, console, mixed prose and JCL, pointed Hebrew, presentation forms, text
+    whose NFC form is longer or shorter than it, prose led
     by REXX keywords, a short block before a paragraph at the cap), half of
     them under a title and three headings of pointed Hebrew near their bounds: every chunk body is
     at most _BODY_BOUND, every dense embed input at most 8,191 bytes NFC normalized, and the
