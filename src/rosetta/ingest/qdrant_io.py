@@ -437,30 +437,47 @@ def byte_bounded_batches(
     return batches
 
 
-def _upsert_each(client: QdrantPoints, dst: str, batches: list[list[models.PointStruct]]) -> None:
+def _upsert_each(
+    client: QdrantPoints, dst: str, batches: list[list[models.PointStruct]]
+) -> stage_timing.StepClock:
+    """Upsert each batch with wait=True; returns the seconds and count of those writes."""
+    calls = stage_timing.StepClock()
     for batch in batches:
-        client.upsert(dst, points=batch, wait=True)
+        with calls.call("write"):
+            client.upsert(dst, points=batch, wait=True)
+    return calls
 
 
-def _copy_page(page: tuple[str, str, list[Any], int]) -> list[str]:
+def _copy_page(page: tuple[str, str, list[Any], int]) -> tuple[list[str], stage_timing.StepClock]:
     """Worker half of a fanned-out copy: retrieve one page of src ids with payload and vectors,
-    upsert them to dst in byte-bounded batches with wait=True; returns the ids written."""
+    upsert them to dst in byte-bounded batches with wait=True; returns the ids written and the
+    seconds and count of its reads and writes."""
     from rosetta.ingest import page_workers
 
     src, dst, ids, budget = page
     client = page_workers.worker_client()
-    records = client.retrieve(src, ids, with_payload=True, with_vectors=True)
+    calls = stage_timing.StepClock()
+    with calls.call("read"):
+        records = client.retrieve(src, ids, with_payload=True, with_vectors=True)
     written: set[str] = set()
-    _upsert_each(client, dst, byte_bounded_batches(_records_to_points(records, written), budget))
-    return sorted(written)
+    calls.merge(
+        _upsert_each(client, dst, byte_bounded_batches(_records_to_points(records, written), budget))
+    )
+    return sorted(written), calls
 
 
 def _fanned_copy(
-    client: QdrantPoints, settings: Settings, src: str, dst: str, workers: PageWorkers
+    client: QdrantPoints,
+    settings: Settings,
+    src: str,
+    dst: str,
+    workers: PageWorkers,
+    calls: stage_timing.StepClock,
 ) -> tuple[set[str], int]:
     """The copy's pages done by worker processes: (expected id set, points written). The
     parent's ids-only scroll of src is the expected set, never what the workers report, so a
-    short retrieve fails verification."""
+    short retrieve fails verification. The parent's scrolls and each worker's reads and
+    writes add to `calls`."""
     from rosetta.ingest.page_workers import run_pages
 
     want: set[str] = set()
@@ -469,13 +486,14 @@ def _fanned_copy(
     def pages() -> Iterator[tuple[str, str, list[Any], int]]:
         offset: int | str | UUID | None = None
         while True:
-            page, offset = client.scroll(
-                src,
-                limit=settings.ingest_scan_page_size,
-                with_payload=False,
-                with_vectors=False,
-                offset=offset,
-            )
+            with calls.call("read"):
+                page, offset = client.scroll(
+                    src,
+                    limit=settings.ingest_scan_page_size,
+                    with_payload=False,
+                    with_vectors=False,
+                    offset=offset,
+                )
             ids = [record.id for record in page]
             want.update(str(point_id) for point_id in ids)
             if ids:
@@ -483,9 +501,11 @@ def _fanned_copy(
             if offset is None or not page:
                 return
 
-    def take(ids: list[str]) -> None:
+    def take(result: tuple[list[str], stage_timing.StepClock]) -> None:
         nonlocal written
+        ids, page_calls = result
         written += len(ids)
+        calls.merge(page_calls)
 
     run_pages(workers, pages(), _copy_page, take)
     return want, written
@@ -542,34 +562,16 @@ def clone_collection(
     started = time.monotonic()
     workers = PageWorkers(settings, streams)
     written = 0
+    # Summed seconds and count of the reads of src and the writes to dst (docs/ingest.md#stage-timing);
+    # with streams over 1 they overlap, so their sum can exceed the stage's wall time.
+    calls = stage_timing.StepClock()
     if streams > 1:
-        want, written = _fanned_copy(client, settings, src, dst, workers)
+        want, written = _fanned_copy(client, settings, src, dst, workers, calls)
     elif single_shard_unreplicated:
         pending_async = False
         last_point: models.PointStruct | None = None
         while True:
-            page, offset = client.scroll(
-                src,
-                limit=settings.ingest_scan_page_size,
-                with_payload=True,
-                with_vectors=True,
-                offset=offset,
-            )
-            if page:
-                batches = byte_bounded_batches(_records_to_points(page, want), budget)
-                for index, batch in enumerate(batches):
-                    is_last = offset is None and index == len(batches) - 1
-                    client.upsert(dst, points=batch, wait=is_last)
-                    pending_async = not is_last
-                    last_point = batch[-1]
-            if offset is None or not page:
-                break
-        if pending_async and last_point is not None:
-            client.upsert(dst, points=[last_point], wait=True)
-    else:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            pending: Future[Any] | None = None
-            while True:
+            with calls.call("read"):
                 page, offset = client.scroll(
                     src,
                     limit=settings.ingest_scan_page_size,
@@ -577,8 +579,33 @@ def clone_collection(
                     with_vectors=True,
                     offset=offset,
                 )
+            if page:
+                batches = byte_bounded_batches(_records_to_points(page, want), budget)
+                for index, batch in enumerate(batches):
+                    is_last = offset is None and index == len(batches) - 1
+                    with calls.call("write"):
+                        client.upsert(dst, points=batch, wait=is_last)
+                    pending_async = not is_last
+                    last_point = batch[-1]
+            if offset is None or not page:
+                break
+        if pending_async and last_point is not None:
+            with calls.call("write"):
+                client.upsert(dst, points=[last_point], wait=True)
+    else:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending: Future[Any] | None = None
+            while True:
+                with calls.call("read"):
+                    page, offset = client.scroll(
+                        src,
+                        limit=settings.ingest_scan_page_size,
+                        with_payload=True,
+                        with_vectors=True,
+                        offset=offset,
+                    )
                 if pending is not None:
-                    pending.result()
+                    calls.merge(pending.result())
                     pending = None
                 if page:
                     batches = byte_bounded_batches(_records_to_points(page, want), budget)
@@ -586,7 +613,13 @@ def clone_collection(
                 if offset is None or not page:
                     break
             if pending is not None:
-                pending.result()
+                calls.merge(pending.result())
+    stage_timing.count(
+        read_seconds=calls.seconds.get("read", 0.0),
+        write_seconds=calls.seconds.get("write", 0.0),
+        read_requests=calls.counts.get("read_requests", 0),
+        write_requests=calls.counts.get("write_requests", 0),
+    )
     with stage_timing.timed("readback_seconds"):
         got = _point_ids(client, settings, dst)
     # The staging copy and its control copy count apart: points, control_points.
