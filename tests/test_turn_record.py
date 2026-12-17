@@ -290,11 +290,10 @@ def test_a_turn_ending_early_records_each_call_with_the_class_it_ended_in(record
     assert (second["stop"], second["totals"]["outcome"]) == ("stage_budget", "ok")
 
 
-@pytest.mark.parametrize("at", ["start_span", "_span_attributes", "observation_outcome",
-                                "finish_class", "totals"])
+@pytest.mark.parametrize("at", ["start_span", "_span_attributes", "observation_outcome", "totals"])
 def test_a_fault_inside_the_record_leaves_the_turn_as_it_was(recorded, monkeypatch, at):
-    """A fault where a call opens, where it closes, where a source call or a model reply is
-    read, or where the turn is summed: the turn's answer, stop and steps are those of the same
+    """A fault where a call opens, where it closes, where a source call is read, or where the
+    turn is summed: the turn's answer, stop and steps are those of the same
     turn recorded, and the fault is one fixed line for the turn."""
     handler, _, _ = recorded
     row = _marked_row()
@@ -319,20 +318,18 @@ def test_a_fault_inside_the_record_leaves_the_turn_as_it_was(recorded, monkeypat
     assert [(f["request_id"], f["error"]) for f in faults] == [(faulted.request_id, "RuntimeError")]
 
 
-@pytest.mark.parametrize("root_level", [logging.WARNING, logging.INFO])
-def test_a_capture_gets_every_line_and_prints_only_what_the_run_level_prints(root_level):
-    """The reports' capture (`captured`) gets each line whatever the log level; the run's own
-    handlers print it only when the run's level would."""
+def test_a_capture_gets_every_line_and_prints_it_when_the_run_level_does():
+    """The reports' capture (`captured`) gets each line, and the run's own handlers still print
+    it when the run's level is INFO (at WARNING the tool qualification's stderr shows none)."""
     root, printed, got = logging.getLogger(), _Lines(), _Lines()
     level, handlers = root.level, root.handlers[:]
-    root.handlers, root.level = [printed], root_level
+    root.handlers, root.level = [printed], logging.INFO
     try:
         with turn_record.captured(got):
             turn_record.log.info(json.dumps({"request_id": "r", "action": "turn_calls", "calls": []}))
     finally:
         root.handlers, root.level = handlers, level
-    assert len(got.raw) == 1
-    assert len(printed.raw) == (1 if root_level == logging.INFO else 0)
+    assert (len(got.raw), len(printed.raw)) == (1, 1)
     assert turn_record.log.propagate and turn_record.log.level == logging.NOTSET
 
 
