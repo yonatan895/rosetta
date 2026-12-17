@@ -18,6 +18,7 @@ import pytest
 from rosetta.agent import admission as admission_mod
 from rosetta.agent import app as app_mod
 from rosetta.agent import sse as sse_mod
+from rosetta.agent import turn_record
 from rosetta.agent.admission import AdmissionController, AdmissionRejected, BodyBudget
 from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.ingest.bounds import EmbedInputTooLarge
@@ -3468,6 +3469,14 @@ def test_work_that_outlasts_the_stop_wait_adds_nothing_to_the_ended_request(env,
                 call.disconnect()
             await call.done()
             assert search.cancelled == 1 and not search.unwound.is_set()
+            # The turn's record: written once, for what ended it, the search it stopped waiting
+            # for recorded as unfinished (it ends after the turn did).
+            (turn,) = [turn_record.parse_line(r.getMessage()) for r in caplog.records
+                       if r.name == turn_record.LOGGER_NAME]
+            assert [(c.get("tool") or c.get("kind"), c["outcome"]) for c in turn["calls"]][-1:] == [
+                ("retrieval" if at == 1 else "manuals_search", "unfinished")]
+            assert turn["totals"]["outcome"] == (
+                "deadline_exceeded" if ends == "deadline" else "client_disconnect")
             first = take()
             if ends == "deadline":
                 assert [f["error"] for f in _error_frames(call)] == [DEADLINE]
@@ -3494,6 +3503,7 @@ def test_work_that_outlasts_the_stop_wait_adds_nothing_to_the_ended_request(env,
             noise = [(r.name, r.levelname, r.getMessage()) for r in caplog.records
                      if r.levelno >= logging.WARNING]
             assert noise == []
+            assert [r for r in caplog.records if r.name == turn_record.LOGGER_NAME] == []
             late = take()
             assert (late["red"], late["logs"], late["spans"]) == ([], [], [])
             assert [(a["step"], a["source"], a["degraded"]) for a in late["audits"]] == (

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import threading
 
 import httpx2
@@ -240,6 +241,76 @@ def test_concurrent_turns_each_record_only_their_own_calls(recorded):
     tail = [plan, ("model", "answer", None, "ok")]
     assert shapes == {reading: [*head, ("tool", "dataset_read", 1, "ok"), *tail],
                       searching: [*head, ("tool", "manuals_search", 1, "ok"), *tail]}
+
+
+def test_a_turn_ending_early_records_each_call_with_the_class_it_ended_in(recorded, monkeypatch):
+    """A refused request: a line with no calls and the refusal's code. A tool-research turn whose
+    first read is refused by the allowlist, whose second read the answer reserve cuts and whose
+    third planning call the stage budget cancels: each call once, with its class, then the
+    answer; the stop is the stage budget's."""
+    from rosetta.agent import answer_tools
+
+    handler, _, _ = recorded
+    row = _marked_row()
+
+    class StallsThird(Scripted):
+        async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            self.planning = getattr(self, "planning", 0) + 1
+            if self.planning == 3:
+                await asyncio.sleep(60)
+            return await super().chat(messages, reasoning_effort, temperature, max_tokens)
+
+    bound, bounds = answer_tools.read_bound, iter((None, 0.0))
+
+    def second_cut(*args, **kwargs):
+        cut = next(bounds, None)
+        return bound(*args, **kwargs) if cut is None else cut
+
+    monkeypatch.setattr(answer_tools, "read_bound", second_cut)
+    model = StallsThird({})
+    with tq.started_agent({**_POD, "TOOL_RESEARCH_STAGE_BUDGET_S": "1"}, tq.TOOLS_ON_MAIN, llm=model,
+                          tokenizer=_FALLBACK) as agent:
+        refused = agent.client.post(tq.CHAT_PATH, headers=agent.headers, json={
+            "messages": [{"role": "user", "content": ""}], "stream": True})
+        model.plays = {row.question: ([_read("QBMQ.PARMLIB(QBMPAY9)"), _read("QBMQ.PARMLIB(QBMPAY4)")],
+                                      f"Held.\n\nCitations:\n- {row.passages[1].cite}\n")}
+        turn = tq.ask(agent, row)
+    assert refused.status_code == 422
+    first, second = handler.lines
+    assert (first["calls"], first["totals"]["outcome"], first["stop"]) == ([], "invalid_request", None)
+    plan = ("model", "tool_planning", None, "ok")
+    assert turn.summary["stop_reason"] == "stage_budget" and second == turn.record
+    assert _shape(second) == [
+        ("tool", "retrieval", None, "ok"), ("tool", "neighbour_expansion", None, "ok"),
+        plan, ("tool", "dataset_read", 1, "refused"), plan, ("tool", "dataset_read", 2, "timeout"),
+        ("model", "tool_planning", None, "cancelled"), ("model", "answer", None, "ok")]
+    assert (second["stop"], second["totals"]["outcome"]) == ("stage_budget", "ok")
+
+
+def test_a_fault_inside_the_record_leaves_the_turn_as_it_was(recorded, monkeypatch):
+    """Every call span failing to start: the turn's answer, stop and steps are those of the same
+    turn recorded, and the fault is one fixed line for the turn."""
+    handler, _, _ = recorded
+    row = _marked_row()
+    model = Scripted({})
+    turns = []
+    with tq.started_agent(_POD, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as agent:
+        model.plays = {row.question: (_EVERY_TOOL, f"Held.\n\nCitations:\n- {row.passages[1].cite}\n")}
+        turns.append(tq.ask(agent, row))
+
+        def fails(*args, **kwargs):
+            raise RuntimeError(f"{MARK} span")
+
+        monkeypatch.setattr(turn_record, "start_span", fails)
+        turns.append(tq.ask(agent, row))
+    def seen(turn: tq.Turn) -> tuple:   # the reads' acquisition times are the clock's
+        return turn.status, re.sub(r"acquired_at \S+", "", turn.text), turn.summary
+
+    recorded_turn, faulted = turns
+    assert seen(faulted) == seen(recorded_turn)
+    assert recorded_turn.summary["steps"] == 7
+    faults = [json.loads(raw) for raw in handler.raw if "turn_record_fault" in raw]
+    assert [(f["request_id"], f["error"]) for f in faults] == [(faulted.request_id, "RuntimeError")]
 
 
 def _sse(*frames: str) -> bytes:

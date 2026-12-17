@@ -2027,6 +2027,7 @@ def _record_handler_error(request: Request, code: str, *, body_refusal: bool = F
     started = getattr(request.state, "started", None)
     elapsed = time.monotonic() - started if started is not None else 0.0
     request.state.red_recorded = True
+    request.state.turn_outcome = code
     record_request(endpoint, code, elapsed_s=elapsed)
 
 
