@@ -287,6 +287,53 @@ def test_oversize_atomic_regions_split_between_whole_units():
     assert detect_table_region("") is False
 
 
+def _dd_concatenation(cards: int, pad: str = "") -> list[str]:
+    """A generated procedure step whose STEPLIB is one DD concatenation of `cards` cards."""
+    return [
+        "//INVPROC  PROC MBR=X",
+        "//STEP01   EXEC PGM=INVPGM03,REGION=0M",
+        f"{pad}//STEPLIB  DD DISP=SHR,DSN=INVT.LOADLIB.L0000",
+        *(f"{pad}//         DD DISP=SHR,DSN=INVT.LOADLIB.L{i:04d}" for i in range(1, cards)),
+        f"{pad}//SYSPRINT DD SYSOUT=*",
+    ]
+
+
+def test_an_oversize_jcl_statement_is_cut_between_cards_and_each_piece_opens_with_its_first_card():
+    """A JCL statement longer than SECTION_MAX_CHARS is stored in pieces of at most
+    SECTION_MAX_CHARS, each cut at a card end; every piece after the first opens with the
+    statement's first card, and the pieces without that copy give the statement back."""
+    from rosetta.ingest.chunk import SECTION_MAX_CHARS
+
+    member = _dd_concatenation(400)
+    cards = member[2:402]
+    assert len("\n".join(cards)) > 4 * SECTION_MAX_CHARS
+    chunks = _chunked_pages("\n".join(member))
+    pieces = [c.text for c in chunks if any(card in c.text.split("\n") for card in cards[1:])]
+    assert len(pieces) > 4
+    assert all(len(piece) <= SECTION_MAX_CHARS for piece in pieces)
+    assert pieces[0].split("\n")[0] == cards[0]
+    assert all(piece.startswith(cards[0] + "\n") for piece in pieces[1:])
+    own = [piece.split("\n") for piece in pieces[:1]] + [piece.split("\n")[1:] for piece in pieces[1:]]
+    assert [card for lines in own for card in lines] == cards
+
+
+def test_a_piece_of_a_cut_statement_packs_whole_cards_under_a_smaller_cap():
+    """Each piece stores one atomic span per card over its stripped text, even when the PDF
+    left-pads the cards: a packing cap below the piece keeps whole cards, the first card first."""
+    from rosetta.agent.answer import _select_range
+
+    member = _dd_concatenation(400, pad="   ")
+    cards = [card.strip() for card in member[2:402]]
+    chunks = _chunked_pages("\n".join(member))
+    piece = next(c for c in chunks[1:] if cards[200] in c.text)
+    stripped = piece.text.strip()
+    assert [stripped[s.start : s.end].strip() for s in piece.units] == [ln.strip() for ln in stripped.split("\n")]
+    start, end, _ = _select_range(stripped, tuple(piece.units), 2000, None)
+    kept = [line.strip() for line in stripped[start:end].split("\n")]
+    assert start == 0 and kept[0] == cards[0] and 20 < len(kept) < len(piece.units)
+    assert set(kept) <= set(cards)
+
+
 def test_rexx_fixture_statements_never_split(rexx_pdf):
     from scripts.make_synthetic_pdf import REXX_LINES
 

@@ -172,8 +172,8 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   dropping the outermost ancestors whole, keeping the leaf (a 5,000-char
   bookmark used to store a 5,000-char `heading_path`). Both bounds plus the
   maximal context prefix fit the embed window (`tests/test_embed_budget.py`):
-  a body is not capped at `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS` (an
-  oversize code statement is emitted whole), so the check uses
+  a body is not capped at `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS` (a
+  code line longer than the cap is emitted whole), so the check uses
   the longest measured real body, 4,594 chars (measured census; the worst
   real embed input measured 4,678 chars), plus 15%: 200 + 512 + 500 + 5,283
   plus header is about 6,520 chars, under the 6,809-char budget.
@@ -852,9 +852,20 @@ for citations and filters.
   legacy path.
 - Overlap: the next chunk restarts from the blind 400-char tail **unless**
   that cut lands inside an atomic (code/table) item — then it backs off to
-  whole trailing items, possibly empty. Oversize code atomics are emitted
-  whole (no slicing; overlap restarts after them); oversize prose and
-  oversize table rows are char-sliced every 3500.
+  whole trailing items, possibly empty. Oversize prose and oversize table
+  rows are char-sliced every 3500.
+- Oversize statements (`_cut_atomic`): a code statement longer than
+  `SECTION_MAX_CHARS` is cut between its lines, never inside one (a JCL
+  statement at card ends, a REXX statement at line ends), into pieces of at
+  most `SECTION_MAX_CHARS`; the overlap restarts after the last piece. Each
+  piece of a JCL statement after the first opens with a copy of the
+  statement's first card (`//STEPLIB DD`, `//STEP01 EXEC`), which names
+  what the cards continue, when that card is at most a quarter of the cap and
+  fits beside the piece's first line; that copy is the only repeated text.
+  Each piece stores one atomic unit span per line over its stripped text, the
+  carried card first, so packing keeps whole cards (past
+  `_MAX_STORED_SPANS` it redetects). A single line longer than the cap is
+  emitted whole.
 - Paragraphs split on blank lines; empties dropped with page tracking. Each
   block tracks its page span (min/max over composing items) and stores it as
   physical PDF pages `page_start`/`page_end` (0-based, inclusive),

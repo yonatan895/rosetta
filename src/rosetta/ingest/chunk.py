@@ -742,16 +742,21 @@ def _code_statements(text: str) -> list[str] | None:
     Console blocks split between lines; JCL/REXX split at statement
     boundaries. Empty results fall back to prose (never an empty expansion).
     """
+    return _region_statements(text)[1]
+
+
+def _region_statements(text: str) -> tuple[str | None, list[str] | None]:
+    """`_code_statements` with the region's kind (`detect_code_region`) beside it."""
     kind = detect_code_region(text)
     if kind is None:
-        return None
+        return None, None
     if kind == "jcl":
         statements = _split_jcl_statements(text)
     elif kind == "rexx":
         statements = _split_rexx_statements(text)
     else:
         statements = [line for line in text.splitlines() if line.strip()]
-    return statements or None
+    return kind, statements or None
 
 
 def _join_items(
@@ -851,6 +856,59 @@ def units_for_text(text: str) -> tuple[UnitSpan, ...]:
     return ()
 
 
+def _line_spans(piece: str) -> tuple[UnitSpan, ...]:
+    """One atomic span per line of a cut piece, over the piece's stripped text (the form the
+    packer reads), so packing keeps or drops whole lines (cards), never part of one."""
+    lead = len(piece) - len(piece.lstrip())
+    limit = len(piece.strip())
+    spans: list[UnitSpan] = []
+    offset = 0
+    for line in piece.split("\n"):
+        start, end = max(0, offset - lead), min(limit, offset + len(line) - lead)
+        if end > start:
+            spans.append(UnitSpan(start, end, UNIT_ATOMIC))
+        offset += len(line) + 1
+    return tuple(spans)
+
+
+def _cut_atomic(text: str, carry_first: bool) -> list[tuple[str, tuple[UnitSpan, ...]]]:
+    """Pieces of an atomic item longer than SECTION_MAX_CHARS, each at most SECTION_MAX_CHARS,
+    cut between lines and never inside one: a JCL statement at card ends, a REXX statement at
+    line ends. With `carry_first` (a JCL statement) each piece after the first opens with a copy
+    of the statement's first card, which names the statement (`//STEPLIB DD`, `//STEP01
+    EXEC`), when that card is at most a quarter of the cap and fits beside the piece's first
+    line; the copy is the only text a piece repeats. A line longer than the cap is a piece of its
+    own. Every piece stores one atomic span per line, the carried card first; past
+    _MAX_STORED_SPANS packing redetects instead (`_stored_spans`)."""
+    lines = text.split("\n")
+    head = lines[0]
+    carry = carry_first and len(head) <= SECTION_MAX_CHARS // 4
+    pieces: list[tuple[str, tuple[UnitSpan, ...]]] = []
+    current: list[str] = []
+    size = 0
+
+    def flush() -> None:
+        nonlocal current, size
+        if current:
+            piece = "\n".join(current)
+            pieces.append((piece, _line_spans(piece)))
+        current, size = [], 0
+
+    for n, line in enumerate(lines):
+        if len(line) > SECTION_MAX_CHARS:
+            flush()
+            pieces.append((line, _line_spans(line)))
+            continue
+        if current and size + 1 + len(line) > SECTION_MAX_CHARS:
+            flush()
+        if not current and n and pieces and carry and len(head) + 1 + len(line) <= SECTION_MAX_CHARS:
+            current, size = [head], len(head)
+        size += len(line) + (1 if current else 0)
+        current.append(line)
+    flush()
+    return pieces
+
+
 def _build_blocks(
     paras: list[tuple[int, str]],
     code_section: bool = True,
@@ -875,6 +933,8 @@ def _build_blocks(
     para_start: set[int] = set()
     # Items that are table rows: a row within SECTION_MAX_CHARS is never cut; a longer one is.
     row_items: set[int] = set()
+    # Items that are JCL statements: a piece after the first of a cut one carries its first card.
+    jcl_items: set[int] = set()
     dd_data_open = False
     for page_idx, para in paras:
         # A paragraph of bar rows is a table before any code rule; a bar row standing alone in its
@@ -886,11 +946,13 @@ def _build_blocks(
             table_region = detect_code_region(para) is None and is_table_block(para, bar_rows=False)
         else:
             table_region = detect_table_region(para)
-        statements = None if bar_table else _code_statements(para)
+        region, statements = (None, None) if bar_table else _region_statements(para)
         if lone_bar and statements:
             statements = [para.strip()]
             row_items.add(len(items))
         if statements:
+            if region == "jcl":
+                jcl_items.update(range(len(items), len(items) + len(statements)))
             items.extend((page_idx, statement, True) for statement in statements)
             dd_data_open = _is_dd_data_para(para)
         elif not bar_table and code_section and (code_items := _code_entries(para)) is not None:
@@ -921,7 +983,10 @@ def _build_blocks(
                 # even across page/paragraph boundaries.
                 items.extend((page_idx, line, True) for line in data_lines)
         else:
-            items.extend((page_idx, t, a) for (t, a) in _mixed_jcl_items(para))
+            for t, a in _mixed_jcl_items(para):
+                if a:
+                    jcl_items.add(len(items))
+                items.append((page_idx, t, a))
             dd_data_open = False
     current: list[tuple[int, str, bool]] = []
     # The item index of each entry of `current`; None for an overlap fragment or a carried header.
@@ -938,12 +1003,14 @@ def _build_blocks(
                 span = _block_span(current)
                 blocks.append((span[0], span[1], joined, _item_spans(current, offsets)))
                 current, current_ix, current_len = [], [], 0
-            if atomic and index not in row_items:
-                # A single statement longer than the section cap is emitted
-                # whole: slicing it would be exactly the bug this module
-                # fixes, and the 4096-token embed window still covers roughly
-                # twice the cap. The overlap chain restarts after it rather
-                # than seeding from a sliced statement.
+            if atomic and index not in row_items and "\n" in text:
+                # A statement longer than the section cap is cut between its lines, never inside
+                # one (_cut_atomic); the overlap chain restarts after it rather than seeding from
+                # a piece.
+                for piece, spans in _cut_atomic(text, index in jcl_items):
+                    blocks.append((page_idx, page_idx, piece, spans))
+            elif atomic and index not in row_items:
+                # A single line longer than the section cap is emitted whole.
                 blocks.append((page_idx, page_idx, text, (UnitSpan(0, len(text), UNIT_ATOMIC),)))
             else:
                 # Prose and a table row over the cap are cut by size, as prose always was: a whole

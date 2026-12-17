@@ -1534,3 +1534,22 @@ the line and re-run `airgap:deploy` ([deploy](deploy.md#carry-batch),
 [ingest](ingest.md#carry-batch)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-17 Chunks stay within the size limit; every corpus is re-embedded
+
+A code statement longer than the chunk limit, 3,500 characters (a long DD
+concatenation, an EXEC statement continued over many cards), was stored
+whole as one chunk, which could pass the embedding model's window and fail
+that document's ingest. It is now cut between cards into pieces of at most
+3,500 characters, never inside a card; each piece of a JCL statement after
+the first opens with a copy of the statement's first card, so every piece
+still names its DD or EXEC, and an answer packs whole cards of it
+([ingest](ingest.md#4-chunking-chunkpy)).
+
+**Re-embed.** The extraction rules version changes: the next ingest
+re-embeds every corpus, as the upgrade across a rules change describes
+([install and ops](install_and_ops.md#upgrade-across-a-rules-change)). In
+this release every chunk is embedded again; `INGEST_DENSE_REUSE=report` only
+measures what keeping stored vectors would save.
+
+Nothing is removed from the extension surface.
