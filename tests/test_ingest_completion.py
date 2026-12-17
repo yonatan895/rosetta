@@ -732,6 +732,72 @@ def test_carried_marker_write_and_cleanup_keep_sibling_revisions():
     assert plain.carried_from is None and "carried_from" not in stored
 
 
+def test_a_carried_chunk_leaves_what_the_per_document_carry_leaves(monkeypatch):
+    """One chunk in three calls (upsert, a doc_id read paged past one page, delete) leaves the
+    points the per-document write and sweep leave: each pair keeps the marker just written, two
+    carried revisions of one doc_id keep one each, and markers of revisions not in the chunk
+    stay, even when the doc_id read returns them."""
+    import copy
+
+    from rosetta.ingest import completion
+    from rosetta.ingest.completion import (
+        completion_point,
+        completion_point_id,
+        completion_record,
+        delete_superseded_completions,
+        write_carried_completions,
+        write_completion,
+    )
+
+    real_record = completion.completion_record
+    monkeypatch.setattr(completion, "completion_record",
+                        lambda *a, **k: real_record(*a, **k).model_copy(update={"finished_at": 1.0}))
+    rules_v = extraction_rules_version()
+    live = _settings(qdrant_collection="live_gen1", ingest_scan_page_size=100)
+    staging = _settings(qdrant_collection="staging_gen2", ingest_scan_page_size=100)
+    controls = completion_collection_name(staging)
+    twice = ("DOCR", _rev("b" * 64)), ("DOCR", _rev("c" * 64))
+    carried = [(f"DOC{i:03d}", _rev()) for i in range(110)] + list(twice)
+    untouched = [("DOC000", _rev("d" * 64)), ("DOCR", _rev("e" * 64)), ("OTHER", _rev())]
+
+    def record(settings, doc_id, rev, carried_from=None):
+        return completion.completion_record(
+            settings, doc_id=doc_id, sha256="a" * 64, rules_v=rules_v, source_labels="||",
+            source_rev=rev, expected_chunks=3, chunk_ids_digest="1" * 64, content_digest="2" * 64,
+            carried_from=carried_from)
+
+    seeded = PointStore()
+    ensure_completion_collection(seeded, staging)
+    seeded.upsert(controls, points=[completion_point(live, record(live, d, r)) for d, r in carried + untouched])
+    before = {str(p.id) for p in seeded.collections[controls]}
+    per_document, chunked = seeded, copy.deepcopy(seeded)
+
+    for doc_id, rev in carried:
+        written = write_completion(
+            per_document, staging, doc_id=doc_id, sha256="a" * 64, rules_v=rules_v, source_labels="||",
+            source_rev=rev, expected_chunks=3, chunk_ids_digest="1" * 64, content_digest="2" * 64,
+            carried_from="live_gen1")
+        delete_superseded_completions(per_document, staging, doc_id, rev, keep_id=completion_point_id(
+            "staging_gen2", doc_id, rev, written.generation_id))
+
+    calls = []
+    for name in ("upsert", "scroll", "delete"):
+        real = getattr(chunked, name)
+        monkeypatch.setattr(chunked, name, lambda *a, _n=name, _r=real, **k: (calls.append(_n), _r(*a, **k))[1])
+    write_carried_completions(chunked, staging, [
+        completion_point(staging, record(staging, d, r, carried_from="live_gen1")) for d, r in carried])
+
+    # 112 markers written, their 112 ancestors and two other revisions match: three pages of 100.
+    assert calls == ["upsert", "scroll", "scroll", "scroll", "delete"]
+    stored = sorted((str(p.id), p.payload, p.vector) for p in chunked.collections[controls])
+    assert stored == sorted((str(p.id), p.payload, p.vector) for p in per_document.collections[controls])
+    left = {(p.payload["doc_id"], p.payload["source_rev"], p.payload["target_collection"])
+            for p in chunked.collections[controls]}
+    assert left == {(d, r, "staging_gen2") for d, r in carried} | {(d, r, "live_gen1") for d, r in untouched}
+    assert {completion_point_id("live_gen1", d, r, record(live, d, r).generation_id)
+            for d, r in untouched} <= before
+
+
 class _PreviousReleaseCompletionRecord(BaseModel):
     doc_id: str
     sha256: str

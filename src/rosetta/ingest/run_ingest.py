@@ -65,7 +65,9 @@ from rosetta.ingest.completion import (
     acquire_run_lock,
     carry_marker,
     completion_collection_name,
+    completion_point,
     completion_point_id,
+    completion_record,
     delete_carried_completions,
     delete_completion,
     delete_revision_completions,
@@ -81,6 +83,7 @@ from rosetta.ingest.completion import (
     source_labels,
     stale_completion_markers,
     verify_doc_points,
+    write_carried_completions,
     write_completion,
 )
 from rosetta.ingest.context import (
@@ -168,6 +171,7 @@ from rosetta.ingest.publish import (
     write_publish_state,
 )
 from rosetta.ingest.qdrant_io import (
+    byte_bounded_batches,
     delete_by_revision,
     dense_quantization_form,
     ensure_collection,
@@ -1631,7 +1635,20 @@ def _write_carries(
     the two steps leaves an inert ancestor marker the next carry or refresh
     of that revision sweeps. Coverage re-verifies every walked document
     against its staging-bound marker before any cutover. No inventory record
-    is appended (as for a planner skip)."""
+    is appended (as for a planner skip).
+
+    `ingest_carry_batch` over 1 writes the markers of up to that many carried
+    documents in one request (fewer when the request's estimated bytes reach
+    `ingest_copy_request_bytes`), then reads and sweeps that chunk's other
+    markers in one read and one delete, chunk by chunk in plan order; a crash
+    between a chunk's write and its delete leaves one inert ancestor marker per
+    document of that chunk (docs/ingest.md#carry-batch)."""
+    if settings.ingest_carry_batch > 1:
+        _write_carry_chunks(
+            client, settings, carries, ancestor=ancestor, rules_v=rules_v,
+            src_labels=src_labels, stats=stats,
+        )
+        return
     for carry in carries:
         marker = carry.marker
         written = write_completion(
@@ -1663,6 +1680,53 @@ def _write_carries(
                 {"path": carry.path, "sha256": marker.sha256, "action": "carry", "ancestor": ancestor}
             )
         )
+
+
+def _write_carry_chunks(
+    client: QdrantPoints,
+    settings: Settings,
+    carries: tuple[_Carry, ...],
+    *,
+    ancestor: str,
+    rules_v: str,
+    src_labels: str,
+    stats: _RunStats,
+) -> None:
+    """`_write_carries` in chunks: the same markers, written, read and swept per chunk."""
+    size = settings.ingest_carry_batch
+    for start in range(0, len(carries), size):
+        group = carries[start : start + size]
+        points = [
+            completion_point(
+                settings,
+                completion_record(
+                    settings,
+                    doc_id=carry.marker.doc_id,
+                    sha256=carry.marker.sha256,
+                    rules_v=rules_v,
+                    source_labels=src_labels,
+                    source_rev=carry.marker.source_rev,
+                    expected_chunks=carry.marker.expected_chunks,
+                    chunk_ids_digest=carry.marker.chunk_ids_digest,
+                    content_digest=carry.marker.content_digest,
+                    carried_from=ancestor,
+                ),
+            )
+            for carry in group
+        ]
+        done = 0
+        for chunk in byte_bounded_batches(points, settings.ingest_copy_request_bytes):
+            write_carried_completions(client, settings, chunk)
+            for carry in group[done : done + len(chunk)]:
+                stats.files_ok += 1
+                stats.carried += 1
+                log.info(
+                    json.dumps(
+                        {"path": carry.path, "sha256": carry.marker.sha256, "action": "carry",
+                         "ancestor": ancestor}
+                    )
+                )
+            done += len(chunk)
 
 
 @dataclass(frozen=True)
