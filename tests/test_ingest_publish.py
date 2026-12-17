@@ -6894,3 +6894,91 @@ def test_a_dry_run_with_a_distributed_policy_and_no_peer_endpoints_still_plans(t
     monkeypatch.delenv("QDRANT_PEER_URLS", raising=False)
     assert _run_main(monkeypatch, corpus, progress, "--dry-run") == 0
     assert fake.aliases == {}
+
+
+def _stage_lines(err: str) -> tuple[list[dict], dict]:
+    """The run's per-stage lines and its one summary, from the ingest log."""
+    records = [json.loads(line) for line in err.splitlines() if line.startswith("{")]
+    stages = [r for r in records if r.get("action") == "stage"]
+    [summary] = [r for r in records if r.get("action") == "stages"]
+    return stages, summary
+
+
+def test_every_publish_logs_each_stage_and_a_summary_that_adds_up(tmp_path, monkeypatch, capsys):
+    """A full ingest, an additive publish and a rerun each log one line per stage that ran, in
+    order, and a summary naming the same stages whose seconds plus the unattributed rest make
+    the run's total; the counts are the corpus's own and the document stage splits its time
+    into summed worker and upsert-stream seconds."""
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _two_doc_corpus(corpus)
+    build = ["scan", "resolve", "copy", "carry_seal", "preflight", "plan"]
+    publish = ["gates", "verify", "catalog", "seal"]
+    expected = {
+        "full_ingest": [*build, "documents", "migration", *publish, "swap"],
+        "publish_add_one": [*build, "carry_markers", "documents", *publish, "snapshot", "swap"],
+        "rerun": ["scan", "resolve", "gates", "verify", "seal_verify"],
+    }
+    seen = {}
+    for scenario, names in expected.items():
+        if scenario == "publish_add_one":
+            _build_doc_with_id(corpus, "doc_c", DOC_C)
+        live_before = fake.aliases.get(ALIAS)
+        capsys.readouterr()
+        assert _run_main(monkeypatch, corpus, progress) == 0
+        stages, summary = _stage_lines(capsys.readouterr().err)
+        assert [s["stage"] for s in stages] == names, scenario
+        assert [s["stage"] for s in summary["stages"]] == names
+        assert [s["seconds"] for s in summary["stages"]] == [s["seconds"] for s in stages]
+        assert summary["result"] == "ok" and "failed_stage" not in summary
+        assert all(s["seconds"] >= 0 for s in stages) and summary["unattributed_seconds"] >= 0
+        covered = sum(s["seconds"] for s in stages) + summary["unattributed_seconds"]
+        assert abs(covered - summary["total_seconds"]) < 0.002 * (len(stages) + 2)
+        seen[scenario] = ({s["stage"]: s for s in stages}, live_before)
+
+    full, _ = seen["full_ingest"]
+    staged = fake.collections[fake.aliases[ALIAS]]
+    assert full["scan"]["documents"] == 2 and full["copy"]["mode"] == "fresh"
+    docs = full["documents"]
+    assert (docs["documents"], docs["workers"], docs["dense_requests"]) == (2, 1, 0)
+    first_points = [p for p in fake.collections[seen["publish_add_one"][1]]]
+    assert docs["chunks"] == len(first_points) and full["seal"]["points"] == len(first_points)
+    assert set(docs["worker_seconds"]) == {"parse", "dense", "sparse"}
+    assert set(docs["stream_seconds"]) == {"lock_wait", "check", "delete", "upsert", "verify", "marker"}
+    assert docs["worker_seconds"]["parse"] > 0
+
+    add, live = seen["publish_add_one"]
+    gen = fake.aliases[ALIAS]
+    assert add["copy"]["mode"] == "cloned" and add["copy"]["copied"] == {
+        gen: len(fake.collections[live]),
+        gen + "__completions": len(fake.collections[live + "__completions"])}
+    assert add["carry_seal"]["carry"] is True and add["carry_markers"]["markers"] == 2
+    assert add["documents"]["documents"] == 1 and add["seal"]["points"] == len(staged)
+    assert seen["rerun"][0]["seal_verify"]["points"] == len(staged)
+
+
+@pytest.mark.parametrize("failure", ["raised", "document"])
+def test_a_failed_publish_still_logs_its_summary(tmp_path, monkeypatch, capsys, failure):
+    """A run that raises names the stage it failed in, by name only (never the exception's
+    text); a run that ends with a failed document reports a failed result with no stage."""
+    if failure == "raised":
+        fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+        fake.fail_snapshot = True
+        _build_doc_with_id(corpus, "doc_c", DOC_C)
+        capsys.readouterr()
+        with pytest.raises(RuntimeError, match="injected snapshot failure"):
+            _run_main(monkeypatch, corpus, progress)
+    else:
+        fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+        _build_doc_with_id(corpus, "doc_a", DOC_A)
+        (corpus / "broken.pdf").write_bytes(b"%PDF-1.4 not a document")
+        capsys.readouterr()
+        assert _run_main(monkeypatch, corpus, progress) == 1
+    err = capsys.readouterr().err
+    stages, summary = _stage_lines(err)
+    assert summary["result"] == "failed" and summary["level"] == "WARNING"
+    if failure == "raised":
+        assert summary["failed_stage"] == "snapshot" == summary["stages"][-1]["stage"]
+        assert summary["stages"][-1]["failed"] is True and stages[-1]["failed"] is True
+        assert "injected" not in json.dumps([*stages, summary])
+    else:
+        assert "failed_stage" not in summary and summary["stages"][-1]["stage"] == "documents"

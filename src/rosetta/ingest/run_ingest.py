@@ -43,6 +43,7 @@ from opentelemetry.trace import Status, StatusCode
 from qdrant_client.http.exceptions import UnexpectedResponse
 
 from rosetta.config import Settings, load_settings, qdrant_pool_limits
+from rosetta.ingest import stage_timing
 from rosetta.ingest.bounds import require_document_within, require_embed_inputs_within
 from rosetta.ingest.build import (
     BuildBinding,
@@ -666,6 +667,8 @@ def _parse_one(
 
     path_str, vendor, product, version, corpus_root, sha, embed, cache_path = args
     started = time.monotonic()
+    # Per-step seconds of this document, returned on its record (docs/ingest.md#stage-timing).
+    clock = stage_timing.StepClock()
     parsed: ParsedDoc | None = None
     tmp_dir: str | None = None  # per-call private dir (0700), removed in `finally`
     try:
@@ -747,7 +750,8 @@ def _parse_one(
             extra=settings.context_max_chars + 1 if settings.contextual_embed_enabled else 0,
         )
         batch = settings.batch_size
-        embedder = _get_embedder(settings) if embed else None
+        clock.lap("parse")
+        embedder = stage_timing.TimedEmbedder(_get_embedder(settings), clock) if embed else None
         vectors: list[tuple[list[float], SparseVector]] = []
         contexts: dict[str, str] = {}
         if embed and embedder is not None:
@@ -772,6 +776,8 @@ def _parse_one(
                     cache=cache,
                     max_chars=settings.context_max_chars,
                 )
+                clock.lap("context")
+            clock.restart()
             for i in range(0, len(chunks), batch):
                 vectors.extend(
                     embed_batch(
@@ -800,6 +806,7 @@ def _parse_one(
             # re-reading the corpus. Additive — older readers ignore it.
             source_rev=source_rev,
         )
+        record._timing = clock
         return record, parsed, chunks, vectors, contexts
     except Exception as exc:  # noqa: BLE001 — isolate worker crash from main pool
         record = InventoryRecord(
@@ -813,6 +820,7 @@ def _parse_one(
             error=str(exc)[:500],
             error_type=type(exc).__name__,
         )
+        record._timing = clock
         dummy_parsed = (
             parsed
             if parsed is not None
@@ -1020,6 +1028,23 @@ class _DocLocks:
             return self._locks.setdefault(key, threading.Lock())
 
 
+@contextmanager
+def _stream_steps(clock: stage_timing.StepClock) -> Iterator[None]:
+    """Add one upsert's per-step seconds to the open document stage, also when it fails."""
+    try:
+        yield
+    finally:
+        stage_timing.count(stream_seconds=clock.seconds)
+
+
+def _count_worker_timing(record: InventoryRecord) -> None:
+    """Add a parse worker's per-step seconds and counts to the open document stage and take
+    them off the record, which then equals one built without them."""
+    clock, record._timing = record._timing, None
+    if clock is not None:
+        stage_timing.count(worker_seconds=clock.seconds, **clock.counts)
+
+
 def _upsert_one(
     parsed: ParsedDoc,
     chunks: list[Chunk],
@@ -1056,6 +1081,8 @@ def _upsert_one(
     after its completion; it only observes (dense_reuse.Report).
     """
     started = time.perf_counter()
+    # Per-step seconds summed into the document stage (docs/ingest.md#stage-timing).
+    clock = stage_timing.StepClock()
     client = _get_qdrant(settings)
     rules_v = extraction_rules_version()
     revision = walked_source_rev(parsed)
@@ -1067,7 +1094,9 @@ def _upsert_one(
             f"chunks/vectors length mismatch for {parsed.doc_id}: "
             f"{len(chunks)} chunks vs {len(vectors)} vectors."
         )
-    with locks.get(revision):
+    clock.restart()
+    with locks.get(revision), _stream_steps(clock):
+        clock.lap("lock_wait")
         if not force_reingest and is_doc_complete(
             client,
             settings,
@@ -1077,7 +1106,9 @@ def _upsert_one(
             source_labels=src_labels,
             source_rev=revision,
         ):
+            clock.lap("check")
             return "skipped", round(time.perf_counter() - started, 3)
+        clock.lap("check")
         # Revision delete plan (issue #361): computed BEFORE any delete —
         # raises on unsupported revision-less data instead of guessing.
         rev_deletes = plan_refresh_deletes(
@@ -1105,7 +1136,9 @@ def _upsert_one(
                 raise
         for stale_rev in sorted(rev_deletes):
             delete_by_revision(client, settings, stale_rev)
+        clock.lap("delete")
         upserted = upsert_chunks(client, settings, parsed, chunks, vectors, contexts)
+        clock.lap("upsert")
         expected, ids_digest, content_digest = expected_digests(chunks)
         if upserted != expected:
             raise RuntimeError(
@@ -1127,6 +1160,7 @@ def _upsert_one(
                 f"post-upsert verification failed for {parsed.doc_id}: "
                 f"expected {expected} chunks — completion withheld, retry recovers."
             )
+        clock.lap("verify")
         write_completion(
             client,
             settings,
@@ -1139,6 +1173,7 @@ def _upsert_one(
             chunk_ids_digest=ids_digest,
             content_digest=content_digest,
         )
+        clock.lap("marker")
     log.info(
         json.dumps(
             {
@@ -1187,22 +1222,25 @@ def run(
     root = start_span(tracer, "ingest.run")
     token = otel_context.attach(trace.set_span_in_context(root))
     try:
-        return _dispatch(
-            src,
-            progress,
-            workers,
-            limit,
-            dry_run,
-            settings,
-            tracer,
-            root,
-            vendor=vendor,
-            product=product,
-            version=version,
-            force_reingest=force_reingest,
-            retire_docs=retire_docs,
-            authorize_from_catalog=authorize_from_catalog,
-        )
+        # Stage lines and the summary (docs/ingest.md#stage-timing), also for a failed run.
+        with stage_timing.run_timing() as outcome:
+            outcome["exit_code"] = _dispatch(
+                src,
+                progress,
+                workers,
+                limit,
+                dry_run,
+                settings,
+                tracer,
+                root,
+                vendor=vendor,
+                product=product,
+                version=version,
+                force_reingest=force_reingest,
+                retire_docs=retire_docs,
+                authorize_from_catalog=authorize_from_catalog,
+            )
+        return outcome["exit_code"]
     except Exception as exc:
         root.set_attribute("ingest.error_type", type(exc).__name__)
         root.set_status(Status(StatusCode.ERROR, type(exc).__name__))
@@ -1491,12 +1529,13 @@ def _plan(
                 for _, rec, _, _ in matched
                 if rec.doc_id and rec.source_rev
             } | {(m.doc_id, m.source_rev) for _, m in carry_matched}
-            ver_snap = prefetch_verification_state(
-                client,
-                settings,
-                completions=comp_snap,
-                target_pairs=target_pairs,
-            )
+            with stage_timing.timed("verify_seconds"):
+                ver_snap = prefetch_verification_state(
+                    client,
+                    settings,
+                    completions=comp_snap,
+                    target_pairs=target_pairs,
+                )
             for path_str, record, sha, _scoped in matched:
                 assert record.doc_id and record.source_rev
                 if ver_snap.verify_doc(
@@ -1911,6 +1950,7 @@ def _execute(
                     try:
                         record, parsed, chunks, vectors, contexts = future.result()
                         consecutive_crashes = 0  # a returned parse proves workers run
+                        _count_worker_timing(record)
                     except BrokenProcessPool:
                         pool_broken = True
                         if not alone:
@@ -2152,20 +2192,24 @@ def _run_impl(
             "was retired (#360)"
         )
     else:
-        pre = _preflight(
-            settings,
-            progress,
-            rules_v=rules_v,
-            force_reingest=force_reingest,
-            bulk=bulk,
-            staging=staging,
-        )
+        with stage_timing.stage("preflight"):
+            pre = _preflight(
+                settings,
+                progress,
+                rules_v=rules_v,
+                force_reingest=force_reingest,
+                bulk=bulk,
+                staging=staging,
+            )
     client, run_lock = pre.client, pre.run_lock
     resume_checkpoints, bulk_active = pre.resume_checkpoints, pre.bulk_active
     try:
         carry_from = _carry_contract_gate(client, settings, staging, rules_v, force_reingest)
         dense_report = _dense_reuse_report(client, settings, staging, rules_v, force_reingest)
-        with start_as_current_span(tracer, "ingest.plan") as plan_span:
+        with (
+            start_as_current_span(tracer, "ingest.plan") as plan_span,
+            stage_timing.stage("plan") as plan_stage,
+        ):
             plan = _plan(
                 src,
                 progress,
@@ -2184,6 +2228,8 @@ def _run_impl(
                 cache_path=cache_path,
                 carry_from=carry_from,
             )
+            plan_stage.count(documents=len(plan.walk_entries), todo=len(plan.tasks),
+                             carried=len(plan.carries))
             walk_entries, tasks = plan.walk_entries, plan.tasks
             lineage_by_path = plan.lineage_by_path
             stats.files_ok += plan.skipped_ok
@@ -2244,31 +2290,38 @@ def _run_impl(
                     f"staging {settings.qdrant_collection!r} contract changed between "
                     "carry planning and the build opening — nothing carried; rerun."
                 )
-            _write_carries(
-                client,
-                settings,
-                plan.carries,
-                ancestor=carry_from,
-                rules_v=rules_v,
-                src_labels=src_labels,
-                stats=stats,
-            )
+            with stage_timing.stage("carry_markers", markers=len(plan.carries)):
+                _write_carries(
+                    client,
+                    settings,
+                    plan.carries,
+                    ancestor=carry_from,
+                    rules_v=rules_v,
+                    src_labels=src_labels,
+                    stats=stats,
+                )
         if tasks:
-            _execute(
-                tasks,
-                stats,
-                settings=settings,
-                progress=progress,
-                workers=workers,
-                dry_run=dry_run,
-                rules_v=rules_v,
-                src_labels=src_labels,
-                force_reingest=force_reingest,
-                lineage_by_path=lineage_by_path,
-                cache_path=cache_path,
-                ancestor=staging.live if staging is not None else None,
-                dense_report=dense_report,
-            )
+            with stage_timing.stage(
+                "documents", documents=len(tasks), workers=workers,
+                upsert_streams=0 if dry_run else settings.ingest_upsert_streams,
+            ) as docs_stage:
+                pages, chunks = stats.pages, stats.chunks_upserted
+                _execute(
+                    tasks,
+                    stats,
+                    settings=settings,
+                    progress=progress,
+                    workers=workers,
+                    dry_run=dry_run,
+                    rules_v=rules_v,
+                    src_labels=src_labels,
+                    force_reingest=force_reingest,
+                    lineage_by_path=lineage_by_path,
+                    cache_path=cache_path,
+                    ancestor=staging.live if staging is not None else None,
+                    dense_report=dense_report,
+                )
+                docs_stage.count(pages=stats.pages - pages, chunks=stats.chunks_upserted - chunks)
         if dense_report is not None:
             dense_report.log_done()
         # Commit the pending migration contract inside the bulk window (it
@@ -2277,17 +2330,20 @@ def _run_impl(
         if stats.files_failed == 0 and manifest_mode == STATE_PENDING:
             assert client is not None
             has_pending_removals = bool(staging and staging.pending_removals)
-            snap = _commit_migration_representation(
-                client,
-                settings,
-                rules_v,
-                walked=walk_entries,
-                inventory=load_inventory(progress),
-                src_labels=src_labels,
-                pending_removals=staging.pending_removals if staging is not None else frozenset(),
-                retire_plan=staging.retire_plan if staging is not None else None,
-                include_catalog_fields=verified_out is not None and not has_pending_removals,
-            )
+            with stage_timing.stage("migration"):
+                snap = _commit_migration_representation(
+                    client,
+                    settings,
+                    rules_v,
+                    walked=walk_entries,
+                    inventory=load_inventory(progress),
+                    src_labels=src_labels,
+                    pending_removals=(
+                        staging.pending_removals if staging is not None else frozenset()
+                    ),
+                    retire_plan=staging.retire_plan if staging is not None else None,
+                    include_catalog_fields=verified_out is not None and not has_pending_removals,
+                )
             if verified_out is not None and not has_pending_removals:
                 verified_out["snapshot"] = snap
     finally:
@@ -2503,7 +2559,9 @@ def _run_publish(
             "ingest refuses --limit on a real run: publication certifies the "
             "whole corpus; rerun without --limit (a --dry-run may plan a prefix)."
         )
-    scanned = scan_corpus(src, text=_walked_text(settings))
+    with stage_timing.stage("scan") as scan_stage:
+        scanned = scan_corpus(src, text=_walked_text(settings))
+        scan_stage.count(documents=len(scanned.entries), unreadable=len(scanned.unreadable))
     if scanned.unreadable:
         # Any unreadable file stops the run before staging (docs/ingest.md, corpus
         # confinement): a build of the readable subset could never publish, and its
@@ -2572,20 +2630,21 @@ def _run_publish_locked(
     re-certification of a generation that already serves, or a staging build
     that is verified and cut over."""
     client = _get_qdrant(settings)
-    res = _resolve_publication(
-        client,
-        src,
-        progress,
-        settings,
-        vendor=vendor,
-        product=product,
-        version=version,
-        force_reingest=force_reingest,
-        prewalked=prewalked,
-        retire_docs=retire_docs,
-        rules_v=rules_v,
-        authorize_from_catalog=authorize_from_catalog,
-    )
+    with stage_timing.stage("resolve"):
+        res = _resolve_publication(
+            client,
+            src,
+            progress,
+            settings,
+            vendor=vendor,
+            product=product,
+            version=version,
+            force_reingest=force_reingest,
+            prewalked=prewalked,
+            retire_docs=retire_docs,
+            rules_v=rules_v,
+            authorize_from_catalog=authorize_from_catalog,
+        )
     if res.live == res.staging:
         return _recertify_live(
             res, client, progress, settings, prewalked=prewalked, rules_v=rules_v,
@@ -2887,63 +2946,66 @@ def _certify_live(
     # sidecar and uncommitted retirement inventory until every check
     # succeeds: failed certification must retain the
     # exact build and removal authorization needed for another retry.
-    _, record_drift = check_ingest_compatible(
-        client,
-        staging_settings,
-        completion_collection_name(staging_settings),
-        rules_v,
-    )
-    _log_record_drift(staging_settings, record_drift)
-    dist_problems = verify_staging_distribution(client, staging_settings)
-    if dist_problems:
-        raise RuntimeError(
-            f"live generation {live!r} fails distribution policy for "
-            f"{len(dist_problems)} check(s) "
-            f"(e.g. {dist_problems[0]!r}) — alias untouched, operator "
-            "intervention required (issue #360)."
+    with stage_timing.stage("gates", collection=live):
+        _, record_drift = check_ingest_compatible(
+            client,
+            staging_settings,
+            completion_collection_name(staging_settings),
+            rules_v,
         )
-    with _placement_clients(settings, client) as placement_map:
-        place_problems = (
-            []
-            if placement_map is None
-            else verify_staging_placement(placement_map, staging_settings)
+        _log_record_drift(staging_settings, record_drift)
+        dist_problems = verify_staging_distribution(client, staging_settings)
+        if dist_problems:
+            raise RuntimeError(
+                f"live generation {live!r} fails distribution policy for "
+                f"{len(dist_problems)} check(s) "
+                f"(e.g. {dist_problems[0]!r}) — alias untouched, operator "
+                "intervention required (issue #360)."
+            )
+        with _placement_clients(settings, client) as placement_map:
+            place_problems = (
+                []
+                if placement_map is None
+                else verify_staging_placement(placement_map, staging_settings)
+            )
+        if place_problems:
+            raise RuntimeError(
+                f"live generation {live!r} fails ACTIVE-copy placement for "
+                f"{len(place_problems)} check(s) "
+                f"(e.g. {place_problems[0]!r}) — alias untouched, the old "
+                "generation keeps serving reads, operator intervention "
+                "required (issue #360)."
+            )
+    with stage_timing.stage("verify", collection=live, documents=len(prewalked)):
+        live_snap = prefetch_verification_state(client, staging_settings)
+        problems = verify_all_complete(
+            client,
+            staging_settings,
+            prewalked,
+            load_inventory(progress),
+            rules_v,
+            labels,
+            retired,
+            retire_plan,
+            snapshot=live_snap,
         )
-    if place_problems:
-        raise RuntimeError(
-            f"live generation {live!r} fails ACTIVE-copy placement for "
-            f"{len(place_problems)} check(s) "
-            f"(e.g. {place_problems[0]!r}) — alias untouched, the old "
-            "generation keeps serving reads, operator intervention "
-            "required (issue #360)."
-        )
-    live_snap = prefetch_verification_state(client, staging_settings)
-    problems = verify_all_complete(
-        client,
-        staging_settings,
-        prewalked,
-        load_inventory(progress),
-        rules_v,
-        labels,
-        retired,
-        retire_plan,
-        snapshot=live_snap,
-    )
-    if problems:
-        raise RuntimeError(
-            f"live generation {live!r} fails verification for {len(problems)} "
-            f"path(s) (e.g. {problems[0]!r}) — operator intervention required."
-        )
+        if problems:
+            raise RuntimeError(
+                f"live generation {live!r} fails verification for {len(problems)} "
+                f"path(s) (e.g. {problems[0]!r}) — operator intervention required."
+            )
     controls = completion_collection_name(staging_settings)
-    verify_publication_seal(client, controls, page_size=staging_settings.ingest_scan_page_size,
-                            readers=seal_readers(staging_settings))
-    # A schema-3 build's catalog must still match its receipt; an older live
-    # build has none and keeps serving (issue #827).
-    verify_build_catalog(
-        client,
-        controls,
-        page_size=staging_settings.ingest_scan_page_size,
-        control_records=live_snap.completions.raw_records,
-    )
+    with stage_timing.stage("seal_verify", collection=live):
+        verify_publication_seal(client, controls, page_size=staging_settings.ingest_scan_page_size,
+                                readers=seal_readers(staging_settings))
+        # A schema-3 build's catalog must still match its receipt; an older live
+        # build has none and keeps serving (issue #827).
+        verify_build_catalog(
+            client,
+            controls,
+            page_size=staging_settings.ingest_scan_page_size,
+            control_records=live_snap.completions.raw_records,
+        )
 
 
 def _recertify_live(
@@ -3044,10 +3106,11 @@ def _build_and_cut_over(
         raise RuntimeError("candidate has aliases but lacks its build control; refusing mutation")
     if sealed:
         controls = completion_collection_name(staging_settings)
-        if not (verify_publication_seal(client, controls, page_size=staging_settings.ingest_scan_page_size,
-                                        readers=seal_readers(staging_settings))
-                and verify_build_catalog(client, controls, page_size=staging_settings.ingest_scan_page_size)):
-            raise RuntimeError("unfinished old-format build: finish with its release or explicitly abandon")
+        with stage_timing.stage("seal_verify", collection=staging):
+            if not (verify_publication_seal(client, controls, page_size=staging_settings.ingest_scan_page_size,
+                                            readers=seal_readers(staging_settings))
+                    and verify_build_catalog(client, controls, page_size=staging_settings.ingest_scan_page_size)):
+                raise RuntimeError("unfinished old-format build: finish with its release or explicitly abandon")
         expected = BuildBinding(build_id, alias, staging, gen_fp, corp_fp)
         if candidate_binding != expected:
             raise RuntimeError("sealed candidate does not match its recorded build identity")
@@ -3076,7 +3139,9 @@ def _build_and_cut_over(
     )
     if resumed:
         log.info(json.dumps({"action": "publish_resume", "alias": alias, "staging": staging}))
-    mode = ensure_staging(client, settings, staging_settings, live)
+    with stage_timing.stage("copy", collection=staging) as copy_stage:
+        mode = ensure_staging(client, settings, staging_settings, live)
+        copy_stage.count(mode=mode)
     if sealed != (mode == "sealed"):
         raise RuntimeError("candidate build state changed during preparation; refusing mutation")
     verified_state: dict[str, Any] = {}
@@ -3088,7 +3153,9 @@ def _build_and_cut_over(
             dropped = delete_carried_completions(client, staging_settings)
             if dropped:
                 log.info(json.dumps({"action": "carry_revoked", "staging": staging, "markers": dropped}))
-        carry_from = _carry_ancestor(client, staging_settings, live=live, mode=mode, forced=forced)
+        with stage_timing.stage("carry_seal", collection=staging) as carry_stage:
+            carry_from = _carry_ancestor(client, staging_settings, live=live, mode=mode, forced=forced)
+            carry_stage.count(carry=carry_from is not None)
         log.info(
             json.dumps(
                 {
@@ -3131,7 +3198,8 @@ def _build_and_cut_over(
             # deletes. Applied after the build, before verification, so the
             # read-only audit certifies the exact candidate being published.
             verified_state.clear()
-            removed = apply_approved_removals(client, staging_settings, retire_plan)
+            with stage_timing.stage("retire", collection=staging):
+                removed = apply_approved_removals(client, staging_settings, retire_plan)
             log.info(
                 json.dumps(
                     {
@@ -3142,50 +3210,54 @@ def _build_and_cut_over(
                     }
                 )
             )
-    dist_problems = verify_staging_distribution(client, staging_settings)
-    if dist_problems:
-        raise RuntimeError(
-            f"staging {staging!r} fails distribution policy for "
-            f"{len(dist_problems)} check(s) "
-            f"(e.g. {dist_problems[0]!r}) — alias untouched, {live!r} still live "
-            "(issue #360)."
-        )
-    with _placement_clients(settings, client) as placement_map:
-        place_problems = (
-            []
-            if placement_map is None
-            else verify_staging_placement(placement_map, staging_settings)
-        )
-    if place_problems:
-        raise RuntimeError(
-            f"staging {staging!r} fails ACTIVE-copy placement for "
-            f"{len(place_problems)} check(s) "
-            f"(e.g. {place_problems[0]!r}) — alias untouched, {live!r} still "
-            "live (issue #360)."
-        )
-    snap: VerificationSnapshot | None = verified_state.get("snapshot")
-    if snap is None:
-        snap = prefetch_verification_state(
+    with stage_timing.stage("gates", collection=staging):
+        dist_problems = verify_staging_distribution(client, staging_settings)
+        if dist_problems:
+            raise RuntimeError(
+                f"staging {staging!r} fails distribution policy for "
+                f"{len(dist_problems)} check(s) "
+                f"(e.g. {dist_problems[0]!r}) — alias untouched, {live!r} still live "
+                "(issue #360)."
+            )
+        with _placement_clients(settings, client) as placement_map:
+            place_problems = (
+                []
+                if placement_map is None
+                else verify_staging_placement(placement_map, staging_settings)
+            )
+        if place_problems:
+            raise RuntimeError(
+                f"staging {staging!r} fails ACTIVE-copy placement for "
+                f"{len(place_problems)} check(s) "
+                f"(e.g. {place_problems[0]!r}) — alias untouched, {live!r} still "
+                "live (issue #360)."
+            )
+    with stage_timing.stage("verify", collection=staging, documents=len(prewalked)) as verify_stage:
+        snap: VerificationSnapshot | None = verified_state.get("snapshot")
+        # A snapshot the migration commit already read is reused: no second pass.
+        verify_stage.count(reused=snap is not None)
+        if snap is None:
+            snap = prefetch_verification_state(
+                client,
+                staging_settings,
+                include_catalog_fields=not sealed,
+            )
+        problems = verify_all_complete(
             client,
             staging_settings,
-            include_catalog_fields=not sealed,
+            prewalked,
+            load_inventory(progress),
+            rules_v,
+            labels,
+            retired,
+            retire_plan,
+            snapshot=snap,
         )
-    problems = verify_all_complete(
-        client,
-        staging_settings,
-        prewalked,
-        load_inventory(progress),
-        rules_v,
-        labels,
-        retired,
-        retire_plan,
-        snapshot=snap,
-    )
-    if problems:
-        raise RuntimeError(
-            f"staging {staging!r} incomplete for {len(problems)} path(s) "
-            f"(e.g. {problems[0]!r}) — alias untouched, {live!r} still live."
-        )
+        if problems:
+            raise RuntimeError(
+                f"staging {staging!r} incomplete for {len(problems)} path(s) "
+                f"(e.g. {problems[0]!r}) — alias untouched, {live!r} still live."
+            )
     # Stale-candidate guard (issue #405 R2): the alias must still resolve to
     # the live generation observed before the build. A publisher that another
     # writer (different lock path or host) overtook refuses instead of
@@ -3202,60 +3274,62 @@ def _build_and_cut_over(
         # Source catalog (issue #827): built from the verified staging pair,
         # written before the receipt so the seal covers it, and read back.
         # Inherited ancestor entries are replaced, like the receipt below.
-        catalog = build_source_catalog(
-            client,
-            staging,
-            page_size=staging_settings.ingest_scan_page_size,
-            snapshot=snap,
-        )
-        built = catalog_summary(catalog)
-        try:
-            catalog_dim = staging_settings.require_dense_dim()
-        except RuntimeError:
-            catalog_dim = 1
-        write_source_catalog(
-            client,
-            staging,
-            catalog,
-            catalog_dim,
-            page_size=staging_settings.ingest_scan_page_size,
-        )
-        if (
-            catalog_summary(
-                read_source_catalog(
-                    client, controls, page_size=staging_settings.ingest_scan_page_size
+        with stage_timing.stage("catalog", collection=staging):
+            catalog = build_source_catalog(
+                client,
+                staging,
+                page_size=staging_settings.ingest_scan_page_size,
+                snapshot=snap,
+            )
+            built = catalog_summary(catalog)
+            try:
+                catalog_dim = staging_settings.require_dense_dim()
+            except RuntimeError:
+                catalog_dim = 1
+            write_source_catalog(
+                client,
+                staging,
+                catalog,
+                catalog_dim,
+                page_size=staging_settings.ingest_scan_page_size,
+            )
+            if (
+                catalog_summary(
+                    read_source_catalog(
+                        client, controls, page_size=staging_settings.ingest_scan_page_size
+                    )
                 )
+                != built
+            ):
+                raise RuntimeError(
+                    f"staging {staging!r} source catalog did not read back — alias untouched, "
+                    f"{live!r} still live."
+                )
+        with stage_timing.stage("seal", collection=staging):
+            # Remove only staging copies of the ancestor's publication receipt.
+            # The new receipt seals this exact pair; retries verify it read-only.
+            delete_publication_metadata(
+                client,
+                controls,
+                ancestor_completions=live + "__completions" if live else None,
+                page_size=staging_settings.ingest_scan_page_size,
             )
-            != built
-        ):
-            raise RuntimeError(
-                f"staging {staging!r} source catalog did not read back — alias untouched, "
-                f"{live!r} still live."
+            written_seal = write_publication_metadata(
+                client, controls, staging_settings,
+                gen_fp=gen_fp, corpus_fp=corp_fp, build_id=build_id, logical_alias=alias,
+                source_catalog=built,
             )
-        # Remove only staging copies of the ancestor's publication receipt.
-        # The new receipt seals this exact pair; retries verify it read-only.
-        delete_publication_metadata(
-            client,
-            controls,
-            ancestor_completions=live + "__completions" if live else None,
-            page_size=staging_settings.ingest_scan_page_size,
-        )
-        written_seal = write_publication_metadata(
-            client, controls, staging_settings,
-            gen_fp=gen_fp, corpus_fp=corp_fp, build_id=build_id, logical_alias=alias,
-            source_catalog=built,
-        )
-        # Verify the persisted receipt under the same publish lock without
-        # repeating the full-collection vector+payload seal scan (#1298).
-        expected_binding = BuildBinding(build_id, alias, staging, gen_fp, corp_fp)
-        if not verify_publication_receipt(
-            client,
-            controls,
-            expected_seal=written_seal,
-            expected_binding=expected_binding,
-            expected_catalog=built,
-        ):
-            raise RuntimeError("new publication lacks its content seal")
+            # Verify the persisted receipt under the same publish lock without
+            # repeating the full-collection vector+payload seal scan (#1298).
+            expected_binding = BuildBinding(build_id, alias, staging, gen_fp, corp_fp)
+            if not verify_publication_receipt(
+                client,
+                controls,
+                expected_seal=written_seal,
+                expected_binding=expected_binding,
+                expected_catalog=built,
+            ):
+                raise RuntimeError("new publication lacks its content seal")
     elif not verify_build_catalog(
         client,
         controls,
@@ -3285,7 +3359,10 @@ def _build_and_cut_over(
     if settings.ingest_swap_index_wait_s:
         # A bounded wait for index building (docs/ingest.md#swap-index-wait), never a refusal:
         # the switch below runs whatever the status says.
-        with _placement_clients(settings, client) as placement_map:
+        with (
+            stage_timing.stage("index_wait", collection=staging),
+            _placement_clients(settings, client) as placement_map,
+        ):
             ready, waited = wait_for_index_green(
                 placement_map or {settings.qdrant_url: client}, staging, settings.ingest_swap_index_wait_s
             )

@@ -14,6 +14,7 @@ from uuid import UUID
 from qdrant_client import models
 
 from rosetta.config import DenseQuantization, Settings
+from rosetta.ingest import stage_timing
 from rosetta.ingest.chunk import Chunk
 from rosetta.ingest.page_workers import PageWorkers, log_pass
 from rosetta.ingest.rules_version import extraction_rules_version
@@ -586,7 +587,9 @@ def clone_collection(
                     break
             if pending is not None:
                 pending.result()
-    got = _point_ids(client, settings, dst)
+    with stage_timing.timed("readback_seconds"):
+        got = _point_ids(client, settings, dst)
+    stage_timing.count(copied={dst: len(want)})
     if got != want:
         raise RuntimeError(
             f"copy {src!r} -> {dst!r} unverified: {len(got)} of {len(want)} point ids match "
@@ -613,7 +616,8 @@ def swap_alias_to(
         raise RuntimeError("immutable build alias already exists; refusing to rebind it")
     safety_snapshot: str | None = None
     if old_physical is not None:
-        safety_snapshot = snapshot_collection(client, old_physical)
+        with stage_timing.stage("snapshot", collection=old_physical):
+            safety_snapshot = snapshot_collection(client, old_physical)
     # Re-read: a dangling alias still occupies the name and needs the delete half.
     current = next(
         (d.collection_name for d in client.get_aliases().aliases if d.alias_name == alias), None
@@ -643,10 +647,11 @@ def swap_alias_to(
             ops.append(models.CreateAliasOperation(
                 create_alias=models.CreateAlias(collection_name=target, alias_name=name)
             ))
-    if not client.update_collection_aliases(ops):
-        raise RuntimeError(
-            f"alias swap {alias!r} -> {new_physical!r} rejected — previous generation still live."
-        )
+    with stage_timing.stage("swap", collection=new_physical):
+        if not client.update_collection_aliases(ops):
+            raise RuntimeError(
+                f"alias swap {alias!r} -> {new_physical!r} rejected — previous generation still live."
+            )
     return {
         "alias": alias,
         "physical": new_physical,

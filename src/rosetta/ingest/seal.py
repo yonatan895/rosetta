@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any
 
 from qdrant_client import models
 
+from rosetta.ingest import stage_timing
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -188,8 +190,10 @@ def data_seal(
     another build's binding it checks `collection` holds exactly that build's points.
     `readers` with a count over 1 reads the pages in that many processes; same result."""
     binding = [build_id, alias, physical, gen_fp, corpus_fp]
-    return _collection_digest(client, collection, binding, "data", None, page_size=page_size,
+    seal = _collection_digest(client, collection, binding, "data", None, page_size=page_size,
                               readers=readers)
+    stage_timing.count(points=seal["count"])
+    return seal
 
 
 def capture_content_seal(
