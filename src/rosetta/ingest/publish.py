@@ -111,9 +111,12 @@ def write_publish_state(
     build_id: str | None = None,
     previous: str | None = None,
     forced: bool = True,
+    dense_reuse: str | None = None,
 ) -> None:
     """Record the in-flight build atomically (tmp + rename). `forced` is sticky across
-    attempts of one build (a `--reingest` build never carries); absent reads as forced."""
+    attempts of one build (a `--reingest` build never carries); absent reads as forced.
+    `dense_reuse` (on, revoking or off; omitted when None, which reads as off) is the build's
+    dense reuse state (docs/ingest.md#dense-reuse); a caller rewriting the record passes it on."""
     path = publish_state_path(progress, alias)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -127,6 +130,8 @@ def write_publish_state(
         "corpus_fp": corpus_fp,
         "forced": bool(forced),
     }
+    if dense_reuse is not None:
+        payload["dense_reuse"] = dense_reuse
     if retire_docs is not None:
         payload["retire_docs"] = list(retire_docs)
     if retire_plan is not None:
@@ -246,6 +251,11 @@ def read_publish_state(progress: Path, alias: str) -> dict | None:
             f"invalid forced flag in publish state at {path}: refusing to guess the "
             "recorded build — remove it explicitly to abandon it, then rerun."
         )
+    if "dense_reuse" in state and state["dense_reuse"] not in ("on", "revoking", "off"):
+        raise RuntimeError(
+            f"invalid dense reuse state in publish state at {path}: refusing to guess the "
+            "recorded build — remove it explicitly to abandon it, then rerun."
+        )
     try:
         _validate_recorded_retirements(state)
     except (ValueError, TypeError) as exc:
@@ -297,6 +307,14 @@ def forced_record_path(progress: Path, alias: str) -> Path:
     registry never read it)."""
     state = publish_state_path(progress, alias)
     return state.with_name(state.name.removesuffix(".json") + ".forced-published.json")
+
+
+def dense_reuse_counts_path(progress: Path, alias: str) -> Path:
+    """The dense reuse counts of the in-flight build beside the sidecar (one line per document,
+    docs/ingest.md#dense-reuse): what the publication receipt's `dense_reuse` object totals.
+    Removed with the sidecar after the switch and when a new build starts."""
+    state = publish_state_path(progress, alias)
+    return state.with_name(state.name.removesuffix(".json") + ".dense-reuse.jsonl")
 
 
 def write_forced_record(
@@ -395,9 +413,12 @@ def write_publication_metadata(
     build_id: str,
     logical_alias: str,
     source_catalog: dict,
+    dense_reuse: dict | None = None,
 ) -> dict:
     """Write the receipt (fingerprints, build binding, source catalog and a freshly
-    captured content seal) to `completions_collection`. Returns the seal for readback."""
+    captured content seal) to `completions_collection`. Returns the seal for readback.
+    `dense_reuse`, when given, is recorded as the receipt's object of that name (a build that
+    took stored dense vectors: docs/ingest.md#dense-reuse); the key is absent otherwise."""
     from qdrant_client import models
 
     try:
@@ -444,6 +465,7 @@ def write_publication_metadata(
                     "gen_fp": gen_fp,
                     "corpus_fp": corpus_fp,
                     **build_fields,
+                    **({"dense_reuse": copy.deepcopy(dense_reuse)} if dense_reuse is not None else {}),
                 },
             )
         ],

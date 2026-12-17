@@ -1292,7 +1292,7 @@ cannot schedule on one node — proven).
     embedded. TurboQuant at 8 bits and the `turbo8`/`turbo16` datatypes need Qdrant 1.20
     on both server and client (absent from the pinned 1.19.2 schema and client 1.19.0
     models), so an 8-bit value arrives with a later Qdrant pin.
-- <a id="dense-reuse"></a>Dense reuse report (site tunable `INGEST_DENSE_REUSE`, ingest Job,
+- <a id="dense-reuse"></a>Dense reuse (site tunable `INGEST_DENSE_REUSE`, ingest Job,
   class operational). `fresh` (the default) is today's behaviour: a `--reingest` build
   across an extraction-rules change embeds every chunk and reads nothing more. `report`
   embeds and stores every chunk exactly as `fresh` does and, in a `--reingest` attempt,
@@ -1301,13 +1301,25 @@ cannot schedule on one node — proven).
   vectors, looks each written chunk up in live by point id and input digest, and logs the
   hit rate and figures (`action: dense_reuse`, `dense_reuse_doc` and `dense_reuse_done`;
   [ingest](ingest.md#dense-reuse) holds the rules and fields). It costs one scan of live and
-  one embedding request of up to 200 inputs per attempt, and one read of live per document;
-  a failed read is logged and changes nothing else. Use it in a test namespace or the lab;
-  it is not part of the manifest, the rules version or the generation's name, so setting or
-  unsetting it never starts a build. `reuse` (taking the stored vectors) is not in this
-  release: validate refuses it with the registry's text and the ingest pod, given it
-  directly, refuses to start with
-  `INGEST_DENSE_REUSE=reuse is not available in this release: set fresh or report`.
+  up to 200 inputs embedded per attempt, and one read of live per document;
+  a failed read is logged and changes nothing else. `reuse` takes live's stored dense vector
+  for each chunk whose point id and input digest match, embeds only the rest and recomputes
+  every sparse vector, under three conditions checked at each attempt's start (live's
+  declared embedder and settings equal this build's, and the endpoint reproduces a sample of
+  200 stored inputs); when one fails the whole run embeds, with one logged reason. The
+  publication receipt of a generation built with it carries a `dense_reuse` object with the
+  counts ([ADR-0023](adr/0023-dense-reuse-across-rules-change.md), proposed). Use it in a
+  test namespace or the lab first. The key is not part of the manifest, the rules version or
+  the generation's name, so setting or unsetting it never starts a build. Set back to `fresh`,
+  it reaches a build not yet sealed, whose next attempt embeds every document; a build already
+  sealed and held keeps the vectors it was built with and switches as built when the hold key
+  is removed, whatever the key says. To drop such a build, abandon it by removing the
+  publish-state file on `ingest-work` ([install and ops](install_and_ops.md#upgrade-across-a-rules-change);
+  the abandoned build stays in Qdrant, which `generations.sh list` shows as `SEALED`
+  (`NOT_RETAINED`) and `generations.sh dispose` refuses (`E_NOT_DISPOSABLE`), and it holds a
+  full collection's storage until it and its `__completions` companion are deleted directly in
+  Qdrant with the writer credentials), then run the `--reingest` build again with `fresh`,
+  which embeds every document.
 - <a id="page-workers"></a>Page workers (site tunables `INGEST_SEAL_READERS` and
   `INGEST_COPY_STREAMS`, ingest Job, class operational, integers 1–16, default 1). At 1
   a publish run reads each content seal and copies the staging data in the ingest process,
