@@ -146,6 +146,7 @@ class TurnRecord:
         self.sealed = False
         self.faulted = False
         self.stop: str | None = None
+        self.refused: list[list[int | str]] = []
 
     def open(self, fields: dict[str, Any], span_name: str,
              attributes: Mapping[str, Any]) -> _Entry | None:
@@ -442,6 +443,19 @@ class ToolCall:
         except Exception as exc:  # noqa: BLE001
             _fault(self.record, exc)
 
+    def amend(self, *, new_items: int) -> None:
+        """A fact of a call that has ended, known only once the calls beside it ended too: of
+        the searches one step ran at the same time, how many hits each added is decided in the
+        order they were named. Dropped once the turn's record is sealed."""
+        try:
+            if self.record is None or self.entry is None or _count(new_items) is None:
+                return
+            with self.record.lock:
+                if not self.record.sealed:
+                    self.entry.fields["new_items"] = new_items
+        except Exception as exc:  # noqa: BLE001
+            _fault(self.record, exc)
+
     def found(self, result: object, new_items: int | None = None) -> None:
         """A retrieval's hits: how many, their characters, any new to the turn, and its legs'
         milliseconds (embed, Qdrant, rerank)."""
@@ -542,6 +556,18 @@ def note_stop(stop: object) -> None:
         record.stop = stop
 
 
+def note_refused(step: object, reason: object) -> None:
+    """A read a planning reply named and the agent refused before any call (a step that names
+    several reads): its step and the fixed reason, a closed word of the tool loop. No call
+    was made, so it is no entry of the calls."""
+    record = _TURN.get()
+    if (record is not None and _count(step) is not None and isinstance(reason, str)
+            and reason.isascii() and len(reason) <= _WORD_MAX):
+        with record.lock:
+            if not record.sealed:
+                record.refused.append([step, reason])  # type: ignore[list-item]
+
+
 # ---- the end of the turn -------------------------------------------------------------------
 
 def _union_ms(intervals: list[tuple[float, float]]) -> float:
@@ -595,6 +621,7 @@ def finish(record: TurnRecord | None, span: trace.Span | None, *, outcome: str) 
             record.sealed = True
             now = record.clock()
             calls = [entry.line(record.started, now) for entry in record.entries]
+            refused = list(record.refused)
             intervals = [(str(entry.fields.get("type")), entry.t0,
                           entry.t1 if entry.t1 is not None else now) for entry in record.entries]
             open_spans = [entry.span for entry in record.entries if entry.t1 is None]
@@ -612,7 +639,8 @@ def finish(record: TurnRecord | None, span: trace.Span | None, *, outcome: str) 
                 **({"rag.turn_stop": stop} if stop is not None else {}),
             })
         log.info(json_log(record.request_id, "turn_calls", calls=calls,
-                          totals={**sums, "outcome": end}, stop=stop))
+                          totals={**sums, "outcome": end}, stop=stop,
+                          **({"refused": refused} if refused else {})))
     except Exception as exc:  # noqa: BLE001
         _fault(record, exc)
 

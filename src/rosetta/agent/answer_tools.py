@@ -59,7 +59,7 @@ from rosetta.agent.splunk_tool import (
 )
 from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
 from rosetta.agent.splunk_tool import validated_target as splunk_target
-from rosetta.agent.turn_record import model_kind, note_stop, tool_call
+from rosetta.agent.turn_record import ToolCall, model_kind, note_refused, note_stop, tool_call
 from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
@@ -88,11 +88,78 @@ SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "sp
 # bounded by research mode's own packed cap, the Setting `research_max_packed_excerpts`
 # (ADR-0013 D4).
 MAX_MANUALS_SEARCHES: Final = 4
+# Reads one planning reply may name (the proposed amendment of 2026-12-17); the Setting
+# `tool_research_reads_per_step` can only lower it, and at 1 a step is one read as before.
+MAX_READS_PER_STEP: Final = 8
 # The closed table of tools and the source each belongs to (ADR-0017 D3): Settings' own
 # (config.TOOL_RESEARCH_TOOL_SOURCES), so the start-up guards read the table the stage runs on.
 SOURCE_TOOLS: Final[Mapping[str, str]] = TOOL_RESEARCH_TOOL_SOURCES
 # A site-source read of one request: a z/OS read, a Splunk search or a GitLab read.
 type Observation = ZosObservation | SplunkObservation | GitLabObservation
+
+
+def _zos_cut_short(tool: str, target: str) -> Observation:
+    return cut_short_listing(target) if tool == "member_list" else cut_short_read(target)
+
+
+def _as_made(observation: Observation, number: int) -> Observation:
+    return observation
+
+
+def _gitlab_numbered(observation: Observation, number: int) -> Observation:
+    # A GitLab read's line states its number among the turn's GitLab reads.
+    return replace(observation, ordinal=number) if isinstance(observation, GitLabObservation) else observation
+
+
+@dataclass(frozen=True)
+class Source:
+    """What the loop needs of one source to make one of its reads, looked up by the source's name
+    in `SOURCES`: `lane` (a `read` returns an observation, a `search` ordinary retrieval hits),
+    `most` calls of one turn (the constant ceiling, lowered by its Setting), how many may be
+    `in_flight` at once, one read's own `timeout_s`, the observation of a read the answer reserve
+    `cut_short`, and `numbered`, which gives an observation its number among the turn's reads
+    of the source where the source's lines state one."""
+
+    lane: Literal["read", "search"]
+    most: Callable[[Settings], int]
+    in_flight: Callable[[Settings], int]
+    # A search's own time is retrieval's (embed and Qdrant); it is cut by the answer reserve
+    # only, and adds hits, so the three below are a read's.
+    timeout_s: Callable[[Settings], float] = lambda settings: 0.0
+    cut_short: Callable[[str, str], Observation] | None = None
+    numbered: Callable[[Observation, int], Observation] = _as_made
+
+
+# One entry per source of `SOURCE_TOOLS`: a literal table inside the release, read when called.
+SOURCES: Final[Mapping[str, Source]] = MappingProxyType({
+    "zos": Source(
+        "read",
+        most=lambda settings: min(SOURCE_CALL_CEILINGS["zos"], settings.tool_research_max_zos_calls),
+        in_flight=lambda settings: settings.tool_research_zos_in_flight,
+        timeout_s=lambda settings: float(settings.zowe_mcp_timeout_s),
+        cut_short=_zos_cut_short,
+    ),
+    "splunk": Source(
+        "read",
+        most=lambda settings: min(SOURCE_CALL_CEILINGS.get("splunk", 0), settings.tool_research_max_splunk_calls),
+        in_flight=lambda settings: settings.tool_research_splunk_in_flight,
+        timeout_s=lambda settings: float(settings.tool_research_splunk_timeout_s),
+        cut_short=lambda tool, target: splunk_cut_short(target),
+    ),
+    "gitlab": Source(
+        "read",
+        most=lambda settings: min(SOURCE_CALL_CEILINGS.get("gitlab", 0), settings.tool_research_max_gitlab_calls),
+        in_flight=lambda settings: settings.tool_research_gitlab_in_flight,
+        timeout_s=lambda settings: float(settings.tool_research_gitlab_timeout_s),
+        cut_short=gitlab_cut_short,
+        numbered=_gitlab_numbered,
+    ),
+    "manuals": Source(
+        "search",
+        most=lambda settings: min(MAX_MANUALS_SEARCHES, settings.tool_research_max_searches),
+        in_flight=lambda settings: settings.tool_research_searches_in_flight,
+    ),
+})
 
 # Fixed lengths of what a planning prompt shows (ADR-0017 D2).
 PLAN_MAX_EXCERPTS: Final = 8
@@ -203,6 +270,36 @@ PLAN_SYSTEM_PROMPT: Final = (
     "no surrounding text."
 )
 
+# Above one read per step (the proposed amendment of 2026-12-17; PROPOSED BYTES, PENDING THE
+# MAINTAINER): the reply may also be the batch form. The text below is put between the single
+# form and the sentence after it; every other byte of the prompt is PLAN_SYSTEM_PROMPT's.
+_PLAN_SINGLE_FORM: Final = "to make exactly one read with one listed tool and that tool's arguments"
+PLAN_BATCH_FORM: Final = (
+    ', or {{"reads": [{{"tool": "<tool name>", "args": {{...}}}}, ...]}} to make up to {most} reads at '
+    "the same time, each with one listed tool and that tool's arguments. Use it only for "
+    "independent reads whose exact targets are already named; a read that depends on another "
+    "read's result waits for the next step"
+)
+
+
+def plan_system_prompt(reads_per_step: int = 1) -> str:
+    """The planning system prompt: PLAN_SYSTEM_PROMPT at one read per step, and above it the
+    same bytes with the batch form for that many reads."""
+    if reads_per_step <= 1:
+        return PLAN_SYSTEM_PROMPT
+    return PLAN_SYSTEM_PROMPT.replace(
+        _PLAN_SINGLE_FORM, _PLAN_SINGLE_FORM + PLAN_BATCH_FORM.format(most=reads_per_step), 1
+    )
+
+
+_PLAN_PROMPTS: Final = frozenset(plan_system_prompt(most) for most in range(1, MAX_READS_PER_STEP + 1))
+
+
+def is_planning_prompt(system: object) -> bool:
+    """Whether `system` is this stage's planning system prompt, at any number of reads per step."""
+    return isinstance(system, str) and system in _PLAN_PROMPTS
+
+
 _PLAN_DELIMITER_RE = re.compile(r"<<<|>>>")
 
 # The planning prompt's section of reads that earlier answers of the chat state (ADR-0017 D1,
@@ -219,11 +316,13 @@ EARLIER_READ_WHEN: Final = ", acquired_at {acquired_at}"
 
 @dataclass(frozen=True)
 class Action:
-    """Strict parse of one planning reply."""
+    """Strict parse of one planning reply. A `batch` holds its `reads` in the order the reply
+    named them, each of kind `tool`."""
 
-    kind: Literal["done", "tool", "malformed"]
+    kind: Literal["done", "tool", "batch", "malformed"]
     tool: str | None = None
     args: Mapping[str, Any] | None = None
+    reads: tuple[Action, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -280,6 +379,9 @@ class ToolLedger:
     searches: tuple[ManualsSearch, ...] = ()
     added: tuple[SearchHit, ...] = ()
     search_timings: Mapping[str, int] = field(default_factory=dict)
+    # Above one read per step: each read a planning reply named and the agent refused before
+    # any call, as (step, the fixed reason), in the order named. Closed words only.
+    refused: tuple[tuple[int, ToolStopReason], ...] = ()
 
     def in_answer(self, supplied: Collection[str]) -> list[int]:
         """For each search in order, how many of the hits it added are among `supplied`."""
@@ -332,6 +434,7 @@ class ToolLedger:
             "steps": self.steps,
             "source_calls": len(self.observations),
             "searches": len(self.searches),
+            **({"refused_reads": len(self.refused)} if self.refused else {}),
         }
 
     def span_attributes(self) -> dict[str, str | int]:
@@ -340,6 +443,7 @@ class ToolLedger:
             "rag.tool_research_calls": len(self.observations),
             "rag.tool_research_searches": len(self.searches),
             "rag.tool_research_stop_reason": self.stop_reason,
+            **({"rag.tool_research_refused": len(self.refused)} if self.refused else {}),
         }
 
 
@@ -359,8 +463,7 @@ def read_bound(
 ) -> float:
     """How long one source read may be awaited: its source's own timeout, or less when the
     answer reserve comes first (never negative)."""
-    own = float({"splunk": settings.tool_research_splunk_timeout_s,
-                 "gitlab": settings.tool_research_gitlab_timeout_s}.get(source, settings.zowe_mcp_timeout_s))
+    own = SOURCES.get(source, SOURCES["zos"]).timeout_s(settings)
     before_reserve = time_before_reserve(settings, deadline_left)
     return own if before_reserve is None else max(0.0, min(own, before_reserve))
 
@@ -372,10 +475,22 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return dict(pairs)
 
 
-def parse_action(content: str) -> Action:
-    """Strict parse: only exactly `{"done": true}` or `{"tool": "<str>", "args": {...}}`. Any
-    other key, a repeated key, a wrapper, prose or another type is `malformed`; nothing is
-    repaired."""
+def _single_read(parsed: object) -> Action | None:
+    if (
+        isinstance(parsed, dict)
+        and set(parsed.keys()) == {"tool", "args"}
+        and isinstance(parsed["tool"], str)
+        and isinstance(parsed["args"], dict)
+    ):
+        return Action("tool", tool=parsed["tool"], args=parsed["args"])
+    return None
+
+
+def parse_action(content: str, reads_per_step: int = 1) -> Action:
+    """Strict parse: only exactly `{"done": true}` or `{"tool": "<str>", "args": {...}}`, and
+    with `reads_per_step` above 1 also `{"reads": [...]}` holding one to that many objects of
+    the single-read shape. Any other key, a repeated key at any depth, a wrapper, prose, another
+    type, an empty list or one read too many is `malformed`; nothing is repaired."""
     try:
         parsed = json.loads(content, object_pairs_hook=_reject_duplicate_keys)
     except (ValueError, RecursionError):
@@ -385,13 +500,14 @@ def parse_action(content: str) -> Action:
     keys = set(parsed.keys())
     if keys == {"done"}:
         return Action("done") if parsed["done"] is True else Action("malformed")
-    if (
-        keys == {"tool", "args"}
-        and isinstance(parsed["tool"], str)
-        and isinstance(parsed["args"], dict)
-    ):
-        return Action("tool", tool=parsed["tool"], args=parsed["args"])
-    return Action("malformed")
+    if keys == {"reads"} and reads_per_step > 1:
+        named = parsed["reads"]
+        if isinstance(named, list) and 1 <= len(named) <= reads_per_step:
+            reads = [_single_read(item) for item in named]
+            if all(read is not None for read in reads):
+                return Action("batch", reads=tuple(read for read in reads if read is not None))
+        return Action("malformed")
+    return _single_read(parsed) or Action("malformed")
 
 
 def validated_target(
@@ -522,6 +638,7 @@ def build_plan_messages(
     searches: Sequence[ManualsSearch] = (),
     splunk_offers: Sequence[SplunkOffer] = (),
     earlier: Sequence[str] = (),
+    reads_per_step: int = 1,
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads and a condensed query included). Excerpt and
@@ -531,7 +648,8 @@ def build_plan_messages(
     be called, whose earlier calls stay among the calls made. `splunk_offers` are the
     templates of a request whose catalogue holds the Splunk tool (none otherwise): the tool's
     line lists them. Every untrusted text is kept from opening or closing any frame, a Splunk
-    frame included whether or not the tool is offered."""
+    frame included whether or not the tool is offered. `reads_per_step` above 1 changes the
+    system prompt only (`plan_system_prompt`)."""
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     sections.append("Tools:\n" + "\n".join(
         tool_line(splunk_offers) if name == "splunk_search"
@@ -570,9 +688,77 @@ def build_plan_messages(
     )
     sections.append("Reply with JSON only:")
     return [
-        ChatMessage(role="system", content=PLAN_SYSTEM_PROMPT),
+        ChatMessage(role="system", content=plan_system_prompt(reads_per_step)),
         ChatMessage(role="user", content="\n\n".join(sections)),
     ]
+
+
+class InFlight:
+    """The loop's reads in flight, held per source for every turn that is given this object (the
+    agent process holds one, so the bound is the process's, whatever the number of turns): a
+    read waits for a slot of its source, first come first served. Used only above one read
+    per step; step 0 and the ordinary read are not counted."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._slots = {
+            source: asyncio.Semaphore(lane.in_flight(settings)) for source, lane in SOURCES.items()
+        }
+
+    def slot(self, source: str) -> asyncio.Semaphore:
+        return self._slots[source]
+
+
+class _NoWait:
+    """The slot of a step of one read at one read per step: nothing to wait for."""
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+
+@dataclass(frozen=True)
+class _Read:
+    """One read of a step that passed every check: its tool, its one argument, its source and
+    its number among the turn's calls of that source."""
+
+    tool: str
+    target: str
+    source: str
+    number: int
+
+
+@dataclass
+class _Searched:
+    """What one manuals search of a step returned (None: the answer reserve cut the wait), the
+    call's record, and once its hits are taken up, the search as the ledger states it and
+    whether it found nothing new with room left."""
+
+    found: RetrievalResult | None
+    recorded: ToolCall
+    made: ManualsSearch | None = None
+    fruitless: bool = False
+
+
+async def _together[T](reads: Sequence[Awaitable[T]]) -> list[T]:
+    """The reads of one step, run at the same time; their results in the order given, whatever
+    order they ended in. A read that raises fails the step: the others are cancelled and have
+    ended before the first failure, in the order given, is raised. Cancelling the step cancels
+    every read and waits for each to end."""
+    tasks = [asyncio.ensure_future(one) for one in reads]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+    finally:
+        pending = [task for task in tasks if not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.wait(pending)
+    for task in tasks:
+        if not task.cancelled() and task.exception() is not None:
+            raise task.exception()  # type: ignore[misc]
+    return [task.result() for task in tasks]
 
 
 async def run_tool_research(
@@ -592,6 +778,7 @@ async def run_tool_research(
     splunk_offers: Sequence[SplunkOffer] = (),
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
     earlier: Sequence[str] = (),
+    in_flight: InFlight | None = None,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
@@ -629,6 +816,7 @@ async def run_tool_research(
     held = list(hits)
     added: list[SearchHit] = []
     search_timings: dict[str, int] = {}
+    refused: list[tuple[int, ToolStopReason]] = []
     steps = 0
     notes = StepNotes(on_step)
 
@@ -637,7 +825,7 @@ async def run_tool_research(
         note_stop(stop_reason)
         ledger = ToolLedger(
             tuple(observations), stop_reason, steps, tuple(searches), tuple(added),
-            search_timings,
+            search_timings, tuple(refused),
         )
         if parent_span is not None:
             parent_span.set_attributes(ledger.span_attributes())
@@ -654,13 +842,13 @@ async def run_tool_research(
         return _finish("no_usable_excerpts")
 
     max_steps = min(MAX_PLANNING_CALLS, settings.tool_research_max_steps)
-    ceilings = {
-        **SOURCE_CALL_CEILINGS,
-        "zos": min(SOURCE_CALL_CEILINGS["zos"], settings.tool_research_max_zos_calls),
-        "splunk": min(SOURCE_CALL_CEILINGS.get("splunk", 0), settings.tool_research_max_splunk_calls),
-        "gitlab": min(SOURCE_CALL_CEILINGS.get("gitlab", 0), settings.tool_research_max_gitlab_calls),
-    }
-    max_searches = min(MAX_MANUALS_SEARCHES, settings.tool_research_max_searches)
+    ceilings = {source: lane.most(settings) for source, lane in SOURCES.items() if lane.lane == "read"}
+    max_searches = SOURCES["manuals"].most(settings)
+    # Reads one planning reply may name. At 1 the reply forms, the prompt and every call are
+    # as before; above it the reads of a step run at the same time, each inside its source's
+    # limit of reads in flight (the caller's, shared by the process's turns, or this call's own).
+    per_step = min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step)
+    limits = None if per_step <= 1 else in_flight or InFlight(settings)
     # Research mode's packed cap (ADR-0013 D4; the rule is `answer_research.packed_room`, on
     # research mode's own Setting): retrieved hits, the first round's and the searches', never
     # exceed it. That stage runs before neighbour expansion and this one after it, so the
@@ -683,18 +871,21 @@ async def run_tool_research(
     # the search is not offered again, and a reply asking for it ends the loop as before.
     fruitless = False
 
-    def _ceiling(tool: str) -> ToolStopReason | None:
+    def _ceiling(tool: str, ahead: Mapping[str, int] = MappingProxyType({})) -> ToolStopReason | None:
         """The ceiling that leaves `tool` no further call, None while it may be called. The
-        one rule for what a planning prompt offers and for what a reply may ask for."""
+        one rule for what a planning prompt offers and for what a reply may ask for. `ahead`
+        counts, per source, the reads of the reply in hand that were admitted before this one."""
         source = SOURCE_TOOLS[tool]
-        if source == "manuals":
+        if SOURCES[source].lane == "search":
             if fruitless:
                 return "no_new_hits"
             # The search ceiling before the cap, in research mode's order.
-            if len(searches) >= max_searches:
+            if len(searches) + ahead.get(source, 0) >= max_searches:
                 return "search_limit"
             return "packed_cap" if _room() <= 0 else None
-        if calls[source] >= ceilings[source] or sum(calls.values()) >= MAX_SOURCE_CALLS:
+        reads_ahead = sum(count for name, count in ahead.items() if SOURCES[name].lane == "read")
+        if (calls[source] + ahead.get(source, 0) >= ceilings[source]
+                or sum(calls.values()) + reads_ahead >= MAX_SOURCE_CALLS):
             return "source_call_limit"
         return None
 
@@ -704,6 +895,84 @@ async def run_tool_research(
         stage_left = stage_deadline - clock()
         before_reserve = time_before_reserve(settings, deadline_left)
         return stage_left if before_reserve is None else min(stage_left, before_reserve)
+
+    def _take_up(done: _Searched, *, ended: bool) -> ManualsSearch:
+        """One search's place in the turn: its new hits join the held ones up to the room the
+        packed cap leaves when its turn comes, in the order the searches were named. `ended`
+        says the call's record is closed already (a step of several reads), so the number it
+        added is set on it afterwards."""
+        found = done.found
+        if found is None:
+            return ManualsSearch(len(observations), "unavailable")
+        room = _room()
+        new_hits: list[SearchHit] = []
+        for hit in found.hits:
+            if hit.chunk_id not in seen_ids and len(new_hits) < room:
+                seen_ids.add(hit.chunk_id)
+                new_hits.append(hit)
+        held.extend(new_hits)
+        added.extend(new_hits)
+        for key, value in found.timings.items():
+            search_timings[key] = search_timings.get(key, 0) + value
+        # No room left by a search named before it in the same reply is the cap, not a search
+        # that found nothing new.
+        done.fruitless = room > 0 and not new_hits
+        if ended:
+            done.recorded.amend(new_items=len(new_hits))
+        else:
+            done.recorded.found(found, new_items=len(new_hits))
+        return ManualsSearch(len(observations), "complete", len(found.hits), len(new_hits))
+
+    async def _search_one(one: _Read, step: int, solo: bool) -> _Searched:
+        if solo:
+            notes.started("search")
+        with tool_call(one.tool, step=step) as recorded:
+            done = _Searched(None, recorded)
+            try:
+                async with asyncio.timeout(time_before_reserve(settings, deadline_left)) as reserve:
+                    done.found = await search(one.target, step)
+            except TimeoutError:
+                if not reserve.expired():
+                    raise
+                recorded.set(outcome="timeout")
+            else:
+                if solo:
+                    done.made = _take_up(done, ended=False)
+                else:
+                    recorded.found(done.found, new_items=0)
+        return done
+
+    async def _read_one(one: _Read, step: int, solo: bool) -> Observation:
+        lane = SOURCES[one.source]
+        bound = read_bound(settings, deadline_left, one.source)
+        if solo:
+            notes.started("read")
+        observation: Observation
+        with tool_call(one.tool, step=step) as recorded:
+            try:
+                async with asyncio.timeout(bound):
+                    observation = await read(one.tool, one.target, step, bound)
+            except TimeoutError:
+                if lane.cut_short is None:
+                    raise
+                observation = lane.cut_short(one.tool, one.target)
+            if solo:
+                notes.ended()
+            observation = lane.numbered(observation, one.number)
+            recorded.observed(observation)
+        return observation
+
+    lanes: Mapping[str, Callable[[_Read, int, bool], Awaitable[Observation | _Searched]]] = {
+        "read": _read_one, "search": _search_one,
+    }
+
+    async def _make(one: _Read, step: int, *, solo: bool) -> Observation | _Searched | None:
+        """One admitted read, started when its source has a slot free. None when the stage's
+        time ran out before it could start: it is then never made."""
+        async with limits.slot(one.source) if limits is not None else _NoWait():
+            if _left() <= 0:
+                return None
+            return await lanes[SOURCES[one.source].lane](one, step, solo)
 
     while True:
         if steps >= max_steps:
@@ -729,7 +998,7 @@ async def run_tool_research(
                 searched=searched, catalogue=offered, observations=observations, hits=held,
                 searches=searches,
                 splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
-                earlier=shown,
+                earlier=shown, reads_per_step=per_step,
             )
             for shown in ((earlier, ()) if earlier else ((),))
         ]
@@ -783,113 +1052,117 @@ async def run_tool_research(
                 return _finish("plan_error")
             notes.ended()
 
-            action = parse_action(reply.content if isinstance(reply.content, str) else "")
+            action = parse_action(reply.content if isinstance(reply.content, str) else "", per_step)
             step_span.set_attribute("rag.tool_step_action", action.kind)
             if action.kind == "malformed":
                 return _finish("malformed_reply")
             if action.kind == "done":
                 return _finish("model_done")
-            checked = validated_target(action, catalogue, splunk_offers, gitlab_schemas)
-            if isinstance(checked, str):
-                step_span.set_attribute("rag.tool_step_action", "refused")
-                return _finish(checked)
-            tool, target = checked
-            source = SOURCE_TOOLS[tool]
-            refusal: ToolStopReason | None
-            if source == "manuals":
-                # The user-query screens of ADR-0013 D3, unchanged: a query that fails one, or
-                # repeats a text this request already searched, is dropped, never repaired.
-                refusal = screen_followup_query(target, searched_keys, settings)
-            elif (tool, target) in asked:
-                refusal = "repeated_action"
-            else:
-                refusal = None
-            if refusal is None:
-                # A tool that is no longer offered: refused under its ceiling's reason.
-                refusal = _ceiling(tool)
-            if refusal is not None:
-                step_span.set_attribute("rag.tool_step_action", "refused")
-                return _finish(refusal)
-            if _left() <= 0:
-                return _finish("stage_budget")
-
-            last_called = (tool,)
-            if source == "manuals":
-                searched_keys.add(normalize_query(target))
-                notes.started("search")
-                # Once started, a search is not abandoned by the stage budget: its hits are
-                # kept and the next check ends the loop. The answer reserve does cut the wait:
-                # the search is then stated as not finished and adds nothing. A failure,
-                # its own timeout included, propagates as the caller's retrieval failure.
-                with tool_call("manuals_search", step=step) as recorded:
-                    try:
-                        async with asyncio.timeout(
-                            time_before_reserve(settings, deadline_left)
-                        ) as reserve:
-                            found = await search(target, step)
-                    except TimeoutError:
-                        if not reserve.expired():
-                            raise
-                        made = ManualsSearch(len(observations), "unavailable")
-                        recorded.set(outcome="timeout")
-                    else:
-                        room = _room()
-                        new_hits: list[SearchHit] = []
-                        for hit in found.hits:
-                            if hit.chunk_id not in seen_ids and len(new_hits) < room:
-                                seen_ids.add(hit.chunk_id)
-                                new_hits.append(hit)
-                        held.extend(new_hits)
-                        added.extend(new_hits)
-                        for key, value in found.timings.items():
-                            search_timings[key] = search_timings.get(key, 0) + value
-                        made = ManualsSearch(
-                            len(observations), "complete", len(found.hits), len(new_hits)
+            # Each read the reply names is checked alone, in the order named, before any call:
+            # its tool and arguments, the query screens of ADR-0013 D3 or the repeated-read
+            # check (also against a read named earlier in the same reply), then its tool's
+            # ceiling with the reads admitted before it counted. A refused read is dropped,
+            # never repaired, and holds back no other.
+            named = action.reads or (action,)
+            admitted: list[_Read] = []
+            turned_down: list[ToolStopReason] = []
+            ahead: dict[str, int] = {}
+            for asked_for in named:
+                checked = validated_target(asked_for, catalogue, splunk_offers, gitlab_schemas)
+                refusal: ToolStopReason | None
+                if isinstance(checked, str):
+                    refusal = checked
+                else:
+                    tool, target = checked
+                    source = SOURCE_TOOLS[tool]
+                    if SOURCES[source].lane == "search":
+                        refusal = screen_followup_query(
+                            target,
+                            searched_keys | {normalize_query(one.target) for one in admitted
+                                             if one.source == source} if admitted else searched_keys,
+                            settings,
                         )
-                        recorded.found(found, new_items=len(new_hits))
-                searches.append(made)
-                notes.ended()
-                step_span.set_attributes({
-                    "rag.tool_step_source": source,
-                    "rag.tool_step_outcome": made.outcome,
-                    "rag.tool_step_hits": made.hits,
-                    "rag.tool_step_new_hits": made.new_hits,
-                })
-                if made.outcome == "complete" and not made.new_hits:
-                    # While a source tool can still be called the loop goes on without the
-                    # search (`unseeded` only); otherwise the stop is research mode's.
-                    if not unseeded or all(
-                        _ceiling(name) is not None for name in catalogue if SOURCE_TOOLS[name] != "manuals"
+                    elif (tool, target) in asked or any(
+                        (tool, target) == (one.tool, one.target) for one in admitted
                     ):
-                        return _finish("no_new_hits")
-                    fruitless = True
-                continue
+                        refusal = "repeated_action"
+                    else:
+                        refusal = None
+                    if refusal is None:
+                        # A tool that is no longer offered: refused under its ceiling's reason.
+                        refusal = _ceiling(tool, ahead)
+                    if refusal is None:
+                        ahead[source] = ahead.get(source, 0) + 1
+                        admitted.append(_Read(tool, target, source, calls.get(source, 0) + ahead[source]))
+                if refusal is not None:
+                    turned_down.append(refusal)
+                    if per_step > 1:
+                        refused.append((step, refusal))
+                        note_refused(step, refusal)
+            if per_step > 1:
+                step_span.set_attribute("rag.tool_step_reads", len(named))
+                if turned_down:
+                    step_span.set_attributes({"rag.tool_step_refused": len(turned_down),
+                                              "rag.tool_step_refusals": tuple(turned_down)})
+            if not admitted:
+                # Every read of the step was refused: the loop ends under the first one's reason.
+                step_span.set_attribute("rag.tool_step_action", "refused")
+                return _finish(turned_down[0])
 
-            asked.add((tool, target))
-            calls[source] += 1
             # Once started, a call is not abandoned by the stage budget: it finishes under its
             # own timeout, its result is kept, and the next check ends the loop. The answer
-            # reserve does cut the wait: the ledger then records the call as `unavailable`
-            # (its worker thread may still finish and write its own audit line).
-            bound = read_bound(settings, deadline_left, source)
-            notes.started("read")
-            observation: Observation
-            with tool_call(tool, step=step) as recorded:
-                try:
-                    async with asyncio.timeout(bound):
-                        observation = await read(tool, target, step, bound)
-                except TimeoutError:
-                    observation = (
-                        splunk_cut_short(target) if source == "splunk"
-                        else gitlab_cut_short(tool, target) if source == "gitlab"
-                        else cut_short_listing(target) if tool == "member_list"
-                        else cut_short_read(target)
-                    )
+            # reserve does cut the wait: a read is then recorded as `unavailable` (its worker
+            # thread may still finish and write its own audit line) and a search as not
+            # finished, adding nothing. A search's failure, its own timeout included,
+            # propagates as the caller's retrieval failure. A step of one read is that read,
+            # awaited here; the reads of a larger step run at the same time, each waiting for
+            # its source's slot, and what they returned is taken up in the order named.
+            solo = len(named) == 1
+            if solo:
+                made = [await _make(admitted[0], step, solo=True)]
+            else:
+                # One progress step for the whole step: a read when a source is read.
+                notes.started(next(
+                    (kind for kind in ("read", "search")
+                     if any(SOURCES[one.source].lane == kind for one in admitted)), "read"))
+                made = await _together([_make(one, step, solo=False) for one in admitted])
                 notes.ended()
-                if isinstance(observation, GitLabObservation):
-                    observation = replace(observation, ordinal=calls[source])
-                recorded.observed(observation)
-            observations.append(observation)
-            step_span.set_attributes(
-                {"rag.tool_step_source": source, "rag.tool_step_outcome": observation.outcome}
-            )
+            last_called = tuple(one.tool for one, result in zip(admitted, made, strict=True)
+                                if result is not None)
+            no_new = False
+            for one, result in zip(admitted, made, strict=True):
+                if result is None:
+                    continue
+                if isinstance(result, _Searched):
+                    searched_keys.add(normalize_query(one.target))
+                    search_made = result.made or _take_up(result, ended=True)
+                    searches.append(search_made)
+                    no_new = no_new or result.fruitless
+                    if solo:
+                        notes.ended()
+                        step_span.set_attributes({
+                            "rag.tool_step_source": one.source,
+                            "rag.tool_step_outcome": search_made.outcome,
+                            "rag.tool_step_hits": search_made.hits,
+                            "rag.tool_step_new_hits": search_made.new_hits,
+                        })
+                else:
+                    asked.add((one.tool, one.target))
+                    calls[one.source] += 1
+                    observations.append(result)
+                    if solo:
+                        step_span.set_attributes(
+                            {"rag.tool_step_source": one.source, "rag.tool_step_outcome": result.outcome}
+                        )
+            if any(result is None for result in made):
+                # The stage's time ran out before a read of the step could start.
+                return _finish("stage_budget")
+            if no_new:
+                # While a source tool can still be called the loop goes on without the
+                # search (`unseeded` only); otherwise the stop is research mode's.
+                if not unseeded or all(
+                    _ceiling(name) is not None for name in catalogue
+                    if SOURCES[SOURCE_TOOLS[name]].lane != "search"
+                ):
+                    return _finish("no_new_hits")
+                fruitless = True

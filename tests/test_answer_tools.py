@@ -1081,13 +1081,22 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
     assert len(loops) == 1
     names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {
         n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    assert not names & {"gather", "create_task", "TaskGroup", "ensure_future", "to_process",
+    assert not names & {"gather", "create_task", "TaskGroup", "to_process",
                         "import_module", "entry_points", "__import__", "getattr", "eval", "exec"}
+    # Tasks are started in one place only: the reads one validated reply names, run at the same
+    # time (`_together`; ADR-0017, the proposed amendment of 2026-12-17). No background work:
+    # the step waits for every one of them.
+    assert [n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)].count("ensure_future") == 1
     # One planning call site, one read call site and one search call site: a model never
     # calls a model, and the stage reaches retrieval only through the callable it is given.
     awaited = [ast.unparse(n.value.func) for n in ast.walk(tree)
                if isinstance(n, ast.Await) and isinstance(n.value, ast.Call)]
-    assert sorted(awaited) == ["asyncio.to_thread", "deps.llm.chat", "read", "search"]
+    assert sorted(awaited) == [
+        "_make",        # a step of one read
+        "_together",    # a step of several
+        "asyncio.to_thread", "asyncio.wait", "asyncio.wait", "deps.llm.chat",
+        "lanes[SOURCES[one.source].lane]",   # the read or the search, by the source's lane
+        "read", "search"]
     assert "deps.retrieve" not in path.read_text(encoding="utf-8")
 
 
@@ -3831,3 +3840,383 @@ def test_every_line_added_to_a_reads_text_is_classified():
     for module, name in _ADDED_TEXT:
         if module == "rosetta.mcp.bridge" and name.startswith("LISTING_"):
             assert not live_state._LISTING_ROW_RE.fullmatch(getattr(bridge, name).format(n=1)), name
+
+
+# --- several reads per planning step (ADR-0017, proposed amendment of 2026-12-17) -----------
+
+
+def _batch(*asks: str) -> str:
+    """One planning reply naming several reads: each ask is a single-read reply."""
+    return json.dumps({"reads": [json.loads(ask) for ask in asks]})
+
+
+def test_the_batch_form_is_an_action_only_above_one_read_per_step_and_the_other_forms_stay():
+    reply = _batch(_ask("A.B(C)"), _search_ask("IEA123I"))
+    assert answer_tools.parse_action(reply) == answer_tools.Action("malformed")
+    assert answer_tools.parse_action(reply, 1) == answer_tools.Action("malformed")
+    action = answer_tools.parse_action(reply, 2)
+    assert action.kind == "batch"
+    assert [(read.kind, read.tool, dict(read.args or {})) for read in action.reads] == [
+        ("tool", "dataset_read", {"dataset": "A.B(C)"}), ("tool", "manuals_search", {"query": "IEA123I"})]
+    assert answer_tools.parse_action(_batch(_ask("A.B")), 8).kind == "batch"
+    assert answer_tools.parse_action('{"done": true}', 8).kind == "done"
+    assert answer_tools.parse_action(_ask("A.B"), 8).kind == "tool"
+
+
+_ONE = '{"tool": "dataset_read", "args": {"dataset": "A.B"}}'
+
+
+@pytest.mark.parametrize("raw", [
+    '{"reads": []}', '{"reads": null}', '{"reads": {"tool": "dataset_read", "args": {"dataset": "A.B"}}}',
+    f'{{"reads": [{_ONE}, {_ONE}, {_ONE}]}}',                       # one more than the step allows
+    f'{{"reads": [{_ONE}], "done": true}}', f'{{"reads": [{_ONE}], "tool": "dataset_read", "args": {{}}}}',
+    f'{{"reads": [{_ONE}], "reads": [{_ONE}]}}',                    # a repeated key
+    '{"reads": [{"tool": "dataset_read", "tool": "member_list", "args": {"dataset": "A.B"}}]}',
+    '{"reads": [{"tool": "dataset_read"}]}', '{"reads": [{"tool": "dataset_read", "args": "A.B"}]}',
+    '{"reads": [{"tool": "dataset_read", "args": {"dataset": "A.B"}, "why": "x"}]}',
+    '{"reads": [{"done": true}]}', f'{{"reads": [[{_ONE}]]}}', f'{{"reads": [{{"reads": [{_ONE}]}}]}}',
+    '{"reads": ["{}"]}', f'[{_ONE}, {_ONE}]', f'{{"actions": [{_ONE}]}}',
+])
+def test_a_batch_reply_of_any_other_shape_is_malformed_and_nothing_is_repaired(raw: str):
+    assert answer_tools.parse_action(raw, 2) == answer_tools.Action("malformed")
+
+
+def test_the_planning_prompt_differs_above_one_read_per_step_only_by_the_batch_form():
+    """Reads per step at 1 keeps every prompt byte. Above 1 the system prompt gains the batch
+    form and what it is for, with the number of reads it allows, between two sentences it keeps;
+    the user message is the same bytes."""
+    held = {"searched": ("What is LFAREA?",), "catalogue": _BOTH, "observations": [_obs("A.B")],
+            "hits": [_hit()]}
+    one = answer_tools.build_plan_messages(**held)  # type: ignore[arg-type]
+    assert one == answer_tools.build_plan_messages(**held, reads_per_step=1)  # type: ignore[arg-type]
+    assert one[0].content == answer_tools.PLAN_SYSTEM_PROMPT == answer_tools.plan_system_prompt(1)
+    three = answer_tools.build_plan_messages(**held, reads_per_step=3)  # type: ignore[arg-type]
+    assert three[1] == one[1]
+    kept = "to make exactly one read with one listed tool and that tool's arguments"
+    added = (
+        ', or {"reads": [{"tool": "<tool name>", "args": {...}}, ...]} to make up to 3 reads at the '
+        "same time, each with one listed tool and that tool's arguments. Use it only for independent "
+        "reads whose exact targets are already named; a read that depends on another read's result "
+        "waits for the next step"
+    )
+    assert answer_tools.PLAN_SYSTEM_PROMPT.count(kept + ". Ask only") == 1
+    assert three[0].content == answer_tools.PLAN_SYSTEM_PROMPT.replace(kept, kept + added)
+    assert answer_tools.plan_system_prompt(8) == three[0].content.replace("up to 3 reads", "up to 8 reads")
+    # Every variant is recognised as this stage's planning prompt; research mode's is not.
+    assert all(answer_tools.is_planning_prompt(answer_tools.plan_system_prompt(n)) for n in range(1, 9))
+    assert not answer_tools.is_planning_prompt(answer_research.PLAN_SYSTEM_PROMPT)
+    assert not answer_tools.is_planning_prompt(three[0].content + " ")
+
+
+def test_reads_per_step_and_the_reads_in_flight_default_to_one_read_and_hold_their_ranges():
+    defaults = _settings()
+    assert defaults.tool_research_reads_per_step == 1
+    assert {source: lane.in_flight(defaults) for source, lane in answer_tools.SOURCES.items()} == {
+        "zos": 2, "splunk": 2, "gitlab": 2, "manuals": 2}
+    assert _settings(tool_research_reads_per_step=8).tool_research_reads_per_step == 8
+    for key in ("tool_research_reads_per_step", "tool_research_zos_in_flight",
+                "tool_research_splunk_in_flight", "tool_research_gitlab_in_flight",
+                "tool_research_searches_in_flight"):
+        for value in (0, 9):
+            with pytest.raises(ValidationError):
+                _settings(**{key: value})
+
+
+def _fan_settings(per_step: int = 6, **overrides: object) -> Settings:
+    """Both tools listed, several reads per step, and the turn's ceilings at their constants."""
+    return _search_settings(**{"tool_research_reads_per_step": per_step, "tool_research_max_zos_calls": 6,
+                               "tool_research_max_searches": 4, "tool_research_zos_in_flight": 8,
+                               "tool_research_searches_in_flight": 8, **overrides})
+
+
+class Together:
+    """Reads and searches that end in the reverse of the order they started in, each only once
+    every one of `expected` has started: a loop that ran them one at a time would never end."""
+
+    def __init__(self, expected: int) -> None:
+        self.expected, self.started, self.ended = expected, 0, 0
+        self.all_started = asyncio.Event()
+        self.in_flight = self.most_in_flight = 0
+        self.finished: list[int] = []
+
+    async def __call__(self) -> None:
+        mine = self.started
+        self.started += 1
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        if self.started >= self.expected:
+            self.all_started.set()
+        try:
+            async with asyncio.timeout(5):
+                await self.all_started.wait()
+                while self.ended < self.expected - 1 - mine:   # the last started ends first
+                    await asyncio.sleep(0)
+        finally:
+            self.in_flight -= 1
+            self.ended += 1
+            self.finished.append(mine)
+
+
+async def test_a_step_of_several_reads_runs_them_together_and_holds_them_in_the_order_named():
+    """The reads of one reply, of two tools, are in flight at the same time and end in the
+    reverse of the order named; observations, searches, held hits, the ledger and the next
+    planning prompt still take the order the planner named, one planning call for all of them."""
+    together = Together(4)
+    reads, searches = Reads(wait=together), Searches(
+        {"IEA111I": [_hit("s-first", "found first")], "IEA222I": [_hit("s-second", "found second")]},
+        wait=together)
+    model = ScriptedModel(
+        _batch(_ask("A.B(ONE)"), _search_ask("IEA111I"), _ask("A.B(TWO)"), _search_ask("IEA222I")),
+        '{"done": true}')
+    ledger = await _run_search(model, searches, reads, settings=_fan_settings())
+    assert together.finished == [3, 2, 1, 0] and together.most_in_flight == 4
+    assert (ledger.stop_reason, ledger.steps, len(model.calls)) == ("model_done", 2, 2)
+    assert [o.target for o in ledger.observations] == ["A.B(ONE)", "A.B(TWO)"]
+    assert [made.after for made in ledger.searches] == [1, 2]
+    assert [hit.chunk_id for hit in ledger.added] == ["s-first", "s-second"]
+    assert reads.calls == [("dataset_read", "A.B(ONE)", 1), ("dataset_read", "A.B(TWO)", 1)]
+    assert searches.calls == [("IEA111I", 1), ("IEA222I", 1)]
+    text = ledger.text(supplied={"s-first", "s-second"}) or ""
+    order = [text.index(part) for part in ("1. [z/OS observation] A.B(ONE)", "2. Follow-up search",
+                                           "3. [z/OS observation] A.B(TWO)", "4. Follow-up search")]
+    assert order == sorted(order)
+    prompt = str(model.calls[1]["messages"][1].content)  # type: ignore[index]
+    made = prompt[prompt.index("Reads already made"):prompt.index("<<<")]
+    assert [line[:2] for line in made.splitlines()[1:5]] == ["1.", "2.", "3.", "4."]
+    assert made.index("A.B(ONE)") < made.index("A.B(TWO)")
+    assert prompt.index("found first") < prompt.index("found second")
+    assert prompt.index("target=A.B(ONE))") < prompt.index("target=A.B(TWO))")
+
+
+async def test_each_read_of_a_step_is_checked_alone_and_a_refused_one_stops_no_other():
+    """Of one reply: a read made before, the same read named twice, a name outside the grammar,
+    an unlisted tool and a query made before are each refused under their own reason, in the
+    order named; the two that may run do, the loop goes on, and nothing is made twice."""
+    reads, searches = Reads(), Searches()
+    model = ScriptedModel(
+        _batch(_ask("SYS1.PARMLIB(IEASYS00)"), _ask("A.B(NEW)"), _ask("A.B(NEW)"), _ask("A.B(*)"),
+               '{"tool": "uss_read", "args": {"path": "/etc/x"}}', _search_ask("what is lfarea?"),
+               _search_ask("IEA333I")),
+        '{"done": true}')
+    ledger = await _run_search(model, searches, reads, settings=_fan_settings(8),
+                               step0=_obs("SYS1.PARMLIB(IEASYS00)"))
+    assert (ledger.stop_reason, ledger.steps) == ("model_done", 2)
+    assert reads.calls == [("dataset_read", "A.B(NEW)", 1)] and searches.calls == [("IEA333I", 1)]
+    assert ledger.refused == ((1, "repeated_action"), (1, "repeated_action"), (1, "invalid_arguments"),
+                              (1, "unknown_tool"), (1, "duplicate_query"))
+    assert ledger.summary() == {"stop_reason": "model_done", "steps": 2, "source_calls": 2,
+                                "searches": 1, "refused_reads": 5}
+    # The ledger's text states the calls made and nothing of a read that was not.
+    assert (ledger.text() or "").count("\n") == 3 and "ended early" not in (ledger.text() or "")
+
+
+async def test_a_step_whose_reads_are_all_refused_ends_the_loop_under_the_first_ones_reason():
+    reads = Reads()
+    model = ScriptedModel(_batch(_ask("A.B(*)"), _ask("SYS1.PARMLIB(IEASYS00)")),
+                          AssertionError("a second planning call"))
+    ledger = await _run(model, reads, settings=_fan_settings(), step0=_obs("SYS1.PARMLIB(IEASYS00)"))
+    assert (ledger.stop_reason, ledger.steps, reads.calls) == ("invalid_arguments", 1, [])
+    assert "arguments that are not permitted" in (ledger.text() or "")
+
+
+async def test_reads_named_past_a_ceiling_are_refused_and_those_under_it_still_run():
+    """Six z/OS reads named with two left under the source's ceiling: the first two named run,
+    the other four are refused as the limit, and the tool is not offered again."""
+    reads = Reads()
+    model = ScriptedModel(_batch(*[_ask(f"A.B(M{n})") for n in range(6)]), '{"done": true}')
+    ledger = await _run_search(
+        model, Searches(), reads, step0=_obs("SYS1.PARMLIB(IEASYS00)"),
+        settings=_fan_settings(tool_research_max_zos_calls=3))
+    assert [target for _, target, _ in reads.calls] == ["A.B(M0)", "A.B(M1)"]
+    assert ledger.refused == ((1, "source_call_limit"),) * 4 and len(ledger.observations) == 3
+    assert "- dataset_read" not in _tools_section(model.calls[1]["messages"])
+    assert ledger.stop_reason == "model_done"
+
+
+async def test_a_read_that_times_out_beside_others_is_recorded_unavailable_and_loses_no_result():
+    slow = "A.B(SLOW)"
+
+    class OneTimesOut(Reads):
+        async def __call__(self, tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
+            if target == slow:
+                self.calls.append((tool, target, step))
+                raise TimeoutError
+            return await super().__call__(tool, target, step, timeout_s)
+
+    reads = OneTimesOut({"A.B(ONE)": _obs("A.B(ONE)", "ONE=1\n")})
+    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _ask(slow), _ask("A.B(TWO)")), '{"done": true}')
+    ledger = await _run(model, reads, settings=_fan_settings())
+    assert [(o.target, o.outcome, o.code) for o in ledger.observations] == [
+        ("A.B(ONE)", "complete", None), (slow, "unavailable", "timeout"), ("A.B(TWO)", "complete", None)]
+    assert ledger.stop_reason == "model_done" and ledger.observations[0].body == "ONE=1\n"
+
+
+async def test_the_searches_of_one_step_fill_the_packed_room_in_the_order_named():
+    """Room for two more excerpts: the search named first ends last and still fills the room;
+    the one named second is stated with what it found and adds nothing, which is the cap and not
+    a search that found nothing new, so the loop goes on without offering the search."""
+    together = Together(2)
+    first, second = [_hit("a1", "a one"), _hit("a2", "a two")], [_hit("b1", "b one"), _hit("b2", "b two")]
+    searches = Searches({"IEA111I": first, "IEA222I": second}, wait=together)
+    model = ScriptedModel(_batch(_search_ask("IEA111I"), _search_ask("IEA222I")), '{"done": true}')
+    ledger = await _run_search(model, searches,
+                               settings=_fan_settings(research_max_packed_excerpts=3))
+    assert together.finished == [1, 0]
+    assert [hit.chunk_id for hit in ledger.added] == ["a1", "a2"]
+    assert [(made.hits, made.new_hits) for made in ledger.searches] == [(2, 2), (2, 0)]
+    assert (ledger.stop_reason, ledger.steps) == ("model_done", 2)
+    assert "- manuals_search" not in _tools_section(model.calls[1]["messages"])
+
+
+async def test_a_search_that_finds_nothing_new_beside_a_read_ends_the_loop_with_the_read_kept():
+    reads, searches = Reads(), Searches({"IEA111I": [_hit()]})
+    model = ScriptedModel(_batch(_search_ask("IEA111I"), _ask("A.B(ONE)")),
+                          AssertionError("a second planning call"))
+    ledger = await _run_search(model, searches, reads, settings=_fan_settings())
+    assert (ledger.stop_reason, [o.target for o in ledger.observations]) == ("no_new_hits", ["A.B(ONE)"])
+    assert [(made.after, made.hits, made.new_hits) for made in ledger.searches] == [(0, 1, 0)]
+
+
+async def test_reads_in_flight_are_held_per_source_across_the_turns_that_share_the_limit():
+    """Two turns at once, each naming three z/OS reads and a search, share one limit of two z/OS
+    reads in flight: never more than two run at once over both turns, every read is made, and a
+    search runs beside them."""
+    settings = _fan_settings(tool_research_zos_in_flight=2)
+    shared = answer_tools.InFlight(settings)
+    flying = {"zos": 0, "manuals": 0}
+    most = dict(flying)
+    beside = []
+
+    def counted(kind: str) -> Callable[[], Awaitable[object]]:
+        async def wait() -> None:
+            flying[kind] += 1
+            most[kind] = max(most[kind], flying[kind])
+            beside.append(flying["zos"] > 0 and flying["manuals"] > 0)
+            await asyncio.sleep(0.01)
+            flying[kind] -= 1
+        return wait
+
+    async def turn(name: str) -> answer_tools.ToolLedger:
+        model = ScriptedModel(
+            _batch(*[_ask(f"A.{name}(M{n})") for n in range(3)], _search_ask(f"IEA{name}")), '{"done": true}')
+        return await _run_search(model, Searches(wait=counted("manuals")), Reads(wait=counted("zos")),
+                                 settings=settings, in_flight=shared)
+
+    ledgers = await asyncio.gather(turn("ONE"), turn("TWO"))
+    assert most == {"zos": 2, "manuals": 2} and any(beside)
+    assert [[o.target for o in ledger.observations] for ledger in ledgers] == [
+        [f"A.{name}(M{n})" for n in range(3)] for name in ("ONE", "TWO")]
+
+
+async def test_a_read_still_waiting_for_its_turn_when_the_stage_budget_ends_is_not_started():
+    """One z/OS read in flight at a time, and the first takes the whole stage budget: it is
+    kept, the two behind it are never made or counted, and the loop ends as the budget does."""
+    now = [0.0]
+
+    async def spend() -> None:
+        now[0] += 30.0
+
+    reads = Reads(wait=spend)
+    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _ask("A.B(TWO)"), _ask("A.B(THREE)")),
+                          AssertionError("a second planning call"))
+    ledger = await _run(model, reads, settings=_fan_settings(tool_research_zos_in_flight=1),
+                        clock=lambda: now[0])
+    assert (ledger.stop_reason, [o.target for o in ledger.observations]) == ("stage_budget", ["A.B(ONE)"])
+    assert reads.calls == [("dataset_read", "A.B(ONE)", 1)] and ledger.refused == ()
+
+
+async def test_cancelling_a_step_cancels_every_read_in_flight_and_a_failed_search_fails_the_turn():
+    """A client that leaves mid-step: each read in flight is cancelled and the stage ends as
+    cancelled. A search that fails beside reads is the turn's retrieval failure, as when it is
+    the only call, and the reads beside it are cancelled, not left running."""
+    cancelled: list[str] = []
+    started = asyncio.Event()
+
+    class Hangs(Reads):
+        async def __call__(self, tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
+            self.calls.append((tool, target, step))
+            if len(self.calls) == 2:
+                started.set()
+            try:
+                await asyncio.sleep(8)
+            except asyncio.CancelledError:
+                cancelled.append(target)
+                raise
+            raise AssertionError("never cancelled")
+
+    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _ask("A.B(TWO)")))
+    stage = asyncio.ensure_future(_run(model, Hangs(), settings=_fan_settings()))
+    async with asyncio.timeout(5):
+        await started.wait()
+    stage.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stage
+    assert sorted(cancelled) == ["A.B(ONE)", "A.B(TWO)"]
+
+    del cancelled[:]
+    failing = Searches(error=RuntimeError("retrieval failed"))
+    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _search_ask("IEA111I"), _ask("A.B(TWO)")))
+    with pytest.raises(RuntimeError, match="retrieval failed"):
+        await _run_search(model, failing, Hangs(), settings=_fan_settings())
+    assert sorted(cancelled) == ["A.B(ONE)", "A.B(TWO)"]
+
+
+async def test_a_step_of_several_reads_is_one_progress_step_one_span_and_one_call_entry_per_read(
+    caplog: pytest.LogCaptureFixture,
+):
+    """What is told of a step of three reads, one of them refused: one progress step (a read,
+    since a source is read), the step's span with the numbers named and refused, and in the
+    turn's record one entry per read with its own duration, the refused one as refused."""
+    from rosetta.agent import turn_record
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test-tools")
+    told, on_step = _steps_told()
+
+    async def slow() -> None:
+        await asyncio.sleep(0.05)
+
+    reads, searches = Reads(), Searches(wait=slow)
+    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _search_ask("IEA111I"), _ask("A.B(*)")), '{"done": true}')
+    with (caplog.at_level(logging.INFO, logger=turn_record.LOGGER_NAME),
+          tracer.start_as_current_span("root") as root, turn_record.bound("fan-out-turn", time.monotonic()) as record):
+        ledger = await _run_search(model, searches, reads, settings=_fan_settings(), on_step=on_step,
+                                   parent_span=root, span_tracer=tracer)
+        turn_record.finish(record, root, outcome="ok")
+    assert told == ["planning started", "planning done", "read started", "read done",
+                    "planning started", "planning done"]
+    step = next(s for s in exporter.get_finished_spans()
+                if s.name == "answer.tool_step" and s.attributes["rag.tool_step"] == 1)
+    assert dict(step.attributes) == {
+        "rag.tool_step": 1, "rag.tool_step_action": "batch", "rag.tool_step_reads": 3,
+        "rag.tool_step_refused": 1, "rag.tool_step_refusals": ("invalid_arguments",)}
+    line = next(parsed for message in caplog.messages
+                if (parsed := turn_record.parse_line(message)) is not None)
+    calls = [(call["tool"], call["step"], call["outcome"], call.get("new_items"))
+             for call in line["calls"] if call["type"] == "tool"]
+    assert calls == [("dataset_read", 1, "ok", None), ("manuals_search", 1, "ok", 1)]
+    assert line["refused"] == [[1, "invalid_arguments"]]
+    search_ms = next(call["ms"] for call in line["calls"] if call.get("tool") == "manuals_search")
+    read_ms = next(call["ms"] for call in line["calls"] if call.get("outcome") == "ok" and call.get("tool") == "dataset_read")
+    assert search_ms >= 40 > read_ms
+    assert dict(next(s for s in exporter.get_finished_spans() if s.name == "root").attributes)[
+        "rag.tool_research_refused"] == 1
+    assert ledger.stop_reason == "model_done"
+
+
+async def test_a_single_read_reply_above_one_read_per_step_is_the_step_it_is_at_one():
+    """The single-read form stays valid above one read per step and gives the same ledger,
+    calls and progress as at one; only the planning system prompt differs."""
+    async def run(per_step: int) -> tuple[object, ...]:
+        told, on_step = _steps_told()
+        reads, searches = Reads(), Searches()
+        model = ScriptedModel(_ask("A.B(ONE)"), _search_ask("IEA111I"), _ask("A.B(*)"))
+        ledger = await _run_search(model, searches, reads, on_step=on_step,
+                                   settings=_search_settings(tool_research_reads_per_step=per_step))
+        return (ledger.text(), ledger.facts(), ledger.stop_reason, ledger.steps, reads.calls, searches.calls,
+                told, [call["messages"][1] for call in model.calls])  # type: ignore[index]
+
+    one, three = await run(1), await run(3)
+    assert one == three and one[2] == "invalid_arguments"

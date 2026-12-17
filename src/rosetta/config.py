@@ -449,6 +449,17 @@ class Settings(BaseSettings):
     # (agent/earlier_reads.py). The most listed can only lower earlier_reads.MAX_EARLIER_READS.
     tool_research_earlier_reads_enabled: bool = False
     tool_research_earlier_reads_max: int = Field(default=12, ge=1, le=24)
+    # Several reads per planning step (ADR-0017, proposed amendment of 2026-12-17): above 1 one
+    # planning reply may name up to this many reads, of any listed tools, and the loop runs them
+    # at the same time; at 1 every prompt, request and response is as before. The in-flight keys
+    # hold, per source and for the whole agent process, how many of the loop's reads run at
+    # once (answer_tools.InFlight); they bind only above 1. Step 0 and the ordinary read are
+    # outside them.
+    tool_research_reads_per_step: int = Field(default=1, ge=1, le=8)
+    tool_research_zos_in_flight: int = Field(default=2, ge=1, le=8)
+    tool_research_splunk_in_flight: int = Field(default=2, ge=1, le=8)
+    tool_research_gitlab_in_flight: int = Field(default=2, ge=1, le=8)
+    tool_research_searches_in_flight: int = Field(default=2, ge=1, le=8)
     # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
     # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one
     # search at most this long. Both are required while splunk_search is listed; never logged.
