@@ -291,11 +291,13 @@ one answer call. Each decision names the alternative considered.
    call is an optional reasoning call like condensation and selection (C15):
    one attempt, no retry, under the stage budget and the request deadline,
    and made only when first-round evidence exists (D4, C23).
-   *Proposed amendment (2026-12-17, pending the maintainer):* behind the site key
+   *Proposed amendment (2026-12-17):* behind the site key
    `LLM_LENGTH_RETRY_ENABLED` (off by default), a reply cut by the length
    limit that does not parse is asked once more with twice its cap (at most
    32768 and the room the prompt leaves), inside the stage budget; a second
-   such reply ends the loop with the stop reason `plan_length`. With the key
+   such reply ends the loop with the stop reason `plan_length` (research mode
+   writes no ledger; a tool-research ledger states it as "The investigation ended early: a planning call reached the length limit twice.", the stop
+   sentence the maintainer approved on 2026-12-17). With the key
    off, or when no retry can run, it is a malformed reply as before
    ([length recovery](../agent.md#length-recovery)). A
    transport error, timeout, empty or malformed reply ends the loop, and the

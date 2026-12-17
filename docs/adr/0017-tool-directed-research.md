@@ -176,13 +176,15 @@
      ADR-0013's planner reply is: any other key, wrapper or prose is
      `malformed_reply` and ends the loop. The agent sends no `tools`
      request argument (point 3, decided 2026-12-03).
-     *Proposed amendment (2026-12-17, pending the maintainer):* behind the site key
+     *Proposed amendment (2026-12-17):* behind the site key
      `LLM_LENGTH_RETRY_ENABLED` (off by default), a reply cut by the length
      limit that does not parse is asked once more, in the same step, with
      twice its cap (at most 32768 and the room the prompt leaves), inside the
      stage's time; a second such reply ends the loop with the stop reason
-     `plan_length`. With the key off, or when no retry can run, the reply is
-     `malformed_reply` as above ([length recovery](../agent.md#length-recovery)).
+     `plan_length`, whose ledger line is "The investigation ended early: a planning call reached the length limit twice." (the stop sentence the
+     maintainer approved on 2026-12-17). With the key off, or when no retry can
+     run, the reply is `malformed_reply` as above
+     ([length recovery](../agent.md#length-recovery)).
    - *What a planning call reads:* the request's searched texts as the
      search plan produced them (ADR-0013's rule), the tools still offered
      (the request's catalogue less every tool that can no longer be called,
