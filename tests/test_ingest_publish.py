@@ -5471,6 +5471,111 @@ def test_crash_between_carry_write_and_cleanup_converges(tmp_path, monkeypatch):
         _assert_carried(fake, gen3, doc, gen2)
 
 
+def _staging_data(fake: PublishFake, name: str) -> bool:
+    return name.startswith(ALIAS + "__gen") and not name.endswith("__completions") and name not in fake.aliases.values()
+
+
+def _work_files_outside(root: Path, skip: str) -> dict[Path, bytes]:
+    return {p: p.read_bytes() for p in sorted(root.rglob("*"))
+            if p.is_file() and skip not in p.relative_to(root).parts}
+
+
+def _published_content(fake: PublishFake) -> dict:
+    """The serving generation's stored content: every data and control point (id, payload,
+    vectors), with the receipt left out (it binds a fresh build id each run)."""
+    from rosetta.ingest.publish import publication_metadata_point_id
+
+    live = fake.aliases[ALIAS]
+    receipt = publication_metadata_point_id(live + "__completions")
+    return {
+        role: sorted(
+            (p.model_dump() for p in fake.collections[name] if str(p.id) != receipt),
+            key=lambda d: str(d["id"]),
+        )
+        for role, name in (("data", live), ("control", live + "__completions"))
+    }
+
+
+def _uninterrupted_run(tmp_path, monkeypatch, fake: PublishFake, corpus: Path, progress: Path) -> dict:
+    """What one uninterrupted run publishes from the current store and work files: run on
+    copies, then put the work files back as they were. Returns its published content and the
+    documents it parsed."""
+    import copy
+
+    from rosetta.ingest import run_ingest
+
+    files = _work_files_outside(tmp_path, corpus.name)
+    twin = copy.deepcopy(fake)
+    parsed = _capture_parses(monkeypatch)
+    with monkeypatch.context() as patched:
+        patched.setattr(run_ingest, "_get_qdrant", lambda settings: twin)
+        assert _run_main(monkeypatch, corpus, progress) == 0
+    for path in _work_files_outside(tmp_path, corpus.name):
+        if path not in files:
+            path.unlink()
+    for path, data in files.items():
+        path.write_bytes(data)
+    return {"content": _published_content(twin), "parsed": list(parsed), "alias_moves": len(twin.alias_calls)}
+
+
+def _crash_mid_copy(patched, fake: PublishFake, *, collection_kind: str) -> None:
+    """The process dies inside the staging copy: the first upsert into a staging collection of
+    `collection_kind` ("data" or "control") stores only the first half of its batch, as a
+    request cut off part way can leave it, then the run ends without any cleanup."""
+    real = fake.upsert
+
+    def upsert(collection, *, points, wait=True):
+        name = fake._physical(collection)
+        is_control = name.endswith("__completions")
+        staging = _staging_data(fake, name.removesuffix("__completions"))
+        if staging and is_control == (collection_kind == "control") and len(points) > 1:
+            real(collection, points=list(points)[: len(points) // 2], wait=wait)
+            raise KeyboardInterrupt
+        return real(collection, points=points, wait=wait)
+
+    patched.setattr(fake, "upsert", upsert)
+
+
+def test_a_rerun_after_a_crash_inside_the_staging_copy_carries_and_publishes_what_an_uninterrupted_run_does(
+        tmp_path, monkeypatch):
+    """The copy of live into a new generation dies with part of the points written; the next
+    ordinary run, with the publish state file left in place, finishes the copy, carries every
+    unchanged document, embeds only the new one and publishes the uninterrupted run's content;
+    the run after it is ordinary too."""
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    reference = _uninterrupted_run(tmp_path, monkeypatch, fake, corpus, progress)
+    assert reference["parsed"] == ["doc_c"]
+
+    parsed = _capture_parses(monkeypatch)
+    alias_moves = len(fake.alias_calls)
+    with monkeypatch.context() as patched:
+        _crash_mid_copy(patched, fake, collection_kind="data")
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress)
+    staging = next(n for n in fake.collections if _staging_data(fake, n))
+    assert 0 < len(fake.collections[staging]) < len(fake.collections[gen1]), "the copy stopped part way"
+    assert fake.aliases[ALIAS] == gen1 and publish_state_path(progress, ALIAS).exists()
+
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 == staging and parsed == ["doc_c"]
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, gen2, doc, gen1)
+    assert _published_content(fake) == reference["content"]
+    assert len(fake.alias_calls) - alias_moves == reference["alias_moves"] - alias_moves == 1
+
+    _build_doc_with_id(corpus, "doc_d", DOC_D)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 != gen2 and parsed == ["doc_c", "doc_d"]
+    for doc in (DOC_A, DOC_B, DOC_C):
+        _assert_carried(fake, gen3, doc, gen2)
+
+
 def test_sidecar_without_forced_flag_never_carries(tmp_path, monkeypatch):
     """A recorded build from an older release has no `forced` field: it reads
     as forced, so its retry embeds every document."""
