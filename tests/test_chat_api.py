@@ -2042,7 +2042,7 @@ _BYPASS_HEADERS = {
 }
 _MARKED = [{"role": "user", "content": "q"},
            {"role": "assistant", "content": f"{_ZOS_NOTICE}\n\nEarlier answer"}]
-_VOLATILE = (re.compile(r'("[a-z_]*_ms"\s*:\s*)[0-9]+'), re.compile(r"(dur=)[0-9.]+"))
+_VOLATILE = (re.compile(r'("(?:[a-z_.]*_)?ms"\s*:\s*)[0-9]+'), re.compile(r"(dur=)[0-9.]+"))
 
 
 def _pinned(text: str) -> str:

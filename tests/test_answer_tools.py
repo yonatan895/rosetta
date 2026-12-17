@@ -1073,6 +1073,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.answer_core", "rosetta.agent.core_ports",
         "rosetta.agent.live_state", "rosetta.agent.prompt_frames",
         "rosetta.agent.splunk_tool", "rosetta.agent.gitlab_tool",
+        "rosetta.agent.turn_record",   # the turn's record of each call (no call of its own)
         "rosetta.config", "rosetta.logs", "rosetta.ports",
         "rosetta.retrieve.query", "rosetta.retrieve.screen", "rosetta.tracing",
     }  # no bridge, gateway, HTTP client, importlib or entry-point loading

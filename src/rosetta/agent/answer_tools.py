@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
-from rosetta.agent import turn_record
 from rosetta.agent.answer import is_model_timeout
 from rosetta.agent.answer_research import (
     StepNotes,
@@ -60,6 +59,7 @@ from rosetta.agent.splunk_tool import (
 )
 from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
 from rosetta.agent.splunk_tool import validated_target as splunk_target
+from rosetta.agent.turn_record import model_kind, note_stop, tool_call
 from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
@@ -634,7 +634,7 @@ async def run_tool_research(
 
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
         notes.ended()
-        turn_record.note_stop(stop_reason)
+        note_stop(stop_reason)
         ledger = ToolLedger(
             tuple(observations), stop_reason, steps, tuple(searches), tuple(added),
             search_timings,
@@ -763,12 +763,13 @@ async def run_tool_research(
             notes.started("planning")
             try:
                 async with asyncio.timeout(remaining) as plan_timeout:
-                    reply = await turn_record.named("tool_planning", deps.llm.chat)(
-                        messages,
-                        reasoning_effort=plan_effort,
-                        temperature=0.0,
-                        max_tokens=settings.tool_research_plan_max_tokens,
-                    )
+                    with model_kind("tool_planning"):
+                        reply = await deps.llm.chat(
+                            messages,
+                            reasoning_effort=plan_effort,
+                            temperature=0.0,
+                            max_tokens=settings.tool_research_plan_max_tokens,
+                        )
             except TimeoutError:
                 if plan_timeout.expired():
                     return _finish("stage_budget")
@@ -820,7 +821,7 @@ async def run_tool_research(
                 # kept and the next check ends the loop. The answer reserve does cut the wait:
                 # the search is then stated as not finished and adds nothing. A failure,
                 # its own timeout included, propagates as the caller's retrieval failure.
-                with turn_record.tool_call("manuals_search", step=step) as recorded:
+                with tool_call("manuals_search", step=step) as recorded:
                     try:
                         async with asyncio.timeout(
                             time_before_reserve(settings, deadline_left)
@@ -873,7 +874,7 @@ async def run_tool_research(
             bound = read_bound(settings, deadline_left, source)
             notes.started("read")
             observation: Observation
-            with turn_record.tool_call(tool, step=step) as recorded:
+            with tool_call(tool, step=step) as recorded:
                 try:
                     async with asyncio.timeout(bound):
                         observation = await read(tool, target, step, bound)
