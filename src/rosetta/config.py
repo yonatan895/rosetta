@@ -502,6 +502,13 @@ class Settings(BaseSettings):
     # the cap rises to the window room the counted prompt leaves, never below the reserves' sum
     # and never on room the byte upper bound cannot show (docs/agent.md#answer-output-ceiling).
     llm_answer_output_ceiling: int = Field(default=0, ge=0, le=1_048_576)
+    # One more call for a final answer cut by the length limit before any of it was shown, at
+    # the lowest offered effort, and for a planning reply cut by it, at twice its cap
+    # (docs/agent.md#length-recovery). Off: no call is repeated.
+    llm_length_retry_enabled: bool = False
+    # The fixed line after an answer's shown text when the answer ended on the length limit
+    # (docs/agent.md#length-recovery).
+    answer_cut_off_line_enabled: bool = True
     llm_token_safety_margin: int = Field(default=128, ge=0, le=1024)
     # Complex-path narrative cap above the largest chunk (~1150 tokens); a higher cap changes
     # nothing.

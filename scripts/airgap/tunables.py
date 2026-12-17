@@ -230,6 +230,13 @@ TUNABLES: tuple[Tunable, ...] = (
             "The answer call's timeouts still bound how long it may run (docs/agent.md#answer-output-ceiling).",
             minimum=1, maximum=1048576,
             unset_means="keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve"),
+    Tunable("LLM_LENGTH_RETRY_ENABLED", "bool", False, _AGENT, "measured",
+            "A final answer cut by the length limit before any of its text was shown is asked once more "
+            "at the lowest offered effort, and a planning reply cut by it once more at twice its cap, "
+            "each only in the time the turn or stage has left (docs/agent.md#length-recovery)."),
+    Tunable("ANSWER_CUT_OFF_LINE_ENABLED", "bool", True, _AGENT, "operational",
+            "An answer that ended on the length limit after some of its text was shown ends with a fixed "
+            "line saying it was cut off (docs/agent.md#length-recovery)."),
     Tunable("ANSWER_EXPAND_BUDGET", "int", 16, _AGENT, "measured",
             "Reading-order neighbours neighbour expansion adds per turn; ANSWER_EXPAND_ENABLED=false "
             "adds none.",
