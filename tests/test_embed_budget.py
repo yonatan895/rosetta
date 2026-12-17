@@ -31,10 +31,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pymupdf
-
 from rosetta.config import Settings
-from rosetta.ingest.chrome import strip_chrome
 from rosetta.ingest.chunk import (
     HEADING_PATH_MAX_CHARS,
     SECTION_MAX_CHARS,
@@ -42,7 +39,7 @@ from rosetta.ingest.chunk import (
     make_chunks,
 )
 from rosetta.ingest.embed_text import build_embed_text
-from rosetta.ingest.ibm_pdf import TITLE_MAX_CHARS, parse_pdf
+from rosetta.ingest.ibm_pdf import TITLE_MAX_CHARS, ParsedDoc
 
 SEPARATOR_LEN = 2  # "\n\n"
 MAX_BODY_CHARS = SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + SEPARATOR_LEN
@@ -77,46 +74,36 @@ def _syntax_dense(length: int) -> str:
     return repeated[:length].rstrip()
 
 
-def _write_worst_case_pdf(path: Path) -> Path:
-    # para1 (3000) accumulates alone; para2 at SECTION_MAX_CHARS flushes it and seeds a block of
-    # tail(400) + "\n\n" + para2. Textboxes wrap; single-point insert_text would clip long lines.
-    paras = [_syntax_dense(3000), _syntax_dense(SECTION_MAX_CHARS)]
-
-    doc = pymupdf.open()
-    for para in paras:
-        page = doc.new_page()
-        leftover = page.insert_textbox(
-            pymupdf.Rect(50, 50, page.rect.width - 50, page.rect.height - 50),
-            para,
-            fontsize=8,
-        )
-        assert leftover >= 0, "textbox overflow would silently drop worst-case text"
-    doc.set_metadata({"title": TITLE, "author": "pdf-rag test fixture"})
-    doc.save(path)
-    doc.close()
-    return path
+def _worst_case_pages() -> list[str]:
+    # para1 accumulates alone; para2 at SECTION_MAX_CHARS flushes it and seeds a block of
+    # tail(400) + "\n\n" + para2. The overlap keeps all 400 chars only when a word starts exactly
+    # where the tail starts, so para1 is the longest prefix up to 3,000 chars that puts one there.
+    dense = _syntax_dense(3000)
+    end = next(
+        n for n in range(len(dense), 0, -1)
+        if dense[n - SPLIT_OVERLAP_CHARS - 1] == " " and " " not in (dense[n - SPLIT_OVERLAP_CHARS], dense[n - 1])
+    )
+    return [dense[:end], _syntax_dense(SECTION_MAX_CHARS)]
 
 
-def _worst_case_embed_text(tmp_path: Path) -> tuple[str, str]:
-    pdf = _write_worst_case_pdf(tmp_path / "SA23-1380-70.pdf")
-    parsed = parse_pdf(pdf)
-    doc = pymupdf.open(pdf)
-    try:
-        page_texts = [doc[i].get_text() for i in range(doc.page_count)]
-    finally:
-        doc.close()
-    stripped = strip_chrome(page_texts)
-    chunks = make_chunks(parsed, stripped, [None] * parsed.page_count)
-    assert chunks, "worst-case PDF must produce chunks"
+def _worst_case_embed_text() -> tuple[str, str]:
+    pages = _worst_case_pages()
+    parsed = ParsedDoc(
+        path=Path(f"{DOC_ID}.pdf"), sha256="0" * 64, doc_id=DOC_ID, title=TITLE, product=PRODUCT,
+        version=VERSION, vendor="IBM", toc=[[1, "Worst case", 1]], page_count=len(pages),
+    )
+    chunks = make_chunks(parsed, pages, [None] * len(pages))
+    assert chunks, "the worst case must produce chunks"
 
     longest = max(chunks, key=lambda c: len(c.text))
     embed_text = build_embed_text(PRODUCT, VERSION, DOC_ID, TITLE, HEADING_PATH, longest.text)
     return embed_text, longest.text
 
 
-def test_the_worst_case_body_reaches_the_bound_and_its_input_stays_inside_it(tmp_path: Path):
-    """The PDF must actually reach the worst body size, else the bound asserts pass vacuously."""
-    embed_text, body = _worst_case_embed_text(tmp_path)
+def test_the_worst_case_body_reaches_the_bound_and_its_input_stays_inside_it():
+    """The worst case must actually reach the worst body size, else the bound asserts pass
+    vacuously."""
+    embed_text, body = _worst_case_embed_text()
     assert SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS <= len(body) <= MAX_BODY_CHARS
     assert len(embed_text) <= EMBED_INPUT_MAX_CHARS
     with_prefix = build_embed_text(

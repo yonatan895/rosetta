@@ -787,17 +787,25 @@ def _join_items(
 def _overlap_seed(
     items: list[tuple[int, str, bool]], joined: str, offsets: list[int]
 ) -> list[tuple[int, str, bool]]:
-    """Overlap seed for the next accumulation. Identical to today's blind
-    SPLIT_OVERLAP_CHARS tail unless that tail would cut inside an atomic
-    (code) statement — then back off to whole trailing items, possibly
-    empty. Non-code blocks always take the blind tail, byte for byte."""
+    """Overlap seed for the next accumulation: the last SPLIT_OVERLAP_CHARS of the block, from
+    the first word start at or after that tail's start (at most one partial word, and the blanks
+    after it, leave it; a tail holding no word start stays as it is), unless that tail would cut
+    inside an atomic (code) statement — then back off to whole trailing items, possibly empty."""
     tail_start = len(joined) - SPLIT_OVERLAP_CHARS
     if tail_start <= 0:
         return [(items[-1][0], joined, False)]
     for idx, (page_idx, text, atomic) in enumerate(items):
         if offsets[idx] <= tail_start < offsets[idx] + len(text) and atomic and tail_start > offsets[idx]:
             return [(p, t, a) for (p, t, a) in items[idx + 1 :]]
-    return [(items[-1][0], joined[tail_start:], False)]
+    start = tail_start
+    if not joined[start - 1].isspace():
+        while start < len(joined) and not joined[start].isspace():
+            start += 1
+    while start < len(joined) and joined[start].isspace():
+        start += 1
+    if start == len(joined):
+        start = tail_start
+    return [(items[-1][0], joined[start:], False)]
 
 
 def _item_spans(

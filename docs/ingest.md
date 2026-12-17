@@ -857,9 +857,12 @@ for citations and filters.
   first row of a bar-table paragraph keeps two, so two bar tables stay
   parted; offsets tracked; prose-only joins stay byte-identical to the
   legacy path.
-- Overlap: the next chunk restarts from the blind 400-char tail **unless**
-  that cut lands inside an atomic (code/table) item — then it backs off to
-  whole trailing items, possibly empty. A prose paragraph longer than
+- Overlap: the next chunk restarts from the block's last 400 chars, taken
+  from the first word start at or after that tail's start (at most one
+  partial word, and the blanks after it, leave the overlap; a tail holding
+  no word start stays as it is), **unless** the tail's start lands inside an
+  atomic (code/table) item — then it backs off to whole trailing items,
+  possibly empty. A prose paragraph longer than
   `SECTION_MAX_CHARS` (a page that extracts without blank lines, a member
   read as prose) is cut after its last line end in the second half of each
   window, else as a long line is (oversize statements, below), so no line is

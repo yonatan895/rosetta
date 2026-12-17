@@ -78,10 +78,32 @@ def test_long_section_split_with_overlap():
     long_text = "\n\n".join(f"Paragraph {i} " + "x" * 120 for i in range(120))
     chunks = make_chunks(parsed, [long_text], ["1-1"])
     assert len(chunks) > 1
-    # 400-char overlap: the head of chunk N-1's tail appears in chunk N.
+    # The overlap: chunk N opens with the last (at most 400) chars of chunk N-1, from a word start.
     body0, body1 = chunks[0].text, chunks[1].text
-    assert body1[:50] == body0[-450:-400] or body1[:400] in body0
+    seed = next(body0[k:] for k in range(len(body0) - 400, len(body0)) if body1.startswith(body0[k:] + "\n\n"))
+    assert len(seed) > 200 and body0[-len(seed) - 1].isspace() and not seed[0].isspace()
     assert [c.ordinal for c in chunks] == list(range(len(chunks)))
+
+
+_NEXT = "Second paragraph keeps the restart window for the archive pool. " * 16
+
+
+@pytest.mark.parametrize(
+    ("first", "seed_start"),
+    [
+        # 3,009 chars of 7-char words: the 400-char tail starts at 2,609, inside a word; the next
+        # word starts at 2,611.
+        pytest.param(("abcdef " * 430).strip(), 2611, id="next-word-start"),
+        # A 600-char run with no blank ends the block: the tail holds no word start and stays.
+        pytest.param("w " * 1000 + "X" * 600, 2200, id="no-word-start-in-the-tail"),
+    ],
+)
+def test_an_overlap_opens_at_the_next_word_start_of_the_tail(first, seed_start):
+    """The 400-character overlap that opens the next chunk starts at the first word start at or
+    after the tail's start: at most one partial word, and the blanks after it, leave it."""
+    block, nxt = _chunked_pages(first + "\n\n" + _NEXT.strip())
+    assert block.text == first
+    assert nxt.text == first[seed_start:] + "\n\n" + _NEXT.strip()
 
 
 # Code-atomic chunking: JCL, REXX and console blocks split only at statement boundaries.
