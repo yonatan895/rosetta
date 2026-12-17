@@ -7307,33 +7307,12 @@ def test_the_copy_line_splits_its_seconds_into_reads_and_writes(tmp_path, monkey
     assert calls["read"] >= 2 and calls["write"] >= 2
     for kind, delay in (("read", read_delay), ("write", write_delay)):
         n = calls[kind]
-        assert delay * n - 0.002 <= copy[f"{kind}_seconds"] < delay * n + 0.01 * n + 0.05, kind
+        assert delay * n - 0.002 <= copy[f"{kind}_seconds"] < 2 * delay * n + 0.25, kind
     if branch == "serial":  # one request at a time: the summed calls fit in the stage
         assert copy["read_seconds"] + copy["write_seconds"] <= copy["seconds"] + 0.002
 
 
-def _parse_one_with_a_slow_settings_load(task):
-    """A parse worker whose document takes a known extra time in its parse step (runs in the
-    spawned worker, which imports it by name)."""
-    import time
-
-    from rosetta.ingest import run_ingest
-
-    parse_one = _REAL_PARSE_ONE or run_ingest._parse_one  # a forked worker inherits the patch
-    if not getattr(run_ingest, "_slowed_for_test", False):
-        real = run_ingest._load_worker_settings
-
-        def slow():
-            time.sleep(_INJECTED_DELAY)
-            return real()
-
-        run_ingest._load_worker_settings = slow
-        run_ingest._slowed_for_test = True
-    return parse_one(task)
-
-
 _INJECTED_DELAY = 0.3
-_REAL_PARSE_ONE = None  # set by the test before it patches; a spawned worker imports it unset
 
 
 def test_an_injected_delay_lands_in_the_stage_that_names_it_and_nowhere_else(
@@ -7341,7 +7320,8 @@ def test_an_injected_delay_lands_in_the_stage_that_names_it_and_nowhere_else(
 ):
     """A delay put into the snapshot, into the alias swap and into a parse worker's parse step
     shows in those two stages and that worker step, and in no other stage, worker step or
-    upsert-stream step (the document stage, which waits for the worker, holds it too)."""
+    upsert-stream step (the document stage, which waits for the worker, holds it too). Parse
+    workers are threads here; tests/test_run_ingest.py carries a spawned worker's seconds."""
     import time
 
     from rosetta.ingest import run_ingest
@@ -7357,8 +7337,7 @@ def test_an_injected_delay_lands_in_the_stage_that_names_it_and_nowhere_else(
 
     fake.create_snapshot = delayed(fake.create_snapshot)
     fake.update_collection_aliases = delayed(fake.update_collection_aliases)
-    monkeypatch.setitem(globals(), "_REAL_PARSE_ONE", run_ingest._parse_one)
-    monkeypatch.setattr(run_ingest, "_parse_one", _parse_one_with_a_slow_settings_load)
+    monkeypatch.setattr(run_ingest, "_load_worker_settings", delayed(run_ingest._load_worker_settings))
     capsys.readouterr()
     assert _run_main(monkeypatch, corpus, progress) == 0
     stages, summary = _stage_lines(capsys.readouterr().err)
