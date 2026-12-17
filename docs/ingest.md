@@ -882,6 +882,13 @@ for citations and filters.
   cut in two where one ends there; its pieces store no unit spans. A last
   piece shorter than the overlap (400) joins the piece before it (at most
   3,899 chars) rather than standing alone as a fragment.
+- A block no longer than the overlap (400) before an item that does not fit
+  beside it is not stored alone and then again, whole, as the next block's
+  overlap: it takes the item instead (at most 400 + 2 + 3,500 = 3,902
+  chars), so its text is stored once. The rule applies only when the
+  overlap would in fact repeat the whole block: a small table before prose
+  is not carried into it (the overlap drops other tables' rows), so it keeps
+  its own chunk and type.
 - Oversize statements (`_cut_atomic`): a code statement longer than
   `SECTION_MAX_CHARS` is cut between its lines, never inside one (a JCL
   statement at card ends, a REXX statement at line ends), into pieces of at

@@ -1134,8 +1134,6 @@ def _build_blocks(
             continue
         if current_len + len(text) > SECTION_MAX_CHARS and current:
             joined, offsets = _join_items(current, breaks(current_ix))
-            span = _block_span(current)
-            blocks.append((span[0], span[1], joined, _item_spans(current, offsets)))
             seed = _overlap_seed(current, joined, offsets)
             # A backoff seed is whole trailing items; a blind tail is a fragment of none, unless it
             # starts on (or in the separator before) a row of a table with a header: then it is
@@ -1150,6 +1148,17 @@ def _build_blocks(
             # The overlap never opens a block with rows of a table this item is not part of.
             while seed and (lead := seed_ix[0]) is not None and lead in table_of and table_of[lead] != table_of.get(index):
                 seed, seed_ix = seed[1:], seed_ix[1:]
+            if seed and (seed == current or (len(seed) == 1 and seed[0][1] == joined)):
+                # The seed is the whole block (a block no longer than the overlap): stored alone it
+                # would be stored again, whole, as the next block's opening. It takes the item
+                # instead (at most 400 + 2 + 3,500 chars). A table whose rows the seed drops keeps
+                # its own block.
+                current.append((page_idx, text, atomic))
+                current_ix.append(index)
+                current_len += len(text) + 2
+                continue
+            span = _block_span(current)
+            blocks.append((span[0], span[1], joined, _item_spans(current, offsets)))
             if len(seed) == 1 and not seed[0][2]:
                 # Historical blind-tail seed: exact legacy accounting.
                 current = [seed[0], (page_idx, text, atomic)]

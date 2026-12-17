@@ -343,6 +343,29 @@ def test_a_slice_remainder_under_the_overlap_joins_the_slice_before_it():
     assert [c.text for c in _chunked_pages(para)] == [para[: 34 * 101], para[34 * 101 :]]
 
 
+_NOTE = "A short note on the restart window."
+_TABLE = "Parameter   Default   Meaning\nLIMIT       10        queue limit\nPOOL        20        pool size"
+
+
+@pytest.mark.parametrize(
+    ("small", "expected"),
+    [
+        pytest.param(_NOTE, [(_NOTE + "\n\n" + "{body}", "narrative")], id="repeated-block-takes-the-item"),
+        pytest.param(_TABLE, [(_TABLE, "table"), ("{body}", "narrative")], id="table-keeps-its-chunk"),
+    ],
+)
+def test_a_block_the_overlap_would_repeat_whole_takes_the_next_item(small, expected):
+    """A block of at most SPLIT_OVERLAP_CHARS before an item that does not fit beside it would be
+    stored alone and then again, whole, as the next block's overlap: it takes the item instead
+    (at most 400 + 2 + 3,500 characters), so its text is stored once. A small table is not
+    repeated (the overlap never carries a table's rows into prose), so it keeps its own chunk
+    and type."""
+    body = " ".join(f"word{i:04d}" for i in range(386))
+    assert len(small) + 2 + len(body) > SECTION_MAX_CHARS >= len(body)
+    chunks = _chunked_pages(small + "\n\n" + body)
+    assert [(c.text, c.chunk_type) for c in chunks] == [(t.format(body=body), k) for t, k in expected]
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
