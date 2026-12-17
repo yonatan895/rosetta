@@ -1824,7 +1824,8 @@ embed/prefetch/RRF/rerank/diversify → (`answer.select` when
 `/v1/chat*`, or `live.fetch` for step 0 and then `answer.tool_step` per planning
 call, each with the `live.fetch` of its read, when
 [tool-directed research](#tool-directed-research) runs) → prompt build → LLM chat with
-model/effort/TTFT/finish/tokens). Span attributes carry finite labels,
+model/effort/TTFT/finish/tokens), with one `model.call` or `tool.call` span per call of the
+[turn record](#turn-record). Span attributes carry finite labels,
 counts, and operator config only — raw query text was removed as an
 explicit telemetry-policy change; PDF text and
 secrets never enter spans.
@@ -1847,6 +1848,71 @@ import-time proxy tracers silently no-op. Every `/v1/answer` and
 `/v1/chat` final (JSON and SSE) with hits and a non-`stop` finish reason
 raises one `answer_alert` log (no counters — multi-worker unsafe) that the
 L2 harness joins by `request_id`.
+
+<a id="turn-record"></a>
+### Turn record
+
+Every `/v1/answer` and `/v1/chat*` turn writes one `turn_calls` line on the
+`rosetta.turn_calls` logger (INFO) when its request span ends, whatever ended it: an
+answer, a refusal, an error, the deadline or a client that left. A request the body gate
+refuses before the handler, and `/v1/search`, write none. Owner:
+`src/rosetta/agent/turn_record.py`; the record is bound per request where the request id is
+bound, so concurrent turns never share one.
+
+```json
+{"request_id": "…", "action": "turn_calls", "calls": [
+  {"at_ms": 2, "ms": 0, "type": "model", "kind": "tool_planning", "attempt": 1, "stream": false,
+   "cap": null, "effort": "low", "outcome": "ok", "finish": "stop", "prompt_tokens": 0,
+   "completion_tokens": 0, "reasoning_tokens": 0},
+  {"at_ms": 2, "ms": 2, "type": "tool", "tool": "dataset_read", "step": 1, "outcome": "ok",
+   "items": 1, "chars": 22, "bytes": 22, "kept_chars": 22}],
+ "totals": {"wall_ms": 18, "model_ms": 0, "tool_ms": 8, "unattributed_ms": 10, "model_calls": 8,
+   "tool_calls": 8, "prompt_tokens": 10, "completion_tokens": 5, "reasoning_tokens": 0,
+   "outcome": "ok"}, "stop": "model_done"}
+```
+
+- `calls`, in the order they started, each once: `at_ms` from the turn's start and `ms` its
+  duration. A model call is one entry per HTTP attempt: a stream that brought nothing and the
+  POST that recovers it are two entries, the first with outcome `fallback`. A stream is timed to
+  its last frame; `ttft_ms` is its first token, apart.
+- Model `kind`: `answer`, `tool_planning`, `research_planning`, `candidate_selection`,
+  `condense`, `image_read`, `state_of_play`, `prompt_count` (a remote `/tokenize` or a
+  one-token usage count), else `other`. The call site names the kind; `cap` and `effort` are
+  what the model adapter forwarded (`cap` is null for a client that takes none). Tokens are
+  the endpoint's usage; `finish` is a closed word (`stop`, `length`, `content_filter`,
+  `tool_calls`, else `other`), never the upstream string.
+- `tool`: `retrieval` (each first-retrieval leg, with `legs`: its stage milliseconds),
+  `identifier_lookups`, `neighbour_expansion`, `read_whole`, `manuals_search` (model-written or
+  a research round's, with `new_items`), `dataset_read` (step 0 of the docs path has no
+  `step`), `member_list`, `splunk_search`, `read_file`, `read_job_log`. `items`, `chars` and
+  `bytes` are what the call returned; `kept_chars` what the prompt kept of an observation.
+- `outcome`: `ok`, `empty` (completed with nothing of the source's own), `refused` (a rule
+  denied it), `unavailable`, `timeout` (its own timeout or the answer reserve), `cancelled`
+  (the stage budget or the turn stopped it), `error`, `fallback`, and `unfinished` for a call
+  still running when the turn ended (it adds nothing afterwards).
+- `totals`: `model_ms` is the union of the model calls' intervals, `tool_ms` the union of all
+  calls' less that, `unattributed_ms` the rest of `wall_ms` (prompt building, judging,
+  streaming to the client); prompt counts' tokens are not in the token totals. `outcome` is
+  the request's RED outcome; `stop` the tool-research or research stop reason, else null.
+
+Spans: one `model.call` or `tool.call` span per entry, under the span current at the call
+(so under the turn's root), with `gen_ai.operation.name` (`chat`, `execute_tool`),
+`gen_ai.tool.name`, `gen_ai.request.max_tokens`, `gen_ai.request.stream`,
+`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`,
+`gen_ai.usage.reasoning.output_tokens`, `gen_ai.response.finish_reasons`,
+`gen_ai.response.time_to_first_chunk` (seconds), and `rag.call_kind`, `rag.call_ms`,
+`rag.call_outcome`, `rag.call_attempt`, `rag.call_effort`, `rag.call_items`,
+`rag.call_chars`, `rag.call_bytes`, `rag.call_step`; status error when the outcome is not
+`ok` or `empty`. The turn's root span gets `rag.turn_*` for each total plus
+`rag.turn_outcome` and `rag.turn_stop`.
+
+Limits: the record holds numbers and closed words only: no question, excerpt, data set
+contents, search string, Splunk query or row, file, job log, model text, model name, secret
+or URL. It changes no prompt, request or response body, call order, timeout or stop. A
+fault inside it is caught and logged once per turn as `turn_record_fault` with the error
+class; the turn goes on unchanged. It is always on and has no key. The tool qualification
+and the answer evaluation (in-process agent) report its split
+([eval](eval.md#tool-research-qualification)).
 
 <a id="ops-cli"></a>
 ## Operations CLI (`rosetta-ops`)
