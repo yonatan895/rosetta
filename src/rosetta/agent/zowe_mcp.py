@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import threading
 from typing import TYPE_CHECKING
 
 import httpx2
@@ -79,12 +80,16 @@ class HttpZoweMCP:
         self._auth_token = (settings.zowe_mcp_auth_token or "").strip() or None
         self._timeout = settings.zowe_mcp_timeout_s
         self._client = client
+        # Calls come from worker threads, several at once when a step names several reads:
+        # the first use builds the one client under this lock.
+        self._first_use = threading.Lock()
         self._ids = itertools.count(1)
 
     def _http(self) -> httpx2.Client:
-        if self._client is None:
-            self._client = new_http_client(self._timeout, self._settings.http_connect_retries)
-        return self._client
+        with self._first_use:
+            if self._client is None:
+                self._client = new_http_client(self._timeout, self._settings.http_connect_retries)
+            return self._client
 
     def _post(self, payload: dict, timeout_s: float | None = None) -> dict:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}

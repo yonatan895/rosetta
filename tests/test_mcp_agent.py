@@ -72,6 +72,48 @@ def test_call_tool_posts_jsonrpc_and_injects_trace(monkeypatch) -> None:
     client.close()
 
 
+def test_calls_made_at_the_same_time_share_one_http_client(monkeypatch) -> None:
+    """The reads of one step call the bridge from several threads at once (ADR-0017): the
+    first use builds the client once, and every call gets its own reply."""
+    import threading
+    import time
+
+    from rosetta.agent import zowe_mcp
+
+    built: list[httpx2.Client] = []
+    together = threading.Barrier(4, timeout=5)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        asked = json.loads(request.content)
+        name = asked["params"]["arguments"]["dataset"]
+        return httpx2.Response(200, json={
+            "jsonrpc": "2.0", "id": asked["id"],
+            "result": {"content": [{"type": "text", "text": f"text of {name}"}], "isError": False},
+        })
+
+    def build(*_args, **_kwargs) -> httpx2.Client:
+        time.sleep(0.05)          # the first use takes a moment: every thread is inside it
+        built.append(httpx2.Client(transport=_transport(handler)))
+        return built[-1]
+
+    monkeypatch.setattr(zowe_mcp, "new_http_client", build)
+    client = HttpZoweMCP(_settings())
+    replies: dict[str, dict] = {}
+
+    def call(name: str) -> None:
+        together.wait()
+        replies[name] = client.call_tool("dataset_read", {"dataset": name})
+
+    threads = [threading.Thread(target=call, args=(f"A.B{n}",)) for n in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert {name: reply["content"][0]["text"] for name, reply in replies.items()} == {
+        f"A.B{n}": f"text of A.B{n}" for n in range(4)}
+    assert len(built) == 1
+
+
 def test_call_tool_rejects_off_allowlist_without_http() -> None:
     calls: list = []
 
