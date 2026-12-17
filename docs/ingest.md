@@ -1584,6 +1584,28 @@ thread pool.
   before any worker starts, each carried document gets a staging-bound marker
   with the ancestor's count and digests and `carried_from` naming live, then
   its revision's other markers in the staging controls are removed by id.
+  <a id="carry-batch"></a>Carry batch (site key `INGEST_CARRY_BATCH`, 1–256, default 1):
+  at 1 each carried document is written and swept on its own, four Qdrant calls per
+  document (a waited upsert of its marker, a collection check, a read by doc_id and a
+  waited delete by id). Above 1 the carried documents go in chunks, in plan order: up to
+  that many per chunk, fewer when the chunk's upsert body would pass
+  `ingest_copy_request_bytes` by `qdrant_io.estimate_point_bytes` (each marker holds a
+  dense-size dummy vector; at 4096 dimensions and the default 24 MiB about 240 markers fit).
+  Per chunk the order is still write, read, delete: one waited upsert of the chunk's
+  markers, then one read of the control collection restricted to the chunk's doc_ids
+  (`MatchAny`, paged to exhaustion), then one waited delete of every marker of the
+  chunk's (doc_id, source_rev) pairs other than the one just written for that pair;
+  markers of other revisions under those doc_ids are untouched. Marker ids, payloads, the
+  carry decision, the published generation and its seal are the same at every value.
+  Crash story: the deterministic marker id makes a rerun idempotent. A crash between a
+  document's marker write and its sweep leaves an inert ancestor marker for that revision
+  (it certifies only its own target and never a skip); the rerun does not carry that
+  document again (it has a staging-bound marker), publishes with the inert marker in the
+  control collection, and the next carry or refresh of that revision removes it. Above 1
+  the same holds per document of the interrupted chunk, so a crash after a chunk's write
+  or read leaves up to one such marker per document of that chunk where one at a time
+  leaves at most one; a crash between chunks leaves none. Nothing is removed by hand, at
+  the same or any other value of the key.
   No inventory record is appended. The run logs `action: carry` per
   document (path, sha256, ancestor), `carried` in the `start` and `done`
   lines, and `action: carry, result: disabled` with a reason when a run-level

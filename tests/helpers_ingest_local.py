@@ -60,6 +60,17 @@ def filter_doc_id(filter_obj) -> str | None:
     return filter_match_value(filter_obj, "doc_id")
 
 
+def filter_match_any(filter_obj, key: str) -> set[str] | None:
+    """The MatchAny values for `key` in a Filter/FilterSelector shape, or None."""
+    filt = getattr(filter_obj, "filter", filter_obj)
+    for cond in getattr(filt, "must", None) or []:
+        if getattr(cond, "key", None) == key:
+            values = getattr(getattr(cond, "match", None), "any", None)
+            if values is not None:
+                return {str(v) for v in values}
+    return None
+
+
 class PointStore:
     """Collection-keyed QdrantPoints double: aliases resolve first, pagination as the server.
     `exists=False` mirrors a server that answers every collection lookup."""
@@ -87,7 +98,9 @@ class PointStore:
     def _filtered(self, name: str, scroll_filter) -> list:
         doc_id = filter_doc_id(scroll_filter)
         rev = filter_match_value(scroll_filter, "source_rev")
-        return self.points_for(name, doc_id=doc_id, source_rev=rev)
+        any_doc = filter_match_any(scroll_filter, "doc_id")
+        return [p for p in self.points_for(name, doc_id=doc_id, source_rev=rev)
+                if any_doc is None or str((p.payload or {}).get("doc_id")) in any_doc]
 
     def points_for(self, name: str, *, doc_id=None, source_rev=None) -> list:
         return [
