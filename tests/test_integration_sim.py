@@ -871,7 +871,7 @@ def _passthrough_payload(i: int) -> dict:
 
 @pytest.mark.parametrize("branch", ["serial", "fanned"])
 def test_the_copy_passthrough_stores_what_the_decoded_copy_stores_on_the_pinned_server(
-    qdrant_url, branch, capfd
+    qdrant_url, branch, capfd, caplog
 ):
     """Premise of the copy passthrough (docs/ingest.md#copy-passthrough) on the pinned image: a
     copy that forwards the server's own page bytes as its upserts stores exactly what the decoded
@@ -913,7 +913,7 @@ def test_the_copy_passthrough_stores_what_the_decoded_copy_stores_on_the_pinned_
                 else:
                     vector = {"dense": [0.0] * dim}
                 points.append(models.PointStruct(
-                    id=i if i % 5 == 0 else str(uuid.uuid5(uuid.NAMESPACE_URL, f"passthrough|{layout}|{i}")),
+                    id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"passthrough|{layout}|{i}")),
                     vector=vector, payload=_passthrough_payload(i)))
             for start in range(0, count, 100):
                 client.upsert(src, points=points[start:start + 100], wait=True)
@@ -921,8 +921,9 @@ def test_the_copy_passthrough_stores_what_the_decoded_copy_stores_on_the_pinned_
                             allow_hash_mode=True, ingest_scan_page_size=100,
                             ingest_copy_request_bytes=1024 * 1024, **policy)
             clone_collection(client, base, src, decoded, streams=streams)
-            clone_collection(client, base.model_copy(update={"ingest_copy_passthrough": True}), src, raw,
-                             streams=streams)
+            with caplog.at_level("INFO"):  # copy streams take this level: their lines reach stderr
+                clone_collection(client, base.model_copy(update={"ingest_copy_passthrough": True}), src, raw,
+                                 streams=streams)
 
             def stored(name):
                 out, offset = {}, None
@@ -945,7 +946,7 @@ def test_the_copy_passthrough_stores_what_the_decoded_copy_stores_on_the_pinned_
                                corpus_fp="c" * 12)["sha256"] for name in (src, decoded, raw)}
             assert len(seals) == 1, layout
         captured = capfd.readouterr()
-        assert "copy_passthrough" not in captured.err + captured.out
+        assert "copy_passthrough" not in captured.err + captured.out + caplog.text
     finally:
         for name in created:
             with suppress(Exception):
