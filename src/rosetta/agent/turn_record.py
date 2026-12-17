@@ -617,6 +617,36 @@ def finish(record: TurnRecord | None, span: trace.Span | None, *, outcome: str) 
         _fault(record, exc)
 
 
+class _AsRoot(logging.Handler):
+    """Hands a line on to the root logger only when the root is enabled for its level, so a
+    capture's INFO level prints nothing the run's log level would not."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        root = logging.getLogger()
+        if root.isEnabledFor(record.levelno):
+            root.handle(record)
+
+
+@contextmanager
+def captured(handler: logging.Handler) -> Iterator[None]:
+    """For the block, `handler` gets every `turn_calls` line whatever the log level (the tool
+    qualification's and the answer evaluation's in-process runs); the root's handlers get a
+    line only when the run's own log level would print it."""
+    level, propagate = log.level, log.propagate
+    forward = _AsRoot()
+    log.addHandler(handler)
+    log.addHandler(forward)
+    log.setLevel(logging.INFO)
+    log.propagate = False
+    try:
+        yield
+    finally:
+        log.removeHandler(handler)
+        log.removeHandler(forward)
+        log.setLevel(level)
+        log.propagate = propagate
+
+
 def _call_name(call: Mapping[str, Any]) -> str:
     name = call.get("kind") if call.get("type") == "model" else call.get("tool")
     return name if isinstance(name, str) and (name in MODEL_KINDS or name in TOOL_NAMES) else "other"

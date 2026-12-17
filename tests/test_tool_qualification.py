@@ -792,7 +792,7 @@ class Stalled(Scripted):
         return await super().chat(messages, reasoning_effort, temperature, max_tokens)
 
 
-def test_planning_calls_the_stage_budget_cut_are_reported_apart_from_invalid_replies():
+def test_planning_calls_the_stage_budget_cut_are_reported_apart_from_invalid_replies(capfd):
     """One planning call cut by a 2 s stage budget (short, and still long enough for the call to
     start on a loaded host), one malformed reply, one call that failed: the cut call is reported apart, the
     other two together, and the valid-action figure and its rule are unchanged."""
@@ -817,6 +817,7 @@ def test_planning_calls_the_stage_budget_cut_are_reported_apart_from_invalid_rep
     assert abs(sum(cut[f"share_{part}_permille"] for part in ("model", "tool", "unattributed"))
                - 1000) <= 3
     assert records["tools.run"]["turns_recorded"] == 3
+    assert '"turn_calls"' not in capfd.readouterr().err   # the run's level (WARNING) prints none
     assert records["tools.valid_actions"] == {
         "probe": "tools", "check": "tools.valid_actions", "status": "fail", "valid": 0,
         "planning_calls": 3, "permille": 0, "required_permille": 900, "budget_cut": 1, "invalid": 2,

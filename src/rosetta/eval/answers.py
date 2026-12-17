@@ -2422,16 +2422,14 @@ def main(argv: list[str] | None = None) -> int:
             from fastapi.testclient import TestClient
 
             import rosetta.agent.app as app_mod
-            from rosetta.agent.turn_record import LOGGER_NAME as TURN_CALLS
+            from rosetta.agent.turn_record import captured as turn_lines
 
             capture = AnswerCapture()
-            for name in ("agent", TURN_CALLS):
-                logging.getLogger(name).addHandler(capture)
-                stack.callback(logging.getLogger(name).removeHandler, capture)
-            # The split needs the record's INFO line whatever LOG_LEVEL the run has.
-            turn_calls = logging.getLogger(TURN_CALLS)
-            stack.callback(turn_calls.setLevel, turn_calls.level)
-            turn_calls.setLevel(logging.INFO)
+            logging.getLogger("agent").addHandler(capture)
+            stack.callback(logging.getLogger("agent").removeHandler, capture)
+            # The split needs every turn record whatever LOG_LEVEL the run has; its lines print
+            # only when that level would print them.
+            stack.enter_context(turn_lines(capture))
             client = stack.enter_context(TestClient(app_mod.app))
             signals = capture.signals
         coverage: dict[str, Any] | None = None

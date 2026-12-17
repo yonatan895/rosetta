@@ -38,6 +38,13 @@ _NORMALIZE = [
 ]
 
 
+# The turn record's clock-valued totals on the root span (agent/turn_record.py); its counts,
+# tokens and outcome are pinned with the other attributes.
+_CLOCK_ATTRIBUTES = frozenset({
+    "rag.turn_wall_ms", "rag.turn_model_ms", "rag.turn_tool_ms", "rag.turn_unattributed_ms",
+})
+
+
 def _norm(text: str) -> str:
     for pattern, repl in _NORMALIZE:
         text = pattern.sub(repl, text)
@@ -123,7 +130,8 @@ class _Timeline:
                 continue
             out.append(
                 {
-                    "attributes": {k: span.attributes[k] for k in sorted(span.attributes)},
+                    "attributes": {k: span.attributes[k] for k in sorted(span.attributes)
+                                   if k not in _CLOCK_ATTRIBUTES},
                     "status": span.status.status_code.name,
                     "status_description": span.status.description,
                     "events": [[e.name, dict(e.attributes or {})] for e in span.events],

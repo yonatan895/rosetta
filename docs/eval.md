@@ -1826,7 +1826,9 @@ with the mode off: the module switches the mode on for its own process only.
   one decimal), `<name>_ms_median` and `<name>_ms_worst`. The answer evaluation's in-process
   rows carry the turn's record (`turn_record`) and the same split of it (`turn_split`), its
   metrics the split of all rows (`turn_split`) and its summary a `turn time` line; a run
-  against a deployed agent has none of them.
+  against a deployed agent has none of them. A row or run with no recorded turn reports
+  `turns_recorded` 0 and no other split field. Token figures are of the usage the calls
+  reported; a call that reported none adds nothing.
   The `served_*`, `splunk_miss_*`, `budget_cut`, `invalid`, `reported_*` and split fields were added after the first
   receipts, after every earlier field of their record; the earlier fields and the receipt's
   `schema` (1) are unchanged. Then the summary, whose status and counts are those of the records

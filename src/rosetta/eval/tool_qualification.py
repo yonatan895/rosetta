@@ -1737,7 +1737,7 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
     from pydantic import ValidationError
 
     import rosetta.agent.app as app_module
-    from rosetta.agent.turn_record import LOGGER_NAME
+    from rosetta.agent.turn_record import captured
     from rosetta.config import Settings
 
     app_mod: Any = app_module   # its published clients are replaced by the fixtures below
@@ -1777,13 +1777,8 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
             app_mod.llm = model
             app_mod.qdrant = FixtureStore()
             tag = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
-            records, logger = TurnRecords(), logging.getLogger(LOGGER_NAME)
-            level = logger.level
-            logger.addHandler(records)
-            stack.callback(logger.removeHandler, records)
-            stack.callback(logger.setLevel, level)
-            if not logger.isEnabledFor(logging.INFO):
-                logger.setLevel(logging.INFO)
+            records = TurnRecords()
+            stack.enter_context(captured(records))
             yield Agent(client, app_mod, manuals, zos, splunk, model,
                         {"X-Zos-Pipe-Secret": entry_secret, "X-Zos-Audit-Tag": tag},
                         tuple(catalogue), gitlab, records)
