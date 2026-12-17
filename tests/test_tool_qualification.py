@@ -808,6 +808,15 @@ def test_planning_calls_the_stage_budget_cut_are_reported_apart_from_invalid_rep
              for row in ("not_needed", "search_needed", "read_needed")}
     assert stops == {"not_needed": ["stop_stage_budget"], "search_needed": ["stop_malformed_reply"],
                      "read_needed": ["stop_plan_error"]}
+    # Where each turn's time went, from its turn record: the cut planning call holds most of
+    # the turn; the run sums the three turns.
+    cut = records["tools.not_needed"]
+    assert (cut["turns_recorded"], cut["tool_planning_per_turn"], cut["answer_per_turn"],
+            cut["retrieval_per_turn"]) == (1, "1.0", "1.0", "1.0")
+    assert cut["tool_planning_ms_worst"] >= 1500 and cut["share_model_permille"] >= 700
+    assert abs(sum(cut[f"share_{part}_permille"] for part in ("model", "tool", "unattributed"))
+               - 1000) <= 3
+    assert records["tools.run"]["turns_recorded"] == 3
     assert records["tools.valid_actions"] == {
         "probe": "tools", "check": "tools.valid_actions", "status": "fail", "valid": 0,
         "planning_calls": 3, "permille": 0, "required_permille": 900, "budget_cut": 1, "invalid": 2,

@@ -6,6 +6,7 @@ sources, and the model client over a mock transport. Hermetic."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -24,14 +25,11 @@ from rosetta.agent.answer import HttpxLLMClient
 from rosetta.agent.model_adapter import ModelAdapter
 from rosetta.config import Settings
 from rosetta.eval import tool_qualification as tq
-from rosetta.ports import ChatMessage, ChatResult, TokenUsage
+from rosetta.ports import ChatMessage
 from tests.fakes import settings_kw
 from tests.helpers_agent_local import _FALLBACK
 from tests.test_tool_qualification import (
     DONE,
-    ENV,
-    PLANNED,
-    ROWS,
     SPLUNK_ENV,
     Scripted,
     _gl,
@@ -138,8 +136,8 @@ def test_a_tool_turn_records_every_call_once_in_order_with_no_text(recorded):
     model = _Marked({})
     with tq.started_agent(_POD, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as agent:
         traced()
-        model.plays = {row.question: (_EVERY_TOOL, f"The queue is held ({MARK}A).\n\nCitations:\n"
-                                                   f"- {row.passages[1].cite}\n")}
+        model.plays = {row.question: (_EVERY_TOOL, (f"The queue is held ({MARK}A).\n\nCitations:\n"
+                                                    f"- {row.passages[1].cite}\n"))}
         turn = tq.ask(agent, row)
     assert turn.status == 200 and turn.summary["stop_reason"] == "model_done"
     assert MARK in model.prompt  # the markers reached the model: the search below is not vacuous
@@ -329,6 +327,7 @@ async def _one_call(handler_fn, run, **settings) -> list[dict]:
     """`run(adapter)` inside a bound record over a mock transport; the record's calls."""
     lines = _Lines()
     logger = logging.getLogger(turn_record.LOGGER_NAME)
+    level = logger.level
     logger.addHandler(lines)
     logger.setLevel(logging.INFO)
     try:
@@ -336,14 +335,13 @@ async def _one_call(handler_fn, run, **settings) -> list[dict]:
             client = HttpxLLMClient(Settings(**settings_kw(llm_base_url="http://llm.internal/v1",
                                                            **settings)), client=http)
             with turn_record.bound("rid", turn_record.time.monotonic()) as record:
-                with turn_record.model_kind("answer"):
-                    try:
-                        await run(ModelAdapter(client))
-                    except Exception:  # noqa: BLE001 — the record of a failed call is the point
-                        pass
+                # The record of a failed call is the point.
+                with turn_record.model_kind("answer"), contextlib.suppress(Exception):
+                    await run(ModelAdapter(client))
                 turn_record.finish(record, None, outcome="ok")
     finally:
         logger.removeHandler(lines)
+        logger.setLevel(level)
     (line,) = lines.lines
     return line["calls"]
 
