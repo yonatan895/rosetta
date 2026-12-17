@@ -1018,6 +1018,9 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
 # A length retry starts only while at least this share of the bound the answer runs in is left:
 # the tool-research answer reserve on a tool-research turn, else the request's deadline.
 LENGTH_RETRY_TIME_SHARE: Final = 0.5
+# A length retry ends this long before the turn's deadline, so the turn still has the time to
+# answer with the first call's result: the deadline never ends the turn because of the retry.
+LENGTH_RETRY_MARGIN_S: Final = 1.0
 
 
 def _length_retry_effort(
@@ -1029,24 +1032,35 @@ def _length_retry_effort(
     deadline_s: float | None,
 ) -> ReasoningEffort | None:
     """The effort a final answer call that ended on `finish_reason` with nothing shown is asked
-    once more at, None when it is not: the lowest offered, never the effort already used, and
-    only while the time left is at least LENGTH_RETRY_TIME_SHARE of the answer's bound."""
+    once more at, None when it is not: the lowest offered, never the effort already used or an
+    effort that is not sent (LLM_EFFORT_TRANSPORT=none: the retry would be the same request),
+    and only while the time left is at least LENGTH_RETRY_TIME_SHARE of the answer's bound and
+    more than LENGTH_RETRY_MARGIN_S."""
     lowest = settings.reasoning_depth_effort("quick")
     if (not settings.llm_length_retry_enabled or finish_reason != "length" or lowest is None
-            or lowest == effort):
+            or lowest == effort or settings.llm_effort_transport == "none"):
         return None
     left = deadline_left() if deadline_left is not None else None
     if left is not None:
         bound = (settings.tool_research_answer_reserve_s if input_data.tool_ledger is not None
                  else deadline_s)
-        if left <= 0 or (bound and left < LENGTH_RETRY_TIME_SHARE * bound):
+        if left <= LENGTH_RETRY_MARGIN_S or (bound and left < LENGTH_RETRY_TIME_SHARE * bound):
             return None
     return lowest
 
 
-def _cut_off(settings: Settings, finish_reason: str, content: str) -> bool:
-    """Whether the transports end the shown answer with CUT_OFF_LINE."""
-    return settings.answer_cut_off_line_enabled and finish_reason == "length" and bool(content)
+def _retry_seconds(deadline_left: Callable[[], float | None] | None) -> float | None:
+    """The retry's own time: what the turn has left less LENGTH_RETRY_MARGIN_S (None: no
+    deadline, the model client's answer_timeout_s bounds it as it bounds the first call)."""
+    left = deadline_left() if deadline_left is not None else None
+    return None if left is None else max(0.0, left - LENGTH_RETRY_MARGIN_S)
+
+
+def _cut_off(settings: Settings, output: AnswerCoreOutput) -> bool:
+    """Whether the transports end the answer with CUT_OFF_LINE: a length finish with answer
+    text only (no text, no line)."""
+    return (settings.answer_cut_off_line_enabled and output.finish_reason == "length"
+            and bool(output.answer.strip()))
 
 
 async def _answer_call(
@@ -1095,10 +1109,15 @@ async def _answer_call(
     return chat_res
 
 
-def _kept(first: ChatResult, again: ChatResult) -> bool:
-    """Whether the retry's result is kept: any finish but length, else the longer text (a tie
-    keeps the retry), so a cut answer is never replaced by a shorter cut one."""
-    return again.finish_reason != "length" or len(again.content.strip()) >= len(first.content.strip())
+def _kept(first: ChatResult, again: ChatResult, prepared: PreparedPrompt) -> bool:
+    """Whether the retry's result is kept: only with answer text, then on any finish but length,
+    else when it is not shorter (a tie keeps the retry), so the retry never leaves less than the
+    first call did."""
+    text = parse_answer(again.content, prepared.evidence).answer.strip()
+    if not text:
+        return False
+    first_text = parse_answer(first.content, prepared.evidence).answer.strip()
+    return again.finish_reason != "length" or len(text) >= len(first_text)
 
 
 async def execute_answer_core(
@@ -1163,14 +1182,20 @@ async def execute_answer_core(
     used: ReasoningEffort = effort
     if lower is not None:
         try:
-            again = await _answer_call(
-                deps, prepared, lower, temperature, cap, llm_model, root_ctx, retry=True
-            )
+            # Its own time, ended before the turn's deadline: the cut answer can still be sent.
+            async with asyncio.timeout(_retry_seconds(deadline_left)) as bound:
+                again = await _answer_call(
+                    deps, prepared, lower, temperature, cap, llm_model, root_ctx, retry=True
+                )
         except LLMChatError as exc:
             # The cut answer stands, as with the key off.
             log.warning("answer length retry failed (%s)", error_type(exc.__cause__ or exc))
+        except TimeoutError as exc:
+            if not bound.expired():
+                raise
+            log.warning("answer length retry failed (%s)", error_type(exc))
         else:
-            if _kept(chat_res, again):
+            if _kept(chat_res, again, prepared):
                 chat_res, used = again, lower
 
     llm_ms = int((time.monotonic() - t0) * 1000)
@@ -1188,9 +1213,8 @@ async def execute_answer_core(
         ttft_ms=chat_res.ttft_ms,
         observations_only=observed,
     )
-    if retry or _cut_off(settings, chat_res.finish_reason, chat_res.content):
-        output = replace(output, length_retry=retry,
-                         cut_off=_cut_off(settings, chat_res.finish_reason, chat_res.content))
+    if retry or _cut_off(settings, output):
+        output = replace(output, length_retry=retry, cut_off=_cut_off(settings, output))
     return _with_tools(_with_notice(output, *_answer_notice(input_data, prepared, hits)),
                        input_data, prepared)
 
@@ -1282,18 +1306,32 @@ async def execute_answer_core_stream(
     used: ReasoningEffort = effort
     if lower is not None:
         again = _StreamCall()
+        seconds = _retry_seconds(deadline_left)
+        loop = asyncio.get_running_loop()
+        end = None if seconds is None else loop.time() + seconds
         try:
             async with aclosing(_stream_call(deps, prepared, lower, temperature, cap, llm_model,
                                              root_ctx, t0, again, retry=True)) as retry_events:
-                async for event in retry_events:
+                # Its own time, ended before the turn's deadline; the wait is bounded, never
+                # the client's handling of an event.
+                events = retry_events.__aiter__()
+                while True:
+                    try:
+                        async with asyncio.timeout_at(end):
+                            event = await anext(events)
+                    except StopAsyncIteration:
+                        break
                     yield event
-        except Exception as exc:
-            if again.content_parts:
-                raise
-            # Nothing of the retry was shown: the cut answer stands, as with the key off.
+        except Exception as exc:  # noqa: BLE001 — any retry failure leaves the first answer
+            # A failed or cut-short retry never leaves less than the first call: what it showed
+            # ends as a cut answer; with nothing shown the first call's answer stands.
             log.warning("answer length retry failed (%s)", error_type(exc))
+            if again.content_parts:
+                again.finish_reason = finish_reason
+                call, used = again, lower
         else:
-            call, used = again, lower
+            if "".join(again.content_parts).strip():
+                call, used = again, lower
     if call.finish_reason is None:
         raise TruncatedStreamError(len(call.content_parts), REASON_MISSING_FINISH)
 
@@ -1313,9 +1351,8 @@ async def execute_answer_core_stream(
         ttft_ms=call.ttft_ms,
         observations_only=observed,
     )
-    if retry or _cut_off(settings, call.finish_reason, full_content):
-        output = replace(output, length_retry=retry,
-                         cut_off=_cut_off(settings, call.finish_reason, full_content))
+    if retry or _cut_off(settings, output):
+        output = replace(output, length_retry=retry, cut_off=_cut_off(settings, output))
     yield {"type": "final", "output": _with_tools(
         _with_notice(output, notice, zos_facts), input_data, prepared
     )}

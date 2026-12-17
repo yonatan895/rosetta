@@ -2798,22 +2798,30 @@ tokenizer share; a later named profile can carry its own instance.
     length with no content frame) is asked once more, with the same messages and
     cap, at the lowest offered effort (`reasoning_depth_effort("quick")`). The
     agent's own notices and ledger, already streamed, do not count as shown and
-    are not sent again. There is no retry when the call already ran at that
-    effort, or when the time left is under half
-    (`answer_core.LENGTH_RETRY_TIME_SHARE`) of the bound: the turn's
-    operation deadline (`TOOL_RESEARCH_DEADLINE_S` when set on a
-    tool-research turn, else `REQUEST_DEADLINE_S`), or, on a tool-research
-    turn, `TOOL_RESEARCH_ANSWER_RESERVE_S`. With no deadline set,
-    `answer_timeout_s` bounds the retry, as it bounds the first call. Both are
-    ordinary calls through the model client. The retry's answer is the turn's.
-    If it also ends on length, the buffered path keeps the longer text of the
-    two. A failed retry (an error or a timeout) leaves the first call's cut
-    answer and logs `answer length retry failed (<error class>)`. On a stream,
-    a retry that fails after its text was shown fails the turn, as any streamed
-    answer does. The answer's log line carries `length_retry: true` when the
-    retry ran. A kept answer that ended on length stays `generation_incomplete`.
-  - *The cut-off line.* When the kept answer ended on length with model text,
-    the agent adds a blank line and exactly
+    are not sent again. There is no retry when it would be the same request: the
+    first call already ran at the lowest offered effort, or the effort is not sent
+    (`LLM_EFFORT_TRANSPORT=none`). Nor when the time left is under half
+    (`answer_core.LENGTH_RETRY_TIME_SHARE`) of the bound, or not above
+    `answer_core.LENGTH_RETRY_MARGIN_S` (1 s). The bound is the turn's operation
+    deadline (`TOOL_RESEARCH_DEADLINE_S` when set on a tool-research turn, else
+    `REQUEST_DEADLINE_S`) or, on a tool-research turn,
+    `TOOL_RESEARCH_ANSWER_RESERVE_S`. Both are ordinary calls through the model
+    client.
+  - *The retry never leaves less than the first call.* It runs in its own time:
+    what the turn has left when it starts, less `LENGTH_RETRY_MARGIN_S`, so the
+    turn's deadline never ends it (with no deadline set, `answer_timeout_s`
+    bounds it, as it bounds the first call). The retry's answer replaces the first
+    only when it brought answer text: on any finish but length, or, cut again,
+    when its text is not shorter. A retry that fails (an error, or its time ran
+    out) or ends with no answer text, on any finish, leaves the first call's cut
+    answer, with its `generation_incomplete` state, exactly as with the key off;
+    a failure logs `answer length retry failed (<error class>)`. On a stream, a
+    retry whose text was shown before it failed or ran out of time ends as a cut
+    answer holding that text. A client that leaves ends the retry with the turn.
+    The answer's log line carries `length_retry: true` when the retry ran.
+  - *The cut-off line.* When the kept answer ended on length with answer text
+    (no text, no line: an empty cut answer is returned as before), the agent adds
+    a blank line and exactly
     `[The answer was cut off at the length limit before it finished.]` after
     that text. On a chat stream it is one more delta after the model's last
     one, before the currency line and the citations list (the docs Pipe reads the last
@@ -2866,7 +2874,7 @@ tokenizer share; a later named profile can carry its own instance.
 | Buffered `achat` / `_chat_sync` without `LLM_STREAM` | One streamed request assembled into the buffered result; no recovery POST. An upstream error or malformed frame, a missing `[DONE]` or a missing explicit finish is `TruncatedStreamError`; an empty `stop` completion is an empty result; `length`/`content_filter` is returned as that finish. Total wait is `answer_timeout_s`, expiry `model_timeout` |
 | Buffered `achat` / `_chat_sync` with `LLM_STREAM` | Empty content *with a `stop` finish*, caught stream/protocol failures, missing `[DONE]`, upstream error/malformed frame, or missing explicit finish lead to one non-streaming POST; accumulated content is discarded, even if a prefix was buffered. The POST must itself carry an explicit finish, have no top-level error, and have valid string content. Never recovered: a stream that ended with an explicit non-`stop` finish (`length`, `content_filter`) and no content is returned as that finish, and an `httpx` timeout (`answer_timeout_s` spent) propagates as `model_timeout` instead of starting a second ask |
 | Client-visible `chat_stream` | No-content (`stop` finish) or pre-output stream failure (malformed first frame, pre-output error, missing finish/done before any emitted token) can make one non-streaming ask; malformed/rejected/empty/no-finish fallback fails. Missing `[DONE]`, an upstream error frame, a malformed frame, or `[DONE]` without an explicit finish after actually emitted content raises truncation; no replay after those tokens. The shared core applies the same gate to the terminal `done` item itself: a falsy/missing `done` finish, or a token-only stream with no `done`, raises truncation and never synthesizes `stop`. A validated stream with zero content deltas and an explicit non-`stop` finish ends with that `done` and no recovery POST; timeouts propagate |
-| Length recovery | Off by default (`LLM_LENGTH_RETRY_ENABLED`). On: a final answer call that ends on `length` before any model text was shown is asked once more, same messages and cap, at the lowest offered effort, only above half the bound's time left; a planning reply that ends on `length` and does not parse is asked once more at twice its cap (at most 32768 and the window's room), inside the stage's time. Never more than one retry per call, never after text was shown ([length recovery](#length-recovery)) |
+| Length recovery | Off by default (`LLM_LENGTH_RETRY_ENABLED`). On: a final answer call that ends on `length` before any model text was shown is asked once more, same messages and cap, at the lowest offered effort (none when that is the effort used or the effort is not sent), only above half the bound's time left, in its own time ending `LENGTH_RETRY_MARGIN_S` before the turn's deadline; a retry that fails or brings no answer text leaves the first call's cut answer; a planning reply that ends on `length` and does not parse is asked once more at twice its cap (at most 32768 and the window's room), inside the stage's time. Never more than one retry per call, never after text was shown ([length recovery](#length-recovery)) |
 | Tokenizer | Plan locally (bounding dense excerpts against `llm_max_model_len` via `conservative_tokens`), verify whole messages per trim round with the generation's template arguments, from the source `LLM_TOKEN_COUNT_SOURCE` selects ([token count sources](#token-count-sources)); proportional multi-excerpt overshoot trimming converges in O(1) rounds. No per-chunk RPCs; gateway may lack `/tokenize` (the generation then gets the full cap only when the prompt's byte upper bound plus that cap fits, otherwise no cap). Three downgrade outcomes, plus over-window 400 trimming on `CompletionUsageTokenizer`. An endpoint that is not served or gives no usable count (404/405/501, a 200 without a usable count) warns once and pins the estimator until restart. A transient failure (transport error, timeout, 408/429/5xx other than 501) warns and uses the estimator for `TOKENIZE_RETRY_AFTER_S` (60 s). On `CompletionUsageTokenizer`, an HTTP 400 whose error code/message classifies as over-window raises `PromptWindowExceededError` (fixed message, never upstream body text) without opening any cooldown so `_build_prompt` trims/drops trailing excerpts (or raises `422 prompt_budget_exceeded` if untrimmable) and subsequent ordinary requests stay verified. Any other refusal (401/403, non-window 400, any other 4xx, an unexpected 3xx) warns once naming the status and uses the estimator for the long `TOKENIZE_REFUSED_RETRY_AFTER_S` (600 s) window, never pinning: one unusual payload or a rotated key must not disable remote counting for the life of the process. In either window the first count after it expires is the one probe, and a probe success (or over-window 400) clears the window. `budget_verified` reads the counting thread's own last count, so a probe on another thread never confirms an estimated prompt |
 | Embed/context/health pools | Bounded Settings connect-only retries, no generic POST replay policy |
 | Rerank | Configured score/rerank endpoint order plus alternate endpoint fallback; exhaustion fails closed; a batch rejected on both legs with HTTP 4xx (not 5xx/transport/shape) is re-scored once with passages cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000), and a failing retry fails closed; [retrieval](retrieval.md) owns dispatch |

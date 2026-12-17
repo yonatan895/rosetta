@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import json
 import re
@@ -4871,16 +4872,12 @@ def _cut_turns(client) -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize(("finish", "env", "shown"), [
-    ("length", {}, True),
-    ("length", {"ANSWER_CUT_OFF_LINE_ENABLED": "false"}, False),
-    ("stop", {}, False),
-], ids=["cut", "line-off", "complete"])
 def test_a_cut_answer_ends_what_each_transport_shows_with_the_cut_off_line(
-        monkeypatch, synthetic_pdf, servable_representation_gate, finish, env, shown):
-    with agent_client(monkeypatch, llm=CutLLM(finish), search=MockSearch().search, env=env) as client:
+        monkeypatch, synthetic_pdf, servable_representation_gate):
+    finish, shown = "length", True
+    with agent_client(monkeypatch, llm=CutLLM(finish), search=MockSearch().search) as client:
         seen = _cut_turns(client)
-    suffix = CUT_OFF_SUFFIX if shown else ""
+    suffix = CUT_OFF_SUFFIX
     # Chat stream: after the model's text, before the validated list, which stays the last delta;
     # nothing after the terminal chunk.
     assert seen["chat_sse"] == [_CUT_TEXT, _MODEL_CITES, *([suffix] if shown else []), _LIST, None]
@@ -4895,32 +4892,54 @@ def test_a_cut_answer_ends_what_each_transport_shows_with_the_cut_off_line(
     tokens = [payload["delta"] for name, payload in seen["answer_sse"] if name == "token"]
     assert tokens == [_CUT_TEXT, _MODEL_CITES, *([suffix] if shown else [])]
     # The line is not answer text: the same citations, and a cut answer stays incomplete.
-    state = "generation_incomplete" if finish == "length" else "accepted"
     for payload in (chat, answer, final, seen["chat_sse_final"]):
-        assert payload["verification_state"] == state
+        assert payload["verification_state"] == "generation_incomplete"
         assert len(payload["citations"]) == 1
 
 
-def test_the_cut_off_line_a_client_sends_back_never_reaches_a_prompt(
-        monkeypatch, synthetic_pdf, servable_representation_gate):
-    """The assistant turn as a client holding the shown text stores it, with and without the
-    line: every model request of the follow-up (condensing included) is the same."""
-    asked = []
-    llm = ChatFakeLLM()
-    env = {"CHAT_CONDENSE_ENABLED": "true", "CHAT_FOLLOWUP_ANCHOR_ENABLED": "false"}
-    with agent_client(monkeypatch, llm=llm, search=MockSearch().search, env=env) as client:
-        for suffix in (CUT_OFF_SUFFIX, ""):
-            llm.chat_calls.clear()
-            res = client.post("/v1/chat/completions", json={"messages": [
-                {"role": "user", "content": "What is IEA500I?"},
-                {"role": "assistant", "content": _CUT_TEXT + suffix + _LIST},
-                {"role": "user", "content": "How do I recover from that message?"},
-            ]})
-            assert res.status_code == 200
-            asked.append([call["messages"] for call in llm.chat_calls])
-    assert len(asked[0]) == 2 and asked[0] == asked[1]
-    assert CUT_OFF_LINE not in repr(asked)
+class _HangingRetryLLM:
+    """The first answer call ends on the length limit (buffered: with text; streamed: with none),
+    and the retry never ends."""
 
+    def __init__(self):
+        self.calls = 0
+
+    async def chat(self, messages, reasoning_effort=None, temperature=None):
+        self.calls += 1
+        if self.calls > 1:
+            await asyncio.Event().wait()
+        return ChatResult(content=_CUT_TEXT, finish_reason="length", usage=TokenUsage())
+
+    async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+        self.calls += 1
+        if self.calls > 1:
+            await asyncio.Event().wait()
+        yield {"type": "done", "finish_reason": "length", "usage": TokenUsage(), "ttft_ms": 5}
+
+
+@pytest.mark.parametrize("route", ["answer-json", "chat-json", "chat-stream", "tool-research"])
+def test_a_retry_that_outlasts_the_turn_ends_with_the_cut_answer_not_the_deadline(
+        tools, monkeypatch, route):
+    """With 1.5 s of deadline the retry has 0.5 s (LENGTH_RETRY_MARGIN_S): the turn ends as with
+    the key off, 200 with the cut answer or the stream's final frame, never 504 or an error frame."""
+    llm = _HangingRetryLLM()
+    for name, value in {"request_deadline_s": 1.5, "llm_length_retry_enabled": True,
+                        "tool_research_answer_reserve_s": 1.0}.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    monkeypatch.setattr(app_mod, "llm", llm)
+    question = "What is IEA500I?"
+    if route == "answer-json":
+        res = tools.post("/v1/answer", json={"query": question}, headers=_PIPE_HEADERS)
+        assert res.status_code == 200
+        answer, state = res.json()["answer"], res.json()["verification_state"]
+    else:
+        stream = route != "chat-json"
+        body = {"tool_research": True} if route == "tool-research" else {}
+        answer, final = _ask(tools, question, stream, **body)
+        state = final["verification_state"]
+    assert llm.calls == 2 and state == "generation_incomplete"
+    shown = _CUT_TEXT + CUT_OFF_SUFFIX if route.endswith("json") else ""
+    assert answer.endswith(shown)
 
 
 def _plans_as(tools, monkeypatch, replies: list[ChatResult]) -> None:

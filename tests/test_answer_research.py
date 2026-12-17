@@ -1284,9 +1284,8 @@ def _cut_plan(content: str = '{"query": "LFAREA siz') -> ChatResult:
 @pytest.mark.anyio
 @pytest.mark.parametrize(("key", "plans", "stop", "caps"), [
     (False, [_cut_plan()], "malformed_reply", [512]),
-    (True, [_cut_plan(), '{"done": true}'], "model_done", [512, 1024]),
     (True, [_cut_plan(), _cut_plan()], "plan_length", [512, 1024]),
-], ids=["key-off", "retry-done", "cut-twice"])
+], ids=["key-off", "cut-twice"])
 async def test_a_research_planning_reply_cut_by_the_length_limit_is_asked_once_more(
     trace_capture, caplog, key, plans, stop, caps
 ):

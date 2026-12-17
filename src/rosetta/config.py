@@ -505,8 +505,9 @@ class Settings(BaseSettings):
     # The top is the largest max_tokens the two reserves can already send.
     llm_answer_output_ceiling: int = Field(default=0, ge=0, le=131_072)
     # One more call for a final answer cut by the length limit before any of it was shown, at
-    # the lowest offered effort, and for a planning reply cut by it, at twice its cap
-    # (docs/agent.md#length-recovery). Off: no call is repeated.
+    # the lowest offered effort (none when that effort was used or efforts are not sent), and
+    # for a planning reply cut by it, at twice its cap (docs/agent.md#length-recovery). Off: no
+    # call is repeated.
     llm_length_retry_enabled: bool = False
     # The fixed line after an answer's shown text when the answer ended on the length limit
     # (docs/agent.md#length-recovery).

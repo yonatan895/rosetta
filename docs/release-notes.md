@@ -1564,8 +1564,10 @@ Nothing is removed from the extension surface.
 
 Two new site tunables of the agent. `LLM_LENGTH_RETRY_ENABLED` (measured, off by default)
 asks a final answer that ended with `finish_reason: length` before any of its text was shown
-once more, with the same messages and cap at the lowest offered effort, when at least half of the
-turn's time bound is left; and asks a tool-research or research-mode planning reply cut the same
+once more, with the same messages and cap at the lowest offered effort (not when that effort was
+already used or efforts are not sent), when at least half of the turn's time bound is left, in
+its own time that ends before the turn's deadline; a retry that fails or brings no answer text
+leaves the first cut answer, as with the key off; and asks a tool-research or research-mode planning reply cut the same
 way, that does not parse, once more at twice its cap (at most 32768 and the room the prompt
 leaves), inside the stage's time. A second cut planning reply ends the loop with the new stop
 reason `plan_length`; with the key off the loop ends as `malformed_reply`, as before.

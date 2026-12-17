@@ -236,8 +236,10 @@ TUNABLES: tuple[Tunable, ...] = (
             unset_means="keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve"),
     Tunable("LLM_LENGTH_RETRY_ENABLED", "bool", False, _AGENT, "measured",
             "A final answer cut by the length limit before any of its text was shown is asked once more "
-            "at the lowest offered effort, and a planning reply cut by it once more at twice its cap, "
-            "each only in the time the turn or stage has left (docs/agent.md#length-recovery)."),
+            "at the lowest offered effort (not when that effort was used or efforts are not sent), and "
+            "a planning reply cut by it once more at twice its cap, each only in the time the turn or "
+            "stage has left; a retry never leaves less than the first answer "
+            "(docs/agent.md#length-recovery)."),
     Tunable("ANSWER_CUT_OFF_LINE_ENABLED", "bool", True, _AGENT, "operational",
             "An answer that ended on the length limit after some of its text was shown ends with a fixed "
             "line saying it was cut off (docs/agent.md#length-recovery)."),
