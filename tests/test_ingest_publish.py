@@ -5471,6 +5471,269 @@ def test_crash_between_carry_write_and_cleanup_converges(tmp_path, monkeypatch):
         _assert_carried(fake, gen3, doc, gen2)
 
 
+# ------------------------------------------------ carried markers in chunks (INGEST_CARRY_BATCH)
+
+
+def _pinned_runs(monkeypatch):
+    """Pin marker and record timestamps and build ids, so two runs from one stored state differ
+    only by what they did; call the returned reset before each run."""
+    import itertools
+    import time
+    import uuid
+
+    from rosetta.ingest import completion, run_ingest
+
+    real = completion.completion_record
+
+    def pinned(*args, **kwargs):
+        return real(*args, **kwargs).model_copy(update={"finished_at": 1.0})
+
+    monkeypatch.setattr(completion, "completion_record", pinned)
+    monkeypatch.setattr(run_ingest, "completion_record", pinned)
+    monkeypatch.setattr(time, "time", lambda: 1.0)
+
+    def reset():
+        counter = itertools.count(1)
+        monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=next(counter)))
+    return reset
+
+
+def _published_many(tmp_path, monkeypatch, docs: int):
+    """`docs` published documents; the inventory lives in its own directory so a test can copy
+    the whole stored state (store double plus inventory) and run from it more than once."""
+    fake, corpus, _ = _fresh_publish(tmp_path, monkeypatch)
+    progress = tmp_path / "base" / "inv.jsonl"
+    progress.parent.mkdir()
+    for i in range(docs):
+        _build_doc_with_id(corpus, f"doc_{i:02d}", f"SA22-1000-{i:02d}")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    return fake, corpus, progress
+
+
+def _fork(tmp_path, monkeypatch, fake, progress, name):
+    """An independent copy of the stored state: the store double and the inventory directory."""
+    import copy
+    import shutil
+
+    from rosetta.ingest import run_ingest
+
+    copy_fake = copy.deepcopy(fake)
+    monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: copy_fake)
+    target = tmp_path / name
+    shutil.copytree(progress.parent, target)
+    return copy_fake, target / progress.name
+
+
+def _set_batch(monkeypatch, batch):
+    if batch is None:
+        monkeypatch.delenv("INGEST_CARRY_BATCH", raising=False)
+    else:
+        monkeypatch.setenv("INGEST_CARRY_BATCH", str(batch))
+
+
+def _points(fake, collection):
+    return sorted(((str(p.id), p.payload, p.vector) for p in fake.collections[collection]),
+                  key=lambda t: t[0])
+
+
+def _seal(fake, physical):
+    return next(p.payload["content_seal"] for p in fake.collections[physical + "__completions"]
+                if "content_seal" in (p.payload or {}))
+
+
+def test_carried_markers_in_chunks_publish_what_one_at_a_time_publishes(tmp_path, monkeypatch):
+    """14 published documents, then one changed, one added and one retired: 12 carried. Every
+    chunk size publishes the same generation: data and control points (ids, payloads,
+    vectors) and the content seal equal the one-at-a-time run's."""
+    from scripts.make_synthetic_pdf import build as make_pdf
+
+    from rosetta.ingest.publish import verify_publication_seal
+
+    base, corpus, progress = _published_many(tmp_path, monkeypatch, 14)
+    gen1 = base.aliases[ALIAS]
+    make_pdf(corpus / "doc_00.pdf", doc_id="SA22-1000-00", title="Revised Reference")
+    _build_doc_with_id(corpus, "doc_new", "SA22-1000-99")
+    (corpus / "doc_13.pdf").unlink()
+    reset = _pinned_runs(monkeypatch)
+    published = {}
+    for batch in (1, 2, 7, 256):
+        fake, inventory = _fork(tmp_path, monkeypatch, base, progress, f"batch{batch}")
+        _set_batch(monkeypatch, batch)
+        reset()
+        assert _run_main(monkeypatch, corpus, inventory, "--retire-doc", "SA22-1000-13") == 0
+        gen = fake.aliases[ALIAS]
+        assert gen != gen1 and verify_publication_seal(fake, gen + "__completions")
+        carried = sorted(p[1]["doc_id"] for p in _points(fake, gen + "__completions")
+                         if p[1].get("carried_from") == gen1)
+        assert carried == [f"SA22-1000-{i:02d}" for i in range(1, 13)]
+        published[batch] = (gen, _points(fake, gen), _points(fake, gen + "__completions"),
+                            _seal(fake, gen))
+    assert all(published[batch] == published[1] for batch in (2, 7, 256))
+
+
+class _Recorder:
+    """Forwards every client call and records (method, first argument, keyword arguments)."""
+
+    def __init__(self, client, calls):
+        self._client, self._calls = client, calls
+
+    def __getattr__(self, name):
+        real = getattr(self._client, name)
+
+        def call(*args, **kwargs):
+            self._calls.append((name, args[0] if args else None, kwargs))
+            return real(*args, **kwargs)
+        return call
+
+
+@pytest.mark.parametrize(("batch", "per_chunk"), [(None, 1), (2, 2), (256, 2)])
+def test_the_carry_step_makes_todays_calls_unset_and_three_per_chunk_above_one(
+    tmp_path, monkeypatch, batch, per_chunk
+):
+    """Unset: per carried document, in plan order, a waited upsert of its marker, an existence
+    check, a doc_id read and a waited delete of its ancestor marker. Above 1: per chunk, one
+    waited upsert, one read of the chunk's doc_ids and one waited delete; a chunk holds the
+    key's count of documents or fewer when its estimated request bytes reach the copy request
+    budget (here a point estimate inflated so that two fit under 256)."""
+    from rosetta.ingest import qdrant_io, run_ingest
+    from rosetta.ingest.completion import completion_point_id
+
+    if batch == 256:
+        monkeypatch.setattr(qdrant_io, "_POINT_JSON_OVERHEAD", 10_000_000)
+
+    fake, corpus, progress = _published_many(tmp_path, monkeypatch, 5)
+    gen1 = fake.aliases[ALIAS]
+    ancestors = sorted((m["doc_id"], m["source_rev"], m["generation_id"])
+                       for m in (p.payload for p in fake.collections[gen1 + "__completions"])
+                       if m.get("doc_id"))
+    assert [d for d, _, _ in ancestors] == [f"SA22-1000-{i:02d}" for i in range(5)]
+    _build_doc_with_id(corpus, "doc_new", "SA22-1000-99")
+    _set_batch(monkeypatch, batch)
+    calls: list = []
+    real = run_ingest._write_carries
+    monkeypatch.setattr(run_ingest, "_write_carries",
+                        lambda client, *a, **k: real(_Recorder(client, calls), *a, **k))
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    control = gen2 + "__completions"
+
+    def shape(call):
+        name, collection, kw = call
+        if name == "upsert":
+            return name, collection, [str(p.id) for p in kw["points"]], kw["wait"]
+        if name == "delete":
+            return name, collection, [str(i) for i in kw["points_selector"].points], kw["wait"]
+        if name == "scroll":
+            return name, collection, kw["scroll_filter"], kw["with_payload"], kw["limit"], kw["offset"]
+        return name, collection
+
+    def read(match):
+        return (models.Filter(must=[models.FieldCondition(key="doc_id", match=match)]),
+                ["doc_id", "source_rev"], 1000, None)
+
+    expected = []
+    chunks = [ancestors[i:i + per_chunk] for i in range(0, len(ancestors), per_chunk)]
+    for chunk in chunks:
+        written = [completion_point_id(gen2, d, r, g) for d, r, g in chunk]
+        swept = [completion_point_id(gen1, d, r, g) for d, r, g in chunk]
+        if batch is None:
+            (doc, *_), = chunk
+            expected += [("upsert", control, written, True), ("collection_exists", control),
+                         ("scroll", control, *read(models.MatchValue(value=doc))),
+                         ("delete", control, swept, True)]
+        else:
+            expected += [("upsert", control, written, True),
+                         ("scroll", control, *read(models.MatchAny(any=[d for d, _, _ in chunk]))),
+                         ("delete", control, swept, True)]
+    assert [shape(c) for c in calls] == expected
+    for doc, _, _ in ancestors:
+        _assert_carried(fake, gen2, doc, gen1)
+
+
+def _crash_in_carry(monkeypatch, fake, crash):
+    """Make the store fail at one point of the chunked carry: right after the first chunk's
+    write, right after its read, or before the second chunk's write."""
+    from tests.helpers_ingest_local import filter_match_any
+
+    real_upsert, real_scroll = fake.upsert, fake.scroll
+    writes = []
+
+    def upsert(collection, *, points, **kwargs):
+        if collection.endswith("__completions") and any((p.payload or {}).get("carried_from") for p in points):
+            writes.append(collection)
+            if crash == "between_chunks" and len(writes) == 2:
+                raise RuntimeError("synthetic crash in the carry")
+            result = real_upsert(collection, points=points, **kwargs)
+            if crash == "after_write":
+                raise RuntimeError("synthetic crash in the carry")
+            return result
+        return real_upsert(collection, points=points, **kwargs)
+
+    def scroll(collection, **kwargs):
+        result = real_scroll(collection, **kwargs)
+        if crash == "after_read" and filter_match_any(kwargs.get("scroll_filter"), "doc_id") is not None:
+            raise RuntimeError("synthetic crash in the carry")
+        return result
+
+    monkeypatch.setattr(fake, "upsert", upsert)
+    monkeypatch.setattr(fake, "scroll", scroll)
+
+
+@pytest.mark.parametrize("rerun_batch", [2, None])
+@pytest.mark.parametrize("crash", ["after_write", "after_read", "between_chunks"])
+def test_a_crash_inside_a_carried_chunk_publishes_on_the_next_ordinary_run(tmp_path, monkeypatch, crash, rerun_batch):
+    """A crash in a chunked carry, then an ordinary run at the same or the default setting,
+    publishes the data an uninterrupted run publishes. As for a crash between one document's
+    write and sweep, the documents whose markers were written and not yet swept keep one inert
+    ancestor marker each (here the first chunk's two), and the next carry of those revisions
+    removes them; a crash between chunks leaves none."""
+    import json
+
+    from rosetta.ingest.publish import publish_state_path, verify_publication_seal
+
+    base, corpus, progress = _published_many(tmp_path, monkeypatch, 4)
+    gen1 = base.aliases[ALIAS]
+    docs = [f"SA22-1000-{i:02d}" for i in range(4)]
+    _build_doc_with_id(corpus, "doc_new", "SA22-1000-99")
+    reset = _pinned_runs(monkeypatch)
+
+    reference, inventory = _fork(tmp_path, monkeypatch, base, progress, "reference")
+    _set_batch(monkeypatch, 2)
+    reset()
+    assert _run_main(monkeypatch, corpus, inventory) == 0
+    gen2 = reference.aliases[ALIAS]
+
+    fake, inventory = _fork(tmp_path, monkeypatch, base, progress, "crashed")
+    reset()
+    with monkeypatch.context() as patched:
+        _crash_in_carry(patched, fake, crash)
+        with pytest.raises(RuntimeError, match="synthetic crash in the carry"):
+            _run_main(monkeypatch, corpus, inventory)
+    staging = json.loads(publish_state_path(inventory, ALIAS).read_text())["staging"]
+    assert staging == gen2 and fake.aliases[ALIAS] == gen1
+    bound = {d: sorted(m["target_collection"] for m in _doc_markers(fake, staging, d)) for d in docs}
+    first = sorted([gen1, gen2]) if crash != "between_chunks" else [gen2]
+    assert bound == {docs[0]: first, docs[1]: first, docs[2]: [gen1], docs[3]: [gen1]}
+
+    _set_batch(monkeypatch, rerun_batch)
+    assert _run_main(monkeypatch, corpus, inventory) == 0
+    assert fake.aliases[ALIAS] == gen2 and verify_publication_seal(fake, gen2 + "__completions")
+    assert _points(fake, gen2) == _points(reference, gen2)
+    markers = [p for p in _points(fake, gen2 + "__completions") if p[1].get("doc_id")]
+    inert = [p for p in markers if p[1]["target_collection"] == gen1]
+    assert sorted(p[1]["doc_id"] for p in inert) == ([] if crash == "between_chunks" else docs[:2])
+    assert [p for p in markers if p not in inert] == [
+        p for p in _points(reference, gen2 + "__completions") if p[1].get("doc_id")]
+    if crash == "between_chunks":
+        assert _points(fake, gen2 + "__completions") == _points(reference, gen2 + "__completions")
+
+    _build_doc_with_id(corpus, "doc_next", "SA22-1000-98")
+    assert _run_main(monkeypatch, corpus, inventory) == 0
+    gen3 = fake.aliases[ALIAS]
+    for doc in [*docs, "SA22-1000-99"]:
+        _assert_carried(fake, gen3, doc, gen2)
+
+
 def test_sidecar_without_forced_flag_never_carries(tmp_path, monkeypatch):
     """A recorded build from an older release has no `forced` field: it reads
     as forced, so its retry embeds every document."""
