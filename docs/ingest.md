@@ -1269,8 +1269,8 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   sealed; under the carry guard that reads as a mismatch and disables carry. The schema 2
   codec uses numpy, which the pinned Qdrant client already requires.
   <a id="seal-schema-going-back"></a>Going back to a release from before this key: it
-  refuses a seal of schema 2 wherever it decodes one. Run against generations this code
-  sealed in schema 2, releases 3d0f92f8 and caba1cde both do this: the agent answers every
+  refuses a seal of schema 2 wherever it decodes one. The two releases before this key were
+  run against generations sealed in schema 2, and both do this: the agent answers every
   search and answer request with HTTP 503, code `representation_unavailable`, message
   `the retrieval generation is not available`, and logs `representation_unavailable` with
   `outcome` `unknown`; every ingest run (steady, with a new document, or `--reingest`)
