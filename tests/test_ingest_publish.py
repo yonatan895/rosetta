@@ -6894,3 +6894,354 @@ def test_a_dry_run_with_a_distributed_policy_and_no_peer_endpoints_still_plans(t
     monkeypatch.delenv("QDRANT_PEER_URLS", raising=False)
     assert _run_main(monkeypatch, corpus, progress, "--dry-run") == 0
     assert fake.aliases == {}
+
+
+# ------------------------------------------------- dense reuse (INGEST_DENSE_REUSE=reuse)
+_REUSE_DOCS = ("SITE-REUSE-1", "SITE-REUSE-2")
+
+
+def _reuse_corpus(directory: Path, *, changed: str | None = None) -> None:
+    """Two text documents of about a hundred chunks each (the guard needs 150 admitted
+    samples); `changed` rewrites one document, a new source revision."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for stem in _REUSE_DOCS:
+        sections = [f"## Step {k}\n\nRun job QZR{k:03d} after window {k}. " + "Check the log. " * (k % 23)
+                    for k in range(100)]
+        tail = "\n\n## Changed\n\nA later revision.\n" if stem == changed else ""
+        (directory / f"{stem}.md").write_text(f"# Reuse notes {stem}\n\n" + "\n\n".join(sections) + tail + "\n")
+
+
+class _CountingEmbedder:
+    """The hash embedder, counting every dense string sent (worker and guard alike); `drift`
+    turns each vector a little, as another server of one model would answer."""
+
+    def __init__(self, drift: float = 0.0):
+        from rosetta.ingest.embed import HashEmbedder
+
+        self._hash, self.drift, self.sent = HashEmbedder(), drift, []
+
+    def dense(self, texts):
+        import math
+
+        self.sent.extend(texts)
+        out = []
+        for vec in self._hash.dense(texts):
+            if self.drift:
+                vec = [v + self.drift * (1.0 if k % 2 else -1.0) / math.sqrt(len(vec)) for k, v in enumerate(vec)]
+                norm = math.sqrt(sum(v * v for v in vec))
+                vec = [v / norm for v in vec]
+            out.append(vec)
+        return out
+
+    def sparse(self, texts):
+        return self._hash.sparse(texts)
+
+
+def _use_embedder(monkeypatch, embedder=None, guard=None) -> _CountingEmbedder:
+    """Workers embed through `embedder`, the guard through `guard` (default: the same one)."""
+    from rosetta.ingest import run_ingest
+
+    embedder = embedder or _CountingEmbedder()
+    monkeypatch.setattr(run_ingest, "_get_embedder", lambda settings: embedder)
+    monkeypatch.setattr(run_ingest, "build_embedder", lambda settings: guard or embedder)
+    return embedder
+
+
+def _reuse_scene(tmp_path, monkeypatch):
+    """A generation built under other extraction rules, serving: every third chunk of each
+    document stored another text (same point id, another dense input), as a rules change does."""
+    from dataclasses import replace
+
+    from rosetta.ingest import run_ingest
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _reuse_corpus(corpus)
+    real = run_ingest.make_chunks
+    monkeypatch.setattr(run_ingest, "make_chunks", lambda *a: [
+        replace(c, text=c.text + " (older rules)") if i % 3 == 0 else c for i, c in enumerate(real(*a))])
+    _rules(monkeypatch, _OLD_RULES)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    _rules(monkeypatch, None)
+    monkeypatch.setattr(run_ingest, "make_chunks", real)
+    return fake, corpus, progress, fake.aliases[ALIAS]
+
+
+def _expected_take(fake, live: str) -> tuple[set[str], set[str]]:
+    """Independently of the code under test: the serving generation's point ids whose id and
+    stored digest live holds (reusable), and the others (misses)."""
+    stored = {str(p.id): p.payload["dense_input_sha256"] for p in fake.collections[live]}
+    built = {str(p.id): p.payload["dense_input_sha256"] for p in fake.collections[fake.aliases[ALIAS]]}
+    hits = {pid for pid, digest in built.items() if stored.get(pid) == digest}
+    return hits, set(built) - hits
+
+
+def _marked_docs(fake, staging: str) -> set[str]:
+    """The documents with a completion marker bound to `staging`."""
+    return {p.payload["doc_id"] for p in fake.collections.get(staging + "__completions", [])
+            if "record_type" not in (p.payload or {}) and (p.payload or {}).get("target_collection") == staging}
+
+
+def _receipt(fake, physical: str) -> dict:
+    from rosetta.ingest.publish import read_publication_record
+
+    return read_publication_record(fake, physical + "__completions")
+
+
+def _arms(tmp_path, monkeypatch, fake, progress):
+    """A copy of the store and work volume, for a fresh build of the same inputs."""
+    import copy
+    import shutil
+
+    fresh_progress = tmp_path / "fresh" / progress.name
+    shutil.copytree(progress.parent, fresh_progress.parent, ignore=shutil.ignore_patterns("corpus"))
+    return copy.deepcopy(fake), fresh_progress
+
+
+def _without_reuse_object(content: dict) -> dict:
+    return {**content, "controls": [{k: v for k, v in c.items() if k != "dense_reuse"} for c in content["controls"]]}
+
+
+def _use_store(monkeypatch, store) -> None:
+    from rosetta.ingest import run_ingest
+
+    monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: store)
+
+
+def test_a_reuse_build_stores_what_a_fresh_build_stores_and_embeds_only_the_misses(tmp_path, monkeypatch, capsys):
+    """Across a rules change, with one document also changed between builds, a --reingest
+    build with INGEST_DENSE_REUSE=reuse stores what a fresh build stores (every point id,
+    payload, dense and sparse vector, marker and the manifest) and sends only the misses' dense
+    strings plus the guard's 200. Its receipt records the reuse; the next ordinary run is
+    steady; a carried build inherits the record and a forced full embed has none."""
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path / "reuse", monkeypatch)
+    _reuse_corpus(corpus, changed="SITE-REUSE-2")
+    fresh_fake, fresh_progress = _arms(tmp_path, monkeypatch, fake, progress)
+    contents, sent = {}, {}
+    for key, store, work in (("fresh", fresh_fake, fresh_progress), ("reuse", fake, progress)):
+        _use_store(monkeypatch, store)
+        embedder = _use_embedder(monkeypatch)
+        monkeypatch.setenv("INGEST_DENSE_REUSE", key)
+        capsys.readouterr()
+        assert _run_main(monkeypatch, corpus, work, "--reingest") == 0
+        contents[key], sent[key] = _generation_content(store), len(embedder.sent)
+        lines = _dense_reuse_lines(capsys)
+        assert (lines == []) == (key == "fresh")
+    hits, misses = _expected_take(fake, gen_a)
+    built = fake.aliases[ALIAS]
+    assert len(hits) >= 50 and len(misses) >= 50
+    assert sent["reuse"] == len(misses) + 200 and sent["fresh"] == len(hits) + len(misses)
+    assert _without_reuse_object(contents["reuse"]) == contents["fresh"]
+    live_dense = {str(p.id): p.vector["dense"] for p in fake.collections[gen_a]}
+    assert all(p.vector["dense"] == live_dense[str(p.id)] for p in fake.collections[built] if str(p.id) in hits)
+    start, *docs, done = lines
+    assert (start["result"], start["reason"], start["guard"]["admitted"]) == ("reuse", None, 200)
+    assert sorted((d["doc_id"], d["reused"] + d["embedded"]) for d in docs) == sorted(
+        (doc, sum(1 for p in fake.collections[built] if p.payload["doc_id"] == doc)) for doc in _REUSE_DOCS)
+    assert (done["reused"], done["embedded"], done["errors"]) == (len(hits), len(misses), 0)
+    record = _receipt(fake, built)["dense_reuse"]
+    assert record == {"source": gen_a, "source_build": _receipt(fake, gen_a)["build_id"], "documents": 2,
+                      "reused": len(hits), "embedded": len(misses), "guard": start["guard"], "chain": 1}
+    assert "dense_reuse" not in _receipt(fresh_fake, fresh_fake.aliases[ALIAS])
+    # The next ordinary run is steady; a carried build keeps the record; a forced full embed drops it.
+    parsed, before = _capture_parses(monkeypatch), _store_state(fake)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert parsed == [] and _store_state(fake) == before
+    (corpus / "SITE-REUSE-3.md").write_text("# Added\n\n## One\n\nA new document.\n")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert parsed == ["SITE-REUSE-3"] and _receipt(fake, fake.aliases[ALIAS])["dense_reuse"] == record
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert "dense_reuse" not in _receipt(fake, fake.aliases[ALIAS])
+
+
+@pytest.mark.parametrize("failure", ["guard", "lookup"])
+def test_a_failed_precondition_embeds_the_run_or_the_document_and_says_why_once(
+        tmp_path, monkeypatch, capsys, failure):
+    """A drifted endpoint fails the guard: the whole run embeds and one WARNING names the
+    reason. A failed read of live for one document embeds that document whole and names it;
+    the other document still takes its vectors."""
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
+    embedder = _use_embedder(monkeypatch, guard=_CountingEmbedder(drift=0.08) if failure == "guard" else None)
+    if failure == "lookup":
+        real = fake.retrieve
+
+        def failing(name, ids, **kwargs):
+            if fake._physical(name) == gen_a and kwargs.get("with_payload") == ["dense_input_sha256"] and any(
+                    str(i) in {str(p.id) for p in fake.collections[gen_a] if p.payload["doc_id"] == "SITE-REUSE-1"}
+                    for i in ids):
+                raise RuntimeError("injected read failure")
+            return real(name, ids, **kwargs)
+
+        monkeypatch.setattr(fake, "retrieve", failing)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    built = fake.aliases[ALIAS]
+    hits, misses = _expected_take(fake, gen_a)
+    lines = _dense_reuse_lines(capsys)
+    if failure == "guard":
+        chunks = len(fake.collections[built])
+        assert lines == [{"action": "dense_reuse", "mode": "reuse", "live": gen_a, "result": "fresh",
+                          "reason": "guard_failed", "guard": lines[0]["guard"]},
+                         {"action": "dense_reuse_done", "mode": "reuse", "documents": 2, "chunks": chunks,
+                          "reused": 0, "embedded": chunks, "errors": 0}]
+        assert len(embedder.sent) == len(hits) + len(misses)
+        assert "dense_reuse" not in _receipt(fake, built)
+        return
+    start, *docs, done = lines
+    assert start["result"] == "reuse"
+    failed = [d for d in docs if d.get("result") == "fresh"]
+    assert failed == [{"action": "dense_reuse_doc", "doc_id": "SITE-REUSE-1", "result": "fresh",
+                       "reason": "lookup_error", "error_type": "RuntimeError"}]
+    doc1 = {str(p.id) for p in fake.collections[built] if p.payload["doc_id"] == "SITE-REUSE-1"}
+    assert len(embedder.sent) == 200 + len(doc1) + len(misses - doc1)
+    assert (done["reused"], done["errors"]) == (len(hits - doc1), 1)
+    assert _receipt(fake, built)["dense_reuse"]["reused"] == len(hits - doc1)
+
+
+def _interrupt(monkeypatch, *, at: str):
+    """Make the next attempt fail once: at `clone` while the staging is prepared (after the
+    build's first record), or at `document` when the second document is upserted."""
+    from rosetta.ingest import publish, run_ingest
+
+    if at == "clone":
+        real_ensure = run_ingest.ensure_staging
+
+        def failing_clone(*args, **kwargs):
+            monkeypatch.setattr(run_ingest, "ensure_staging", real_ensure)
+            raise RuntimeError("injected stop while cloning")
+
+        monkeypatch.setattr(run_ingest, "ensure_staging", failing_clone)
+        return
+    real_upsert = run_ingest._upsert_one
+    seen: list[str] = []
+
+    def failing_second(parsed, *args, **kwargs):
+        seen.append(parsed.doc_id)
+        if len(seen) == 2:
+            raise RuntimeError("injected stop at the second document")
+        return real_upsert(parsed, *args, **kwargs)
+
+    monkeypatch.setattr(run_ingest, "_upsert_one", failing_second)
+    del publish
+
+
+@pytest.mark.parametrize("at", ["clone", "document"])
+def test_a_resumed_reuse_build_keeps_taking_vectors_and_counts_each_document_once(
+        tmp_path, monkeypatch, capsys, at):
+    """A build stopped while its staging was cloned, or after its first document, resumes:
+    the rerun takes the same vectors, embeds only what is left, and its receipt counts every
+    document once, as an uninterrupted build's would."""
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import read_publish_state
+
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    real_upsert = run_ingest._upsert_one
+    _interrupt(monkeypatch, at=at)
+    _use_embedder(monkeypatch)
+    with pytest.raises(RuntimeError, match="injected stop") if at == "clone" else _no_raise():
+        assert _run_main(monkeypatch, corpus, progress, "--reingest") != 0
+    assert fake.aliases[ALIAS] == gen_a
+    staging = read_publish_state(progress, ALIAS)["staging"]
+    done_first = _marked_docs(fake, staging) if staging in fake.collections else set()
+    assert len(done_first) == (0 if at == "clone" else 1)
+    monkeypatch.setattr(run_ingest, "_upsert_one", real_upsert)
+    second = _use_embedder(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    built = fake.aliases[ALIAS]
+    hits, misses = _expected_take(fake, gen_a)
+    assert _dense_reuse_lines(capsys)[0]["result"] == "reuse"
+    assert _receipt(fake, built)["dense_reuse"]["reused"] == len(hits)
+    assert _receipt(fake, built)["dense_reuse"]["embedded"] == len(misses)
+    left = {str(p.id) for p in fake.collections[built] if p.payload["doc_id"] not in done_first}
+    assert len(second.sent) == 200 + len(misses & left)
+    live_dense = {str(p.id): p.vector["dense"] for p in fake.collections[gen_a]}
+    assert all(p.vector["dense"] == live_dense[str(p.id)] for p in fake.collections[built] if str(p.id) in hits)
+
+
+class _no_raise:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+@pytest.mark.parametrize("trigger", ["written", "guard", "key"])
+def test_a_revoked_reuse_build_drops_its_markers_and_embeds_every_document(tmp_path, monkeypatch, capsys, trigger):
+    """A reused vector that reads back differently from the staging ends the attempt and
+    revokes the build's reuse; so do a guard failure and the key turned off at a later
+    attempt. The next attempt drops every marker the build wrote and embeds every chunk;
+    the published generation equals a fresh build's and records no reuse."""
+    from rosetta.ingest import dense_reuse, run_ingest
+    from rosetta.ingest.publish import read_publish_state
+
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path / "reuse", monkeypatch)
+    fresh_fake, fresh_progress = _arms(tmp_path, monkeypatch, fake, progress)
+    _use_store(monkeypatch, fresh_fake)
+    _use_embedder(monkeypatch)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
+    assert _run_main(monkeypatch, corpus, fresh_progress, "--reingest") == 0
+    _use_store(monkeypatch, fake)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    if trigger == "written":
+        real_upsert = fake.upsert
+
+        def perturbing(name, **kwargs):
+            if fake._physical(name) != gen_a and not name.endswith("__completions"):
+                for p in kwargs["points"]:
+                    if isinstance(p.vector, dict) and isinstance(p.vector.get("dense"), list):
+                        p.vector["dense"] = [p.vector["dense"][0] + 0.5, *p.vector["dense"][1:]]
+            return real_upsert(name, **kwargs)
+
+        monkeypatch.setattr(fake, "upsert", perturbing)
+        with pytest.raises(dense_reuse.Revoked):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+        monkeypatch.setattr(fake, "upsert", real_upsert)
+    else:
+        real_upsert = run_ingest._upsert_one
+        _interrupt(monkeypatch, at="document")
+        assert _run_main(monkeypatch, corpus, progress, "--reingest") != 0
+        monkeypatch.setattr(run_ingest, "_upsert_one", real_upsert)
+    state = read_publish_state(progress, ALIAS)
+    assert state["dense_reuse"] == ("revoking" if trigger == "written" else "on")
+    staging = state["staging"]
+    assert len(_marked_docs(fake, staging)) == (0 if trigger == "written" else 1)
+    if trigger == "key":
+        monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
+    embedder = _use_embedder(monkeypatch, guard=_CountingEmbedder(drift=0.08) if trigger == "guard" else None)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    lines = _dense_reuse_lines(capsys)
+    kinds = [line["action"] for line in lines]
+    assert kinds[-1] == "dense_reuse_markers_dropped" or "dense_reuse_markers_dropped" in kinds
+    if trigger != "written":
+        assert {"action": "dense_reuse_revoked", "staging": staging,
+                "reason": {"guard": "guard_failed", "key": "key"}[trigger]} in lines
+    hits, misses = _expected_take(fake, gen_a)
+    assert len(embedder.sent) == len(hits) + len(misses)
+    assert _generation_content(fake) == _generation_content(fresh_fake)
+    assert "dense_reuse" not in _receipt(fake, fake.aliases[ALIAS])
+
+
+def test_a_held_reuse_candidate_switches_as_built_whatever_the_key(tmp_path, monkeypatch, capsys):
+    """A sealed candidate is immutable: held after a reuse build, it switches with the key
+    turned off, keeps its record and is never revoked or embedded again."""
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
+    _use_embedder(monkeypatch)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == gen_a
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    embedder = _use_embedder(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] != gen_a and embedder.sent == []
+    assert _dense_reuse_lines(capsys) == []
+    assert _receipt(fake, fake.aliases[ALIAS])["dense_reuse"]["reused"] > 0
+

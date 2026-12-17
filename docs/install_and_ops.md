@@ -2508,6 +2508,18 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   log; the pipeline prints `HELD before the switch` and deploys nothing). The
   alias, A's generation and A's answers are untouched, for as long as you like;
   rerunning it embeds nothing.
+- **Fewer embeddings (optional, off by default).** With `INGEST_DENSE_REUSE=reuse` in
+  airgap.env for the build, a chunk whose dense input string is unchanged keeps A's stored
+  dense vector and only the rest are embedded; sparse vectors are always recomputed. The
+  Job's first `action: dense_reuse` line says whether this run reuses (`result: reuse`) or
+  embeds everything (`result: fresh` with its `reason`), and `action: dense_reuse_done`
+  gives the counts, which B's publication receipt keeps (`generations.sh list --format json`
+  shows them as `dense_reuse`). The conditions, reasons and residual risk are in
+  [dense reuse](ingest.md#dense-reuse) and
+  [ADR-0023](adr/0023-dense-reuse-across-rules-change.md). To go back, set the key to
+  `fresh`: a build in progress then embeds every document at its next run; a published
+  generation built with reuse is replaced by another `INGEST_REINGEST=true` build with
+  `fresh`, or by the rollback to A's retained generation below.
 - **Change nothing under the corpus between the steps.** The build records the
   corpus it was built from; a changed corpus is refused by the short step
   ("publish state records staging … for different inputs") with the alias

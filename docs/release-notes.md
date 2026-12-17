@@ -1512,4 +1512,22 @@ source's allowlist decide every call as before ([deploy](deploy.md#earlier-reads
 as proposed). The tool qualification gains three follow-up rows; two gate a run only with the
 key on, and the third is always reported ([eval](eval.md#tool-research-qualification)).
 
+## 2026-12-17 Dense reuse can keep stored vectors across a rules change (off)
+
+The site tunable `INGEST_DENSE_REUSE` of the ingest Job takes a third value, `reuse`
+([ingest](ingest.md#dense-reuse), [ADR-0023](adr/0023-dense-reuse-across-rules-change.md),
+proposed). With it, a `--reingest` build across an extraction-rules change takes the live
+generation's stored dense vector for each chunk whose point id and dense input digest match,
+embeds only the rest and recomputes every sparse vector, when live's declared embedder and
+settings equal the build's and the embedding endpoint reproduces a sample of 200 stored
+inputs; otherwise the whole run embeds, with one logged reason. A generation built with it
+records a `dense_reuse` object (source, counts, guard figures) in its publication receipt,
+and `generations.sh list --format json` shows it. The default stays `fresh`: nothing changes
+for a site that does not set the key. `report` no longer holds every fresh vector of a
+document until it ends, only the figures. Before this release the ingest pod refused
+`reuse` at start-up; that refusal is gone. No vector, point id, chunk key, `chunk_type`,
+manifest field or rules version changes.
+
+Nothing is removed from the extension surface.
+
 Nothing is removed from the extension surface.

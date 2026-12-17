@@ -29,7 +29,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager, nullcontext, suppress
@@ -43,6 +43,7 @@ from opentelemetry.trace import Status, StatusCode
 from qdrant_client.http.exceptions import UnexpectedResponse
 
 from rosetta.config import Settings, load_settings, qdrant_pool_limits
+from rosetta.ingest import dense_reuse
 from rosetta.ingest.bounds import require_document_within, require_embed_inputs_within
 from rosetta.ingest.build import (
     BuildBinding,
@@ -64,8 +65,10 @@ from rosetta.ingest.completion import (
     acquire_publish_lock,
     acquire_run_lock,
     carry_marker,
+    completion_collection_for,
     completion_collection_name,
     completion_point_id,
+    delete_bound_completions,
     delete_carried_completions,
     delete_completion,
     delete_revision_completions,
@@ -101,8 +104,9 @@ from rosetta.ingest.corpus_scan import (
     text_suffixes,
     unreadable_paths,
 )
+from rosetta.ingest.dense_reuse import DocReuse, start_report
 from rosetta.ingest.dense_reuse import Report as DenseReuseReport
-from rosetta.ingest.dense_reuse import start_report
+from rosetta.ingest.dense_reuse import Reuse as DenseReuse
 from rosetta.ingest.embed import build_embedder, embed_batch
 from rosetta.ingest.embed_text import chunk_embed_text
 from rosetta.ingest.ibm_pdf import (
@@ -146,6 +150,7 @@ from rosetta.ingest.publish import (
     commit_retired_inventory,
     corpus_fingerprint,
     delete_publication_metadata,
+    dense_reuse_counts_path,
     ensure_staging,
     forced_record_names,
     forced_request_published,
@@ -153,6 +158,7 @@ from rosetta.ingest.publish import (
     plan_approved_removals,
     read_build_binding,
     read_forced_record,
+    read_publication_record,
     read_publish_state,
     resolve_publish_staging,
     verify_all_complete,
@@ -194,7 +200,7 @@ from rosetta.ingest.representation import (
 from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.ingest.text_doc import TextDocument, read_header, read_text_document
 from rosetta.ingest.walk import detect_vendor, infer_from_path, is_text_document
-from rosetta.logs import configure_logging
+from rosetta.logs import configure_logging, error_type
 from rosetta.ports import QdrantPoints, QdrantReader, SparseVector
 from rosetta.regexes import DOCNO_RE, FRONT_MATTER_RE, SKIP_ALWAYS_RE
 from rosetta.tracing import setup_tracing, shutdown_tracing, start_as_current_span, start_span
@@ -293,9 +299,10 @@ class _WorkersDieWithRun:
 
 
 class ParseTask(NamedTuple):
-    """One parse-worker job (picklable across the spawn pool; a tuple, so
-    positional unpacking in _parse_one is unchanged). `cache_path` is the
-    contextual sidecar, None when contextual ingest is off."""
+    """One parse-worker job (picklable across the spawn pool; a tuple). `cache_path` is the
+    contextual sidecar, None when contextual ingest is off. `reuse_from` is the live
+    generation's physical name when this attempt takes stored dense vectors
+    (docs/ingest.md#dense-reuse), pinned by the parent; a worker never resolves the alias."""
 
     path: str
     vendor: str | None
@@ -305,6 +312,7 @@ class ParseTask(NamedTuple):
     sha256: str
     embed: bool
     cache_path: str | None
+    reuse_from: str | None = None
 
 
 @dataclass(frozen=True)
@@ -650,21 +658,25 @@ def _make_parse_tmp(base: str) -> str:
     return tempfile.mkdtemp(prefix="rosetta-parse-", dir=base)
 
 
-def _parse_one(
-    args: ParseTask,
-) -> tuple[
-    InventoryRecord, ParsedDoc, list[Chunk], list[tuple[list[float], SparseVector]], dict[str, str]
-]:
+def _parse_one(args: ParseTask) -> tuple[Any, ...]:
     """Stage 1 (parse worker): parse, chunk, and embed. Embedding lives in
     the worker because hash embed is Python/GIL-bound — in a thread pool it
     would serialize; in a process pool it scales with the parse pool.
     Dry runs embed nothing (the --dry-run contract: parse + chunk only).
-    The trailing contexts dict maps chunk_id -> situating prefix for the doc
-    (empty when contextual ingest is off or on any error path); the parent
-    merges it into the sidecar cache and the upsert payload."""
+    Returns (record, parsed, chunks, vectors, contexts). The contexts dict maps
+    chunk_id -> situating prefix for the doc (empty when contextual ingest is off
+    or on any error path); the parent merges it into the sidecar cache and the
+    upsert payload. A task with `reuse_from` set returns a sixth item, the
+    document's DocReuse: before embedding, every chunk is looked up in that live
+    generation by point id and input digest, the hits' stored dense vectors are
+    taken and only the misses' dense strings are sent; a failed lookup embeds
+    the whole document (docs/ingest.md#dense-reuse)."""
     import pymupdf
 
-    path_str, vendor, product, version, corpus_root, sha, embed, cache_path = args
+    path_str, vendor, product, version, corpus_root, sha, embed, cache_path = args[:8]
+    # A plain 8-tuple (callers before dense reuse) carries no reuse source.
+    reuse_from = args[8] if len(args) > 8 else None
+    reuse = DocReuse(frozenset()) if reuse_from is not None else None
     started = time.monotonic()
     parsed: ParsedDoc | None = None
     tmp_dir: str | None = None  # per-call private dir (0700), removed in `finally`
@@ -772,6 +784,15 @@ def _parse_one(
                     cache=cache,
                     max_chars=settings.context_max_chars,
                 )
+            taken: dict[str, list[float]] = {}
+            if reuse_from is not None:
+                try:
+                    taken = dense_reuse.take(_get_qdrant(settings), reuse_from, chunks, parsed.product,
+                                             parsed.version, parsed.title, contexts or None)
+                except Exception as exc:  # noqa: BLE001 - this document embeds every chunk instead
+                    reuse = DocReuse(frozenset(), error_type(exc))
+                else:
+                    reuse = DocReuse(frozenset(taken))
             for i in range(0, len(chunks), batch):
                 vectors.extend(
                     embed_batch(
@@ -781,8 +802,11 @@ def _parse_one(
                         parsed.title,
                         embedder,
                         contexts or None,
+                        # Passed only when reusing: the fresh call is the one before dense reuse.
+                        **({"reused": taken} if reuse_from is not None else {}),
                     )
                 )
+            taken.clear()
         record = InventoryRecord(
             path=path_str,
             sha256=sha,
@@ -800,6 +824,8 @@ def _parse_one(
             # re-reading the corpus. Additive — older readers ignore it.
             source_rev=source_rev,
         )
+        if reuse is not None:
+            return record, parsed, chunks, vectors, contexts, reuse
         return record, parsed, chunks, vectors, contexts
     except Exception as exc:  # noqa: BLE001 — isolate worker crash from main pool
         record = InventoryRecord(
@@ -828,6 +854,8 @@ def _parse_one(
                 page_count=0,
             )
         )
+        if reuse_from is not None:
+            return record, dummy_parsed, [], [], {}, DocReuse(frozenset())
         return record, dummy_parsed, [], [], {}
     finally:
         if tmp_dir is not None:
@@ -1033,6 +1061,8 @@ def _upsert_one(
     lineage_revs: frozenset[str] = frozenset(),
     ancestor: str | None = None,
     dense_report: DenseReuseReport | None = None,
+    reused_from: str | None = None,
+    reused: frozenset[str] = frozenset(),
 ) -> tuple[str, float]:
     """Stage 2 (upsert stream): verified-completion skip, invalidate-on-change,
     batched upsert, verify-before-mark. Vectors arrive precomputed from the
@@ -1054,6 +1084,10 @@ def _upsert_one(
     markers certify the committed siblings the clone carries (issue #1004).
     dense_report (INGEST_DENSE_REUSE=report) looks the written document's chunks up in live
     after its completion; it only observes (dense_reuse.Report).
+    `reused` are the point ids whose dense vectors the parse worker took from the live
+    generation `reused_from` (INGEST_DENSE_REUSE=reuse): after the verification and before the
+    marker, up to eight of them are read back from this staging and from live, and any
+    difference withholds the marker and raises dense_reuse.Revoked (docs/ingest.md#dense-reuse).
     """
     started = time.perf_counter()
     client = _get_qdrant(settings)
@@ -1126,6 +1160,13 @@ def _upsert_one(
             raise RuntimeError(
                 f"post-upsert verification failed for {parsed.doc_id}: "
                 f"expected {expected} chunks — completion withheld, retry recovers."
+            )
+        if reused and reused_from is not None and not dense_reuse.written_matches(
+            client, settings.qdrant_collection, reused_from, reused, seed=revision
+        ):
+            raise dense_reuse.Revoked(
+                "a reused dense vector did not read back from the staging as live holds it: "
+                "completion withheld and dense reuse revoked; rerun to embed every document."
             )
         write_completion(
             client,
@@ -1782,11 +1823,14 @@ def _execute(
     cache_path: Path | None,
     ancestor: str | None = None,
     dense_report: DenseReuseReport | None = None,
+    reuse: DenseReuse | None = None,
 ) -> None:
     """Execution (issue #583 S4): the parse process pool and the upsert
     threads under one combined in-flight window. The parent alone appends
     inventory records and updates `stats`; one bad document never stops
-    the run."""
+    the run, except a reused vector that did not read back (`reuse`,
+    docs/ingest.md#dense-reuse): the build's reuse is revoked and the run
+    ends with that error."""
     ctx = mp.get_context("spawn")
     # Combined in-flight budget: parse_pending + upsert_pending is capped
     # at window so slow upserts never let the parent hold unbounded
@@ -1909,7 +1953,9 @@ def _execute(
                     if alone:
                         isolated = None
                     try:
-                        record, parsed, chunks, vectors, contexts = future.result()
+                        result = future.result()
+                        record, parsed, chunks, vectors, contexts = result[:5]
+                        doc_reuse: DocReuse | None = result[5] if len(result) > 5 else None
                         consecutive_crashes = 0  # a returned parse proves workers run
                     except BrokenProcessPool:
                         pool_broken = True
@@ -2006,6 +2052,8 @@ def _execute(
                         continue
 
                     assert upsert_pool is not None
+                    if reuse is not None and chunks and (doc_reuse is not None or not reuse.takes):
+                        reuse.observe(parsed, walked_source_rev(parsed), chunks, doc_reuse or DocReuse(frozenset()))
                     if contexts:
                         # Cache-first: preserve the expensive LLM work even
                         # if the upsert below fails. Non-empty contexts
@@ -2053,6 +2101,8 @@ def _execute(
                             lineage_revs=lineage_by_path.get(path_str, frozenset()),
                             ancestor=ancestor,
                             dense_report=dense_report,
+                            reused_from=reuse.live if reuse is not None and reuse.takes else None,
+                            reused=doc_reuse.reused if doc_reuse is not None else frozenset(),
                         )
                     ] = (record, *binding)
                     refill_parse()
@@ -2060,9 +2110,12 @@ def _execute(
                     record, generation_id, ids_digest, content_digest = upsert_pending.pop(
                         future
                     )
+                    revoked: dense_reuse.Revoked | None = None
                     try:
                         status, seconds = future.result()
                     except Exception as exc:  # noqa: BLE001 — one bad PDF must not kill the run
+                        if isinstance(exc, dense_reuse.Revoked):
+                            revoked = exc
                         stats.files_failed += 1
                         record.status = "error"
                         record.error = str(exc)[:500]
@@ -2108,6 +2161,9 @@ def _execute(
                     if record.status == "upserted":
                         stats.chunks_upserted += record.chunks
                     append_record(progress, record)
+                    if revoked is not None and reuse is not None:
+                        reuse.revoke("written_differs")
+                        raise revoked
                     refill_parse()
 
 
@@ -2127,11 +2183,14 @@ def _run_impl(
     staging: _StagingBuild | None = None,
     *,
     verified_out: dict[str, Any] | None = None,
+    reuse: DenseReuse | None = None,
 ) -> int:
     """One build: the publisher's staging generation (`settings` already
     name the staging physical), or a dry run (`staging` None), which writes
     nothing. A real run without a staging build is refused, so no caller can
-    write into the serving collection (in-place ingest was retired, #360)."""
+    write into the serving collection (in-place ingest was retired, #360).
+    `reuse` (the publisher's, docs/ingest.md#dense-reuse) sends every parse
+    task to take stored dense vectors from that live generation."""
     workers = resolve_workers(workers, settings)
     rules_v = extraction_rules_version()
     src_labels = source_labels(vendor, product, version)
@@ -2185,6 +2244,8 @@ def _run_impl(
                 carry_from=carry_from,
             )
             walk_entries, tasks = plan.walk_entries, plan.tasks
+            if reuse is not None and reuse.takes:
+                tasks = [task._replace(reuse_from=reuse.live) for task in tasks]
             lineage_by_path = plan.lineage_by_path
             stats.files_ok += plan.skipped_ok
             _record_unreadable(plan.unreadable, progress, stats)
@@ -2268,9 +2329,12 @@ def _run_impl(
                 cache_path=cache_path,
                 ancestor=staging.live if staging is not None else None,
                 dense_report=dense_report,
+                reuse=reuse,
             )
         if dense_report is not None:
             dense_report.log_done()
+        if reuse is not None:
+            reuse.log_done()
         # Commit the pending migration contract inside the bulk window (it
         # is part of the load) and only when no document failed — the scope
         # proof runs here, before any summary claims success (issue #391 F2).
@@ -2323,6 +2387,77 @@ def _dense_reuse_report(
         client, settings, build_embedder(settings),
         live=staging.live, staging=staging.staging, rules_v=rules_v,
     )
+
+
+def _dense_reuse_attempt(
+    client: Any,
+    settings: Settings,
+    staging_settings: Settings,
+    *,
+    state: dict | None,
+    reuse_state: str | None,
+    decision: dense_reuse.Decision | None,
+    wants_reuse: bool,
+    live: str | None,
+    rules_v: str,
+    record: Callable[[str | None], None],
+    counts_path: Path,
+) -> tuple[str | None, dense_reuse.Decision | None]:
+    """A resumed attempt of an unsealed build, before planning (docs/ingest.md#dense-reuse):
+    a build recorded `on` keeps taking vectors only while this attempt asks for reuse and
+    passes the eligibility check and the guard again; otherwise, and for a recorded
+    `revoking`, every marker bound to the staging is dropped and the record becomes `off`,
+    so every document is embedded. `off` (or absent) never turns back on. A new build was
+    decided before its first record (`decision` given). Returns the state and decision."""
+    staging = staging_settings.qdrant_collection
+    if state is None:
+        return reuse_state, decision
+    if reuse_state == dense_reuse.STATE_ON:
+        if not wants_reuse:
+            reason: str | None = "key" if settings.ingest_dense_reuse != "reuse" else "not_forced"
+        else:
+            decision = dense_reuse.decide(client, staging_settings, build_embedder(staging_settings),
+                                          live=live, staging=staging, rules_v=rules_v)
+            dense_reuse.log_start(decision, live=live)
+            reason = decision.reason
+        if reason is None:
+            return reuse_state, decision
+        record(dense_reuse.STATE_REVOKING)
+        dense_reuse.log_revoked(staging, reason)
+        reuse_state = dense_reuse.STATE_REVOKING
+    if reuse_state == dense_reuse.STATE_REVOKING:
+        dropped = delete_bound_completions(client, staging_settings)
+        counts_path.unlink(missing_ok=True)
+        record(dense_reuse.STATE_OFF)
+        log.info(json.dumps({"action": "dense_reuse_markers_dropped", "staging": staging, "markers": dropped}))
+        return dense_reuse.STATE_OFF, None
+    if wants_reuse:
+        dense_reuse.log_start(dense_reuse.Decision("recorded_off"), live=live)
+    return reuse_state, None
+
+
+def _dense_reuse_receipt(
+    client: Any,
+    *,
+    live: str | None,
+    reuse_state: str | None,
+    forced: bool,
+    decision: dense_reuse.Decision | None,
+    totals: tuple[int, int, int],
+) -> dict | None:
+    """The receipt's `dense_reuse` object (docs/ingest.md#dense-reuse): this build's when it
+    took stored vectors; live's, copied, for an unforced build cloned from it (its carried
+    points keep their vectors); None for every other build, a forced full embed included."""
+    if live is None:
+        return None
+    live_receipt = read_publication_record(client, completion_collection_for(live))
+    if reuse_state == dense_reuse.STATE_ON:
+        return dense_reuse.receipt_object(live=live, live_receipt=live_receipt, totals=totals,
+                                          guard=decision.guard if decision is not None else None)
+    if forced:
+        return None
+    inherited = (live_receipt or {}).get("dense_reuse")
+    return inherited if isinstance(inherited, dict) else None
 
 
 def _carry_contract_gate(
@@ -3062,18 +3197,36 @@ def _build_and_cut_over(
     # retry is treated as forced for carry; a sidecar without the field
     # (older release) reads as forced.
     forced = force_reingest or (state is not None and state.get("forced", True) is not False)
-    write_publish_state(
-        progress,
-        alias,
-        staging,
-        gen_fp,
-        corp_fp,
-        retire_plan=retire_plan,
-        retire_docs=tuple(retire_docs or ()),
-        build_id=build_id,
-        previous=state["previous"] if state is not None else live,
-        forced=forced,
-    )
+    # Dense reuse (docs/ingest.md#dense-reuse, ADR-0023): a new build decides before its first
+    # record, so a kill during the clone below keeps the verdict; a recorded build keeps its own.
+    reuse_state: str | None = state.get("dense_reuse") if state is not None else None
+    wants_reuse = force_reingest and settings.ingest_dense_reuse == "reuse"
+    decision: dense_reuse.Decision | None = None
+    counts_path = dense_reuse_counts_path(progress, alias)
+    if state is None:
+        counts_path.unlink(missing_ok=True)  # a new build counts only its own documents
+        if not sealed and wants_reuse:
+            decision = dense_reuse.decide(client, staging_settings, build_embedder(staging_settings),
+                                          live=live, staging=staging, rules_v=rules_v)
+            dense_reuse.log_start(decision, live=live)
+            reuse_state = dense_reuse.STATE_ON if decision.reuses else dense_reuse.STATE_OFF
+
+    def record(dense_reuse_state: str | None) -> None:
+        write_publish_state(
+            progress,
+            alias,
+            staging,
+            gen_fp,
+            corp_fp,
+            retire_plan=retire_plan,
+            retire_docs=tuple(retire_docs or ()),
+            build_id=build_id,
+            previous=state["previous"] if state is not None else live,
+            forced=forced,
+            dense_reuse=dense_reuse_state,
+        )
+
+    record(reuse_state)
     if resumed:
         log.info(json.dumps({"action": "publish_resume", "alias": alias, "staging": staging}))
     mode = ensure_staging(client, settings, staging_settings, live)
@@ -3088,6 +3241,19 @@ def _build_and_cut_over(
             dropped = delete_carried_completions(client, staging_settings)
             if dropped:
                 log.info(json.dumps({"action": "carry_revoked", "staging": staging, "markers": dropped}))
+        reuse_state, decision = _dense_reuse_attempt(
+            client, settings, staging_settings, state=state, reuse_state=reuse_state, decision=decision,
+            wants_reuse=wants_reuse, live=live, rules_v=rules_v, record=record, counts_path=counts_path,
+        )
+        reuse = None
+        if reuse_state == dense_reuse.STATE_ON:
+            assert live is not None
+            reuse = DenseReuse(live, counts_path=counts_path, build_id=build_id, staging=staging,
+                               on_revoke=lambda: record(dense_reuse.STATE_REVOKING))
+        elif wants_reuse:
+            # Fell back (logged once at the start): nothing taken, the summary line still counts.
+            reuse = DenseReuse(live, counts_path=counts_path, build_id=build_id, staging=staging,
+                               on_revoke=lambda: None, takes=False)
         carry_from = _carry_ancestor(client, staging_settings, live=live, mode=mode, forced=forced)
         log.info(
             json.dumps(
@@ -3123,6 +3289,7 @@ def _build_and_cut_over(
                 carry_from=carry_from,
             ),
             verified_out=verified_state,
+            reuse=reuse,
         )
         if rc != 0:
             return rc
@@ -3244,6 +3411,10 @@ def _build_and_cut_over(
             client, controls, staging_settings,
             gen_fp=gen_fp, corpus_fp=corp_fp, build_id=build_id, logical_alias=alias,
             source_catalog=built,
+            dense_reuse=_dense_reuse_receipt(
+                client, live=live, reuse_state=reuse_state, forced=forced, decision=decision,
+                totals=dense_reuse.build_totals(counts_path, build_id),
+            ),
         )
         # Verify the persisted receipt under the same publish lock without
         # repeating the full-collection vector+payload seal scan (#1298).
@@ -3307,6 +3478,7 @@ def _build_and_cut_over(
     elif clear_forced_record(progress, alias):
         log.info(json.dumps({"action": "forced_record_cleared", "alias": alias}))
     clear_publish_state(progress, alias)
+    counts_path.unlink(missing_ok=True)
     log.info(json.dumps({
         "action": "dense_quantization", "alias": alias, "published": staging,
         "form": dense_quantization_form(client, staging) or "unknown",

@@ -134,19 +134,17 @@ def test_efforts_outside_the_served_set_refuse_startup(monkeypatch, overrides, f
     assert field in message and "maximal-private" not in message
 
 
-def test_dense_reuse_takes_fresh_or_report_and_refuses_reuse_with_a_fixed_text(monkeypatch):
-    """Taking stored vectors is not built yet: INGEST_DENSE_REUSE=reuse refuses start-up with
-    one fixed text, whatever else is set."""
+def test_dense_reuse_takes_fresh_report_or_reuse_and_defaults_to_fresh(monkeypatch):
+    """The key defaults to fresh; any value outside the three refuses start-up."""
     from pydantic import ValidationError
 
     assert Settings(_env_file=None).ingest_dense_reuse == "fresh"
-    monkeypatch.setenv("INGEST_DENSE_REUSE", "report")
-    assert Settings(_env_file=None).ingest_dense_reuse == "report"
-    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
-    with pytest.raises(ValidationError) as caught:
+    for value in ("report", "reuse"):
+        monkeypatch.setenv("INGEST_DENSE_REUSE", value)
+        assert Settings(_env_file=None).ingest_dense_reuse == value
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "on")
+    with pytest.raises(ValidationError):
         Settings(_env_file=None)
-    assert [error["msg"] for error in caught.value.errors()] == [
-        "Value error, INGEST_DENSE_REUSE=reuse is not available in this release: set fresh or report"]
 
 
 @pytest.mark.parametrize(("key", "default", "low", "high"), [
