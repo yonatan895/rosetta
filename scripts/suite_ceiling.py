@@ -20,7 +20,9 @@ Reset after merges, on a clean checkout of the commit to measure, then commit th
 GitHub's first unit shard checks the collection it already recorded and, on a pull
 request, states base against head per area in the job summary (one more collection, of
 the base). GitLab's first test job collects once and prints the head table to its log:
-its clone does not promise the base commit, so the delta is GitHub's alone.
+its clone does not promise the base commit, so the delta is GitHub's alone. The numbers
+are GitHub's collection; the kit image has no dash and collects fewer cases
+(tests/helpers_posix_shells.py), so there the case check is the looser one, bytes exact.
 Standard library only.
 """
 from __future__ import annotations
