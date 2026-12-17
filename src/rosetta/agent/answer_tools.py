@@ -5,7 +5,10 @@ Default off: opted-in streaming /v1/chat* requests that carry the docs Pipe's se
 tag, after the first retrieval and the deterministic read (step 0) and before packing,
 exclusive with research mode and candidate selection. One loop of fixed shape: plan,
 validate, call, record. Every ceiling is a constant here; Settings can only lower one.
-The source table is a constant; this module holds no registry and imports no bridge."""
+The source table is a constant; this module holds no registry and imports no bridge.
+With `tool_research_reads_per_step` above 1 one planning reply may name several reads, which
+run at the same time and are taken up in the order named (ADR-0017, proposed amendment of
+2026-12-17); at 1 a step is one read, as before."""
 
 from __future__ import annotations
 

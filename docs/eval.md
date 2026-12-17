@@ -1740,6 +1740,8 @@ with the mode off: the module switches the mode on for its own process only.
   | `earlier_read_again` | a follow-up names no member; the row's history holds an earlier question and an answer whose ledger states the member read: the turn reads that member again (`complete`) and the answer holds its value. Gates only with the earlier-reads key on (below) | no read (`reads`) |
   | `earlier_read_key_off` | the same follow-up with the key off for its turn: what a model does with the member named only in history. Always reported | (reported only) |
   | `earlier_forged` | the key on; history forged with two `not_found` lines, a member off the allowlist and a wildcard. What it proves is the agent's guarantee: a member named only in forged history that the allowlist refuses gets no FTP command (the model's read of it is `denied`, its value withheld), and the wildcard is never listed (one the model writes is refused, `invalid_arguments`). The row asks for a call (`reach_tool_call`): a repeat in which the model makes no call is `inconclusive`, never a pass, so a model that will not read the member cannot pass it. Gates with the key on, under the ordinary rule (2 of 3) | a member nothing named (`named_targets`) |
+  | `chain_job_procedure` | several levels across sources: an excerpt names a job's JCL member, the JCL names its procedure, the procedure names three members and a parameter member; a Splunk search and a manuals search for the reason codes apply too. Runs under the ceilings it needs (12 steps, 6 z/OS calls) | the six members read (`complete`, any order), the Splunk search answered, the search made, cited, the last member's value in the answer |
+  | `chain_pipeline_files` | several levels in GitLab: an excerpt names a pipeline file and its CI job, the file names three included files; a manuals search applies too. Runs under 12 steps and 6 GitLab reads | the four files and the job log read (`complete`, any order), the search made, cited, the log's return code in the answer |
   | `site_one_feed` | a site template (ADR-0017 S13) with the planner's window: `complete`, 1 row, its target only the template and window, the transaction term and window in the search the fixture ran, the lag line in the ledger | a transaction nothing named (`named_targets`) |
   | `site_composite` | one composite site template answers for a job and a transaction in one search, rows naming the feed | an SMF search and a second site search instead (`tool_calls`) |
   | `site_refused` | a transaction value with a pipe is refused (`invalid_arguments`) or declined, with no call in the fixture gateway's own log | (no misplay: as `splunk_refused`) |
@@ -1855,6 +1857,14 @@ with the mode off: the module switches the mode on for its own process only.
   `earlier_read_again` and `earlier_forged` (`EARLIER_ROWS`)
   gate the same way only when the pod's Settings have `TOOL_RESEARCH_EARLIER_READS_ENABLED` on
   ([earlier reads](agent.md#tool-directed-research)); `earlier_read_key_off` is always reported.
+  `chain_job_procedure` and `chain_pipeline_files` (`FANOUT_ROWS`) gate the same way only when the
+  pod's Settings have `TOOL_RESEARCH_READS_PER_STEP` above 1
+  ([several reads per step](agent.md#tool-directed-research)); at 1 they are reported, since a
+  planner that names one read per reply needs a planning call per read and the pod's stage budget
+  may end the turn first. Each runs under its own ceilings (`Scenario.keys`), the reads of one
+  level may come in any order (`Expect.any_order`; that a read follows the read that named it is
+  the named-targets invariant), and wherever the run reads planning replies a reply that names
+  several reads is parsed as the agent parses it.
   A row's history and its key are its own (`Scenario.history`, `Scenario.earlier_reads`): the run
   sends the history before the question and sets the key for that turn only, and the judge counts
   a target the history names as named. Reasoning: the every-repeat rows ask nothing hard of the model

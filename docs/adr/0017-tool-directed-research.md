@@ -1493,3 +1493,121 @@ that caps rows per kind (rejected for now: the template's own pipeline can do it
 - **Confirmed:** the rejected alternative "showing the model the dataset
   allowlist" stands: enumeration is confined to libraries the operator listed
   whole, and the lists themselves are never shown.
+
+## Proposed amendment: several reads per planning step
+
+- **Status:** proposed 2026-12-17, pending the maintainer. Built behind
+  `TOOL_RESEARCH_READS_PER_STEP` (1 to 8, default 1). At 1 nothing of this
+  section applies: prompts, requests, responses, the ledger, logs and spans
+  are byte for byte as before. The new prompt bytes of F2 are sent only above
+  1 and are the maintainer's to approve.
+- **Why:** a question several reads deep, or across z/OS, Splunk, GitLab and
+  the manuals, costs one planning call per read today, and the planning calls
+  are the larger part of such a turn's time. Reads whose targets are already
+  named do not depend on each other and can be asked for, and made, together.
+
+### Sentences this amendment changes
+
+It changes these and no other, and only with the key above 1:
+
+- Terms, "**Step:** one planning call and the one action it returns" reads:
+  one planning call and the action it returns, which is `done`, one tool
+  call, or up to the key's number of tool calls named together.
+- D1, "One action per step, one call in flight, no parallel calls, no
+  retries" reads: one planning reply per step; the calls it names are in
+  flight together, each inside its source's limit (F4); no retries.
+- D2, "a turn's calls are made one at a time" (the GitLab gateway paragraph)
+  holds at 1. Above it the agent's own limit of reads in flight per source
+  (F4) is what keeps its calls under the gateways' limits for it.
+- "Why this is not an orchestration framework", "no parallel calls" reads: no
+  parallel planning and no background work. One planning call at a time; tasks
+  are started in one place only, for the reads one validated reply names, and
+  the step waits for every one of them. "One module and one loop of fixed
+  shape (plan, validate, call, record)" stands, and so does every other limit
+  of that list.
+
+### Decisions (proposed)
+
+- **F1. The reply form.** Beside `{"done": true}` and
+  `{"tool": "<name>", "args": {...}}` the planner may reply
+  `{"reads": [{"tool": "<name>", "args": {...}}, ...]}` with 1 to N entries,
+  N the key's value. Strict as before: an empty list, more than N entries, any
+  other key, a repeated key, a wrapper or prose is `malformed_reply`; nothing
+  is repaired or cut to fit.
+- **F2. The planning prompt.** The planning system prompt gains one inserted
+  clause after "to make exactly one read with one listed tool and that tool's
+  arguments": `, or {"reads": [{"tool": "<tool name>", "args": {...}}, ...]}
+  to make up to N reads at the same time, each with one listed tool and that
+  tool's arguments. Use it only for independent reads whose exact targets are
+  already named; a read that depends on another read's result waits for the
+  next step`. No other prompt changes; the user prompt, the tool descriptions
+  and the ledger lines are the same at every value.
+- **F3. Each read is checked alone, in the order named:** its arguments (D3),
+  then for a search the query screens, also against the searches named before
+  it in the same reply, or for a source read the repeat check, also against
+  the reads named before it; then every ceiling of D2, counting the reads
+  admitted before it. A refused read makes no call and has its fixed reason.
+  It stops neither the other reads nor the loop while at least one read of the
+  reply was made; a reply whose reads are all refused ends the loop under the
+  first one's reason, as a refused action does today.
+- **F4. Reads in flight.** The admitted reads of one step run at the same
+  time. Each first takes a slot of its source: `TOOL_RESEARCH_ZOS_IN_FLIGHT`,
+  `TOOL_RESEARCH_SPLUNK_IN_FLIGHT`, `TOOL_RESEARCH_GITLAB_IN_FLIGHT`,
+  `TOOL_RESEARCH_SEARCHES_IN_FLIGHT` (each 1 to 8, default 2). The limit is
+  the agent process's, shared by all its turns and read at start, because what
+  it protects is counted per caller, not per turn: a z/OS read is one FTP
+  session of the bridge's one user (the bridge opens one logon at a time and
+  holds no session limit of its own, the site's FTP server does); the Splunk
+  gateway holds the agent to 3 searches in flight and the GitLab gateway to 4
+  calls in flight, for all its users together (ADR-0015 D10, ADR-0014 D4 as
+  amended), and a call over either is an `unavailable` observation that
+  counts and is not retried; a manuals search is an embedding and a Qdrant
+  query on services every user shares. Step 0 and the ordinary read are not
+  counted. With several agent pods the bound is each pod's.
+- **F5. Order.** Whatever order the reads end in, observations, searches, the
+  hits that fill the packed room, the ledger, the next planning prompt and the
+  answer prompt take the order named. A search named after one that filled the
+  room adds nothing and is stated so; it is the cap, not a search that found
+  nothing new.
+- **F6. Time.** Each read keeps its own bound (its source's timeout, or less
+  when the answer reserve comes first). A read that has started is not
+  abandoned by the stage budget; the answer reserve cuts its wait and it is
+  recorded `unavailable`. A read still waiting for a slot when the stage's
+  time is spent is never made and the stage ends as `stage_budget`. A client
+  disconnect cancels every read of the step and waits for each to end; a
+  search that fails fails the turn as before, after the reads beside it are
+  cancelled.
+- **F7. What is recorded.** One audit line, one `tool.call` span and one
+  entry of the turn's call record per read, with its own duration; the lines
+  of one step carry the same step number. The step span carries the number of
+  reads made and refused and the refusal reasons; the turn's record and the
+  response summary count refused reads (`refused`, `refused_reads`, present
+  only when there is one). The progress stream states one step for the reads
+  of one reply. All closed words and counts.
+- **F8. Ceilings.** Every constant of D2 stands. A reply's reads count one
+  each against the source ceilings and the total; a step is still one planning
+  call against the step ceiling.
+
+### Guarantees
+
+- G4 (the loop ends): unchanged bounds; a reply adds at most N reads and each
+  is counted before it is made.
+- G5 (source text reaches only the model and the chat): the added span
+  attributes, record fields and summary field are counts and closed reasons.
+- G6 (the user sees every call): every call made is a ledger line, in the
+  order named. A read the agent refused before any call is not a call; today a
+  refusal ends the loop and the ledger says why. Above 1 a refused read beside
+  reads that ran is counted in the summary, the spans and the record but has
+  no line in the ledger or in the next planning prompt, since either would be
+  new text for the user and the model. **Open for the maintainer:** whether
+  such a read gets a fixed ledger line.
+- G8 (the mode cannot starve a shared quota): the per-source ceilings bound a
+  turn as before; F4 bounds the pod's reads in flight below the gateways'
+  limits for the agent at the defaults.
+
+### Not part of this amendment
+
+Recovering from a refused action instead of ending the loop, retries, and any
+change of a D2 constant or default. The qualification gains two rows of
+several levels that gate a run only above one read per step
+([eval](../eval.md#tool-research-qualification)).

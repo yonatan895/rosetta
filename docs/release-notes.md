@@ -1549,3 +1549,29 @@ sees none. The tool qualification's records and the answer evaluation's rows and
 the split ([eval](eval.md#tool-research-qualification)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-17 Several reads per tool-research planning step, off by default
+
+`TOOL_RESEARCH_READS_PER_STEP` (1 to 8, default 1), a new measured site tunable of the agent, and
+four operational ones for the reads one agent pod has in flight per source:
+`TOOL_RESEARCH_ZOS_IN_FLIGHT`, `TOOL_RESEARCH_SPLUNK_IN_FLIGHT`, `TOOL_RESEARCH_GITLAB_IN_FLIGHT`
+and `TOOL_RESEARCH_SEARCHES_IN_FLIGHT` (each 1 to 8, default 2). Unset, nothing renders and every
+prompt, call, ledger and log line is as before. With the first key above 1 the tool-research
+planner may name up to that many reads in one reply (a z/OS member, a Splunk search, a GitLab
+file and a manuals search together, for example); the agent checks each alone, runs them at the
+same time inside the in-flight limits, and states them in the order named. A question several
+reads deep then takes one planning call per level instead of one per read. Every ceiling is
+unchanged, and a read the agent refuses beside reads that ran no longer ends the turn's
+investigation: it is counted (`refused_reads` in the response summary, `refused` in the
+`turn_calls` line). The planning prompt gains one clause above 1 only; it is proposed text,
+pending the maintainer.
+
+Turn it on by setting `TOOL_RESEARCH_READS_PER_STEP` (3 is a reasonable first value) in
+`airgap.env` and re-running `airgap:deploy`, after a qualification run with the key set. Check it
+in the `turn_calls` line of a question that needs several members: several tool entries share one
+`step`. Turn it off by removing the line and deploying again ([deploy](deploy.md#reads-per-step),
+ADR-0017 as proposed). The z/OS bridge client now builds its HTTP client once when calls arrive
+together. The tool qualification gains two rows of several levels; they gate a run only with the
+key above 1 and are otherwise reported ([eval](eval.md#tool-research-qualification)).
+
+Nothing is removed from the extension surface.

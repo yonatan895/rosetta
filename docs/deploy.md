@@ -3344,7 +3344,8 @@ release value or script output changes, whatever the keys below hold.
   fit only if each takes under 3.3 s, and one read may wait its 30 s timeout
   ([rounds that fit](agent.md#rounds-that-fit), arithmetic only). The gateway, not the key, protects GitLab: the
   agent is one caller there, held to 4 calls in flight and 120 a minute for all its users
-  together, and a turn reads one file or log at a time. A read over either limit is the
+  together, and a turn reads one file or log at a time (with [several reads per step](#reads-per-step)
+  on, a pod reads at most `TOOL_RESEARCH_GITLAB_IN_FLIGHT` at a time). A read over either limit is the
   `unavailable` observation `busy` or `rate_limited`, counted and not retried, so at six
   reads a turn about 20 turns a minute read before reads come back unavailable. The
   gateway-wide caps count both callers: size them for both. More observations need more of the
@@ -3570,6 +3571,37 @@ planning step. Before
 switching it on, run the [qualification](eval.md#tool-research-qualification) with the key set
 in the agent's environment: its follow-up rows then gate the run. Going back: remove the lines
 and re-run `airgap:deploy`.
+
+<a id="reads-per-step"></a>
+**Several reads per tool-research planning step.** Off by default
+([ADR-0017](adr/0017-tool-directed-research.md#proposed-amendment-several-reads-per-planning-step),
+proposed, pending the maintainer). Five optional `airgap.env` keys, [site tunables](#site-tunables)
+of the agent. Unset renders no variable: manifests, release values, the output of validate and
+deploy, every prompt and every call are unchanged.
+
+- `TOOL_RESEARCH_READS_PER_STEP` (1 to 8, default 1). Above 1 the planning prompt offers a second
+  reply form that names up to that many reads, and the reads of one step run at the same time.
+  A question several reads deep then needs a planning call per level instead of one per read.
+  Every ceiling stands: `TOOL_RESEARCH_MAX_STEPS` and the per-source call ceilings bound a turn
+  as before, and each read of a step counts.
+- `TOOL_RESEARCH_ZOS_IN_FLIGHT`, `TOOL_RESEARCH_SPLUNK_IN_FLIGHT`,
+  `TOOL_RESEARCH_GITLAB_IN_FLIGHT`, `TOOL_RESEARCH_SEARCHES_IN_FLIGHT` (each 1 to 8, default 2):
+  the reads of tool-research steps one agent pod has in flight per source, for all its users
+  together; a read over the limit waits its turn inside the stage budget. They are read at start
+  and used only with the first key above 1. What the defaults rest on: a z/OS read is one FTP
+  session of the bridge's user, so keep that key under the site FTP server's sessions for one
+  user; the Splunk gateway holds the agent to 3 searches in flight and the GitLab gateway to 4
+  calls, and a call over a gateway's limit comes back as a `busy` observation that counts and is
+  not retried, so keep each key under its gateway's limit divided by the agent pods.
+
+Turn it on: set `TOOL_RESEARCH_READS_PER_STEP=3` (or another value) and re-run `airgap:deploy`.
+Before that, run the [qualification](eval.md#tool-research-qualification) with the key set in the
+agent's environment: its rows of several levels then gate the run and its valid-action rate
+counts the new reply form. Check it: ask a tool-research question that needs several members; the
+answer's ledger lists the reads in the order the planner named them, the turn's `turn_calls` log
+line shows several tool entries with the same `step`, and its planning entries are fewer than its
+reads ([turn record](agent.md#turn-record)). Turn it off: remove the line and re-run
+`airgap:deploy`; the in-flight keys then do nothing.
 
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the
