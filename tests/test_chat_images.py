@@ -780,3 +780,39 @@ def test_read_images_shares_one_stage_timeout_budget_and_keeps_completed_reads()
         assert turn2.timed_out and turn2.failed and turn2.error == "TimeoutError"
 
     asyncio.run(run())
+
+
+
+class _CutOnceGateway(_Gateway):
+    """The first answer call ends on the length limit with no text; later ones answer."""
+
+    def handler(self, request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        if body["messages"][0]["content"] != img.IMAGE_READ_SYSTEM_PROMPT and not self.answers():
+            self.bodies.append(body)
+            frames = [{"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}]
+            if body.get("stream"):
+                sse = "".join(f"data: {json.dumps(f)}\n\n" for f in frames) + "data: [DONE]\n\n"
+                return httpx2.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+            return httpx2.Response(200, json={"choices": [
+                {"message": {"content": ""}, "finish_reason": "length"}]})
+        return super().handler(request)
+
+
+def test_a_length_retry_sends_the_cap_its_first_call_sent_on_image_and_text_turns(
+        gateway_client, monkeypatch):
+    """With the output ceiling set, the retry of an answer cut before any text was shown carries
+    the first call's cap: today's on an image turn, the raised one on a text turn
+    (docs/agent.md#length-recovery, #answer-output-ceiling)."""
+    turns = {"image": _parts("what do I do?", _url(_png(64, 32, seed=11))), "text": "IEA500I?"}
+    for kind, content in turns.items():
+        gateway = _CutOnceGateway(_READ, _ANSWER)
+        client = gateway_client(gateway, {**_ON, "LLM_ANSWER_OUTPUT_CEILING": "100000",
+                                          "LLM_LENGTH_RETRY_ENABLED": "true"})
+        res = client.post("/v1/chat", json={"messages": [{"role": "user", "content": content}]})
+        assert res.status_code == 200
+        first, retry = gateway.answers()
+        cap = 2560 + 8192 if kind == "image" else 100000
+        assert (first["max_tokens"], retry["max_tokens"]) == (cap, cap)
+        assert (first["reasoning_effort"], retry["reasoning_effort"]) == ("medium", "low")
+        assert first["messages"] == retry["messages"]
