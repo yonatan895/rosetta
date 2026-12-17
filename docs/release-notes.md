@@ -1551,7 +1551,10 @@ delimiter, else at the limit. A paragraph longer than the limit (a page or a
 member stored without blank lines, such as a keyword or data set list) is
 cut at a line end instead of every 3,500 characters, so its statements and
 words are no longer cut in two. The overlap that opens a chunk with the end
-of the one before it now starts at a word, never inside one. No chunk is now longer than 3,902 characters
+of the one before it now starts at a word, never inside one. A JCL or REXX
+listing is no longer typed `table` because its continuation cards are
+indented: it is `narrative`, as a listing without indents already was; a
+table of bar rows stays `table`. No chunk is now longer than 3,902 characters
 (the limit, the 400-character overlap and a separator), whatever the
 document holds.
 

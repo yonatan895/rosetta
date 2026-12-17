@@ -965,7 +965,13 @@ forbidden. Precedence is message > syntax > table > narrative.
   lines, or a `<parm>` token anywhere.
 - `table`: fraction of columnish lines (2+-space-separated columns, or bar
   rows `| a | b |`) ≥ 0.6 via `is_table_block` — the same helper `chunk.detect_table_region` uses
-  for atomic row splitting (one rule per concept).
+  for atomic row splitting (one rule per concept). A JCL or REXX listing
+  (`chunk.detect_code_region` on the chunk's text, which `make_chunks` passes
+  in as `code`) is never typed `table` by the column rule: its column gaps
+  are continuation indents and aligned operands, and splitting already rules
+  that code wins over columns. A block of bar rows is still a table before
+  any code rule, and console-indented text keeps the column rule (an indented
+  table reads as console for splitting, and is a table).
 - Empty text → `narrative`.
 
 Contract tests: `tests/test_classify_messages.py`.

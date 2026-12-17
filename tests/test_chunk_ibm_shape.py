@@ -335,6 +335,32 @@ def test_an_oversize_paragraph_is_cut_at_its_last_line_end_else_as_a_long_line(p
     assert [c.text for c in _chunked_pages(para)] == [para[:cut], para[cut:]]
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "//STEP01   EXEC PGM=INVPGM03\n//INFILE   DD DSN=TEST.A,DISP=SHR\n"
+            "//OUTFILE  DD DSN=TEST.B,DISP=(NEW,CATLG),\n//            SPACE=(CYL,(5,1)),UNIT=SYSDA\n"
+            "//SYSPRINT DD SYSOUT=*",
+            "narrative", id="jcl-with-column-gaps",
+        ),
+        pytest.param(
+            "/* REXX */\nparse arg  dsn   vol\nsay  'dataset'   dsn\nsay  'volume'    vol\nexit  0",
+            "narrative", id="rexx-with-column-gaps",
+        ),
+        pytest.param("| Card | Meaning |\n| //S1 EXEC | step one |\n| //S2 EXEC | step two |", "table", id="bar-rows-of-jcl"),
+        pytest.param("Parameter   Default   Meaning\n   PARM1   10   queue limit\n   PARM2   20   pool limit", "table", id="indented-column-table"),
+    ],
+)
+def test_a_code_listing_is_never_typed_table_by_its_column_gaps(text, expected):
+    """A JCL or REXX listing's column gaps are continuation indents and aligned operands, not
+    columns: as splitting already rules (code wins over columns), it is never typed `table` by
+    the column rule. A block of bar rows is a table before any code rule, and an indented table
+    (read as console for splitting) keeps the column rule."""
+    [chunk] = _chunked_pages(text)
+    assert chunk.chunk_type == expected
+
+
 _CARD = "//S1 EXEC PGM=X,PARM='"
 
 

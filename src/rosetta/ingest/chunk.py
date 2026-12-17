@@ -1359,7 +1359,7 @@ def make_chunks(
                     heading_path=section.heading_path,
                     page_start=page_start,
                     page_label=label,
-                    chunk_type=classify(text),
+                    chunk_type=classify(text, code=detect_code_region(text) in ("jcl", "rexx")),
                     text=text,
                     message_ids=sorted({*find_message_ids(text), *leaf_message_ids}),
                     members=sorted({*find_members(text), *leaf_members}),
