@@ -4187,6 +4187,43 @@ async def test_a_read_no_cancellation_reaches_keeps_its_slot_until_it_has_ended(
     assert [record.getMessage() for record in caplog.records] == [(
         "tool research zos read outlived its step and keeps its slot of further reads until it "
         "ends (1 of 1 kept so)")]
+    # The kept count went down with the slot: the next read to outlive its step is 1 of 1 again.
+    shared.outlives("zos", 1)
+    assert caplog.records[-1].getMessage().endswith("(1 of 1 kept so)")
+
+
+@pytest.mark.parametrize("ended_by", ["its worker raising", "the stage's time as the slot came"])
+async def test_a_further_read_that_did_not_outlive_its_step_gives_its_slot_back_at_once(
+    ended_by: str, caplog: pytest.LogCaptureFixture,
+):
+    """A further z/OS read whose worker thread raised while its step waited for it fails the
+    step; one given its slot just as the stage's time ran out is never made. Either way the
+    process's one slot is free when the stage returns, with no line."""
+    settings = _fan_settings(tool_research_zos_in_flight=1)
+    shared = answer_tools.InFlight(settings)
+    now = [1000.0]
+
+    class Failing(Threaded):
+        def _at_the_source(self, target: str) -> ZosObservation:
+            if target == "A.B(TWO)":
+                raise RuntimeError("worker failed")
+            return super()._at_the_source(target)
+
+    def reply() -> str:
+        if ended_by != "its worker raising":
+            now[0] += 60.0  # the planning call returned as the stage's time ran out
+        return _batch(_ask("A.B(ONE)"), _ask("A.B(TWO)"))
+
+    reads = Failing()
+    with caplog.at_level(logging.WARNING, logger=answer_tools.__name__):
+        if ended_by == "its worker raising":
+            with pytest.raises(RuntimeError):
+                await _run(ScriptedModel(reply), reads, settings=settings, in_flight=shared)
+        else:
+            ledger = await _run(ScriptedModel(reply), reads, settings=settings, in_flight=shared,
+                                clock=lambda: now[0])
+            assert (ledger.stop_reason, reads.made) == ("stage_budget", [])
+    assert not shared.slot("zos").locked() and caplog.records == []
 
 
 async def test_a_further_read_that_can_be_cancelled_gives_its_slot_back_when_its_step_stops_waiting(
