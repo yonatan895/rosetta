@@ -3825,6 +3825,9 @@ def test_content_seal_schema_2_never_rounds_a_value():
     assert seal_mod._float32_bytes([3e-15]) is None and seal_mod._float32_bytes([1e7]) is None
     assert seal_mod._float32_bytes([1e39]) is None
     assert seal_mod._float32_bytes([1e-50]) is None  # its float32 is zero; the value is not
+    # A second short decimal of the float32 that 9.123457 names: the reading comes from the
+    # 32 bits, never from the value given.
+    assert np.float32(9.1234565) == np.float32(9.123457) and seal_mod._float32_bytes([9.1234565]) is None
 
     def leaf_of(dense):
         point = SimpleNamespace(id="i", payload={}, vector={"dense": dense})
@@ -3917,7 +3920,7 @@ def test_content_seal_schemas_tell_the_same_points_apart(seed, change):
 @pytest.mark.parametrize("vector", [
     {"dense": [[0.5, 0.25], [0.1, 0.2]]},                       # a multi-vector
     {"bm25": models.SparseVector.model_construct(indices=[2 ** 32], values=[0.5])},
-    {"bm25": models.SparseVector.model_construct(indices=[1.0], values=[0.5])},
+    {"bm25": models.SparseVector.model_construct(indices=[True], values=[0.5])},  # in range; not an int
     {7: [0.5]},
     {"dense": [0.5, float("inf")]},
 ])

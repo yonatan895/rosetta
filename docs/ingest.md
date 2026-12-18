@@ -1240,6 +1240,10 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   publish after the key changes, the carry guard still reads the staging copy in the old
   schema (live's); only the new seal is in the new one. The saving of schema 2 on both
   passes starts with the second publish.
+  Turning it on has an order: set the key to 2 only once every agent runs a release that
+  has this key. An agent of an earlier release that is still running when the first
+  schema 2 generation is published refuses requests once its cached gate verdict expires
+  ([going back](#seal-schema-going-back)).
   Schema 1 hashes one JSON text of the id, the payload and every vector. Schema 2 covers the
   same content, with vectors as bytes; a leaf is the SHA-256 of: a fixed 19-byte tag that
   cannot begin a schema 1 leaf; the JSON of `[id, payload]` as in schema 1, behind its

@@ -1644,6 +1644,10 @@ build and never re-embeds. The first publish after turning it on still runs the 
 in the serving generation's schema; the saving on both passes starts with the second
 publish. With no key set, seals, requests and log lines are unchanged.
 
+**Turning it on.** Set the key to 2 only once every agent runs this release. An agent of an
+earlier release that is still running when the first schema 2 generation is published
+refuses requests (503, as under Going back) once its cached gate verdict expires.
+
 **Going back.** A release from before this key cannot read a seal of schema 2. Run against
 such a generation, the previous releases answer every search and answer request with 503
 `the retrieval generation is not available`, stop every ingest run (steady, incremental and
