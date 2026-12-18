@@ -1,9 +1,9 @@
 """AST-enforced import isolation for executable specs under tests/specs/.
 
 Abstract state-machine models and `tests/specs/checker.py` must stay independent
-of `rosetta.*` so models cannot silently share product logic and become
-tautologies. Only the explicitly listed conformance harnesses may cross that
-boundary.
+of `rosetta.*`, `src.*`, `scripts.*`, non-spec `tests.*`, and dynamic loaders so
+models cannot silently share product logic and become tautologies. Only the
+explicitly listed conformance harnesses may cross that boundary.
 """
 
 from __future__ import annotations
@@ -32,7 +32,9 @@ CONFORMANCE_HARNESSES: frozenset[str] = frozenset({
 ALLOWED_ROSETTA_IMPORTS: dict[str, frozenset[tuple[str, str]]] = {}
 
 _MODEL_MARKERS = frozenset({"spec", "BROKEN", "CONFIGS"})
-_DYNAMIC_CALLS = frozenset({"exec", "eval"})
+_DYNAMIC_MODULES = frozenset({"importlib", "builtins", "runpy", "pkgutil", "pydoc"})
+_DYNAMIC_NAMES = frozenset({"__import__", "exec", "eval", "compile"})
+_FORBIDDEN_REPO_ROOTS = frozenset({"src", "scripts"})
 
 
 def _is_harness_name(rel: str) -> bool:
@@ -74,6 +76,29 @@ def _harness_stems(harnesses: frozenset[str]) -> frozenset[str]:
     return frozenset(Path(rel).stem for rel in harnesses)
 
 
+def _specs_submod(name: str) -> str | None:
+    if not name.startswith("tests.specs."):
+        return None
+    return name.removeprefix("tests.specs.").split(".", 1)[0]
+
+
+def _check_tests_target(
+    rel: str,
+    line: int,
+    target: str,
+    *,
+    harness_stems: frozenset[str],
+) -> str | None:
+    if target == "tests.specs":
+        return None
+    sub = _specs_submod(target)
+    if sub is not None:
+        if sub in harness_stems:
+            return f"{rel}:{line}: importing conformance harness is forbidden: {target}"
+        return None
+    return f"{rel}:{line}: importing outside tests.specs is forbidden: {target}"
+
+
 def _scan_source(
     source: str,
     rel: str,
@@ -93,15 +118,20 @@ def _scan_source(
                 top = alias.name.split(".", 1)[0]
                 if top == "rosetta":
                     violations.append(f"{rel}:{line}: bare import of rosetta is forbidden: {alias.name}")
-                elif top == "importlib":
-                    violations.append(f"{rel}:{line}: dynamic import via importlib is forbidden: {alias.name}")
-                elif alias.name.startswith("tests.specs."):
-                    sub = alias.name.removeprefix("tests.specs.").split(".", 1)[0]
-                    if sub in harness_stems:
-                        violations.append(f"{rel}:{line}: importing conformance harness is forbidden: {alias.name}")
+                elif top in _FORBIDDEN_REPO_ROOTS:
+                    violations.append(f"{rel}:{line}: importing repository root {top} is forbidden: {alias.name}")
+                elif top in _DYNAMIC_MODULES:
+                    violations.append(f"{rel}:{line}: dynamic loader module {top} is forbidden: {alias.name}")
+                elif top == "tests":
+                    err = _check_tests_target(rel, line, alias.name, harness_stems=harness_stems)
+                    if err is not None:
+                        violations.append(err)
         elif isinstance(node, ast.ImportFrom):
             mod = node.module or ""
             top = mod.split(".", 1)[0]
+            for alias in node.names:
+                if alias.name in _DYNAMIC_NAMES:
+                    violations.append(f"{rel}:{line}: importing dynamic helper {alias.name} is forbidden")
             if node.level == 0:
                 if top == "rosetta":
                     for alias in node.names:
@@ -109,18 +139,30 @@ def _scan_source(
                             violations.append(f"{rel}:{line}: wildcard import from {mod} is forbidden")
                         elif (mod, alias.name) not in allowed:
                             violations.append(f"{rel}:{line}: import from {mod} is forbidden: {alias.name}")
-                elif top == "importlib":
-                    violations.append(f"{rel}:{line}: dynamic import via importlib is forbidden: {mod}")
+                elif top in _FORBIDDEN_REPO_ROOTS:
+                    violations.append(f"{rel}:{line}: importing repository root {top} is forbidden: {mod}")
+                elif top in _DYNAMIC_MODULES:
+                    violations.append(f"{rel}:{line}: dynamic loader module {top} is forbidden: {mod}")
+                elif top == "sys":
+                    for alias in node.names:
+                        if alias.name in ("modules", "*"):
+                            violations.append(f"{rel}:{line}: importing sys.{alias.name} is forbidden")
+                elif mod == "tests":
+                    for alias in node.names:
+                        if alias.name != "specs":
+                            violations.append(
+                                f"{rel}:{line}: importing outside tests.specs is forbidden: tests.{alias.name}"
+                            )
                 elif mod == "tests.specs":
                     for alias in node.names:
                         if alias.name == "*" or alias.name in harness_stems:
                             violations.append(
                                 f"{rel}:{line}: importing conformance harness from tests.specs is forbidden: {alias.name}"
                             )
-                elif mod.startswith("tests.specs."):
-                    sub = mod.removeprefix("tests.specs.").split(".", 1)[0]
-                    if sub in harness_stems:
-                        violations.append(f"{rel}:{line}: importing conformance harness is forbidden: {mod}")
+                elif top == "tests":
+                    err = _check_tests_target(rel, line, mod, harness_stems=harness_stems)
+                    if err is not None:
+                        violations.append(err)
             elif node.level == 1:
                 if not mod:
                     for alias in node.names:
@@ -132,28 +174,23 @@ def _scan_source(
                     violations.append(f"{rel}:{line}: relative import of conformance harness is forbidden: .{mod}")
             else:
                 violations.append(f"{rel}:{line}: parent-relative import is forbidden in specs")
-        elif isinstance(node, ast.Name) and node.id == "__import__":
-            violations.append(f"{rel}:{line}: dynamic import via __import__ is forbidden")
-        elif isinstance(node, ast.Attribute) and node.attr == "__import__":
-            violations.append(f"{rel}:{line}: dynamic import via .__import__ is forbidden")
-        elif isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name) and node.func.id in _DYNAMIC_CALLS:
-                violations.append(f"{rel}:{line}: dynamic execution via {node.func.id}() is forbidden")
-            elif isinstance(node.func, ast.Attribute) and node.func.attr in _DYNAMIC_CALLS:
-                violations.append(f"{rel}:{line}: dynamic execution via .{node.func.attr}() is forbidden")
-            elif (
-                (isinstance(node.func, ast.Name) and node.func.id == "getattr")
-                or (isinstance(node.func, ast.Attribute) and node.func.attr == "getattr")
-            ):
-                for arg in node.args[1:2]:
-                    if isinstance(arg, ast.Constant) and arg.value in (_DYNAMIC_CALLS | {"__import__"}):
-                        violations.append(f"{rel}:{line}: dynamic lookup via getattr(..., {arg.value!r}) is forbidden")
+        elif isinstance(node, ast.Name) and node.id in _DYNAMIC_NAMES:
+            violations.append(f"{rel}:{line}: dynamic helper {node.id} is forbidden")
+        elif isinstance(node, ast.Attribute) and node.attr in (_DYNAMIC_NAMES | {"modules"}):
+            violations.append(f"{rel}:{line}: dynamic attribute .{node.attr} is forbidden")
+        elif isinstance(node, ast.Call) and (
+            (isinstance(node.func, ast.Name) and node.func.id == "getattr")
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == "getattr")
+        ):
+            for arg in node.args[1:2]:
+                if isinstance(arg, ast.Constant) and arg.value in (_DYNAMIC_NAMES | {"modules"}):
+                    violations.append(f"{rel}:{line}: dynamic lookup via getattr(..., {arg.value!r}) is forbidden")
         elif (
             isinstance(node, ast.Subscript)
             and isinstance(node.slice, ast.Constant)
-            and node.slice.value == "__import__"
+            and node.slice.value in _DYNAMIC_NAMES
         ):
-            violations.append(f"{rel}:{line}: dynamic import lookup via ['__import__'] is forbidden")
+            violations.append(f"{rel}:{line}: dynamic lookup via [{node.slice.value!r}] is forbidden")
 
     return violations
 
@@ -218,18 +255,55 @@ def test_spec_models_and_checker_are_isolated_from_rosetta() -> None:
             id="local-from-rosetta",
         ),
         pytest.param("from rosetta.config import *\n", "wildcard import from rosetta.config", id="wildcard-rosetta"),
-        pytest.param("import importlib\n", "importlib is forbidden: importlib", id="import-importlib"),
+        pytest.param("import src.rosetta.config\n", "repository root src is forbidden", id="import-src-rosetta"),
+        pytest.param(
+            "from src.rosetta.config import Settings\n",
+            "repository root src is forbidden",
+            id="from-src-rosetta",
+        ),
+        pytest.param(
+            "from scripts.local_verify import CI_LINT_SCRIPTS\n",
+            "repository root scripts is forbidden",
+            id="from-scripts",
+        ),
+        pytest.param("import tests.fakes\n", "outside tests.specs is forbidden", id="import-tests-fakes"),
+        pytest.param("from tests import fakes\n", "outside tests.specs is forbidden", id="from-tests-fakes"),
+        pytest.param(
+            "from tests.fakes import QdrantFake\n",
+            "outside tests.specs is forbidden",
+            id="from-tests-fakes-symbol",
+        ),
+        pytest.param("import importlib\n", "dynamic loader module importlib is forbidden", id="import-importlib"),
         pytest.param(
             "from importlib import import_module\n",
-            "importlib is forbidden: importlib",
+            "dynamic loader module importlib is forbidden",
             id="from-importlib",
         ),
-        pytest.param('__import__("rosetta.config")\n', "via __import__", id="builtin-dunder-import"),
-        pytest.param('builtins.__import__("rosetta")\n', "via .__import__", id="attr-dunder-import"),
-        pytest.param('exec("import rosetta")\n', "via exec()", id="exec-call"),
-        pytest.param('builtins.eval("1")\n', "via .eval()", id="attr-eval-call"),
+        pytest.param("import builtins\n", "dynamic loader module builtins is forbidden", id="import-builtins"),
+        pytest.param(
+            'from builtins import __import__ as imp\nimp("rosetta.config", fromlist=["Settings"])\n',
+            "importing dynamic helper __import__ is forbidden",
+            id="from-builtins-import-alias",
+        ),
+        pytest.param(
+            'from builtins import exec as e\ne("import rosetta")\n',
+            "importing dynamic helper exec is forbidden",
+            id="from-builtins-exec-alias",
+        ),
+        pytest.param("import runpy\n", "dynamic loader module runpy is forbidden", id="import-runpy"),
+        pytest.param("from pydoc import locate\n", "dynamic loader module pydoc is forbidden", id="from-pydoc"),
+        pytest.param(
+            'import sys\nsys.modules["rosetta.config"]\n',
+            "dynamic attribute .modules is forbidden",
+            id="sys-modules-attr",
+        ),
+        pytest.param("from sys import modules\n", "importing sys.modules is forbidden", id="from-sys-modules"),
+        pytest.param('__import__("rosetta.config")\n', "dynamic helper __import__ is forbidden", id="dunder-import"),
+        pytest.param("f = exec\n", "dynamic helper exec is forbidden", id="alias-exec-name"),
+        pytest.param('builtins.__import__("rosetta")\n', "dynamic attribute .__import__", id="attr-dunder-import"),
+        pytest.param('builtins.eval("1")\n', "dynamic attribute .eval", id="attr-eval"),
         pytest.param('getattr(builtins, "__import__")\n', "via getattr(", id="getattr-dunder-import"),
-        pytest.param('ns["__import__"]\n', "via ['__import__']", id="subscript-dunder-import"),
+        pytest.param('ns["eval"]\n', "dynamic lookup via ['eval']", id="subscript-eval"),
         pytest.param("import tests.specs.conformance\n", "conformance harness is forbidden", id="import-harness"),
         pytest.param(
             "from tests.specs import conformance\n",
@@ -260,7 +334,7 @@ def test_isolation_scanner_rejects_forbidden_imports_and_bypasses(source: str, e
     assert violations and any(expected in v for v in violations), violations
 
 
-def test_isolation_allowlist_permits_only_explicitly_named_symbols() -> None:
+def test_isolation_allowlist_permits_only_explicitly_named_symbols(tmp_path: Path) -> None:
     allowlist = {"model.py": frozenset({("rosetta.vocab", "ALLOWED_CONST")})}
     assert _scan_source(
         "from rosetta.vocab import ALLOWED_CONST\n",
@@ -289,6 +363,13 @@ def test_isolation_allowlist_permits_only_explicitly_named_symbols() -> None:
         harnesses=CONFORMANCE_HARNESSES,
     )
     assert len(bare) == 1 and "bare import" in bare[0]
+    (tmp_path / "model.py").write_text("x = 1\n", encoding="utf-8")
+    _, stale = _scan_specs_dir(
+        tmp_path,
+        harnesses=frozenset(),
+        allowlist={"ghost.py": frozenset({("rosetta.vocab", "ALLOWED_CONST")})},
+    )
+    assert stale == ["ghost.py: stale ALLOWED_ROSETTA_IMPORTS entry"]
 
 
 def test_harness_validation_rejects_stale_and_model_exemptions(tmp_path: Path) -> None:
