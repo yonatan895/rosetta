@@ -1732,7 +1732,8 @@ credentials and writes each point as the bytes Qdrant sent. The copy publishes t
 content: its exact id-set check and the carry guard's content seal are unchanged, and each copy
 path keeps its acknowledged writes. A page in a shape the passthrough was not proven on is
 copied the decoded way, from that page on, with one
-`{"action": "copy_passthrough", "result": "decoded", "reason": ...}` line; a collection with
+`{"action": "copy_passthrough", "result": "decoded", "reason": ...}` line and a count in the
+`copy` stage line (`passthrough_fallbacks`); a collection with
 custom sharding is always copied that way. What to expect, from a lab measurement on one host
 (an incremental publish over 102,000 points; medians of three runs): the copy stage about 2.6
 times faster with one copy stream and about 1.9 times faster with four, the whole publish about

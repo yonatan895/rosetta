@@ -2567,7 +2567,8 @@ monotonic wall seconds rounded to the millisecond.
   `read_seconds` near it on reads. With `INGEST_COPY_PASSTHROUGH` on, `copy` also has
   `passthrough_fallbacks`: how many copy passes fell back to the decoded copy (each
   collection's copy with one stream, each copy stream with several; one per
-  `copy_passthrough` line); the field is absent with the key off.
+  `copy_passthrough` line); the field is absent with the key off, and from a `copy` stage
+  that copied no points (`fresh`, `sealed`) or failed.
   `carry_seal` has `carry`; `carry_seal`,
   `seal` and `seal_verify` have `points` (data points read with vectors) and, when the
   pass computes in [seal schema 2](#seal-schema), `text_vectors` (value lists it kept as
