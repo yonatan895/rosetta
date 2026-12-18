@@ -1698,7 +1698,8 @@ same time (the first at once, the others inside the in-flight limits), and state
 order named. A step of one read never waits for another user's reads. A further z/OS read
 keeps its in-flight slot until the agent's request to the bridge has ended (each wait of it at
 most `ZOWE_MCP_TIMEOUT_S`), also when its turn stopped waiting for it, so a pod never has more
-such bridge requests in flight than `TOOL_RESEARCH_ZOS_IN_FLIGHT`; one read that hangs holds
+of the agent's requests to the bridge for such reads in flight than `TOOL_RESEARCH_ZOS_IN_FLIGHT`;
+one read that hangs holds
 back that pod's further z/OS reads for that long, and the agent logs
 `tool research zos read outlived its step and keeps its slot of further reads until it ends (N of K kept so)`.
 A bridge call that outlasts the agent's timeout (an FTP server that stops answering, at the
