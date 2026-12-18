@@ -35,6 +35,9 @@ that changes nothing stored (a read-only recheck, a guard, the lock) can be
 skipped and still conform.
 
 Rules:
+- `checker.py` and abstract models never import `rosetta`, conformance
+  harnesses, or dynamic-import helpers (`importlib`, `__import__`, `exec`,
+  `eval`); `tests/test_specs_isolation.py` enforces this via AST.
 - The model header maps each step to the functions it stands for and lists
   what the model cannot express.
 - A Broken flag re-introduces one real defect, escaped to main or found in
