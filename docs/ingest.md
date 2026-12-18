@@ -1358,6 +1358,29 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   embedder limits it (a full re-embed) the saving shows as CPU, not time, and a publish with the
   [passthrough](#copy-passthrough) on writes few points through the client. Setting or unsetting
   it never starts a build.
+- <a id="uncompressed-reads"></a>Uncompressed reads (site key `INGEST_UNCOMPRESSED_READS`,
+  `true`/`false`, default `false`; `config.qdrant_ingest_headers`). Off, the ingest process's
+  Qdrant clients send the client library's default `Accept-Encoding`, so Qdrant compresses every
+  answer with gzip and the client decompresses it, CPU on both sides for every point read with
+  its vectors. On, the ingest process's
+  own client and each [page worker](#page-workers)'s client are built with the agent client's
+  header `Accept-Encoding: identity` (`agent/app.py`; `config.QDRANT_UNCOMPRESSED_HEADERS`), the same client
+  otherwise (URL, credentials, TLS, timeouts, pool limits). The header goes on every request of
+  those clients, since a client sends one set of headers: the vector reads of the staging copy,
+  the carry guard's seal, the publication seal and the steady run's seal check are what it is for;
+  payload-only and control reads and the answers to writes are small beside them. The clients of
+  the placement gate's peers and of the generations command are unchanged. Content read is the
+  same: content seals computed with the key on equal those computed with it off, in both
+  [seal schemas](#seal-schema) and with one or four readers. The [passthrough](#copy-passthrough)
+  reads through the same client, so it reads identity answers too and forwards them as it does
+  gzip ones (same points, same seals, no fallback). The memory a page holds is unchanged: the
+  client held the decompressed answer before. **Network cost:** a read with vectors moves about
+  2.3 times the bytes: about 55 kB per point uncompressed against 24 kB gzip-compressed for
+  synthetic 4096-dimension float vectors with sparse vectors (lab measurement on the pinned
+  Qdrant); an incremental publish reads every point with its vectors in the staging copy and in
+  each seal pass. Payload-only reads grow too (synthetic
+  payloads about 1.7 kB against 0.3 kB per point) but stay small beside them. Setting or unsetting
+  it never starts a build.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
   (same dim, dummy vectors, keyword indexes on
@@ -2607,8 +2630,8 @@ monotonic wall seconds rounded to the millisecond.
 | `identity` | Opens every document to resolve its id; collapses byte-identical copies and refuses colliding ids (publish; `plan` repeats the gate, its `identity_seconds`) | Documents opened | — |
 | `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
 | `dense_reuse` | Only a new `--reingest` build with `INGEST_DENSE_REUSE=reuse`: the eligibility check and the endpoint's sample check against live, before the copy (the sample's embedding requests are not in `dense_requests`) | Endpoint speed, sample size | `INGEST_DENSE_REUSE` |
-| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH`, `INGEST_DIRECT_WRITES` |
-| `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; a resumed dense reuse build repeats its eligibility and sample check, or drops its markers when it stops reusing; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal, in the schema of that seal | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_DENSE_REUSE`; `INGEST_SEAL_SCHEMA` of the run that published live |
+| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH`, `INGEST_DIRECT_WRITES`, `INGEST_UNCOMPRESSED_READS` |
+| `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; a resumed dense reuse build repeats its eligibility and sample check, or drops its markers when it stops reusing; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal, in the schema of that seal | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_DENSE_REUSE`, `INGEST_UNCOMPRESSED_READS`; `INGEST_SEAL_SCHEMA` of the run that published live |
 | `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
 | `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |
 | `carry_markers` | A staging marker per carried document, then its older markers deleted, one document or a batch at a time | Carried documents × control writes | `INGEST_CARRY_BATCH`, `INGEST_DIRECT_WRITES` |
@@ -2618,8 +2641,8 @@ monotonic wall seconds rounded to the millisecond.
 | `gates` | Distribution and placement checks (cluster state, no point data) | Peers asked | — |
 | `verify` | Payload pass (or the migration's, reused) and every walked document verified | Points (payload, no vectors) | — |
 | `catalog` | Builds, writes and reads back the source catalog | Documents | — |
-| `seal` | Captures the content seal (every data and control point with vectors), writes the receipt (reading live's for its `dense_reuse` object) | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_SEAL_SCHEMA` |
-| `seal_verify` | Recomputes a seal and checks the catalog (a rerun of the serving generation, a resumed sealed build) | Points × vector size | `INGEST_SEAL_READERS` |
+| `seal` | Captures the content seal (every data and control point with vectors), writes the receipt (reading live's for its `dense_reuse` object) | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_SEAL_SCHEMA`, `INGEST_UNCOMPRESSED_READS` |
+| `seal_verify` | Recomputes a seal and checks the catalog (a rerun of the serving generation, a resumed sealed build) | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_UNCOMPRESSED_READS` |
 | `index_wait` | Waits for the new collection to report green before the switch | The server's index build | `INGEST_SWAP_INDEX_WAIT_S` |
 | `snapshot` | Server-side safety snapshot of the old live generation | Its size on disk | — |
 | `swap` | The one atomic alias call | Nothing | — |
