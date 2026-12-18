@@ -8,6 +8,7 @@ dependencies = [
     "pymupdf",
     "qdrant-client",
     "fastembed",
+    "numpy==2.5.3",
     "httpx2",
     "urllib3==2.8.0",
     "fastapi",
