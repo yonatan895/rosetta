@@ -1291,6 +1291,46 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   `--reingest` were all run and work. Retained generations sealed in schema 2 stay
   unmanaged for the earlier release: dispose of them with the newer release first, or
   leave them until it is back; they are not rollback points for the earlier release.
+- <a id="copy-passthrough"></a>Copy passthrough (site key `INGEST_COPY_PASSTHROUGH`,
+  `true`/`false`, default `false`; `ingest/copy_passthrough.py`). Off, every copy reads
+  points into client objects and encodes them again to write them, as above. On, the staging
+  data copy, its control copy and the finishing step of an [interrupted copy](#interrupted-copy)
+  move each page as the bytes the server sent: the read is the request the client's scroll (or,
+  in a copy stream, retrieve) sends, through the same client (URL, credentials, TLS, timeouts,
+  pool limits, default `Accept-Encoding`), and its body is kept as bytes; a string-aware bracket
+  scan cuts the points array into each point's bytes without parsing a number; the response
+  around the array is parsed and must be exactly the proven envelope (`result` first, status
+  `ok`, no key but `result`, `status`, `time` and a null `usage`), and each point must
+  start with its id (a lower-case UUID or an unsigned integer) and hold only `id`, `payload`
+  and an object `vector`. Each upsert body is those points' bytes, joined, in requests of at
+  most `ingest_copy_request_bytes` by exact size, sent through the client's own upsert request
+  and response parsing; each branch keeps its acknowledgement rule (`wait=False` but the last
+  on an explicit 1/1/1 policy, `wait=True` otherwise and in copy streams), and the exact id-set
+  check, the stage's read and write seconds and counts, and the carry guard's seal of the copy
+  are unchanged. **Fallback:** what does not match exactly makes the copy log
+  `{"action": "copy_passthrough", "result": "decoded", "reason": <class>}` once (per copy stream
+  with streams) and read that page again, and every later one, the decoded way: `client` (no
+  REST client to forward through: local mode, a gRPC client), `envelope` (another response
+  shape), `point` (another key on a point, such as the `shard_key` of a collection with custom
+  sharding, an id of another form, an unnamed vector), `size` (one point over the request
+  budget; the decoded path then refuses it with `PointTooLargeError`, as before). The exact
+  sizing can copy a point whose worst-case estimate the decoded path would refuse. Write bodies
+  reach `ingest_copy_request_bytes` by exact size, so a server whose request limit is below it
+  refuses passthrough writes the decoded copy got through: keep the budget under the server's
+  limit. The stage line's `passthrough_fallbacks` counts the fallbacks. A transport
+  or server error is raised as the client raises it, never a fallback. Same-content proof on the
+  pinned image:
+  `tests/test_integration_sim.py::test_the_copy_passthrough_stores_what_the_decoded_copy_stores_on_the_pinned_server`
+  (one stream and copy streams, the data and the control layout: one content seal, equal points
+  read back, no fallback); hermetic cases in `tests/test_qdrant_io.py`. On the pinned image the
+  server answers scroll and retrieve in the proven envelope, gzip-compressed under the client's
+  default `Accept-Encoding`, and a collection with custom sharding adds `shard_key` to each
+  point, so it is copied decoded (`point`). Lab measurement (one host, 102,000 points of 4096
+  dimensions, incremental publish, three runs each, medians): the copy stage took 219 s off and
+  85 s on at one stream, 92 s and 49 s at four; the whole publish 594 s and 466 s, 219 s and
+  182 s. With the key on, the copy waits mostly on the server: its read seconds stay far above the
+  client's measured cost of reading a page. Setting or
+  unsetting it never starts a build.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
   (same dim, dummy vectors, keyword indexes on
@@ -2524,7 +2564,11 @@ monotonic wall seconds rounded to the millisecond.
   seconds can exceed the stage's wall `seconds` when requests overlap (the pipelined
   copy writes one page while it reads the next; `INGEST_COPY_STREAMS` over 1 runs pages
   side by side); a `write_seconds` near `seconds` means the copy waited on writes, a
-  `read_seconds` near it on reads. `carry_seal` has `carry`; `carry_seal`,
+  `read_seconds` near it on reads. With `INGEST_COPY_PASSTHROUGH` on, `copy` also has
+  `passthrough_fallbacks`: how many copy passes fell back to the decoded copy (each
+  collection's copy with one stream, each copy stream with several; one per
+  `copy_passthrough` line); the field is absent with the key off.
+  `carry_seal` has `carry`; `carry_seal`,
   `seal` and `seal_verify` have `points` (data points read with vectors) and, when the
   pass computes in [seal schema 2](#seal-schema), `text_vectors` (value lists it kept as
   text, data and control points together; absent from a schema 1 pass); `verify`
@@ -2536,7 +2580,7 @@ monotonic wall seconds rounded to the millisecond.
 | `identity` | Opens every document to resolve its id; collapses byte-identical copies and refuses colliding ids (publish; `plan` repeats the gate, its `identity_seconds`) | Documents opened | — |
 | `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
 | `dense_reuse` | Only a new `--reingest` build with `INGEST_DENSE_REUSE=reuse`: the eligibility check and the endpoint's sample check against live, before the copy (the sample's embedding requests are not in `dense_requests`) | Endpoint speed, sample size | `INGEST_DENSE_REUSE` |
-| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY` |
+| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH` |
 | `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; a resumed dense reuse build repeats its eligibility and sample check, or drops its markers when it stops reusing; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal, in the schema of that seal | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_DENSE_REUSE`; `INGEST_SEAL_SCHEMA` of the run that published live |
 | `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
 | `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |

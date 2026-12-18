@@ -523,6 +523,14 @@ TUNABLES: tuple[Tunable, ...] = (
             "the run, deleting nothing, and running the ingest again finishes it; false leaves "
             "the copy as found and the run re-embeds every document, as before "
             "(docs/ingest.md#interrupted-copy)."),
+    # The staging copy without decoding its points (docs/ingest.md#copy-passthrough).
+    Tunable("INGEST_COPY_PASSTHROUGH", "bool", False, ("ingest",), "operational",
+            "The staging data copy of a publish run (and its control copy) moves each page of "
+            "points as the bytes the Qdrant server sent, through the same client, without "
+            "building a client object per point; a page or response it was not proven on is "
+            "copied the decoded way, with one log line naming the reason. The copy, its id-set "
+            "check and the carry seal are unchanged; false copies through the client's point "
+            "objects, as before (docs/ingest.md#copy-passthrough)."),
     # Carried documents' markers per request (docs/ingest.md#carry-batch).
     Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
             "Carried documents whose completion markers an incremental publish writes in one "

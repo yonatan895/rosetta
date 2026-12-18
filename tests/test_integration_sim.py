@@ -853,6 +853,107 @@ def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim, stre
         client.close()
 
 
+
+def _passthrough_payload(i: int) -> dict:
+    """A payload a re-encode could alter: big and negative integers, exponent and subnormal
+    floats, negative zero, unicode (Hebrew, an astral character, control characters), nested
+    objects holding id and vector keys, brackets and the point separator inside strings, empty
+    lists and nulls."""
+    hebrew = "".join(chr(c) for c in (0x5E9, 0x5DC, 0x5D5, 0x5DD))
+    return {
+        "doc_id": f"d{i % 7}", "page_start": i, "big": 2**63 - 1, "neg": -(2**62), "wide": 2**64 + 1,
+        "exp": 1.5e-300, "huge": 1e300, "tiny": 5e-324, "third": 1 / 3, "zero": -0.0,
+        "text": 'a "q" },{"id":1} [x] {y} \\ ' + hebrew + " " + chr(0x1F600) + " \x01\t\n end\\",
+        "nested": {"refs": [{"id": i, "vector": [1, 2]}, {"id": "x"}], "deep": {"k": [[], {}]}},
+        "empty": [], "none": None, "flags": [True, False, None], "members": ["A]", "{B", '"'],
+    }
+
+
+@pytest.mark.parametrize("branch", ["serial", "fanned"])
+def test_the_copy_passthrough_stores_what_the_decoded_copy_stores_on_the_pinned_server(
+    qdrant_url, branch, capfd, caplog
+):
+    """Premise of the copy passthrough (docs/ingest.md#copy-passthrough) on the pinned image: a
+    copy that forwards the server's own page bytes as its upserts stores exactly what the decoded
+    copy stores, through scroll pages and wait=false writes (serial) and through retrieved pages
+    in worker processes (fanned; the pipelined branch sends the serial branch's requests), for the data layout (named dense and sparse vectors,
+    awkward payloads) and the control layout (zero dense vectors, no sparse): the content seal
+    of the source and both copies is one, and every point read back is equal; and it never
+    fell back."""
+    import random
+
+    import httpx2
+    from qdrant_client import QdrantClient, models
+
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import clone_collection, collection_vector_configs
+    from rosetta.ingest.seal import data_seal
+
+    rng = random.Random(1612)
+    tag = uuid.uuid4().hex[:8]
+    policy = {"qdrant_shard_number": 1, "qdrant_replication_factor": 1,
+              "qdrant_write_consistency_factor": 1} if branch == "serial" else {}
+    streams = 3 if branch == "fanned" else 1
+    client = QdrantClient(url=qdrant_url, timeout=60)
+    created: list[str] = []
+    try:
+        for layout, dim, count in (("data", 1024, 450), ("control", 1024, 60)):
+            src, decoded, raw = (f"sim-passthrough-{layout}-{branch}-{name}-{tag}" for name in ("src", "dec", "raw"))
+            created += [src, decoded, raw]
+            vectors_config, sparse_config = collection_vector_configs(dim)
+            client.create_collection(src, vectors_config=vectors_config, sparse_vectors_config=sparse_config,
+                                     on_disk_payload=True)
+            points = []
+            for i in range(count):
+                if layout == "data":
+                    indices = sorted(rng.sample(range(1, 2**32 - 1), rng.randint(1, 40)))
+                    vector = {"dense": [rng.gauss(0.0, 1.0) for _ in range(dim)],
+                              "bm25": models.SparseVector(indices=indices,
+                                                          values=[rng.uniform(1e-6, 9.0) for _ in indices])}
+                else:
+                    vector = {"dense": [0.0] * dim}
+                points.append(models.PointStruct(
+                    id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"passthrough|{layout}|{i}")),
+                    vector=vector, payload=_passthrough_payload(i)))
+            for start in range(0, count, 100):
+                client.upsert(src, points=points[start:start + 100], wait=True)
+            base = Settings(_env_file=None, qdrant_url=qdrant_url, qdrant_collection=src, embed_mode="hash",
+                            allow_hash_mode=True, ingest_scan_page_size=100,
+                            ingest_copy_request_bytes=1024 * 1024, **policy)
+            clone_collection(client, base, src, decoded, streams=streams)
+            with caplog.at_level("INFO"):  # copy streams take this level: their lines reach stderr
+                clone_collection(client, base.model_copy(update={"ingest_copy_passthrough": True}), src, raw,
+                                 streams=streams)
+
+            def stored(name):
+                out, offset = {}, None
+                while True:
+                    body = {"limit": 64, "with_payload": True, "with_vector": True}
+                    if offset is not None:
+                        body["offset"] = offset
+                    result = httpx2.post(f"{qdrant_url}/collections/{name}/points/scroll", json=body,
+                                         timeout=60).json()["result"]
+                    out.update((str(p["id"]), p) for p in result["points"])
+                    offset = result["next_page_offset"]
+                    if offset is None:
+                        return out
+
+            source = stored(src)
+            assert len(source) == count
+            assert stored(decoded) == source, layout
+            assert stored(raw) == source, layout
+            seals = {data_seal(client, name, build_id="b" * 32, alias="alias", physical=src, gen_fp="g" * 16,
+                               corpus_fp="c" * 12)["sha256"] for name in (src, decoded, raw)}
+            assert len(seals) == 1, layout
+        captured = capfd.readouterr()
+        assert "copy_passthrough" not in captured.err + captured.out + caplog.text
+    finally:
+        for name in created:
+            with suppress(Exception):
+                client.delete_collection(name)
+        client.close()
+
+
 def _seed_page_worker_pair(client, name, points, controls):
     from qdrant_client import models
 

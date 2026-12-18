@@ -1720,3 +1720,25 @@ over that generation ([ingest](ingest.md#seal-schema-going-back),
 [install and operations](install_and_ops.md#53-common-troubleshooting-scenarios)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-17 The staging copy can move points without decoding them
+
+`INGEST_COPY_PASSTHROUGH`, a new operational site tunable of the ingest Job, off by default.
+An incremental publish starts by copying the serving generation into the new one; today that
+copy turns every point into client objects and encodes it again to write it, which costs more
+client CPU than moving the bytes. With the key on, the copy (its data, its control records and
+the finishing step of an interrupted copy) reads each page through the same client and
+credentials and writes each point as the bytes Qdrant sent. The copy publishes the same
+content: its exact id-set check and the carry guard's content seal are unchanged, and each copy
+path keeps its acknowledged writes. A page in a shape the passthrough was not proven on is
+copied the decoded way, from that page on, with one
+`{"action": "copy_passthrough", "result": "decoded", "reason": ...}` line; a collection with
+custom sharding is always copied that way. What to expect, from a lab measurement on one host
+(an incremental publish over 102,000 points; medians of three runs): the copy stage about 2.6
+times faster with one copy stream and about 1.9 times faster with four, the whole publish about
+a fifth shorter (part of the write gain is fewer, fuller write requests from the exact sizing);
+the copy then waits mostly on the server. Try it in a test
+namespace first ([ingest](ingest.md#copy-passthrough)); to back it out, remove the line and
+re-run `airgap:deploy`. Setting or unsetting it never starts a build.
+
+Nothing is removed from the extension surface.

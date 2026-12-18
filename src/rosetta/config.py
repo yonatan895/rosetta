@@ -657,6 +657,9 @@ class Settings(BaseSettings):
     # left part way, so the build can still carry (docs/ingest.md#interrupted-copy); false
     # leaves that copy as it is and the carry guard re-embeds every document, as before.
     ingest_finish_interrupted_copy: bool = True
+    # The staging copy moves each page as the server's own JSON bytes, never decoding a point
+    # (docs/ingest.md#copy-passthrough); false copies through the client's point objects.
+    ingest_copy_passthrough: bool = False
     # Carried documents whose markers one request writes and sweeps (docs/ingest.md#carry-batch);
     # 1 writes and sweeps them one document at a time.
     ingest_carry_batch: int = Field(default=1, ge=1, le=256)

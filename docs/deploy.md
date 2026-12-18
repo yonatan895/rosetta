@@ -1364,6 +1364,15 @@ cannot schedule on one node — proven).
   `invalid or unsupported build control record`). Before going back to one, set the key
   to 1 and publish once with a run that builds a generation (a changed document or
   `--reingest`) ([ingest](ingest.md#seal-schema-going-back)).
+- <a id="copy-passthrough"></a>Copy passthrough (site tunable `INGEST_COPY_PASSTHROUGH`,
+  ingest Job, class operational, `true`/`false`, default `false`). On, the copy of the serving
+  generation at the start of a publish run (its data, its control records and the finishing step
+  of an interrupted copy) moves each page of points as the bytes Qdrant sent, through the same
+  client and credentials, instead of building a client object per point; what it was not proven
+  on is copied the decoded way, with one `action: copy_passthrough` line naming the reason.
+  The copy, its id-set check and the carry seal are unchanged ([ingest](ingest.md#copy-passthrough)).
+  Try it in a test namespace first; to go back, remove the line and re-run `airgap:deploy`;
+  setting or unsetting it never starts a build.
 - <a id="carry-batch"></a>Carry batch (site tunable `INGEST_CARRY_BATCH`, ingest Job,
   class operational, integers 1–256, default 1). An incremental publish gives every
   document it carries from live its own marker in the new generation's control
