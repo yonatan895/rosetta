@@ -1123,10 +1123,9 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   phrase match are expected from the pinned client and proved by the sim lane
   (`tests/test_integration_sim.py::test_the_text_phrase_index_on_the_pinned_server`), not
   observed on the dev host; its memory and build time on a production-size collection are
-  not measured. A crash while the carried generation is being copied makes the next run
-  re-parse and re-embed every document, as any interrupted clone does; deleting the
-  partial generation, its `__completions` control collection and the publish state file
-  before the rerun lets it carry again.
+  not measured. A crash while the carried generation is being copied is finished by the
+  next ordinary run, which then carries as an uninterrupted one does
+  ([interrupted copy](#interrupted-copy)).
 - `ensure_collection` verifies the stored dim against settings on both the
   named-vector and single-vector schemas, raising `DimMismatchError`.
 - Bulk indexing raises the threshold to 2³⁰ KB vs the 20000 default — and
@@ -1167,15 +1166,16 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   `embed_batch` sends the same string and `payload.point_payload` stores its digest,
   for every point, in every embed mode. It is a record of what was embedded, nothing
   more: never indexed, filtered, ranked on, embedded or logged, and no skip, carry,
-  completion marker, manifest, generation fingerprint or serving check reads it; only the
-  report of [dense reuse](#dense-reuse) reads it, from the live generation. A
+  completion marker, manifest, generation fingerprint or serving check reads it; only
+  [dense reuse](#dense-reuse) reads it, from the live generation. A
   carried point keeps the value its build wrote; the content seal covers it as part
   of the payload. It binds only the string handed to the embedder: anything the
   embedding server does after it (an instruction prefix, truncation, pooling, the
   weights behind the model name) is not bound. A point written before the field has
   none; such a generation is of an earlier rules version (§9), so ordinary ingest
-  refuses it and `--reingest` rebuilds it whole. No stored vector is taken by this
-  digest: a rules change still re-embeds every chunk, whatever `INGEST_DENSE_REUSE` says.
+  refuses it and `--reingest` rebuilds it whole. A stored vector is taken by this digest
+  only with `INGEST_DENSE_REUSE=reuse` and under its conditions; otherwise a rules change
+  re-embeds every chunk.
 - <a id="reading-position"></a>`reading_position`: the chunk's index in its document's
   `make_chunks` output (§4), 0 to n-1 per source revision with no gap or repeat: its place in
   the document's reading order across sections and pages, a page where several sections
@@ -1893,8 +1893,10 @@ thread pool.
      earlier release's own ingest still runs afterwards; only a build recorded for these
      inputs (step 1) resumes. This refusal comes before step 1's refusal of a record for
      other inputs. A live generation whose points carry no `rules_v` (before rules
-     versioning) is not read here and is refused by the build's gate, after the copy. `--reingest` re-embeds every document and carries nothing:
-     nothing is carried across a rules change, whatever the key. `dense_quantization` decides only the form that staging
+     versioning) is not read here and is refused by the build's gate, after the copy. `--reingest` re-processes every document and carries nothing:
+     nothing is carried across a rules change, whatever the key; with `INGEST_DENSE_REUSE=reuse`
+     an unchanged chunk's dense vector is taken from live instead of embedded
+     ([dense reuse](#dense-reuse-take)). `dense_quantization` decides only the form that staging
      is created in, so an upgrade with the key set builds once, in the key's form.
   4. A live generation of these inputs: a real `--reingest` or retirements build a repair
      generation; otherwise a known live form that differs from `dense_quantization` builds a
@@ -1908,14 +1910,69 @@ thread pool.
   in its own form: before the switch the run logs `action: dense_quantization` with
   `candidate`, its form and the selected one (a held candidate always logs it), and the next
   run builds the selected form by clone and carry, a third generation.
-- <a id="dense-reuse"></a>**Dense reuse, report only** (`ingest/dense_reuse.py`, site
-  tunable `INGEST_DENSE_REUSE` of the ingest Job: `fresh`, the default, or `report`;
-  `reuse` is refused at start-up). A change of the extraction rules forces a full
-  re-embed of the corpus, though most chunks' dense inputs are byte-identical across it.
-  Dense reuse would let such a rebuild take a chunk's dense vector from the live generation
-  when the point id and the stored [`dense_input_sha256`](#dense-input-digest) equal this
-  build's and the declared embedder is the same. Taking a stored vector is not built:
-  `report` measures what it would take, and stores nothing different.
+- <a id="interrupted-copy"></a>**A rerun after an interrupted copy** (`finish_interrupted_copy`
+  before `ensure_staging`, `qdrant_io.finish_copy`; site tunable
+  `INGEST_FINISH_INTERRUPTED_COPY` of the ingest Job, default `true`). A build cloned from
+  live copies live's data into the staging (`clone_collection`), then live's control
+  records (`_transfer_staging_metadata`), and only then writes. A run that dies during the
+  data copy (the Job, or one of its copy streams) leaves the staging with part of live's
+  points and no manifest of its own. The next ordinary run resumes the recorded build (step 1
+  above, publish state file in place) and, before it copies the control records again,
+  finishes the data copy in place: live's payload indexes (one the staging has stays as it
+  is), then every live point upserted again by id, then a comparison of the staging's ids
+  with live's. The carry guard then judges the staging as it judges a fresh copy, so the build
+  carries every unchanged document and embeds only new or changed ones. A crash inside that
+  completion is finished the same way by the run after it. The run logs
+  `action: interrupted_copy` with `staging`, `live` and `result` `finished`, `kept`
+  with a `reason`, or `failed` (below).
+  - **Only a provable unfinished copy.** It completes only when the key is on, the publish
+    state file named this staging before the run started, no attempt of the build ran forced
+    (a forced build carries nothing, and its staging may hold re-embedded points under live's
+    ids), live has a manifest, the staging's control collection has no manifest point of its
+    own and no record naming the staging (no build has written into it), and every staging
+    point id is one of live's. Otherwise (`reason` `ingest_write` or `foreign_points`),
+    or when the ids still differ after the completion (`ids_differ`), the staging is left
+    as found (or as far as the completion got, only live's points) and the run goes on as
+    before: the carry guard refuses and every document is re-embedded. It never creates or
+    deletes a collection.
+  - **An error stops the run.** An error while the run reads the leftover to establish that
+    proof, or while it finishes the copy (a Qdrant error or timeout, a lost copy stream),
+    logs `result` `failed` with `reason` `error:<type>` and fails the run with the fixed
+    message `the interrupted staging copy could not be finished; nothing was deleted: run the ingest again`. Nothing is deleted and the leftover stays as far as the completion
+    got, only live's points; the remedy is the next ordinary run, which finishes the copy.
+    The reads that decide whether there is such a staging at all (its build binding, its and
+    live's manifests) are `ensure_staging`'s own and fail the run as they do there.
+  - **Parameters.** The completed staging keeps what the interrupted attempt created it with:
+    its dense quantization form, as any recorded build (step 1), and its shard and replica
+    policy, which the distribution gate checks before the switch as for any staging.
+  - **Already converging.** A crash after the data copy (before or during the control copy,
+    or before the carry decision) leaves complete data. With the key on, the rerun still
+    finishes the copy: one more full pass that rewrites every data point with the same id and
+    content; then the control records are copied again and the carry guard passes. With the
+    key off there is no such pass.
+  - **A writer of the dead run.** Copy streams exit within a second of their parent's death,
+    but a request already sent, and in the explicit 1/1/1 copy the server's queue of
+    unacknowledged `wait=False` writes, is still applied by Qdrant. Such a write is one of
+    live's points with live's content, the same as the completion writes; the id comparison
+    and the carry guard run after the completion.
+  - **When the manual steps are still the answer.** The serving alias was re-pointed between
+    the crash and the rerun: the run refuses (`live target no longer matches the recorded
+    build predecessor`) before any write. To abandon the recorded build, delete the unfinished
+    generation, its `__completions` control collection and the publish state file together
+    (the state file alone, with the collections kept, is refused as an unrecorded unfinished
+    build); the next run copies live afresh and carries. With the key off, deleting the
+    generation and its control collection is enough for the next run to carry; the state file
+    may stay.
+- <a id="dense-reuse"></a>**Dense reuse** (`ingest/dense_reuse.py`, site tunable
+  `INGEST_DENSE_REUSE` of the ingest Job: `fresh`, the default, `report` or `reuse`;
+  [ADR-0023](adr/0023-dense-reuse-across-rules-change.md), proposed). A change of the
+  extraction rules forces a full re-embed of the corpus, though most chunks' dense inputs
+  are byte-identical across it. Dense reuse lets such a rebuild take a chunk's dense vector
+  from the live generation when the point id and the stored
+  [`dense_input_sha256`](#dense-input-digest) equal this build's and the declared embedder
+  is the same. `report` measures what it would take and stores nothing different; `reuse`
+  takes it (**Reuse** below). The items up to **What it never does** describe `report`;
+  `reuse` shares its eligibility, guard and lookup.
   - **When it runs.** Only in a forced build attempt (`--reingest`) with the key at
     `report`, once at the attempt's start, before planning. With `fresh`, on an
     unforced attempt (a spent `--reingest` included: "What a publish run builds", step 2)
@@ -1958,9 +2015,69 @@ thread pool.
     chunk is embedded and written exactly as with `fresh`: the stored points, markers,
     manifest, staging name, rules version and generation fingerprint are the same for both
     values (the key is in none of them), and the next ordinary run after a report build is
-    as after any other. Cost: one payload scan of live, a read of up to 200 points and one
-    embedding request of up to 200 inputs at the start, then one read of each document's
-    chunk points from live.
+    as after any other. Cost: one payload scan of live, a read of up to 200 points and up to
+    200 inputs embedded at the start (in requests of at most `embed_request_max_inputs`),
+    then one read of each document's chunk points from live.
+  - <a id="dense-reuse-take"></a>**Reuse** (`reuse`; `Reuse`, `decide`, `take`,
+    `written_matches`). A forced build (`--reingest`) with the key at `reuse` decides once
+    per attempt, before planning: a new build before its first publish-state record, a
+    resumed one after its staging is resolved. The decision is the eligibility above, with
+    live's dense size and distance compared with the ones this build creates, then the drift
+    guard; it passes only when every check passes, and the build records `dense_reuse: on`
+    in its publish-state record (`off` otherwise). Then:
+    - Before each document is embedded, its chunks' points are read from live by id
+      (`retrieve`, 256 ids per request; digest and dense vector) and a chunk whose stored
+      digest equals its own takes that vector; only the misses' dense strings are sent
+      (`embed_batch(reused=...)`). Sparse vectors are computed for every chunk. Vectors are
+      read only from `previous`, never from the staging (whose clone of live loses the
+      revision's points before the upsert) nor from another generation.
+    - After the document's points are verified and before its completion marker, up to 8
+      of its taken points (seeded by the source revision) are read back from the staging
+      and from live and compared component for component. A difference raises: the document
+      fails with no marker, the record becomes `revoking` and the run stops after it.
+    - A resumed attempt of a build recorded `on` takes vectors again only if the key is
+      still `reuse`, the attempt is forced, and eligibility and the guard pass again;
+      otherwise the record becomes `revoking`. A `revoking` record makes the attempt
+      delete every completion marker bound to the staging, then record `off`, so every
+      document is embedded. `off` never turns back on for that build; a new build decides
+      afresh. A sealed (held) candidate switches as built whatever the key says.
+    - Counts: before each document's upsert, one line (`doc_id`, `source_rev`, `reused`,
+      `embedded`) is appended to `publish-<alias>.dense-reuse.jsonl` beside the publish
+      state; the last line per revision counts, so a resumed attempt counts each document
+      once. A new build removes the file, and the switch removes it with the state.
+    - **Receipt.** A build recorded `on` that took at least one vector writes a
+      `dense_reuse` object into its publication receipt: `source` (live's physical
+      collection), `source_build`, `documents`, `reused`, `embedded`, `guard` (as in the
+      log) and `chain` (1, or one more than live's own `chain`: reuse builds in a row). An
+      unforced build cloned from such a generation copies its object, since its carried
+      points keep those vectors; a forced build that took none records none. Readers of the
+      receipt read named keys only; the content seal, the build binding and the serving gate
+      do not read the object. `generations.sh list --format json` shows it as `dense_reuse`
+      for a generation that has one.
+    - **Logs** (fixed codes, never text). At each attempt's start one `action: dense_reuse`
+      line with `mode: reuse`, `live`, `result` (`reuse` or `fresh`), `reason` (null when
+      it reuses; an eligibility code, `guard_failed`, `guard_unusable`, `no_digest`, `error`
+      with `error_type`, or `recorded_off` for a build already recorded `off`) and `guard`;
+      INFO when it reuses, WARNING otherwise. Per document `action: dense_reuse_doc` with
+      `doc_id`, `chunks`, `reused`, `embedded`, or, when live could not be read for it,
+      WARNING `result: fresh`, `reason: lookup_error`, `error_type` (that document embeds
+      whole and the run goes on). A revocation logs WARNING `action: dense_reuse_revoked`
+      with `staging` and `reason` (`key`, `not_forced`, a decision reason, or
+      `written_differs`), and the next attempt's drop logs `action:
+      dense_reuse_markers_dropped` with `staging` and `markers`. After the attempt's
+      documents, `action: dense_reuse_done` with `mode: reuse`, `documents`, `chunks`,
+      `reused`, `embedded` and `errors` (per attempt; the receipt has the build's totals). An
+      attempt that fell back logs only the start line and this summary, with `reused` 0 and
+      no document lines.
+    - **Failure table.** Per run (embeds everything): not eligible, guard failed, unusable or
+      not run, any error before the verdict, a resumed attempt whose key or flag changed.
+      Per document (embeds that document): live unreadable for it. Per chunk (embeds that
+      chunk): no point with that id in live, no digest, a different digest. Per build
+      (revoked, every document embedded at the next attempt): a taken vector that does not
+      read back as live holds it.
+    - Cost: the guard's up to 200 inputs per attempt, one read of live per
+      document and one read of up to 8 points from each of two collections per document;
+      the embedding requests are the misses' plus the guard's.
 - **Rollback / disposal (operator actions, never automatic):** superseded
   data/control pairs and immutable build aliases remain retained; safety
   snapshots remain until an operator deletes them with the guarded
@@ -2287,10 +2404,98 @@ thread pool.
   up to 4 KiB (PIPE_BUF) whole, and worker lines are short JSON objects of ids,
   counts and timings, far below that.
 
+<a id="stage-timing"></a>
+### Stage timing
+
+Every run (publish, full ingest, rerun of a serving generation, dry run) logs one
+line as each stage starts, one as it completes, and one summary when the run ends, also
+when it raises, exits non-zero or is interrupted from the keyboard. A killed run (SIGTERM,
+SIGKILL, an evicted pod) logs no summary and no end line for the stage it was in: its last
+`stage_start` line names that stage; no signal handler is installed. It is always on and has no key; nothing it does reads, writes or
+calls anything the run would not (`ingest/stage_timing.py`). Lines carry names,
+counts and seconds only, never document text, exception text or keys. Seconds are
+monotonic wall seconds rounded to the millisecond.
+
+- **Start line:** `{"action":"stage_start","stage":<name>}`, nothing else.
+- **Stage line:** `{"action":"stage","stage":<name>,"seconds":<wall>,...}` with the
+  stage's counts; `collection` names the collection it worked on. A stage an exception
+  left logs `"failed":true` at WARNING. A stage appears only when the run reaches it.
+- **Summary:** `{"action":"stages","result":"ok"|"failed","total_seconds":...,
+  "unattributed_seconds":...,"stages":[{"stage":...,"seconds":...},...]}`, stages in
+  run order, at WARNING when `result` is `failed`: the run raised, or exits non-zero
+  (failed documents: the `done` line counts them). `failed_stage` names the stage the
+  run's exception left, by name only; it is absent when the exception came between
+  stages or the run failed on documents. `unattributed_seconds` is the total less the
+  stages: the work between them (control reads, lock and sidecar writes, alias
+  re-reads). The stages are flat, so their seconds and the unattributed rest add up to
+  `total_seconds`; rank the stages by `seconds` to find where a run spends its time.
+- **Inside the document stage:** `seconds` is the stage's wall time. `worker_seconds`
+  sums, over every document, the time parse worker processes spent per step, and
+  `stream_seconds` the time the upsert streams (threads) spent; both are sums over
+  concurrent workers, so either can exceed `seconds`. A `worker_seconds` total near
+  `workers × seconds` means the parse workers were busy all along; a `stream_seconds`
+  total near `upsert_streams × seconds` means the writes were. Counts: `documents`
+  (queued), `pages`, `chunks` (points written), `dense_requests` (POSTs to the
+  embedding endpoint that answered; a document's failed call adds none; 0 with hash
+  embeddings), `workers`, `upsert_streams`.
+  - `worker_seconds`: `parse` (private copy, parse, chunking and bounds), `context`
+    (contextual prefixes, only with `CONTEXTUAL_EMBED_ENABLED`), `dense` (waiting for
+    dense vectors: the endpoint's answers, or hash compute), `sparse` (local BM25,
+    including its model load once per worker). A document that failed counts the steps
+    it finished.
+  - `stream_seconds`: `lock_wait` (revision lock), `check` (completion check),
+    `delete` (old markers and points), `upsert` (point writes), `verify` (read-back of
+    the written points, and with `INGEST_DENSE_REUSE=reuse` the read-back of reused
+    vectors), `marker` (completion marker write).
+- **Other parts:** `plan` has `identity_seconds` (the identity gate again) and
+  `verify_seconds` when it verifies skips and carries in one payload pass; `copy` has `mode`, `points` and `control_points` (points copied into
+  the data and the control collection), `readback_seconds` (the id-set check) and the
+  summed seconds and count of its requests, both collections together: `read_seconds`
+  and `read_requests` (reads of live: scrolls and, in a fanned-out copy, each page's
+  retrieve), `write_seconds` and `write_requests` (upserts to staging). Summed call
+  seconds can exceed the stage's wall `seconds` when requests overlap (the pipelined
+  copy writes one page while it reads the next; `INGEST_COPY_STREAMS` over 1 runs pages
+  side by side); a `write_seconds` near `seconds` means the copy waited on writes, a
+  `read_seconds` near it on reads. `carry_seal` has `carry`; `carry_seal`,
+  `seal` and `seal_verify` have `points` (data points read with vectors); `verify`
+  has `reused` (the migration's payload pass was reused).
+
+| Stage | What it does | What makes it slow | Key that affects it |
+|---|---|---|---|
+| `scan` | Walks and hashes the corpus (publish; a dry run scans inside `plan`) | Corpus bytes, corpus volume read speed | — |
+| `identity` | Opens every document to resolve its id; collapses byte-identical copies and refuses colliding ids (publish; `plan` repeats the gate, its `identity_seconds`) | Documents opened | — |
+| `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
+| `dense_reuse` | Only a new `--reingest` build with `INGEST_DENSE_REUSE=reuse`: the eligibility check and the endpoint's sample check against live, before the copy (the sample's embedding requests are not in `dense_requests`) | Endpoint speed, sample size | `INGEST_DENSE_REUSE` |
+| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY` |
+| `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; a resumed dense reuse build repeats its eligibility and sample check, or drops its markers when it stops reusing; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_DENSE_REUSE` |
+| `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
+| `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |
+| `carry_markers` | A staging marker per carried document, then its older markers deleted, one document or a batch at a time | Carried documents × control writes | `INGEST_CARRY_BATCH` |
+| `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE` |
+| `migration` | A new representation contract: proves every point belongs to a verified document, then commits | Points (payload, no vectors) | — |
+| `retire` | Applies approved removals | Points removed | `INGEST_RETIRE_DOCS` |
+| `gates` | Distribution and placement checks (cluster state, no point data) | Peers asked | — |
+| `verify` | Payload pass (or the migration's, reused) and every walked document verified | Points (payload, no vectors) | — |
+| `catalog` | Builds, writes and reads back the source catalog | Documents | — |
+| `seal` | Captures the content seal (every data and control point with vectors), writes the receipt (reading live's for its `dense_reuse` object) | Points × vector size | `INGEST_SEAL_READERS` |
+| `seal_verify` | Recomputes a seal and checks the catalog (a rerun of the serving generation, a resumed sealed build) | Points × vector size | `INGEST_SEAL_READERS` |
+| `index_wait` | Waits for the new collection to report green before the switch | The server's index build | `INGEST_SWAP_INDEX_WAIT_S` |
+| `snapshot` | Server-side safety snapshot of the old live generation | Its size on disk | — |
+| `swap` | The one atomic alias call | Nothing | — |
+
+Not timed apart: the pages inside a fanned-out pass (its own `copy` or `seal_read`
+line and its stage give the wall time; a fanned-out copy's request seconds are still
+summed), the dense reuse lookups of `report` and `reuse` (inside the document stage's
+wall time, in no step of it), and the server's index build after the switch,
+which is outside the run. If the timing code itself fails it logs
+`{"action":"stage_timing_failed"}` in place of the line it could not write and the run goes
+on unchanged. To read a run's split:
+`oc -n "$NAMESPACE" logs job/ingest | grep -E '"action":"stage(s|_start)?"'`.
+
 Contract tests: `tests/test_run_ingest.py` (`main`, `resolve_workers`,
 `_DocLocks`, `_parse_one`), `tests/test_ingest_robustness.py`,
 `tests/test_ingest_completion.py` (failure boundaries),
-`tests/test_ingest_publish.py` (alias publication),
+`tests/test_ingest_publish.py` (alias publication, stage timing),
 `tests/test_ingest_identity.py` (dedup/collision planning gate),
 `tests/test_ingest_revisions.py` (revision coexistence/refresh/migration),
 `testing.md` pickle round-trip.

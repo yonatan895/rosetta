@@ -5471,6 +5471,461 @@ def test_crash_between_carry_write_and_cleanup_converges(tmp_path, monkeypatch):
         _assert_carried(fake, gen3, doc, gen2)
 
 
+def _staging_data(fake: PublishFake, name: str) -> bool:
+    return name.startswith(ALIAS + "__gen") and not name.endswith("__completions") and name not in fake.aliases.values()
+
+
+def _work_files_outside(root: Path, skip: str) -> dict[Path, bytes]:
+    return {p: p.read_bytes() for p in sorted(root.rglob("*"))
+            if p.is_file() and skip not in p.relative_to(root).parts}
+
+
+def _published_content(fake: PublishFake) -> dict:
+    """The serving generation's stored content: every data and control point (id, payload,
+    vectors) without the receipt (it binds a fresh build id each run) and without a marker's
+    finish time, the data's content seal under one fixed binding, and whether the stored
+    publication seal verifies."""
+    from rosetta.ingest.publish import publication_metadata_point_id, verify_publication_seal
+    from rosetta.ingest.seal import data_seal
+
+    live = fake.aliases[ALIAS]
+    receipt = publication_metadata_point_id(live + "__completions")
+
+    def stored(point) -> dict:
+        dumped = point.model_dump()
+        dumped["payload"] = {k: v for k, v in (dumped["payload"] or {}).items() if k != "finished_at"}
+        return dumped
+
+    content: dict = {
+        role: sorted((stored(p) for p in fake.collections[name] if str(p.id) != receipt),
+                     key=lambda d: str(d["id"]))
+        for role, name in (("data", live), ("control", live + "__completions"))
+    }
+    content["data_seal"] = data_seal(fake, live, build_id="fixed", alias=ALIAS, physical="fixed",
+                                     gen_fp="fixed", corpus_fp="fixed")
+    content["seal_verifies"] = verify_publication_seal(fake, live + "__completions")
+    return content
+
+
+def _run_on_a_copy(tmp_path, monkeypatch, fake: PublishFake, corpus: Path, progress: Path, *extra: str,
+                   env: dict[str, str] | None = None) -> dict:
+    """One run from the current store and work files, made on copies (the work files are put
+    back as they were afterwards). Returns its exit or error, the documents it parsed, the
+    collections it left and what the alias then serves."""
+    import copy
+
+    from rosetta.ingest import run_ingest
+
+    files = _work_files_outside(tmp_path, corpus.name)
+    twin = copy.deepcopy(fake)
+    parsed = _capture_parses(monkeypatch)
+    with monkeypatch.context() as patched:
+        patched.setattr(run_ingest, "_get_qdrant", lambda settings: twin)
+        for key, value in (env or {}).items():
+            patched.setenv(key, value)
+        try:
+            outcome: object = _run_main(monkeypatch, corpus, progress, *extra)
+        except Exception as exc:  # noqa: BLE001 - the outcome under comparison
+            outcome = (type(exc).__name__, str(exc))
+    for path in _work_files_outside(tmp_path, corpus.name):
+        if path not in files:
+            path.unlink()
+    for path, data in files.items():
+        path.write_bytes(data)
+    return {
+        "outcome": outcome, "parsed": sorted(parsed), "collections": sorted(twin.collections),
+        "content": _published_content(twin) if ALIAS in twin.aliases else None,
+        "alias_moves": len(twin.alias_calls),
+    }
+
+
+def _uninterrupted_run(tmp_path, monkeypatch, fake: PublishFake, corpus: Path, progress: Path) -> dict:
+    """What one uninterrupted run publishes from the current store and work files."""
+    result = _run_on_a_copy(tmp_path, monkeypatch, fake, corpus, progress)
+    assert result["outcome"] == 0
+    return result
+
+
+def _crash_in_copy(patched, fake: PublishFake, *, kind: str, keep: str = "half") -> None:
+    """The process dies inside the staging copy: the first upsert into a staging collection of
+    `kind` ("data" or "control") stores the first half of its batch (`keep="half"`, as a request
+    cut off part way can leave it) or nothing (`keep="none"`), then the run ends without any
+    cleanup (KeyboardInterrupt passes every `except Exception`)."""
+    real = fake.upsert
+
+    def upsert(collection, *, points, wait=True):
+        name = fake._physical(collection)
+        is_control = name.endswith("__completions")
+        if _staging_data(fake, name.removesuffix("__completions")) and is_control == (kind == "control"):
+            if keep == "half" and len(points) > 1:
+                real(collection, points=list(points)[: len(points) // 2], wait=wait)
+                raise KeyboardInterrupt
+            if keep == "none":
+                raise KeyboardInterrupt
+        return real(collection, points=points, wait=wait)
+
+    patched.setattr(fake, "upsert", upsert)
+
+
+def _crash_before(patched, owner, name: str, when=lambda *a, **k: True) -> None:
+    real = getattr(owner, name)
+
+    def crashed(*args, **kwargs):
+        if when(*args, **kwargs):
+            raise KeyboardInterrupt
+        return real(*args, **kwargs)
+
+    patched.setattr(owner, name, crashed)
+
+
+def _single_shard_policy(monkeypatch, fake: PublishFake) -> None:
+    """The explicit one-node 1/1/1 policy: the copy pipelines wait=False upserts. The double
+    has no cluster view, so the placement gate (its own tests above) passes here."""
+    from rosetta.ingest import run_ingest
+
+    monkeypatch.setattr(run_ingest, "verify_staging_placement", lambda *a, **k: [])
+    for key in _POLICY_KEYS:
+        monkeypatch.setenv(key, "1")
+    real = fake.get_collection
+
+    def get_collection(name):
+        info = real(name)
+        info.config.params.write_consistency_factor = 1
+        return info
+
+    monkeypatch.setattr(fake, "get_collection", get_collection)
+
+
+def _two_copy_streams(monkeypatch, fake: PublishFake) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from rosetta.ingest import page_workers, run_ingest
+
+    # One thread: the fake store is not thread-safe; production workers are processes.
+    monkeypatch.setattr(page_workers, "_new_pool", lambda workers: ThreadPoolExecutor(1))
+    # Whichever store the run talks to (the reference run uses a copy).
+    monkeypatch.setattr(page_workers, "worker_client", lambda: run_ingest._get_qdrant(None))
+    monkeypatch.setenv("INGEST_COPY_STREAMS", "2")
+
+
+def _inject_copy_crash(patched, fake: PublishFake, point: str) -> None:
+    from rosetta.ingest import run_ingest
+
+    if point == "staging_created":
+        _crash_in_copy(patched, fake, kind="data", keep="none")
+    elif point in ("mid_data", "mid_data_single_shard", "mid_data_two_streams", "twice"):
+        _crash_in_copy(patched, fake, kind="data")
+    elif point == "before_control":
+        _crash_before(patched, fake, "create_collection", lambda name, **k: name.endswith("__completions"))
+    elif point == "mid_control":
+        _crash_in_copy(patched, fake, kind="control")
+    else:
+        assert point == "before_carry_decision"
+        _crash_before(patched, run_ingest, "_carry_ancestor")
+
+
+@pytest.mark.parametrize("point", [
+    "staging_created", "mid_data", "mid_data_single_shard", "mid_data_two_streams",
+    "before_control", "mid_control", "before_carry_decision", "twice",
+])
+def test_a_rerun_after_a_crash_inside_the_staging_copy_carries_and_publishes_what_an_uninterrupted_run_does(
+        tmp_path, monkeypatch, point):
+    """The copy of live into a new generation dies at one point (the staging created and
+    empty; part way through the data on each copy branch; between the data and the control
+    copy; part way through the control copy; after both, before the carry decision; or part
+    way through the data and then again inside the rerun's own completion). The next ordinary
+    run, with the publish state file left in place, completes the copy, carries every unchanged
+    document, embeds only the new one and publishes the uninterrupted run's content with one
+    alias move; the run after it is ordinary too."""
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    if point == "mid_data_single_shard":
+        _single_shard_policy(monkeypatch, fake)
+    elif point == "mid_data_two_streams":
+        _two_copy_streams(monkeypatch, fake)
+    gen1 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    reference = _uninterrupted_run(tmp_path, monkeypatch, fake, corpus, progress)
+    assert reference["parsed"] == ["doc_c"]
+
+    parsed = _capture_parses(monkeypatch)
+    alias_moves = len(fake.alias_calls)
+    for _attempt in range(2 if point == "twice" else 1):
+        with monkeypatch.context() as patched:
+            _inject_copy_crash(patched, fake, point)
+            with pytest.raises(KeyboardInterrupt):
+                _run_main(monkeypatch, corpus, progress)
+        assert fake.aliases[ALIAS] == gen1 and publish_state_path(progress, ALIAS).exists()
+    staging = next(n for n in fake.collections if _staging_data(fake, n))
+    if point.startswith("mid_data") or point == "twice":
+        assert 0 < len(fake.collections[staging]) < len(fake.collections[gen1]), "the copy stopped part way"
+
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 == staging and parsed == ["doc_c"]
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, gen2, doc, gen1)
+    assert _published_content(fake) == reference["content"]
+    assert len(fake.alias_calls) - alias_moves == reference["alias_moves"] - alias_moves == 1
+
+    _build_doc_with_id(corpus, "doc_d", DOC_D)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 != gen2 and parsed == ["doc_c", "doc_d"]
+    for doc in (DOC_A, DOC_B, DOC_C):
+        _assert_carried(fake, gen3, doc, gen2)
+
+
+@pytest.mark.parametrize("point", ["mid_data", "mid_data_two_streams", "finish_fails"])
+def test_finishing_an_interrupted_copy_is_timed_in_the_copy_stage(tmp_path, monkeypatch, capsys, point):
+    """The rerun's completion of an interrupted copy runs inside the copy stage: after the
+    stage's start line, before its end line, and its reads, writes, readback and points are
+    on that line like any copy's; its own interrupted_copy line is unchanged. When finishing
+    fails, the copy stage ends the ordinary way (its line with its seconds, marked failed, at
+    WARNING) and the run fails with the fixed message, its summary naming the copy stage."""
+    from rosetta.ingest.publish import INTERRUPTED_COPY_FAILED
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    if point == "mid_data_two_streams":
+        _two_copy_streams(monkeypatch, fake)
+    gen1 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    with monkeypatch.context() as patched:
+        _inject_copy_crash(patched, fake, "mid_data" if point == "finish_fails" else point)
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress)
+    staging = next(n for n in fake.collections if _staging_data(fake, n))
+    capsys.readouterr()
+    if point == "finish_fails":
+        with monkeypatch.context() as patched:
+            _fail_while_finishing(patched, fake, "store_write")
+            with pytest.raises(RuntimeError) as failed:
+                _run_main(monkeypatch, corpus, progress)
+        assert str(failed.value) == INTERRUPTED_COPY_FAILED
+    else:
+        assert _run_main(monkeypatch, corpus, progress) == 0
+    records = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    at = {key: i for i, r in enumerate(records)
+          for key in [{"stage_start": f"start:{r.get('stage')}", "stage": f"end:{r.get('stage')}",
+                       "interrupted_copy": "finish"}.get(r.get("action"))] if key}
+    assert at["start:copy"] < at["finish"] < at["end:copy"]
+    finish, copy = records[at["finish"]], records[at["end:copy"]]
+    result = "failed" if point == "finish_fails" else "finished"
+    assert {k: v for k, v in finish.items() if k not in ("ts", "level", "logger", "reason")} == {
+        "action": "interrupted_copy", "staging": staging, "live": gen1, "result": result}
+    assert copy["seconds"] >= 0 and copy["collection"] == staging
+    if point == "finish_fails":
+        assert finish["reason"] == "error:ConnectionError"
+        assert copy["failed"] is True and copy["level"] == "WARNING" and "mode" not in copy
+        [summary] = [r for r in records if r.get("action") == "stages"]
+        assert summary["result"] == "failed" and summary["failed_stage"] == "copy"
+        assert summary["stages"][-1] == {"stage": "copy", "seconds": copy["seconds"], "failed": True}
+        later = [r for r in records[at["end:copy"] + 1:] if r.get("action") in ("stage", "stage_start")]
+        assert later == [] and fake.aliases[ALIAS] == gen1
+        return
+    assert "reason" not in finish and "failed" not in copy
+    assert copy["mode"] == "repaired" and copy["points"] == len(fake.collections[gen1])
+    assert copy["read_requests"] >= 1 and copy["write_requests"] >= 1
+    assert copy["read_seconds"] >= 0 and copy["write_seconds"] >= 0 and copy["readback_seconds"] >= 0
+
+
+def _interrupted_copy_lines(capsys) -> list[dict]:
+    return [record for record in (json.loads(line) for line in capsys.readouterr().err.splitlines()
+                                  if line.startswith("{")) if record.get("action") == "interrupted_copy"]
+
+
+def _fail_doc_b_upsert(patched) -> None:
+    """DOC_B's points fail to store; DOC_A's are already embedded into the staging."""
+    from rosetta.ingest import run_ingest
+
+    real = run_ingest._upsert_one
+
+    def failing(doc, *args, **kwargs):
+        if doc.doc_id == DOC_B:
+            raise RuntimeError("synthetic connection interruption")
+        return real(doc, *args, **kwargs)
+
+    patched.setattr(run_ingest, "_upsert_one", failing)
+
+
+@pytest.mark.parametrize(("case", "rerun"), [
+    ("key_off", ()),
+    ("foreign_point", ()),
+    ("ingest_write", ()),
+    ("forced_mid_copy", ()),
+    ("forced_mid_copy", ("--reingest",)),
+    ("forced_embedded", ()),
+    ("forced_embedded", ("--reingest",)),
+    ("first_embedded", ()),
+    ("first_embedded", ("--reingest",)),
+])
+def test_an_interrupted_copy_the_rerun_cannot_prove_is_left_and_the_run_goes_on_as_before(
+        tmp_path, monkeypatch, capsys, case, rerun):
+    """Wherever the rerun cannot show the staging is an unfinished copy of live by an unforced
+    build (the key off; a point live does not hold; a record of a build write in its control;
+    a forced build, before or after it embedded; a first publication
+    with no live), staging is not completed and the rerun's outcome (exit or error, documents
+    parsed, collections, published content) equals the run with INGEST_FINISH_INTERRUPTED_COPY
+    off: no new error, no embedded work rewritten."""
+    monkeypatch.setenv("INGEST_UPSERT_STREAMS", "1")
+    if case == "first_embedded":
+        fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+        _two_doc_corpus(corpus)
+    else:
+        fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+        _build_doc_with_id(corpus, "doc_c", DOC_C)
+    first = ("--reingest",) if case.startswith("forced") else ()
+    with monkeypatch.context() as patched:
+        if case.endswith("_embedded"):
+            _fail_doc_b_upsert(patched)
+            assert _run_main(monkeypatch, corpus, progress, *first) == 1
+        else:
+            _crash_in_copy(patched, fake, kind="data")
+            with pytest.raises(KeyboardInterrupt):
+                _run_main(monkeypatch, corpus, progress, *first)
+    staging = next(n for n in fake.collections if _staging_data(fake, n))
+    if case == "foreign_point":
+        fake.collections[staging].append(
+            fake.collections[staging][0].model_copy(update={"id": "00000000-0000-4000-8000-00000000f0f0"}))
+    elif case == "ingest_write":
+        fake.collections[staging + "__completions"] = [models.PointStruct(
+            id="00000000-0000-4000-8000-00000000f1f1", vector={"dense": [0.0] * fake.dim},
+            payload={"doc_id": DOC_A, "target_collection": staging})]
+    before_rerun = {name: [p.model_dump() for p in points] for name, points in fake.collections.items()}
+
+    as_before = _run_on_a_copy(tmp_path, monkeypatch, fake, corpus, progress, *rerun,
+                               env={"INGEST_FINISH_INTERRUPTED_COPY": "false"})
+    assert {name: [p.model_dump() for p in points] for name, points in fake.collections.items()} == before_rerun
+    capsys.readouterr()
+    on = _run_on_a_copy(tmp_path, monkeypatch, fake, corpus, progress, *rerun,
+                        env={"INGEST_FINISH_INTERRUPTED_COPY": "true"} if case != "key_off" else
+                        {"INGEST_FINISH_INTERRUPTED_COPY": "false"})
+    lines = _interrupted_copy_lines(capsys)
+    assert on == as_before
+    if case == "key_off":
+        assert as_before["outcome"] == 0 and as_before["parsed"] == ["doc_a", "doc_b", "doc_c"]
+    expected_reason = {"foreign_point": "foreign_points", "ingest_write": "ingest_write"}.get(case)
+    if expected_reason is None:
+        assert lines == []
+    else:
+        assert [(line["result"], line["reason"]) for line in lines] == [("kept", expected_reason)]
+
+
+
+def _fail_while_finishing(patched, fake: PublishFake, where: str) -> None:
+    """The rerun's own finishing step meets an error: while it reads the leftover's point ids,
+    in a store write part way through the data it finishes (half the batch stored), or as a
+    lost copy worker."""
+    from rosetta.ingest import qdrant_io
+    from rosetta.ingest.page_workers import PageWorkerLost
+
+    if where == "reading":
+        def unreadable(*args, **kwargs):
+            raise ConnectionError("synthetic upstream text")
+        patched.setattr(qdrant_io, "_point_ids", unreadable)
+    elif where == "store_write":
+        real = fake.upsert
+
+        def upsert(collection, *, points, wait=True):
+            if _staging_data(fake, fake._physical(collection)):
+                real(collection, points=list(points)[: max(1, len(points) // 2)], wait=wait)
+                raise ConnectionError("synthetic upstream text")
+            return real(collection, points=points, wait=wait)
+
+        patched.setattr(fake, "upsert", upsert)
+    else:
+        assert where == "lost_copy_worker"
+
+        def lost(*args, **kwargs):
+            raise PageWorkerLost("synthetic upstream text")
+        patched.setattr(qdrant_io, "finish_copy", lost)
+
+
+@pytest.mark.parametrize("where", ["reading", "store_write", "lost_copy_worker"])
+def test_an_error_while_finishing_an_interrupted_copy_fails_the_run_and_the_next_rerun_finishes_it(
+        tmp_path, monkeypatch, capsys, where):
+    """An error while the rerun establishes what the leftover is or finishes the copy fails the
+    run with one fixed message (no upstream text), logs result "failed" with the error's type,
+    deletes nothing and leaves the alias and the publish state file in place; the next ordinary
+    rerun finishes the copy, carries every unchanged document and publishes what an
+    uninterrupted run does."""
+    from rosetta.ingest.publish import INTERRUPTED_COPY_FAILED, publish_state_path
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    reference = _uninterrupted_run(tmp_path, monkeypatch, fake, corpus, progress)
+    with monkeypatch.context() as patched:
+        _crash_in_copy(patched, fake, kind="data")
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress)
+    staging = next(n for n in fake.collections if _staging_data(fake, n))
+    left = {name: {str(p.id) for p in points} for name, points in fake.collections.items()}
+
+    parsed = _capture_parses(monkeypatch)
+    capsys.readouterr()
+    with monkeypatch.context() as patched:
+        _fail_while_finishing(patched, fake, where)
+        with pytest.raises(RuntimeError) as failed:
+            _run_main(monkeypatch, corpus, progress)
+    assert str(failed.value) == INTERRUPTED_COPY_FAILED and failed.value.__cause__ is None
+    assert "synthetic" not in INTERRUPTED_COPY_FAILED
+    reason = {"reading": "ConnectionError", "store_write": "ConnectionError",
+              "lost_copy_worker": "PageWorkerLost"}[where]
+    assert [(line["result"], line["reason"]) for line in _interrupted_copy_lines(capsys)] == [
+        ("failed", "error:" + reason)]
+    assert parsed == [] and fake.aliases[ALIAS] == gen1 and publish_state_path(progress, ALIAS).exists()
+    now = {name: {str(p.id) for p in points} for name, points in fake.collections.items()}
+    assert set(now) == set(left) and all(left[name] <= now[name] for name in left), "nothing deleted"
+
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == staging and parsed == ["doc_c"]
+    for doc in (DOC_A, DOC_B):
+        _assert_carried(fake, staging, doc, gen1)
+    assert _published_content(fake) == reference["content"]
+    assert [line["result"] for line in _interrupted_copy_lines(capsys)] == ["finished"]
+
+
+@pytest.mark.parametrize("case", ["alias_moved", "manual_cleanup"])
+def test_after_an_interrupted_copy_a_moved_alias_still_refuses_and_the_manual_cleanup_still_carries(
+        tmp_path, monkeypatch, case):
+    """A hand re-point of the serving alias between the crash and the rerun is refused before
+    any write, as before (the recorded build's predecessor no longer serves). Deleting the
+    unfinished generation, its control collection and the publish state file, the manual steps
+    of earlier releases, still lets the next run copy afresh and carry."""
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_d", DOC_D)
+    with monkeypatch.context() as patched:
+        _crash_in_copy(patched, fake, kind="data")
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress)
+    staging = next(n for n in fake.collections if _staging_data(fake, n))
+    parsed = _capture_parses(monkeypatch)
+    if case == "alias_moved":
+        fake.aliases[ALIAS] = gen1
+        stored = {name: [p.model_dump() for p in points] for name, points in fake.collections.items()}
+        with pytest.raises(RuntimeError, match="live target no longer matches the recorded build predecessor"):
+            _run_main(monkeypatch, corpus, progress)
+        assert parsed == [] and fake.aliases[ALIAS] == gen1
+        assert {name: [p.model_dump() for p in points] for name, points in fake.collections.items()} == stored
+        return
+    for name in (staging, staging + "__completions"):
+        fake.collections.pop(name, None)
+    publish_state_path(progress, ALIAS).unlink()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen3 = fake.aliases[ALIAS]
+    assert gen3 not in (gen1, gen2) and parsed == ["doc_d"]
+    for doc in (DOC_A, DOC_B, DOC_C):
+        _assert_carried(fake, gen3, doc, gen2)
+
+
 # ------------------------------------------------ carried markers in chunks (INGEST_CARRY_BATCH)
 
 
@@ -7157,3 +7612,764 @@ def test_a_dry_run_with_a_distributed_policy_and_no_peer_endpoints_still_plans(t
     monkeypatch.delenv("QDRANT_PEER_URLS", raising=False)
     assert _run_main(monkeypatch, corpus, progress, "--dry-run") == 0
     assert fake.aliases == {}
+
+
+def _stage_lines(err: str) -> tuple[list[dict], dict]:
+    """The run's per-stage lines and its one summary, from the ingest log."""
+    records = [json.loads(line) for line in err.splitlines() if line.startswith("{")]
+    stages = [r for r in records if r.get("action") == "stage"]
+    [summary] = [r for r in records if r.get("action") == "stages"]
+    return stages, summary
+
+
+def test_every_publish_logs_each_stage_and_a_summary_that_adds_up(tmp_path, monkeypatch, capsys):
+    """A full ingest, an additive publish and a rerun each log one line per stage that ran, in
+    order, and a summary naming the same stages whose seconds plus the unattributed rest make
+    the run's total; the counts are the corpus's own and the document stage splits its time
+    into summed worker and upsert-stream seconds."""
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _two_doc_corpus(corpus)
+    build = ["scan", "identity", "resolve", "copy", "carry_seal", "preflight", "plan"]
+    publish = ["gates", "verify", "catalog", "seal"]
+    expected = {
+        "full_ingest": [*build, "documents", "migration", *publish, "swap"],
+        "publish_add_one": [*build, "carry_markers", "documents", *publish, "snapshot", "swap"],
+        "rerun": ["scan", "identity", "resolve", "gates", "verify", "seal_verify"],
+    }
+    seen = {}
+    for scenario, names in expected.items():
+        if scenario == "publish_add_one":
+            _build_doc_with_id(corpus, "doc_c", DOC_C)
+        live_before = fake.aliases.get(ALIAS)
+        capsys.readouterr()
+        assert _run_main(monkeypatch, corpus, progress) == 0
+        err = capsys.readouterr().err
+        stages, summary = _stage_lines(err)
+        assert [s["stage"] for s in stages] == names, scenario
+        assert _stage_starts(err) == names
+        assert [s["stage"] for s in summary["stages"]] == names
+        assert [s["seconds"] for s in summary["stages"]] == [s["seconds"] for s in stages]
+        assert summary["result"] == "ok" and "failed_stage" not in summary
+        assert all(s["seconds"] >= 0 for s in stages) and summary["unattributed_seconds"] >= 0
+        covered = sum(s["seconds"] for s in stages) + summary["unattributed_seconds"]
+        assert abs(covered - summary["total_seconds"]) < 0.002 * (len(stages) + 2)
+        seen[scenario] = ({s["stage"]: s for s in stages}, live_before)
+
+    full, _ = seen["full_ingest"]
+    staged = fake.collections[fake.aliases[ALIAS]]
+    assert full["scan"]["documents"] == 2 and full["copy"]["mode"] == "fresh"
+    docs = full["documents"]
+    assert (docs["documents"], docs["workers"], docs["dense_requests"]) == (2, 1, 0)
+    first_points = [p for p in fake.collections[seen["publish_add_one"][1]]]
+    assert docs["chunks"] == len(first_points) and full["seal"]["points"] == len(first_points)
+    assert set(docs["worker_seconds"]) == {"parse", "dense", "sparse"}
+    assert set(docs["stream_seconds"]) == {"lock_wait", "check", "delete", "upsert", "verify", "marker"}
+    assert docs["worker_seconds"]["parse"] > 0
+
+    add, live = seen["publish_add_one"]
+    assert (add["copy"]["mode"], add["copy"]["points"], add["copy"]["control_points"]) == (
+        "cloned", len(fake.collections[live]), len(fake.collections[live + "__completions"]))
+    assert add["carry_seal"]["carry"] is True and add["carry_markers"]["markers"] == 2
+    assert add["documents"]["documents"] == 1 and add["seal"]["points"] == len(staged)
+    assert seen["rerun"][0]["seal_verify"]["points"] == len(staged)
+
+
+@pytest.mark.parametrize("failure", ["raised", "document"])
+def test_a_failed_publish_still_logs_its_summary(tmp_path, monkeypatch, capsys, failure):
+    """A run that raises names the stage it failed in, by name only (never the exception's
+    text); a run that ends with a failed document reports a failed result with no stage."""
+    if failure == "raised":
+        fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+        fake.fail_snapshot = True
+        _build_doc_with_id(corpus, "doc_c", DOC_C)
+        capsys.readouterr()
+        with pytest.raises(RuntimeError, match="injected snapshot failure"):
+            _run_main(monkeypatch, corpus, progress)
+    else:
+        fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+        _build_doc_with_id(corpus, "doc_a", DOC_A)
+        (corpus / "broken.pdf").write_bytes(b"%PDF-1.4 not a document")
+        capsys.readouterr()
+        assert _run_main(monkeypatch, corpus, progress) == 1
+    err = capsys.readouterr().err
+    stages, summary = _stage_lines(err)
+    assert summary["result"] == "failed" and summary["level"] == "WARNING"
+    if failure == "raised":
+        assert summary["failed_stage"] == "snapshot" == summary["stages"][-1]["stage"]
+        assert summary["stages"][-1]["failed"] is True and stages[-1]["failed"] is True
+        assert "injected" not in json.dumps([*stages, summary])
+    else:
+        assert "failed_stage" not in summary and summary["stages"][-1]["stage"] == "documents"
+
+
+def _stage_starts(err: str) -> list[str]:
+    return [r["stage"] for r in (json.loads(line) for line in err.splitlines() if line.startswith("{"))
+            if r.get("action") == "stage_start"]
+
+
+@pytest.mark.parametrize("branch", ["serial", "pipelined", "fanned"])
+def test_the_copy_line_splits_its_seconds_into_reads_and_writes(tmp_path, monkeypatch, capsys, branch):
+    """Each copy path (serial on a 1/1/1 policy, pipelined otherwise, fanned out over copy
+    streams) reports the summed seconds and the count of its reads of the live collections and
+    its writes to the staging ones, both copies together: a slow read lands in read_seconds and
+    a slower write in write_seconds, each request counted once."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    from rosetta.ingest import page_workers, qdrant_io
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    copying: dict[str, str] = {}  # the src and dst of the copy in progress
+    real_clone = qdrant_io.clone_collection
+
+    def clone(client, settings, src, dst, **kwargs):
+        if branch == "serial":  # the copy alone sees a 1/1/1 policy; the run's gates do not
+            settings = settings.model_copy(update={
+                "qdrant_shard_number": 1, "qdrant_replication_factor": 1,
+                "qdrant_write_consistency_factor": 1})
+        copying.update(src=src, dst=dst)
+        try:
+            return real_clone(client, settings, src, dst, **kwargs)
+        finally:
+            copying.clear()
+
+    monkeypatch.setattr(qdrant_io, "clone_collection", clone)
+    if branch == "fanned":
+        # One thread: the fake store is not thread-safe; production workers are processes.
+        monkeypatch.setattr(page_workers, "_new_pool", lambda workers: ThreadPoolExecutor(1))
+        monkeypatch.setattr(page_workers, "worker_client", lambda: fake)
+        monkeypatch.setenv("INGEST_COPY_STREAMS", "2")
+    read_delay, write_delay = 0.02, 0.06
+    calls = {"read": 0, "write": 0}  # requests to the copy's src and its dst
+
+    def slowed(method, kind, delay):
+        def call(collection, *args, **kwargs):
+            if collection == copying.get("src" if kind == "read" else "dst"):
+                calls[kind] += 1
+                time.sleep(delay)
+            return method(collection, *args, **kwargs)
+        return call
+
+    fake.scroll = slowed(fake.scroll, "read", read_delay)
+    fake.retrieve = slowed(fake.retrieve, "read", read_delay)
+    fake.upsert = slowed(fake.upsert, "write", write_delay)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    stages, _ = _stage_lines(capsys.readouterr().err)
+    [copy] = [s for s in stages if s["stage"] == "copy"]
+    assert (copy["read_requests"], copy["write_requests"]) == (calls["read"], calls["write"])
+    assert calls["read"] >= 2 and calls["write"] >= 2
+    for kind, delay in (("read", read_delay), ("write", write_delay)):
+        n = calls[kind]
+        assert delay * n - 0.002 <= copy[f"{kind}_seconds"] < 2 * delay * n + 0.25, kind
+    if branch == "serial":  # one request at a time: the summed calls fit in the stage
+        assert copy["read_seconds"] + copy["write_seconds"] <= copy["seconds"] + 0.002
+
+
+_INJECTED_DELAY = 0.3
+
+
+def test_an_injected_delay_lands_in_the_stage_that_names_it_and_nowhere_else(
+    tmp_path, monkeypatch, capsys
+):
+    """A delay put into the snapshot, into the alias swap and into a parse worker's parse step
+    shows in those two stages and that worker step, and in no other stage, worker step or
+    upsert-stream step (the document stage, which waits for the worker, holds it too). Parse
+    workers are threads here; tests/test_run_ingest.py carries a spawned worker's seconds."""
+    import time
+
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+
+    def delayed(method):
+        def call(*args, **kwargs):
+            time.sleep(_INJECTED_DELAY)
+            return method(*args, **kwargs)
+        return call
+
+    fake.create_snapshot = delayed(fake.create_snapshot)
+    fake.update_collection_aliases = delayed(fake.update_collection_aliases)
+    monkeypatch.setattr(run_ingest, "_load_worker_settings", delayed(run_ingest._load_worker_settings))
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    stages, summary = _stage_lines(capsys.readouterr().err)
+    by_name = {s["stage"]: s for s in stages}
+    assert len(by_name) == len(stages)
+    delayed_stages = {"snapshot", "swap", "documents"}
+    assert all(by_name[name]["seconds"] >= _INJECTED_DELAY for name in delayed_stages)
+    assert {n: s["seconds"] for n, s in by_name.items() if n not in delayed_stages and s["seconds"] >= _INJECTED_DELAY} == {}
+    docs = by_name["documents"]
+    assert docs["worker_seconds"]["parse"] >= _INJECTED_DELAY
+    others = {**{k: v for k, v in docs["worker_seconds"].items() if k != "parse"}, **docs["stream_seconds"]}
+    assert others and all(seconds < _INJECTED_DELAY for seconds in others.values()), others
+    assert summary["unattributed_seconds"] < _INJECTED_DELAY
+
+
+_KILLED_RUN = """
+import os, signal, sys
+from pathlib import Path
+
+import pytest
+
+from tests.test_ingest_publish import DOC_C, _build_doc_with_id, _published_pair, _run_main
+
+with pytest.MonkeyPatch.context() as monkeypatch:
+    fake, corpus, progress = _published_pair(Path(sys.argv[1]), monkeypatch)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    fake.create_snapshot = lambda *args, **kwargs: os.kill(os.getpid(), signal.SIGTERM)
+    print("KILLED-RUN-STARTS", file=sys.stderr, flush=True)
+    _run_main(monkeypatch, corpus, progress)
+"""
+
+
+def test_a_killed_run_leaves_the_start_line_of_the_stage_it_was_in(tmp_path):
+    """No signal handler: a run killed by SIGTERM mid-stage logs no summary and no line for
+    that stage's end; its last stage line is the {"action": "stage_start"} of the stage it was
+    in, with nothing but the stage's name."""
+    import signal
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run([sys.executable, "-c", _KILLED_RUN, str(tmp_path)], cwd=root,
+                          capture_output=True, text=True, timeout=180, check=False)
+    assert proc.returncode == -signal.SIGTERM, proc.stderr[-2000:]
+    err = proc.stderr.split("KILLED-RUN-STARTS", 1)[1]
+    records = [json.loads(line) for line in err.splitlines() if line.startswith("{")]
+    stage_lines = [r for r in records if r.get("action") in ("stage", "stage_start", "stages")]
+    starts = [r["stage"] for r in stage_lines if r["action"] == "stage_start"]
+    ends = [r["stage"] for r in stage_lines if r["action"] == "stage"]
+    assert starts[:-1] == ends and starts[-1] == "snapshot"
+    last = stage_lines[-1]
+    assert {k: v for k, v in last.items() if k not in ("ts", "level", "logger")} == {
+        "action": "stage_start", "stage": "snapshot"}
+
+
+def test_an_error_inside_the_timing_code_never_fails_or_alters_the_run(tmp_path, monkeypatch, capsys):
+    """A stage field that cannot be encoded loses that stage's line to one fixed line and
+    nothing else: the run publishes as it would, its summary still names every stage. Inside a
+    failing stage the run's own exception passes on unchanged; an embedder whose request count
+    cannot be read still returns its vectors, and every other attribute passes through."""
+    from rosetta.ingest import stage_timing
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    real_snapshot = fake.create_snapshot
+
+    def snapshot(*args, **kwargs):
+        stage_timing.count(unencodable=object())
+        return real_snapshot(*args, **kwargs)
+
+    fake.create_snapshot = snapshot
+    live_before = fake.aliases[ALIAS]
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    err = capsys.readouterr().err
+    assert fake.aliases[ALIAS] != live_before
+    _assert_carried(fake, fake.aliases[ALIAS], DOC_A, live_before)
+    stages, summary = _stage_lines(err)
+    failures = [line for line in err.splitlines() if "stage_timing_failed" in line]
+    assert len(failures) == 1
+    assert {k: v for k, v in json.loads(failures[0]).items() if k not in ("ts", "level", "logger")} == {
+        "action": "stage_timing_failed"}
+    assert "snapshot" not in [s["stage"] for s in stages]
+    assert [s["stage"] for s in summary["stages"]][-2:] == ["snapshot", "swap"]
+    assert summary["result"] == "ok"
+
+    with pytest.raises(KeyError, match="the run's own"), stage_timing.stage("direct", bad=object()):
+        raise KeyError("the run's own")
+
+    class _Inner:
+        requests = "not a number"
+        model = "inner-model"
+
+        def dense(self, texts):
+            return [[1.0] for _ in texts]
+
+        def dense_query(self, queries):
+            return ["q" for _ in queries]
+
+    clock = stage_timing.StepClock()
+    timed = stage_timing.TimedEmbedder(_Inner(), clock)
+    assert timed.dense(["a", "b"]) == [[1.0], [1.0]]
+    assert (timed.model, timed.dense_query(["x"]), timed.requests) == ("inner-model", ["q"], "not a number")
+    with pytest.raises(AttributeError):
+        _ = timed.missing
+
+
+# ------------------------------------------------- dense reuse (INGEST_DENSE_REUSE=reuse)
+_REUSE_DOCS = ("SITE-REUSE-1", "SITE-REUSE-2")
+
+
+def _reuse_corpus(directory: Path, *, changed: str | None = None) -> None:
+    """Two text documents of about a hundred chunks each (the guard needs 150 admitted
+    samples); `changed` rewrites one document, a new source revision."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for stem in _REUSE_DOCS:
+        sections = [f"## Step {k}\n\nRun job QZR{k:03d} after window {k}. " + "Check the log. " * (k % 23)
+                    for k in range(100)]
+        tail = "\n\n## Changed\n\nA later revision.\n" if stem == changed else ""
+        (directory / f"{stem}.md").write_text(f"# Reuse notes {stem}\n\n" + "\n\n".join(sections) + tail + "\n")
+
+
+class _CountingEmbedder:
+    """The hash embedder, counting every dense string sent (worker and guard alike); `drift`
+    turns each vector a little, as another server of one model would answer."""
+
+    def __init__(self, drift: float = 0.0):
+        from rosetta.ingest.embed import HashEmbedder
+
+        self._hash, self.drift, self.sent = HashEmbedder(), drift, []
+
+    def dense(self, texts):
+        import math
+
+        self.sent.extend(texts)
+        out = []
+        for vec in self._hash.dense(texts):
+            if self.drift:
+                vec = [v + self.drift * (1.0 if k % 2 else -1.0) / math.sqrt(len(vec)) for k, v in enumerate(vec)]
+                norm = math.sqrt(sum(v * v for v in vec))
+                vec = [v / norm for v in vec]
+            out.append(vec)
+        return out
+
+    def sparse(self, texts):
+        return self._hash.sparse(texts)
+
+
+def _use_embedder(monkeypatch, embedder=None, guard=None) -> _CountingEmbedder:
+    """Workers embed through `embedder`, the guard through `guard` (default: the same one)."""
+    from rosetta.ingest import run_ingest
+
+    embedder = embedder or _CountingEmbedder()
+    monkeypatch.setattr(run_ingest, "_get_embedder", lambda settings: embedder)
+    monkeypatch.setattr(run_ingest, "build_embedder", lambda settings: guard or embedder)
+    return embedder
+
+
+def _reuse_scene(tmp_path, monkeypatch):
+    """A generation built under other extraction rules, serving: every third chunk of each
+    document stored another text (same point id, another dense input), as a rules change does."""
+    from dataclasses import replace
+
+    from rosetta.ingest import run_ingest
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
+    _reuse_corpus(corpus)
+    real = run_ingest.make_chunks
+    monkeypatch.setattr(run_ingest, "make_chunks", lambda *a: [
+        replace(c, text=c.text + " (older rules)") if i % 3 == 0 else c
+        for i, c in enumerate(real(*a))])
+    _rules(monkeypatch, _OLD_RULES)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    _rules(monkeypatch, None)
+    monkeypatch.setattr(run_ingest, "make_chunks", real)
+    return fake, corpus, progress, fake.aliases[ALIAS]
+
+
+def _expected_take(fake, live: str) -> tuple[set[str], set[str]]:
+    """Independently of the code under test: the serving generation's point ids whose id and
+    stored digest live holds (reusable), and the others (misses)."""
+    stored = {str(p.id): p.payload["dense_input_sha256"] for p in fake.collections[live]}
+    built = {str(p.id): p.payload["dense_input_sha256"] for p in fake.collections[fake.aliases[ALIAS]]}
+    hits = {pid for pid, digest in built.items() if stored.get(pid) == digest}
+    return hits, set(built) - hits
+
+
+def _marked_docs(fake, staging: str) -> set[str]:
+    """The documents with a completion marker bound to `staging`."""
+    return {p.payload["doc_id"] for p in fake.collections.get(staging + "__completions", [])
+            if "record_type" not in (p.payload or {}) and (p.payload or {}).get("target_collection") == staging}
+
+
+def _receipt(fake, physical: str) -> dict:
+    from rosetta.ingest.publish import read_publication_record
+
+    return read_publication_record(fake, physical + "__completions")
+
+
+def _arms(tmp_path, monkeypatch, fake, progress):
+    """A copy of the store and work volume, for a fresh build of the same inputs."""
+    import copy
+    import shutil
+
+    fresh_progress = tmp_path / "fresh" / progress.name
+    shutil.copytree(progress.parent, fresh_progress.parent, ignore=shutil.ignore_patterns("corpus"))
+    return copy.deepcopy(fake), fresh_progress
+
+
+def _without_reuse_object(content: dict) -> dict:
+    return {**content, "controls": [{k: v for k, v in c.items() if k != "dense_reuse"} for c in content["controls"]]}
+
+
+def _use_store(monkeypatch, store) -> None:
+    from rosetta.ingest import run_ingest
+
+    monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: store)
+
+
+def test_a_reuse_build_stores_what_a_fresh_build_stores_and_embeds_only_the_misses(tmp_path, monkeypatch, capsys):
+    """Across a rules change, with one document also changed between builds, a --reingest
+    build with INGEST_DENSE_REUSE=reuse stores what a fresh build stores (every point id,
+    payload, dense and sparse vector, marker and the manifest) and sends only the misses' dense
+    strings plus the guard's 200. Its receipt records the reuse; the next ordinary run is
+    steady; a carried build inherits the record and a forced full embed has none."""
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path / "reuse", monkeypatch)
+    _reuse_corpus(corpus, changed="SITE-REUSE-2")
+    fresh_fake, fresh_progress = _arms(tmp_path, monkeypatch, fake, progress)
+    contents, sent, stages = {}, {}, {}
+    for key, store, work in (("fresh", fresh_fake, fresh_progress), ("reuse", fake, progress)):
+        _use_store(monkeypatch, store)
+        embedder = _use_embedder(monkeypatch)
+        monkeypatch.setenv("INGEST_DENSE_REUSE", key)
+        capsys.readouterr()
+        assert _run_main(monkeypatch, corpus, work, "--reingest") == 0
+        contents[key], sent[key] = _generation_content(store), len(embedder.sent)
+        err = capsys.readouterr().err
+        lines = _dense_reuse_lines(SimpleNamespace(readouterr=lambda err=err: SimpleNamespace(err=err)))
+        assert (lines == []) == (key == "fresh")
+        stages[key] = {s["stage"]: s for s in _stage_lines(err)[0]}
+    hits, misses = _expected_take(fake, gen_a)
+    built = fake.aliases[ALIAS]
+    assert len(hits) >= 50 and len(misses) >= 50
+    assert sent["reuse"] == len(misses) + 200 and sent["fresh"] == len(hits) + len(misses)
+    assert _without_reuse_object(contents["reuse"]) == contents["fresh"]
+    live_dense = {str(p.id): p.vector["dense"] for p in fake.collections[gen_a]}
+    assert all(p.vector["dense"] == live_dense[str(p.id)] for p in fake.collections[built] if str(p.id) in hits)
+    start, *docs, done = lines
+    assert (start["result"], start["reason"], start["guard"]["admitted"]) == ("reuse", None, 200)
+    assert sorted((d["doc_id"], d["reused"] + d["embedded"]) for d in docs) == sorted(
+        (doc, sum(1 for p in fake.collections[built] if p.payload["doc_id"] == doc)) for doc in _REUSE_DOCS)
+    assert (done["reused"], done["embedded"], done["errors"]) == (len(hits), len(misses), 0)
+    # Stage timing: the decision is the reuse build's own stage, before the copy; its documents
+    # keep their worker steps (docs/ingest.md#stage-timing).
+    fresh_stages = list(stages["fresh"])
+    assert list(stages["reuse"]) == [*fresh_stages[:3], "dense_reuse", *fresh_stages[3:]]
+    assert fresh_stages[2:4] == ["resolve", "copy"]
+    assert set(stages["reuse"]["documents"]["worker_seconds"]) == {"parse", "dense", "sparse"}
+    record = _receipt(fake, built)["dense_reuse"]
+    assert record == {"source": gen_a, "source_build": _receipt(fake, gen_a)["build_id"], "documents": 2,
+                      "reused": len(hits), "embedded": len(misses), "guard": start["guard"], "chain": 1}
+    assert "dense_reuse" not in _receipt(fresh_fake, fresh_fake.aliases[ALIAS])
+    # The next ordinary run is steady; a carried build keeps the record; a forced full embed drops it.
+    parsed, before = _capture_parses(monkeypatch), _store_state(fake)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert parsed == [] and _store_state(fake) == before
+    (corpus / "SITE-REUSE-3.md").write_text("# Added\n\n## One\n\nA new document.\n")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert parsed == ["SITE-REUSE-3"] and _receipt(fake, fake.aliases[ALIAS])["dense_reuse"] == record
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert "dense_reuse" not in _receipt(fake, fake.aliases[ALIAS])
+
+
+@pytest.mark.parametrize("failure", ["guard", "lookup"])
+def test_a_failed_precondition_embeds_the_run_or_the_document_and_says_why_once(
+        tmp_path, monkeypatch, capsys, failure):
+    """A drifted endpoint fails the guard: the whole run embeds and one WARNING names the
+    reason. A failed read of live for one document embeds that document whole and names it;
+    the other document still takes its vectors."""
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
+    embedder = _use_embedder(monkeypatch, guard=_CountingEmbedder(drift=0.08) if failure == "guard" else None)
+    if failure == "lookup":
+        real = fake.retrieve
+
+        def failing(name, ids, **kwargs):
+            if fake._physical(name) == gen_a and kwargs.get("with_payload") == ["dense_input_sha256"] and any(
+                    str(i) in {str(p.id) for p in fake.collections[gen_a] if p.payload["doc_id"] == "SITE-REUSE-1"}
+                    for i in ids):
+                raise RuntimeError("injected read failure")
+            return real(name, ids, **kwargs)
+
+        monkeypatch.setattr(fake, "retrieve", failing)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    built = fake.aliases[ALIAS]
+    hits, misses = _expected_take(fake, gen_a)
+    lines = _dense_reuse_lines(capsys)
+    if failure == "guard":
+        chunks = len(fake.collections[built])
+        assert lines == [{"action": "dense_reuse", "mode": "reuse", "live": gen_a, "result": "fresh",
+                          "reason": "guard_failed", "guard": lines[0]["guard"]},
+                         {"action": "dense_reuse_done", "mode": "reuse", "documents": 2, "chunks": chunks,
+                          "reused": 0, "embedded": chunks, "errors": 0}]
+        assert len(embedder.sent) == len(hits) + len(misses)
+        assert "dense_reuse" not in _receipt(fake, built)
+        return
+    start, *docs, done = lines
+    assert start["result"] == "reuse"
+    failed = [d for d in docs if d.get("result") == "fresh"]
+    assert failed == [{"action": "dense_reuse_doc", "doc_id": "SITE-REUSE-1", "result": "fresh",
+                       "reason": "lookup_error", "error_type": "RuntimeError"}]
+    doc1 = {str(p.id) for p in fake.collections[built] if p.payload["doc_id"] == "SITE-REUSE-1"}
+    assert len(embedder.sent) == 200 + len(doc1) + len(misses - doc1)
+    assert (done["reused"], done["errors"]) == (len(hits - doc1), 1)
+    assert _receipt(fake, built)["dense_reuse"]["reused"] == len(hits - doc1)
+
+
+def _interrupt(monkeypatch):
+    """Make the next attempt fail when its second document is upserted."""
+    from rosetta.ingest import run_ingest
+
+    real_upsert = run_ingest._upsert_one
+    seen: list[str] = []
+
+    def failing_second(parsed, *args, **kwargs):
+        seen.append(parsed.doc_id)
+        if len(seen) == 2:
+            raise RuntimeError("injected stop at the second document")
+        return real_upsert(parsed, *args, **kwargs)
+
+    monkeypatch.setattr(run_ingest, "_upsert_one", failing_second)
+
+
+def test_a_resumed_reuse_build_keeps_taking_vectors_and_counts_each_document_once(
+        tmp_path, monkeypatch, capsys):
+    """A build stopped after its first document resumes: the rerun takes the same vectors,
+    embeds only what is left, and its receipt counts every
+    document once, as an uninterrupted build's would."""
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import read_publish_state
+
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    real_upsert = run_ingest._upsert_one
+    _interrupt(monkeypatch)
+    _use_embedder(monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") != 0
+    assert fake.aliases[ALIAS] == gen_a
+    done_first = _marked_docs(fake, read_publish_state(progress, ALIAS)["staging"])
+    assert len(done_first) == 1
+    monkeypatch.setattr(run_ingest, "_upsert_one", real_upsert)
+    second = _use_embedder(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    built = fake.aliases[ALIAS]
+    hits, misses = _expected_take(fake, gen_a)
+    assert _dense_reuse_lines(capsys)[0]["result"] == "reuse"
+    assert _receipt(fake, built)["dense_reuse"]["reused"] == len(hits)
+    assert _receipt(fake, built)["dense_reuse"]["embedded"] == len(misses)
+    left = {str(p.id) for p in fake.collections[built] if p.payload["doc_id"] not in done_first}
+    assert len(second.sent) == 200 + len(misses & left)
+    live_dense = {str(p.id): p.vector["dense"] for p in fake.collections[gen_a]}
+    assert all(p.vector["dense"] == live_dense[str(p.id)] for p in fake.collections[built] if str(p.id) in hits)
+
+
+@pytest.mark.parametrize("trigger", ["written", "guard", "key"])
+def test_a_revoked_reuse_build_drops_its_markers_and_embeds_every_document(tmp_path, monkeypatch, capsys, trigger):
+    """A reused vector that reads back differently from the staging ends the attempt and
+    revokes the build's reuse; so do a guard failure and the key turned off at a later
+    attempt. The next attempt drops every marker the build wrote and embeds every chunk;
+    the published generation equals a fresh build's and records no reuse."""
+    from rosetta.ingest import dense_reuse, run_ingest
+    from rosetta.ingest.publish import read_publish_state
+
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path / "reuse", monkeypatch)
+    fresh_fake, fresh_progress = _arms(tmp_path, monkeypatch, fake, progress)
+    _use_store(monkeypatch, fresh_fake)
+    _use_embedder(monkeypatch)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
+    assert _run_main(monkeypatch, corpus, fresh_progress, "--reingest") == 0
+    _use_store(monkeypatch, fake)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    if trigger == "written":
+        real_upsert = fake.upsert
+
+        def perturbing(name, **kwargs):
+            if fake._physical(name) != gen_a and not name.endswith("__completions"):
+                for p in kwargs["points"]:
+                    if isinstance(p.vector, dict) and isinstance(p.vector.get("dense"), list):
+                        p.vector["dense"] = [p.vector["dense"][0] + 0.5, *p.vector["dense"][1:]]
+            return real_upsert(name, **kwargs)
+
+        monkeypatch.setattr(fake, "upsert", perturbing)
+        with pytest.raises(dense_reuse.Revoked):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+        monkeypatch.setattr(fake, "upsert", real_upsert)
+    else:
+        real_upsert = run_ingest._upsert_one
+        _interrupt(monkeypatch)
+        assert _run_main(monkeypatch, corpus, progress, "--reingest") != 0
+        monkeypatch.setattr(run_ingest, "_upsert_one", real_upsert)
+    state = read_publish_state(progress, ALIAS)
+    assert state["dense_reuse"] == ("revoking" if trigger == "written" else "on")
+    staging = state["staging"]
+    assert len(_marked_docs(fake, staging)) == (0 if trigger == "written" else 1)
+    if trigger == "key":
+        monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
+    embedder = _use_embedder(monkeypatch, guard=_CountingEmbedder(drift=0.08) if trigger == "guard" else None)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    lines = _dense_reuse_lines(capsys)
+    kinds = [line["action"] for line in lines]
+    assert kinds[-1] == "dense_reuse_markers_dropped" or "dense_reuse_markers_dropped" in kinds
+    if trigger != "written":
+        assert {"action": "dense_reuse_revoked", "staging": staging,
+                "reason": {"guard": "guard_failed", "key": "key"}[trigger]} in lines
+    hits, misses = _expected_take(fake, gen_a)
+    assert len(embedder.sent) == len(hits) + len(misses)
+    assert _generation_content(fake) == _generation_content(fresh_fake)
+    assert "dense_reuse" not in _receipt(fake, fake.aliases[ALIAS])
+
+
+def test_a_held_reuse_candidate_ignores_the_key_until_abandoned_then_a_fresh_build_embeds_all(
+        tmp_path, monkeypatch, capsys):
+    """The key reaches a build not yet sealed only: a held reuse candidate rerun with the key at
+    fresh and the hold kept stays held, embeds nothing and keeps the vectors it took. Removing
+    the publish-state file on ingest-work abandons it; the next --reingest build with fresh then
+    embeds every chunk and publishes no reuse record."""
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
+    _use_embedder(monkeypatch)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    held = json.loads(publish_state_path(progress, ALIAS).read_text())["staging"]
+    taken = _receipt(fake, held)["dense_reuse"]
+    assert fake.aliases[ALIAS] == gen_a and taken["reused"] > 0
+
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
+    embedder = _use_embedder(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    actions = [json.loads(line).get("action") for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    assert "publish_held" in actions and embedder.sent == [] and fake.aliases[ALIAS] == gen_a
+    assert _receipt(fake, held)["dense_reuse"] == taken
+
+    publish_state_path(progress, ALIAS).unlink()  # the guide's abandon step
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    embedder = _use_embedder(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    serving = fake.aliases[ALIAS]
+    assert serving != gen_a and len(embedder.sent) == len(fake.collections[serving])
+    assert "dense_reuse" not in _receipt(fake, serving)
+    assert not [line for line in _dense_reuse_lines(capsys) if line.get("result") == "reuse"]
+
+
+def test_an_ineligible_live_embeds_the_whole_run_and_says_why(tmp_path, monkeypatch, capsys):
+    """Over a live generation stored before the digest the run embeds every chunk, sends no
+    guard input, logs one WARNING with the reason and records no reuse."""
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
+    for p in fake.collections[gen_a]:
+        p.payload.pop("dense_input_sha256")
+    guard = _CountingEmbedder()
+    worker = _use_embedder(monkeypatch, guard=guard)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    built = fake.aliases[ALIAS]
+    start, done = _dense_reuse_lines(capsys)
+    assert {k: start[k] for k in ("action", "mode", "live", "result", "reason")} == {
+        "action": "dense_reuse", "mode": "reuse", "live": gen_a, "result": "fresh", "reason": "no_digest"}
+    assert (done["action"], done["reused"], done["embedded"]) == ("dense_reuse_done", 0, len(fake.collections[built]))
+    assert guard.sent == [] and len(worker.sent) == len(fake.collections[built])
+    assert "dense_reuse" not in _receipt(fake, built)
+
+
+def _fail_once(monkeypatch, module, name: str) -> None:
+    real = getattr(module, name)
+
+    def failing(*args, **kwargs):
+        monkeypatch.setattr(module, name, real)
+        raise RuntimeError(f"injected stop at {name}")
+
+    monkeypatch.setattr(module, name, failing)
+
+
+@pytest.mark.parametrize("at", ["swap_alias_to", "clear_publish_state"])
+def test_a_reuse_build_stopped_at_the_switch_finishes_as_built(tmp_path, monkeypatch, capsys, at):
+    """Stopped after its seal (before the switch) or after the switch (before its state is
+    cleared), a reuse build's rerun with the key at fresh takes the recorded build: it embeds
+    nothing, revokes nothing and publishes the receipt it sealed. The next ordinary run is
+    steady."""
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
+    _use_embedder(monkeypatch)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    _fail_once(monkeypatch, run_ingest, at)
+    with pytest.raises(RuntimeError, match="injected stop"):
+        _run_main(monkeypatch, corpus, progress, "--reingest")
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
+    rerun = _use_embedder(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    built = fake.aliases[ALIAS]
+    assert built != gen_a and rerun.sent == []
+    assert not [line for line in _dense_reuse_lines(capsys)
+                if line["action"] in ("dense_reuse_revoked", "dense_reuse_markers_dropped")]
+    hits, misses = _expected_take(fake, gen_a)
+    record = _receipt(fake, built)["dense_reuse"]
+    assert (record["source"], record["reused"], record["embedded"], record["chain"]) == (
+        gen_a, len(hits), len(misses), 1)
+    live_dense = {str(p.id): p.vector["dense"] for p in fake.collections[gen_a]}
+    assert all(p.vector["dense"] == live_dense[str(p.id)] for p in fake.collections[built] if str(p.id) in hits)
+    parsed, before = _capture_parses(monkeypatch), _store_state(fake)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert parsed == [] and _store_state(fake) == before
+
+
+def test_after_going_back_a_forced_fresh_build_holds_under_the_previous_release(tmp_path, monkeypatch, capsys):
+    """After the alias goes back from a reuse-built generation to the previous release's, an
+    ordinary run of this release refuses, while a --reingest build with the key at fresh and
+    the hold embeds every chunk into a new generation of this release's rules, seals and
+    stops, the previous generation serving; the same run without the hold switches it without
+    embedding, to a generation the previous release's rules refuse to serve."""
+    from rosetta.ingest.qdrant_io import swap_alias_to
+    from rosetta.ingest.representation import build_manifest, compare_manifests, read_manifest
+    from rosetta.ingest.rules_version import extraction_rules_version
+
+    fake, corpus, progress, gen_a = _reuse_scene(tmp_path, monkeypatch)
+    _use_embedder(monkeypatch)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    gen_b = fake.aliases[ALIAS]
+    assert "dense_reuse" in _receipt(fake, gen_b)
+    swap_alias_to(fake, _settings(), gen_a, gen_b)
+    assert fake.aliases[ALIAS] == gen_a
+    state = _store_state(fake)
+    with pytest.raises(RuntimeError, match="Re-ingest required"):
+        _run_main(monkeypatch, corpus, progress)
+    assert _store_state(fake) == state
+
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    embedder = _use_embedder(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    rows = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    chunks = len(embedder.sent)
+    held = next(r for r in rows if r.get("action") == "publish_held")
+    assert fake.aliases[ALIAS] == gen_a and held["live"] == gen_a
+    assert held["staging"] not in (gen_a, gen_b) and len(fake.collections[held["staging"]]) == chunks
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    embedder = _use_embedder(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert embedder.sent == []
+    rows = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    published = next(r for r in rows if r.get("action") == "publish")
+    serving = fake.aliases[ALIAS]
+    assert serving not in (gen_a, gen_b) and published["previous"] == gen_a
+    assert published["staging_mode"] == "sealed"
+    assert len(fake.collections[serving]) == chunks and "dense_reuse" not in _receipt(fake, serving)
+    assert not [r for r in rows if str(r.get("action", "")).startswith("dense_reuse")]
+    stored = read_manifest(fake, serving + "__completions")
+    assert compare_manifests(stored, build_manifest(_settings(), _OLD_RULES))[0] == "reembed_required"
+    assert compare_manifests(stored, build_manifest(_settings(), extraction_rules_version()))[0] == "compatible"
+    # The next ordinary run (INGEST_REINGEST removed) ends the forced request and embeds nothing.
+    after = _use_embedder(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    actions = {json.loads(line).get("action") for line in capsys.readouterr().err.splitlines() if line.startswith("{")}
+    assert after.sent == [] and fake.aliases[ALIAS] == serving
+    assert {"forced_record_cleared"} <= actions
+

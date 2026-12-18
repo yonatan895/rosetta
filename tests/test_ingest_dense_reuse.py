@@ -198,3 +198,100 @@ def test_the_build_start_looks_up_only_over_a_live_with_digests(caplog, digest, 
     assert (report is not None) == looks_up
     [line] = _start_lines(caplog)
     assert (line["result"], line["reason"], line["live"]) == (result, reason, LIVE)
+
+
+
+# --- reuse ---------------------------------------------------------------------------------
+
+
+class _Counting(HashEmbedder):
+    def __init__(self):
+        self.sent: list[str] = []
+
+    def dense(self, texts):
+        self.sent.extend(texts)
+        return super().dense(texts)
+
+
+def test_embed_batch_sends_only_the_misses_and_places_each_taken_vector_by_point_id():
+    """Two of three chunks taken: one dense string is sent, every chunk's sparse vector is
+    computed, and each taken vector lands at its own chunk whatever order the map holds."""
+    from rosetta.ingest.chunk import Chunk
+    from rosetta.ingest.embed import embed_batch
+    from rosetta.ingest.embed_text import dense_embed_input, sparse_embed_input
+
+    chunks = [Chunk(chunk_id=_pid(i), doc_id="D", heading_path="H", page_start=0, page_label="1",
+                    chunk_type="narrative", text=f"body {i}", message_ids=[], members=[], ordinal=i)
+              for i in range(3)]
+    taken = {_pid(2): [2.0, 0.0], _pid(0): [0.0, 1.0]}
+    embedder = _Counting()
+    vectors = embed_batch(chunks, "z/OS", "3.1", "Title", embedder, None, reused=taken)
+    assert embedder.sent == [dense_embed_input(chunks[1], "z/OS", "3.1", "Title", None)]
+    assert [v for v, _ in vectors] == [[0.0, 1.0], hash_dense_embed(embedder.sent)[0], [2.0, 0.0]]
+    assert [s for _, s in vectors] == HashEmbedder().sparse(
+        [sparse_embed_input(c, "z/OS", "3.1", "Title") for c in chunks])
+    all_taken = _Counting()
+    embed_batch(chunks, "z/OS", "3.1", "Title", all_taken, None, reused={_pid(i): [1.0] for i in range(3)})
+    assert all_taken.sent == []
+
+
+def test_the_written_check_compares_every_component_of_up_to_eight_reused_ids():
+    store = PointStore(dim=4)
+    live = [models.PointStruct(id=_pid(i), vector={"dense": [float(i), 0.5, 0.25, 1.0]}, payload={})
+            for i in range(12)]
+    store.collections[LIVE] = live
+    store.collections[STAGING] = [p.model_copy(deep=True) for p in live]
+    reused = frozenset(_pid(i) for i in range(12))
+    assert dense_reuse.written_matches(store, STAGING, LIVE, reused, seed="rev-1")
+    asked: list[list[str]] = []
+    real = store.retrieve
+    store.retrieve = lambda c, ids, **k: asked.append(list(ids)) or real(c, ids, **k)
+    for point in store.collections[STAGING]:
+        point.vector["dense"][1] = math.nextafter(0.5, 1.0)
+    assert not dense_reuse.written_matches(store, STAGING, LIVE, reused, seed="rev-1")
+    assert [len(ids) for ids in asked] == [8, 8] and asked[0] == asked[1]
+
+
+def test_build_totals_take_the_last_line_per_revision_of_this_build_only(tmp_path):
+    """A retried document's later line replaces its earlier one, another build's lines and a
+    torn last line are ignored."""
+    path = tmp_path / "counts.jsonl"
+    dense_reuse.record_document(path, build_id="b1", doc_id="A", source_rev="r1", reused=5, embedded=1)
+    dense_reuse.record_document(path, build_id="b1", doc_id="B", source_rev="r2", reused=3, embedded=3)
+    dense_reuse.record_document(path, build_id="b1", doc_id="A", source_rev="r1", reused=0, embedded=6)
+    dense_reuse.record_document(path, build_id="b0", doc_id="C", source_rev="r3", reused=9, embedded=0)
+    with path.open("a") as fh:
+        fh.write('{"build_id": "b1", "doc_id": "D"')
+    assert dense_reuse.build_totals(path, "b1") == (2, 3, 9)
+    assert dense_reuse.build_totals(tmp_path / "absent.jsonl", "b1") == (0, 0, 0)
+
+
+def test_the_receipt_object_counts_the_chain_and_is_absent_when_nothing_was_taken():
+    guard = dense_reuse.Guard(200, 200, 1.0, 0.9999)
+    first = dense_reuse.receipt_object(live="g1", live_receipt={"build_id": "b0"}, totals=(2, 10, 3), guard=guard)
+    assert first == {"source": "g1", "source_build": "b0", "documents": 2, "reused": 10, "embedded": 3,
+                     "guard": guard.fields(), "chain": 1}
+    second = dense_reuse.receipt_object(live="g2", live_receipt={"build_id": "b1", "dense_reuse": first},
+                                        totals=(2, 9, 4), guard=guard)
+    assert second is not None and second["chain"] == 2
+    assert dense_reuse.receipt_object(live="g2", live_receipt={"dense_reuse": first}, totals=(2, 0, 13),
+                                      guard=guard) is None
+
+
+def test_the_publish_state_keeps_the_reuse_state_and_refuses_an_unknown_one(tmp_path):
+    from rosetta.ingest.publish import (
+        publish_state_path,
+        read_publish_state,
+        write_publish_state,
+    )
+
+    progress = tmp_path / "inv.jsonl"
+    write_publish_state(progress, "manuals", STAGING, "g" * 16, "c" * 16, build_id=None, previous=LIVE,
+                        dense_reuse="revoking")
+    assert read_publish_state(progress, "manuals")["dense_reuse"] == "revoking"
+    write_publish_state(progress, "manuals", STAGING, "g" * 16, "c" * 16, build_id=None, previous=LIVE)
+    assert "dense_reuse" not in read_publish_state(progress, "manuals")
+    path = publish_state_path(progress, "manuals")
+    path.write_text(json.dumps({**json.loads(path.read_text()), "dense_reuse": "maybe"}))
+    with pytest.raises(RuntimeError, match="invalid dense reuse state"):
+        read_publish_state(progress, "manuals")

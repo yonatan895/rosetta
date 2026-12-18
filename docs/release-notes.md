@@ -1535,6 +1535,93 @@ the line and re-run `airgap:deploy` ([deploy](deploy.md#carry-batch),
 
 Nothing is removed from the extension surface.
 
+## 2026-12-17 Every ingest run logs the wall time of each stage
+
+The ingest Job log now shows where a run spends its time. As each stage starts the run logs
+`{"action":"stage_start","stage":...}`; as it completes, one `{"action":"stage",...}` line (its name, wall seconds and counts such as documents,
+points and embedding requests), and when the run ends it logs one `{"action":"stages",...}`
+summary listing the stages in order with their seconds, the run's total and the seconds no
+stage covered. A run that raises, exits non-zero or is interrupted from the keyboard still logs
+its summary, at WARNING, naming the stage it failed in by name only. A killed run (SIGTERM,
+SIGKILL, an evicted pod) logs no summary; its last `stage_start` line shows the stage it was
+in. The copy stage also gives the summed seconds and count of its reads and its writes. The
+document stage also gives the seconds parse workers and upsert streams
+spent on parsing, contextual prefixes, dense and sparse embedding, writes, verification and
+completion markers. The lines are always on and need no key; they add about forty lines to a
+run's log and change nothing the run reads, writes, embeds or publishes, and no existing line
+changes. To read them after a run:
+
+```sh
+oc -n "$NAMESPACE" logs job/ingest | grep -E '"action":"stage(s|_start)?"'
+```
+
+The stages, what slows each and the keys that affect it are in
+[ingest](ingest.md#stage-timing).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-17 A rerun after an interrupted copy finishes it instead of re-embedding everything
+
+`INGEST_FINISH_INTERRUPTED_COPY`, a new operational site tunable of the ingest Job, on by
+default. A publish run first copies the serving generation into the new one, then carries
+every unchanged document. Until now, a run that died during that copy (the Job, or one of its
+copy streams) made the next run re-embed the whole corpus, unless the operator first deleted
+the half-made generation, its control collection and the publish state file. Now, with no key
+set, the next ordinary run finishes the copy in place, logs `action: interrupted_copy` with
+`result: finished`, carries every unchanged document and embeds only new or changed ones;
+it publishes the same content an uninterrupted run would. After an interrupted copy: run the
+ingest again, and leave the publish state file where it is. The rerun leaves the copy alone
+and re-embeds every document, as before, when it cannot show the leftover is that unfinished
+copy (a forced build, a build write in it, a point the serving generation does not hold); it
+then logs `result: kept` with a `reason`. An error while it proves or finishes the copy
+(Qdrant, a timeout, a lost copy stream) stops the run, logs `result: failed` and ends with
+the fixed message `the interrupted staging copy could not be finished; nothing was deleted: run the ingest again`: nothing is deleted, and running the ingest again finishes the
+copy. Hands are still needed after a hand re-point of the serving alias between the crash and
+the rerun, which refuses as before: delete the unfinished generation, its `__completions`
+control collection and the publish state file together, then run again
+([ingest](ingest.md#interrupted-copy)). To back it out, set
+`INGEST_FINISH_INTERRUPTED_COPY=false` in `airgap.env` and re-run `airgap:deploy`; setting or
+unsetting it never starts a build.
+
+## 2026-12-17 Dense reuse can keep stored vectors across a rules change, off by default
+
+The operational site tunable `INGEST_DENSE_REUSE` of the ingest Job takes a third value,
+`reuse` ([ingest](ingest.md#dense-reuse), [deploy](deploy.md#dense-reuse),
+[ADR-0023](adr/0023-dense-reuse-across-rules-change.md), proposed). Unset, `fresh` and
+`report` embed, store and write exactly as before; nothing changes for a site that does not
+set it, except that `report` now keeps only its figures, not a document's fresh vectors, until
+the document ends. Before this release the ingest pod refused `reuse` at start-up; that
+refusal is gone.
+
+- **What it does.** A `--reingest` build across an extraction-rules change takes the live
+  generation's stored dense vector for each chunk whose point id and dense input digest match,
+  embeds only the rest and recomputes every sparse vector. It does so only when live's
+  declared embedder and settings equal the build's and the embedding endpoint reproduces a
+  sample of 200 stored inputs; otherwise the whole run embeds and says why. No point id, chunk
+  key, `chunk_type`, stored field, manifest field or rules version changes.
+- **To use it.** Set `INGEST_DENSE_REUSE=reuse` in `airgap.env` beside `INGEST_REINGEST=true`
+  for the build of an upgrade across a rules change
+  ([upgrade](install_and_ops.md#upgrade-across-a-rules-change)). A live generation built
+  before the dense input digest was stored has nothing to take: the run embeds everything
+  (`reason: no_digest`).
+- **To check it.** The Job's `action: dense_reuse` line says `result: reuse` or
+  `result: fresh` with a `reason`, and a new build's `dense_reuse` stage line its seconds;
+  `dense_reuse_doc` and `dense_reuse_done` give the counts;
+  the published generation's receipt keeps a `dense_reuse` object (source, counts, guard
+  figures, chain), which `generations.sh list --format json` shows.
+- **To go back.** Remove the key (or set `fresh`): a build not yet sealed drops its markers and
+  embeds every document at its next run. A build already sealed and held keeps the vectors it
+  was built with and switches as built when the hold key is removed, whatever the key says;
+  to drop it, abandon it by removing the publish-state file on `ingest-work`
+  ([abandon step](install_and_ops.md#upgrade-across-a-rules-change); the abandoned build stays
+  in Qdrant, which `generations.sh list` shows as `SEALED` (`NOT_RETAINED`) and
+  `generations.sh dispose` refuses (`E_NOT_DISPOSABLE`), and it holds a full collection's
+  storage until it and its `__completions` companion are deleted directly in Qdrant with the
+  writer credentials), then run the `INGEST_REINGEST=true` build again with `fresh`, which
+  embeds every document. A published generation is not touched. To replace a
+  published reuse-built generation, follow
+  [a distrusted reuse build](install_and_ops.md#distrusted-reuse-build); it costs one full
+  embed and room for a third generation.
 ## 2026-12-17 Answer output ceiling, off by default
 
 `LLM_ANSWER_OUTPUT_CEILING` (1 to 131072, the two reserves' highest sum, unset by default), a new measured site tunable

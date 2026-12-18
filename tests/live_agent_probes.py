@@ -408,8 +408,19 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
             if line.startswith("{")
         ]
         owned = [event for event in events if event.get("request_id") == root["http_request_id"]]
-        assert len(owned) == 1 and owned[0]["alert"] == "client_disconnect"
-        assert owned[0]["trace_id"] == trace_id and owned[0]["span_id"] == root["span_id"]
+        # Exactly two lines, both joined to the root: the disconnect alert and the turn record,
+        # which says the disconnect ended the turn and the cut answer stream never completed.
+        assert sorted(event.get("action") for event in owned) == ["answer_alert", "turn_calls"]
+        alert = next(event for event in owned if event["action"] == "answer_alert")
+        turn = next(event for event in owned if event["action"] == "turn_calls")
+        assert alert["alert"] == "client_disconnect"
+        for event in owned:
+            assert event["trace_id"] == trace_id and event["span_id"] == root["span_id"]
+        assert turn["totals"]["outcome"] == "client_disconnect" and turn["stop"] is None
+        answers = [call for call in turn["calls"] if call.get("kind") == "answer"]
+        assert answers and answers[-1] is turn["calls"][-1], turn
+        assert answers[-1]["stream"] is True and answers[-1]["outcome"] == "cancelled", turn
+        assert "finish" not in answers[-1], turn
         # The shared client must survive closing the operation.
         next_payload = (
             {"query": QUERY, "stream": True}

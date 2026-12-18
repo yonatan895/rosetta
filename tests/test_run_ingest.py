@@ -382,6 +382,10 @@ def test_spawn_workers_log_in_the_parent_format_at_its_level(
             assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", event["ts"])
         assert {e["level"] for e in embedded} == {"INFO"}
         assert {e["logger"] for e in embedded} == {"embed"} and done["logger"] == "ingest"
+        # Each worker process's own seconds and endpoint requests reach the parent's stage line.
+        [docs] = [e for e in events if e.get("action") == "stage" and e["stage"] == "documents"]
+        assert docs["dense_requests"] == sum(e["requests"] for e in embedded)
+        assert docs["worker_seconds"]["parse"] > 0 and docs["worker_seconds"]["dense"] > 0
     else:
         assert all(e["level"] in ("WARNING", "ERROR", "CRITICAL") for e in events)
 
