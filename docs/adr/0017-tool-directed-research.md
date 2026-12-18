@@ -1591,15 +1591,20 @@ It changes these and no other, and only with the key above 1:
   maintainer's decision of 2026-12-18). Its bridge request runs in a worker
   thread the agent cannot cancel, and the bridge closes the FTP session before
   it answers; so the slot is kept until that request has ended (the bridge's
-  answer or failure, or the agent's client giving up at
-  `ZOWE_MCP_TIMEOUT_S`), whatever ended the step's wait (the read's timeout,
-  the answer reserve, a client that left), and a read that holds a slot is
-  asked with that whole timeout. Per pod the bridge requests of further reads
-  in flight therefore never exceed the key. The accepted cost: one read that
-  hangs holds back the pod's further z/OS reads until that timeout. Outside
-  the key remain the reads that take no slot, also one a turn left behind, as
-  at 1, and a bridge call that outlasts the agent's timeout, whose session
-  the agent cannot see (the bridge holds no session limit). Splunk, GitLab
+  answer or failure, or the agent's client giving up, each wait of the
+  request being at most `ZOWE_MCP_TIMEOUT_S`), whatever ended the step's wait
+  (the read's timeout, the answer reserve, a client that left), and a read
+  that holds a slot is asked with that whole timeout. Per pod the bridge
+  requests of further reads in flight therefore never exceed the key. The
+  accepted cost: one read that hangs holds back the pod's further z/OS reads
+  until its request has ended. Outside the key remain the reads that take no
+  slot, also one a turn left behind, as at 1, and a bridge call that outlasts
+  the agent's timeout, whose session the agent cannot see. At the defaults
+  (the agent's timeout and the bridge's FTP timeout both 15 s) an FTP server
+  that stops answering is that case: the session lasts the bridge's data wait
+  and its `QUIT` wait, the agent's request the first. Bounding it needs a
+  session limit or a call deadline in the bridge, which holds neither; this
+  amendment adds none. Splunk, GitLab
   and manuals reads are requests the agent cancels itself, counted in flight
   by their own services: their slots come back with the wait.
 - **F5. Order.** Whatever order the reads end in, observations, searches, the

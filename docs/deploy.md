@@ -3640,23 +3640,27 @@ deploy, every prompt and every call are unchanged.
   bound is what several reads per step add, per pod and per source; beside it every concurrent
   turn may have one more read in flight, as today, and nothing here bounds those.
   A further z/OS read keeps its slot until the agent's request to the bridge has ended (the
-  bridge answered or failed, or the agent's client gave up at `ZOWE_MCP_TIMEOUT_S`, default
-  15 s), not until its turn stops waiting for it (the read's timeout, the answer reserve, a
-  client that left): the bridge closes the FTP session before it answers, so one pod never has
-  more bridge requests of further reads in flight than the key. The cost is that one read that
-  hangs holds back the further z/OS reads of that pod for up to that timeout: they wait, are
-  not made when their stage's time runs out, and steps of one read go on. The agent then logs
+  bridge answered or failed, or the agent's client gave up: each wait of the request is at
+  most `ZOWE_MCP_TIMEOUT_S`, default 15 s), not until its turn stops waiting for it (the
+  read's timeout, the answer reserve, a client that left). The bridge closes the FTP session
+  before it answers, so one pod never has more bridge requests of further reads in flight than
+  the key. The cost is that one read that hangs holds back the further z/OS reads of that pod
+  until its request ends: they wait, are not made when their stage's time runs out, and steps
+  of one read go on. The agent then logs
   `tool research zos read outlived its step and keeps its slot of further reads until it ends (N of K kept so)`.
-  Two things stay outside the key: the reads that take no slot (a step's first read, also one
-  a turn left behind), as with the first key at 1; and a bridge call that outlasts the agent's
-  timeout (each FTP wait of the bridge is `MCP_FTP_TIMEOUT_S`; a server that stops answering
-  in a transfer keeps the session for two such waits after that), whose session stays open
-  after the slot is back, so leave headroom under the FTP server's limit. Splunk, GitLab and manuals
+  Two things stay outside the key. The reads that take no slot (a step's first read, also one
+  a turn left behind) are not counted, as with the first key at 1. And a bridge call that
+  outlasts the agent's timeout keeps its session after the slot is back: each FTP wait of the
+  bridge is `MCP_FTP_TIMEOUT_S` (default 15 s), so at the defaults an FTP server that stops
+  answering is this case (the session lasts the bridge's data wait and its `QUIT` wait, the
+  agent's request only the first), and the sessions of further reads can then pass the key
+  (twice the key when measured), so leave headroom under the FTP server's limit. Splunk, GitLab and manuals
   reads give their slot back when the turn stops waiting: the agent cancels those requests
   itself and the gateways count the calls in flight themselves. The keys are read at start
   and used only with the first key above 1. What the defaults rest on: a z/OS read is one FTP
-  session of the bridge's user, so keep that key times the agent pods, plus the turns expected
-  at once, under the site FTP server's sessions for one user; the Splunk gateway holds the agent to 3 searches in
+  session of the bridge's user, so keep that key times the agent pods, plus one session for
+  each turn expected at once (a turn that left counts until its first read's request has
+  ended), under the site FTP server's sessions for one user; the Splunk gateway holds the agent to 3 searches in
   flight and the GitLab gateway to 4 calls, and a call over a gateway's limit comes back as a
   `busy` observation that counts and is not retried, so keep each key at or under its gateway's
   limit divided by the agent pods (1 at the chart's default of 3 pods).
