@@ -531,6 +531,15 @@ TUNABLES: tuple[Tunable, ...] = (
             "copied the decoded way, with one log line naming the reason. The copy, its id-set "
             "check and the carry seal are unchanged; false copies through the client's point "
             "objects, as before (docs/ingest.md#copy-passthrough)."),
+    # Point writes without the client's local-inference walk (docs/ingest.md#direct-writes).
+    Tunable("INGEST_DIRECT_WRITES", "bool", False, ("ingest",), "operational",
+            "Every point write of an ingest run (new documents, the decoded staging copy and its "
+            "finishing step, completion markers, the receipt, the manifest and the catalog) sends "
+            "the request the Qdrant client's upsert sends, through the same client, without the "
+            "client's search of every vector value for documents to embed locally, which ingest "
+            "never writes; a client it cannot do this through writes as before, with one log line. "
+            "Stored points are the same; false writes through the client's upsert, as before "
+            "(docs/ingest.md#direct-writes)."),
     # Carried documents' markers per request (docs/ingest.md#carry-batch).
     Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
             "Carried documents whose completion markers an incremental publish writes in one "

@@ -258,9 +258,13 @@ def write_source_catalog(
     dense_dim: int,
     *,
     page_size: int = _PAGE_SIZE,
+    direct: bool = False,
 ) -> None:
     """Replace every catalog entry in the staging control collection (the
-    clone inherits the ancestor's entries, as it does its receipt)."""
+    clone inherits the ancestor's entries, as it does its receipt). `direct`: the
+    direct-writes key (docs/ingest.md#direct-writes)."""
+    from rosetta.ingest.qdrant_io import upsert_points
+
     control = physical + "__completions"
     stale = _catalog_point_ids(client, control, page_size=page_size)
     if stale:
@@ -276,7 +280,7 @@ def write_source_catalog(
         for entry in entries
     ]
     for i in range(0, len(points), _UPSERT_BATCH_SIZE):
-        client.upsert(control, points=points[i : i + _UPSERT_BATCH_SIZE], wait=True)
+        upsert_points(client, control, points[i : i + _UPSERT_BATCH_SIZE], wait=True, direct=direct)
 
 
 def _opt_text(value: object) -> bool:

@@ -3534,6 +3534,7 @@ def _build_and_cut_over(
                 catalog,
                 catalog_dim,
                 page_size=staging_settings.ingest_scan_page_size,
+                direct=staging_settings.ingest_direct_writes,
             )
             if (
                 catalog_summary(
