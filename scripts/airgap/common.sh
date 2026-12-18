@@ -178,7 +178,7 @@ unset _GAP_PROMOTION_DECLARED _GAP_PROMOTION_TEXT
 # Export non-empty operator keys and retired keys (so child validators refuse
 # them); CI_REHEARSAL and AIRGAP_UNVERIFIED_CHECKOUT stay process-env-only.
 export_operator_env() {
-    for _eoe_k in $_OPERATOR_ENV_KEYS $_RETIRED_ENV_KEYS; do
+    for _eoe_k in $_OPERATOR_ENV_KEYS $_RETIRED_ENV_KEYS ZOWE_MCP_MAX_BYTES MCP_FTP_MAX_BYTES MCP_FTP_SPOOL_STREAM_MAX_S; do
         eval "_eoe_v=\${$_eoe_k:-}"
         if [ -n "$_eoe_v" ]; then
             eval "export $_eoe_k"

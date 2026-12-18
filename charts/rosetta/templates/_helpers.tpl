@@ -600,6 +600,23 @@ code; without it reads would be unattributed. */ -}}
 {{- if and (has "member_list" $tools) (not $z.libraryAllowlist) -}}
 {{- fail "zosRead.enabledTools names member_list but zosRead.libraryAllowlist is empty: the bridge would deny every listing" -}}
 {{- end -}}
+{{- /* ADR-0012 D6 cross-process bounds: ZOWE_MCP_MAX_BYTES >= MCP_FTP_MAX_BYTES and
+     MCP_FTP_SPOOL_STREAM_MAX_S < ZOWE_MCP_TIMEOUT_S (unset sides keep process defaults). */ -}}
+{{- $agentTunables := (.Values.tunables | default dict).agent | default dict -}}
+{{- $agentMaxBytes := int64 262144 -}}
+{{- if hasKey $agentTunables "ZOWE_MCP_MAX_BYTES" }}{{ $agentMaxBytes = int64 (index $agentTunables "ZOWE_MCP_MAX_BYTES") }}{{ end -}}
+{{- $bridgeMaxBytes := int64 262144 -}}
+{{- if hasKey $f "maxBytes" }}{{ $bridgeMaxBytes = int64 (index $f "maxBytes") }}{{ end -}}
+{{- if or (le $agentMaxBytes (int64 0)) (le $bridgeMaxBytes (int64 0)) (lt $agentMaxBytes $bridgeMaxBytes) -}}
+{{- fail "zosRead.enabled=true refused: ZOWE_MCP_MAX_BYTES must be at least MCP_FTP_MAX_BYTES so the agent's head-only cap never clips the bridge's framed spool tail or END delimiter (ADR-0012 D6)" -}}
+{{- end -}}
+{{- $spoolMaxS := float64 8.0 -}}
+{{- if hasKey $f "spoolStreamMaxSeconds" }}{{ $spoolMaxS = float64 (index $f "spoolStreamMaxSeconds") }}{{ end -}}
+{{- $agentTimeoutS := float64 15.0 -}}
+{{- if hasKey $agentTunables "ZOWE_MCP_TIMEOUT_S" }}{{ $agentTimeoutS = float64 (index $agentTunables "ZOWE_MCP_TIMEOUT_S") }}{{ end -}}
+{{- if or (le $spoolMaxS (float64 0)) (le $agentTimeoutS (float64 0)) (ge $spoolMaxS $agentTimeoutS) -}}
+{{- fail "zosRead.enabled=true refused: MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below ZOWE_MCP_TIMEOUT_S so the bridge stops streaming before the agent times out the call (ADR-0012 D6)" -}}
+{{- end -}}
 true
 {{- end -}}
 {{- end -}}
