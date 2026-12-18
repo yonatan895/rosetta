@@ -2287,6 +2287,233 @@ def test_logon_slot_released_on_non_530_failure_and_bounded_wait_times_out() -> 
         holder.result(timeout=5.0)
 
 
+# ------------------------------------------- FTP session cap (MCP_FTP_MAX_SESSIONS)
+
+
+class _Sessions:
+    """A connect function that counts its sessions open at once. A session is open from its
+    connect until QUIT is answered or the socket is closed, as ftplib's is; `read` and `quit`
+    run inside each read and each QUIT (to wait or to fail)."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.open = self.most = self.made = 0
+        self.connect_error: Exception | None = None
+        self.read = self.quit = lambda: None
+
+    def __call__(self, _cfg: FTPConfig) -> FakeFTP:
+        outer = self
+        if self.connect_error is not None:
+            raise self.connect_error
+
+        class Session(FakeFTP):
+            def transfercmd(self, cmd: str, rest=None) -> _FakeDataConn:
+                outer.read()
+                return super().transfercmd(cmd, rest)
+
+            def quit(self) -> str:
+                outer.quit()
+                self.close()
+                return "221 bye"
+
+            def close(self) -> None:
+                with outer.lock:
+                    outer.open -= not self.closed
+                    self.closed = True
+
+        with self.lock:
+            self.open += 1
+            self.made += 1
+            self.most = max(self.most, self.open)
+        session = Session()
+        session.files["'SYS1.PARMLIB'"] = b"CAP-OK\n"
+        return session
+
+    def park(self, n: int) -> None:
+        """Each read waits for `n` reads at once: they meet only if `n` sessions are open together."""
+        barrier = threading.Barrier(n, timeout=0.3)
+
+        def read() -> None:
+            with contextlib.suppress(threading.BrokenBarrierError):
+                barrier.wait()
+
+        self.read = read
+
+
+def _capped_read(cfg: FTPConfig, cap, connect, call=None, **kwargs) -> str:
+    reply = server.handle_request(_READ_CALL, cfg, connect, session_call=call or cap.arrive(), **kwargs)
+    return reply["result"]["content"][0]["text"]
+
+
+def test_the_session_cap_is_off_unless_its_key_is_set(monkeypatch) -> None:
+    monkeypatch.delenv("MCP_FTP_MAX_SESSIONS", raising=False)
+    unset = mcp_main._config_from_env()
+    assert unset.max_sessions == 0 and bridge.session_cap(unset) is None
+    monkeypatch.setenv("MCP_FTP_MAX_SESSIONS", "3")
+    assert mcp_main._config_from_env().max_sessions == 3
+    assert bridge.session_cap(mcp_main._config_from_env()) is not None
+    monkeypatch.setenv("MCP_FTP_MAX_SESSIONS", "-1")
+    with pytest.raises(ValueError, match="max_sessions"):
+        mcp_main._config_from_env()
+
+
+def test_the_session_cap_never_has_more_sessions_open_than_its_limit() -> None:
+    cfg = _config(max_sessions=2)
+    cap = bridge.session_cap(cfg)
+    sessions = _Sessions()
+    sessions.park(6)
+    texts = _burst(6, lambda: _capped_read(cfg, cap, sessions))
+    assert (sessions.most, sessions.made, sessions.open) == (2, 6, 0)
+    assert all("CAP-OK" in text for text in texts)
+
+
+def test_a_session_slot_comes_back_only_after_quit_ended_and_the_socket_closed() -> None:
+    # A QUIT that waits and then times out: ftplib leaves that socket open, so the bridge closes it.
+    cfg = _config(max_sessions=1)
+    cap = bridge.session_cap(cfg)
+    sessions = _Sessions()
+    in_quit = threading.Event()
+    slow = iter([True])
+
+    def quit_() -> None:
+        if next(slow, False):
+            in_quit.set()
+            threading.Event().wait(0.2)
+            raise TimeoutError("timed out")
+
+    sessions.quit = quit_
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(_capped_read, cfg, cap, sessions)
+        assert in_quit.wait(timeout=5.0)
+        second = _capped_read(cfg, cap, sessions)
+        assert "CAP-OK" in first.result(timeout=5.0) and "CAP-OK" in second
+    assert (sessions.most, sessions.made, sessions.open) == (1, 2, 0)
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["the wait runs out", "queued past the deadline"])
+def test_a_call_with_no_session_slot_by_its_deadline_answers_timeout_and_opens_nothing(late: bool, capsys) -> None:
+    # The deadline counts from the call's arrival, so time queued for a worker thread is part of
+    # the wait; a call that reaches the cap after it takes no slot, not even a free one.
+    now = [100.0]
+    cfg = _config(max_sessions=1, timeout_s=15.0 if late else 0.2)
+    cap = bridge.session_cap(cfg, **({"clock": lambda: now[0]} if late else {}))
+    sessions = _Sessions()
+    reading = threading.Event()
+    release = threading.Event()
+    sessions.read = lambda: (reading.set(), release.wait(timeout=5.0))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        holder = pool.submit(_capped_read, cfg, cap, sessions)
+        assert reading.wait(timeout=5.0)
+        if late:
+            release.set()
+            holder.result(timeout=5.0)
+        for _ in range(2):  # the second: a wait that timed out gave no slot back
+            call = cap.arrive()
+            now[0] += 15.0
+            waiter = pool.submit(_capped_read, cfg, cap, sessions, call)
+            assert waiter.result(timeout=5.0) == "timeout: FTP operation timed out"
+        assert sessions.made == 1
+        release.set()
+        assert "CAP-OK" in holder.result(timeout=5.0)
+    logged = capsys.readouterr().err
+    assert ("mcp bridge: ftp session wait limit=1 open=1 waiting=1\n" in logged) is not late
+    assert f"mcp bridge: ftp session wait timed out limit=1 open={0 if late else 1} waiting=0\n" in logged
+    assert "SYS1" not in logged and "CAP-OK" not in logged
+    assert "CAP-OK" in _capped_read(cfg, cap, sessions)
+
+
+def test_the_session_cap_is_whole_again_after_a_connect_that_failed() -> None:
+    cfg = _config(max_sessions=2)
+    cap = bridge.session_cap(cfg)
+    sessions = _Sessions()
+    sessions.connect_error = OSError("connection refused secret-detail")
+    assert _capped_read(cfg, cap, sessions) == "upstream_error: FTP request failed"
+    sessions.connect_error = None
+    sessions.park(4)
+    texts = _burst(4, lambda: _capped_read(cfg, cap, sessions))
+    assert (sessions.most, sessions.made, sessions.open) == (2, 4, 0)
+    assert all("CAP-OK" in text for text in texts)
+
+
+async def _post_and_leave(app, leave: asyncio.Event) -> None:
+    """One authorised POST /mcp of `_READ_CALL` from a client that goes away when `leave` is
+    set, as the HTTP server reports it: `http.disconnect` after the body."""
+    body = [json.dumps(_READ_CALL).encode()]
+
+    async def receive() -> dict:
+        if body:
+            return {"type": "http.request", "body": body.pop(), "more_body": False}
+        await leave.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(_message: dict) -> None:
+        return None
+
+    await app(
+        {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+         "scheme": "http", "path": "/mcp", "raw_path": b"/mcp", "query_string": b"", "root_path": "",
+         "headers": [(b"content-type", b"application/json"), (b"authorization", b"Bearer tok")],
+         "client": ("127.0.0.1", 50000), "server": ("bridge", 80)},
+        receive, send,
+    )
+
+
+@pytest.mark.anyio
+async def test_a_waiting_call_whose_client_left_is_woken_and_opens_no_session(capsys) -> None:
+    cfg = _config(max_sessions=1)
+    sessions = _Sessions()
+    reading = threading.Event()
+    release = threading.Event()
+    sessions.read = lambda: (reading.set(), release.wait(timeout=5.0))
+    app = server.create_app(cfg, sessions, auth_token="tok")
+    headers = {"Authorization": "Bearer tok"}
+    logged = ""
+
+    async def until(seen) -> None:
+        nonlocal logged
+        for _ in range(500):
+            logged += capsys.readouterr().err
+            if seen():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError(logged)
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://bridge") as client,
+    ):
+        holder = asyncio.create_task(client.post("/mcp", headers=headers, json=_READ_CALL))
+        await until(reading.is_set)
+        leave = asyncio.Event()
+        leaver = asyncio.create_task(_post_and_leave(app, leave))
+        await until(lambda: "ftp session wait limit=1 open=1 waiting=1\n" in logged)
+        leave.set()
+        await asyncio.wait_for(leaver, timeout=2.0)  # at once, not at the 15 s deadline
+        await until(lambda: "mcp bridge: ftp session not opened, caller left limit=1 open=1 waiting=0\n" in logged)
+        release.set()
+        assert "CAP-OK" in (await asyncio.wait_for(holder, timeout=5.0)).json()["result"]["content"][0]["text"]
+        after = await client.post("/mcp", headers=headers, json=_READ_CALL)
+        assert "CAP-OK" in after.json()["result"]["content"][0]["text"]
+    assert (sessions.most, sessions.made, sessions.open) == (1, 2, 0)
+
+
+def test_a_call_whose_caller_left_while_it_waited_for_the_logon_slot_opens_no_session() -> None:
+    cfg = _config(max_sessions=1)
+    cap = bridge.session_cap(cfg)
+    sessions = _Sessions()
+    call = cap.arrive()
+
+    class LeavesDuringTheLogonWait:
+        @contextlib.contextmanager
+        def logon_slot(self, *, wait_s: float):
+            call.caller_left()
+            yield
+
+    left = _capped_read(cfg, cap, sessions, call, breaker=LeavesDuringTheLogonWait())
+    assert left == "timeout: FTP operation timed out" and sessions.made == 0
+    assert "CAP-OK" in _capped_read(cfg, cap, sessions)
+
+
 # ------------------------------------------- D4 Point 2: bearer caller auth
 
 

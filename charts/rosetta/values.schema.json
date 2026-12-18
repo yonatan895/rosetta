@@ -742,6 +742,10 @@
               "type": "string", "maxLength": 32,
               "pattern": "^$|^auto$|^(//)?'\\{dsn\\}(\\(\\{member\\}\\)'|'\\(\\{member\\}\\))$",
               "description": "How the bridge writes a member name on the FTP wire; empty: '{dsn}({member})'; auto: found at run time."
+            },
+            "maxSessions": {
+              "type": "integer", "minimum": 0, "maximum": 32,
+              "description": "FTP sessions the bridge holds open at once at most; 0: no limit."
             }
           }
         },

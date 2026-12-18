@@ -113,6 +113,10 @@ spec:
             - name: MCP_FTP_MEMBER_FORM
               value: {{ . | quote }}
             {{- end }}
+            {{- with $f.maxSessions }}
+            - name: MCP_FTP_MAX_SESSIONS
+              value: {{ . | int | toString | quote }}
+            {{- end }}
             # Names may carry "$": "$$" is the kubelet escape, so a name such as
             # A.$(B) is never read as a variable reference.
             - name: MCP_DATASET_ALLOWLIST

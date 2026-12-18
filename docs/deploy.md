@@ -4597,7 +4597,9 @@ repeats the refusals for a direct `helm` render in
   `ZOS_READ_LIBRARY_ALLOWLIST` is set), `MCP_ENABLED_TOOLS`, the optional JES prefix
   lists, `MCP_DATASET_ATTRIBUTES` (only when `ZOS_READ_DATASET_ATTRIBUTES=true`),
   `MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM` (each only when its
-  `ZOS_FTP_*_FORM` key is set; see [name forms](#zos-name-forms))
+  `ZOS_FTP_*_FORM` key is set; see [name forms](#zos-name-forms)),
+  `MCP_FTP_MAX_SESSIONS` (only when `ZOS_FTP_MAX_SESSIONS` is above 0; see
+  [session cap](#zos-session-cap))
   and `MCP_NODE_IP` (the node's address, from the downward API's
   `status.hostIP`, which the probes print). With `ZOS_BRIDGE_NODES` set
   (`zosRead.nodeNames`) the pod also gets a required node affinity on
@@ -4649,6 +4651,72 @@ repeats the refusals for a direct `helm` render in
   `app: rag-mcp-ftp`, and the site binds the ID to that address in its
   security product (D4, D8(b); RACF example: a terminal alias). The label is
   part of that site contract.
+
+<a id="zos-session-cap"></a>
+**Session cap (`ZOS_FTP_MAX_SESSIONS`, off by default).** The bridge logs on
+as one ID for every chat user and opens one FTP session for each call it runs,
+as many at once as it has worker threads. For a site whose FTP server limits
+the sessions of one user, `ZOS_FTP_MAX_SESSIONS=N` (`zosRead.ftp.maxSessions`,
+1 to 32; the pod gets `MCP_FTP_MAX_SESSIONS`) makes the serving bridge process
+hold at most N FTP sessions open at any instant. Unset or 0, nothing renders,
+the bridge keeps no limit and no request, answer or log line changes.
+
+- **A session** is one control connection with the data connection of its
+  current transfer. A call takes a slot after the policy check and before its
+  connection is opened, and gives it back once `QUIT` was tried and the
+  socket is closed: after a read, a refused logon, a failed transfer, and a
+  `QUIT` that got no answer alike. Every tool call is counted, the spool
+  stream and the extra commands of a name form `auto` included (they run on
+  the call's own session).
+- **The wait.** A call that finds no slot waits in the bridge, in the order
+  calls reach the cap, until `MCP_FTP_TIMEOUT_S` (15 s) after its request
+  arrived. Time queued for a worker thread counts, and the wait for the logon
+  slot (D9) takes what is left of the same deadline, so a call opens its
+  connection within one FTP timeout of arriving or not at all. A call out of
+  time opens nothing and is answered `timeout`, the code of a slow FTP step;
+  the agent reports the bridge as timed out. Once a call has its session, its
+  FTP time is what it was: each step (connect, each reply, each data read,
+  `QUIT`) waits up to the FTP timeout, and only the spool stream has totals
+  (`MCP_FTP_SPOOL_STREAM_MAX_S`, `MCP_FTP_SPOOL_STREAM_MAX_BYTES`), which
+  also bound how long one spool read keeps its slot. A server that stops
+  answering in a transfer keeps a slot for up to two FTP timeouts after its
+  last byte (the data wait, then the `QUIT` wait). N such sessions make every
+  other call answer `timeout` until they end: with a cap, a stalled server
+  costs waiting calls instead of sessions.
+- **A caller that left.** The agent gives up at its own timeout
+  (`ZOWE_MCP_TIMEOUT_S`, 15 s) and closes its request. Under the cap the
+  bridge sees that: a waiting call whose caller is gone is woken, leaves the
+  line and opens no session, and the check is repeated right before the
+  connection is opened. A call already in its session finishes it.
+- **Threads.** A waiting call holds one of the bridge's worker threads (32 at
+  most, fewer where the process sees fewer than 28 CPUs). When all are held,
+  further calls queue for a thread under the same deadline. `/healthz` uses no
+  worker thread and answers as before; a call's `mcp tools/call` line is
+  written when it gets its thread, before it waits for a slot.
+- **What it bounds.** The cap bounds the connections the BRIDGE holds open, not
+  what a stalled FTP server still counts as logged on after the bridge closed
+  its side. A healthy server may also count a closed session for a moment
+  after the bridge opened the next one. The bound is per bridge process. The
+  chart runs one (`replicas: 1`, `Recreate`, one process), and a rollout
+  ends the old pod before it starts the new one; a pod that was deleted,
+  evicted or cut off with its node may still be ending while its replacement
+  starts. `--site-probe` and `--probe` are processes of their own, one
+  connection each, outside the count; so is anything else that logs on with
+  the same ID.
+- **Sizing.** Take the server's limit of sessions for one user, subtract one
+  for a probe run and whatever else uses the ID, and set N at or below the
+  rest. Leave more room where the server is slow to end sessions that were
+  closed on it: until it ends them it counts them on top of the N the bridge
+  opened since. Against the agent: each request in flight makes one z/OS read at a time,
+  so with N at or above the agent's requests in flight
+  (`REQUEST_MAX_CONCURRENT` times the agent replicas) no read waits for a slot
+  while the server answers; below it, the reads above N wait and, past the
+  FTP timeout, come back as timed out.
+- **In the log** (stderr, counts only): `mcp bridge: ftp session wait limit=N
+  open=N waiting=K` when a call starts to wait, `mcp bridge: ftp session wait
+  timed out limit=N open=N waiting=K` when one runs out of time, and `mcp
+  bridge: ftp session not opened, caller left limit=N open=N waiting=K`. The
+  bridge has no metrics endpoint; these lines are the record.
 
 <a id="zos-source-address"></a>
 **The source address the z/OS side sees: two topologies.** The site's security

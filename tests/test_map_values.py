@@ -46,6 +46,7 @@ ZOS_KEYS = (
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
     "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
     "ZOS_BRIDGE_NODES", "ZOS_READ_DATASET_ATTRIBUTES", "ZOS_FTP_DATASET_FORM", "ZOS_FTP_MEMBER_FORM",
+    "ZOS_FTP_MAX_SESSIONS",
 )
 TOOL_RESEARCH_KEYS = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_PIPE_SECRET",
                       "TOOL_RESEARCH_AUDIT_SECRET", "TOOL_RESEARCH_AUDIT_SECRET_KEY", "TOOL_RESEARCH_SPLUNK_SECRET",
@@ -3199,6 +3200,13 @@ def test_zos_name_forms_reach_the_values_only_when_set(monkeypatch, mapper_env, 
     assert (ftp["datasetForm"], ftp["memberForm"]) == ("auto", "auto")
 
 
+def test_zos_session_cap_reaches_the_values_only_when_set(monkeypatch, mapper_env, tmp_path):
+    _zos_env(monkeypatch, tmp_path, ZOS_FTP_MAX_SESSIONS="0")  # 0 is unset: no limit, nothing rendered
+    assert "maxSessions" not in mapped(mapper_env)["zosRead"]["ftp"]
+    _zos_env(monkeypatch, tmp_path, ZOS_FTP_MAX_SESSIONS="4")
+    assert mapped(mapper_env)["zosRead"]["ftp"]["maxSessions"] == 4
+
+
 def test_zos_reads_ftps_dry_run_jes_and_sizing_selection(monkeypatch, mapper_env, tmp_path):
     ca_text = _real_ca(tmp_path, "zos-ca")[0]
     ca_file = tmp_path / "zos-ca-site.pem"
@@ -3262,6 +3270,7 @@ _ZOS_REFUSALS = [
     ({"ZOS_FTP_HOST_IP": "192.0.2.300"}, "ZOS_FTP_HOST_IP must be one IPv4 address (no prefix length)"),
     ({"ZOS_FTP_HOST": "ftp://192.0.2.44"}, "ZOS_FTP_HOST must be a host name or an IPv4 address (no scheme, port or path)"),
     ({"ZOS_FTP_PORT": "0"}, "ZOS_FTP_PORT must be a TCP port from 1 to 65535"),
+    ({"ZOS_FTP_MAX_SESSIONS": "33"}, "ZOS_FTP_MAX_SESSIONS must be an integer from 0 to 32"),
     ({"ZOS_FTP_PASSIVE_PORTS": "50100-50000"}, "ZOS_FTP_PASSIVE_PORTS must be FIRST-LAST, two TCP ports with FIRST not above LAST"),
     ({"ZOS_FTP_PASSIVE_PORTS": "50000"}, "ZOS_FTP_PASSIVE_PORTS must be FIRST-LAST"),
     ({"ZOS_FTP_PASSIVE_PORTS": "0-70000"}, "ZOS_FTP_PASSIVE_PORTS must be FIRST-LAST"),

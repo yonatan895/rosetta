@@ -384,6 +384,9 @@ zosRead:
     # corrected forms '{dsn}' and '{dsn}({member})'; auto: found at run time (docs/deploy.md).
     datasetForm: ""
     memberForm: ""
+    # FTP sessions the bridge holds open at once at most; further calls wait in the bridge
+    # up to its FTP timeout. 0: no limit, and nothing renders (docs/deploy.md).
+    maxSessions: 0
   resources:
     requests:
       cpu: 50m

@@ -4227,6 +4227,19 @@ def test_zos_listing_and_attributes_render_only_when_set_and_reach_the_bridge(zo
     assert config.enabled_tools == ("dataset_read", "member_list")
 
 
+def test_zos_session_cap_renders_only_when_set_and_reaches_the_bridge(zos_chart, monkeypatch):
+    from rosetta.mcp import __main__ as bridge_main
+
+    assert "MCP_FTP_MAX_SESSIONS" not in env_map(_zos(zos_chart)["Deployment", "rag-mcp-ftp"], "bridge")
+    env = env_map(_zos(zos_chart, ftp={"maxSessions": 4})["Deployment", "rag-mcp-ftp"], "bridge")
+    for name, entry in env.items():
+        if "value" in entry:
+            monkeypatch.setenv(name, entry["value"])
+    monkeypatch.setenv("MCP_FTP_USER", "u")
+    monkeypatch.setenv("MCP_FTP_PASSWORD", "p")
+    assert bridge_main._config_from_env().max_sessions == 4
+
+
 def test_zos_name_forms_render_only_when_set_and_reach_the_bridge(zos_chart, monkeypatch):
     from rosetta.mcp import __main__ as bridge_main
 
@@ -4599,6 +4612,7 @@ ZOS_REFUSED = [
     ("attributes-not-bool", {"datasetAttributes": "true"}, {}, "at '/zosRead/datasetAttributes'"),
     ("member-form-joined", {}, {"memberForm": "'{dsn}{member}'"}, "at '/zosRead/ftp/memberForm'"),
     ("dataset-form-auto-upper", {}, {"datasetForm": "AUTO"}, "at '/zosRead/ftp/datasetForm'"),
+    ("session-cap-above-range", {}, {"maxSessions": 33}, "at '/zosRead/ftp/maxSessions'"),
 ]
 
 

@@ -6,12 +6,12 @@
     "answer": {"cases": 4240, "bytes": 2147655},
     "ci": {"cases": 1100, "bytes": 1143484},
     "corpus": {"cases": 2517, "bytes": 1799203},
-    "deploy": {"cases": 2923, "bytes": 1175852},
+    "deploy": {"cases": 2927, "bytes": 1177087},
     "devkit": {"cases": 1271, "bytes": 1458207},
     "eval": {"cases": 1679, "bytes": 1142370},
     "gap": {"cases": 448, "bytes": 391235},
     "shared": {"cases": 0, "bytes": 39420},
     "specs": {"cases": 203, "bytes": 351131},
-    "tools": {"cases": 2371, "bytes": 1062678}
+    "tools": {"cases": 2379, "bytes": 1072159}
   }
 }
