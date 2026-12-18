@@ -91,11 +91,13 @@ from rosetta.agent.answer_core import (
 from rosetta.agent.answer_tools import (
     PLAN_OBSERVATION_CHARS,
     SOURCE_TOOLS,
+    InFlight,
     Observation,
     carries_source_observation,
     read_bound,
     run_tool_research,
     start_catalogue_with_reason,
+    to_its_end,
     without_excerpts,
 )
 from rosetta.agent.chat_turn import (
@@ -256,6 +258,11 @@ splunk_offers: tuple[SplunkOffer, ...] = ()
 # schemas the gateway lists for it, fixed in lifespan; None while no GitLab tool is listed.
 gitlab_gateway: GitLabGateway | None = None
 gitlab_schemas: dict | None = None
+# The further reads of the loop's steps in flight (every read of a step after its first), per
+# source, shared by every tool-research turn of this process
+# (ADR-0017, the proposed amendment of 2026-12-17): made in lifespan, used only above one read
+# per step.
+tool_reads_in_flight: InFlight | None = None
 # Built in lifespan only when FEEDBACK_ENABLED; None means no record on any path.
 feedback: FeedbackClient | None = None
 # Built in lifespan from Settings unless a test injected one first.
@@ -1116,16 +1123,19 @@ async def _attach_tool_research(
             return await _splunk_search(request, target, step, timeout_s, tag)
         if SOURCE_TOOLS[tool] == "gitlab":
             return await _gitlab_read(request, tool, target, step, timeout_s, tag)
+        # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
+        # step keeps its slot until that thread has ended (`to_its_end`; without a slot it is
+        # `asyncio.to_thread`).
         if tool == "member_list":
             with use_span(owner.span, end_on_exit=False):
-                return await asyncio.to_thread(
+                return await to_its_end(
                     partial(list_named_library, step=step, timeout_s=timeout_s,
                             max_rows=settings.tool_research_listing_rows,
                             max_chars=PLAN_OBSERVATION_CHARS),
                     settings, zowe_mcp, request.state.request_id, target, tag,
                 )
         with use_span(owner.span, end_on_exit=False):
-            return await asyncio.to_thread(
+            return await to_its_end(
                 partial(read_named_dataset, step=step, timeout_s=timeout_s),
                 settings, zowe_mcp, request.state.request_id, target, tag,
             )
@@ -1164,6 +1174,7 @@ async def _attach_tool_research(
         on_step=on_step,
         splunk_offers=splunk_offers,
         gitlab_schemas=gitlab_schemas,
+        in_flight=tool_reads_in_flight,
         # The history's own reads, names only, once per turn; nothing with the key off. Only
         # reads this request could name itself: its tools, offered templates and schemas
         # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
@@ -1379,6 +1390,7 @@ async def _close_client(client: object) -> None:
 async def lifespan(_app: FastAPI):
     global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
     global tool_catalogue, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas
+    global tool_reads_in_flight
     global rerank_health
     global serving_gate, admission, body_budget, feedback
     settings = load_settings()
@@ -1462,6 +1474,7 @@ async def lifespan(_app: FastAPI):
         tool_catalogue = await asyncio.to_thread(
             _start_tool_catalogue, zowe_mcp, offers, gitlab_schemas
         )
+        tool_reads_in_flight = InFlight(settings) if settings.tool_research_enabled else None
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that
         # later replaced a published name.
         llm_client = HttpxLLMClient(settings)
