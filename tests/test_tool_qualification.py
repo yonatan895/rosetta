@@ -1317,3 +1317,5 @@ def test_a_planning_call_asked_again_after_a_length_cut_is_not_a_step():
     assert tq.Turn(200, plans=[cut, DONE], cut=[True, False]).retried == 1
     assert tq.Turn(200, plans=[cut, DONE], cut=[False, False]).retried == 0
     assert tq.Turn(200, plans=[DONE, cut], cut=[True, True]).retried == 0
+    batch = _chain_plans("chain_job_procedure", 3)[0]
+    assert tq.Turn(200, plans=[batch, DONE], cut=[True, False], reads_per_step=3).retried == 0
