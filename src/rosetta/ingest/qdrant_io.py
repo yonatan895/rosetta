@@ -8,19 +8,22 @@ from __future__ import annotations
 import json
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from qdrant_client import models
 
 from rosetta.config import DenseQuantization, Settings
+from rosetta.ingest import stage_timing
 from rosetta.ingest.chunk import Chunk
+from rosetta.ingest.copy_passthrough import Passthrough, RawBatch
 from rosetta.ingest.page_workers import PageWorkers, log_pass
 from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.ports import QdrantPoints, QdrantReader, SparseVector
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     # Annotation-only: ibm_pdf loads PyMuPDF, which the serving agent must not import.
     from rosetta.ingest.ibm_pdf import ParsedDoc
@@ -436,58 +439,278 @@ def byte_bounded_batches(
     return batches
 
 
-def _upsert_each(client: QdrantPoints, dst: str, batches: list[list[models.PointStruct]]) -> None:
+# A write batch of the copy: decoded points, or the server's own bytes of them (passthrough).
+type _CopyBatch = list[models.PointStruct] | RawBatch
+
+
+@dataclass(frozen=True)
+class _RawRead:
+    """A page the copy passthrough read: its point ids, its write batches and the next offset."""
+
+    ids: list[str]
+    batches: list[RawBatch]
+    next_offset: int | str | None
+
+    def __len__(self) -> int:
+        return len(self.ids)
+
+
+def _passthrough_read(
+    passthrough: Passthrough | None,
+    read: Callable[[Passthrough], Any],
+    budget: int,
+    calls: stage_timing.StepClock,
+) -> _RawRead | None:
+    """A page read by the copy passthrough, as write batches under budget; None when the
+    passthrough is off or has fallen back, or falls back on this page (the caller then reads
+    the page with its decoded call, which refuses a point too large for one request). Counts
+    the passthrough's fallback in calls' passthrough_fallbacks once."""
+    if passthrough is None:
+        return None
+    raw = None
+    if passthrough.reason is None:
+        with calls.call("read"):
+            page = read(passthrough)
+        batches = None if page is None else page.batches(budget)
+        if page is not None and batches is None:
+            passthrough.fall_back("size")
+        elif page is not None and batches is not None:
+            raw = _RawRead(page.ids, batches, page.next_offset)
+    calls.tally("passthrough_fallbacks", passthrough.take_fallback())
+    return raw
+
+
+def _page_batches(page: list[models.Record] | _RawRead, want: set[str], budget: int) -> list[_CopyBatch]:
+    """The write batches of a page read by scroll; its ids join want."""
+    if isinstance(page, _RawRead):
+        want.update(page.ids)
+        return list(page.batches)
+    return list(byte_bounded_batches(_records_to_points(page, want), budget))
+
+
+def _scroll_page(
+    client: QdrantPoints,
+    passthrough: Passthrough | None,
+    settings: Settings,
+    src: str,
+    offset: int | str | UUID | None,
+    calls: stage_timing.StepClock,
+) -> tuple[list[models.Record] | _RawRead, int | str | UUID | None]:
+    """One page of src with payload and vectors from offset, and the next offset: through the
+    copy passthrough while it holds, else by the client's scroll."""
+    limit = settings.ingest_scan_page_size
+    raw = _passthrough_read(
+        passthrough,
+        lambda through: through.scroll(
+            src, limit=limit, offset=str(offset) if isinstance(offset, UUID) else offset),
+        settings.ingest_copy_request_bytes,
+        calls,
+    )
+    if raw is not None:
+        return raw, raw.next_offset
+    with calls.call("read"):
+        page, next_offset = client.scroll(
+            src,
+            limit=limit,
+            with_payload=True,
+            with_vectors=True,
+            offset=offset,
+        )
+    return page, next_offset
+
+
+def _write(
+    client: QdrantPoints, passthrough: Passthrough | None, dst: str, batch: _CopyBatch, *, wait: bool
+) -> None:
+    if isinstance(batch, RawBatch):
+        if passthrough is None:
+            raise RuntimeError("a passthrough batch without its passthrough")
+        passthrough.upsert(dst, batch, wait=wait)
+    else:
+        client.upsert(dst, points=batch, wait=wait)
+
+
+def _upsert_each(
+    client: QdrantPoints, dst: str, batches: list[_CopyBatch], passthrough: Passthrough | None = None
+) -> stage_timing.StepClock:
+    """Upsert each batch with wait=True; returns the seconds and count of those writes."""
+    calls = stage_timing.StepClock()
     for batch in batches:
-        client.upsert(dst, points=batch, wait=True)
+        with calls.call("write"):
+            _write(client, passthrough, dst, batch, wait=True)
+    return calls
 
 
-def _copy_page(page: tuple[str, str, list[Any], int]) -> list[str]:
+# A copy worker's passthrough, kept for the worker's client (its fallback holds for the pass).
+_worker_passthrough: tuple[object, Passthrough] | None = None
+
+
+def _copy_page(
+    page: tuple[str, str, list[Any], int, bool],
+) -> tuple[list[str], stage_timing.StepClock]:
     """Worker half of a fanned-out copy: retrieve one page of src ids with payload and vectors,
-    upsert them to dst in byte-bounded batches with wait=True; returns the ids written."""
+    upsert them to dst in byte-bounded batches with wait=True; returns the ids written and the
+    seconds and count of its reads and writes. With the copy passthrough on (the page's last
+    item) the page moves as the server's bytes while the passthrough holds."""
     from rosetta.ingest import page_workers
 
-    src, dst, ids, budget = page
+    global _worker_passthrough
+    src, dst, ids, budget, passthrough_on = page
     client = page_workers.worker_client()
-    records = client.retrieve(src, ids, with_payload=True, with_vectors=True)
+    calls = stage_timing.StepClock()
+    passthrough = None
+    if passthrough_on:
+        if _worker_passthrough is None or _worker_passthrough[0] is not client:
+            _worker_passthrough = (client, Passthrough.of(client))
+        passthrough = _worker_passthrough[1]
+    raw = _passthrough_read(passthrough, lambda through: through.retrieve(src, ids), budget, calls)
+    if raw is not None:
+        calls.merge(_upsert_each(client, dst, list(raw.batches), passthrough))
+        return sorted(raw.ids), calls
+    with calls.call("read"):
+        records = client.retrieve(src, ids, with_payload=True, with_vectors=True)
     written: set[str] = set()
-    _upsert_each(client, dst, byte_bounded_batches(_records_to_points(records, written), budget))
-    return sorted(written)
+    calls.merge(
+        _upsert_each(client, dst, list(byte_bounded_batches(_records_to_points(records, written), budget)))
+    )
+    return sorted(written), calls
 
 
 def _fanned_copy(
-    client: QdrantPoints, settings: Settings, src: str, dst: str, workers: PageWorkers
+    client: QdrantPoints,
+    settings: Settings,
+    src: str,
+    dst: str,
+    workers: PageWorkers,
+    calls: stage_timing.StepClock,
 ) -> tuple[set[str], int]:
     """The copy's pages done by worker processes: (expected id set, points written). The
     parent's ids-only scroll of src is the expected set, never what the workers report, so a
-    short retrieve fails verification."""
+    short retrieve fails verification. The parent's scrolls and each worker's reads and
+    writes add to `calls`."""
     from rosetta.ingest.page_workers import run_pages
 
     want: set[str] = set()
     written = 0
 
-    def pages() -> Iterator[tuple[str, str, list[Any], int]]:
+    def pages() -> Iterator[tuple[str, str, list[Any], int, bool]]:
         offset: int | str | UUID | None = None
         while True:
-            page, offset = client.scroll(
-                src,
-                limit=settings.ingest_scan_page_size,
-                with_payload=False,
-                with_vectors=False,
-                offset=offset,
-            )
+            with calls.call("read"):
+                page, offset = client.scroll(
+                    src,
+                    limit=settings.ingest_scan_page_size,
+                    with_payload=False,
+                    with_vectors=False,
+                    offset=offset,
+                )
             ids = [record.id for record in page]
             want.update(str(point_id) for point_id in ids)
             if ids:
-                yield src, dst, ids, settings.ingest_copy_request_bytes
+                yield src, dst, ids, settings.ingest_copy_request_bytes, settings.ingest_copy_passthrough
             if offset is None or not page:
                 return
 
-    def take(ids: list[str]) -> None:
+    def take(result: tuple[list[str], stage_timing.StepClock]) -> None:
         nonlocal written
+        ids, page_calls = result
         written += len(ids)
+        calls.merge(page_calls)
 
     run_pages(workers, pages(), _copy_page, take)
     return want, written
+
+
+def _create_payload_indexes(client: QdrantPoints, info: Any, dst: str) -> None:
+    for field, index in sorted((getattr(info, "payload_schema", None) or {}).items()):
+        # A full-text index keeps its tokenizer and phrase setting; any other index is
+        # recreated from its type, as before.
+        schema = (
+            index.params
+            if index.data_type == models.PayloadSchemaType.TEXT and index.params is not None
+            else index.data_type
+        )
+        client.create_payload_index(dst, field_name=field, field_schema=schema)
+
+
+def _copy_points(
+    client: QdrantPoints, settings: Settings, src: str, dst: str, streams: int
+) -> tuple[set[str], int, PageWorkers, float]:
+    """Upsert every src point into dst; returns (src ids, points written by workers, the
+    workers, start time). Ids are kept, so a repeated copy rewrites the same points. Adds the
+    summed seconds and count of its reads of src and its writes to dst to the open stage
+    (docs/ingest.md#stage-timing); with streams over 1 they overlap, so their sum can exceed
+    the stage's wall time."""
+    offset: int | str | UUID | None = None
+    want: set[str] = set()
+    # wait=False pipelining only on an explicit 1/1/1 policy: errors of wait=False batches go
+    # unseen and a final wait=True syncs only its own shard, so other targets wait per batch.
+    single_shard_unreplicated = (
+        settings.qdrant_shard_number,
+        settings.qdrant_replication_factor,
+        settings.qdrant_write_consistency_factor,
+    ) == (1, 1, 1)
+    budget = settings.ingest_copy_request_bytes
+    started = time.monotonic()
+    workers = PageWorkers(settings, streams)
+    written = 0
+    calls = stage_timing.StepClock()
+    # The parent's passthrough (docs/ingest.md#copy-passthrough); copy streams build their own.
+    passthrough = Passthrough.of(client) if settings.ingest_copy_passthrough and streams <= 1 else None
+    if streams > 1:
+        want, written = _fanned_copy(client, settings, src, dst, workers, calls)
+    elif single_shard_unreplicated:
+        pending_async = False
+        last_batch: _CopyBatch | None = None
+        while True:
+            page, offset = _scroll_page(client, passthrough, settings, src, offset, calls)
+            if page:
+                batches = _page_batches(page, want, budget)
+                for index, batch in enumerate(batches):
+                    is_last = offset is None and index == len(batches) - 1
+                    with calls.call("write"):
+                        _write(client, passthrough, dst, batch, wait=is_last)
+                    pending_async = not is_last
+                    last_batch = batch
+            if offset is None or not page:
+                break
+        if pending_async and last_batch is not None:
+            tail: _CopyBatch = last_batch.tail() if isinstance(last_batch, RawBatch) else [last_batch[-1]]
+            with calls.call("write"):
+                _write(client, passthrough, dst, tail, wait=True)
+    else:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending: Future[Any] | None = None
+            while True:
+                page, offset = _scroll_page(client, passthrough, settings, src, offset, calls)
+                if pending is not None:
+                    calls.merge(pending.result())
+                    pending = None
+                if page:
+                    batches = _page_batches(page, want, budget)
+                    pending = pool.submit(_upsert_each, client, dst, batches, passthrough)
+                if offset is None or not page:
+                    break
+            if pending is not None:
+                calls.merge(pending.result())
+    stage_timing.count(
+        read_seconds=calls.seconds.get("read", 0.0),
+        write_seconds=calls.seconds.get("write", 0.0),
+        read_requests=calls.counts.get("read_requests", 0),
+        write_requests=calls.counts.get("write_requests", 0),
+    )
+    if settings.ingest_copy_passthrough:
+        stage_timing.count(passthrough_fallbacks=calls.counts.get("passthrough_fallbacks", 0))
+    return want, written, workers, started
+
+
+def _read_back(client: QdrantPoints, settings: Settings, dst: str, want: set[str]) -> set[str]:
+    """dst's point ids after a copy, timed as the open stage's readback_seconds; counts the
+    points copied (the staging copy and its control copy count apart: points, control_points)."""
+    with stage_timing.timed("readback_seconds"):
+        got = _point_ids(client, settings, dst)
+    stage_timing.count(**{"control_points" if dst.endswith("__completions") else "points": len(want)})
+    return got
 
 
 def clone_collection(
@@ -519,74 +742,9 @@ def clone_collection(
         on_disk_payload=True,
         **settings.collection_distribution_kwargs(),
     )
-    for field, index in sorted((getattr(info, "payload_schema", None) or {}).items()):
-        # A full-text index keeps its tokenizer and phrase setting; any other index is
-        # recreated from its type, as before.
-        schema = (
-            index.params
-            if index.data_type == models.PayloadSchemaType.TEXT and index.params is not None
-            else index.data_type
-        )
-        client.create_payload_index(dst, field_name=field, field_schema=schema)
-    offset: int | str | UUID | None = None
-    want: set[str] = set()
-    # wait=False pipelining only on an explicit 1/1/1 policy: errors of wait=False batches go
-    # unseen and a final wait=True syncs only its own shard, so other targets wait per batch.
-    single_shard_unreplicated = (
-        settings.qdrant_shard_number,
-        settings.qdrant_replication_factor,
-        settings.qdrant_write_consistency_factor,
-    ) == (1, 1, 1)
-    budget = settings.ingest_copy_request_bytes
-    started = time.monotonic()
-    workers = PageWorkers(settings, streams)
-    written = 0
-    if streams > 1:
-        want, written = _fanned_copy(client, settings, src, dst, workers)
-    elif single_shard_unreplicated:
-        pending_async = False
-        last_point: models.PointStruct | None = None
-        while True:
-            page, offset = client.scroll(
-                src,
-                limit=settings.ingest_scan_page_size,
-                with_payload=True,
-                with_vectors=True,
-                offset=offset,
-            )
-            if page:
-                batches = byte_bounded_batches(_records_to_points(page, want), budget)
-                for index, batch in enumerate(batches):
-                    is_last = offset is None and index == len(batches) - 1
-                    client.upsert(dst, points=batch, wait=is_last)
-                    pending_async = not is_last
-                    last_point = batch[-1]
-            if offset is None or not page:
-                break
-        if pending_async and last_point is not None:
-            client.upsert(dst, points=[last_point], wait=True)
-    else:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            pending: Future[Any] | None = None
-            while True:
-                page, offset = client.scroll(
-                    src,
-                    limit=settings.ingest_scan_page_size,
-                    with_payload=True,
-                    with_vectors=True,
-                    offset=offset,
-                )
-                if pending is not None:
-                    pending.result()
-                    pending = None
-                if page:
-                    batches = byte_bounded_batches(_records_to_points(page, want), budget)
-                    pending = pool.submit(_upsert_each, client, dst, batches)
-                if offset is None or not page:
-                    break
-            if pending is not None:
-                pending.result()
-    got = _point_ids(client, settings, dst)
+    _create_payload_indexes(client, info, dst)
+    want, written, workers, started = _copy_points(client, settings, src, dst, streams)
+    got = _read_back(client, settings, dst, want)
     if got != want:
         raise RuntimeError(
             f"copy {src!r} -> {dst!r} unverified: {len(got)} of {len(want)} point ids match "
@@ -595,6 +753,20 @@ def clone_collection(
     if streams > 1:
         log_pass("copy", dst, workers, written, started)
 
+
+def finish_copy(
+    client: QdrantPoints, settings: Settings, src: str, dst: str, *, streams: int = 1
+) -> bool:
+    """Complete, in place, a `clone_collection` of src into dst that stopped part way: add
+    src's payload indexes (one dst already has stays as it is), then upsert every src point
+    again (same ids, so a point the stopped copy wrote is rewritten with the same content).
+    True when dst then holds exactly src's point ids. Never creates or deletes a collection
+    and never raises for a mismatch: the caller's carry guard decides what dst is worth."""
+    _create_payload_indexes(client, client.get_collection(src), dst)
+    want, written, workers, started = _copy_points(client, settings, src, dst, streams)
+    if streams > 1:
+        log_pass("copy", dst, workers, written, started)
+    return _read_back(client, settings, dst, want) == want
 
 def swap_alias_to(
     client: QdrantPoints, settings: Settings, new_physical: str, old_physical: str | None,
@@ -613,7 +785,8 @@ def swap_alias_to(
         raise RuntimeError("immutable build alias already exists; refusing to rebind it")
     safety_snapshot: str | None = None
     if old_physical is not None:
-        safety_snapshot = snapshot_collection(client, old_physical)
+        with stage_timing.stage("snapshot", collection=old_physical):
+            safety_snapshot = snapshot_collection(client, old_physical)
     # Re-read: a dangling alias still occupies the name and needs the delete half.
     current = next(
         (d.collection_name for d in client.get_aliases().aliases if d.alias_name == alias), None
@@ -643,10 +816,11 @@ def swap_alias_to(
             ops.append(models.CreateAliasOperation(
                 create_alias=models.CreateAlias(collection_name=target, alias_name=name)
             ))
-    if not client.update_collection_aliases(ops):
-        raise RuntimeError(
-            f"alias swap {alias!r} -> {new_physical!r} rejected — previous generation still live."
-        )
+    with stage_timing.stage("swap", collection=new_physical):
+        if not client.update_collection_aliases(ops):
+            raise RuntimeError(
+                f"alias swap {alias!r} -> {new_physical!r} rejected — previous generation still live."
+            )
     return {
         "alias": alias,
         "physical": new_physical,

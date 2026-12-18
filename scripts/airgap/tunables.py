@@ -222,6 +222,27 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=299,
             unset_means="keeps no bound of its own (the model client's timeout and the request "
                         "deadline, as before)"),
+    # The final answer call's output cap beside the two reserves (docs/agent.md#answer-output-ceiling).
+    Tunable("LLM_ANSWER_OUTPUT_CEILING", "int", 0, _AGENT, "measured",
+            "Raises the final answer call's max_tokens from the output reserve plus the thinking reserve "
+            "to the window room the counted prompt leaves, up to this value; prompt packing is unchanged "
+            "and a value at or below the reserves' sum changes nothing. A turn carrying images keeps that "
+            "sum: an image's cost is a reserve, not a count. A large prompt whose count could not be "
+            "verified is still sent with no cap, as before. "
+            "LLM_MAX_MODEL_LEN must not exceed the window the endpoint serves, and this value must not "
+            "exceed the endpoint's own output limit. "
+            "The answer call's timeouts still bound how long it may run (docs/agent.md#answer-output-ceiling).",
+            minimum=1, maximum=131072,
+            unset_means="keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve"),
+    Tunable("LLM_LENGTH_RETRY_ENABLED", "bool", False, _AGENT, "measured",
+            "A final answer cut by the length limit before any of its text was shown is asked once more "
+            "at the lowest offered effort (not when that effort was used or efforts are not sent), and "
+            "a planning reply cut by it once more at twice its cap, each only in the time the turn or "
+            "stage has left; a retry never leaves less than the first answer "
+            "(docs/agent.md#length-recovery)."),
+    Tunable("ANSWER_CUT_OFF_LINE_ENABLED", "bool", True, _AGENT, "operational",
+            "An answer that ended on the length limit after some of its text was shown ends with a fixed "
+            "line saying it was cut off (docs/agent.md#length-recovery)."),
     Tunable("ANSWER_EXPAND_BUDGET", "int", 16, _AGENT, "measured",
             "Reading-order neighbours neighbour expansion adds per turn; ANSWER_EXPAND_ENABLED=false "
             "adds none.",
@@ -465,8 +486,11 @@ TUNABLES: tuple[Tunable, ...] = (
             "generation's stored dense vectors: fresh embeds every chunk; report embeds every "
             "chunk too, and also looks each chunk's stored vector up by point id and input digest, "
             "checks that the embedding endpoint reproduces a sample of them and logs what reuse "
-            "would take. Nothing stored differs (docs/ingest.md#dense-reuse).",
-            choices=("fresh", "report")),
+            "would take; reuse takes the stored vector of each chunk whose point id and input "
+            "digest match, when the declared embedder equals live's and the endpoint reproduces "
+            "the sample, and embeds the rest. Sparse vectors are always recomputed "
+            "(docs/ingest.md#dense-reuse).",
+            choices=("fresh", "report", "reuse")),
     # Worker processes of the full passes of publication (docs/ingest.md#page-workers).
     Tunable("INGEST_SEAL_READERS", "int", 1, ("ingest",), "operational",
             "Processes that read the pages of each content seal pass of a publish run (the carry "
@@ -474,12 +498,39 @@ TUNABLES: tuple[Tunable, ...] = (
             "The seal, its checks and every receipt are unchanged; the Qdrant server sees up to "
             "this many reads at once (docs/ingest.md#page-workers).",
             minimum=1, maximum=16),
+    # The schema of a new content seal (docs/ingest.md#seal-schema).
+    Tunable("INGEST_SEAL_SCHEMA", "int", 1, ("ingest",), "operational",
+            "The schema a publish run writes a NEW content seal in: 1 hashes each stored vector "
+            "as JSON text, as before; 2 hashes the same content with each vector as its 32-bit "
+            "values, which costs the ingest process less. Every check of a stored seal (the "
+            "carry guard, a rerun, disposal) computes in that seal's own schema, so generations "
+            "sealed under either value keep working at either value, and the first publish "
+            "after a change still reads the serving generation in its own schema. A release "
+            "from before this key refuses a generation sealed with 2: publish once with 1 "
+            "before going back to one (docs/ingest.md#seal-schema).",
+            minimum=1, maximum=2),
     Tunable("INGEST_COPY_STREAMS", "int", 1, ("ingest",), "operational",
             "Processes that copy the pages of the staging data copy at the start of a publish run "
             "against a live generation; 1 copies them in the ingest process. The copy is still "
             "verified by its exact point id set; the Qdrant server sees up to this many writes at "
             "once (docs/ingest.md#page-workers).",
             minimum=1, maximum=16),
+    # A rerun after an interrupted staging copy (docs/ingest.md#interrupted-copy).
+    Tunable("INGEST_FINISH_INTERRUPTED_COPY", "bool", True, ("ingest",), "operational",
+            "A publish run that resumes its own recorded build and finds the staging data copy an "
+            "interrupted attempt left part way finishes that copy from the live generation, so "
+            "the build still carries every unchanged document; an error while it finishes stops "
+            "the run, deleting nothing, and running the ingest again finishes it; false leaves "
+            "the copy as found and the run re-embeds every document, as before "
+            "(docs/ingest.md#interrupted-copy)."),
+    # The staging copy without decoding its points (docs/ingest.md#copy-passthrough).
+    Tunable("INGEST_COPY_PASSTHROUGH", "bool", False, ("ingest",), "operational",
+            "The staging data copy of a publish run (and its control copy) moves each page of "
+            "points as the bytes the Qdrant server sent, through the same client, without "
+            "building a client object per point; a page or response it was not proven on is "
+            "copied the decoded way, with one log line naming the reason. The copy, its id-set "
+            "check and the carry seal are unchanged; false copies through the client's point "
+            "objects, as before (docs/ingest.md#copy-passthrough)."),
     # Carried documents' markers per request (docs/ingest.md#carry-batch).
     Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
             "Carried documents whose completion markers an incremental publish writes in one "

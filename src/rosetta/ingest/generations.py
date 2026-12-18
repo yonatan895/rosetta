@@ -138,6 +138,9 @@ class Generation:
     tombstone: dict[str, Any] | None = None
     # The data collection's dense quantization as the server reports it; None: unknown.
     dense_quantization: str | None = None
+    # The receipt's dense reuse record (docs/ingest.md#dense-reuse); None: the build took no
+    # stored vector, and the listing then has no such key.
+    dense_reuse: dict[str, Any] | None = None
 
     @property
     def snapshot_bytes(self) -> int:
@@ -364,6 +367,7 @@ def read_registry(
             sealed=payload is not None and "content_seal" in payload, tombstone=tombstone,
             data_present=physical in names,
             dense_quantization=dense_quantization_form(entry, physical) if physical in names else None,
+            dense_reuse=payload.get("dense_reuse") if payload and isinstance(payload.get("dense_reuse"), dict) else None,
         )
         if physical in names:
             generation.snapshots = _snapshots(registry, physical)
@@ -449,6 +453,7 @@ def generation_json(g: Generation, labels: dict[int, str]) -> dict[str, Any]:
             key: g.tombstone[key] for key in ("state", "created_at", "retired_at", "plan_digest",
                                               "recovery_ref", "operator", "readers_stopped_at")
         },
+        **({"dense_reuse": g.dense_reuse} if g.dense_reuse is not None else {}),
     }
 
 

@@ -324,6 +324,25 @@ restores the snapshot over whatever the file assigned; empty stays unset
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
   4096..33554432) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
+  <a id="answer-cut-off-by-length"></a>**Answers cut off by length.** The answer
+  call's `max_tokens` is `LLM_RESERVED_OUTPUT_TOKENS` plus the path's thinking
+  reserve, and reasoning spends it before the visible answer: an answer that
+  ends `generation_incomplete` with `finish_reason: length` (the agent's
+  `finish_reason_non_stop` alert) ran out of it. Two ways to give it room, both
+  without a release: raise `LLM_RESERVED_OUTPUT_TOKENS` (every extra token also
+  comes out of the prompt budget, which at the default 262,144-token window is
+  felt only by prompts that nearly fill it), or set the measured site tunable
+  `LLM_ANSWER_OUTPUT_CEILING`, which raises the cap to the room the counted
+  prompt leaves, up to its value, and takes nothing from the prompt budget
+  ([output ceiling](agent.md#answer-output-ceiling)). Either way a longer cap is
+  a longer possible wait: keep it within what the served decode rate delivers
+  in the answer call's time bounds (same section). The site's value is to be
+  measured; the release recommends none. `LLM_LENGTH_RETRY_ENABLED` (off by
+  default) asks a cut answer once more at the lowest offered effort when none of
+  it was shown, and a cut planning reply once more at twice its cap; an answer
+  cut after its text was shown ends with a fixed line saying so
+  (`ANSWER_CUT_OFF_LINE_ENABLED`, on by default;
+  [length recovery](agent.md#length-recovery)).
   The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
   the Settings 0 = unbounded) takes the same path through `model_config.embedding_overrides` into
   `models.embedding.maxInputChars`. That one value renders into the agent
@@ -1292,7 +1311,7 @@ cannot schedule on one node — proven).
     embedded. TurboQuant at 8 bits and the `turbo8`/`turbo16` datatypes need Qdrant 1.20
     on both server and client (absent from the pinned 1.19.2 schema and client 1.19.0
     models), so an 8-bit value arrives with a later Qdrant pin.
-- <a id="dense-reuse"></a>Dense reuse report (site tunable `INGEST_DENSE_REUSE`, ingest Job,
+- <a id="dense-reuse"></a>Dense reuse (site tunable `INGEST_DENSE_REUSE`, ingest Job,
   class operational). `fresh` (the default) is today's behaviour: a `--reingest` build
   across an extraction-rules change embeds every chunk and reads nothing more. `report`
   embeds and stores every chunk exactly as `fresh` does and, in a `--reingest` attempt,
@@ -1301,13 +1320,25 @@ cannot schedule on one node — proven).
   vectors, looks each written chunk up in live by point id and input digest, and logs the
   hit rate and figures (`action: dense_reuse`, `dense_reuse_doc` and `dense_reuse_done`;
   [ingest](ingest.md#dense-reuse) holds the rules and fields). It costs one scan of live and
-  one embedding request of up to 200 inputs per attempt, and one read of live per document;
-  a failed read is logged and changes nothing else. Use it in a test namespace or the lab;
-  it is not part of the manifest, the rules version or the generation's name, so setting or
-  unsetting it never starts a build. `reuse` (taking the stored vectors) is not in this
-  release: validate refuses it with the registry's text and the ingest pod, given it
-  directly, refuses to start with
-  `INGEST_DENSE_REUSE=reuse is not available in this release: set fresh or report`.
+  up to 200 inputs embedded per attempt, and one read of live per document;
+  a failed read is logged and changes nothing else. `reuse` takes live's stored dense vector
+  for each chunk whose point id and input digest match, embeds only the rest and recomputes
+  every sparse vector, under three conditions checked at each attempt's start (live's
+  declared embedder and settings equal this build's, and the endpoint reproduces a sample of
+  200 stored inputs); when one fails the whole run embeds, with one logged reason. The
+  publication receipt of a generation built with it carries a `dense_reuse` object with the
+  counts ([ADR-0023](adr/0023-dense-reuse-across-rules-change.md), proposed). Use it in a
+  test namespace or the lab first. The key is not part of the manifest, the rules version or
+  the generation's name, so setting or unsetting it never starts a build. Set back to `fresh`,
+  it reaches a build not yet sealed, whose next attempt embeds every document; a build already
+  sealed and held keeps the vectors it was built with and switches as built when the hold key
+  is removed, whatever the key says. To drop such a build, abandon it by removing the
+  publish-state file on `ingest-work` ([install and ops](install_and_ops.md#upgrade-across-a-rules-change);
+  the abandoned build stays in Qdrant, which `generations.sh list` shows as `SEALED`
+  (`NOT_RETAINED`) and `generations.sh dispose` refuses (`E_NOT_DISPOSABLE`), and it holds a
+  full collection's storage until it and its `__completions` companion are deleted directly in
+  Qdrant with the writer credentials), then run the `--reingest` build again with `fresh`,
+  which embeds every document.
 - <a id="page-workers"></a>Page workers (site tunables `INGEST_SEAL_READERS` and
   `INGEST_COPY_STREAMS`, ingest Job, class operational, integers 1–16, default 1). At 1
   a publish run reads each content seal and copies the staging data in the ingest process,
@@ -1317,6 +1348,31 @@ cannot schedule on one node — proven).
   reads or writes at once, and each worker holds up to a page of points: size the ingest
   pod's CPU and memory for it and try a value in a test namespace first. Setting or
   unsetting them never starts a build.
+- <a id="seal-schema"></a>Seal schema (site tunable `INGEST_SEAL_SCHEMA`, ingest Job, class
+  operational, 1 or 2, default 1). The schema a publish run writes a NEW content seal in.
+  At 1 a seal hashes every stored vector as JSON text, as before. At 2 it hashes the same
+  content with each vector as its 32-bit values, which costs the ingest process less CPU
+  in the seal passes; nothing is rounded, and a vector whose values are not exactly what
+  Qdrant serves for stored 32-bit values is hashed as text and counted in the stage line's
+  `text_vectors`. Every check of a stored seal computes in that seal's own schema, so
+  generations sealed at either value keep verifying, carrying and being carried from at
+  either value; setting or unsetting the key never starts a build. The first publish after
+  a change still reads the serving generation in its own schema, so the saving on both
+  seal passes starts with the second publish. Going back: a release from before this key
+  refuses a generation sealed at 2 (the agent answers 503
+  `the retrieval generation is not available`, every ingest run stops with
+  `invalid or unsupported build control record`). Before going back to one, set the key
+  to 1 and publish once with a run that builds a generation (a changed document or
+  `--reingest`) ([ingest](ingest.md#seal-schema-going-back)).
+- <a id="copy-passthrough"></a>Copy passthrough (site tunable `INGEST_COPY_PASSTHROUGH`,
+  ingest Job, class operational, `true`/`false`, default `false`). On, the copy of the serving
+  generation at the start of a publish run (its data, its control records and the finishing step
+  of an interrupted copy) moves each page of points as the bytes Qdrant sent, through the same
+  client and credentials, instead of building a client object per point; what it was not proven
+  on is copied the decoded way, with one `action: copy_passthrough` line naming the reason.
+  The copy, its id-set check and the carry seal are unchanged ([ingest](ingest.md#copy-passthrough)).
+  Try it in a test namespace first; to go back, remove the line and re-run `airgap:deploy`;
+  setting or unsetting it never starts a build.
 - <a id="carry-batch"></a>Carry batch (site tunable `INGEST_CARRY_BATCH`, ingest Job,
   class operational, integers 1–256, default 1). An incremental publish gives every
   document it carries from live its own marker in the new generation's control
@@ -1338,6 +1394,22 @@ cannot schedule on one node — proven).
   data collection reports green on every peer it reads, at most that long, then switches
   either way and logs `action: swap_index_wait` with `ready` true or false
   ([ingest](ingest.md#swap-index-wait)).
+- <a id="interrupted-copy"></a>A rerun after an interrupted copy (site tunable
+  `INGEST_FINISH_INTERRUPTED_COPY`, ingest Job, class operational, `true`/`false`, default
+  `true`). A publish run that died while it copied the serving generation into the new one
+  (the Job, or a copy stream) needs nothing by hand: run the ingest again, with the publish
+  state file left in place. The rerun finishes the copy, logs `action: interrupted_copy` with
+  `result: finished`, carries every unchanged document and embeds only new or changed ones.
+  When it cannot show the leftover is that unfinished copy (a forced build, a build write in
+  it, a point the serving generation does not hold) it logs `result: kept` with a `reason`
+  and re-embeds every document, as before. An error while it proves or finishes the copy
+  (Qdrant, a timeout, a lost copy stream) stops the run with `result: failed` and the fixed
+  message `the interrupted staging copy could not be finished; nothing was deleted: run the ingest again`; nothing is deleted, and running the ingest again finishes the copy. Hands are still needed after a hand
+  re-point of the serving alias between the crash and the rerun (the run refuses with
+  `live target no longer matches the recorded build predecessor`): delete the unfinished
+  generation, its `__completions` control collection and the publish state file on
+  `ingest-work` together, then run again ([ingest](ingest.md#interrupted-copy)). `false`
+  restores the earlier behaviour; setting or unsetting it never starts a build.
 - The agent runs 3 replicas (production patch changes only replica
   count, env, and pull secrets — FastAPI needs no GPU). The ingest Job is
   one-shot with a 24h deadline: caller corpus PVC read-only plus an
@@ -5014,9 +5086,8 @@ type only); a server that scans instead answers more slowly, and past
 `RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (2000 by default) the search is again the ordinary one with
 that warning (expected from the client, proved by the sim lane, not observed on the dev
 host). A crash while a carried generation
-is being copied makes the next run re-embed every document, as for any clone; remove the
-partial generation, its control collection and the publish state file before the rerun
-and it carries instead ([ingest](ingest.md#dotted-name-phrase-index)). Turning a key off is
+is being copied is finished by the next ordinary run, which then carries; run it again
+([interrupted copy](#interrupted-copy)). Turning a key off is
 the rollback; the index stays and search does not read it while the agent key is off (its
 memory and build time on a production-size collection are not measured).
 

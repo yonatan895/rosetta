@@ -89,7 +89,6 @@ TokenCountSource = Literal["tokenize", "completion_usage", "auto", "estimate"]
 TOKEN_COUNT_SOURCES: tuple[TokenCountSource, ...] = get_args(TokenCountSource)
 # Dense quantization a new data generation is created with (docs/ingest.md section 8).
 DenseQuantization = Literal["scalar_int8", "turboquant_bits4"]
-DENSE_REUSE_NOT_BUILT = "INGEST_DENSE_REUSE=reuse is not available in this release: set fresh or report"
 # The air-gap mapper refuses the same pair with this text (a test pins both).
 CHAT_FOLLOWUP_MODES_CONFLICT = (
     "CHAT_CONDENSE_ENABLED and CHAT_FOLLOWUP_ANCHOR_ENABLED are mutually exclusive; enable at most one"
@@ -498,6 +497,20 @@ class Settings(BaseSettings):
     llm_thinking_reserve_tokens_simple: int = Field(default=8192, ge=0, le=65536)
     # Unpriced thinking truncated 0.81 of complex rows at a 4096 window.
     llm_thinking_reserve_tokens_complex: int = Field(default=8192, ge=0, le=65536)
+    # Raises the final answer call's max_tokens (0: unset, the cap is the two reserves). Set, the
+    # cap rises to the window room the counted prompt leaves, never below the reserves' sum; an
+    # image turn keeps that sum, and a large prompt whose count could not be verified is still
+    # sent with no cap, as before (docs/agent.md#answer-output-ceiling).
+    # The top is the largest max_tokens the two reserves can already send.
+    llm_answer_output_ceiling: int = Field(default=0, ge=0, le=131_072)
+    # One more call for a final answer cut by the length limit before any of it was shown, at
+    # the lowest offered effort (none when that effort was used or efforts are not sent), and
+    # for a planning reply cut by it, at twice its cap (docs/agent.md#length-recovery). Off: no
+    # call is repeated.
+    llm_length_retry_enabled: bool = False
+    # The fixed line after an answer's shown text when the answer ended on the length limit
+    # (docs/agent.md#length-recovery).
+    answer_cut_off_line_enabled: bool = True
     llm_token_safety_margin: int = Field(default=128, ge=0, le=1024)
     # Complex-path narrative cap above the largest chunk (~1150 tokens); a higher cap changes
     # nothing.
@@ -634,9 +647,19 @@ class Settings(BaseSettings):
     # Processes that read the pages of a content seal (docs/ingest.md#page-workers);
     # 1 reads them in the ingest process itself.
     ingest_seal_readers: int = Field(default=1, ge=1, le=16)
+    # The schema a NEW content seal is written in (docs/ingest.md#seal-schema): 1 hashes each
+    # vector as JSON text, 2 as framed 32-bit values. A check uses the stored seal's own schema.
+    ingest_seal_schema: int = Field(default=1, ge=1, le=2)
     # Processes that copy the pages of the staging data copy (docs/ingest.md#page-workers);
     # 1 copies them in the ingest process itself.
     ingest_copy_streams: int = Field(default=1, ge=1, le=16)
+    # A rerun finishes, in place, the staging data copy an interrupted run of the same build
+    # left part way, so the build can still carry (docs/ingest.md#interrupted-copy); false
+    # leaves that copy as it is and the carry guard re-embeds every document, as before.
+    ingest_finish_interrupted_copy: bool = True
+    # The staging copy moves each page as the server's own JSON bytes, never decoding a point
+    # (docs/ingest.md#copy-passthrough); false copies through the client's point objects.
+    ingest_copy_passthrough: bool = False
     # Carried documents whose markers one request writes and sweeps (docs/ingest.md#carry-batch);
     # 1 writes and sweeps them one document at a time.
     ingest_carry_batch: int = Field(default=1, ge=1, le=256)
@@ -651,16 +674,9 @@ class Settings(BaseSettings):
     # changed in place, and a steady run whose live form differs builds a carried one.
     dense_quantization: DenseQuantization = "scalar_int8"
     # What a forced build across an extraction-rules change does with live's stored dense
-    # vectors (docs/ingest.md#dense-reuse): fresh embeds every chunk; report embeds every chunk
-    # too and logs what reuse would take. Taking a stored vector is not built.
-    ingest_dense_reuse: Literal["fresh", "report"] = "fresh"
-
-    @field_validator("ingest_dense_reuse", mode="before")
-    @classmethod
-    def _dense_reuse_not_built(cls, value: object) -> object:
-        if value == "reuse":
-            raise ValueError(DENSE_REUSE_NOT_BUILT)
-        return value
+    # vectors (docs/ingest.md#dense-reuse, ADR-0023): fresh embeds every chunk; report embeds
+    # every chunk too and logs what reuse would take; reuse takes the matching stored vectors.
+    ingest_dense_reuse: Literal["fresh", "report", "reuse"] = "fresh"
 
     @model_validator(mode="after")
     def _one_follow_up_mode(self) -> Settings:

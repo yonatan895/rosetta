@@ -17,7 +17,7 @@ import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
@@ -26,8 +26,11 @@ from rosetta.agent.answer import is_model_timeout
 from rosetta.agent.answer_research import (
     StepNotes,
     _planning_prompt_fits_sync,
+    _reply_text,
     normalize_query,
     packed_room,
+    plan_cut,
+    plan_retry_cap_sync,
     screen_followup_query,
 )
 from rosetta.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
@@ -59,6 +62,7 @@ from rosetta.agent.splunk_tool import (
 )
 from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
 from rosetta.agent.splunk_tool import validated_target as splunk_target
+from rosetta.agent.turn_record import model_kind, note_stop, tool_call
 from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
@@ -111,6 +115,7 @@ type ToolStopReason = Literal[
     "plan_timeout",
     "plan_error",
     "malformed_reply",
+    "plan_length",
     "unknown_tool",
     "invalid_arguments",
     "path_with_space",
@@ -139,6 +144,7 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "plan_timeout": "a planning call timed out",
     "plan_error": "a planning call failed",
     "malformed_reply": "the model's next step was not a valid action",
+    "plan_length": "a planning call reached the length limit twice",
     "unknown_tool": "the model asked for a tool that is not offered",
     "invalid_arguments": "the model asked for a read with arguments that are not permitted",
     "path_with_space": "the model asked for a GitLab file whose path holds a space, which is not read",
@@ -633,6 +639,7 @@ async def run_tool_research(
 
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
         notes.ended()
+        note_stop(stop_reason)
         ledger = ToolLedger(
             tuple(observations), stop_reason, steps, tuple(searches), tuple(added),
             search_timings,
@@ -703,6 +710,45 @@ async def run_tool_research(
         before_reserve = time_before_reserve(settings, deadline_left)
         return stage_left if before_reserve is None else min(stage_left, before_reserve)
 
+    async def _plan(messages: list[ChatMessage], cap: int, left: float) -> Any:
+        """One planning call within `left` seconds: its reply, or the stop its failure ends the
+        loop with (ADR-0017 D2)."""
+        try:
+            async with asyncio.timeout(left) as plan_timeout:
+                with model_kind("tool_planning"):
+                    return await deps.llm.chat(
+                        messages,
+                        reasoning_effort=plan_effort,
+                        temperature=0.0,
+                        max_tokens=cap,
+                    )
+        except TimeoutError:
+            if plan_timeout.expired():
+                return "stage_budget"
+            log.warning("tool research planning call timed out")
+            return "plan_timeout"
+        except Exception as exc:  # noqa: BLE001 — a failed planning call ends the loop (ADR-0017 D2)
+            if is_model_timeout(exc):
+                log.warning("tool research planning call timed out (%s)", error_type(exc))
+                return "plan_timeout"
+            log.warning("tool research planning call failed (%s)", error_type(exc))
+            return "plan_error"
+
+    async def _retry_cap(messages: list[ChatMessage]) -> int | None:
+        """The cap of the one retry of a planning call cut by the length limit, counted in the
+        stage's time; None when there is no time or no room."""
+        left = _left()
+        if left <= 0:
+            return None
+        try:
+            async with asyncio.timeout(left):
+                return await asyncio.to_thread(
+                    plan_retry_cap_sync, messages, settings, deps.tokenizer, plan_effort,
+                    settings.tool_research_plan_max_tokens,
+                )
+        except TimeoutError:
+            return None
+
     while True:
         if steps >= max_steps:
             return _finish("step_limit")
@@ -759,31 +805,29 @@ async def run_tool_research(
             attributes={"rag.tool_step": step, "rag.tool_step_action": "none"},
         ) as step_span:
             notes.started("planning")
-            try:
-                async with asyncio.timeout(remaining) as plan_timeout:
-                    reply = await deps.llm.chat(
-                        messages,
-                        reasoning_effort=plan_effort,
-                        temperature=0.0,
-                        max_tokens=settings.tool_research_plan_max_tokens,
-                    )
-            except TimeoutError:
-                if plan_timeout.expired():
-                    return _finish("stage_budget")
-                log.warning("tool research planning call timed out")
-                return _finish("plan_timeout")
-            except Exception as exc:  # noqa: BLE001 — a failed planning call ends the loop (ADR-0017 D2)
-                if is_model_timeout(exc):
-                    log.warning("tool research planning call timed out (%s)", error_type(exc))
-                    return _finish("plan_timeout")
-                log.warning("tool research planning call failed (%s)", error_type(exc))
-                return _finish("plan_error")
+            reply = await _plan(messages, settings.tool_research_plan_max_tokens, remaining)
+            if isinstance(reply, str):
+                return _finish(cast(ToolStopReason, reply))
+            action = parse_action(_reply_text(reply))
+            retried = False
+            if plan_cut(reply):
+                log.warning("tool research planning call ended on the length limit")
+            if action.kind == "malformed" and plan_cut(reply):
+                cap = await _retry_cap(messages) if settings.llm_length_retry_enabled else None
+                if cap is not None:
+                    # Once, inside the stage's time (docs/agent.md#length-recovery).
+                    retried = True
+                    reply = await _plan(messages, cap, _left())
+                    if isinstance(reply, str):
+                        return _finish(cast(ToolStopReason, reply))
+                    action = parse_action(_reply_text(reply))
+                    if plan_cut(reply):
+                        log.warning("tool research planning call ended on the length limit")
             notes.ended()
 
-            action = parse_action(reply.content if isinstance(reply.content, str) else "")
             step_span.set_attribute("rag.tool_step_action", action.kind)
             if action.kind == "malformed":
-                return _finish("malformed_reply")
+                return _finish("plan_length" if retried and plan_cut(reply) else "malformed_reply")
             if action.kind == "done":
                 return _finish("model_done")
             checked = validated_target(action, catalogue, splunk_offers, gitlab_schemas)
@@ -818,29 +862,32 @@ async def run_tool_research(
                 # kept and the next check ends the loop. The answer reserve does cut the wait:
                 # the search is then stated as not finished and adds nothing. A failure,
                 # its own timeout included, propagates as the caller's retrieval failure.
-                try:
-                    async with asyncio.timeout(
-                        time_before_reserve(settings, deadline_left)
-                    ) as reserve:
-                        found = await search(target, step)
-                except TimeoutError:
-                    if not reserve.expired():
-                        raise
-                    made = ManualsSearch(len(observations), "unavailable")
-                else:
-                    room = _room()
-                    new_hits: list[SearchHit] = []
-                    for hit in found.hits:
-                        if hit.chunk_id not in seen_ids and len(new_hits) < room:
-                            seen_ids.add(hit.chunk_id)
-                            new_hits.append(hit)
-                    held.extend(new_hits)
-                    added.extend(new_hits)
-                    for key, value in found.timings.items():
-                        search_timings[key] = search_timings.get(key, 0) + value
-                    made = ManualsSearch(
-                        len(observations), "complete", len(found.hits), len(new_hits)
-                    )
+                with tool_call("manuals_search", step=step) as recorded:
+                    try:
+                        async with asyncio.timeout(
+                            time_before_reserve(settings, deadline_left)
+                        ) as reserve:
+                            found = await search(target, step)
+                    except TimeoutError:
+                        if not reserve.expired():
+                            raise
+                        made = ManualsSearch(len(observations), "unavailable")
+                        recorded.set(outcome="timeout")
+                    else:
+                        room = _room()
+                        new_hits: list[SearchHit] = []
+                        for hit in found.hits:
+                            if hit.chunk_id not in seen_ids and len(new_hits) < room:
+                                seen_ids.add(hit.chunk_id)
+                                new_hits.append(hit)
+                        held.extend(new_hits)
+                        added.extend(new_hits)
+                        for key, value in found.timings.items():
+                            search_timings[key] = search_timings.get(key, 0) + value
+                        made = ManualsSearch(
+                            len(observations), "complete", len(found.hits), len(new_hits)
+                        )
+                        recorded.found(found, new_items=len(new_hits))
                 searches.append(made)
                 notes.ended()
                 step_span.set_attributes({
@@ -868,19 +915,21 @@ async def run_tool_research(
             bound = read_bound(settings, deadline_left, source)
             notes.started("read")
             observation: Observation
-            try:
-                async with asyncio.timeout(bound):
-                    observation = await read(tool, target, step, bound)
-            except TimeoutError:
-                observation = (
-                    splunk_cut_short(target) if source == "splunk"
-                    else gitlab_cut_short(tool, target) if source == "gitlab"
-                    else cut_short_listing(target) if tool == "member_list"
-                    else cut_short_read(target)
-                )
-            notes.ended()
-            if isinstance(observation, GitLabObservation):
-                observation = replace(observation, ordinal=calls[source])
+            with tool_call(tool, step=step) as recorded:
+                try:
+                    async with asyncio.timeout(bound):
+                        observation = await read(tool, target, step, bound)
+                except TimeoutError:
+                    observation = (
+                        splunk_cut_short(target) if source == "splunk"
+                        else gitlab_cut_short(tool, target) if source == "gitlab"
+                        else cut_short_listing(target) if tool == "member_list"
+                        else cut_short_read(target)
+                    )
+                notes.ended()
+                if isinstance(observation, GitLabObservation):
+                    observation = replace(observation, ordinal=calls[source])
+                recorded.observed(observation)
             observations.append(observation)
             step_span.set_attributes(
                 {"rag.tool_step_source": source, "rag.tool_step_outcome": observation.outcome}

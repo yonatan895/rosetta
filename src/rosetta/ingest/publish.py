@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -52,6 +53,9 @@ from rosetta.ingest.placement import (
 )
 from rosetta.ingest.seal import DEFAULT_SEAL_PAGE_SIZE, capture_content_seal
 from rosetta.ports import QdrantPoints, QdrantReader
+
+# The ingest run's own logger: one stream, one logger name for every publication line.
+log = logging.getLogger("ingest")
 
 
 def generation_fingerprint(settings: Settings, rules_v: str, cli_triple: str) -> str:
@@ -107,9 +111,12 @@ def write_publish_state(
     build_id: str | None = None,
     previous: str | None = None,
     forced: bool = True,
+    dense_reuse: str | None = None,
 ) -> None:
     """Record the in-flight build atomically (tmp + rename). `forced` is sticky across
-    attempts of one build (a `--reingest` build never carries); absent reads as forced."""
+    attempts of one build (a `--reingest` build never carries); absent reads as forced.
+    `dense_reuse` (on, revoking or off; omitted when None, which reads as off) is the build's
+    dense reuse state (docs/ingest.md#dense-reuse); a caller rewriting the record passes it on."""
     path = publish_state_path(progress, alias)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -123,6 +130,8 @@ def write_publish_state(
         "corpus_fp": corpus_fp,
         "forced": bool(forced),
     }
+    if dense_reuse is not None:
+        payload["dense_reuse"] = dense_reuse
     if retire_docs is not None:
         payload["retire_docs"] = list(retire_docs)
     if retire_plan is not None:
@@ -242,6 +251,11 @@ def read_publish_state(progress: Path, alias: str) -> dict | None:
             f"invalid forced flag in publish state at {path}: refusing to guess the "
             "recorded build — remove it explicitly to abandon it, then rerun."
         )
+    if "dense_reuse" in state and state["dense_reuse"] not in ("on", "revoking", "off"):
+        raise RuntimeError(
+            f"invalid dense reuse state in publish state at {path}: refusing to guess the "
+            "recorded build — remove it explicitly to abandon it, then rerun."
+        )
     try:
         _validate_recorded_retirements(state)
     except (ValueError, TypeError) as exc:
@@ -293,6 +307,14 @@ def forced_record_path(progress: Path, alias: str) -> Path:
     registry never read it)."""
     state = publish_state_path(progress, alias)
     return state.with_name(state.name.removesuffix(".json") + ".forced-published.json")
+
+
+def dense_reuse_counts_path(progress: Path, alias: str) -> Path:
+    """The dense reuse counts of the in-flight build beside the sidecar (one line per document,
+    docs/ingest.md#dense-reuse): what the publication receipt's `dense_reuse` object totals.
+    Removed with the sidecar after the switch and when a new build starts."""
+    state = publish_state_path(progress, alias)
+    return state.with_name(state.name.removesuffix(".json") + ".dense-reuse.jsonl")
 
 
 def write_forced_record(
@@ -391,9 +413,12 @@ def write_publication_metadata(
     build_id: str,
     logical_alias: str,
     source_catalog: dict,
+    dense_reuse: dict | None = None,
 ) -> dict:
     """Write the receipt (fingerprints, build binding, source catalog and a freshly
-    captured content seal) to `completions_collection`. Returns the seal for readback."""
+    captured content seal) to `completions_collection`. Returns the seal for readback.
+    `dense_reuse`, when given, is recorded as the receipt's object of that name (a build that
+    took stored dense vectors: docs/ingest.md#dense-reuse); the key is absent otherwise."""
     from qdrant_client import models
 
     try:
@@ -414,6 +439,7 @@ def write_publication_metadata(
         receipt_id=publication_metadata_point_id(completions_collection),
         page_size=settings.ingest_scan_page_size,
         readers=seal_readers(settings),
+        schema=settings.ingest_seal_schema,  # the only place the key is read: a new seal
     )
     # Deep copies: a transport mutating the payload must not alias the returned seal.
     build_fields = {
@@ -439,6 +465,7 @@ def write_publication_metadata(
                     "gen_fp": gen_fp,
                     "corpus_fp": corpus_fp,
                     **build_fields,
+                    **({"dense_reuse": copy.deepcopy(dense_reuse)} if dense_reuse is not None else {}),
                 },
             )
         ],
@@ -504,8 +531,9 @@ def verify_publication_seal(
     page_size: int = DEFAULT_SEAL_PAGE_SIZE,
     readers: PageWorkers | None = None,
 ) -> bool:
-    """Recompute the content seal and compare it with the receipt; False when unsealed
-    (schema 1), raises on mismatch. A rollback consumer must require True, never backfill."""
+    """Recompute the content seal, in the stored seal's own schema, and compare it with the
+    receipt; False when unsealed (build schema 1), raises on mismatch. A rollback consumer
+    must require True, never backfill."""
     payload = read_publication_record(client, completions_collection)
     if payload is None or "content_seal" not in payload:
         return False
@@ -516,6 +544,7 @@ def verify_publication_seal(
         receipt_id=publication_metadata_point_id(completions_collection),
         page_size=page_size,
         readers=readers,
+        schema=payload["content_seal"]["schema"],
     )
     if observed != payload["content_seal"]:
         raise RuntimeError("stored build content does not match its seal")
@@ -527,7 +556,8 @@ def clone_matches_live_seal(
     readers: PageWorkers | None = None,
 ) -> bool:
     """Carry guard: True only when `staging` holds exactly the data live's receipt
-    sealed; False when live is unsealed. A points-API clone reads vectors back
+    sealed, computed in the schema of live's seal whatever a new seal would be written in;
+    False when live is unsealed. A points-API clone reads vectors back
     bit-identical on the pinned Qdrant, so a fresh clone of an untouched live passes."""
     from rosetta.ingest.seal import data_seal
 
@@ -540,6 +570,7 @@ def clone_matches_live_seal(
         client, staging, build_id=binding.build_id, alias=binding.alias, physical=binding.physical,
         gen_fp=binding.gen_fp, corpus_fp=binding.corpus_fp, page_size=page_size,
         readers=readers,
+        schema=payload["content_seal"]["schema"],
     )
     return observed == payload["content_seal"].get("data")
 
@@ -795,8 +826,9 @@ def ensure_staging(
     client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None
 ) -> str:
     """Prepare staging; returns sealed | reused | repaired | cloned | fresh. Reuse is safe
-    because converge re-verifies every document; a staging missing its manifest is
-    re-copied from live when live carries one. Live is never modified."""
+    because converge re-verifies every document; a staging missing its manifest gets live's
+    control records again when live carries one ("repaired"; finish_interrupted_copy, run
+    before this, may first have completed its data). Live is never modified."""
     from rosetta.ingest.qdrant_io import clone_collection
     from rosetta.ingest.representation import read_manifest
 
@@ -818,6 +850,77 @@ def ensure_staging(
                      streams=settings.ingest_copy_streams)
     _transfer_staging_metadata(client, settings, staging_settings, live)
     return "cloned"
+
+
+def _ingest_wrote_into(client: QdrantReader, staging: str, staging_completions: str, page_size: int) -> bool:
+    """Whether the control collection shows a write of a build into `staging`: its own manifest
+    point (whatever its payload reads as) or any record naming staging or its control as
+    target. A copy of live's control holds only records naming live."""
+    from rosetta.ingest.representation import manifest_point_id
+
+    if not client.collection_exists(staging_completions):
+        return False
+    if client.retrieve(staging_completions, ids=[manifest_point_id(staging_completions)], with_payload=False):
+        return True
+    offset = None
+    while True:
+        records, offset = client.scroll(staging_completions, limit=page_size, with_payload=True, offset=offset)
+        if any((getattr(r, "payload", None) or {}).get("target_collection") in (staging, staging_completions)
+               for r in records):
+            return True
+        if offset is None or not records:
+            return False
+
+
+# The run's error when finishing an interrupted copy fails; fixed text, no upstream detail.
+INTERRUPTED_COPY_FAILED = (
+    "the interrupted staging copy could not be finished; nothing was deleted: run the ingest again"
+)
+
+
+def finish_interrupted_copy(
+    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None
+) -> None:
+    """Before `ensure_staging` on a rerun of a recorded unforced build (the caller's word):
+    finish in place the data copy an interrupted attempt left in staging, so the carry guard
+    can find live's sealed content there. Acts only on the staging `ensure_staging` would then
+    repair (it exists, holds no build binding and no manifest of its own, and live has one)
+    and only when that staging is provably part of a copy of live: no sign of an ingest write
+    in its control collection and every staging point id one of live's. Anything else leaves
+    staging as found and the run goes on as before (the carry guard then refuses and every
+    document is re-embedded). An error while establishing that proof or finishing the copy
+    fails the run with INTERRUPTED_COPY_FAILED, the leftover as it is, so the next rerun
+    finishes it; the reads that decide whether there is such a staging at all are
+    ensure_staging's own and fail as they do there. It never creates or deletes a collection."""
+    from rosetta.ingest.qdrant_io import _point_ids, finish_copy
+    from rosetta.ingest.representation import read_manifest
+
+    staging = staging_settings.qdrant_collection
+    staging_completions = completion_collection_name(staging_settings)
+    page_size = staging_settings.ingest_scan_page_size
+    if (live is None or not client.collection_exists(staging)
+            or read_build_binding(client, staging_completions) is not None
+            or read_manifest(client, staging_completions) is not None
+            or read_manifest(client, completion_collection_for(live)) is None):
+        return  # not the staging ensure_staging repairs: nothing to finish, nothing logged
+    result, reason, failed = "kept", None, False
+    try:
+        if _ingest_wrote_into(client, staging, staging_completions, page_size):
+            reason = "ingest_write"
+        elif not _point_ids(client, staging_settings, staging) <= _point_ids(client, staging_settings, live):
+            reason = "foreign_points"
+        elif finish_copy(client, staging_settings, live, staging, streams=settings.ingest_copy_streams):
+            result = "finished"
+        else:
+            reason = "ids_differ"
+    except Exception as exc:  # noqa: BLE001 - any error fails the run with one fixed message
+        result, reason, failed = "failed", f"error:{type(exc).__name__}", True
+    line: dict[str, Any] = {"action": "interrupted_copy", "staging": staging, "live": live, "result": result}
+    if reason is not None:
+        line["reason"] = reason
+    log.info(json.dumps(line))
+    if failed:
+        raise RuntimeError(INTERRUPTED_COPY_FAILED) from None
 
 
 def _transfer_staging_metadata(

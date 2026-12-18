@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from typing import Protocol, cast, runtime_checkable
 
+from rosetta.agent import turn_record
 from rosetta.agent.answer import (
     REASON_MALFORMED_FRAME,
     REASON_MISSING_FINISH,
@@ -37,29 +38,73 @@ class ModelAdapter:
         self, messages: list[ChatMessage], reasoning_effort: str | None = None,
         temperature: float | None = None, max_tokens: int | None = None,
     ) -> ChatResult:
-        result = self._client.chat(
-            messages, reasoning_effort=reasoning_effort, temperature=temperature,
-            **self._cap(max_tokens),
-        )
-        return as_chat_result(await maybe_await(result))
+        """One model call, recorded in the turn's record under the kind its site named
+        (agent/turn_record.py) with the cap actually forwarded."""
+        cap = self._cap(max_tokens)
+        call = turn_record.model_call(stream=False, cap=cap.get("max_tokens"),
+                                      effort=reasoning_effort)
+        return await self._chat(call, messages, reasoning_effort, temperature, cap)
 
-    async def stream(
+    async def _chat(
+        self, call: turn_record.ModelCall | None, messages: list[ChatMessage],
+        reasoning_effort: str | None, temperature: float | None, cap: dict[str, int],
+    ) -> ChatResult:
+        error: BaseException | None = None
+        try:
+            with turn_record.attempt_scope(call):
+                result = as_chat_result(await maybe_await(self._client.chat(
+                    messages, reasoning_effort=reasoning_effort, temperature=temperature,
+                    **cap,
+                )))
+            if call is not None:
+                call.result(result.finish_reason, result.usage, result.ttft_ms)
+            return result
+        except BaseException as exc:
+            error = exc
+            raise
+        finally:
+            if call is not None:
+                call.end(error)
+
+    def stream(
         self, messages: list[ChatMessage], reasoning_effort: str, temperature: float,
         max_tokens: int | None = None,
     ) -> AsyncGenerator[ModelEvent]:
-        if not isinstance(self._client, StreamingClient):
-            result = await self.chat(messages, reasoning_effort, temperature, max_tokens)
+        """The streamed call; its kind is the one named where the stream is created, and it
+        is recorded from its first frame request to its last byte."""
+        return self._stream(turn_record.current_kind(), messages, reasoning_effort, temperature,
+                            max_tokens)
+
+    async def _stream(
+        self, call_kind: str | None, messages: list[ChatMessage], reasoning_effort: str,
+        temperature: float, max_tokens: int | None,
+    ) -> AsyncGenerator[ModelEvent]:
+        cap = self._cap(max_tokens)
+        client = self._client
+        call = turn_record.model_call(stream=isinstance(client, StreamingClient),
+                                      cap=cap.get("max_tokens"), effort=reasoning_effort,
+                                      kind=call_kind)
+        if not isinstance(client, StreamingClient):
+            result = await self._chat(call, messages, reasoning_effort, temperature, cap)
             yield ModelToken(result.content, result.ttft_ms)
             yield ModelDone(result.finish_reason, result.usage, result.ttft_ms)
             return
-        stream = self._client.chat_stream(
-            messages, reasoning_effort=reasoning_effort, temperature=temperature,
-            **self._cap(max_tokens),
+        stream = client.chat_stream(
+            messages, reasoning_effort=reasoning_effort, temperature=temperature, **cap,
         )
+        frames = stream.__aiter__()
         tokens = 0
         done = False
+        error: BaseException | None = None
         try:
-            async for item in stream:
+            while True:
+                # The call a recovery POST marks (turn_record.note_fallback), around one frame
+                # read only: never held across this generator's own yield.
+                with turn_record.attempt_scope(call):
+                    try:
+                        item = await anext(frames)
+                    except StopAsyncIteration:
+                        break
                 if done or not isinstance(item, Mapping) or "error" in item:
                     raise TruncatedStreamError(tokens, REASON_MALFORMED_FRAME)
                 kind = item.get("type")
@@ -83,13 +128,23 @@ class ModelAdapter:
                     if not isinstance(usage, TokenUsage):
                         raise TruncatedStreamError(tokens, REASON_MALFORMED_FRAME)
                     done = True
+                    if call is not None:
+                        # The terminal frame is the stream's last byte.
+                        call.result(finish, usage, ttft)
                     yield ModelDone(finish, usage, ttft)
                 else:
                     raise TruncatedStreamError(tokens, REASON_MALFORMED_FRAME)
             if not done:
                 raise TruncatedStreamError(tokens, REASON_MISSING_FINISH)
+        except BaseException as exc:
+            error = exc
+            raise
         finally:
-            # Close the held upstream response on cancellation, never the shared HTTP pool.
-            close = getattr(stream, "aclose", None)
-            if close is not None:
-                await cast(Callable[[], Awaitable[None]], close)()
+            try:
+                # Close the held upstream response on cancellation, never the shared HTTP pool.
+                close = getattr(stream, "aclose", None)
+                if close is not None:
+                    await cast(Callable[[], Awaitable[None]], close)()
+            finally:
+                if call is not None:
+                    call.end(error)

@@ -134,19 +134,17 @@ def test_efforts_outside_the_served_set_refuse_startup(monkeypatch, overrides, f
     assert field in message and "maximal-private" not in message
 
 
-def test_dense_reuse_takes_fresh_or_report_and_refuses_reuse_with_a_fixed_text(monkeypatch):
-    """Taking stored vectors is not built yet: INGEST_DENSE_REUSE=reuse refuses start-up with
-    one fixed text, whatever else is set."""
+def test_dense_reuse_takes_fresh_report_or_reuse_and_defaults_to_fresh(monkeypatch):
+    """The key defaults to fresh; any value outside the three refuses start-up."""
     from pydantic import ValidationError
 
     assert Settings(_env_file=None).ingest_dense_reuse == "fresh"
-    monkeypatch.setenv("INGEST_DENSE_REUSE", "report")
-    assert Settings(_env_file=None).ingest_dense_reuse == "report"
-    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
-    with pytest.raises(ValidationError) as caught:
+    for value in ("report", "reuse"):
+        monkeypatch.setenv("INGEST_DENSE_REUSE", value)
+        assert Settings(_env_file=None).ingest_dense_reuse == value
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "on")
+    with pytest.raises(ValidationError):
         Settings(_env_file=None)
-    assert [error["msg"] for error in caught.value.errors()] == [
-        "Value error, INGEST_DENSE_REUSE=reuse is not available in this release: set fresh or report"]
 
 
 @pytest.mark.parametrize(("key", "default", "low", "high"), [
@@ -435,6 +433,9 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_reserved_output_tokens": 2560,
     "llm_thinking_reserve_tokens_simple": 8192,
     "llm_thinking_reserve_tokens_complex": 8192,
+    "llm_answer_output_ceiling": 0,
+    "llm_length_retry_enabled": False,
+    "answer_cut_off_line_enabled": True,
     "llm_token_safety_margin": 128,
     "llm_max_chunk_tokens_narrative": 1200,
     "llm_tokenize_timeout_s": 5.0,
@@ -501,7 +502,10 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_scan_page_size": 1000,
     "ingest_copy_request_bytes": 25165824,  # 24 MiB, under the 32 MiB server limit
     "ingest_seal_readers": 1,
+    "ingest_seal_schema": 1,
     "ingest_copy_streams": 1,
+    "ingest_finish_interrupted_copy": True,
+    "ingest_copy_passthrough": False,
     "ingest_carry_batch": 1,
     "ingest_swap_index_wait_s": 0,
     "ingest_bulk_load": False,
@@ -790,6 +794,18 @@ def test_image_token_reserve_bounds_match_the_operator_key(monkeypatch, raw, acc
     monkeypatch.setenv("LLM_IMAGE_TOKEN_RESERVE", raw)
     if accepted:
         assert Settings(_env_file=None).llm_image_token_reserve == int(raw)
+    else:
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None)
+
+
+@pytest.mark.parametrize(("raw", "accepted"), [("131072", True), ("131073", False)])
+def test_answer_output_ceiling_tops_at_the_largest_cap_the_reserves_send(monkeypatch, raw, accepted):
+    """65536 + 65536: the largest max_tokens the two reserves can already send; the operator
+    range lies inside this one."""
+    monkeypatch.setenv("LLM_ANSWER_OUTPUT_CEILING", raw)
+    if accepted:
+        assert Settings(_env_file=None).llm_answer_output_ceiling == int(raw)
     else:
         with pytest.raises(ValidationError):
             Settings(_env_file=None)

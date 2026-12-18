@@ -715,3 +715,4 @@ def test_a_member_listing_line_is_refused_with_the_strip_key_on_or_off():
     for strip in (False, True):
         with pytest.raises(state_of_play.ObservationChat):
             state_of_play.plan(chat, strip_zos=strip, room_tokens=10**6)
+

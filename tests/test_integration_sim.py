@@ -853,6 +853,107 @@ def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim, stre
         client.close()
 
 
+
+def _passthrough_payload(i: int) -> dict:
+    """A payload a re-encode could alter: big and negative integers, exponent and subnormal
+    floats, negative zero, unicode (Hebrew, an astral character, control characters), nested
+    objects holding id and vector keys, brackets and the point separator inside strings, empty
+    lists and nulls."""
+    hebrew = "".join(chr(c) for c in (0x5E9, 0x5DC, 0x5D5, 0x5DD))
+    return {
+        "doc_id": f"d{i % 7}", "page_start": i, "big": 2**63 - 1, "neg": -(2**62), "wide": 2**64 + 1,
+        "exp": 1.5e-300, "huge": 1e300, "tiny": 5e-324, "third": 1 / 3, "zero": -0.0,
+        "text": 'a "q" },{"id":1} [x] {y} \\ ' + hebrew + " " + chr(0x1F600) + " \x01\t\n end\\",
+        "nested": {"refs": [{"id": i, "vector": [1, 2]}, {"id": "x"}], "deep": {"k": [[], {}]}},
+        "empty": [], "none": None, "flags": [True, False, None], "members": ["A]", "{B", '"'],
+    }
+
+
+@pytest.mark.parametrize("branch", ["serial", "fanned"])
+def test_the_copy_passthrough_stores_what_the_decoded_copy_stores_on_the_pinned_server(
+    qdrant_url, branch, capfd, caplog
+):
+    """Premise of the copy passthrough (docs/ingest.md#copy-passthrough) on the pinned image: a
+    copy that forwards the server's own page bytes as its upserts stores exactly what the decoded
+    copy stores, through scroll pages and wait=false writes (serial) and through retrieved pages
+    in worker processes (fanned; the pipelined branch sends the serial branch's requests), for the data layout (named dense and sparse vectors,
+    awkward payloads) and the control layout (zero dense vectors, no sparse): the content seal
+    of the source and both copies is one, and every point read back is equal; and it never
+    fell back."""
+    import random
+
+    import httpx2
+    from qdrant_client import QdrantClient, models
+
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import clone_collection, collection_vector_configs
+    from rosetta.ingest.seal import data_seal
+
+    rng = random.Random(1612)
+    tag = uuid.uuid4().hex[:8]
+    policy = {"qdrant_shard_number": 1, "qdrant_replication_factor": 1,
+              "qdrant_write_consistency_factor": 1} if branch == "serial" else {}
+    streams = 3 if branch == "fanned" else 1
+    client = QdrantClient(url=qdrant_url, timeout=60)
+    created: list[str] = []
+    try:
+        for layout, dim, count in (("data", 1024, 450), ("control", 1024, 60)):
+            src, decoded, raw = (f"sim-passthrough-{layout}-{branch}-{name}-{tag}" for name in ("src", "dec", "raw"))
+            created += [src, decoded, raw]
+            vectors_config, sparse_config = collection_vector_configs(dim)
+            client.create_collection(src, vectors_config=vectors_config, sparse_vectors_config=sparse_config,
+                                     on_disk_payload=True)
+            points = []
+            for i in range(count):
+                if layout == "data":
+                    indices = sorted(rng.sample(range(1, 2**32 - 1), rng.randint(1, 40)))
+                    vector = {"dense": [rng.gauss(0.0, 1.0) for _ in range(dim)],
+                              "bm25": models.SparseVector(indices=indices,
+                                                          values=[rng.uniform(1e-6, 9.0) for _ in indices])}
+                else:
+                    vector = {"dense": [0.0] * dim}
+                points.append(models.PointStruct(
+                    id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"passthrough|{layout}|{i}")),
+                    vector=vector, payload=_passthrough_payload(i)))
+            for start in range(0, count, 100):
+                client.upsert(src, points=points[start:start + 100], wait=True)
+            base = Settings(_env_file=None, qdrant_url=qdrant_url, qdrant_collection=src, embed_mode="hash",
+                            allow_hash_mode=True, ingest_scan_page_size=100,
+                            ingest_copy_request_bytes=1024 * 1024, **policy)
+            clone_collection(client, base, src, decoded, streams=streams)
+            with caplog.at_level("INFO"):  # copy streams take this level: their lines reach stderr
+                clone_collection(client, base.model_copy(update={"ingest_copy_passthrough": True}), src, raw,
+                                 streams=streams)
+
+            def stored(name):
+                out, offset = {}, None
+                while True:
+                    body = {"limit": 64, "with_payload": True, "with_vector": True}
+                    if offset is not None:
+                        body["offset"] = offset
+                    result = httpx2.post(f"{qdrant_url}/collections/{name}/points/scroll", json=body,
+                                         timeout=60).json()["result"]
+                    out.update((str(p["id"]), p) for p in result["points"])
+                    offset = result["next_page_offset"]
+                    if offset is None:
+                        return out
+
+            source = stored(src)
+            assert len(source) == count
+            assert stored(decoded) == source, layout
+            assert stored(raw) == source, layout
+            seals = {data_seal(client, name, build_id="b" * 32, alias="alias", physical=src, gen_fp="g" * 16,
+                               corpus_fp="c" * 12)["sha256"] for name in (src, decoded, raw)}
+            assert len(seals) == 1, layout
+        captured = capfd.readouterr()
+        assert "copy_passthrough" not in captured.err + captured.out + caplog.text
+    finally:
+        for name in created:
+            with suppress(Exception):
+                client.delete_collection(name)
+        client.close()
+
+
 def _seed_page_worker_pair(client, name, points, controls):
     from qdrant_client import models
 
@@ -2083,6 +2184,126 @@ def test_dense_reuse_report_stores_what_fresh_stores_on_the_pinned_server(qdrant
         client.close()
         for key in ("fresh", "report", "same"):
             _drop_publish_fixture(qdrant_url, f"sim-reuse-{key}")
+
+
+def test_dense_reuse_takes_live_vectors_and_stores_what_fresh_stores_on_the_pinned_server(
+        qdrant_url, mock_url, tmp_path, monkeypatch, capsys):
+    """On the pinned server, across an extraction-rules change (every third chunk's dense input
+    changed) with one document also changed between builds: a --reingest build with
+    INGEST_DENSE_REUSE=reuse stores the same points (ids, payloads, dense and sparse vectors) as
+    one with fresh, sends the misses' dense strings plus the guard's samples and nothing else, every
+    taken vector reads back bit-identical to live's, and its stored vectors are read only from
+    live and the collections a fresh build reads."""
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+
+    from qdrant_client import QdrantClient
+
+    from rosetta.ingest import embed, qdrant_io, rules_version, run_ingest
+
+    monkeypatch.setenv("ALLOW_HASH_MODE", "true")
+    monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", lambda max_workers, mp_context, **_: ThreadPoolExecutor(max_workers=max_workers))
+    corpus = _dense_reuse_corpus(tmp_path / "corpus")
+    current, real_chunks = rules_version.extraction_rules_version, run_ingest.make_chunks
+
+    def older_rules(on: bool):
+        for module in (run_ingest, qdrant_io):
+            monkeypatch.setattr(module, "extraction_rules_version", (lambda: "0123456789abcdef") if on else current)
+        monkeypatch.setattr(run_ingest, "make_chunks", (lambda *a: [
+            replace(c, text=c.text + " (older rules)") if i % 3 == 0 else c
+            for i, c in enumerate(real_chunks(*a))]) if on else real_chunks)
+
+    sent_texts: list[str] = []
+
+    class Counting(embed.HashEmbedder):
+        def dense(self, texts):
+            sent_texts.extend(texts)
+            return super().dense(texts)
+
+    monkeypatch.setattr(run_ingest, "_get_embedder", lambda settings: Counting())
+    monkeypatch.setattr(run_ingest, "build_embedder", lambda settings: Counting())
+    vector_reads: dict[str, set[str]] = {}
+    arm = {"key": ""}
+    real_retrieve = QdrantClient.retrieve
+
+    def retrieve(self, collection_name, ids, *args, **kwargs):
+        if kwargs.get("with_vectors"):
+            vector_reads.setdefault(arm["key"], set()).add(collection_name)
+        return real_retrieve(self, collection_name, ids, *args, **kwargs)
+
+    monkeypatch.setattr(QdrantClient, "retrieve", retrieve)
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    stored, lives, builts, sent = {}, {}, {}, {}
+    try:
+        for key in ("fresh", "reuse", "reuse-turbo"):
+            alias = f"sim-take-{key}"
+            _drop_publish_fixture(qdrant_url, alias)
+            (corpus / "SITE-REUSE-3.md").write_text("# Reuse notes 3\n\n## Step 3.0\n\nOne section.\n")
+            progress = tmp_path / key / "inventory.jsonl"
+            progress.parent.mkdir()
+            monkeypatch.delenv("INGEST_DENSE_REUSE", raising=False)
+            older_rules(True)
+            _ingest(monkeypatch, qdrant_url, alias, corpus, progress)
+            lives[key] = next(a.collection_name for a in client.get_aliases().aliases if a.alias_name == alias)
+            older_rules(False)
+            (corpus / "SITE-REUSE-3.md").write_text("# Reuse notes 3\n\n## Step 3.0\n\nAnother revision.\n")
+            monkeypatch.setenv("INGEST_DENSE_REUSE", key.removesuffix("-turbo"))
+            if key == "reuse-turbo":
+                monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
+            sent_texts.clear()
+            arm["key"] = key
+            capsys.readouterr()
+            _ingest(monkeypatch, qdrant_url, alias, corpus, progress, extra=("--reingest",))
+            builts[key] = next(a.collection_name for a in client.get_aliases().aliases if a.alias_name == alias)
+            arm["key"] = ""
+            stored[key], sent[key] = _stored(qdrant_url, builts[key]), len(sent_texts)
+            if key == "reuse":
+                lines = _reuse_lines(capsys.readouterr().err)
+            monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
+        live, built = _stored(qdrant_url, lives["reuse"]), stored["reuse"]
+        digest = {pid: json.loads(payload)["dense_input_sha256"] for pid, (payload, _) in live.items()}
+        hits = {pid for pid, (payload, _) in built.items() if digest.get(pid) == json.loads(payload)["dense_input_sha256"]}
+        misses = set(built) - hits
+        assert len(hits) > 100 and len(misses) > 50
+        assert stored["reuse"] == stored["fresh"] == stored["reuse-turbo"]
+        assert sent["reuse-turbo"] == sent["reuse"]
+        assert "turbo" in repr(client.get_collection(builts["reuse-turbo"]).config).lower()
+        assert "turbo" not in repr(client.get_collection(lives["reuse-turbo"]).config).lower()
+        assert _receipt_record(client, builts["reuse-turbo"])["dense_reuse"]["reused"] == len(hits)
+        start, *_docs, done = lines
+        assert start["guard"]["admitted"] == min(200, len(live))
+        assert sent["reuse"] == len(misses) + start["guard"]["admitted"] and sent["fresh"] == len(built)
+        dense = {pid: dict(vectors)["dense"] for pid, (_, vectors) in built.items()}
+        assert all(dense[pid] == dict(live[pid][1])["dense"] for pid in hits)
+        assert (start["result"], start["reason"], done["reused"], done["embedded"]) == (
+            "reuse", None, len(hits), len(misses))
+        receipt = _receipt_record(client, builts["reuse"])
+        assert receipt["dense_reuse"]["reused"] == len(hits) and "dense_reuse" not in _receipt_record(client, builts["fresh"])
+        def roles(key):
+            names = {lives[key]: "live", builts[key]: "built"}
+            return {names.get(c.removesuffix("__completions"), c) + ("/control" if c.endswith("__completions") else "")
+                    for c in vector_reads[key]}
+
+        assert roles("reuse") == roles("reuse-turbo") == roles("fresh") | {"live"}
+        monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
+        with _agent(monkeypatch, qdrant_url, mock_url, "sim-take-reuse") as agent_client:
+            health = agent_client.get("/healthz")
+            assert health.status_code == 200 and health.json()["representation"] == "compatible"
+            body = agent_client.post("/v1/search", json={"query": "QZR1005 window"}).json()
+            assert body["hits"], "the serving gate passes a reuse-built generation and it answers"
+        sys.stderr.write(json.dumps({"hits": len(hits), "misses": len(misses), "sent": sent, "done": done}) + "\n")
+    finally:
+        client.close()
+        for key in ("fresh", "reuse", "reuse-turbo"):
+            _drop_publish_fixture(qdrant_url, f"sim-take-{key}")
+
+
+def _receipt_record(client, physical: str) -> dict:
+    from rosetta.ingest.publish import read_publication_record
+
+    return read_publication_record(client, physical + "__completions")
+
 
 
 

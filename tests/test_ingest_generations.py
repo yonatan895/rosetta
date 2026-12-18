@@ -640,3 +640,16 @@ def test_listing_prints_each_generations_dense_quantization_as_the_server_report
     for build, form in ((G3, "turboquant_bits4"), (G2, "scalar_int8"), (G1, "unknown")):
         at = next(i for i, line in enumerate(lines) if f" build {build} " in line)
         assert lines[at + 1] == f"  DENSE_QUANTIZATION {form}"
+
+
+def test_the_json_listing_shows_a_builds_dense_reuse_record_only_when_its_receipt_has_one(tmp_path):
+    """The receipt's dense reuse record (docs/ingest.md#dense-reuse) reaches the listing as it
+    is; a generation whose receipt has none lists no such key."""
+    store = three_generations()
+    record = {"source": P2, "source_build": G2, "documents": 2, "reused": 10, "embedded": 3,
+              "guard": {"sampled": 200, "admitted": 200, "median": 1.0, "minimum": 0.9999}, "chain": 1}
+    receipt_id = publication_metadata_point_id(P3 + "__completions")
+    store.collections[P3 + "__completions"][receipt_id]["dense_reuse"] = record
+    gens, _ = listing(store, tmp_path)
+    assert gens[G3]["dense_reuse"] == record
+    assert "dense_reuse" not in gens[G2] and "dense_reuse" not in gens[G1]
