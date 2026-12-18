@@ -5,7 +5,8 @@ Recording. The test runs the real `scripts/gap/import_release.sh` on the
 throwaway repositories of tests/test_gap_import_release.py with wrappers first
 on its PATH: `git`, and `rm`, `mv` and `mkdir` when an argument is `$R`
 or the marker. Each wrapper runs the real tool, keeps its exit code, then
-appends a raw snapshot to a log: the fork's refs, HEAD, the operation in
+appends a raw snapshot to a log when it differs from the one before: the fork's
+refs, HEAD, the operation in
 progress, `git status`, the stash list, the import branch's last reflog
 entry, the marker, the `$R` files, and the GitLab stand-in's main (read with
 GIT_OPTIONAL_LOCKS=0). The test takes the same snapshot after each of its own
@@ -78,38 +79,126 @@ def made_by(label: str) -> str | None:
     return next((event for prefix, event in MADE_BY if label.startswith(prefix)), None)
 
 SNAP = r"""#!/bin/sh
-# One raw snapshot of the fork, appended to $CONF_LOG; $1 names the event.
+# One raw snapshot of the fork, appended to $CONF_LOG when changed; $1 names the event.
+_ev=$1
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 export GIT_OPTIONAL_LOCKS=0 LC_ALL=C
-g() { "$CONF_GIT" -C "$CONF_FORK" "$@"; }
-dir=$(g rev-parse --absolute-git-dir)
-block=$(
-    g for-each-ref --format='ref %(refname) %(objectname)'
-    printf 'head %s %s\n' "$(g symbolic-ref -q HEAD || echo -)" "$(g rev-parse -q --verify HEAD || echo -)"
-    printf 'lost %s\n' "$(g rev-list -n 1 HEAD --not --branches --remotes --tags 2>/dev/null)"
-    for n in MERGE_HEAD REVERT_HEAD CHERRY_PICK_HEAD; do [ ! -f "$dir/$n" ] || echo "inprog $n"; done
-    for d in rebase-merge rebase-apply; do [ ! -d "$dir/$d" ] || echo "inprog REBASE"; done
-    g status --porcelain | sed 's/^/status /'
-    g log -g --format='stash %H' refs/stash -- 2>/dev/null
-    g reflog show -n 1 --format='reflog %H %gs' "refs/heads/import/$CONF_SHA" -- 2>/dev/null
-    [ ! -f "$dir/import-release-$CONF_SHA" ] || sed 's/^/mark /' "$dir/import-release-$CONF_SHA"
+_dir=$CONF_GIT_DIR
+_nl='
+'
+_tab='	'
+_refs=$("$CONF_GIT" -C "$CONF_FORK" for-each-ref --format='ref %(refname) %(objectname)')
+_r2="$_nl$_refs$_nl"
+_head=""
+[ ! -f "$_dir/HEAD" ] || IFS= read -r _head < "$_dir/HEAD" || true
+case "$_head" in
+    "ref: "*)
+        _sym=${_head#"ref: "}
+        case "$_r2" in
+            *"${_nl}ref $_sym "*)
+                _rest=${_r2#*"${_nl}ref $_sym "}
+                _sha=${_rest%%"$_nl"*}
+                ;;
+            *)
+                _sha=$("$CONF_GIT" -C "$CONF_FORK" rev-parse -q --verify HEAD || echo -)
+                ;;
+        esac
+        _lost=""
+        ;;
+    "")
+        _sym=-
+        _sha=-
+        _lost=""
+        ;;
+    *)
+        _sym=-
+        _sha=$_head
+        case "$_r2" in
+            *"${_nl}ref refs/remotes/origin/main $_sha$_nl"*)
+                _lost=""
+                ;;
+            *)
+                _lost=$("$CONF_GIT" -C "$CONF_FORK" rev-list -n 1 HEAD --not --branches --remotes --tags 2>/dev/null)
+                ;;
+        esac
+        ;;
+esac
+_st=$("$CONF_GIT" -C "$CONF_FORK" status --porcelain)
+if [ -f "$CONF_BARE/refs/heads/main" ]; then
+    IFS= read -r _main < "$CONF_BARE/refs/heads/main" || true
+else
+    _main=$("$CONF_GIT" -C "$CONF_BARE" rev-parse -q --verify refs/heads/main)
+fi
+_tmp="$CONF_TMP.$$"
+{
+    [ -z "$_refs" ] || printf '%s\n' "$_refs"
+    printf 'head %s %s\n' "$_sym" "$_sha"
+    printf 'lost %s\n' "$_lost"
+    for _n in MERGE_HEAD REVERT_HEAD CHERRY_PICK_HEAD; do [ ! -f "$_dir/$_n" ] || printf 'inprog %s\n' "$_n"; done
+    for _d in rebase-merge rebase-apply; do [ ! -d "$_dir/$_d" ] || printf 'inprog REBASE\n'; done
+    if [ -n "$_st" ]; then
+        printf '%s\n' "$_st" | while IFS= read -r _l; do printf 'status %s\n' "$_l"; done
+    fi
+    case "$_r2" in
+        *"${_nl}ref refs/stash "*)
+            if [ -f "$_dir/logs/refs/stash" ]; then
+                _stashes=""
+                while read -r _old _new _rest; do
+                    [ -z "$_new" ] || _stashes="stash $_new$_nl$_stashes"
+                done < "$_dir/logs/refs/stash"
+                printf '%s' "$_stashes"
+            else
+                "$CONF_GIT" -C "$CONF_FORK" log -g --format='stash %H' refs/stash -- 2>/dev/null
+            fi
+            ;;
+    esac
+    case "$_r2" in
+        *"${_nl}ref refs/heads/import/$CONF_SHA "*)
+            if [ -f "$_dir/logs/refs/heads/import/$CONF_SHA" ]; then
+                _rl=""
+                while IFS= read -r _l || [ -n "$_l" ]; do _rl=$_l; done < "$_dir/logs/refs/heads/import/$CONF_SHA"
+                if [ -n "$_rl" ]; then
+                    _after=${_rl#* }
+                    _rsha=${_after%% *}
+                    _rmsg=${_rl#*"$_tab"}
+                    printf 'reflog %s %s\n' "$_rsha" "$_rmsg"
+                fi
+            fi
+            ;;
+    esac
+    if [ -f "$_dir/import-release-$CONF_SHA" ]; then
+        while IFS= read -r _l || [ -n "$_l" ]; do printf 'mark %s\n' "$_l"; done < "$_dir/import-release-$CONF_SHA"
+    fi
     if [ -d "$CONF_R" ]; then
         echo files
-        for f in reapplied.txt issue-notes.txt; do [ ! -f "$CONF_R/$f" ] || sed "s/^/$f /" "$CONF_R/$f"; done
-        for f in env-keys.diff release-notes.diff; do [ ! -f "$CONF_R/$f" ] || echo "file $f"; done
+        for _f in reapplied.txt issue-notes.txt; do
+            if [ -f "$CONF_R/$_f" ]; then
+                while IFS= read -r _l || [ -n "$_l" ]; do printf '%s %s\n' "$_f" "$_l"; done < "$CONF_R/$_f"
+            fi
+        done
+        for _f in env-keys.diff release-notes.diff; do [ ! -f "$CONF_R/$_f" ] || printf 'file %s\n' "$_f"; done
     fi
-    printf 'main %s\n' "$("$CONF_GIT" -C "$CONF_BARE" rev-parse -q --verify refs/heads/main)"
-)
-printf '@@ %s\n%s\n' "$1" "$block" >> "$CONF_LOG"
-# A crash right after the n-th snapshot that differs from the one before
-# (counting only events named $CONF_CRASH_ON when it is set).
-if [ "$block" != "$(cat "$CONF_LAST" 2>/dev/null)" ]; then
-    printf '%s\n' "$block" > "$CONF_LAST"
-    if [ -z "${CONF_CRASH_ON:-}" ] || [ "$1" = "$CONF_CRASH_ON" ]; then
-        n=$(($(cat "$CONF_COUNT" 2>/dev/null || echo 0) + 1))
-        echo "$n" > "$CONF_COUNT"
-        [ "$n" != "${CONF_CRASH_AT:-0}" ] || kill -KILL 0
+    printf 'main %s\n' "$_main"
+} > "$_tmp"
+# Only a snapshot that differs from the one before can change the projection or
+# advance the crash counter (counting only events named $CONF_CRASH_ON when set).
+if [ ! -f "$CONF_LAST" ] || ! cmp -s "$_tmp" "$CONF_LAST"; then
+    {
+        printf '@@ %s\n' "$_ev"
+        while IFS= read -r _l || [ -n "$_l" ]; do printf '%s\n' "$_l"; done < "$_tmp"
+    } >> "$CONF_LOG"
+    mv -f "$_tmp" "$CONF_LAST"
+    if [ "${CONF_CRASH_AT:-0}" != 0 ]; then
+        if [ -z "${CONF_CRASH_ON:-}" ] || [ "$_ev" = "$CONF_CRASH_ON" ]; then
+            _n=0
+            [ ! -f "$CONF_COUNT" ] || read -r _n < "$CONF_COUNT" || true
+            _n=$((_n + 1))
+            printf '%s\n' "$_n" > "$CONF_COUNT"
+            [ "$_n" != "$CONF_CRASH_AT" ] || kill -KILL 0
+        fi
     fi
+else
+    rm -f "$_tmp"
 fi
 """
 
@@ -118,7 +207,8 @@ GIT = """#!/bin/sh
 rc=$?
 sub=$1
 [ "$sub" != -C ] || sub=$3
-sh "$CONF_SNAP" "git $sub"
+set -- "git $sub"
+. "$CONF_SNAP"
 exit $rc
 """
 
@@ -126,7 +216,7 @@ FILE_TOOL = """#!/bin/sh
 "{real}" "$@"
 rc=$?
 for arg in "$@"; do
-    case "$arg" in "$CONF_R"|"$CONF_MARK"*) sh "$CONF_SNAP" "{tool}"; break ;; esac
+    case "$arg" in "$CONF_R"|"$CONF_MARK"*) set -- "{tool}"; . "$CONF_SNAP"; break ;; esac
 done
 exit $rc
 """
@@ -167,19 +257,60 @@ class Projector:
     stray: tuple[str, str] | None  # path and line of the unledgered change
     edit: str  # the path the operator edits
     mains: list[str] = field(default_factory=list)
+    _ancestor_cache: dict[tuple[str, str], bool] = field(default_factory=dict, repr=False)
+    _lines_cache: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict, repr=False)
+    _log_cache: dict[tuple[str, str], tuple[tuple[str, int], ...]] = field(default_factory=dict, repr=False)
+    _stash_cache: dict[str, frozenset[str]] = field(default_factory=dict, repr=False)
+    _proj_cache: dict[tuple[str, ...], Proj] = field(default_factory=dict, repr=False)
 
     def git(self, *args: str) -> str:
         return subprocess.run([GIT_BIN, "-C", str(self.fork), *args], check=True, capture_output=True,
                               text=True, env={"GIT_OPTIONAL_LOCKS": "0", "PATH": "/usr/bin:/bin"}).stdout
 
     def _ancestor(self, a: str, b: str) -> bool:
-        return subprocess.run([GIT_BIN, "-C", str(self.fork), "merge-base", "--is-ancestor", a, b],
-                              capture_output=True, check=False).returncode == 0
+        key = (a, b)
+        cached = self._ancestor_cache.get(key)
+        if cached is not None:
+            return cached
+        ans = subprocess.run([GIT_BIN, "-C", str(self.fork), "merge-base", "--is-ancestor", a, b],
+                             capture_output=True, check=False).returncode == 0
+        self._ancestor_cache[key] = ans
+        return ans
 
-    def _lines(self, rev: str, path: str) -> list[str]:
+    def _lines(self, rev: str, path: str) -> tuple[str, ...]:
+        key = (rev, path)
+        cached = self._lines_cache.get(key)
+        if cached is not None:
+            return cached
         shown = subprocess.run([GIT_BIN, "-C", str(self.fork), "show", f"{rev}:{path}"], capture_output=True,
                                text=True, check=False, env={"GIT_OPTIONAL_LOCKS": "0", "PATH": "/usr/bin:/bin"})
-        return shown.stdout.splitlines() if shown.returncode == 0 else []
+        rows = tuple(shown.stdout.splitlines()) if shown.returncode == 0 else ()
+        self._lines_cache[key] = rows
+        return rows
+
+    def _commits(self, tip: str, base: str) -> tuple[tuple[str, int], ...]:
+        key = (tip, base)
+        cached = self._log_cache.get(key)
+        if cached is not None:
+            return cached
+        log = self.git("log", "--first-parent", "--reverse", "--format=%s", tip, f"^{base}").splitlines()
+        commits = tuple(self._commit(subject) for subject in log)
+        self._log_cache[key] = commits
+        return commits
+
+    def _stash_items(self, entry: str) -> frozenset[str]:
+        cached = self._stash_cache.get(entry)
+        if cached is not None:
+            return cached
+        paths = set(self.git("diff", "--name-only", f"{entry}^1", entry).split())
+        items: set[str] = set()
+        if self.edit in paths:
+            items.add("e")
+        if paths - {self.edit}:
+            items.add(OWN_CONFLICT)
+        result = frozenset(items)
+        self._stash_cache[entry] = result
+        return result
 
     def _patch(self, issue: str) -> int:
         for p, patch in enumerate(self.patches):
@@ -208,8 +339,7 @@ class Projector:
         if tip is None:
             return None
         base = refs["refs/remotes/origin/main"]
-        log = self.git("log", "--first-parent", "--reverse", "--format=%s", tip, f"^{base}").splitlines()
-        commits = tuple(self._commit(subject) for subject in log)
+        commits = self._commits(tip, base)
         rel = max(i for i, r in enumerate(self.releases) if self._ancestor(r, tip))
         eff = frozenset(p for p, patch in enumerate(self.patches)
                         if patch.line in self._lines(tip, patch.path)
@@ -227,6 +357,9 @@ class Projector:
         return self.mains.index(main)
 
     def __call__(self, raw: Raw) -> Proj:
+        cached = self._proj_cache.get(raw.lines)
+        if cached is not None:
+            return cached
         refs = {ref: sha for sha, ref in (line.split(" ", 1)[::-1] for line in raw.values("ref"))}
         symbolic, head_sha = raw.values("head")[0].split()
         if symbolic == f"refs/heads/import/{self.sha}":
@@ -246,15 +379,12 @@ class Projector:
         dirty = frozenset({"e"}) if self.edit in status else frozenset()
         stash: set[str] = set()
         for entry in raw.values("stash"):
-            paths = set(self.git("diff", "--name-only", f"{entry}^1", entry).split())
-            stash |= {"e"} if self.edit in paths else set()
-            stash |= {OWN_CONFLICT} if paths - {self.edit} else set()
+            stash |= self._stash_items(entry)
         kept: set[str] = set()
         for ref, tip in refs.items():
             if ref.startswith(f"refs/heads/import/{self.sha}-"):
                 base = refs["refs/remotes/origin/main"]
-                for subject in self.git("log", "--first-parent", "--format=%s", tip, f"^{base}").splitlines():
-                    kind, n = self._commit(subject)
+                for kind, n in self._commits(tip, base):
                     if kind == "op":
                         kept.add(f"c{n}")
         branch = self._branch(raw, refs)
@@ -268,7 +398,9 @@ class Projector:
             notes = tuple(self._patch(line.split()[0]) for line in raw.values("issue-notes.txt"))
             files = Files(rows, notes, set(raw.values("file")) == {"env-keys.diff", "release-notes.diff"})
         main = self._version(raw.values("main")[0])
-        return (branch, head, inprog, staged, dirty, frozenset(stash), frozenset(kept), mark, files, main)
+        out = (branch, head, inprog, staged, dirty, frozenset(stash), frozenset(kept), mark, files, main)
+        self._proj_cache[raw.lines] = out
+        return out
 
 
 def parse(text: str) -> list[Raw]:
@@ -415,16 +547,18 @@ class Recorder:
         for wrapper in self.bin.iterdir():
             wrapper.chmod(0o755)
         self.real_git = GIT_BIN
-        self.mark = subprocess.run([self.real_git, "-C", str(self.fork), "rev-parse", "--absolute-git-dir"],
-                                   capture_output=True, text=True, check=True).stdout.strip() + f"/import-release-{self.sha}"
+        self.git_dir = subprocess.run([self.real_git, "-C", str(self.fork), "rev-parse", "--absolute-git-dir"],
+                                      capture_output=True, text=True, check=True).stdout.strip()
+        self.mark = f"{self.git_dir}/import-release-{self.sha}"
 
     def env(self, crash_at: int | None = None, crash_on: str = "") -> dict[str, str]:
         (self.dir / "count").unlink(missing_ok=True)
         return {"CONF_SNAP": str(self.dir / "snap.sh"), "CONF_LOG": str(self.log), "CONF_GIT": self.real_git,
-                "CONF_FORK": str(self.fork), "CONF_BARE": str(self.bare), "CONF_SHA": self.sha,
-                "CONF_R": str(self.releases_dir / self.sha), "CONF_MARK": self.mark,
-                "CONF_LAST": str(self.dir / "last"), "CONF_COUNT": str(self.dir / "count"),
-                "CONF_CRASH_AT": str(crash_at or 0), "CONF_CRASH_ON": crash_on}
+                "CONF_GIT_DIR": self.git_dir, "CONF_FORK": str(self.fork), "CONF_BARE": str(self.bare),
+                "CONF_SHA": self.sha, "CONF_R": str(self.releases_dir / self.sha), "CONF_MARK": self.mark,
+                "CONF_LAST": str(self.dir / "last"), "CONF_TMP": str(self.dir / "tmp"),
+                "CONF_COUNT": str(self.dir / "count"), "CONF_CRASH_AT": str(crash_at or 0),
+                "CONF_CRASH_ON": crash_on}
 
     def snapshot(self, what: str) -> None:
         subprocess.run(["sh", str(self.dir / "snap.sh"), what], env={**self.env(), "PATH": "/usr/bin:/bin"},
