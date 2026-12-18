@@ -1253,9 +1253,15 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   or server error is raised as the client raises it, never a fallback. Same-content proof on the
   pinned image:
   `tests/test_integration_sim.py::test_the_copy_passthrough_stores_what_the_decoded_copy_stores_on_the_pinned_server`
-  (each branch, the data and the control layout: one content seal, equal points read back, no
-  fallback); hermetic cases in `tests/test_qdrant_io.py`. Setting or unsetting it never starts a
-  build.
+  (one stream and copy streams, the data and the control layout: one content seal, equal points
+  read back, no fallback); hermetic cases in `tests/test_qdrant_io.py`. On the pinned image the
+  server answers scroll and retrieve in the proven envelope, gzip-compressed under the client's
+  default `Accept-Encoding`, and a collection with custom sharding adds `shard_key` to each
+  point, so it is copied decoded (`point`). Lab measurement (one host, 102,000 points of 4096
+  dimensions, incremental publish, three runs each, medians): the copy stage took 219 s off and
+  85 s on at one stream, 92 s and 49 s at four; the whole publish 594 s and 466 s, 219 s and
+  182 s. With the key on, the server's CPU, not the client's, limits the copy. Setting or
+  unsetting it never starts a build.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
   (same dim, dummy vectors, keyword indexes on
