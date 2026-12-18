@@ -498,6 +498,17 @@ TUNABLES: tuple[Tunable, ...] = (
             "The seal, its checks and every receipt are unchanged; the Qdrant server sees up to "
             "this many reads at once (docs/ingest.md#page-workers).",
             minimum=1, maximum=16),
+    # The schema of a new content seal (docs/ingest.md#seal-schema).
+    Tunable("INGEST_SEAL_SCHEMA", "int", 1, ("ingest",), "operational",
+            "The schema a publish run writes a NEW content seal in: 1 hashes each stored vector "
+            "as JSON text, as before; 2 hashes the same content with each vector as its 32-bit "
+            "values, which costs the ingest process less. Every check of a stored seal (the "
+            "carry guard, a rerun, disposal) computes in that seal's own schema, so generations "
+            "sealed under either value keep working at either value, and the first publish "
+            "after a change still reads the serving generation in its own schema. A release "
+            "from before this key refuses a generation sealed with 2: publish once with 1 "
+            "before going back to one (docs/ingest.md#seal-schema).",
+            minimum=1, maximum=2),
     Tunable("INGEST_COPY_STREAMS", "int", 1, ("ingest",), "operational",
             "Processes that copy the pages of the staging data copy at the start of a publish run "
             "against a live generation; 1 copies them in the ingest process. The copy is still "

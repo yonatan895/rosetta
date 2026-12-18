@@ -647,6 +647,9 @@ class Settings(BaseSettings):
     # Processes that read the pages of a content seal (docs/ingest.md#page-workers);
     # 1 reads them in the ingest process itself.
     ingest_seal_readers: int = Field(default=1, ge=1, le=16)
+    # The schema a NEW content seal is written in (docs/ingest.md#seal-schema): 1 hashes each
+    # vector as JSON text, 2 as framed 32-bit values. A check uses the stored seal's own schema.
+    ingest_seal_schema: int = Field(default=1, ge=1, le=2)
     # Processes that copy the pages of the staging data copy (docs/ingest.md#page-workers);
     # 1 copies them in the ingest process itself.
     ingest_copy_streams: int = Field(default=1, ge=1, le=16)

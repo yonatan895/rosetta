@@ -502,6 +502,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_scan_page_size": 1000,
     "ingest_copy_request_bytes": 25165824,  # 24 MiB, under the 32 MiB server limit
     "ingest_seal_readers": 1,
+    "ingest_seal_schema": 1,
     "ingest_copy_streams": 1,
     "ingest_finish_interrupted_copy": True,
     "ingest_carry_batch": 1,
