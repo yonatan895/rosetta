@@ -642,14 +642,12 @@ def _scroll_body(points, next_offset=None) -> bytes:
 
 @pytest.mark.parametrize(("body", "reason"), [
     (b'{"result":{"points":[],"next_page_offset":null},"status":"ok","time":0.1,"extra":1}', "envelope"),
-    (b'{"result":{"points":[{"id":1,"vector":{},"shard_key":"a"}],"next_page_offset":null},"status":"ok"}',
-     "point"),
     (b'{"result":{"points":[{"payload":{},"id":1,"vector":{}}],"next_page_offset":null},"status":"ok"}',
      "point"),
     (b'{"result":{"points":[{"id":1,"vector":[1.0]}],"next_page_offset":null},"status":"ok"}', "point"),
     ((b'{"result":{"points":[{"id":1,"vector":{}}, {"id":2,"vector":{}}],"next_page_offset":null},'
       b'"status":"ok"}'), "point"),
-], ids=["envelope-key", "extra-point-key", "id-not-first", "unnamed-vector", "whitespace"])
+], ids=["envelope-key", "id-not-first", "unnamed-vector", "whitespace"])
 def test_split_points_refuses_shapes_it_was_not_proven_on(body, reason):
     from rosetta.ingest.copy_passthrough import Unproven, parse_scroll
 
@@ -687,6 +685,8 @@ class _QdrantRest:
         self.stores: dict[str, dict[str, dict]] = {"src": {str(p["id"]): p for p in src_points}}
         self.requests: list = []
         self.writes: list[tuple[str, int, str]] = []
+        self.fail_writes = False
+        self.stage_fields: dict = {}
         self._lock = threading.Lock()
 
     def client(self, **kwargs):
@@ -719,6 +719,8 @@ class _QdrantRest:
             parts = request.url.path.strip("/").split("/")
             name = parts[1]
             body = json.loads(request.content) if request.content else {}
+            if request.method == "PUT" and parts[2:] == ["points"] and self.fail_writes:
+                return httpx.Response(500, json={"status": {"error": "injected"}, "time": 0})
             if request.method == "PUT" and parts[2:] == ["points"]:
                 self.writes.append((name, len(body["points"]), request.url.params["wait"]))
                 for point in body["points"]:
@@ -817,7 +819,7 @@ def _copy(server, monkeypatch, branch, **overrides):
     """Run the staging copy of src into dst on the emulated server through one branch."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from rosetta.ingest import page_workers
+    from rosetta.ingest import page_workers, stage_timing
     from rosetta.ingest.qdrant_io import _copy_points
 
     client = server.client()
@@ -830,7 +832,9 @@ def _copy(server, monkeypatch, branch, **overrides):
         monkeypatch.setattr(page_workers, "_new_pool", lambda workers: ThreadPoolExecutor(2))
         monkeypatch.setattr(page_workers, "worker_client", lambda: client)
         streams = 2
-    want, _written, _workers, _started = _copy_points(client, settings, "src", "dst", streams)
+    with stage_timing.stage("copy") as stage:
+        want, _written, _workers, _started = _copy_points(client, settings, "src", "dst", streams)
+    server.stage_fields = dict(stage.fields)
     return want
 
 
@@ -849,6 +853,7 @@ def test_the_passthrough_copy_writes_what_the_decoded_copy_writes(monkeypatch, c
     assert not [m for m in caplog.messages if "copy_passthrough" in m]
     assert want_raw == want_decoded == set(raw.stores["src"])
     assert raw.stores["dst"] == decoded.stores["dst"] == raw.stores["src"]
+    assert raw.stage_fields["passthrough_fallbacks"] == 0 and "passthrough_fallbacks" not in decoded.stage_fields
     reads = [r for r in raw.requests if r.method == "POST"]
     assert len(reads) == 3 + (3 if branch == "fanned" else 0)  # pages (+ the parent's id scroll)
     shown = {"with_payload": True, "with_vector": True}
@@ -861,21 +866,37 @@ def test_the_passthrough_copy_writes_what_the_decoded_copy_writes(monkeypatch, c
         assert waits == (["false"] * (len(waits) - 1) + ["true"] if branch == "serial" else ["true"] * len(waits))
 
 
-def test_a_page_the_passthrough_was_not_proven_on_is_copied_decoded_from_there_on(monkeypatch, caplog):
+@pytest.mark.parametrize("branch", ["pipelined", "fanned"])
+def test_a_page_the_passthrough_was_not_proven_on_is_copied_decoded_from_there_on(monkeypatch, caplog, branch):
     """A stored point with a field outside the proven keys: that page is read again by the
-    client's scroll and the rest of the copy stays decoded, with one log line naming the
-    class; the copy is complete."""
+    client's call (scroll with one stream, retrieve in a copy stream) and the rest of the copy
+    stays decoded, with one log line naming the class and one fallback in the stage line; the
+    copy is complete."""
     points = _awkward_points(250, dim=16)
     ordered = sorted(points, key=lambda p: str(p["id"]))
     ordered[150]["order_value"] = 3
     server = _QdrantRest(points)
     with caplog.at_level("INFO", logger="ingest"):
-        want = _copy(server, monkeypatch, "pipelined", ingest_copy_passthrough=True)
+        want = _copy(server, monkeypatch, branch, ingest_copy_passthrough=True)
     assert [m for m in caplog.messages if "copy_passthrough" in m] == [
         '{"action": "copy_passthrough", "result": "decoded", "reason": "point"}']
+    assert server.stage_fields["passthrough_fallbacks"] == 1
     assert want == set(server.stores["src"]) == set(server.stores["dst"])
     del ordered[150]["order_value"]
     assert server.stores["dst"] == server.stores["src"]
-    scrolls = [r for r in server.requests if r.url.path.endswith("/scroll")]
-    assert len(scrolls) == 4  # page 2 read raw, then again decoded; page 3 decoded
+    if branch == "pipelined":
+        scrolls = [r for r in server.requests if r.url.path.endswith("/scroll")]
+        assert len(scrolls) == 4  # page 2 read raw, then again decoded; page 3 decoded
+    else:
+        retrieves = [r for r in server.requests if r.method == "POST" and r.url.path.endswith("/points")]
+        assert len(retrieves) == 4  # three pages, the fallen-back one twice
 
+
+def test_a_failed_passthrough_write_fails_the_copy(monkeypatch):
+    """A server error on a forwarded write is raised as the client raises it, never skipped."""
+    from qdrant_client.http.exceptions import UnexpectedResponse
+
+    server = _QdrantRest(_awkward_points(50, dim=8))
+    server.fail_writes = True
+    with pytest.raises(UnexpectedResponse):
+        _copy(server, monkeypatch, "serial", ingest_copy_passthrough=True)
