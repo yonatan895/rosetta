@@ -1683,3 +1683,63 @@ sees none. The tool qualification's records and the answer evaluation's rows and
 the split ([eval](eval.md#tool-research-qualification)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-17 A second content seal schema, INGEST_SEAL_SCHEMA, off by default
+
+`INGEST_SEAL_SCHEMA` (1 or 2, default 1), a new operational site tunable of the ingest Job.
+A publish reads every point with its vectors for the carry guard and again for the
+publication seal, and until now the ingest process spent most of that time writing each
+vector out as JSON text only to hash it. At 2 a new seal covers the same content (point id,
+whole payload, every named vector) with each vector as its 32-bit values in a framed byte
+form. Nothing is rounded: a value counts as 32 bits only when it is exactly what Qdrant
+serves for a stored 32-bit value; any other list of numbers is hashed as text, as at 1, and
+the pass counts those in its stage line (`text_vectors`, 0 in normal operation).
+
+The key decides only the schema of a NEW seal. A stored seal records its schema and is
+always checked in it, so with the key at either value generations sealed at either value
+keep serving, verifying, carrying and being carried from; a build sealed and stopped before
+the switch is published by the rerun as it was sealed; changing the key never starts a
+build and never re-embeds. The first publish after turning it on still runs the carry guard
+in the serving generation's schema; the saving on both passes starts with the second
+publish. With no key set, seals, requests and log lines are unchanged.
+
+**Turning it on.** Set the key to 2 only once every agent runs this release. An agent of an
+earlier release that is still running when the first schema 2 generation is published
+refuses requests (503, as under Going back) once its cached gate verdict expires.
+
+**Going back.** A release from before this key cannot read a seal of schema 2. Run against
+such a generation, the previous releases answer every search and answer request with 503
+`the retrieval generation is not available`, stop every ingest run (steady, incremental and
+`--reingest`) with `invalid or unsupported build control record`, and list retained
+schema 2 builds as `not_managed` (`INVALID_RECEIPT`). Nothing is damaged and the newer
+release works again at once. Before going back to an earlier release while the key is 2:
+set `INGEST_SEAL_SCHEMA=1` (or remove the line), re-run `airgap:deploy`, and publish once
+with a run that builds a generation (one added or changed document, or `--reingest`; a run
+over an unchanged corpus re-seals nothing). The earlier release then serves and ingests
+over that generation ([ingest](ingest.md#seal-schema-going-back),
+[install and operations](install_and_ops.md#53-common-troubleshooting-scenarios)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-17 The staging copy can move points without decoding them
+
+`INGEST_COPY_PASSTHROUGH`, a new operational site tunable of the ingest Job, off by default.
+An incremental publish starts by copying the serving generation into the new one; today that
+copy turns every point into client objects and encodes it again to write it, which costs more
+client CPU than moving the bytes. With the key on, the copy (its data, its control records and
+the finishing step of an interrupted copy) reads each page through the same client and
+credentials and writes each point as the bytes Qdrant sent. The copy publishes the same
+content: its exact id-set check and the carry guard's content seal are unchanged, and each copy
+path keeps its acknowledged writes. A page in a shape the passthrough was not proven on is
+copied the decoded way, from that page on, with one
+`{"action": "copy_passthrough", "result": "decoded", "reason": ...}` line and a count in the
+`copy` stage line (`passthrough_fallbacks`); a collection with
+custom sharding is always copied that way. What to expect, from a lab measurement on one host
+(an incremental publish over 102,000 points; medians of three runs): the copy stage about 2.6
+times faster with one copy stream and about 1.9 times faster with four, the whole publish about
+a fifth shorter (part of the write gain is fewer, fuller write requests from the exact sizing);
+the copy then waits mostly on the server. Try it in a test
+namespace first ([ingest](ingest.md#copy-passthrough)); to back it out, remove the line and
+re-run `airgap:deploy`. Setting or unsetting it never starts a build.
+
+Nothing is removed from the extension surface.

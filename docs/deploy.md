@@ -1348,6 +1348,31 @@ cannot schedule on one node — proven).
   reads or writes at once, and each worker holds up to a page of points: size the ingest
   pod's CPU and memory for it and try a value in a test namespace first. Setting or
   unsetting them never starts a build.
+- <a id="seal-schema"></a>Seal schema (site tunable `INGEST_SEAL_SCHEMA`, ingest Job, class
+  operational, 1 or 2, default 1). The schema a publish run writes a NEW content seal in.
+  At 1 a seal hashes every stored vector as JSON text, as before. At 2 it hashes the same
+  content with each vector as its 32-bit values, which costs the ingest process less CPU
+  in the seal passes; nothing is rounded, and a vector whose values are not exactly what
+  Qdrant serves for stored 32-bit values is hashed as text and counted in the stage line's
+  `text_vectors`. Every check of a stored seal computes in that seal's own schema, so
+  generations sealed at either value keep verifying, carrying and being carried from at
+  either value; setting or unsetting the key never starts a build. The first publish after
+  a change still reads the serving generation in its own schema, so the saving on both
+  seal passes starts with the second publish. Going back: a release from before this key
+  refuses a generation sealed at 2 (the agent answers 503
+  `the retrieval generation is not available`, every ingest run stops with
+  `invalid or unsupported build control record`). Before going back to one, set the key
+  to 1 and publish once with a run that builds a generation (a changed document or
+  `--reingest`) ([ingest](ingest.md#seal-schema-going-back)).
+- <a id="copy-passthrough"></a>Copy passthrough (site tunable `INGEST_COPY_PASSTHROUGH`,
+  ingest Job, class operational, `true`/`false`, default `false`). On, the copy of the serving
+  generation at the start of a publish run (its data, its control records and the finishing step
+  of an interrupted copy) moves each page of points as the bytes Qdrant sent, through the same
+  client and credentials, instead of building a client object per point; what it was not proven
+  on is copied the decoded way, with one `action: copy_passthrough` line naming the reason.
+  The copy, its id-set check and the carry seal are unchanged ([ingest](ingest.md#copy-passthrough)).
+  Try it in a test namespace first; to go back, remove the line and re-run `airgap:deploy`;
+  setting or unsetting it never starts a build.
 - <a id="carry-batch"></a>Carry batch (site tunable `INGEST_CARRY_BATCH`, ingest Job,
   class operational, integers 1–256, default 1). An incremental publish gives every
   document it carries from live its own marker in the new generation's control

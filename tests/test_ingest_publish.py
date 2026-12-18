@@ -15,6 +15,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from qdrant_client import models
 
 from rosetta.config import Settings
@@ -3743,6 +3745,191 @@ def test_content_seal_refuses_incomplete_scan(damage):
         capture_content_seal(fake, build_id="b", alias="a", physical="physical", gen_fp="g", corpus_fp="c", receipt_id="receipt")
 
 
+def _one_point_seal(point, schema):
+    """The data digest of a collection holding just `point`, in `schema`."""
+    from rosetta.ingest.seal import data_seal
+
+    fake = PublishFake()
+    fake.collections = {"physical": [point]}
+    return data_seal(fake, "physical", build_id="b", alias="a", physical="physical", gen_fp="g",
+                     corpus_fp="c", schema=schema)["sha256"]
+
+
+def _as_served(rng, count, scale=1.0):
+    """Doubles as the REST API serves stored float32 values: each the shortest decimal of a
+    float32 (numpy's own printer), read back as a double."""
+    import numpy as np
+
+    return [float(str(np.float32(rng.gauss(0.0, scale)))) for _ in range(count)]
+
+
+def test_content_seal_schema_2_frames_vectors_as_32_bit_values():
+    """Schema 2 covers the same content with vectors as framed little-endian 32-bit values:
+    the leaf and the root are written out by hand here, byte for byte."""
+    import hashlib
+
+    from rosetta.ingest.seal import capture_content_seal, decode_content_seal
+
+    data_id = "12345678-1234-4234-8234-123456789abc"
+    point = models.Record(id=data_id, payload={"text": "Alpha\nβ", "n": 2},
+                          vector={"dense": [0.25, -0.5, 0.1],
+                                  "bm25": models.SparseVector(indices=[3, 1], values=[1.5, 0.75])})
+    fake = PublishFake()
+    fake.collections = {"physical": [point], "physical__completions": []}
+    args = {"build_id": data_id, "alias": "corpus | x", "physical": "physical", "gen_fp": "g",
+            "corpus_fp": "c", "receipt_id": "receipt"}
+    seal = capture_content_seal(fake, **args, schema=2)
+
+    def q(n):
+        return n.to_bytes(8, "little")
+
+    head = b'["12345678-1234-4234-8234-123456789abc",{"n":2,"text":"Alpha\\n\\u03b2"}]'
+    leaf = (
+        b"content-seal-leaf\x00\x02" + q(len(head)) + head + q(2)
+        + q(6) + b'"bm25"' + b"S" + q(2) + bytes.fromhex("03000000" "01000000")
+        + b"D" + q(2) + bytes.fromhex("0000c03f" "0000403f")
+        + q(7) + b'"dense"' + b"D" + q(3) + bytes.fromhex("0000803e" "000000bf" "cdcccc3d")
+    )
+    prefix = (b'["build-content-seal",2,["12345678-1234-4234-8234-123456789abc","corpus | x",'
+              b'"physical","g","c"],"data",1]')
+    assert seal["schema"] == 2 and decode_content_seal(seal) is seal
+    assert seal["data"] == {"count": 1, "sha256": hashlib.sha256(prefix + hashlib.sha256(leaf).digest()).hexdigest()}
+    first = capture_content_seal(fake, **args)
+    assert first["schema"] == 1 and first["data"] != seal["data"] and first["control"] != seal["control"]
+    with pytest.raises(ValueError, match="^unsupported content seal$"):
+        decode_content_seal({**seal, "schema": 3})
+    with pytest.raises(ValueError, match="^unsupported content seal$"):
+        capture_content_seal(fake, **args, schema=3)
+
+
+def test_content_seal_schema_2_never_rounds_a_value():
+    """A value goes in as 32 bits only when it is exactly what its float32 is served as; a
+    double that merely rounds to the same float32 (its widened value, its neighbour) keeps
+    schema 1's text under its own tag, so no two stored lists share a digest."""
+    import hashlib
+    import random
+
+    import numpy as np
+
+    from rosetta.ingest import seal as seal_mod
+
+    served = _as_served(random.Random(11), 4096, 0.02) + [0.0, -0.0, 0.1, 1.5, 12345.678, 1e-9]
+    packed = seal_mod._float32_bytes(served)
+    assert packed == np.asarray(served, dtype="<f4").tobytes()
+    widened = np.asarray(served, dtype="<f4").astype(np.float64).tolist()
+    assert widened != served and seal_mod._float32_bytes(widened) is None
+    near = [*served]
+    near[17] = float(np.nextafter(served[17], 1.0))  # one bit away, the same float32
+    assert np.float32(near[17]) == np.float32(served[17]) and seal_mod._float32_bytes(near) is None
+    # Outside the magnitudes the reading is computed for, and past float32 itself.
+    assert seal_mod._float32_bytes([3e-15]) is None and seal_mod._float32_bytes([1e7]) is None
+    assert seal_mod._float32_bytes([1e39]) is None
+    assert seal_mod._float32_bytes([1e-50]) is None  # its float32 is zero; the value is not
+    # A second short decimal of the float32 that 9.123457 names: the reading comes from the
+    # 32 bits, never from the value given.
+    assert np.float32(9.1234565) == np.float32(9.123457) and seal_mod._float32_bytes([9.1234565]) is None
+
+    def leaf_of(dense):
+        point = SimpleNamespace(id="i", payload={}, vector={"dense": dense})
+        return seal_mod._point_digest_bytes(point)
+
+    def q(n):
+        return n.to_bytes(8, "little")
+
+    start = b"content-seal-leaf\x00\x02" + q(8) + b'["i",{}]' + q(1) + q(7) + b'"dense"'
+    text = b"[0.1,0.3333333333333333]"
+    assert leaf_of([0.1, 1 / 3]) == (hashlib.sha256(start + b"T" + q(len(text)) + text).digest(), 1)
+    assert leaf_of([0.1, 0.5]) == (
+        hashlib.sha256(start + b"D" + q(2) + bytes.fromhex("cdcccc3d" "0000003f")).digest(), 0)
+    assert leaf_of([1, 0.5]) == (hashlib.sha256(start + b"T" + q(7) + b"[1,0.5]").digest(), 1)
+
+
+_SEAL_CHANGES = ("flip", "swap_names", "move_value", "reorder_sparse", "payload", "integer", "widen", "same")
+
+
+def _seal_point_pair(seed, change):
+    """A generated point and the same point after one `change`."""
+    import random
+    import struct
+    from copy import deepcopy
+
+    import numpy as np
+
+    rng = random.Random(seed)
+    served = rng.random() < 0.7
+
+    def make(count):
+        return _as_served(rng, count) if served else [rng.uniform(-1, 1) for _ in range(count)]
+
+    terms = rng.randint(2, 6)
+    point = SimpleNamespace(
+        id=f"00000000-0000-4000-8000-{rng.randrange(16 ** 12):012x}",
+        payload={"text": "t" * rng.randint(0, 3), "n": rng.randint(0, 9), "k": [1, 2.0]},
+        vector={"dense": make(rng.randint(2, 9)), "other": make(rng.randint(2, 9)),
+                "bm25": models.SparseVector(indices=rng.sample(range(50000), terms),
+                                            values=[abs(v) + 2.0 for v in make(terms)])},
+    )
+    if change in ("integer", "widen"):
+        point.vector["dense"][0] = 2.0 if change == "integer" else 0.1
+    changed = deepcopy(point)
+    vectors = changed.vector
+    if change == "flip":
+        values = rng.choice((vectors["dense"], vectors["other"], vectors["bm25"].values))
+        at = rng.randrange(len(values))
+        (bits,) = struct.unpack("<Q", struct.pack("<d", values[at]))
+        (values[at],) = struct.unpack("<d", struct.pack("<Q", bits ^ (1 << rng.randrange(64))))
+    elif change == "swap_names":
+        vectors["dense"], vectors["other"] = vectors["other"], vectors["dense"]
+    elif change == "move_value":
+        vectors["other"].insert(0, vectors["dense"].pop())
+    elif change == "reorder_sparse":
+        vectors["bm25"].indices.reverse()
+    elif change == "payload":
+        changed.payload["n"] += 1
+    elif change == "integer":
+        vectors["dense"][0] = 2
+    elif change == "widen":
+        vectors["dense"][0] = float(np.float32(0.1))
+    else:
+        changed.payload = dict(reversed(list(changed.payload.items())))
+        changed.vector = dict(reversed(list(vectors.items())))
+    return point, changed
+
+
+@settings(max_examples=120, derandomize=True, database=None, deadline=None)  # pure, about 2 ms an example
+@given(st.integers(0, 2 ** 32), st.sampled_from(_SEAL_CHANGES))
+def test_content_seal_schemas_tell_the_same_points_apart(seed, change):
+    """Over generated points and one change at a time (a bit of any dense or sparse value,
+    vector names swapped, a value moved across a vector boundary, sparse indices reordered,
+    the payload, an integer for a float, a float32's widened value, or only the key order),
+    the schema 1 digests differ exactly when the schema 2 digests differ."""
+    def digests(point):
+        out = []
+        for schema in (1, 2):
+            try:
+                out.append(_one_point_seal(point, schema))
+            except ValueError:
+                out.append("refused")  # a flipped bit can make a value non-finite
+        return out
+
+    before, after = (digests(point) for point in _seal_point_pair(seed, change))
+    assert (before[0] != after[0]) == (before[1] != after[1]), (seed, change)
+    assert (before[0] != after[0]) == (change != "same"), (seed, change)
+
+
+@pytest.mark.parametrize("vector", [
+    {"dense": [[0.5, 0.25], [0.1, 0.2]]},                       # a multi-vector
+    {"bm25": models.SparseVector.model_construct(indices=[2 ** 32], values=[0.5])},
+    {"bm25": models.SparseVector.model_construct(indices=[True], values=[0.5])},  # in range; not an int
+    {7: [0.5]},
+    {"dense": [0.5, float("inf")]},
+])
+def test_content_seal_schema_2_refuses_what_it_does_not_frame(vector):
+    """Shapes schema 2 has no frame for, and non-finite values, refuse the seal."""
+    with pytest.raises(ValueError):
+        _one_point_seal(SimpleNamespace(id="i", payload={}, vector=vector), 2)
+
+
 @pytest.mark.parametrize(("bound", "green_at", "reads", "sleeps"), [
     (0, None, 0, []),
     (30, 3, 3, [5.0, 5.0]),
@@ -3876,6 +4063,40 @@ def test_content_seal_readers_keep_the_projection_refusal(monkeypatch):
         capture_content_seal(fake, build_id="b", alias="a", physical="physical", gen_fp="g",
                              corpus_fp="c", receipt_id="receipt", page_size=100, readers=readers)
 
+
+
+def test_content_seal_schema_2_readers_give_the_serial_seal_and_count_text_vectors(monkeypatch):
+    """Seal readers compute a schema 2 seal as the ingest process does, page by page, and
+    both add to the open stage how many value lists were kept as text; a schema 1 pass adds
+    no such field."""
+    import random
+    import uuid
+    from concurrent.futures import ThreadPoolExecutor
+
+    from rosetta.ingest import page_workers, stage_timing
+    from rosetta.ingest.seal import capture_content_seal
+
+    rng = random.Random(3)
+    fake = PublishFake()
+    fake.collections = {"physical": [
+        models.Record(id=str(uuid.UUID(int=n + 1)), payload={"n": n},
+                      vector={"dense": _as_served(rng, 8) if n % 100 else [1 / 3] * 8,
+                              "bm25": models.SparseVector(indices=[n, n + 7], values=[1.0, 2.0])})
+        for n in range(250)], "physical__completions": []}
+    args = {"build_id": "b", "alias": "a", "physical": "physical", "gen_fp": "g", "corpus_fp": "c",
+            "receipt_id": "receipt", "page_size": 100}
+    monkeypatch.setattr(page_workers, "_new_pool", lambda workers: ThreadPoolExecutor(1))
+    monkeypatch.setattr(page_workers, "worker_client", lambda: fake)
+    readers = page_workers.PageWorkers(_settings(), 3)
+    with stage_timing.stage("seal") as serial_stage:
+        serial = capture_content_seal(fake, **args, schema=2)
+    with stage_timing.stage("seal") as fanned_stage:
+        fanned = capture_content_seal(fake, **args, schema=2, readers=readers)
+    with stage_timing.stage("seal") as first_stage:
+        first = capture_content_seal(fake, **args, readers=readers)
+    assert fanned == serial and serial["schema"] == 2 and first["schema"] == 1
+    assert serial_stage.fields == fanned_stage.fields == {"points": 250, "text_vectors": 3}
+    assert first_stage.fields == {"points": 250}
 
 
 def test_completed_binding_without_seal_is_not_retroactively_certified(tmp_path, monkeypatch):
@@ -5248,15 +5469,108 @@ def test_carry_addition_embeds_only_the_new_document_and_chains(tmp_path, monkey
                for d in (DOC_A, DOC_B, DOC_C, DOC_D) for m in _doc_markers(fake, gen4, d))
 
 
-def test_carry_is_disabled_when_the_clone_differs_from_lives_seal(tmp_path, monkeypatch):
-    """The seal guard: a live vector edited after publication (not visible to
-    the text digests) leaves the clone unequal to live's sealed content, so
-    nothing is carried and the edited document is re-embedded, healing it."""
+def _seal_passes(capsys) -> list[tuple[str, bool]]:
+    """Each seal-reading stage the last run logged, and whether its line has the field only
+    a pass computed in schema 2 adds."""
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    return [(line["stage"], "text_vectors" in line) for line in lines
+            if line.get("action") == "stage" and line["stage"] in ("carry_seal", "seal", "seal_verify")]
+
+
+def test_the_seal_schema_key_chooses_only_the_schema_of_a_new_seal(tmp_path, monkeypatch, capsys):
+    """INGEST_SEAL_SCHEMA decides what a new seal is written in and nothing else: the carry
+    guard, a steady rerun and every later check compute in the schema of the stored seal
+    they read, so a series that turns the key on and off again carries every time and never
+    re-embeds an unchanged document."""
+    from rosetta.ingest.publish import verify_publication_seal
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gens = [fake.aliases[ALIAS]]
+    parsed = _capture_parses(monkeypatch)
+
+    def publish_one_more(stem, doc_id):
+        _build_doc_with_id(corpus, stem, doc_id)
+        parsed.clear()
+        capsys.readouterr()
+        assert _run_main(monkeypatch, corpus, progress) == 0
+        gens.append(fake.aliases[ALIAS])
+        assert gens[-1] not in gens[:-1] and parsed == [stem]
+        for doc in {p.payload["doc_id"] for p in fake.collections[gens[-2]]}:
+            _assert_carried(fake, gens[-1], doc, gens[-2])
+        return _seal(fake, gens[-1])["schema"], _seal_passes(capsys)
+
+    assert _seal(fake, gens[0])["schema"] == 1
+    # Key on over a live sealed in schema 1: the guard reads in live's schema, the seal is new.
+    monkeypatch.setenv("INGEST_SEAL_SCHEMA", "2")
+    assert publish_one_more("doc_c", DOC_C) == (2, [("carry_seal", False), ("seal", True)])
+    assert publish_one_more("doc_d", DOC_D) == (2, [("carry_seal", True), ("seal", True)])
+    # Key off again over a live sealed in schema 2.
+    monkeypatch.delenv("INGEST_SEAL_SCHEMA")
+    assert publish_one_more("doc_e", "SA22-0000-04") == (1, [("carry_seal", True), ("seal", False)])
+    # A steady rerun with the key on re-checks the schema 1 seal as schema 1 and rewrites nothing.
+    monkeypatch.setenv("INGEST_SEAL_SCHEMA", "2")
+    receipts = {g: _points(fake, g + "__completions") for g in gens}
+    parsed.clear()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gens[-1] and parsed == []
+    assert _seal_passes(capsys) == [("seal_verify", False)]
+    assert {g: _points(fake, g + "__completions") for g in gens} == receipts
+    assert [_seal(fake, g)["schema"] for g in gens] == [1, 2, 2, 1]
+    assert all(verify_publication_seal(fake, g + "__completions") for g in gens)
+
+
+def test_a_rerun_after_a_crash_before_the_switch_follows_the_stored_seal(tmp_path, monkeypatch, capsys):
+    """A build sealed in schema 2 and then stopped before the alias switch is published by
+    the rerun as it was sealed although INGEST_SEAL_SCHEMA is unset by then: the receipt is
+    checked in its own schema and not rewritten, and the next publish carries from it."""
+    from rosetta.ingest.publish import publish_state_path, verify_publication_seal
+
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     gen1 = fake.aliases[ALIAS]
+    monkeypatch.setenv("INGEST_SEAL_SCHEMA", "2")
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    fake.fail_swap = "raise"
+    with pytest.raises(RuntimeError, match="injected swap failure"):
+        _run_main(monkeypatch, corpus, progress)
+    fake.fail_swap = None
+    staging = json.loads(publish_state_path(progress, ALIAS).read_text())["staging"]
+    sealed_controls = _points(fake, staging + "__completions")
+    assert fake.aliases[ALIAS] == gen1 and _seal(fake, staging)["schema"] == 2
+
+    monkeypatch.delenv("INGEST_SEAL_SCHEMA")
+    parsed = _capture_parses(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == staging and parsed == []
+    assert _seal_passes(capsys) == [("seal_verify", True)]
+    assert _points(fake, staging + "__completions") == sealed_controls
+    assert verify_publication_seal(fake, staging + "__completions")
+
+    _build_doc_with_id(corpus, "doc_d", DOC_D)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen3 = fake.aliases[ALIAS]
+    assert parsed == ["doc_d"] and _seal(fake, gen3)["schema"] == 1
+    for doc in (DOC_A, DOC_B, DOC_C):
+        _assert_carried(fake, gen3, doc, staging)
+
+
+@pytest.mark.parametrize(("seal_schema", "edited"), [(None, "dense"), ("2", "sparse")])
+def test_carry_is_disabled_when_the_clone_differs_from_lives_seal(tmp_path, monkeypatch, seal_schema, edited):
+    """The seal guard: a live vector edited after publication (not visible to
+    the text digests) leaves the clone unequal to live's sealed content, so
+    nothing is carried and the edited document is re-embedded, healing it. The
+    same holds for a live sealed in schema 2 and a value it frames as 32 bits."""
+    if seal_schema:
+        monkeypatch.setenv("INGEST_SEAL_SCHEMA", seal_schema)
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    gen1 = fake.aliases[ALIAS]
+    assert _seal(fake, gen1)["schema"] == int(seal_schema or 1)
     original = _doc_points(fake, gen1, DOC_A)
     point = next(p for p in fake.collections[gen1] if p.payload.get("doc_id") == DOC_A)
-    point.vector["dense"] = [-x for x in point.vector["dense"]]
+    if edited == "dense":
+        point.vector["dense"] = [-x for x in point.vector["dense"]]
+    else:
+        point.vector["bm25"].values[0] += 0.5
     parsed = _capture_parses(monkeypatch)
     _build_doc_with_id(corpus, "doc_c", DOC_C)
     assert _run_main(monkeypatch, corpus, progress) == 0
