@@ -3639,10 +3639,21 @@ deploy, every prompt and every call are unchanged.
   no longer than the stage budget leaves, and is not made when that runs out. What the keys
   bound is what several reads per step add, per pod and per source; beside it every concurrent
   turn may have one more read in flight, as today, and nothing here bounds those.
-  A slot is held for a read the agent is waiting for: a z/OS read
-  it gave up on (its timeout, the answer reserve, a client that left) frees its slot while the
-  bridge may still hold that FTP session until the bridge's own timeout, so leave headroom under
-  the FTP server's limit. They are read at start
+  A further z/OS read keeps its slot until the agent's request to the bridge has ended (the
+  bridge answered or failed, or the agent's client gave up at `ZOWE_MCP_TIMEOUT_S`, default
+  15 s), not until its turn stops waiting for it (the read's timeout, the answer reserve, a
+  client that left): the bridge closes the FTP session before it answers, so one pod never has
+  more bridge requests of further reads in flight than the key. The cost is that one read that
+  hangs holds back the further z/OS reads of that pod for up to that timeout: they wait, are
+  not made when their stage's time runs out, and steps of one read go on. The agent then logs
+  `tool research zos read outlived its step and keeps its slot of further reads until it ends (N of K kept so)`.
+  Two things stay outside the key: the reads that take no slot (a step's first read, also one
+  a turn left behind), as with the first key at 1; and a bridge call that outlasts the agent's
+  timeout (each FTP wait of the bridge is `MCP_FTP_TIMEOUT_S`; a server that stops answering
+  in a transfer keeps the session for two such waits after that), whose session stays open
+  after the slot is back, so leave headroom under the FTP server's limit. Splunk, GitLab and manuals
+  reads give their slot back when the turn stops waiting: the agent cancels those requests
+  itself and the gateways count the calls in flight themselves. The keys are read at start
   and used only with the first key above 1. What the defaults rest on: a z/OS read is one FTP
   session of the bridge's user, so keep that key times the agent pods, plus the turns expected
   at once, under the site FTP server's sessions for one user; the Splunk gateway holds the agent to 3 searches in

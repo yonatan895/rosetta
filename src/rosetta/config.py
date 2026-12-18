@@ -454,7 +454,8 @@ class Settings(BaseSettings):
     # hold, per source and for the whole agent process, how many further reads of the loop's
     # steps (every read of a step after its first, which takes no slot) run at once
     # (answer_tools.InFlight); they bind only above 1. Step 0 and the ordinary read are outside
-    # them. Splunk and GitLab are 1: their gateways hold the agent to 3 and 4 calls in flight,
+    # them. A further z/OS read keeps its slot until its bridge request has ended in its worker
+    # thread, whatever ended the step's wait (answer_tools.to_its_end). Splunk and GitLab are 1: their gateways hold the agent to 3 and 4 calls in flight,
     # and the chart runs 3 agent pods.
     tool_research_reads_per_step: int = Field(default=1, ge=1, le=8)
     tool_research_zos_in_flight: int = Field(default=2, ge=1, le=8)

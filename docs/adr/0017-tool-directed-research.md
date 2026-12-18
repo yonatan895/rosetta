@@ -1534,9 +1534,12 @@ It changes these and no other, and only with the key above 1:
   own limit per source (F4) bounds what that adds, and the gateways' limits
   for the agent stay the authority over the total (G8).
 - "Why this is not an orchestration framework", "no parallel calls" reads: no
-  parallel planning and no background work. One planning call at a time; tasks
-  are started in one place only, for the reads one validated reply names, and
-  the step waits for every one of them. "One module and one loop of fixed
+  parallel planning and no background work of the loop's own. One planning
+  call at a time; tasks are started for the reads one validated reply names,
+  in one place, and the step waits for every one of them. The one other task
+  wraps the worker thread of a z/OS read that holds a slot (F4): the step
+  cannot cancel that thread, and all the task does after the step has left is
+  end with it and give the slot back. "One module and one loop of fixed
   shape (plan, validate, call, record)" stands, and so does every other limit
   of that list.
 
@@ -1583,11 +1586,22 @@ It changes these and no other, and only with the key above 1:
   amended), and a call over either is an `unavailable` observation that
   counts and is not retried; a manuals search is an embedding and a Qdrant
   query on services every user shares. Step 0 and the ordinary read are not
-  counted. With several agent pods the bound is each pod's. A slot is held
-  for a read the agent is waiting for: a z/OS read it stopped waiting for (its
-  timeout, the answer reserve, a client that left) gives its slot back at
-  once, while the bridge may hold that read's FTP session until the bridge's
-  own timeout, so for that long the sessions can exceed the key.
+  counted. With several agent pods the bound is each pod's. A slot comes back
+  when the step stops waiting for its read, except a z/OS read's (the
+  maintainer's decision of 2026-12-18). Its bridge request runs in a worker
+  thread the agent cannot cancel, and the bridge closes the FTP session before
+  it answers; so the slot is kept until that request has ended (the bridge's
+  answer or failure, or the agent's client giving up at
+  `ZOWE_MCP_TIMEOUT_S`), whatever ended the step's wait (the read's timeout,
+  the answer reserve, a client that left), and a read that holds a slot is
+  asked with that whole timeout. Per pod the bridge requests of further reads
+  in flight therefore never exceed the key. The accepted cost: one read that
+  hangs holds back the pod's further z/OS reads until that timeout. Outside
+  the key remain the reads that take no slot, also one a turn left behind, as
+  at 1, and a bridge call that outlasts the agent's timeout, whose session
+  the agent cannot see (the bridge holds no session limit). Splunk, GitLab
+  and manuals reads are requests the agent cancels itself, counted in flight
+  by their own services: their slots come back with the wait.
 - **F5. Order.** Whatever order the reads end in, observations, searches, the
   hits that fill the packed room, the ledger, the next planning prompt and the
   answer prompt take the order named. A search named after one that filled the
@@ -1604,9 +1618,10 @@ It changes these and no other, and only with the key above 1:
   the stage may still wait (the stage budget, or less when the answer reserve
   comes first), whoever holds the slots; one still waiting then is never made
   and the stage ends as `stage_budget`. A client
-  disconnect cancels every read of the step and waits for each to end; a
-  search that fails fails the turn as before, after the reads beside it are
-  cancelled.
+  disconnect cancels every read of the step and waits for each to end (a
+  z/OS read's worker thread cannot be cancelled: the step stops waiting for
+  it and its slot, F4, comes back when the thread ends); a search that fails
+  fails the turn as before, after the reads beside it are cancelled.
 - **F7. What is recorded.** One audit line, one `tool.call` span and one
   entry of the turn's call record per read, with its own duration; the lines
   of one step carry the same step number. The step span carries the number of

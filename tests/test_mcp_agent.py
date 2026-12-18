@@ -1214,6 +1214,75 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
     assert core_input.zos is None
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(("tool", "args"), [
+    ("dataset_read", {"dataset": "A.B(TWO)"}), ("member_list", {"library": "A.LIB"}),
+])
+async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call_has_ended(
+    monkeypatch, tool, args,
+) -> None:
+    """Above one read per step, each z/OS read the agent makes (a data set, a member listing)
+    is made so that a further read's slot comes back when the bridge call has ended in its
+    worker thread: the step stops waiting at the read's timeout and the turn goes on, and the
+    process's one slot stays taken until the bridge answers."""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from opentelemetry import trace
+
+    from rosetta.agent import answer_tools
+    from rosetta.agent import app as app_mod
+    from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput
+    from rosetta.ports import ChatResult
+    from rosetta.retrieve.query import SearchHit
+
+    answered = threading.Event()
+
+    class Bridge(FakeZoweMCP):
+        def call_tool(self, name: str, arguments: dict[str, str], timeout_s: float | None = None) -> dict:
+            if arguments != {"dataset": "A.B(ONE)"}:
+                answered.wait(10)  # the bridge still holds the further read's call
+            return super().call_tool(name, arguments, timeout_s)
+
+    class Planner:
+        async def chat(self, messages, **kwargs) -> ChatResult:
+            return ChatResult(finish_reason="stop", content=json.dumps({"reads": [
+                {"tool": "dataset_read", "args": {"dataset": "A.B(ONE)"}}, {"tool": tool, "args": args}]}))
+
+    agent_settings = _settings(
+        llm_base_url="http://llm.test/v1", llm_model_reasoning="reasoning-test",
+        tool_research_enabled=True, tool_research_tools="dataset_read,member_list",
+        request_deadline_s=270.0, tool_research_reads_per_step=2, tool_research_zos_in_flight=1,
+        zowe_mcp_timeout_s=0.2)
+    flight = answer_tools.InFlight(agent_settings)
+    for name, value in {"settings": agent_settings, "zowe_mcp": Bridge({tool: "PARM=1\n"}),
+                        "tool_catalogue": ("dataset_read", "member_list"),
+                        "tool_reads_in_flight": flight}.items():
+        monkeypatch.setattr(app_mod, name, value, raising=False)
+    request = SimpleNamespace(scope={"headers": []}, state=SimpleNamespace(
+        request_id="req-1", tool_research_decided=True, tool_research_tag="audit"))
+    owner = SimpleNamespace(request=request, span=trace.INVALID_SPAN, remaining=lambda: None,
+                            endpoint="chat")
+    hit = SearchHit(chunk_id="h1", doc_id="SA23-1380-00", title="Synthetic Reference", heading="LFAREA",
+                    page_start=1, page_label="1", chunk_type="narrative", text="LFAREA sets the area.",
+                    score=0.9, cite="SA23-1380-00 Synthetic Reference, LFAREA, p. 1", message_ids=[])
+    core_input = AnswerCoreInput(query="What is LFAREA?", hits=[hit], searched_texts=("What is LFAREA?",))
+    deps = AnswerCoreDeps(settings=agent_settings, llm=Planner(), retrieve=None)  # type: ignore[arg-type]
+    slot = flight.slot("zos")
+    try:
+        await app_mod._attach_tool_research(owner, core_input, deps)  # type: ignore[arg-type]
+        assert core_input.tool_ledger is not None
+        # The step stopped waiting for the further read and the turn went on without it.
+        assert [o.outcome for o in core_input.tool_ledger.observations] == ["complete", "unavailable"]
+        assert slot.locked()
+    finally:
+        answered.set()
+    async with asyncio.timeout(5):
+        while slot.locked():
+            await asyncio.sleep(0.005)
+
+
 @pytest.mark.parametrize("bridge_cut", [False, True])
 def test_a_read_brings_text_only_of_its_own_wherever_the_agents_cap_falls(bridge_cut) -> None:
     """The bridge's byte-cap line and frame and the agent's cap line are not a read's text: a

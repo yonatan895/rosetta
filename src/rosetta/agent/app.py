@@ -97,6 +97,7 @@ from rosetta.agent.answer_tools import (
     read_bound,
     run_tool_research,
     start_catalogue_with_reason,
+    to_its_end,
     without_excerpts,
 )
 from rosetta.agent.chat_turn import (
@@ -1122,16 +1123,19 @@ async def _attach_tool_research(
             return await _splunk_search(request, target, step, timeout_s, tag)
         if SOURCE_TOOLS[tool] == "gitlab":
             return await _gitlab_read(request, tool, target, step, timeout_s, tag)
+        # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
+        # step keeps its slot until that thread has ended (`to_its_end`; without a slot it is
+        # `asyncio.to_thread`).
         if tool == "member_list":
             with use_span(owner.span, end_on_exit=False):
-                return await asyncio.to_thread(
+                return await to_its_end(
                     partial(list_named_library, step=step, timeout_s=timeout_s,
                             max_rows=settings.tool_research_listing_rows,
                             max_chars=PLAN_OBSERVATION_CHARS),
                     settings, zowe_mcp, request.state.request_id, target, tag,
                 )
         with use_span(owner.span, end_on_exit=False):
-            return await asyncio.to_thread(
+            return await to_its_end(
                 partial(read_named_dataset, step=step, timeout_s=timeout_s),
                 settings, zowe_mcp, request.state.request_id, target, tag,
             )

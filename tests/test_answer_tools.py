@@ -1069,7 +1069,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module or "")
     assert imported == {
-        "__future__", "asyncio", "json", "logging", "re", "time", "collections.abc",
+        "__future__", "asyncio", "contextvars", "json", "logging", "re", "time", "collections.abc",
         "dataclasses", "types", "typing", "opentelemetry", "opentelemetry.trace",
         "rosetta.agent.answer", "rosetta.agent.answer_research",
         "rosetta.agent.answer_core", "rosetta.agent.core_ports",
@@ -1085,10 +1085,12 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     assert not names & {"gather", "create_task", "TaskGroup", "to_process",
                         "import_module", "entry_points", "__import__", "getattr", "eval", "exec"}
-    # Tasks are started in one place only: the reads one validated reply names, run at the same
-    # time (`_together`; ADR-0017, the proposed amendment of 2026-12-17). No background work:
-    # the step waits for every one of them.
-    assert [n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)].count("ensure_future") == 1
+    # Tasks are started in two places only: the reads one validated reply names, run at the
+    # same time (`_together`), and the wait for a worker thread no cancellation reaches, which
+    # may outlive its step so that the read's slot comes back when the thread has ended
+    # (`_Lease.to_its_end`; ADR-0017, the proposed amendment of 2026-12-17). The second starts
+    # no call of its own and nothing else runs in the background.
+    assert [n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)].count("ensure_future") == 2
     # One planning call site, one read call site and one search call site: a model never
     # calls a model, and the stage reaches retrieval only through the callable it is given.
     # The planning call is awaited through `_plan`: once per step, and once more for a reply
@@ -1099,8 +1101,13 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "_make",        # a step of one read
         "_plan", "_plan", "_retry_cap",
         "_together",    # a step of several
-        "asyncio.to_thread", "asyncio.to_thread", "asyncio.wait", "asyncio.wait", "deps.llm.chat",
-        "lanes[SOURCES[one.source].lane]",   # the read or the search, by the source's lane
+        "asyncio.to_thread", "asyncio.to_thread",
+        "asyncio.to_thread",   # a read in a worker thread that holds no slot
+        "asyncio.wait", "asyncio.wait",
+        "asyncio.wait",        # the wait for a read's worker thread, which the step may stop
+        "deps.llm.chat",
+        "lanes[source.lane]",   # the read or the search, by the source's lane
+        "lease.to_its_end",     # a read in a worker thread that holds a slot
         "read", "search",
         "slot.acquire"]  # a read's turn at its source's limit of reads in flight
     assert "deps.retrieve" not in path.read_text(encoding="utf-8")
@@ -4114,6 +4121,139 @@ async def test_only_a_further_read_of_a_step_waits_for_a_slot_and_no_longer_than
                             in_flight=shared)
     assert (ledger.stop_reason, [o.target for o in ledger.observations]) == (ends, ["A.B(ONE)"])
     assert reads.calls == [("dataset_read", "A.B(ONE)", 1)] and ledger.refused == ()
+
+
+class Threaded(Reads):
+    """Reads made the way the app makes a z/OS read: in a worker thread that no cancellation
+    reaches, through `answer_tools.to_its_end`. A read of a target in `parked` ends when
+    `release` is set."""
+
+    def __init__(self, *parked: str) -> None:
+        super().__init__()
+        self.parked, self.release = parked, threading.Event()
+        self.made: list[str] = []
+
+    def _at_the_source(self, target: str) -> ZosObservation:
+        self.made.append(target)
+        if target in self.parked:
+            self.release.wait(10)
+        return _obs(target)
+
+    async def __call__(self, tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
+        self.calls.append((tool, target, step))
+        self.timeouts.append(timeout_s)
+        return await answer_tools.to_its_end(self._at_the_source, target)
+
+
+@pytest.mark.parametrize("stopped_by", ["the client leaving", "the answer reserve"])
+async def test_a_read_no_cancellation_reaches_keeps_its_slot_until_it_has_ended(
+    stopped_by: str, caplog: pytest.LogCaptureFixture,
+):
+    """A further z/OS read is in a worker thread when its step stops waiting for it. The
+    process's one slot stays taken while the thread runs, so no further read of any turn
+    starts beside the session it may still hold; one line of fixed words and counts says so;
+    and the slot comes back once, when the thread has ended. Holding a slot, the read is given
+    its source's whole timeout, not the step's shorter wait: its end is the bridge's answer."""
+    settings = _fan_settings(tool_research_zos_in_flight=1)
+    shared = answer_tools.InFlight(settings)
+    slot = shared.slot("zos")
+    reads = Threaded("A.B(TWO)")
+    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _ask("A.B(TWO)")), '{"done": true}')
+    try:
+        with caplog.at_level(logging.WARNING, logger=answer_tools.__name__):
+            if stopped_by == "the answer reserve":
+                ledger = await _run(model, reads, settings=settings, in_flight=shared,
+                                    deadline_left=_Deadline(settings, 0.2))
+                assert (ledger.stop_reason, [o.outcome for o in ledger.observations]) == (
+                    "stage_budget", ["complete", "unavailable"])
+                assert reads.timeouts[0] <= 0.2 and reads.timeouts[1] == 15.0
+            else:
+                stage = asyncio.ensure_future(_run(model, reads, settings=settings, in_flight=shared))
+                async with asyncio.timeout(5):
+                    while "A.B(TWO)" not in reads.made:
+                        await asyncio.sleep(0.005)
+                stage.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await stage
+            assert slot.locked() and sorted(reads.made) == ["A.B(ONE)", "A.B(TWO)"]
+    finally:
+        reads.release.set()
+    async with asyncio.timeout(5):
+        while slot.locked():
+            await asyncio.sleep(0.005)
+    # The one slot, given back once: a second release would leave one more to take.
+    await slot.acquire()
+    assert slot.locked()
+    assert [record.getMessage() for record in caplog.records] == [(
+        "tool research zos read outlived its step and keeps its slot of further reads until it "
+        "ends (1 of 1 kept so)")]
+
+
+async def test_a_further_read_that_can_be_cancelled_gives_its_slot_back_when_its_step_stops_waiting(
+    caplog: pytest.LogCaptureFixture,
+):
+    """A Splunk search (as a GitLab read and a manuals search) is a call the agent cancels, so
+    nothing of it is left when its step stops waiting: cut by the answer reserve, a further
+    one was asked with the step's shortened wait as its own timeout, and its slot is free
+    when the stage returns, with no line."""
+    offers = splunk_tool.offers_from_registered({"smf_job_steps": {"properties": {"days": {"maximum": 30}}}})
+    settings = _splunk_settings(tool_research_reads_per_step=2, tool_research_splunk_in_flight=1)
+    shared = answer_tools.InFlight(settings)
+
+    class Slow(Reads):
+        async def __call__(self, tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
+            self.calls.append((tool, target, step))
+            self.timeouts.append(timeout_s)
+            if tool == "splunk_search":
+                await asyncio.sleep(8)
+            return _obs(target)
+
+    reads = Slow()
+    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _splunk_ask("job-steps", job="JOB1", days=1)))
+    with caplog.at_level(logging.WARNING, logger=answer_tools.__name__):
+        ledger = await _run(model, reads, settings=settings, in_flight=shared, splunk_offers=offers,
+                            catalogue=("dataset_read", "splunk_search"),
+                            deadline_left=_Deadline(settings, 0.2))
+    assert (ledger.stop_reason, [c[0] for c in reads.calls]) == (
+        "stage_budget", ["dataset_read", "splunk_search"])
+    assert max(reads.timeouts) <= 0.2
+    assert not shared.slot("splunk").locked() and caplog.records == []
+
+
+async def test_a_read_still_waiting_for_a_thread_when_its_step_left_is_never_made():
+    """Every worker thread is busy, so a further z/OS read waits for one with its slot taken,
+    and its step is cancelled meanwhile. When a thread comes free the read is not made for a
+    turn that has left, and the slot comes back."""
+    settings = _fan_settings(tool_research_zos_in_flight=1)
+    shared = answer_tools.InFlight(settings)
+    busy = threading.Event()
+    others: list[asyncio.Future[bool]] = []
+
+    async def reply_with_every_thread_taken() -> str:
+        # More than the default pool runs at once (at most 32 threads), submitted first.
+        others.extend(asyncio.ensure_future(asyncio.to_thread(busy.wait, 10)) for _ in range(32))
+        await asyncio.sleep(0)
+        return _batch(_ask("A.B(ONE)"), _ask("A.B(TWO)"))
+
+    reads = Threaded()
+    stage = asyncio.ensure_future(_run(
+        ScriptedModel(reply_with_every_thread_taken), reads, settings=settings, in_flight=shared))
+    try:
+        async with asyncio.timeout(5):
+            while len(reads.calls) < 2:
+                await asyncio.sleep(0.005)
+        await asyncio.sleep(0.02)
+        stage.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await stage
+        assert shared.slot("zos").locked() and reads.made == []
+    finally:
+        busy.set()
+    await asyncio.gather(*others)
+    async with asyncio.timeout(5):
+        while shared.slot("zos").locked():
+            await asyncio.sleep(0.005)
+    assert reads.made == []
 
 
 async def test_cancelling_a_step_cancels_every_read_in_flight_and_a_failed_search_fails_the_turn():

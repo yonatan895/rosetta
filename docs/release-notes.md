@@ -1695,7 +1695,13 @@ prompt, call, ledger and log line is as before. With the first key above 1 the t
 planner may name up to that many reads in one reply (a z/OS member, a Splunk search, a GitLab
 file and a manuals search together, for example); the agent checks each alone, runs them at the
 same time (the first at once, the others inside the in-flight limits), and states them in the
-order named. A step of one read never waits for another user's reads. A question several
+order named. A step of one read never waits for another user's reads. A further z/OS read
+keeps its in-flight slot until the agent's request to the bridge has ended (at most
+`ZOWE_MCP_TIMEOUT_S`), also when its turn stopped waiting for it, so a pod never has more such
+bridge requests in flight than `TOOL_RESEARCH_ZOS_IN_FLIGHT`; one read that hangs holds back
+that pod's further z/OS reads for that long, and the agent logs
+`tool research zos read outlived its step and keeps its slot of further reads until it ends (N of K kept so)`
+([deploy](deploy.md#reads-per-step) names what stays outside the key). A question several
 reads deep then takes one planning call per level instead of one per read. Every ceiling is
 unchanged, and a read the agent refuses beside reads that ran no longer ends the turn's
 investigation: it is counted (`refused_reads` in the response summary, `refused` in the

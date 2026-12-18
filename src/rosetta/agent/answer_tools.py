@@ -13,6 +13,7 @@ run at the same time and are taken up in the order named (ADR-0017, proposed ame
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import re
@@ -125,11 +126,15 @@ class Source:
     steps' further reads may be `in_flight` at once, one read's own `timeout_s`, the
     observation of a read the answer reserve `cut_short`, and `numbered`, which gives an
     observation its number among the turn's reads of the source where the source's lines state
-    one."""
+    one. `held_to_end` marks a source whose read no cancellation reaches once it is made (it
+    runs in a worker thread, `to_its_end`): such a read keeps its slot of further reads until
+    the read itself has ended, and while it holds one it is given the source's whole timeout
+    whatever shorter time the step waits for it, so that its end is the source's answer."""
 
     lane: Literal["read", "search"]
     most: Callable[[Settings], int]
     in_flight: Callable[[Settings], int]
+    held_to_end: bool = False
     # A search's own time is retrieval's (embed and Qdrant); it is cut by the answer reserve
     # only, and adds hits, so the three below are a read's.
     timeout_s: Callable[[Settings], float] = lambda settings: 0.0
@@ -143,6 +148,8 @@ SOURCES: Final[Mapping[str, Source]] = MappingProxyType({
         "read",
         most=lambda settings: min(SOURCE_CALL_CEILINGS["zos"], settings.tool_research_max_zos_calls),
         in_flight=lambda settings: settings.tool_research_zos_in_flight,
+        # One FTP session of the bridge's user, behind a request the agent cannot take back.
+        held_to_end=True,
         timeout_s=lambda settings: float(settings.zowe_mcp_timeout_s),
         cut_short=_zos_cut_short,
     ),
@@ -708,15 +715,100 @@ class InFlight:
     number of turns). The first read of a step takes no slot: a step of one read is made as at
     one read per step, whatever other turns do. Each further read of the step waits for a slot
     of its source, first come first served. Used only above one read per step; step 0 and the
-    ordinary read are not counted."""
+    ordinary read are not counted. A slot comes back when the step stops waiting for its read
+    or, for a read no cancellation reaches (`Source.held_to_end`), when that read has ended."""
 
     def __init__(self, settings: Settings) -> None:
-        self._slots = {
-            source: asyncio.Semaphore(lane.in_flight(settings)) for source, lane in SOURCES.items()
-        }
+        self._most = {source: lane.in_flight(settings) for source, lane in SOURCES.items()}
+        self._slots = {source: asyncio.Semaphore(most) for source, most in self._most.items()}
+        self._outliving = dict.fromkeys(SOURCES, 0)
 
     def slot(self, source: str) -> asyncio.Semaphore:
         return self._slots[source]
+
+    def outlives(self, source: str, by: int) -> None:
+        """Count a slot of `source` kept by a read whose step stopped waiting for it (`by` 1),
+        with one line of fixed words and counts, or given back by it (`by` -1)."""
+        self._outliving[source] += by
+        if by > 0:
+            log.warning(
+                "tool research %s read outlived its step and keeps its slot of further reads "
+                "until it ends (%d of %d kept so)", source, self._outliving[source],
+                self._most[source])
+
+
+class _NeverMade(Exception):
+    """A read whose step had stopped waiting before a worker thread was free for it."""
+
+
+class _Lease:
+    """One slot a further read has taken, given back exactly once: when its step stops waiting
+    for the read (`leave`), or, when the read was made through `to_its_end` and has not ended
+    by then, when it has ended, however long after the step."""
+
+    def __init__(self, flight: InFlight, source: str, slot: asyncio.Semaphore) -> None:
+        self._flight, self._source, self._slot = flight, source, slot
+        self._reading = 0      # reads made through `to_its_end` that have not ended
+        self._left = False     # the step stopped waiting; the worker thread reads it too
+        self._outlived = False
+        self._back = False
+
+    async def to_its_end[T](self, call: Callable[..., T], *args: object) -> T:
+        def made() -> T:
+            # A thread came free only after the step had left: the read is not made for it.
+            if self._left:
+                raise _NeverMade
+            return call(*args)
+
+        # A task of its own, which the step's cancellation and timeouts do not reach (waiting
+        # for a task does not cancel it): it ends when the worker thread has ended, and only
+        # then may the slot come back.
+        reading = asyncio.ensure_future(asyncio.to_thread(made))
+        self._reading += 1
+        reading.add_done_callback(self._ended)
+        await asyncio.wait([reading])
+        return reading.result()
+
+    def _ended(self, reading: asyncio.Future[Any]) -> None:
+        if not reading.cancelled():
+            reading.exception()  # read here: its step may no longer be waiting for it
+        self._reading -= 1
+        if self._left and not self._reading:
+            self._give_back()
+
+    def leave(self) -> None:
+        self._left = True
+        if not self._reading:
+            self._give_back()
+        elif not self._outlived:
+            self._outlived = True
+            self._flight.outlives(self._source, 1)
+
+    def _give_back(self) -> None:
+        if self._back:
+            return
+        self._back = True
+        if self._outlived:
+            self._flight.outlives(self._source, -1)
+        self._slot.release()
+
+
+# The slot in hand of the further read being made, for a source whose reads are held to their
+# end; set for that one read's call only.
+_LEASE: contextvars.ContextVar[_Lease | None] = contextvars.ContextVar("tool_research_lease", default=None)
+
+
+async def to_its_end[T](call: Callable[..., T], *args: object) -> T:
+    """Make a blocking read in a worker thread, as `asyncio.to_thread(call, *args)` does, for a
+    source whose reads no cancellation reaches (`Source.held_to_end`). When the read holds a
+    slot of further reads, the slot comes back when the thread has ended, not when the step
+    stops waiting: until then the request it made, and the session behind it, may still be
+    open. A read whose step had left before a thread was free is not made. Without a slot (a
+    step's first read, step 0, one read per step) this is `asyncio.to_thread` itself."""
+    lease = _LEASE.get()
+    if lease is None:
+        return await asyncio.to_thread(call, *args)
+    return await lease.to_its_end(call, *args)
 
 
 @dataclass(frozen=True)
@@ -947,13 +1039,17 @@ async def run_tool_research(
     async def _read_one(one: _Read, step: int, solo: bool) -> Observation:
         lane = SOURCES[one.source]
         bound = read_bound(settings, deadline_left, one.source)
+        # A read that keeps its slot until it has ended is given its source's whole timeout:
+        # the step still waits `bound` and no longer, and the slot comes back when the source
+        # answered, not when a shortened request gave up on a source still at work.
+        own = bound if _LEASE.get() is None else lane.timeout_s(settings)
         if solo:
             notes.started("read")
         observation: Observation
         with tool_call(one.tool, step=step) as recorded:
             try:
                 async with asyncio.timeout(bound):
-                    observation = await read(one.tool, one.target, step, bound)
+                    observation = await read(one.tool, one.target, step, own)
             except TimeoutError:
                 if lane.cut_short is None:
                     raise
@@ -972,9 +1068,13 @@ async def run_tool_research(
                     further: bool) -> Observation | _Searched | None:
         """One admitted read. The first of a step is made at once, as at one read per step; a
         further one is started when its source has a slot free. None when the stage's time ran
-        out first, also while it waited for the slot: it is then never made."""
-        slot = limits.slot(one.source) if limits is not None and further else None
-        if slot is not None:
+        out first, also while it waited for the slot: it is then never made. The slot comes
+        back when the step stops waiting for the read, or when the read has ended where no
+        cancellation reaches it (`_Lease`)."""
+        source = SOURCES[one.source]
+        lease = offered = None
+        if limits is not None and further:
+            slot = limits.slot(one.source)
             try:
                 # The limit is the process's: other turns' further reads may hold every slot
                 # for longer than this stage may wait.
@@ -982,13 +1082,19 @@ async def run_tool_research(
                     await slot.acquire()
             except TimeoutError:
                 return None
+            lease = _Lease(limits, one.source, slot)
+            if source.held_to_end:
+                offered = _LEASE.set(lease)
         try:
             if _left() <= 0:
                 return None
-            return await lanes[SOURCES[one.source].lane](one, step, solo)
+            return await lanes[source.lane](one, step, solo)
         finally:
-            if slot is not None:
-                slot.release()
+            if offered is not None:
+                _LEASE.reset(offered)
+            if lease is not None:
+                # At once, unless the read is one no cancellation reaches and has not ended.
+                lease.leave()
 
     async def _plan(messages: list[ChatMessage], cap: int, left: float) -> Any:
         """One planning call within `left` seconds: its reply, or the stop its failure ends the
