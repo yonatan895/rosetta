@@ -1373,6 +1373,15 @@ cannot schedule on one node — proven).
   The copy, its id-set check and the carry seal are unchanged ([ingest](ingest.md#copy-passthrough)).
   Try it in a test namespace first; to go back, remove the line and re-run `airgap:deploy`;
   setting or unsetting it never starts a build.
+- <a id="direct-writes"></a>Direct writes (site tunable `INGEST_DIRECT_WRITES`, ingest Job, class
+  operational, `true`/`false`, default `false`). On, every point write of an ingest run (new
+  documents, the decoded staging copy, completion markers, receipt, manifest, catalog) sends the
+  request the Qdrant client's upsert sends, through the same client and credentials, without the
+  client's walk over every vector value looking for documents to embed locally; a client it
+  cannot do this through writes as before, with one `action: direct_writes` line. Stored
+  points are the same ([ingest](ingest.md#direct-writes)). Try it in a test namespace first; to
+  go back, remove the line and re-run `airgap:deploy`; setting or unsetting it never starts a
+  build.
 - <a id="carry-batch"></a>Carry batch (site tunable `INGEST_CARRY_BATCH`, ingest Job,
   class operational, integers 1–256, default 1). An incremental publish gives every
   document it carries from live its own marker in the new generation's control
