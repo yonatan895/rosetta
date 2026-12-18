@@ -48,7 +48,7 @@ AREAS = {
               'sim_qdrant task_artifact',
     'answer': 'agent answer budget chat earlier_reads evidence feedback live logging logs metric metrics ops '
               'probe_gateway prompt redaction_props request_bounds sanitize serving_gate state_of_play stream '
-              'telemetry_privacy timeouts tokenizer tracing vllm_server_contract',
+              'telemetry_privacy timeouts tokenizer tracing turn_record vllm_server_contract',
     'ci': 'acceptance agent_context agent_doctor ci devtools failfast hazard_sensitivity hygiene local_selection '
           'local_verify parallel_guard review_tooling suite_ceiling taskfile_contracts tooling_local',
     'corpus': 'bm25_weights builder chunk classify code_entries contextual docx embed_budget generated_documents '
