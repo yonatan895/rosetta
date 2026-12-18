@@ -214,6 +214,7 @@ class Passthrough:
     def __init__(self, api: Any, reason: str | None = None) -> None:
         self._api = api
         self.reason = reason
+        self._uncounted = reason is not None
         if reason is not None:
             _log_fallback(reason)
 
@@ -238,7 +239,14 @@ class Passthrough:
     def fall_back(self, reason: str) -> None:
         if self.reason is None:
             self.reason = reason
+            self._uncounted = True
             _log_fallback(reason)
+
+    def take_fallback(self) -> int:
+        """1 the first time it is asked after this passthrough fell back, else 0: the copy
+        stage counts each passthrough's fallback once, as its log line is written once."""
+        uncounted, self._uncounted = self._uncounted, False
+        return int(uncounted)
 
     def scroll(self, collection: str, *, limit: int, offset: int | str | None) -> RawPage | None:
         """One scroll page with payload and vectors by the client's own request; None when the

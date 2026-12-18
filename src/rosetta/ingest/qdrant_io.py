@@ -463,18 +463,21 @@ def _passthrough_read(
 ) -> _RawRead | None:
     """A page read by the copy passthrough, as write batches under budget; None when the
     passthrough is off or has fallen back, or falls back on this page (the caller then reads
-    the page with its decoded call, which refuses a point too large for one request)."""
-    if passthrough is None or passthrough.reason is not None:
+    the page with its decoded call, which refuses a point too large for one request). Counts
+    the passthrough's fallback in calls' passthrough_fallbacks once."""
+    if passthrough is None:
         return None
-    with calls.call("read"):
-        page = read(passthrough)
-    if page is None:
-        return None
-    batches = page.batches(budget)
-    if batches is None:
-        passthrough.fall_back("size")
-        return None
-    return _RawRead(page.ids, batches, page.next_offset)
+    raw = None
+    if passthrough.reason is None:
+        with calls.call("read"):
+            page = read(passthrough)
+        batches = None if page is None else page.batches(budget)
+        if page is not None and batches is None:
+            passthrough.fall_back("size")
+        elif page is not None and batches is not None:
+            raw = _RawRead(page.ids, batches, page.next_offset)
+    calls.tally("passthrough_fallbacks", passthrough.take_fallback())
+    return raw
 
 
 def _page_batches(page: list[models.Record] | _RawRead, want: set[str], budget: int) -> list[_CopyBatch]:
@@ -696,6 +699,8 @@ def _copy_points(
         read_requests=calls.counts.get("read_requests", 0),
         write_requests=calls.counts.get("write_requests", 0),
     )
+    if settings.ingest_copy_passthrough:
+        stage_timing.count(passthrough_fallbacks=calls.counts.get("passthrough_fallbacks", 0))
     return want, written, workers, started
 
 

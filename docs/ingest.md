@@ -1249,7 +1249,10 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   shape), `point` (another key on a point, such as the `shard_key` of a collection with custom
   sharding, an id of another form, an unnamed vector), `size` (one point over the request
   budget; the decoded path then refuses it with `PointTooLargeError`, as before). The exact
-  sizing can copy a point whose worst-case estimate the decoded path would refuse. A transport
+  sizing can copy a point whose worst-case estimate the decoded path would refuse. Write bodies
+  reach `ingest_copy_request_bytes` by exact size, so a server whose request limit is below it
+  refuses passthrough writes the decoded copy got through: keep the budget under the server's
+  limit. The stage line's `passthrough_fallbacks` counts the fallbacks. A transport
   or server error is raised as the client raises it, never a fallback. Same-content proof on the
   pinned image:
   `tests/test_integration_sim.py::test_the_copy_passthrough_stores_what_the_decoded_copy_stores_on_the_pinned_server`
@@ -2493,7 +2496,10 @@ monotonic wall seconds rounded to the millisecond.
   seconds can exceed the stage's wall `seconds` when requests overlap (the pipelined
   copy writes one page while it reads the next; `INGEST_COPY_STREAMS` over 1 runs pages
   side by side); a `write_seconds` near `seconds` means the copy waited on writes, a
-  `read_seconds` near it on reads. `carry_seal` has `carry`; `carry_seal`,
+  `read_seconds` near it on reads. With `INGEST_COPY_PASSTHROUGH` on, `copy` also has
+  `passthrough_fallbacks`: how many copy passes fell back to the decoded copy (each
+  collection's copy with one stream, each copy stream with several; one per
+  `copy_passthrough` line); the field is absent with the key off. `carry_seal` has `carry`; `carry_seal`,
   `seal` and `seal_verify` have `points` (data points read with vectors); `verify`
   has `reused` (the migration's payload pass was reused).
 
