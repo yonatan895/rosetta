@@ -447,7 +447,8 @@ TUNABLES: tuple[Tunable, ...] = (
             "Further z/OS reads of tool-research steps (those after a step's first read) in "
             "flight at once, for all turns of one agent pod; each is one FTP session of the "
             "bridge's user and keeps its slot until the agent's request to the bridge has ended "
-            "(each wait of it at most ZOWE_MCP_TIMEOUT_S), also when its turn stopped waiting "
+            "(each wait of it at most ZOWE_MCP_TIMEOUT_S, a connection that cannot be made tried "
+            "HTTP_CONNECT_RETRIES more times), also when its turn stopped waiting "
             "for it. Used above one read per step.",
             minimum=1, maximum=8),
     Tunable("TOOL_RESEARCH_SPLUNK_IN_FLIGHT", "int", 1, _AGENT, "operational",

@@ -1533,9 +1533,9 @@ It changes these and no other, and only with the key above 1:
   holds at 1. Above it the calls of one step are made together; the agent's
   own limit per source (F4) bounds what that adds, and the gateways' limits
   for the agent stay the authority over the total (G8).
-- "Why this is not an orchestration framework", "no parallel calls" reads: no
-  parallel planning and no background work of the loop's own. One planning
-  call at a time; tasks are started for the reads one validated reply names,
+- "Why this is not an orchestration framework", "no parallel calls" and "no
+  background work" read: no parallel planning and no background work of the
+  loop's own. One planning call at a time; tasks are started for the reads one validated reply names,
   in one place, and the step waits for every one of them. The one other task
   wraps the worker thread of a z/OS read that holds a slot (F4): the step
   cannot cancel that thread, and all the task does after the step has left is
@@ -1594,8 +1594,8 @@ It changes these and no other, and only with the key above 1:
   answer or failure, or the agent's client giving up, each wait of the
   request being at most `ZOWE_MCP_TIMEOUT_S`), whatever ended the step's wait
   (the read's timeout, the answer reserve, a client that left), and a read
-  that holds a slot is asked with that whole timeout. Per pod the bridge
-  requests of further reads in flight therefore never exceed the key. The
+  that holds a slot is asked with that whole timeout. Per pod the agent's
+  requests to the bridge for further reads in flight therefore never exceed the key. The
   accepted cost: one read that hangs holds back the pod's further z/OS reads
   until its request has ended. Outside the key remain the reads that take no
   slot, also one a turn left behind, as at 1, and a bridge call that outlasts
