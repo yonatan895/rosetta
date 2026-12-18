@@ -125,6 +125,8 @@ class VllmEmbedder:
         self._bm25_model_name = settings.bm25_model
         self._bm25_cache_dir = settings.bm25_cache_dir
         self._client = client
+        # Dense POSTs answered so far, for the ingest's stage timing; counts only.
+        self.requests = 0
 
     def _resolve(self) -> tuple[str, str]:
         if self._base_url is None or self._model is None:
@@ -160,6 +162,7 @@ class VllmEmbedder:
         else:
             results = self._post_groups_in_parallel(url, model, groups, slow_s, streams)
         vectors = [vector for group_vectors, _elapsed in results for vector in group_vectors]
+        self.requests += len(groups)
         if len(groups) > 1:
             summary = {
                 "action": "embed_requests", "requests": len(groups), "inputs": len(texts),

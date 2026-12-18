@@ -3353,3 +3353,19 @@ def test_the_state_of_play_switch_never_changes_another_entrys_request(monkeypat
         run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.standard"})
         sent.append(fake.requests[0].content)
     assert sent[0] == sent[1] and b"state_of_play" not in sent[0]
+
+
+
+@pytest.mark.parametrize("cited", [False, True])
+def test_the_agents_cut_off_line_is_shown_as_answer_text_never_as_the_list(cited: bool):
+    """An answer cut by the length limit ends with the agent's fixed line, a delta of its own
+    before the validated list (docs/agent.md#length-recovery): the Pipe shows it after the
+    model's text, with or without citations, and the list stays last."""
+    from rosetta.agent.answer_core import CUT_OFF_SUFFIX
+
+    listed = "\n\n**Citations:**\n- " + CITE_A
+    meta = _final_meta(verification_state="generation_incomplete",
+                       **({} if cited else {"citations": [], "supplied_evidence": []}))
+    deltas = ("Reissue the command.", CUT_OFF_SUFFIX, *((listed,) if cited else ()))
+    content, _ = run_pipe(FakeAgent(_frames(*deltas, finish="length", meta=meta)))
+    assert content == "Reissue the command." + CUT_OFF_SUFFIX + (SHOWN_LIST_A if cited else "")

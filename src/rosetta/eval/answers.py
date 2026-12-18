@@ -47,7 +47,9 @@ def is_zero_hits_answer(answer: str) -> bool:
 
 class AnswerCapture(logging.Handler):
     """Buffers the app's 'agent' answer log lines by request_id: the token-budget facts
-    (complexity, finish reason, usage) the buffered response omits."""
+    (complexity, finish reason, usage) the buffered response omits. Attached to the turn
+    record's logger too, it keeps each turn's record (agent/turn_record.py: numbers and closed
+    words only) under `turn_calls`."""
 
     def __init__(self) -> None:
         super().__init__(level=logging.INFO)
@@ -58,11 +60,17 @@ class AnswerCapture(logging.Handler):
             payload = json.loads(record.getMessage())
         except json.JSONDecodeError:
             return
-        if payload.get("action") != "answer":
+        action = payload.get("action")
+        if action not in ("answer", "turn_calls"):
             return
         rid = str(payload.get("request_id") or "")
         if not rid:
             return
+        if action == "turn_calls":
+            self.signals.setdefault(rid, {})["turn_calls"] = {
+                key: payload.get(key) for key in ("calls", "totals", "stop")}
+            return
+        kept = self.signals.get(rid, {}).get("turn_calls")
         self.signals[rid] = {
             key: payload.get(key)
             for key in (
@@ -82,6 +90,8 @@ class AnswerCapture(logging.Handler):
                 "cites_rejected_fragment",
             )
         }
+        if kept is not None:
+            self.signals[rid]["turn_calls"] = kept
 
 
 # Refusal interpretation is the agent's single helper: the eval's abstain
@@ -425,6 +435,12 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     metrics["judged_rate"] = round(len(judged) / total, 4) if total else None
     metrics["coding"] = coding_breakdown(results)
     metrics["spl"] = spl_breakdown(results)
+    # Where the turns spent their time and tokens (rows with a turn record only).
+    records = [r["turn_record"] for r in results if isinstance(r.get("turn_record"), dict)]
+    if records:
+        from rosetta.agent.turn_record import split
+
+        metrics["turn_split"] = split(records)
     return metrics
 
 
@@ -1376,6 +1392,11 @@ def _judge_response(
         supplied_n=supplied_n,
         supplied_doc_n=supplied_doc_n,
     )
+    # The turn's record (in-process agent only): its calls and where its time went.
+    if isinstance(record := signals.get("turn_calls"), dict):
+        from rosetta.agent.turn_record import split
+
+        row.update(turn_record=record, turn_split=split([record]))
     # Packed and retrieved evidence, text-free unless the run asked for excerpt text.
     from rosetta.eval.capture import RowCitations, evidence_capture
 
@@ -1841,6 +1862,13 @@ def write_summary(path: Path, results: list[dict[str, Any]], metrics: dict[str, 
         from rosetta.eval.citation_classes import summary_line
 
         lines.append(summary_line(metrics["citation_classes"]))
+    split = metrics.get("turn_split")
+    if split:
+        lines.append(
+            f"- turn time: {split['turns_recorded']} turns, median {split.get('turn_ms_median')} ms, "
+            f"model {split.get('share_model_permille')}‰, tool {split.get('share_tool_permille')}‰, "
+            f"unattributed {split.get('share_unattributed_permille')}‰"
+        )
     spl = metrics.get("spl")
     if spl:
         lines.append(
@@ -2394,10 +2422,14 @@ def main(argv: list[str] | None = None) -> int:
             from fastapi.testclient import TestClient
 
             import rosetta.agent.app as app_mod
+            from rosetta.agent.turn_record import captured as turn_lines
 
             capture = AnswerCapture()
             logging.getLogger("agent").addHandler(capture)
             stack.callback(logging.getLogger("agent").removeHandler, capture)
+            # The split needs every turn record whatever LOG_LEVEL the run has; its lines print
+            # only when that level would print them.
+            stack.enter_context(turn_lines(capture))
             client = stack.enter_context(TestClient(app_mod.app))
             signals = capture.signals
         coverage: dict[str, Any] | None = None

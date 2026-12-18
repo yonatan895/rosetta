@@ -497,6 +497,20 @@ class Settings(BaseSettings):
     llm_thinking_reserve_tokens_simple: int = Field(default=8192, ge=0, le=65536)
     # Unpriced thinking truncated 0.81 of complex rows at a 4096 window.
     llm_thinking_reserve_tokens_complex: int = Field(default=8192, ge=0, le=65536)
+    # Raises the final answer call's max_tokens (0: unset, the cap is the two reserves). Set, the
+    # cap rises to the window room the counted prompt leaves, never below the reserves' sum; an
+    # image turn keeps that sum, and a large prompt whose count could not be verified is still
+    # sent with no cap, as before (docs/agent.md#answer-output-ceiling).
+    # The top is the largest max_tokens the two reserves can already send.
+    llm_answer_output_ceiling: int = Field(default=0, ge=0, le=131_072)
+    # One more call for a final answer cut by the length limit before any of it was shown, at
+    # the lowest offered effort (none when that effort was used or efforts are not sent), and
+    # for a planning reply cut by it, at twice its cap (docs/agent.md#length-recovery). Off: no
+    # call is repeated.
+    llm_length_retry_enabled: bool = False
+    # The fixed line after an answer's shown text when the answer ended on the length limit
+    # (docs/agent.md#length-recovery).
+    answer_cut_off_line_enabled: bool = True
     llm_token_safety_margin: int = Field(default=128, ge=0, le=1024)
     # Complex-path narrative cap above the largest chunk (~1150 tokens); a higher cap changes
     # nothing.
@@ -636,6 +650,10 @@ class Settings(BaseSettings):
     # Processes that copy the pages of the staging data copy (docs/ingest.md#page-workers);
     # 1 copies them in the ingest process itself.
     ingest_copy_streams: int = Field(default=1, ge=1, le=16)
+    # A rerun finishes, in place, the staging data copy an interrupted run of the same build
+    # left part way, so the build can still carry (docs/ingest.md#interrupted-copy); false
+    # leaves that copy as it is and the carry guard re-embeds every document, as before.
+    ingest_finish_interrupted_copy: bool = True
     # Carried documents whose markers one request writes and sweeps (docs/ingest.md#carry-batch);
     # 1 writes and sweeps them one document at a time.
     ingest_carry_batch: int = Field(default=1, ge=1, le=256)

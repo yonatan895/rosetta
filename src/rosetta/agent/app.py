@@ -53,7 +53,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 from starlette.routing import BaseRoute
 
-from rosetta.agent import state_of_play, where_used
+from rosetta.agent import state_of_play, turn_record, where_used
 from rosetta.agent.admission import (
     AdmissionController,
     AdmissionRejected,
@@ -75,11 +75,13 @@ from rosetta.agent.answer import (
     truncation_alert_detail,
 )
 from rosetta.agent.answer_core import (
+    CUT_OFF_SUFFIX,
     AnswerCoreDeps,
     AnswerCoreInput,
     AnswerCoreOutput,
     LLMChatError,
     SearchPlan,
+    client_history,
     execute_answer_core,
     execute_answer_core_stream,
     local_search_queries,
@@ -301,6 +303,9 @@ class _RequestSpan:
         # (`answer_begins`): until it has, a client that leaves is recorded as one that left
         # before the headers.
         self.before_answer = False
+        # How the request ended, for the turn record when no RED outcome names it (an error
+        # handler records after the span has ended).
+        self.outcome: str | None = None
 
     def remaining(self) -> float | None:
         """Seconds left of the total request deadline (None = no deadline;
@@ -334,6 +339,12 @@ class _RequestSpan:
                     if held:
                         record_admission(self.endpoint, delta=-1)
             finally:
+                if self.endpoint in ("answer", "chat"):
+                    turn_record.finish(
+                        getattr(self.request.state, "turn_record", None), self.span,
+                        outcome=getattr(self.request.state, "turn_outcome", None)
+                        or self.outcome or "unknown",
+                    )
                 self.span.end()
 
     def answer_begins(self) -> None:
@@ -557,9 +568,11 @@ def _request_span(request, span, endpoint, started):
         try:
             yield owner
         except asyncio.CancelledError, GeneratorExit:
+            owner.outcome = "client_disconnect"
             owner.abort()
             raise
         except AppError as exc:
+            owner.outcome = exc.code
             if not getattr(request.state, "red_recorded", False):
                 if exc.status >= 500:
                     _span_error(span, exc)
@@ -570,6 +583,7 @@ def _request_span(request, span, endpoint, started):
                 )
             raise
         except Exception as exc:
+            owner.outcome = "unhandled"
             if not getattr(request.state, "red_recorded", False):
                 _span_error(span, exc)
                 event = json_log(request.state.request_id, "unhandled", error=error_type(exc))
@@ -894,7 +908,16 @@ def _output_log_fields(
         fields["stream"] = True
     if output.ttft_ms is not None:
         fields["ttft_ms"] = output.ttft_ms
+    if output.length_retry:
+        fields["length_retry"] = True
     return fields
+
+
+def _cut_off_text(output: AnswerCoreOutput) -> str:
+    """The fixed line that ends an answer's shown text when it ended on the length limit
+    (docs/agent.md#length-recovery), else nothing. Added where the response is written, never
+    to the parsed answer, its citations or the feedback record."""
+    return CUT_OFF_SUFFIX if output.cut_off else ""
 
 
 def _start_tool_catalogue(
@@ -1043,7 +1066,9 @@ async def _attach_zos_observation(
         say = on_step if target is not None else None
         if say is not None:
             say("read", "started")
-        with use_span(owner.span, end_on_exit=False):
+        with (use_span(owner.span, end_on_exit=False),
+              turn_record.tool_call("dataset_read", step=step, active=target is not None)
+              as recorded):
             # An ordinary turn makes the call exactly as before tool research existed.
             observe = observe_docs_question if step is None and timeout_s is None else partial(
                 observe_docs_question, step=step, timeout_s=timeout_s)
@@ -1058,6 +1083,8 @@ async def _attach_zos_observation(
                         observation = await reading
                 except TimeoutError:
                     observation = None if target is None else cut_short_read(target)
+            if observation is not None:
+                recorded.observed(observation)
         if say is not None:
             say("read", "done")
         if observation is not None:
@@ -1723,6 +1750,13 @@ class ChatRequest(BoundedRequestText):
             raise ValueError("reasoning_depth and reasoning_effort are exclusive")
         return self
 
+    @model_validator(mode="after")
+    def _agent_lines_left_out(self) -> ChatRequest:
+        # Before any reader of the history: no prompt is built from the agent's own fixed
+        # lines a client sends back (docs/agent.md#length-recovery).
+        self.messages = client_history(self.messages)
+        return self
+
 
 class ChatMessageResponse(BaseModel):
     role: str = "assistant"
@@ -1951,6 +1985,12 @@ class RequestIdentityMiddleware:
             state = scope.setdefault("state", {})
             state["request_id"] = uuid.uuid4().hex[:12]
             state["started"] = time.monotonic()
+            # The turn record (agent/turn_record.py), current for everything this request runs;
+            # a turn's owner writes it once, at its end (_RequestSpan.end).
+            with turn_record.bound(state["request_id"], state["started"]) as record:
+                state["turn_record"] = record
+                await self.app(scope, receive, send)
+            return
         await self.app(scope, receive, send)
 
 
@@ -2005,6 +2045,7 @@ def _record_handler_error(request: Request, code: str, *, body_refusal: bool = F
     started = getattr(request.state, "started", None)
     elapsed = time.monotonic() - started if started is not None else 0.0
     request.state.red_recorded = True
+    request.state.turn_outcome = code
     record_request(endpoint, code, elapsed_s=elapsed)
 
 
@@ -2025,6 +2066,7 @@ def _record_endpoint(
     if getattr(request.state, "red_recorded", False):
         return
     request.state.red_recorded = True
+    request.state.turn_outcome = outcome
     record_request(
         endpoint,
         outcome,
@@ -2661,7 +2703,10 @@ async def _execute_core_or_raise(
     root_span = owner.span
     request_id = owner.request.state.request_id
     try:
-        return await execute_answer_core(core_input, deps, parent_span=root_span)
+        return await execute_answer_core(
+            core_input, deps, parent_span=root_span, deadline_left=owner.remaining,
+            deadline_s=owner.deadline_s,
+        )
     except PromptBudgetExceeded as exc:
         _span_error(root_span, exc)
         with use_span(root_span, end_on_exit=False):
@@ -2813,7 +2858,8 @@ async def _stream_answer_core(
     """The one SSE generator behind /v1/answer and /v1/chat; the route supplies the wire frames.
     Closed before a final or error frame, the turn is recorded as generation_incomplete."""
     core_events = execute_answer_core_stream(
-        core_input, deps, parent_span=owner.span, on_answer=owner.answer_begins
+        core_input, deps, parent_span=owner.span, on_answer=owner.answer_begins,
+        deadline_left=owner.remaining, deadline_s=owner.deadline_s,
     )
     bounded = _deadline_iter(owner, core_events)
     try:
@@ -2876,6 +2922,8 @@ def _answer_final_frames(
 
     final = {**output_final_payload(request_id, output, kind),
              **_zos_fields(owner.request, output), **_stage_fields(owner.request)}
+    if cut_off := _cut_off_text(output):
+        final["answer"] += cut_off
     root_span.set_attributes(
         _answer_span_attrs(
             kind,
@@ -2886,6 +2934,9 @@ def _answer_final_frames(
         )
     )
     _record_answered(owner, "answer", kind, output, llm_model)
+    if cut_off:
+        # The last text frame, before the terminal one.
+        yield format_sse_event("token", {"type": "token", "delta": cut_off, "token": cut_off})
     yield format_sse_event("final", final)
 
 
@@ -3004,7 +3055,7 @@ async def _answer_response(req, response, is_stream, owner):
         _record_answered(owner, "answer", kind, output, llm_model)
         return _json_with(response, AnswerResponse(
             request_id=request_id,
-            answer=output.answer,
+            answer=output.answer + _cut_off_text(output),
             **_answer_metadata(output),
         ), {**_zos_fields(request, output), **_stage_fields(request)})
 
@@ -3194,6 +3245,9 @@ def _chat_final_frames(
         yield format_openai_done()
         return
 
+    if cut_off := _cut_off_text(output):
+        # After the model's text and before the citations, so the last delta stays the list.
+        yield format_openai_chunk(chat_id, llm_model, delta_content=cut_off)
     if output.citations:
         if settings.answer_currency_line_enabled and (
                 lines := currency_lines(output.citations, output.hits)):
@@ -3372,7 +3426,8 @@ async def _read_turn_images(
         context=trace.set_span_in_context(owner.span),
         attributes={"rag.image_count": len(images)},
     ):
-        await read_images(deps.llm.chat, turn, settings, deadline_left_s=left)
+        await read_images(turn_record.named("image_read", deps.llm.chat), turn, settings,
+                          deadline_left_s=left)
     owner.span.set_attributes(dict(span_attributes(turn)))
     log.info(json_log(request_id, "image_read", **turn.log_fields()))
     if turn.typed or turn.usable_reads:
@@ -3671,6 +3726,7 @@ async def _chat_response(req, response, owner):
     # so the script returns as one language-tagged fence. Streams keep raw deltas.
     if output.script is not None:
         content += f"\n\n```{output.script_lang or ''}\n{output.script}\n```"
+    content += _cut_off_text(output)
     if output.citations:
         if settings.answer_currency_line_enabled:
             content += currency_text(currency_lines(output.citations, output.hits))
@@ -3771,7 +3827,8 @@ async def _state_of_play_stream(
     parts: list[str] = []
     finish: str | None = None
     ttft_ms: int | None = None
-    events = core_deps().llm.stream(draft.messages, effort, temperature, cap)
+    events = turn_record.named_stream("state_of_play", core_deps().llm.stream)(
+        draft.messages, effort, temperature, cap)
     bounded = _deadline_iter(owner, events)
     try:
         async for item in bounded:

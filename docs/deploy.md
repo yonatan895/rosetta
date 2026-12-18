@@ -324,6 +324,25 @@ restores the snapshot over whatever the file assigned; empty stays unset
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
   4096..33554432) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
+  <a id="answer-cut-off-by-length"></a>**Answers cut off by length.** The answer
+  call's `max_tokens` is `LLM_RESERVED_OUTPUT_TOKENS` plus the path's thinking
+  reserve, and reasoning spends it before the visible answer: an answer that
+  ends `generation_incomplete` with `finish_reason: length` (the agent's
+  `finish_reason_non_stop` alert) ran out of it. Two ways to give it room, both
+  without a release: raise `LLM_RESERVED_OUTPUT_TOKENS` (every extra token also
+  comes out of the prompt budget, which at the default 262,144-token window is
+  felt only by prompts that nearly fill it), or set the measured site tunable
+  `LLM_ANSWER_OUTPUT_CEILING`, which raises the cap to the room the counted
+  prompt leaves, up to its value, and takes nothing from the prompt budget
+  ([output ceiling](agent.md#answer-output-ceiling)). Either way a longer cap is
+  a longer possible wait: keep it within what the served decode rate delivers
+  in the answer call's time bounds (same section). The site's value is to be
+  measured; the release recommends none. `LLM_LENGTH_RETRY_ENABLED` (off by
+  default) asks a cut answer once more at the lowest offered effort when none of
+  it was shown, and a cut planning reply once more at twice its cap; an answer
+  cut after its text was shown ends with a fixed line saying so
+  (`ANSWER_CUT_OFF_LINE_ENABLED`, on by default;
+  [length recovery](agent.md#length-recovery)).
   The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
   the Settings 0 = unbounded) takes the same path through `model_config.embedding_overrides` into
   `models.embedding.maxInputChars`. That one value renders into the agent
@@ -1350,6 +1369,22 @@ cannot schedule on one node — proven).
   data collection reports green on every peer it reads, at most that long, then switches
   either way and logs `action: swap_index_wait` with `ready` true or false
   ([ingest](ingest.md#swap-index-wait)).
+- <a id="interrupted-copy"></a>A rerun after an interrupted copy (site tunable
+  `INGEST_FINISH_INTERRUPTED_COPY`, ingest Job, class operational, `true`/`false`, default
+  `true`). A publish run that died while it copied the serving generation into the new one
+  (the Job, or a copy stream) needs nothing by hand: run the ingest again, with the publish
+  state file left in place. The rerun finishes the copy, logs `action: interrupted_copy` with
+  `result: finished`, carries every unchanged document and embeds only new or changed ones.
+  When it cannot show the leftover is that unfinished copy (a forced build, a build write in
+  it, a point the serving generation does not hold) it logs `result: kept` with a `reason`
+  and re-embeds every document, as before. An error while it proves or finishes the copy
+  (Qdrant, a timeout, a lost copy stream) stops the run with `result: failed` and the fixed
+  message `the interrupted staging copy could not be finished; nothing was deleted: run the ingest again`; nothing is deleted, and running the ingest again finishes the copy. Hands are still needed after a hand
+  re-point of the serving alias between the crash and the rerun (the run refuses with
+  `live target no longer matches the recorded build predecessor`): delete the unfinished
+  generation, its `__completions` control collection and the publish state file on
+  `ingest-work` together, then run again ([ingest](ingest.md#interrupted-copy)). `false`
+  restores the earlier behaviour; setting or unsetting it never starts a build.
 - The agent runs 3 replicas (production patch changes only replica
   count, env, and pull secrets — FastAPI needs no GPU). The ingest Job is
   one-shot with a 24h deadline: caller corpus PVC read-only plus an
@@ -5026,9 +5061,8 @@ type only); a server that scans instead answers more slowly, and past
 `RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (2000 by default) the search is again the ordinary one with
 that warning (expected from the client, proved by the sim lane, not observed on the dev
 host). A crash while a carried generation
-is being copied makes the next run re-embed every document, as for any clone; remove the
-partial generation, its control collection and the publish state file before the rerun
-and it carries instead ([ingest](ingest.md#dotted-name-phrase-index)). Turning a key off is
+is being copied is finished by the next ordinary run, which then carries; run it again
+([interrupted copy](#interrupted-copy)). Turning a key off is
 the rollback; the index stays and search does not read it while the agent key is off (its
 memory and build time on a production-size collection are not measured).
 
