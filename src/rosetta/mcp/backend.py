@@ -1,0 +1,198 @@
+"""Typed read-only z/OS backend protocol, records, errors and selector (ADR-0003, ADR-0012).
+
+All bridge policy — closed tool allowlists, exact dataset/library and JES prefix/DD
+allowlists, target grammar validation, attribute guards, byte caps, spool head+tail
+windowing, control/bidi stripping, secret and open-PEM redaction, untrusted framing,
+logon-failure breaking, stable client error codes, and MCP dispatch — lives strictly
+above ``ZosBackend``.
+
+No backend method mutates z/OS state, submits jobs, runs TSO commands, or issues MVS
+console commands. Adding a new backend transport is one new class implementing
+``ZosBackend`` without changing policy, screening, redaction, framing or MCP dispatch.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Final, Literal, Protocol, runtime_checkable
+
+ZOS_BACKEND_ENV: Final = "MCP_ZOS_BACKEND"
+DEFAULT_ZOS_BACKEND: Final = "ftp"
+SUPPORTED_ZOS_BACKENDS: Final[tuple[str, ...]] = ("ftp",)
+
+ListingForm = Literal["statistics", "load", "names", "unrecognized", "empty"]
+Location = Literal["online", "not_online", "unknown"]
+
+
+class ZosBackendError(Exception):
+    """Base error raised by a read-only ``ZosBackend`` implementation."""
+
+
+class SourceNotFound(ZosBackendError):
+    """The source answered that the name, job, or spool file does not exist or may not be read."""
+
+
+class LogonFailed(ZosBackendError):
+    """Backend authentication failed (never retried; trips the logon-failure breaker)."""
+
+
+class TlsError(ZosBackendError):
+    """Backend TLS handshake or certificate/hostname verification failed (no fallback)."""
+
+
+class JesUnavailable(ZosBackendError):
+    """The JES query interface is unavailable or refused the request."""
+
+
+class Timeout(ZosBackendError, TimeoutError):
+    """A backend connection or read timed out."""
+
+
+class UpstreamError(ZosBackendError):
+    """Any other backend transport or protocol failure."""
+
+
+@dataclass(frozen=True, slots=True)
+class MemberRow:
+    """One member as the source states it: ``changed`` is ``YYYY/MM/DD HH:MM`` or None (no
+    statistics), ``lines`` the current line count where the source keeps one."""
+
+    name: str
+    changed: str | None = None
+    lines: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MemberListing:
+    form: ListingForm
+    rows: tuple[MemberRow, ...]
+    lines_read: int
+    left_out: int  # lines that could not be read as a member row
+    stopped: bool  # the line ceiling was reached and the rest was not read
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetAttributes:
+    """A data set's directory entry; None where the source gave nothing readable."""
+
+    location: Location
+    recfm: str | None = None
+    lrecl: int | None = None
+    blksize: int | None = None
+    dsorg: str | None = None
+
+
+UNKNOWN_ENTRY = DatasetAttributes(location="unknown")
+EMPTY_LISTING = MemberListing(form="empty", rows=(), lines_read=0, left_out=0, stopped=False)
+
+
+@dataclass(frozen=True, slots=True)
+class ByteRead:
+    """Capped raw byte payload returned by a head-only text read."""
+
+    data: bytes
+    truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class JobRecord:
+    """One z/OS batch job summary returned by a backend."""
+
+    name: str
+    job_id: str
+    owner: str
+    status: str
+    completion: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SpoolFileInfo:
+    """One spool file belonging to a job, from metadata read before any content transfer."""
+
+    spool_id: int
+    ddname: str
+    byte_count: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class JobDetail:
+    """Exact job identity and spool DD table returned before any spool content read."""
+
+    job: JobRecord
+    spool_files: tuple[SpoolFileInfo, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SpoolReadResult:
+    """Outcome of a streamed spool read."""
+
+    complete: bool
+
+
+class DirectoryBackend(Protocol):
+    """Read-only directory reads of the one z/OS system behind the bridge. Names arrive
+    validated and canonical (upper case, no quotes); the prefix is None or 1 to 8 member
+    characters. Raise ``SourceNotFound`` for a missing or unreadable name; any other
+    exception is mapped to a stable code above."""
+
+    def list_members(self, library: str, prefix: str | None) -> MemberListing: ...
+
+    def describe_dataset(self, name: str) -> DatasetAttributes: ...
+
+
+@runtime_checkable
+class ZosBackend(Protocol):
+    """Typed, strictly read-only z/OS backend protocol behind the shared bridge policy layer.
+
+    Covers every closed-allowlist read operation (``dataset_read``, ``job_status``,
+    ``jes_spool_read``, ``member_list``, ``describe_dataset``, plus the unapproved
+    ``uss_read`` seam). Names and identifiers arrive validated and canonicalized.
+    Implementations raise only ``ZosBackendError`` subclasses.
+    """
+
+    def describe_dataset(self, name: str) -> DatasetAttributes: ...
+
+    def list_members(self, library: str, prefix: str | None) -> MemberListing: ...
+
+    def read_dataset(
+        self, dataset: str, member: str | None, *, max_bytes: int
+    ) -> ByteRead: ...
+
+    def read_uss(self, path: str, *, max_bytes: int) -> ByteRead: ...
+
+    def list_jobs(
+        self,
+        *,
+        job_name: str | None = None,
+        owner: str | None = None,
+        job_id: str | None = None,
+        on_job: Callable[[JobRecord], bool],
+    ) -> None: ...
+
+    def describe_job(self, job_id: str) -> JobDetail: ...
+
+    def stream_spool(
+        self,
+        job_id: str,
+        spool_id: str,
+        on_chunk: Callable[[bytes], bool],
+        *,
+        deadline: float | None = None,
+        timeout_s: float = 15.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> SpoolReadResult: ...
+
+    def close(self) -> None: ...
+
+
+def parse_zos_backend(raw: str | None) -> Literal["ftp"]:
+    """Validate ``MCP_ZOS_BACKEND``; unset or blank defaults to ``'ftp'``, unknown values
+    fail closed."""
+    value = DEFAULT_ZOS_BACKEND if raw is None or not raw.strip() else raw.strip().lower()
+    if value != "ftp":
+        raise ValueError(
+            f"{ZOS_BACKEND_ENV} must be one of: {', '.join(SUPPORTED_ZOS_BACKENDS)}"
+        )
+    return "ftp"

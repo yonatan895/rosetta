@@ -23,6 +23,7 @@ from opentelemetry import trace
 
 from rosetta import tracing as tracing_mod
 from rosetta.mcp import bridge
+from rosetta.mcp.backend import ZosBackend, ZosBackendError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 
 ConnectFn = Callable[[FTPConfig], Any]
@@ -98,6 +99,27 @@ def _extract_tool_args(name: str, args: dict) -> dict[str, Any]:
     raise KeyError(name)
 
 
+def _open_backend(config: bridge.FTPConfig, connect: ConnectFn) -> ZosBackend:
+    """Open one backend handle through ``connect``: ``ZosBackend`` instances pass through
+    unchanged; legacy raw-FTP handles and ``ftplib`` errors adapt via ``ftp_backend`` only
+    when needed (so non-FTP backends never import ``ftplib``)."""
+    try:
+        handle = connect(config)
+    except ZosBackendError:
+        raise
+    except Exception as exc:
+        if "ftplib" in sys.modules:
+            from rosetta.mcp.ftp_backend import translate_ftp_error
+
+            raise translate_ftp_error(exc) from exc
+        raise
+    if isinstance(handle, ZosBackend):
+        return handle
+    from rosetta.mcp.ftp_backend import FTPSession
+
+    return FTPSession(handle, config)
+
+
 def _run_tool(
     name: str,
     args: dict,
@@ -106,7 +128,7 @@ def _run_tool(
     breaker: LogonBreaker | None = None,
 ) -> dict:
     """Dispatch one tools/call: unknown tools and bad args raise KeyError/ValueError (-32602);
-    policy denials and FTP failures return isError tool results with stable codes."""
+    policy denials and backend failures return isError tool results with stable codes."""
     if name not in config.enabled_tools:
         raise KeyError(name)
     parsed_args = _extract_tool_args(name, args)
@@ -119,52 +141,41 @@ def _run_tool(
     # below runs outside it, so concurrent reads stay concurrent.
     try:
         if breaker is None:
-            ftp = connect(config)
+            backend = _open_backend(config, connect)
         else:
             with breaker.logon_slot(wait_s=config.timeout_s):
-                ftp = connect(config)
+                backend = _open_backend(config, connect)
     except Exception as exc:  # noqa: BLE001 — mapped to stable error codes
-        code, message = bridge._classify_ftp_error(exc)
+        code, message = bridge._classify_error(exc)
         return bridge._tool_error(code, message)
 
-    session = bridge.FTPSession(ftp, config)
     try:
         if name == "dataset_read":
-            return bridge.dataset_read(session, parsed_args["dataset"], parsed_args["member"])
+            return bridge.dataset_read(
+                backend, parsed_args["dataset"], parsed_args["member"], config=config
+            )
         if name == "uss_read":
-            return bridge.uss_read(session, parsed_args["path"])
+            return bridge.uss_read(backend, parsed_args["path"], config=config)
         if name == "job_status":
             return bridge.job_status(
-                session,
+                backend,
                 job_name=parsed_args["job_name"],
                 owner=parsed_args["owner"],
                 job_id=parsed_args["job_id"],
+                config=config,
             )
         if name == "jes_spool_read":
-            return bridge.jes_spool_read(session, parsed_args["job_id"], parsed_args["spool_id"])
+            return bridge.jes_spool_read(
+                backend, parsed_args["job_id"], parsed_args["spool_id"], config=config
+            )
         if name == "member_list":
             return bridge.member_list(
-                bridge.ftp_directory(session.ftp, config, session.name_use), config, parsed_args["library"],
-                parsed_args["prefix"],
+                backend, config, parsed_args["library"], parsed_args["prefix"]
             )
     finally:
         with contextlib.suppress(Exception):  # best-effort close only
-            session.ftp.quit()
-        _report_name_forms(session)
+            backend.close()
     raise KeyError(name)
-
-
-def _report_name_forms(session: bridge.FTPSession) -> None:
-    """Under `auto` only: one stderr line and span attributes with the closed name of the form
-    each kind last sent and the number of name-bearing commands (never a name or form text)."""
-    use = session.name_use
-    line = use.line()
-    if line is None:
-        return
-    print(line, file=sys.stderr, flush=True)
-    attributes: dict[str, str | int] = {"mcp.ftp.name_commands": use.commands}
-    attributes.update({f"mcp.ftp.name_form.{kind}": token for kind, token in use.forms.items()})
-    trace.get_current_span().set_attributes(attributes)
 
 
 # `config.enabled_tools` selects the active tools (ADR-0012 D7).
