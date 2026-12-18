@@ -1640,7 +1640,8 @@ copied the decoded way, from that page on, with one
 custom sharding is always copied that way. What to expect, from a lab measurement on one host
 (an incremental publish over 102,000 points; medians of three runs): the copy stage about 2.6
 times faster with one copy stream and about 1.9 times faster with four, the whole publish about
-a fifth shorter; the server's CPU then limits the copy. Try it in a test
+a fifth shorter (part of the write gain is fewer, fuller write requests from the exact sizing);
+the copy then waits mostly on the server. Try it in a test
 namespace first ([ingest](ingest.md#copy-passthrough)); to back it out, remove the line and
 re-run `airgap:deploy`. Setting or unsetting it never starts a build.
 

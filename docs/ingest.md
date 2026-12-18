@@ -1260,7 +1260,8 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   point, so it is copied decoded (`point`). Lab measurement (one host, 102,000 points of 4096
   dimensions, incremental publish, three runs each, medians): the copy stage took 219 s off and
   85 s on at one stream, 92 s and 49 s at four; the whole publish 594 s and 466 s, 219 s and
-  182 s. With the key on, the server's CPU, not the client's, limits the copy. Setting or
+  182 s. With the key on, the copy waits mostly on the server: its read seconds stay far above the
+  client's measured cost of reading a page. Setting or
   unsetting it never starts a build.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`

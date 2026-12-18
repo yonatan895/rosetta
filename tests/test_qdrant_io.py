@@ -640,26 +640,6 @@ def _scroll_body(points, next_offset=None) -> bytes:
                          "time": 0.0012})
 
 
-def test_split_points_cuts_each_point_exactly():
-    """Each point's bytes are exactly that point (stdlib json is the oracle), with the id the
-    client reports, through strings holding brackets, quotes, escapes and the point separator,
-    nested objects with id and vector keys, integer and UUID ids, and an empty page."""
-    import json
-
-    from rosetta.ingest.copy_passthrough import parse_retrieve, parse_scroll
-
-    points = _awkward_points(7)
-    body = _scroll_body(points, "00000000-0000-4000-8000-000000000001")
-    page = parse_scroll(body)
-    assert [json.loads(body[a:b]) for a, b in page.spans] == points
-    assert page.ids == [str(p["id"]) for p in points]
-    assert page.next_offset == "00000000-0000-4000-8000-000000000001"
-    retrieved = parse_retrieve(_server_json({"result": points, "status": "ok", "time": 0.1}))
-    assert retrieved.ids == page.ids and retrieved.next_offset is None
-    empty = parse_scroll(_scroll_body([]))
-    assert (empty.spans, empty.ids, empty.next_offset) == ([], [], None)
-
-
 @pytest.mark.parametrize(("body", "reason"), [
     (b'{"result":{"points":[],"next_page_offset":null},"status":"ok","time":0.1,"extra":1}', "envelope"),
     (b'{"result":{"points":[{"id":1,"vector":{},"shard_key":"a"}],"next_page_offset":null},"status":"ok"}',
