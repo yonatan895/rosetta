@@ -121,6 +121,8 @@ def write_manifest(
     state: str = STATE_COMMITTED,
 ) -> str:
     """Upsert the manifest point; returns its digest. The state never enters the digest."""
+    from rosetta.ingest.qdrant_io import upsert_points
+
     manifest = build_manifest(settings, rules_v)
     digest = manifest_digest(settings, rules_v)
     try:
@@ -128,9 +130,10 @@ def write_manifest(
     except RuntimeError:
         dim = None
     dummy_dim = dim or 1
-    client.upsert(
+    upsert_points(
+        client,
         completions_collection,
-        points=[
+        [
             models.PointStruct(
                 id=manifest_point_id(completions_collection),
                 vector={
@@ -147,6 +150,7 @@ def write_manifest(
             )
         ],
         wait=True,
+        direct=settings.ingest_direct_writes,
     )
     return digest
 
@@ -338,11 +342,14 @@ def check_ingest_compatible(
 
 
 def rekey_manifest(
-    client: QdrantPoints, src_completions: str, dst_completions: str
+    client: QdrantPoints, src_completions: str, dst_completions: str, *, direct: bool = False
 ) -> bool:
     """Copy the source manifest point VERBATIM (model, vector, state) to dst's id; never
     recompute from settings, or a drifted run would pass its own preflight. False when the
-    source has no manifest or vector (`retrieve` omits vectors unless asked)."""
+    source has no manifest or vector (`retrieve` omits vectors unless asked). `direct`: the
+    direct-writes key (docs/ingest.md#direct-writes)."""
+    from rosetta.ingest.qdrant_io import upsert_points
+
     if not client.collection_exists(src_completions):
         return False
     points = client.retrieve(
@@ -359,9 +366,10 @@ def rekey_manifest(
     vector = getattr(points[0], "vector", None)
     if vector is None:
         return False
-    client.upsert(
+    upsert_points(
+        client,
         dst_completions,
-        points=[
+        [
             models.PointStruct(
                 id=manifest_point_id(dst_completions),
                 vector=vector,
@@ -375,6 +383,7 @@ def rekey_manifest(
             )
         ],
         wait=True,
+        direct=direct,
     )
     return True
 

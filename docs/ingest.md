@@ -1329,6 +1329,33 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   182 s. With the key on, the copy waits mostly on the server: its read seconds stay far above the
   client's measured cost of reading a page. Setting or
   unsetting it never starts a build.
+- <a id="direct-writes"></a>Direct writes (site key `INGEST_DIRECT_WRITES`, `true`/`false`,
+  default `false`; `qdrant_io.upsert_points`). Before every upsert, the pinned client
+  (`QdrantClient.upsert`) searches the points for documents or images to embed locally, walking
+  every value of every vector, which ingest never sends; then it hands the call to its REST remote.
+  Off, every write is `client.upsert`, as before. On, the ingest path's point writes call that
+  remote directly, with the arguments `client.upsert` passes it, so the request (method, path,
+  query, headers, body bytes), the wait flag, the acknowledgement and the errors raised are the
+  client's own, without the walk. Writes covered: the new documents' points (`upsert_chunks`),
+  the decoded staging copy in each branch, its control copy and the finishing step of an
+  [interrupted copy](#interrupted-copy) (the [passthrough](#copy-passthrough) writes its own
+  bytes and is unaffected), the per-document and carried completion markers, the publication
+  receipt, the manifest (written and re-keyed) and the source catalog. Not covered: the disposal
+  command's tombstone (a separate operator command, one point) and deletes (`client.delete` has
+  no such walk). **Fallback:** a client with no REST remote (local mode, a gRPC client) or, after
+  a client pin bump, a remote not where it was or whose upsert lacks those arguments, writes with
+  `client.upsert` after one `{"action": "direct_writes", "result": "client_upsert", "reason":
+  <client|pin>}` line per client; nothing raises in the middle of a publish. Byte equality
+  against `client.upsert` and the fallback are hermetic cases in `tests/test_qdrant_io.py`;
+  a pin bump that changes either request fails there. The `cloud_inference` client flag also
+  skips the walk, but it is a client-wide switch named for Qdrant Cloud inference, which this
+  product does not use, so it is not set. **What it saves** is client CPU: on synthetic
+  4096-dimension points with sparse vectors the walk cost about three times the write call's own
+  client CPU (about 0.9-1.1 ms against 0.23 ms per point, lab measurement). A run's wall time
+  gains only where the writing thread is its limit (the decoded staging copy); where Qdrant or the
+  embedder limits it (a full re-embed) the saving shows as CPU, not time, and a publish with the
+  [passthrough](#copy-passthrough) on writes few points through the client. Setting or unsetting
+  it never starts a build.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
   (same dim, dummy vectors, keyword indexes on
@@ -2579,12 +2606,12 @@ monotonic wall seconds rounded to the millisecond.
 | `identity` | Opens every document to resolve its id; collapses byte-identical copies and refuses colliding ids (publish; `plan` repeats the gate, its `identity_seconds`) | Documents opened | — |
 | `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
 | `dense_reuse` | Only a new `--reingest` build with `INGEST_DENSE_REUSE=reuse`: the eligibility check and the endpoint's sample check against live, before the copy (the sample's embedding requests are not in `dense_requests`) | Endpoint speed, sample size | `INGEST_DENSE_REUSE` |
-| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH` |
+| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH`, `INGEST_DIRECT_WRITES` |
 | `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; a resumed dense reuse build repeats its eligibility and sample check, or drops its markers when it stops reusing; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal, in the schema of that seal | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_DENSE_REUSE`; `INGEST_SEAL_SCHEMA` of the run that published live |
 | `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
 | `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |
-| `carry_markers` | A staging marker per carried document, then its older markers deleted, one document or a batch at a time | Carried documents × control writes | `INGEST_CARRY_BATCH` |
-| `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE` |
+| `carry_markers` | A staging marker per carried document, then its older markers deleted, one document or a batch at a time | Carried documents × control writes | `INGEST_CARRY_BATCH`, `INGEST_DIRECT_WRITES` |
+| `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE`, `INGEST_DIRECT_WRITES` |
 | `migration` | A new representation contract: proves every point belongs to a verified document, then commits | Points (payload, no vectors) | — |
 | `retire` | Applies approved removals | Points removed | `INGEST_RETIRE_DOCS` |
 | `gates` | Distribution and placement checks (cluster state, no point data) | Peers asked | — |

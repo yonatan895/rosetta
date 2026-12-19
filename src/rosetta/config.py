@@ -660,6 +660,9 @@ class Settings(BaseSettings):
     # The staging copy moves each page as the server's own JSON bytes, never decoding a point
     # (docs/ingest.md#copy-passthrough); false copies through the client's point objects.
     ingest_copy_passthrough: bool = False
+    # Point writes go to the client's REST remote, skipping the client's local-inference walk over
+    # every vector value (docs/ingest.md#direct-writes); false writes with client.upsert.
+    ingest_direct_writes: bool = False
     # Carried documents whose markers one request writes and sweeps (docs/ingest.md#carry-batch);
     # 1 writes and sweeps them one document at a time.
     ingest_carry_batch: int = Field(default=1, ge=1, le=256)

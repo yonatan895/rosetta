@@ -29,6 +29,7 @@ from rosetta.ingest.qdrant_io import (
     collection_vector_configs,
     scroll_all_points,
     stored_doc_revisions,
+    upsert_points,
 )
 from rosetta.ingest.representation import (
     REEMBED_FIELDS,
@@ -518,7 +519,8 @@ def write_completion(
         content_digest=content_digest,
         carried_from=carried_from,
     )
-    client.upsert(name, points=[completion_point(settings, record)], wait=True)
+    upsert_points(client, name, [completion_point(settings, record)], wait=True,
+                  direct=settings.ingest_direct_writes)
     return record
 
 
@@ -548,7 +550,7 @@ def write_carried_completions(
     revisions under the same doc_ids are left alone. The per-document form is
     `write_completion` then `delete_superseded_completions`; both leave the same points."""
     name = completion_collection_name(settings)
-    client.upsert(name, points=points, wait=True)
+    upsert_points(client, name, points, wait=True, direct=settings.ingest_direct_writes)
     keep: dict[tuple[object, object], str] = {}
     for point in points:
         payload = point.payload or {}

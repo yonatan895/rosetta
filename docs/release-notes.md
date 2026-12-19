@@ -1779,6 +1779,24 @@ re-run `airgap:deploy`. Setting or unsetting it never starts a build.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-18 Ingest writes can skip the client's local-inference search
+
+`INGEST_DIRECT_WRITES`, a new operational site tunable of the ingest Job, off by default.
+Before every write, the Qdrant client library searches each point for documents to embed
+locally, walking every value of every vector; ingest never writes such documents, and on
+4096-dimension points that search costs about three times the CPU of the write itself. With the
+key on, every point write of an ingest run (new documents, the decoded staging copy, completion
+markers, receipt, manifest, catalog) goes one layer down in the same client: the same request,
+acknowledgement and errors, without the search. A client it cannot do this through (local
+mode, gRPC, or a later client release whose internals moved) writes as before after one
+`{"action": "direct_writes", "result": "client_upsert", "reason": ...}` line. The saving is the Job's CPU (about three quarters of a point write's client CPU on
+4096-dimension points, lab measurement); wall time gains where that thread limits a run, mainly
+the decoded staging copy. Try it
+in a test namespace first ([ingest](ingest.md#direct-writes)); to back it out, remove the line
+and re-run `airgap:deploy`. Setting or unsetting it never starts a build.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-19 Retire INGEST_ALIAS_PUBLISH and CHAT_CONDENSE_ENABLED
 
 `INGEST_ALIAS_PUBLISH` and `CHAT_CONDENSE_ENABLED` are retired operator keys in `RETIRED_KEYS`:

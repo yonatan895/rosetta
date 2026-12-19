@@ -681,6 +681,15 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="one site publish with it on and the maintainer's default approval",
             review_by="2027-02-01"),
+    # Point writes without the client's local-inference walk (docs/ingest.md#direct-writes).
+    Tunable("INGEST_DIRECT_WRITES", "bool", False, ("ingest",), "operational",
+            "Every point write of an ingest run (new documents, the decoded staging copy and its "
+            "finishing step, completion markers, the receipt, the manifest and the catalog) sends "
+            "the request the Qdrant client's upsert sends, through the same client, without the "
+            "client's search of every vector value for documents to embed locally, which ingest "
+            "never writes; a client it cannot do this through writes as before, with one log line. "
+            "Stored points are the same; false writes through the client's upsert, as before "
+            "(docs/ingest.md#direct-writes)."),
     # Carried documents' markers per request (docs/ingest.md#carry-batch).
     Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
             "Carried documents whose completion markers an incremental publish writes in one "
