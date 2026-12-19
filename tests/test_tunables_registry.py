@@ -346,8 +346,8 @@ def test_a_switch_that_needs_another_is_refused_true_alone_everywhere(monkeypatc
 @pytest.mark.parametrize(("env", "message"), [
     ({"TOOL_RESEARCH_PLAN_EFFORT": "high"}, "TOOL_RESEARCH_PLAN_EFFORT must be one of LLM_REASONING_EFFORTS or lowest"),
     ({"TOOL_RESEARCH_PLAN_EFFORT": "medium", "LLM_EFFORT_TRANSPORT": "none"},
-     "TOOL_RESEARCH_PLAN_EFFORT other than lowest needs LLM_EFFORT_TRANSPORT top_level or chat_template: "
-     "with none no effort is sent"),
+     ("TOOL_RESEARCH_PLAN_EFFORT other than lowest needs LLM_EFFORT_TRANSPORT top_level or chat_template: "
+      "with none no effort is sent")),
 ], ids=["not-listed", "not-sent"])
 def test_a_planning_effort_the_pod_would_refuse_stops_validate_the_mapper_and_config_check(env, message, tmp_path):
     """The agent's start-up rule between TOOL_RESEARCH_PLAN_EFFORT and the effort keys, restated:
