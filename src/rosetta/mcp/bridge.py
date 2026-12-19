@@ -1710,6 +1710,8 @@ __all__ = [
     "JesUnavailable",
     "LogonBreaker",
     "LogonFailed",
+    "SessionCall",
+    "SessionCap",
     "SourceNotFound",
     "Timeout",
     "TlsError",
