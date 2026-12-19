@@ -1393,11 +1393,18 @@ cannot schedule on one node — proven).
   it before anything else. **A copy that cannot be completed** (a peer down, a peer that
   cannot fetch its own URL) is tried three times; then the run stops with
   `the server-side staging copy could not be completed; nothing was deleted: run the ingest again`
-  and deletes nothing. Once the cause is gone, run the ingest again. To give the build up
-  instead, first wait until every peer's log shows its last `snapshots/recover` request
-  answered (a call outlives the run that sent it), then delete the unfinished generation, its
-  `__completions` control collection when it exists, and the publish state file on
-  `ingest-work` together, and run again (the copy of that run goes through the points API). Do not go back to a release from before
+  and deletes nothing. Until the copy is completed or given up, every later publish of that
+  alias ends the same way, with the key on or removed: the mark is still on record, the
+  unfinished generation exists with empty shards, and the serving generation is untouched.
+  Once the cause is gone, run the ingest again. To give the build up instead, first wait
+  until every peer's log shows its last `snapshots/recover` request answered (a call outlives
+  the run that sent it), then delete the unfinished generation, its `__completions` control
+  collection when it exists, and the publish state file on `ingest-work` together, and run
+  again. That run follows the key: with it still on, it takes the server-side copy again. So
+  for a cause that does not go away (the one the run cannot read in advance: peers that
+  cannot fetch their own URL as `QDRANT_PEER_URLS` writes it) remove
+  `INGEST_COPY_SERVER_SIDE` and re-run `airgap:deploy` FIRST, then follow the procedure;
+  only then does that run's copy go through the points API. Do not go back to a release from before
   this key while a stopped copy is on record: that release does not know the mark
   ([ingest](ingest.md#server-side-copy)). To go back on the key, remove the line and re-run
   `airgap:deploy`; setting or unsetting it never starts a build.

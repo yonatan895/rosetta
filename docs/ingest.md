@@ -1347,7 +1347,9 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
     made of exactly the listed peers; the peer holds an Active replica of every staging
     shard, with no transfer running; each of its local shard point counts equals live's on
     that peer; and the id set read through that peer equals live's. The run then goes on as
-    after any copy (control copy, the carry guard with its seal, the gates).
+    after any copy (control copy, the carry guard with its seal, the gates). Each peer's
+    staging replica is a copy of that peer's own replica of live, so a difference between
+    live's replicas with equal ids is carried over, not evened out as by the points copy.
   - **Only the layout it was proven on.** Two or more endpoints in `QDRANT_PEER_URLS`, all
     plain `http://`; a healthy cluster of exactly those peers; every peer holding an Active
     replica of every shard of live (replication factor equal to the peer count); and a
@@ -1380,8 +1382,12 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
     unproven. Then the run logs `result: failed` with `reason` `recover`, `proof` or
     `layout` and fails with the fixed message
     `the server-side staging copy could not be completed; nothing was deleted: run the ingest again`.
-    The staging and the mark stay, and this path never deletes a collection; the next run,
-    with the key on or unset, repeats the copy. The recover client waits the longer of
+    The staging and the mark stay, and this path never deletes a collection (a rerun's
+    control-copy repair may delete and recreate the staging's `__completions` collection, as
+    without the key); the next run, with the key on or unset, repeats the copy. While the
+    cause lasts, every later publish of the alias therefore ends with the same message, the
+    key on or removed, the mark on record and the staging's shards empty, until the cause is
+    gone or the build is abandoned by hand (below). The recover client waits the longer of
     `QDRANT_INGEST_TIMEOUT_S` and one hour for one call.
   - **Lines and fields.** `{"action": "server_copy", "result": "copied", "peers", "shards",
     "calls", "resumed"}` on success; `call_failed` (peer, shard, error type) and
@@ -1389,7 +1395,11 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
     [stage timing](#stage-timing).
   - **Abandoning it by hand** is the [interrupted copy](#interrupted-copy) procedure: delete
     the unfinished generation, its `__completions` collection when there is one, and the
-    publish state file, together, then run again. With only the state file deleted the next
+    publish state file, together, then run again. That run follows the key: with it on, it
+    takes the server-side copy again. So for a cause that does not go away (peers that cannot
+    fetch their own URL as `QDRANT_PEER_URLS` writes it, the one condition the run cannot
+    read in advance) remove `INGEST_COPY_SERVER_SIDE` first, then delete; only then does
+    that run's copy go through the points API. With only the state file deleted the next
     run refuses (`staging ... exists from an unrecorded unfinished build`). A recover call
     outlives the run that sent it: before deleting by hand, wait until every peer's log shows
     its last `snapshots/recover` request answered, so that none can land in a generation
