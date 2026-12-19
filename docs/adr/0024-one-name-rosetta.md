@@ -1,9 +1,9 @@
 # ADR-0024: One name: Rosetta
 
-- **Status:** proposed. On 2026-12-12 the maintainer decided that the project is renamed to
-  Rosetta as far as it safely can be ("I want to have as much renamed to Rosetta as well"); the
-  repository was renamed the same day. The target names, the aliases and the kept list below
-  are as built in this change and are confirmed by him at its pull request.
+- **Status:** accepted (rename merged on `main`; confirmed by the maintainer 2026-12-19). On
+  2026-12-12 the maintainer decided that the project is renamed to Rosetta as far as it safely
+  can be ("I want to have as much renamed to Rosetta as well"); the repository was renamed the
+  same day. The target names, the aliases and the kept list below match what shipped.
 - **Context:** *Rosetta* was the site-facing name only (the Open WebUI model, the Route host
   example, the sign-on client, the user docs); code, chart, images and documents carried
   `mainframe_rag`, `mainframe-rag` and `qdrant-pdf-rag`. Some of those names are also

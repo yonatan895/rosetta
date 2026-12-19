@@ -47,6 +47,20 @@
   separate track with their own ADR, likely on a separate instance. This
   instance holds no tool, tool server or model connection.
 
+## Current Effective Contract
+
+*Summary as of 2026-12-19 (incorporating ADR-0008, ADR-0010, ADR-0012, ADR-0013, ADR-0017 and ADR-0018). The original decision, conditions and amendment trail remain below.*
+
+- **Accepted & active (default on per ADR-0008; single-replica `Recreate`, `restricted-v2`):**
+  - **Main front end, no UI fallback (ADR-0008, ADR-0018):** `OPENWEBUI_ENABLED=true` is default on and release-gated; the HTMX console (ADR-0004) is retired, so K1 rollback (`OPENWEBUI_ENABLED=false`) yields an API-only deployment.
+  - **Isolation & proxy allow-list (C1, V1, R1, R2, E1):** derived non-root arbitrary-UID slim image with `ENABLE_PERSISTENT_CONFIG=False`; no vector store, uploads, knowledge, memories or code execution; chat folders are on without sharing; pasted images are default-off and accepted inline in temporary chats only (2026-11-17); a pinned `nginx-unprivileged` sidecar enforces a decoded-URI allow-list blocking unenforced Open WebUI routes; egress NetworkPolicy admits only the agent, DNS and IdP (plus LiteLLM and team-tool gateways when Team tools are on, ADR-0010).
+  - **Docs Pipe, Functions & no background tasks (V2, V3, ADR-0010/12/13/17):** installer refuses any Function except the hash-checked docs Pipe (`mainframe_rag_docs.<depth>`, optional `.research`, optional tool-research entry) and, when `openwebui.ratings.enabled` is on, the hash-checked rating Action posting to `/v1/feedback`. The Pipe stays stateless and never declares `__oauth_token__` or `__request__`; `__user__` is used only for the non-authorizing HMAC `X-Zos-Audit-Tag` (`RAG_ZOS_AUDIT_TAG`, confirmed 2026-12-19) when z/OS or tool-research reads are on. Task-model and background LLM calls stay off for every model.
+  - **Team tools on the same instance (ADR-0010, ADR-0014, ADR-0015):** served via separate Team models over LiteLLM in native function-calling mode; the Docs model keeps no tool or tool server attached in Open WebUI.
+  - **Identity, storage, retention, licence & patching (R3, S1–S4, L1, P1):** OIDC with group/role claims and `offline_access`, short sessions, SQLite on RWO block PVC (never NFS), 30-day scheduled purge (chats, snapshots, stale folders, PVC backups), text-free logs/telemetry, unmodified branding (<= 100 users maintainer disposition), monthly pin re-qualification and 14-day High/Critical K1 switch-off trigger.
+- **Still unapproved / open acceptance items:**
+  - Multi-replica HA (Postgres + Redis) and any rebranded fork each require a new ADR.
+  - Acceptance battery still tracks a dedicated folder-system-prompt/knowledge check (V1) and live IdP refresh verification (R3).
+
 ## Conditions (each is a check; one failure blocks enablement)
 
 The trial and every pin import (P1) record evidence for each condition. A
@@ -117,7 +131,7 @@ Pipe is provisioned and the admin role is limited to the team.
   inspects its `pipe()` signature. A new parameter is a recorded decision.
   *(Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) D3(d).)* `__user__` is recorded for one more use: while the Pipe's z/OS
   audit switch is on (the chart turns it on exactly when dataset reads are on; keeping it
-  a separate switch is pending a maintainer decision), the
+  a separate switch was confirmed by the maintainer 2026-12-19), the
   Pipe sends a keyed HMAC of the user id as a non-authorizing audit header
   ([construction](../agent.md#openwebui-docs-pipe)); the id, name, email and
   tokens never leave it.
@@ -221,8 +235,8 @@ Pipe is provisioned and the admin role is limited to the team.
   refuses any other Route in front of its Service. The agent stays anonymous
   to Open WebUI users, which is safe because the docs corpus is read by
   everyone. *(Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) D3(d).)* While the Pipe's z/OS audit switch is on (the chart turns it
-  on exactly when dataset reads are on; keeping it a separate switch is pending a
-  maintainer decision), each call carries a
+  on exactly when dataset reads are on; keeping it a separate switch was confirmed by the
+  maintainer 2026-12-19), each call carries a
   pseudonymous audit tag (keyed HMAC of the Open WebUI user id); it authorizes
   nothing and is safe for z/OS reads only while ADR-0012 E3's premise holds. Residual, accepted by the maintainer 2026-11-16: v0.12.3 lets an
   admin grant the no-auth "anyone" read on a chat share link, or turn open

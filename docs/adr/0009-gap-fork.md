@@ -35,14 +35,13 @@
   "Air-gapped GitLab is a downstream fork". Accepting it changes no product
   default, identity or baseline. The enforcement and tooling it commits to
   are follow-up items (listed at the end); the section after the
-  Decision says which of them exist today. Amended by
-  [ADR-0016](0016-argo-cd-pinned-to-signed-release.md) (proposed): in a namespace deployed
-  through the platform's Argo CD (the pilot first), the apply is pinned to
-  the signed MANIFEST sha and checked after the sync (Decision, §1, §5 steps
-  5 to 7); each cluster's bastion moves to a tools namespace (§2, §8); and
-  `gap/config/` holds one directory per cluster and namespace, with its
-  `airgap.env` and Application manifests (§3, §9). Its Amendments table
-  scopes each row.
+  Decision says which of them exist today. Pointer to
+  [ADR-0016](0016-argo-cd-pinned-to-signed-release.md) (deferred; withdrawn
+  from the delivery path 2026-12-08 / 2026-12-12, confirmed 2026-12-19):
+  its proposed amendments (pinned Argo CD apply in Decision, §1, §5 steps
+  5 to 7; tools-namespace bastion in §2, §8; per-namespace manifests in
+  `gap/config/`, §3, §9) are not in effect; `airgap:deploy` stays the deploy
+  path.
 - **Context:**
   - Releases reach the gap as signed bundles, and practically nothing leaves
     it. A single shared history cannot exist, because commits made in the gap
@@ -71,6 +70,21 @@
   - A separate signed **dev kit** carries one pinned dev workspace image. The
     bastion, the dev pod and the runner jobs run it, each under its own
     identity. The kit is a prerequisite of the fresh install.
+
+## Current Effective Contract
+
+*Summary as of 2026-12-19 (incorporating F1–F11 progress and the 2026-12-08 delivery decisions). Detailed sections and historical records remain below.*
+
+- **Accepted & active (enforced in code/CI or site procedure):**
+  - **Downstream fork & release trust (§1, §3, F1–F3):** air-gapped GitLab is a downstream fork; upstream never tracks `gap/` or `.gitlab/` (enforced in GitHub CI). Outside dry-run (or `CI_REHEARSAL=1` + `AIRGAP_UNVERIFIED_CHECKOUT=1`), `validate`, `load`, `deploy`, `ingest` and `retire_legacy` refuse any checkout that is not a verified signed release with origin-bound trust anchors (`SNEAKERNET_TRUSTED_PUB` for `upstream`, `SNEAKERNET_GAP_TRUSTED_PUB` for `gap`).
+  - **Isolation & governance (§2, §6, F4, F9, F11):** production namespace holds the live release and bastion (no pod RBAC or Secret mounts; session-piped credentials live only in memory-only `/run/mfr-session/`); a separate CI namespace holds the GitLab runner manager, `gate`/`wip` job pods (`parallel: 4`, `interruptible`) and dev pod (separate `mfr-dev-litellm` and Developer-role `mfr-dev-gitlab` Secrets). `.gitlab/CODEOWNERS` is generated (`scripts/gap_codeowners.py`) with a second named approver on protected and signing-closure paths (`python3 -I`, no `.pyc`/module shadows). Agents VM pushes `agents/*` branches via broker only; agents never approve or merge.
+  - **Imports & extension surface (§4, §9, F7, F10):** `scripts/gap/import_release.sh` verifies, reverts ledgered `gap/patches.md` entries, merges upstream with `Upstream-Release:`, replays patches and proves upstream tree parity. The extension surface (`airgap.env` keys, chart values, tasks, flags, `gap/` paths, bundle layout) is snapshot-pinned (`scripts/extension_surface.py`); removals require a migration/refusal or accepted-ADR retirement plus a `- removed` release note.
+  - **Dev kit & gap releases (§5, §8, F5, F6):** one UBI/CPython 3.14 workspace image (`images/Containerfile.devkit`) built connected-side from a pinned RPM base and shipped as a signed loose-file kit (`mfr-devkit-<key>/`) with PowerShell anchor bootstrap. Gap releases (`scripts/gap/release.sh`, `image_layers.py`) reuse base layers and replace only `src/`/`scripts/` layers, signed outside the bastion (Vault or ephemeral signing pod) and rehearsed in a dedicated namespace before promotion.
+- **Approved delivery direction (2026-12-08; rolled out per implementing change):**
+  - Unified upstream/gap release path (signed commit on a named runtime image, shared agent/ingest app image, single statement file, bind-mounted wheels at build time, dev kit as a runtime image); upstream releases require rehearse-then-promote only when the runtime changes or a re-embed is needed. No hot-loaded prompts/rules, no release driver, no signed outbound evidence channel.
+- **Deferred / not adopted:**
+  - **ADR-0016 (Argo CD deploy):** deferred and withdrawn from the delivery path (2026-12-08 / 2026-12-12); `airgap:deploy` stays the deploy path.
+  - **Mechanical rehearsal-before-promotion check (§5 D9) & §5 D8 guard:** still deferred / unbuilt; tracked manually in release records.
 
 ## Enforced today and still promised
 
