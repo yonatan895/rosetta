@@ -10,7 +10,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Literal, get_args, get_origin
+from typing import Annotated, Any, Literal, get_args, get_origin
 from urllib.parse import urlsplit
 
 import httpx2
@@ -37,6 +37,19 @@ HASH_EMBED_DIM = 256
 # 4.5-5.0 s); the client expires them earlier so it never reuses a closed socket.
 QDRANT_SERVER_KEEPALIVE_S = 5.0
 QDRANT_CLIENT_KEEPALIVE_EXPIRY_S = 2.0
+
+
+# The agent's Qdrant client asks for uncompressed answers (agent/app.py); the ingest process's
+# clients do with INGEST_UNCOMPRESSED_READS (docs/ingest.md#uncompressed-reads).
+QDRANT_UNCOMPRESSED_HEADERS = {"Accept-Encoding": "identity"}
+
+
+def qdrant_ingest_headers(settings: Settings) -> dict[str, Any]:
+    """Keyword arguments for the ingest process's Qdrant clients: none with
+    INGEST_UNCOMPRESSED_READS off (the client as before, with its default Accept-Encoding, gzip),
+    else `headers` with the agent's header asking for identity-encoded answers, sent on every
+    request of that client."""
+    return {"headers": dict(QDRANT_UNCOMPRESSED_HEADERS)} if settings.ingest_uncompressed_reads else {}
 
 
 def qdrant_pool_limits(url: str) -> httpx2.Limits:
@@ -663,6 +676,9 @@ class Settings(BaseSettings):
     # Point writes go to the client's REST remote, skipping the client's local-inference walk over
     # every vector value (docs/ingest.md#direct-writes); false writes with client.upsert.
     ingest_direct_writes: bool = False
+    # The ingest process's own Qdrant clients ask for uncompressed answers, as the agent's does
+    # (docs/ingest.md#uncompressed-reads); false keeps the client's default gzip.
+    ingest_uncompressed_reads: bool = False
     # Carried documents whose markers one request writes and sweeps (docs/ingest.md#carry-batch);
     # 1 writes and sweeps them one document at a time.
     ingest_carry_batch: int = Field(default=1, ge=1, le=256)

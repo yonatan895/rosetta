@@ -690,6 +690,13 @@ TUNABLES: tuple[Tunable, ...] = (
             "never writes; a client it cannot do this through writes as before, with one log line. "
             "Stored points are the same; false writes through the client's upsert, as before "
             "(docs/ingest.md#direct-writes)."),
+    # Uncompressed Qdrant answers for the ingest process (docs/ingest.md#uncompressed-reads).
+    Tunable("INGEST_UNCOMPRESSED_READS", "bool", False, ("ingest",), "operational",
+            "The ingest process's Qdrant clients (its own and its copy and seal workers') ask "
+            "the server for uncompressed answers, as the agent's client does, so neither side "
+            "spends CPU on compression; the vector reads of the copy and the seal passes then "
+            "move about 2.3 times the bytes over the network. Content read is the same; false "
+            "keeps the client's default compressed answers (docs/ingest.md#uncompressed-reads)."),
     # Carried documents' markers per request (docs/ingest.md#carry-batch).
     Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
             "Carried documents whose completion markers an incremental publish writes in one "

@@ -67,7 +67,7 @@ def worker_client() -> QdrantPoints:
     if _client is None:
         from qdrant_client import QdrantClient
 
-        from rosetta.config import qdrant_pool_limits
+        from rosetta.config import qdrant_ingest_headers, qdrant_pool_limits
 
         if _settings is None:
             raise PageWorkerLost("page worker started without its settings")
@@ -77,6 +77,7 @@ def worker_client() -> QdrantPoints:
             timeout=_settings.qdrant_ingest_timeout_s,
             prefer_grpc=False,
             limits=qdrant_pool_limits(_settings.qdrant_url),
+            **qdrant_ingest_headers(_settings),
         )
     return _client
 

@@ -1797,6 +1797,21 @@ and re-run `airgap:deploy`. Setting or unsetting it never starts a build.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-18 Ingest can read Qdrant answers uncompressed
+
+`INGEST_UNCOMPRESSED_READS`, a new operational site tunable of the ingest Job, off by default.
+The ingest Job's Qdrant clients ask for gzip-compressed answers by default; for the full reads
+with vectors of an incremental publish (the staging copy, the carry guard's seal, the
+publication seal) that is compression on Qdrant and decompression in the Job for every point.
+With the key on, the Job's clients send the header the agent's client always
+sends (`Accept-Encoding: identity`): the same content, read with less CPU on both sides, for
+more bytes on the network: about 2.3 times for reads with vectors (55 kB against 24 kB per
+4096-dimension point, lab measurement). Seals and the passthrough copy are unchanged. Decide with the network between the Job and Qdrant in mind
+([deploy](deploy.md#uncompressed-reads)); to back it out, remove the line and re-run
+`airgap:deploy`. Setting or unsetting it never starts a build.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-19 Retire INGEST_ALIAS_PUBLISH and CHAT_CONDENSE_ENABLED
 
 `INGEST_ALIAS_PUBLISH` and `CHAT_CONDENSE_ENABLED` are retired operator keys in `RETIRED_KEYS`:

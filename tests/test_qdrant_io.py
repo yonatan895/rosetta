@@ -879,6 +879,25 @@ def test_a_client_it_cannot_write_directly_through_writes_as_before_and_says_why
     assert client.count("dst").count == 2 if case == "local-mode" else len(server.stores["dst"]) == 2
 
 
+@pytest.mark.parametrize("client_of", ["ingest", "page-worker"])
+def test_uncompressed_reads_ask_every_request_of_the_ingest_clients_for_identity(monkeypatch, client_of):
+    """With the key on, the ingest process's client and each page worker's client send the
+    agent's Accept-Encoding: identity on every request (the copy passthrough's reads included,
+    which are built from the same client)."""
+    from rosetta.ingest import page_workers, run_ingest
+
+    settings = _settings(qdrant_url="http://127.0.0.1:9", ingest_uncompressed_reads=True)
+    if client_of == "ingest":
+        monkeypatch.setattr(run_ingest, "_worker_qdrant", None)
+        client = run_ingest._get_qdrant(settings)
+    else:
+        monkeypatch.setattr(page_workers, "_client", None)
+        monkeypatch.setattr(page_workers, "_settings", settings)
+        client = page_workers.worker_client()
+    request = client.http.client._client.build_request("POST", "http://127.0.0.1:9/collections/c/points/scroll")
+    assert request.headers["accept-encoding"] == "identity"
+
+
 def _copy(server, monkeypatch, branch, **overrides):
     """Run the staging copy of src into dst on the emulated server through one branch."""
     from concurrent.futures import ThreadPoolExecutor

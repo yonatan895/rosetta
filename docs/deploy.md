@@ -1385,6 +1385,16 @@ cannot schedule on one node — proven).
   points are the same ([ingest](ingest.md#direct-writes)). Try it in a test namespace first; to
   go back, remove the line and re-run `airgap:deploy`; setting or unsetting it never starts a
   build.
+- <a id="uncompressed-reads"></a>Uncompressed reads (site tunable `INGEST_UNCOMPRESSED_READS`,
+  ingest Job, class operational, `true`/`false`, default `false`). On, the ingest Job's
+  Qdrant clients (its own and its copy and seal workers') ask Qdrant for uncompressed answers,
+  as the agent's client always does, so neither the Job nor Qdrant spends CPU on gzip.
+  **Network cost:** reads with vectors move about 2.3 times the bytes (about 55 kB per point
+  against 24 kB for 4096-dimension vectors, lab measurement), mostly in the staging copy and the
+  seal passes. Decide by the path between the ingest Job and Qdrant: on a
+  fast in-cluster network the CPU saving wins; where that path is slow or metered, leave it off
+  ([ingest](ingest.md#uncompressed-reads)). Content read is the same; setting or unsetting it
+  never starts a build.
 - <a id="carry-batch"></a>Carry batch (site tunable `INGEST_CARRY_BATCH`, ingest Job,
   class operational, integers 1–256, default 1). An incremental publish gives every
   document it carries from live its own marker in the new generation's control

@@ -43,7 +43,7 @@ from opentelemetry.trace import Status, StatusCode
 from qdrant_client import models
 from qdrant_client.http.exceptions import UnexpectedResponse
 
-from rosetta.config import Settings, load_settings, qdrant_pool_limits
+from rosetta.config import Settings, load_settings, qdrant_ingest_headers, qdrant_pool_limits
 from rosetta.ingest import dense_reuse, stage_timing
 from rosetta.ingest.bounds import require_document_within, require_embed_inputs_within
 from rosetta.ingest.build import (
@@ -948,6 +948,7 @@ def _get_qdrant(settings: Settings) -> QdrantPoints:
             api_key=settings.qdrant_api_key,
             timeout=settings.qdrant_ingest_timeout_s,
             limits=qdrant_pool_limits(settings.qdrant_url),
+            **qdrant_ingest_headers(settings),
         )
     return _worker_qdrant
 
