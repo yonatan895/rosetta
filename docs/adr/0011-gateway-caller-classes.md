@@ -1,7 +1,6 @@
 # ADR-0011: Two caller classes for the data gateways (the product as the user, improvement agents as a workload identity)
 
-- **Status:** decisions accepted by the maintainer on 2026-11-13 (in
-  session); record pending merge. This record
+- **Status:** accepted by the maintainer on 2026-11-13 (in session). This record
   **extends** [ADR-0010](0010-team-tools-on-open-webui.md) with the agent
   class. It binds TD6's single-audience and verification parts to
   agent-class entry points whenever their workload token is IdP-issued; the
@@ -209,7 +208,7 @@ agent entry points with distinct audiences and groups).
 | ADR-0003 | Unchanged in text. D1 adds a condition before the bridge is enabled for users ("Shared credentials"); ADR-0003's own reactivation gate still applies |
 | ADR-0006, "ClusterIP only … no Route and no extra auth layer" | Unchanged here, and the order stands: the telemetry gateway is not deployable until it is amended. The amendment must cover a reader other than the operator; the external exposure of the agents' entry point (the VM is outside the cluster), constrained by the AGENTS.md boundaries; and the trace backend's NetworkPolicy admitting the gateway as a new client |
 | ADR-0005, content only in the feedback store | Unchanged here. Exports on the agents VM, the full message and history, and the onward leg to the model gateway under the dev key need the improvement loop's ADR-0005 amendment (Open WebUI as a rating surface, the agents machine as an export consumer, full message and history as recorded content) |
-| ADR-0009 (accepted 2026-11-13, pending merge of its status change) | Unchanged. G3 relies on its §2 and G4 on its §1 and §6. The dev pod and CI job pods of its CI namespace get no gateway entry point under this ADR, so its §2 isolation proof is unchanged |
+| ADR-0009 (accepted 2026-11-13) | Unchanged. G3 relies on its §2 and G4 on its §1 and §6. The dev pod and CI job pods of its CI namespace get no gateway entry point under this ADR, so its §2 isolation proof is unchanged |
 | [agents-vm](../agents-vm.md) fence allow-list | Unchanged here; one host is added only with the telemetry gateway's record |
 
 ## Open points

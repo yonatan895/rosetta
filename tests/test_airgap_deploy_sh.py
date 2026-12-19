@@ -277,7 +277,7 @@ def test_model_budget_operator_precedence_reaches_rendered_pod(tree, source):
         "LLM_THINKING_RESERVE_TOKENS_COMPLEX": "2048",
         "LLM_REASONING_EFFORT_SIMPLE": "low", "LLM_REASONING_EFFORT_COMPLEX": "medium",
         "LLM_STREAM": "true",
-        "CHAT_CONDENSE_ENABLED": "true", "RERANK_ENABLED": "false",
+        "RERANK_ENABLED": "false",
     }
     alternate = {
         "LLM_MAX_MODEL_LEN": "8192", "LLM_RESERVED_OUTPUT_TOKENS": "1024",
@@ -285,7 +285,7 @@ def test_model_budget_operator_precedence_reaches_rendered_pod(tree, source):
         "LLM_THINKING_RESERVE_TOKENS_COMPLEX": "1000",
         "LLM_REASONING_EFFORT_SIMPLE": "medium", "LLM_REASONING_EFFORT_COMPLEX": "high",
         "LLM_STREAM": "false",
-        "CHAT_CONDENSE_ENABLED": "false", "RERANK_ENABLED": "true",
+        "RERANK_ENABLED": "true",
     }
     file_values = {
         "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns",

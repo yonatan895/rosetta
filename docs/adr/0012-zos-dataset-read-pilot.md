@@ -3,7 +3,7 @@
 - **Status:** accepted by the maintainer on 2026-12-09 (in session, relayed
   by the coordinating session: "1. Yes", answering "Accept ADR-0012 and build
   whole-library allowlist entries? I recommend yes"), with D2 and G1 amended
-  that day for whole-library entries; record pending merge. Baseline
+  that day for whole-library entries. Baseline
   decisions were accepted by the maintainer 2026-11-18 and all open points
   plus the stable-egress topology locked by the maintainer 2026-11-21 (each
   folded into its decision below and summarised under "Decided open
@@ -29,21 +29,21 @@
   source read the agent makes (D3(e)); the audit line and the feedback
   suppression generalise to every tool call (D3(d), D6). The deterministic
   read of D1 is unchanged for every other request and runs first in that
-  stage. *The build's reading, pending the maintainer's approval
-  (2026-12-08):* only while `dataset_read` is listed (ADR-0017 D4 (2)); with
+  stage. *The build's reading (2026-12-08; confirmed by the maintainer 2026-12-19):*
+  only while `dataset_read` is listed (ADR-0017 D4 (2)); with
   `manuals_search` alone no step 0 is made. *Accepted 2026-12-03:* that record's "Amendment:
   role-tiered capabilities" (T10) lets the bridge serve a capability
   tier while the ordinary read is off, under the tier's guards and secret
   instead of D3(b) and D3(e); the ordinary read and the ID's one scope in the
   site's security product are
-  unchanged. *The build's wording, pending the maintainer's approval
-  (2026-12-08), of ADR-0017 D4's entry rule, which he decided that day:* for
+  unchanged. *The build's wording (2026-12-08; confirmed by the maintainer
+  2026-12-19) of ADR-0017 D4's entry rule, which he decided that day:* for
   "the Pipe-held secret gates every source read the agent makes (D3(e))"
   read: that stage is entered with a Pipe-held secret of its own, in the
   same header pair, which also admits a dataset read made in the stage; the
   ordinary read keeps D3(e)'s secret (D3(e)).
-  *Amended by the maintainer's decision of 2026-12-10 (the build's wording,
-  pending the maintainer's approval):* D6's "Where content may live" binds
+  *Amended by the maintainer's decision of 2026-12-10 (the build's wording
+  confirmed by the maintainer 2026-12-19):* D6's "Where content may live" binds
   what product code writes; a person may carry a state-of-play
   draft to the site repository (the note under D6 states the strip key and its
   premise).
@@ -88,6 +88,19 @@
     retried; no content screening; no answer-path wiring or feedback
     suppression; no deployment; all four tools register unconditionally; the
     Docs path carries no pseudonymous audit attribution.
+
+## Current Effective Contract
+
+*Summary as of 2026-12-19 (incorporating the 2026-12-09 whole-library allowlist, 2026-12-10 state-of-play note, 2026-12-16 FTP name-form auto-discovery and ADR-0017/ADR-0018 amendments). Full decisions, guarantees and amendment trail remain below.*
+
+- **Accepted & available (off by default; `ZOS_READ_ENABLED=false`, gated by D8 reactivation):**
+  - **Operations & allowlists (D1, D2, D7):** `MCP_ENABLED_TOOLS` (`ZOS_READ_ENABLED_TOOLS`) defaults to `dataset_read` only; opt-in `job_status` and DD-scoped `jes_spool_read` (`JESMSGLG`/`JESYSMSG` only) require verified z/OS spool/submission guardrails; `uss_read` stays unapproved. Targets must match exact names in `ZOS_READ_DATASET_ALLOWLIST` or exact `DSN(MEMBER)` of a library in `ZOS_READ_LIBRARY_ALLOWLIST` (amended 2026-12-09); bare PDS reads are refused. Name-form auto-discovery (`ZOS_FTP_DATASET_FORM` / `ZOS_FTP_MEMBER_FORM=auto`, decided 2026-12-16) tries known quoted forms once per process until first match; unset/fixed stays one command.
+  - **Identity, role & caller guards (D3, E3):** one dedicated READ-only z/OS ID under named exception E3 (all Open WebUI sign-in and admin roles must be in `ZOS_READ_APPROVED_ROLES`); render/deploy refuse any agent Route (console Route retired by ADR-0018), disabled agent NetworkPolicy or extra `allowedNamespaces`, and suppress monitoring-namespace ingress while reads are on. Ordinary reads require `ZOS_READ_PIPE_SECRET` + non-authorizing HMAC `X-Zos-Audit-Tag` (`RAG_ZOS_AUDIT_TAG`, confirmed 2026-12-19); tool-research reads use ADR-0017's mode secret (confirmed 2026-12-19).
+  - **Bridge topology, transport & breaker (D4, D5, D9):** standalone `ClusterIP` Deployment (`app: rag-mcp-ftp`, `restricted-v2`), bearer auth + `app: rag-agent`-only ingress NetworkPolicy, explicit `ftp.set_pasv(True)`, one cluster-admin `EgressIP` bound in the site security product to the ID, pinned transport (`ftps` verified fail-closed or owner-accepted `plain`, no downgrade), and per-process 530 logon-failure breaker.
+  - **Content & feedback boundary (D6):** `TYPE A` text (`latin-1` default), trailing-blank strip, 256 KiB cap (head/tail windowing for job logs with open-key redaction), screened and delimited as `[z/OS observation]`. Product code never writes read content to logs, traces, Qdrant or feedback (`_record_feedback` suppressed and `Answer reference:` omitted on observation turns/histories; `STATE_OF_PLAY_ZOS_STRIP_ENABLED=false` by default, confirmed 2026-12-19).
+- **Still proposed (off by default; not yet accepted by the maintainer):**
+  - **Worker-node egress topology (proposed 2026-12-11):** worker-node addresses as a second topology beside `EgressIP` (`ZOS_BRIDGE_NODES` node affinity, empty by default).
+  - **Library member listing & dataset attributes (proposed 2026-12-12):** `member_list` fifth operation (off unless named in `ZOS_READ_ENABLED_TOOLS`) and `ZOS_READ_DATASET_ATTRIBUTES` (`MCP_DATASET_ATTRIBUTES`, default `false`).
 
 ## Decision
 
@@ -205,8 +218,7 @@
      `__oauth_token__`" intact. This amends ADR-0003's audit-record clause,
      ADR-0007 V2's Pipe parameter rule (`__user__`) and ADR-0007 R3.
      *(Built in the build's Pipe slice; the [Pipe contract](../agent.md#openwebui-docs-pipe)
-     owns the construction.)* Four choices of that slice are pending the maintainer's decision, not
-     decided here: (a) a separate Pipe switch, `RAG_ZOS_AUDIT_TAG`, rather
+     owns the construction.)* Four choices of that slice (confirmed by the maintainer 2026-12-19): (a) a separate Pipe switch, `RAG_ZOS_AUDIT_TAG`, rather
      than a tag derived from reads being on (the chart sets the switch
      exactly when reads are on; since (e) the agent reads only for a request
      that carries a tag, so no read is logged without one); (b) fail closed
@@ -240,8 +252,8 @@
        route and the manuals answer ignore it. Caller authentication for the
        agent as a whole and per-user identity stay out of scope (follow-up 1).
        *(Amended by [ADR-0017](0017-tool-directed-research.md) D4, whose
-       entry rule the maintainer decided 2026-12-08; this wording is the
-       build's, pending his approval: a dataset read made inside an admitted
+       entry rule the maintainer decided 2026-12-08; this build wording was
+       confirmed by the maintainer 2026-12-19: a dataset read made inside an admitted
        tool-research turn is admitted by that mode's own Pipe-held secret,
        sent in this header pair, and by this section's deployment guards (a)
        to (d); this secret is neither asked for nor accepted on such a
@@ -379,8 +391,8 @@
      session state under ADR-0007 S1 to S4 (30-day purge). Never Qdrant, logs,
      telemetry, traces or the feedback store.
      *Amendment (maintainer decision 2026-12-10, that a write-up may be made from a chat
-     that used a live z/OS read; the wording of this note and the strip key are the
-     build's, pending the maintainer's approval):* this rule binds what product
+     that used a live z/OS read; the wording of this note and the strip key were confirmed by
+     the maintainer 2026-12-19):* this rule binds what product
      code writes. A person may carry a state-of-play draft from a chat to the
      site repository, and a draft may hold text that an earlier answer quoted
      from a reading; product code writes read content to no repository, file or
@@ -507,7 +519,7 @@
 | Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
 |---|---|---|---|---|
 | G1. Only allowlisted exact targets (exact names, or exact members of listed libraries, and allowed JES prefixes/DDs) are read | The operator dataset allowlist, the library list (one named member of an exactly named library; amended 2026-12-09) and exact-name validation (no PDS-without-member `NLST`), plus for opt-in JES tools the jobname/owner prefix allowlist verified via `LIST` and `JESMSGLG`/`JESYSMSG` DD filter before `RETR` (D2) | The operator, through a deployed release; for a listed library, also whoever can add, rename or alias members in it on z/OS | Until an allowlist changes, or for a listed library until its member set changes | **Required of the build:** bypass tests (case, quotes, PDS-without-member, GDG, wildcard, `PAY*` prefix, `JESJCL`/`SYSPRINT`/`SYSOUT` DD rejection, and for the library list: a library that is a prefix of another name, a name one qualifier longer or shorter, a member of a dataset listed only by exact name, a library entry naming a member or a wildcard) against a fake FTP proving no forbidden command or `RETR` was sent |
-| G2. No sign-in holder or unapproved caller reads data they could not read themselves | The premise (D3), the approved-roles guard (`OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES`), render refusals (`AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false`, extra `allowedNamespaces`), the docs Pipe's read secret on every read (D3(e)) (*The build's wording, pending the maintainer's approval (2026-12-08):* on every ordinary read (D3(e)) and the mode's own on a read made in tool research (ADR-0017 D4)), bridge bearer auth + `app: rag-agent`-only ingress NetworkPolicy (D4), and the ID's scope in the site's security product + its binding to the `EgressIP` (D4) | The identity team (who holds a role); the operator (role lists, chart values, Secrets); cluster-admin (`EgressIP`); the site (security-product scope, address binding, team membership) | Until a role list, group, allowlist or binding changes. A person removed from the group keeps an open session up to its expiry (8 hours) and their API keys keep the old role until the account is demoted or deleted in Open WebUI ("Revocation window" in [deploy](../deploy.md#docs-front-end)) | **Required of the build:** render refusal tests for roles, `AGENT_ROUTE`, `AGENT_NETWORK_POLICY`, extra `allowedNamespaces`, and missing bridge auth/NetworkPolicy; bridge 401/403 tests without bearer token; the site premise and security-product binding record. Group membership in the IdP is not checked by this repository. **D3(e):** a request without the Pipe's secret and a tag is byte-identical to reads off on every Docs route (`tests/test_chat_api.py`), the gate's unit tests (`tests/test_mcp_agent.py`), the Pipe's header tests (`tests/test_openwebui_docs_pipe.py`), render and preflight refusals, and the Kind lane's bypass turns |
+| G2. No sign-in holder or unapproved caller reads data they could not read themselves | The premise (D3), the approved-roles guard (`OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES`), render refusals (`AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false`, extra `allowedNamespaces`), the docs Pipe's read secret on every read (D3(e)) (*The build's wording (2026-12-08; confirmed by the maintainer 2026-12-19):* on every ordinary read (D3(e)) and the mode's own on a read made in tool research (ADR-0017 D4)), bridge bearer auth + `app: rag-agent`-only ingress NetworkPolicy (D4), and the ID's scope in the site's security product + its binding to the `EgressIP` (D4) | The identity team (who holds a role); the operator (role lists, chart values, Secrets); cluster-admin (`EgressIP`); the site (security-product scope, address binding, team membership) | Until a role list, group, allowlist or binding changes. A person removed from the group keeps an open session up to its expiry (8 hours) and their API keys keep the old role until the account is demoted or deleted in Open WebUI ("Revocation window" in [deploy](../deploy.md#docs-front-end)) | **Required of the build:** render refusal tests for roles, `AGENT_ROUTE`, `AGENT_NETWORK_POLICY`, extra `allowedNamespaces`, and missing bridge auth/NetworkPolicy; bridge 401/403 tests without bearer token; the site premise and security-product binding record. Group membership in the IdP is not checked by this repository. **D3(e):** a request without the Pipe's secret and a tag is byte-identical to reads off on every Docs route (`tests/test_chat_api.py`), the gate's unit tests (`tests/test_mcp_agent.py`), the Pipe's header tests (`tests/test_openwebui_docs_pipe.py`), render and preflight refusals, and the Kind lane's bypass turns |
 | G3. Nothing is written or submitted | Site controls on the ID (D4: dataset READ-only, plus `STOR`/`PUT` under `FILETYPE=JES` hard-blocked by the security product and the FTP command exit before JES opt-in; RACF example: `JESJOBS`/`FTCHKCMD`); the bridge's pinned verbs and `MCP_ENABLED_TOOLS` default | The site security owner; bridge code and config, through a release | Standing | Pinned verb test (`tests/test_mcp_ftp_bridge.py`); `MCP_ENABLED_TOOLS` refusal tests; the site's security-product/`FTCHKCMD` verification record. The verb pin alone is not the control |
 | G4. Content stays out of logs, telemetry, Qdrant, feedback DB and agent-VM exports, as far as product code writes them (amended 2026-12-10, D6: a person may commit a draft that quotes an earlier answer) | D6: the bridge and agent log ids, HMAC audit tag, counts and codes only; `_record_feedback` in `src/mainframe_rag/agent/app.py` is suppressed and `Answer reference:` is omitted when the turn called `fetch_live` or any prior message in `messages` carries the fixed z/OS observation citation marker (Option 7A) | Product code, through a release | Standing | **Required of the build:** tests proving logs/telemetry carry no observation text, `_record_feedback` and `Answer reference:` are suppressed on both live-fetch turns and observation-history follow-ups (never reaching `rag-feedback` SQLite or `src/mainframe_rag/feedback/exchange.py`), while manual-only turns still record feedback normally when `FEEDBACK_ENABLED=true` |
 | G5. Bridge egress uses one stable IP and explicit passive mode | Cluster-admin `EgressIP` (`k8s.ovn.org/v1`) scoped via `podSelector` to `app: rag-mcp-ftp` only; `ftp.set_pasv(True)` in bridge `connect()`; bridge egress `NetworkPolicy` and site firewall restricted to DNS + LPAR IP on TCP 21 and `PASSIVEPORTRANGE`; the ID's binding to that address in the security product (D4) | Cluster-admin (`EgressIP`); namespace admin (Deployment label, `NetworkPolicy`); site network/security owners (firewall, address binding) | Standing, until `EgressIP`, label or firewall changes | **Required of the build:** unit test pinning `set_pasv(True)` in `mcp/bridge.py`; chart render test proving no `EgressIP` CR is emitted and egress `NetworkPolicy` targets `app: rag-mcp-ftp` on TCP 21 + `PASSIVEPORTRANGE` only; site test-LPAR verification of the address binding (RACF example: the Rosetta terminal alias) |

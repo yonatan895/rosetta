@@ -5,7 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from rosetta.config import CHAT_FOLLOWUP_MODES_CONFLICT, Settings
+from rosetta.config import Settings
 
 
 def test_reasoning_model_required():
@@ -60,16 +60,6 @@ def test_collection_policy_rejects_non_positive(monkeypatch):
     monkeypatch.delenv("QDRANT_REPLICATION_FACTOR")
     with pytest.raises(ValidationError):
         Settings(_env_file=None, qdrant_shard_number=0)
-
-
-def test_alias_publication_is_the_only_ingest_mode(monkeypatch):
-    """In-place ingest was retired: an explicit opt-out fails closed, never ignored."""
-    assert Settings(_env_file=None).ingest_alias_publish is True
-    monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
-    assert Settings(_env_file=None).ingest_alias_publish is True
-    monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "false")
-    with pytest.raises(ValueError, match="in-place ingest was retired"):
-        Settings(_env_file=None)
 
 
 def test_require_context_llm_fails_closed():
@@ -341,7 +331,6 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "dense_query_prefix": (
         "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
     ),
-    "acronym_expansion_enabled": False,
     "query_hebrew_prefix_variants_enabled": False,
     "query_hebrew_prefixes": "ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
     "query_hebrew_variant_max_terms": 1024,
@@ -351,7 +340,6 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "retrieve_name_phrase_timeout_ms": 2000,
     "ingest_text_phrase_index_enabled": False,
     "comparative_split_enabled": True,
-    "diagnostic_dualpath_enabled": False,
     "rrf_k": 60,
     "dense_hnsw_ef": 128,
     "dense_quant_rescore": True,
@@ -446,7 +434,6 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_tokenize_timeout_s": 5.0,
     "llm_token_count_source": "auto",
     "llm_stream": False,
-    "chat_condense_enabled": False,
     "chat_followup_anchor_enabled": True,
     "chat_max_body_chars": 131072,
     "chat_max_turns": 10,
@@ -513,8 +500,6 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_copy_passthrough": False,
     "ingest_carry_batch": 1,
     "ingest_swap_index_wait_s": 0,
-    "ingest_bulk_load": False,
-    "ingest_alias_publish": True,
     "dense_quantization": "scalar_int8",
     "ingest_dense_reuse": "fresh",
     "bm25_model": "Qdrant/bm25",
@@ -721,40 +706,11 @@ def test_two_cpu_quota_bounds_the_default_not_an_explicit_count(tmp_path, monkey
     assert resolve_workers(None, Settings(_env_file=None)) == 8
 
 
-@pytest.mark.parametrize("source", ["env", "kwargs"])
-def test_explicit_condensation_turns_the_anchor_default_off(monkeypatch, source):
-    """So a deployment that sets only CHAT_CONDENSE_ENABLED=true keeps starting; only an
-    explicit pair is refused."""
-    monkeypatch.delenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", raising=False)
-    if source == "env":
-        monkeypatch.setenv("CHAT_CONDENSE_ENABLED", "true")
-        settings = Settings(_env_file=None)
-    else:
-        monkeypatch.delenv("CHAT_CONDENSE_ENABLED", raising=False)
-        settings = Settings(_env_file=None, chat_condense_enabled=True)
-    assert (settings.chat_condense_enabled, settings.chat_followup_anchor_enabled) == (True, False)
-    # An explicit anchor=false beside condense is the same state, not a conflict.
-    monkeypatch.setenv("CHAT_CONDENSE_ENABLED", "true")
-    monkeypatch.setenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", "false")
-    settings = Settings(_env_file=None)
-    assert (settings.chat_condense_enabled, settings.chat_followup_anchor_enabled) == (True, False)
-    monkeypatch.setenv("CHAT_CONDENSE_ENABLED", "false")
-    monkeypatch.delenv("CHAT_FOLLOWUP_ANCHOR_ENABLED")
-    settings = Settings(_env_file=None)
-    assert (settings.chat_condense_enabled, settings.chat_followup_anchor_enabled) == (False, True)
-
-
-def test_explicit_condensation_from_an_env_file_turns_the_anchor_default_off(tmp_path, monkeypatch):
-    monkeypatch.delenv("CHAT_CONDENSE_ENABLED", raising=False)
-    monkeypatch.delenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", raising=False)
-    env = tmp_path / ".env"
-    env.write_text("CHAT_CONDENSE_ENABLED=true\n", encoding="utf-8")
-    settings = Settings(_env_file=env)
-    assert (settings.chat_condense_enabled, settings.chat_followup_anchor_enabled) == (True, False)
-    env.write_text("CHAT_CONDENSE_ENABLED=true\nCHAT_FOLLOWUP_ANCHOR_ENABLED=true\n", encoding="utf-8")
-    with pytest.raises(ValidationError) as exc:
-        Settings(_env_file=env)
-    assert CHAT_FOLLOWUP_MODES_CONFLICT in str(exc.value)
+@pytest.mark.parametrize(("raw", "expected"), [("false", False), ("0", False), ("true", True)])
+def test_followup_anchor_is_on_by_default_and_one_env_line_toggles_it(monkeypatch, raw, expected):
+    assert Settings(_env_file=None).chat_followup_anchor_enabled is True
+    monkeypatch.setenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", raw)
+    assert Settings(_env_file=None).chat_followup_anchor_enabled is expected
 
 
 @pytest.mark.parametrize(("raw", "expected"), [("false", False), ("0", False), ("true", True)])
@@ -769,19 +725,6 @@ def test_spl_mode_is_off_by_default_and_one_env_line_toggles_it(monkeypatch, raw
     assert Settings(_env_file=None).answer_spl_mode_enabled is False
     monkeypatch.setenv("ANSWER_SPL_MODE_ENABLED", raw)
     assert Settings(_env_file=None).answer_spl_mode_enabled is expected
-
-
-def test_condensation_and_anchoring_cannot_both_be_enabled(monkeypatch):
-    """The mapper and chart refuse the same pair before a pod starts."""
-    from pydantic import ValidationError
-
-    assert Settings(_env_file=None).chat_followup_anchor_enabled is True
-    assert Settings(_env_file=None, chat_followup_anchor_enabled=True).chat_condense_enabled is False
-    monkeypatch.setenv("CHAT_CONDENSE_ENABLED", "true")
-    monkeypatch.setenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", "true")
-    with pytest.raises(ValidationError) as exc:
-        Settings(_env_file=None)
-    assert CHAT_FOLLOWUP_MODES_CONFLICT in str(exc.value)
 
 
 def test_chat_images_are_off_by_default_and_one_env_line_turns_them_on(monkeypatch):

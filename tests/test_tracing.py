@@ -394,14 +394,14 @@ def test_generation_terminal_logs_join_specific_root(
 
 
 @pytest.mark.parametrize("path,stream", [("/v1/chat", False)])
-def test_condense_failure_terminal_log_joins_root(terminal_telemetry, monkeypatch, path, stream):
+def test_resolve_search_query_failure_terminal_log_joins_root(terminal_telemetry, monkeypatch, path, stream):
     client, exporter, reader, events = terminal_telemetry
 
-    async def fail_condense(*args, **kwargs):
-        raise RuntimeError("synthetic escaped condense failure")
+    async def fail_resolve(*args, **kwargs):
+        raise RuntimeError("synthetic escaped search-query failure")
 
-    # The chat routes reach condensation through answer_core.plan_search.
-    monkeypatch.setattr(answer_core_mod, "resolve_search_query", fail_condense)
+    # The chat routes resolve the search query through answer_core.plan_search.
+    monkeypatch.setattr(answer_core_mod, "resolve_search_query", fail_resolve)
     response = _post_terminal(client, path, stream)
     assert response.status_code == 502
     roots = [span for span in exporter.get_finished_spans() if span.kind == trace.SpanKind.SERVER]
@@ -1073,9 +1073,7 @@ def test_search_stage_tree_nl_with_rerank():
 def test_search_stage_tree_split_reports_paths_and_mode():
     """Emitted, not just allowed, on both twins: comparative NL splits 2 with flags on, 1 off."""
 
-    settings = Settings(
-        comparative_split_enabled=True, diagnostic_dualpath_enabled=True, _env_file=None
-    )
+    settings = Settings(comparative_split_enabled=True, _env_file=None)
     query = "Compare JES2 versus JES3 spool concepts for the job."
     (_hits, kind, _timings), exporter = _run_and_collect(
         search, _qdrant(),

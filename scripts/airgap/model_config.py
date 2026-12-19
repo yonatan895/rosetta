@@ -87,13 +87,8 @@ MODEL_ARGUMENT_ENV_KEYS = (EXTRA_BODY_KEY, EFFORT_TRANSPORT_KEY)
 # sides. Empty keeps the application default (auto).
 TOKEN_COUNT_SOURCE_KEY = "LLM_TOKEN_COUNT_SOURCE"
 TOKEN_COUNT_SOURCES = ("tokenize", "completion_usage", "auto", "estimate")
-# Antecedent-anchored follow-up retrieval: optional boolean, exclusive
-# with CHAT_CONDENSE_ENABLED. The refusal mirrors config.CHAT_FOLLOWUP_MODES_CONFLICT
-# (a test pins both sides).
+# Antecedent-anchored follow-up retrieval: optional boolean (default on).
 FOLLOWUP_ANCHOR_KEY = "CHAT_FOLLOWUP_ANCHOR_ENABLED"
-CHAT_FOLLOWUP_MODES_CONFLICT = (
-    "CHAT_CONDENSE_ENABLED and CHAT_FOLLOWUP_ANCHOR_ENABLED are mutually exclusive; enable at most one"
-)
 # Optional booleans; empty keeps the Settings default (coding mode, candidate
 # selection and neighbour expansion on; SPL mode, pasted images and research mode off).
 CODING_MODE_KEY = "ANSWER_CODING_MODE_ENABLED"
@@ -152,8 +147,8 @@ MODEL_CONFIG_KEYS = (
 # Operator booleans that fail closed on any non-boolean spelling. One parser
 # for preflight and the values mapper (map_values.strict_bool wraps it).
 OPERATOR_BOOL_KEYS = (
-    "CONTEXTUAL_EMBED_ENABLED", "INGEST_ALIAS_PUBLISH",
-    "INGEST_REINGEST", "INGEST_AUTHORIZE_FROM_CATALOG", "CHAT_CONDENSE_ENABLED", "LLM_STREAM", "AGENT_NETWORK_POLICY",
+    "CONTEXTUAL_EMBED_ENABLED",
+    "INGEST_REINGEST", "INGEST_AUTHORIZE_FROM_CATALOG", "LLM_STREAM", "AGENT_NETWORK_POLICY",
     "FEEDBACK_ENABLED", "OPENWEBUI_ENABLED", "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_CODING_MODE_ENABLED",
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
     "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED",
@@ -205,6 +200,16 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
         "8a5e606",
         "remove it; the operator console was removed and Open WebUI is the only front end",
     ),
+    (
+        "INGEST_ALIAS_PUBLISH",
+        "fe60a89",
+        "remove it; in-place ingest is retired and alias-published generations are always used",
+    ),
+    (
+        "CHAT_CONDENSE_ENABLED",
+        "fe60a89",
+        "remove it; follow-up anchoring (CHAT_FOLLOWUP_ANCHOR_ENABLED) replaced query condensation",
+    ),
 )
 
 
@@ -247,15 +252,6 @@ def require_no_retired_keys(values: Mapping[str, str]) -> None:
             "or empty/remove each key before any cluster change:\n" + "\n".join(lines)
         )
 
-
-def require_in_place_retired(raw: str) -> None:
-    """In-place ingest was retired: INGEST_ALIAS_PUBLISH may be unset
-    or true, and an explicit false fails closed instead of being ignored."""
-    if not parse_strict_bool("INGEST_ALIAS_PUBLISH", raw, True):
-        raise ValueError(
-            "in-place ingest was retired (#360): alias publication is the only "
-            "ingest mode; unset INGEST_ALIAS_PUBLISH"
-        )
 
 
 def network_policy(values: Mapping[str, str]) -> tuple[bool, list[str]]:
@@ -1662,16 +1658,6 @@ def validate_operator_booleans(values: Mapping[str, str]) -> None:
     require_no_retired_keys(values)
     for name in OPERATOR_BOOL_KEYS:
         parse_strict_bool(name, values.get(name, ""), False)
-    require_in_place_retired(values.get("INGEST_ALIAS_PUBLISH", ""))
-    require_one_follow_up_mode(values)
-
-
-def require_one_follow_up_mode(values: Mapping[str, str]) -> None:
-    """Condensation and anchoring are exclusive arms; the pod would
-    refuse the pair at startup, so preflight and the mapper refuse it first."""
-    if (parse_strict_bool("CHAT_CONDENSE_ENABLED", values.get("CHAT_CONDENSE_ENABLED", ""), False)
-            and parse_strict_bool(FOLLOWUP_ANCHOR_KEY, values.get(FOLLOWUP_ANCHOR_KEY, ""), False)):
-        raise ValueError(CHAT_FOLLOWUP_MODES_CONFLICT)
 
 
 def yaml_json_string(text: str) -> str:

@@ -57,7 +57,7 @@ class Client:
         event('judge', label)
         return SimpleNamespace(content=json.dumps({'label': label}))
 fastapi.testclient.TestClient = Client
-answer.HttpxLLMClient = chat.HttpxLLMClient = Client
+answer.HttpxLLMClient = Client
 qdrant_client.QdrantClient = Client
 embed.build_embedder = lambda settings: object()
 from rosetta.agent.serving import ServingGeneration
@@ -69,10 +69,6 @@ def measured_answer(client, entry, *args, **kwargs):
     return dict(entry, path='llm', verdict='pass', answer='Original evidence [1]',
                 citations=['[1] Original p. 1'], request_id=entry['id'], failures=[], warns=[])
 answers.run_query = answer_tier.run_query = measured_answer
-async def condense(client, messages, settings):
-    event('condense', messages[0].content)
-    return 'Original standalone question'
-chat.condense_query = condense
 def retrieve(*args, **kwargs):
     event('chat-search', args[3])
     return [SearchHit(chunk_id='row', doc_id='A', text='Original evidence', score=1,
@@ -142,7 +138,6 @@ def test_task_sampling_and_repeat_counts(sampling_workspace, operation, args, am
     report = json.loads((root / output / f"{name}-report.json").read_text())
     if operation == "chat":
         assert [row["session"] for row in report["rows"]] == [identity for identity in selected for _ in range(2)]
-        assert len([c for c in calls if c[0] == "condense"]) == count
         assert len([c for c in calls if c[0] == "chat-search"]) == count * 2
     else:
         iterations = repeats if operation.startswith("harness:l4") else 1

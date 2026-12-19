@@ -1,19 +1,19 @@
-"""Multi-turn session A/B for follow-up query condensation (ADR-0004 / M5).
+"""Multi-turn session A/B for follow-up retrieval anchoring.
 
-Arms `literal` (follow-up as-is) and `condensed` (rewritten by the live reasoning model)
-over the dev golden set, never the holdout, scored by `eval.retrieval.score_entry`.
+Arms `literal` (follow-up as-is) and `anchored` (follow-up interleaved by rank with
+the previous user message, as `CHAT_FOLLOWUP_ANCHOR_ENABLED` does) over the dev golden
+set, never the holdout, scored by `eval.retrieval.score_entry`.
 """
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import sys
 import time
+from itertools import zip_longest
 from pathlib import Path
 
-from rosetta.agent.answer import HttpxLLMClient, condense_query
 from rosetta.config import load_settings, qdrant_pool_limits
 from rosetta.eval.datasets import (
     DatasetError,
@@ -31,12 +31,13 @@ from rosetta.eval.follow_up import (  # noqa: F401 — one owner; re-exported
 from rosetta.eval.retrieval import SEARCH_LIMIT, score_entry, serving_generation
 from rosetta.manifest import write_run_manifest
 from rosetta.ports import ChatMessage
+from rosetta.retrieve.query import SearchHit
 from rosetta.retrieve.query import search as retrieve_search
 
 ASSISTANT_PLACEHOLDER = "The relevant manual section was retrieved for your question."
 
 ARM_LITERAL = "literal"
-ARM_CONDENSED = "condensed"
+ARM_ANCHORED = "anchored"
 
 
 def follow_up_query(entry: GoldenEntry) -> str:
@@ -45,7 +46,7 @@ def follow_up_query(entry: GoldenEntry) -> str:
 
 def session_messages(entry: GoldenEntry) -> list[ChatMessage]:
     """First turn with the identifiers, a canned assistant turn, then the
-    coreference follow-up — the shape condense_query is designed for."""
+    identifier-free follow-up that anchoring applies to."""
     return [
         ChatMessage(role="user", content=entry.query),
         ChatMessage(role="assistant", content=ASSISTANT_PLACEHOLDER),
@@ -54,8 +55,8 @@ def session_messages(entry: GoldenEntry) -> list[ChatMessage]:
 
 
 def arm_entry(entry: GoldenEntry, query: str) -> GoldenEntry:
-    """Score the follow-up against its opener's relevant docs, so condensation
-    wins only when the topic survives the rewrite."""
+    """Score the follow-up against its opener's relevant docs, so anchoring
+    wins when the antecedent brings back the topic."""
     return GoldenEntry(
         id=f"{entry.id or entry.query}::{query}",
         query=query,
@@ -67,11 +68,22 @@ def arm_entry(entry: GoldenEntry, query: str) -> GoldenEntry:
     )
 
 
+def _interleave_hits(literal_hits: list[SearchHit], anchor_hits: list[SearchHit], limit: int) -> list[SearchHit]:
+    """Interleave two ranked lists literal-first by rank, deduplicating by chunk_id."""
+    seen: set[str] = set()
+    hits: list[SearchHit] = []
+    for pair in zip_longest(literal_hits, anchor_hits):
+        for hit in pair:
+            if hit is not None and hit.chunk_id not in seen:
+                seen.add(hit.chunk_id)
+                hits.append(hit)
+    return hits[:limit]
+
+
 def summarize_arms(rows: list[dict]) -> dict:
-    """Pure aggregation: per-arm means plus the condensed-minus-literal
-    deltas and the condense-call latency (arm B only)."""
+    """Pure aggregation: per-arm means plus the anchored-minus-literal deltas."""
     summary: dict = {}
-    for arm in (ARM_LITERAL, ARM_CONDENSED):
+    for arm in (ARM_LITERAL, ARM_ANCHORED):
         arm_rows = [r for r in rows if r["arm"] == arm and "recall@1" in r]
         entry: dict = {"n": len(arm_rows)}
         for key in ("recall@1", "recall@3", "recall@5", "recall@8", "mrr"):
@@ -82,19 +94,11 @@ def summarize_arms(rows: list[dict]) -> dict:
             round(sorted(retrieval_ms)[len(retrieval_ms) // 2], 1) if retrieval_ms else None
         )
         summary[arm] = entry
-    condensed_rows = [
-        r for r in rows if r["arm"] == ARM_CONDENSED and r.get("condense_ms") is not None
-    ]
-    summary["condense_p50_ms"] = (
-        round(sorted(r["condense_ms"] for r in condensed_rows)[len(condensed_rows) // 2], 1)
-        if condensed_rows
-        else None
-    )
     for key in ("recall@1", "recall@5", "mrr"):
         lit = summary[ARM_LITERAL].get(key)
-        con = summary[ARM_CONDENSED].get(key)
+        anc = summary[ARM_ANCHORED].get(key)
         summary[f"delta_{key}"] = (
-            round(con - lit, 3) if lit is not None and con is not None else None
+            round(anc - lit, 3) if lit is not None and anc is not None else None
         )
     return summary
 
@@ -113,7 +117,6 @@ def evaluate_sessions(entries: list[GoldenEntry], settings) -> dict:
     )
     embedder = build_embedder(settings)
     reranker = build_reranker(settings)
-    llm = HttpxLLMClient(settings)
     # Same verdict as the retrieval eval and the agent's serving gate: a
     # servable generation is measured through its validated physical name.
     generation = serving_generation(client, settings)
@@ -130,36 +133,22 @@ def evaluate_sessions(entries: list[GoldenEntry], settings) -> dict:
     failures = 0
     for entry in entries:
         messages = session_messages(entry)
+        opener = messages[0].content
         follow_up = messages[-1].content
-        literal_row = _retrieve_arm(
+        literal_row, literal_hits = _retrieve_arm(
             client, embedder, reranker, settings, collection, entry, follow_up, ARM_LITERAL
         )
         rows.append(literal_row)
-
-        condense_ms = None
-        try:
-            started = time.perf_counter()
-            condensed_query = asyncio.run(condense_query(llm, messages, settings))
-            condense_ms = int((time.perf_counter() - started) * 1000)
-            condensed_query = condensed_query or follow_up
-        except Exception as exc:  # noqa: BLE001 — a condense failure is a row failure, not an aborted run
+        if "error" in literal_row:
             failures += 1
-            rows.append(
-                {
-                    "arm": ARM_CONDENSED,
-                    "session": entry.id,
-                    "follow_up": follow_up,
-                    "error": str(exc)[:200],
-                }
-            )
-            continue
-        condensed_row = _retrieve_arm(
-            client, embedder, reranker, settings, collection, entry, condensed_query, ARM_CONDENSED
-        )
-        condensed_row["condense_ms"] = condense_ms
-        rows.append(condensed_row)
 
-    llm.close()
+        anchored_row = _retrieve_anchored_arm(
+            client, embedder, reranker, settings, collection, entry, follow_up, opener, literal_hits
+        )
+        rows.append(anchored_row)
+        if "error" in anchored_row:
+            failures += 1
+
     client.close()
     return {
         "rows": rows,
@@ -168,7 +157,6 @@ def evaluate_sessions(entries: list[GoldenEntry], settings) -> dict:
         "settings": {
             "collection": settings.qdrant_collection,
             "embed_mode": settings.embed_mode,
-            "llm_model": settings.llm_model_reasoning,
         },
         "representation": {
             "servable": generation.servable,
@@ -181,7 +169,7 @@ def evaluate_sessions(entries: list[GoldenEntry], settings) -> dict:
 
 def _retrieve_arm(
     client, embedder, reranker, settings, collection: str, entry: GoldenEntry, query: str, arm: str
-) -> dict:
+) -> tuple[dict, list[SearchHit] | None]:
     started = time.perf_counter()
     try:
         hits, kind, timings = retrieve_search(
@@ -194,17 +182,62 @@ def _retrieve_arm(
             reranker=reranker,
         )
     except Exception as exc:  # noqa: BLE001 — one bad query is a row failure
-        return {
-            "arm": arm,
-            "session": entry.id,
-            "follow_up": query,
-            "retrieval_ms": int((time.perf_counter() - started) * 1000),
-            "error": str(exc)[:200],
-        }
+        return (
+            {
+                "arm": arm,
+                "session": entry.id,
+                "follow_up": query,
+                "retrieval_ms": int((time.perf_counter() - started) * 1000),
+                "error": str(exc)[:200],
+            },
+            None,
+        )
     row = score_entry(hits, arm_entry(entry, query))
     row["arm"] = arm
     row["session"] = entry.id
     row["follow_up"] = query
+    row["kind"] = kind
+    row["retrieval_ms"] = int((time.perf_counter() - started) * 1000)
+    row["timings"] = timings
+    return row, hits
+
+
+def _retrieve_anchored_arm(
+    client,
+    embedder,
+    reranker,
+    settings,
+    collection: str,
+    entry: GoldenEntry,
+    follow_up: str,
+    opener: str,
+    literal_hits: list[SearchHit] | None,
+) -> dict:
+    started = time.perf_counter()
+    try:
+        anchor_hits, kind, timings = retrieve_search(
+            client,
+            embedder,
+            collection,
+            opener,
+            limit=SEARCH_LIMIT,
+            settings=settings,
+            reranker=reranker,
+        )
+    except Exception as exc:  # noqa: BLE001 — one bad query is a row failure
+        return {
+            "arm": ARM_ANCHORED,
+            "session": entry.id,
+            "follow_up": follow_up,
+            "retrieval_ms": int((time.perf_counter() - started) * 1000),
+            "error": str(exc)[:200],
+        }
+    fused = _interleave_hits(literal_hits or [], anchor_hits, SEARCH_LIMIT)
+    row = score_entry(fused, arm_entry(entry, f"{opener}\n{follow_up}"))
+    row["arm"] = ARM_ANCHORED
+    row["session"] = entry.id
+    row["follow_up"] = follow_up
+    row["anchor"] = opener
     row["kind"] = kind
     row["retrieval_ms"] = int((time.perf_counter() - started) * 1000)
     row["timings"] = timings
@@ -222,15 +255,15 @@ def select_entries(golden: list[GoldenEntry], limit: int) -> list[GoldenEntry]:
 def summary_markdown(report: dict) -> str:
     summary = report["summary"]
     lines = [
-        "# Multi-turn condensation A/B (CHAT_CONDENSE_ENABLED)",
+        "# Multi-turn follow-up anchoring A/B (CHAT_FOLLOWUP_ANCHOR_ENABLED)",
         "",
-        f"- collection: `{report['settings']['collection']}` | embed: `{report['settings']['embed_mode']}` | llm: `{report['settings']['llm_model']}`",
-        f"- queries/direction: literal n={summary[ARM_LITERAL]['n']}, condensed n={summary[ARM_CONDENSED]['n']}, failures={report['failures']}",
+        f"- collection: `{report['settings']['collection']}` | embed: `{report['settings']['embed_mode']}`",
+        f"- queries/direction: literal n={summary[ARM_LITERAL]['n']}, anchored n={summary[ARM_ANCHORED]['n']}, failures={report['failures']}",
         "",
         "| arm | recall@1 | recall@3 | recall@5 | recall@8 | MRR | retrieval p50 ms |",
         "|---|---|---|---|---|---|---|",
     ]
-    for arm in (ARM_LITERAL, ARM_CONDENSED):
+    for arm in (ARM_LITERAL, ARM_ANCHORED):
         entry = summary[arm]
         lines.append(
             f"| {arm} | {entry['recall@1']} | {entry['recall@3']} | {entry['recall@5']} | "
@@ -238,10 +271,7 @@ def summary_markdown(report: dict) -> str:
         )
     lines += [
         "",
-        f"- condense call p50: {summary['condense_p50_ms']} ms (one extra LLM call per follow-up)",
-        f"- delta condensed-literal: recall@1 {summary['delta_recall@1']}, recall@5 {summary['delta_recall@5']}, MRR {summary['delta_mrr']}",
-        "",
-        "Enabling the flag is a separate, dedicated decision (AGENTS.md default-flip rule).",
+        f"- delta anchored-literal: recall@1 {summary['delta_recall@1']}, recall@5 {summary['delta_recall@5']}, MRR {summary['delta_mrr']}",
         "",
     ]
     return "\n".join(lines)

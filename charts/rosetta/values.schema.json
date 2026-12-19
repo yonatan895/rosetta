@@ -112,14 +112,9 @@
         "reasoning": {
           "type": "object",
           "additionalProperties": false,
-          "not": {
-            "required": ["condenseEnabled", "followupAnchorEnabled"],
-            "properties": { "condenseEnabled": { "const": true }, "followupAnchorEnabled": { "const": true } }
-          },
           "properties": {
             "baseUrl": { "type": "string" },
             "model": { "type": "string" },
-            "condenseEnabled": { "type": "boolean" },
             "chatMaxTurns": { "type": "integer", "minimum": 1, "maximum": 200 },
             "chatMaxPriorTurnChars": { "type": "integer", "minimum": 200, "maximum": 200000 },
             "answerHitLimit": { "type": "integer", "minimum": 1, "maximum": 100 },

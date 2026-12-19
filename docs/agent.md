@@ -241,40 +241,29 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   and the SSE finish chunk. Prior turns: the last `chat_max_turns` (10)
   non-system messages, each cut to `chat_max_prior_turn_chars` (4000;
   ` ... [history truncated]`); pasted `Retrieved manual excerpts:` tails are
-  pruned from prior assistant turns. Follow-up turns condense only when
-  `CHAT_CONDENSE_ENABLED=true` (default off): one low-effort reasoning call
-  rewrites the latest turn into a standalone search query (last 4 non-system
-  turns, each cut at `chat_max_prior_turn_chars`), bypasses the LLM entirely
-  when the turn already carries a message/member identifier or abend code, and
-  falls back to the raw latest text on any failure and on an empty rewrite or
-  one whose effective (acronym-expanded) text exceeds `retrieval_query_limit`.
-  The condensed query drives retrieval and the retrieval-derived
-  prompt decisions (complexity, the resolved-code note, identifier anchoring in
-  packing, the no-hits wording); the question the model reads stays the user's
-  own words, and with condensation off or bypassed the prompt is unchanged.
-  `CHAT_FOLLOWUP_ANCHOR_ENABLED` (default on) instead searches an
+  pruned from prior assistant turns.
+  `CHAT_FOLLOWUP_ANCHOR_ENABLED` (default on) searches an
   identifier-free follow-up twice concurrently, as written and as the previous user
-  message's retrieval query, with no model call. The two ranked lists
+  message's retrieval query, with no model call (model-based condensation via
+  `CHAT_CONDENSE_ENABLED` is retired). The two ranked lists
   interleave literal-first, a chunk found by both keeps its first place, and
   the result is cut to one retrieval's hit count (8); the query kind is the literal leg's, the leg timings add, and
   either leg failing is the one retrieval failure: whichever leg's failure
   completes first surfaces, a still-in-flight sibling leg is cancelled (its
   would-be error never lands), and the client sees that one fixed retrieval
   error code either way. It is skipped on the first
-  turn, when the active message names an identifier or abend code (the
-  condensation bypass), when either message screens as a trap, or when both
+  turn, when the active message names an identifier or abend code,
+  when either message screens as a trap, or when both
   search the same text. The retrieval-derived prompt decisions read both
-  searched texts (antecedent first), as they read a condensed query:
+  searched texts (antecedent first):
   complexity (system-prompt extension, effort, budgets), the resolved-code
   note (it may name an antecedent code, e.g. `SAFB = AFB`), identifier
   anchoring in packing, and the no-hits wording (it may name an antecedent
   identifier). The question stays the literal follow-up; the antecedent's
   manuals are fresh evidence, prior turns stay context.
-  Condensation and anchoring are exclusive: Settings refuses both true at
-  startup with a fixed message, and the mapper, preflight and chart schema
-  refuse the pair first. A follow-up's chat root span carries
-  `rag.followup_mode` = `literal` | `condensed` | `anchored` (never text). The condensation A/B and its default-flip
-  decision live in `docs/eval.md` (`sh scripts/tools/run-task.sh eval:chat`).
+  A follow-up's chat root span carries
+  `rag.followup_mode` = `literal` | `anchored` (never text). Follow-up retrieval
+  A/B lives in `docs/eval.md` (`sh scripts/tools/run-task.sh eval:chat`).
 - No UI routes: the agent serves no front end, and `/ui` and every path under
   it answer the stable `404 not_found` envelope like any unknown path. Open
   WebUI is the only front end ([ADR-0018](adr/0018-retire-operator-console.md));
@@ -617,7 +606,7 @@ strict stream-end rule above is the upstream reasoning wire and the
   serving gate and, on a turn without images, the embed-input bound of
   every search text the turn
   knows without a model call (a follow-up's anchor, and each text as the
-  search embeds it, acronym-expanded and split by path:
+  search embeds it, split by path:
   `app._require_embed_legs`, the embedder's own check and its `422`), and
   before the first retrieval, a follow-up's
   condensation call, an image read, a research-mode stage and a
@@ -625,7 +614,7 @@ strict stream-end rule above is the upstream reasoning wire and the
   agent decides alone is refused before the headers. The hash embedder
   (dev and CI only) makes no bound check of its own, so in hash mode a
   streaming turn with one of those texts over the bound (a follow-up's
-  anchor, an acronym-expanded message) is refused while the
+  anchor) is refused while the
   buffered request is served; with the remote embedder both refuse alike.
   Everything
   after them runs inside the stream (owner: `app._chat_stream`), which
@@ -1585,8 +1574,7 @@ readers:
 | `prompt_max_context_chars` / `_complex` | 32000 / 32000 (1000..2000000 each) | `build_messages` by complexity (no-tokenizer fallback) |
 | `prompt_max_chunk_chars` / `prompt_max_chunk_chars_complex` | 4000 (500..10000) / 4000 (300..5000) | per-type packing caps |
 | `query_max_chars` / `splunk_context_max_chars` | 2000 (200..20000) / 4000 (500..200000; truncate+suffix) | `/v1/search` query and `product`/`version` length guard (422); on answer and chat the longest message searched as written ([long messages](#long-messages)) / prompt packing |
-| `chat_condense_enabled` | `false` | follow-up condensation gate (`resolve_search_query`) |
-| `chat_followup_anchor_enabled` | `true` | antecedent-anchored follow-up retrieval (`plan_search`); operator input `CHAT_FOLLOWUP_ANCHOR_ENABLED`, exclusive with condensation: an explicit `CHAT_CONDENSE_ENABLED=true` turns the default off, and both set true explicitly is refused (Settings, preflight, mapper, chart schema) |
+| `chat_followup_anchor_enabled` | `true` | antecedent-anchored follow-up retrieval (`plan_search`); operator input `CHAT_FOLLOWUP_ANCHOR_ENABLED` (`CHAT_CONDENSE_ENABLED` is retired) |
 | `chat_max_body_chars` | 131072 (422, message states the limit) | request-size guard for `/v1/answer` and `/v1/chat` (abuse protection; shared `chat_body_chars` helper); the Pipe valve `MAX_BODY_CHARS` must match |
 | `chat_max_turns` / `chat_max_prior_turn_chars` | 10 (1..200) / 4000 (200..200000) | chat history packing caps; operator inputs `CHAT_MAX_TURNS` / `CHAT_MAX_PRIOR_TURN_CHARS` (unset renders no variable) |
 | `answer_hit_limit` | 16 (1..100) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*` and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 40). Operator input `ANSWER_HIT_LIMIT` (unset renders no variable). The pool (40 per leg, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)` (with neighbour expansion, research mode or tool-directed research on, the hits offered when more), so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-excerpts)) |
@@ -1646,7 +1634,7 @@ readers:
 | `rerank_enabled` / `rerank_model` / `rerank_base_url` / `rerank_api_key` / `rerank_endpoint_order` / `rerank_fusion_alpha` / `rerank_candidates` / `rerank_batch_size` / `rerank_timeout_s` | false / `BAAI/bge-reranker-v2-m3` / gateway URL (unset when no gateway; the reranker then calls the embed URL) / unset (keyless) / `score_first` (see install §4.5 `probe_gateway.py`: `rerank_first` only when the score leg is unavailable) / 1.0 / 50 / 32 / 5.0 | rerank dispatch → retrieve (see `retrieval.md` §6) |
 | `rrf_k` / `rrf_weight_*` / `rrf_sparse_boost_syntax` / `rrf_sparse_boost_table` / `retrieve_max_chunks_per_page|doc` | 60 / 1.0,1.0 – 1.0,3.0 / 1.0 / 1.0 / 1, 3 | retrieve fusion + diversification |
 | `dense_hnsw_ef` / `dense_quant_rescore` / `dense_quant_oversampling` | 128 / `true` / 2.0 (env sets values only; `None`, which omits the field for the server default, is reachable in code, not through env) | dense-leg `SearchParams` on every dense query (`retrieval.md` §2; measured in `records/2026-10-22-search-params.md`) |
-| `acronym_expansion_enabled` / `comparative_split_enabled` / `diagnostic_dualpath_enabled` | `false` / `true` / `false` | rewrite + multipath (see `retrieval.md` §§3b,7) |
+| `comparative_split_enabled` | `true` | comparative multi-path split (see `retrieval.md` §3b) |
 | `query_hebrew_prefix_variants_enabled` / `query_hebrew_prefixes` / `query_hebrew_variant_max_terms` | `false` / the 20 measured prefixes / 1024 (1-4096) | Hebrew prefix variants on the sparse query (`retrieval.md` §7b); the prefix list is also read by the Hebrew comparison and complexity words. Agent only; measured site tunables `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED`, `QUERY_HEBREW_PREFIXES`, `QUERY_HEBREW_VARIANT_MAX_TERMS` |
 | `query_hebrew_markers_enabled` / `query_hebrew_trap_screen_enabled` | `false` / `false` | Hebrew comparison words in the split (`retrieval.md` §3b), Hebrew complexity words ([complexity](#query-complexity)) and the English-decline line for a Hebrew question (decline recognition); Hebrew trap shapes in the injection screen (`retrieval.md` §5, read from the settings each screen caller holds). Agent only; measured site tunables `QUERY_HEBREW_MARKERS_ENABLED`, `QUERY_HEBREW_TRAP_SCREEN_ENABLED` |
 | `name_sweep_enabled` / `name_sweep_max_chunks` / `name_sweep_max_pages` / `name_sweep_timeout_s` | `false` / 2000 (1-5000) / 16 (1-200) / 10.0 (1-120 as a site key) | `POST /v1/where-used` and its ceilings (`retrieval.md` §7d). Agent only; operational site tunables `NAME_SWEEP_ENABLED`, `NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_MAX_PAGES`, `NAME_SWEEP_TIMEOUT_S` |
@@ -1654,7 +1642,7 @@ readers:
 | `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9) |
 | `ingest_hold_before_switch` | `false` | publication stops before the alias switch once the new generation is built, sealed and verified; the same run without it resumes that build, embeds nothing, verifies again and switches ([two-step re-embed](install_and_ops.md#upgrade-across-a-rules-change)). Ingest Job only; site tunable `INGEST_HOLD_BEFORE_SWITCH` |
 | `ingest_text_md_enabled` / `ingest_text_txt_enabled` / `ingest_max_text_bytes` / `ingest_max_text_line_chars` | `true` / `false` / 8388608 (1024-67108864) / 16384 (256-1000000) | text documents beside PDFs: which suffixes ingest walks, and the per-document refusals that have no unbounded value (`docs/ingest.md` §§1, 2, 9). Ingest Job only; site tunables `INGEST_TEXT_MD_ENABLED`, `INGEST_TEXT_TXT_ENABLED`, `INGEST_MAX_TEXT_BYTES`, `INGEST_MAX_TEXT_LINE_CHARS` |
-| ingest-only (`ingest_workers` = CPU-1, counting the cgroup quota and affinity, `batch_size` 128, `ingest_upsert_streams` 4, `ingest_copy_request_bytes` 24 MiB, `ingest_bulk_load` false, `bm25_model`, `bm25_cache_dir` unset, `contextual_*` incl. `context_llm_timeout_s` 30.0 / `context_max_chars` 500 / `context_cache_path` unset) | — | ingest; see `docs/ingest.md` §§6–9 |
+| ingest-only (`ingest_workers` = CPU-1, counting the cgroup quota and affinity, `batch_size` 128, `ingest_upsert_streams` 4, `ingest_copy_request_bytes` 24 MiB, `bm25_model`, `bm25_cache_dir` unset, `contextual_*` incl. `context_llm_timeout_s` 30.0 / `context_max_chars` 500 / `context_cache_path` unset) | — | ingest; see `docs/ingest.md` §§6–9 |
 | `ingest_dense_reuse` | `fresh` (or `report`, `reuse`) | ingest: whether a `--reingest` build across a rules change reports what taking live's stored dense vectors would save (`report`, storing nothing different) or takes them for chunks whose dense input is unchanged (`reuse`, under the conditions of [ADR-0023](adr/0023-dense-reuse-across-rules-change.md)); operator key `INGEST_DENSE_REUSE`, an operational [site tunable](deploy.md#site-tunables) of the ingest Job; see [dense reuse](ingest.md#dense-reuse) |
 | `ingest_seal_readers` / `ingest_copy_streams` / `ingest_swap_index_wait_s` | 1 (1-16) / 1 (1-16) / 0 (0-7200) | ingest: worker processes that read a content seal's pages and copy the staging data's pages (1: in the ingest process, as before; seals, receipts and the id-set check unchanged), and the seconds the alias switch may wait for the new data collection to report green (0: no wait); operator keys `INGEST_SEAL_READERS`, `INGEST_COPY_STREAMS`, `INGEST_SWAP_INDEX_WAIT_S`, operational [site tunables](deploy.md#site-tunables) of the ingest Job; see [page workers](ingest.md#page-workers) and [index wait](ingest.md#swap-index-wait) |
 | `ingest_seal_schema` | 1 (1-2) | ingest: the schema a NEW content seal is written in (1: every vector as JSON text, as before; 2: the same content with vectors as framed 32-bit values, never rounded); a stored seal is always checked in its own schema; operator key `INGEST_SEAL_SCHEMA`, an operational [site tunable](deploy.md#site-tunables) of the ingest Job; see [seal schema](ingest.md#seal-schema) |
@@ -1829,8 +1817,7 @@ app configures logging stay plain text (for the agent, the two before its
 lifespan), as does Python `warnings` output.
 
 Spans mirror the log contract (one request = one trace: a
-`v1.search`/`v1.answer`/`v1.chat` root → (`chat.condense` before
-retrieval on an eligible chat follow-up) → retrieve
+`v1.search`/`v1.answer`/`v1.chat` root → retrieve
 embed/prefetch/RRF/rerank/diversify → (`answer.select` when
 [candidate selection](#candidate-selection) calls the model, or
 `answer.research_round` per round when [research mode](#research-mode) runs on
@@ -1889,7 +1876,7 @@ bound, so concurrent turns never share one.
   POST that recovers it are two entries, the first with outcome `fallback`. A stream is timed to
   its last frame; `ttft_ms` is its first token, apart.
 - Model `kind`: `answer`, `tool_planning`, `research_planning`, `candidate_selection`,
-  `condense`, `image_read`, `state_of_play`, `prompt_count` (a remote `/tokenize` or a
+  `image_read`, `state_of_play`, `prompt_count` (a remote `/tokenize` or a
   one-token usage count), else `other`. The call site names the kind; `cap` and `effort` are
   what the model adapter forwarded (each null when none was sent). A model entry has
   `type`, `kind`, `attempt`, `stream`, `cap`, `effort` and `outcome`; a reply adds `finish`, a
@@ -2969,7 +2956,6 @@ tokenizer share; a later named profile can carry its own instance.
 | Tokenizer | Plan locally (bounding dense excerpts against `llm_max_model_len` via `conservative_tokens`), verify whole messages per trim round with the generation's template arguments, from the source `LLM_TOKEN_COUNT_SOURCE` selects ([token count sources](#token-count-sources)); proportional multi-excerpt overshoot trimming converges in O(1) rounds. No per-chunk RPCs; gateway may lack `/tokenize` (the generation then gets the full cap only when the prompt's byte upper bound plus that cap fits, otherwise no cap). Three downgrade outcomes, plus over-window 400 trimming on `CompletionUsageTokenizer`. An endpoint that is not served or gives no usable count (404/405/501, a 200 without a usable count) warns once and pins the estimator until restart. A transient failure (transport error, timeout, 408/429/5xx other than 501) warns and uses the estimator for `TOKENIZE_RETRY_AFTER_S` (60 s). On `CompletionUsageTokenizer`, an HTTP 400 whose error code/message classifies as over-window raises `PromptWindowExceededError` (fixed message, never upstream body text) without opening any cooldown so `_build_prompt` trims/drops trailing excerpts (or raises `422 prompt_budget_exceeded` if untrimmable) and subsequent ordinary requests stay verified. Any other refusal (401/403, non-window 400, any other 4xx, an unexpected 3xx) warns once naming the status and uses the estimator for the long `TOKENIZE_REFUSED_RETRY_AFTER_S` (600 s) window, never pinning: one unusual payload or a rotated key must not disable remote counting for the life of the process. In either window the first count after it expires is the one probe, and a probe success (or over-window 400) clears the window. `budget_verified` reads the counting thread's own last count, so a probe on another thread never confirms an estimated prompt |
 | Embed/context/health pools | Bounded Settings connect-only retries, no generic POST replay policy |
 | Rerank | Configured score/rerank endpoint order plus alternate endpoint fallback; exhaustion fails closed; a batch rejected on both legs with HTTP 4xx (not 5xx/transport/shape) is re-scored once with passages cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000), and a failing retry fails closed; [retrieval](retrieval.md) owns dispatch |
-| Condensation | Optional reasoning call; failure returns the raw latest query, not a fabricated condensed result |
 | Candidate selection | Optional reasoning call, one attempt; failure, timeout, an empty reply or one naming no supplied candidate packs the pinned hits and then the retrieval order, cut to `answer_hit_limit`, never a fabricated selection ([candidate selection](#candidate-selection)) |
 | Research planning | Optional reasoning call per round (`research_max_rounds <= 6`, `research_max_searches <= 7`), lowest offered effort, one attempt (one more for a reply cut by the length limit with `LLM_LENGTH_RETRY_ENABLED` on, [length recovery](#length-recovery)), bounded by `research_stage_budget_s` and `request_deadline_s`; transport error, timeout, stage-budget expiry, malformed reply or screened-out query ends the loop and answers with held evidence, never a fabricated query; failed follow-up search remains `upstream_error` (HTTP 502 buffered, the error frame of a stream; [research mode](#research-mode)) |
 | Identifier lookups | No model call. One filtered Qdrant read per identifier (a BM25 query, then one vector-less read when it returns nothing), one attempt, no retry, at most `identifier_lookups_concurrency` at a time; at `identifier_lookups_budget_s` the lookups still running are cancelled. A cancelled or failed lookup is counted as not checked and the turn answers from the hits held (200); no error text is kept, and only a failed ordinary retrieval is `upstream_error` ([long messages](#long-messages)) |
@@ -3073,12 +3059,12 @@ defaults are unchanged. `GATEWAY_TOKENIZE=off` renders the launcher without the
 passthrough, the platform-gateway shape for the estimator-only lane;
 `GATEWAY_SHAPE=site` also omits it and drops the argument allow-list.
 
-The Helm operator input `CHAT_CONDENSE_ENABLED` maps to
-`models.reasoning.condenseEnabled`; both default to false. `CHAT_MAX_TURNS`,
+`CHAT_MAX_TURNS`,
 `CHAT_MAX_PRIOR_TURN_CHARS` and `CHAT_FOLLOWUP_ANCHOR_ENABLED` map to
 `models.reasoning.chatMaxTurns`, `chatMaxPriorTurnChars` and
 `followupAnchorEnabled` and render only when set, so an unset value
 keeps the application default (anchoring on, 4000 characters);
+`CHAT_CONDENSE_ENABLED` and `models.reasoning.condenseEnabled` are retired;
 `ANSWER_HIT_LIMIT` and `RETRIEVE_MAX_CHUNKS_PER_DOC` map to `answerHitLimit` and
 `retrieveMaxChunksPerDoc` the same way, and `ANSWER_SELECT_ENABLED`,
 `ANSWER_EXPAND_ENABLED`, `CHAT_IMAGE_MAX_BYTES`, `CHAT_IMAGE_MAX_COUNT` and

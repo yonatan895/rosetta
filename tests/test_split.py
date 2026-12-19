@@ -3,15 +3,15 @@
 import pytest
 
 from rosetta.retrieve.hebrew import DEFAULT_PREFIXES
-from rosetta.retrieve.split import split_query, strip_identifiers
+from rosetta.retrieve.split import split_query
 
 
 def _split(query: str) -> tuple[list[str], str]:
-    return split_query(query, comparative_enabled=True, diagnostic_enabled=True)
+    return split_query(query, comparative_enabled=True)
 
 
 def _single(query: str) -> tuple[list[str], str]:
-    return split_query(query, comparative_enabled=False, diagnostic_enabled=False)
+    return split_query(query, comparative_enabled=False)
 
 
 _SPLIT_CASES = {
@@ -90,7 +90,7 @@ def test_out_of_scope_comparatives_never_split():
         "Compare IEA500I versus IEA501I message text.",
         "Compare SA22-7592-05 versus SA23-1379-02 initialization chapters.",
     ):
-        paths, mode = split_query(query, comparative_enabled=True, diagnostic_enabled=False)
+        paths, mode = split_query(query, comparative_enabled=True)
         assert mode == "single", query
         assert paths == [query]
 
@@ -123,33 +123,6 @@ def test_member_only_comparatives_split():
         "MPFLSTxx settings for message flooding.",
         "MSGFLDxx settings for message flooding.",
     ]
-
-
-def test_diagnostic_dual_path_keeps_original_plus_stripped():
-    query = "IRA100E reports a CSA shortage. What diagnostic steps and recovery actions apply?"
-    paths, mode = _split(query)
-    assert mode == "diagnostic"
-    assert paths[0] == query
-    assert "IRA100E" not in paths[1]
-    assert "shortage" in paths[1] and "recovery" in paths[1]
-
-
-def test_diagnostic_stays_single_without_a_distinct_cause_leg():
-    # Nothing to strip: an identical second leg doubles cost for zero signal.
-    assert _split("The clock is drifting between LPARs — where do I set the time zone offset?")[1] == "single"
-    # "IEA500I failed" strips to "failed" (< 20 chars): noise, not a path.
-    assert _split("IEA500I failed")[1] == "single"
-
-
-def test_strip_identifiers_removes_all_families_including_folded_members():
-    stripped = strip_identifiers("IRA100E in SA22-7592-05 on IEASYSxx reports a shortage.")
-    for identifier in ("IRA100E", "SA22-7592-05", "IEASYSxx"):
-        assert identifier not in stripped
-    assert "shortage" in stripped
-    # A lowercase-typed member strips at the span it folds to.
-    stripped = strip_identifiers("ieasysxx reports a CSA shortage, what recovery applies?")
-    assert "ieasysxx" not in stripped
-    assert "shortage" in stripped and "recovery" in stripped
 
 
 @pytest.mark.parametrize(
@@ -192,7 +165,7 @@ def test_empty_and_whitespace_stay_single():
 # Hebrew comparison words (QUERY_HEBREW_MARKERS_ENABLED, docs/retrieval.md section 3b): one case
 # per marker form; the legs hold the same entities as the English rules give.
 def _split_he(query: str, prefixes: tuple[str, ...] = DEFAULT_PREFIXES) -> tuple[list[str], str]:
-    return split_query(query, comparative_enabled=True, diagnostic_enabled=False, hebrew_prefixes=prefixes)
+    return split_query(query, comparative_enabled=True, hebrew_prefixes=prefixes)
 
 
 _HEBREW_SPLIT_CASES = {

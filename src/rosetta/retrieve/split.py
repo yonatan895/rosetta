@@ -1,13 +1,13 @@
-"""Deterministic multi-path query splitting (issue #214).
+"""Deterministic comparative query splitting.
 
-Single home for comparative / diagnostic decomposition (one rule per concept).
+Single home for comparative decomposition (one rule per concept).
 No LLM, no network, no model to vendor. Splitting never alters filters,
 identifiers, or the returned query_kind on the operator's original query —
 sub-queries feed the embed + prefetch legs only.
 
 Firing rules (in order, first match wins):
 
-- ``trap`` (screen) → single path, always. Expansion must never alter the
+- ``trap`` (screen) → single path, always. Splitting must never alter the
   text the screen and refusal path reason about.
 - Comparative text-split → two paths. Blocked only by exact anchors
   (doc numbers / message ids): those queries stay on the exact-code path.
@@ -17,21 +17,16 @@ Firing rules (in order, first match wins):
   comparison intent: ``versus`` / ``vs`` / ``difference(s) between`` (+
   paired ``and``) / ``compare``-family with two entity-shaped sides /
   narrow ``X or Y`` / narrow ``X and Y`` (both sides single entity-shaped
-  tokens plus a compare word — bare ``or``/``and`` in diagnostics must not
+  tokens plus a compare word — bare ``or``/``and`` in diagnostic prose must not
   shred the query). Slash pairs (``A/B``) deliberately do NOT split: the
   slash is ambiguous (``DSALIMIT/EDSALIMIT: which values`` means joint
   "both", not "versus") and measured negative on holdout. First marker
   only: three-entity queries still cap at two retrievals. Sub-queries are
   built by *removal* (original minus the marker minus the other entity),
   so shared context is verbatim, never reconstructed.
-- Diagnostic dual-path → two paths: symptom leg (original query,
-  identifier weights + filter) + cause leg (identifiers stripped, NL
-  weights, product/version-only filter). Identifier queries only, gated
-  on diagnostic-signal words, excluding pure factoids
-  (``what does X mean``). If the stripped leg is too short, single path.
 
 ``split_query`` returns ``(paths, mode)`` with ``mode`` in
-``{"single", "comparative", "diagnostic"}`` for the bounded trace attrs.
+``{"single", "comparative"}`` for the bounded trace attrs.
 """
 
 from __future__ import annotations
@@ -41,8 +36,7 @@ import unicodedata
 from itertools import pairwise
 from typing import TYPE_CHECKING
 
-from rosetta.regexes import DOCNO_RE, MEMBER_RE, MSG_RE
-from rosetta.retrieve.filters import MEMBER_QUERY_RE, parse_query
+from rosetta.retrieve.filters import parse_query
 from rosetta.retrieve.hebrew import (
     COMPARE_WORDS,
     DIFFERENCE_WORDS,
@@ -69,31 +63,15 @@ _COMPARE_RE = re.compile(r"\bcompar(?:e|es|ed|ing|ison)\b", re.IGNORECASE)
 _BETWEEN_AND_RE = re.compile(r"\bbetween\b(.+?)\band\b", re.IGNORECASE | re.DOTALL)
 
 # An entity-shaped token is decided by _is_entity_token (majority
-# uppercase/digits); slash forms (SMP/E, TCP/IP) are single entities
-# handled by rewrite.py — split.py never slash-splits (see docstring).
+# uppercase/digits); slash forms (SMP/E, TCP/IP) are single entities —
+# split.py never slash-splits (see docstring).
 # "word number" entities (level 1, TYPE 2): adjacent pair, number bare.
 _WORD_NUM_RE = re.compile(r"^([A-Za-z]+)\s+(\d+)$")
 
-# Diagnostic signal stems (whole-word): failure/recovery vocabulary that
-# marks an identifier query as diagnostic rather than factoid.
-_DIAGNOSTIC_SIGNAL_RE = re.compile(
-    r"\b(abend|capacity|cascad\w*|caus\w*|contention|diagnos\w*|drift\w*|dump\w*|"
-    r"error\w*|exhaust\w*|fail\w*|loop\w*|outage\w*|overflow\w*|pend\w*|"
-    r"recover\w*|shortage\w*|spill\w*|stuck)\b",
-    re.IGNORECASE,
-)
-# Pure factoids stay single-path even with an accidental signal word.
-_FACTOID_RE = re.compile(
-    r"^\s*what\s+(does\b.*\bmeans?\b|is\b[^?]*|are\b[^?]*)\s*\??\s*$",
-    re.IGNORECASE | re.DOTALL,
-)
-
-# Leg floors: a sub-query shorter than this is noise, not a path.
+# Leg floor: a sub-query shorter than this is noise, not a path.
 # Single letters (``A``/``B`` test shapes) never qualify; short entity
 # codes (``MXT``) do — entity detection already rejected junk.
 _MIN_PATH_CHARS = 3
-_MIN_STRIPPED_CHARS = 20
-_MIN_STRIPPED_WORDS = 3
 
 
 def _strip_token(token: str) -> str:
@@ -575,47 +553,14 @@ def _hebrew_marker_split(query: str, prefixes: tuple[str, ...]) -> list[str] | N
     return None
 
 
-def _identifier_spans(query: str) -> list[tuple[int, int]]:
-    spans: list[tuple[int, int]] = []
-    for rx in (DOCNO_RE, MSG_RE, MEMBER_RE):
-        for m in rx.finditer(query):
-            spans.append((m.start(), m.end()))
-    # Also catch lowercase-typed codes: parse_query unions the uppercased
-    # copy, so match those spans too (word-char class is case-stable).
-    # Members likewise via the query-side pattern: a lowercase-typed
-    # member (issue #133) strips at the same span its folded form
-    # filters on.
-    for rx in (DOCNO_RE, MSG_RE):
-        for m in rx.finditer(query.upper()):
-            spans.append((m.start(), m.end()))
-    for m in MEMBER_QUERY_RE.finditer(query):
-        spans.append((m.start(), m.end()))
-    return sorted(spans)
-
-
-def strip_identifiers(query: str) -> str:
-    """Original query minus identifier token spans, whitespace-collapsed."""
-    spans = _identifier_spans(query)
-    if not spans:
-        return " ".join(query.split())
-    out: list[str] = []
-    pos = 0
-    for s, e in spans:
-        out.append(query[pos:s])
-        pos = max(pos, e)
-    out.append(query[pos:])
-    return " ".join(" ".join(out).split())
-
-
 def split_query(
     query: str,
     *,
     comparative_enabled: bool,
-    diagnostic_enabled: bool,
     hebrew_prefixes: tuple[str, ...] = (),
     settings: Settings | None = None,
 ) -> tuple[list[str], str]:
-    """Decompose into 1–2 retrieval paths. Gated entirely by flags +
+    """Decompose into 1–2 retrieval paths. Gated entirely by the comparative flag +
     query shape; trap and bypass rules live here so both twins inherit
     them from one call (one rule per concept). `hebrew_prefixes` (empty
     unless QUERY_HEBREW_MARKERS_ENABLED) lets a question with no English
@@ -627,24 +572,14 @@ def split_query(
         return ([query], "single")
     identifiers = parse_query(query)
     # Exact anchors (doc numbers, message ids) keep the single exact-code
-    # path: the cross-encoder/rerank lesson (#117) applies — splitting an
-    # exact-code comparison shreds the anchor. Member mentions alone do
-    # not block: they are filter context shared verbatim by both legs
-    # (filters always come from the original query), not the anchor.
+    # path: splitting an exact-code comparison shreds the anchor. Member
+    # mentions alone do not block: they are filter context shared verbatim
+    # by both legs (filters always come from the original query), not the
+    # anchor.
     if comparative_enabled and not (identifiers.doc_ids or identifiers.message_ids):
         subs = _comparative_paths(query)
         if not subs and hebrew_prefixes and has_hebrew(query):
             subs = _hebrew_comparative_paths(query, hebrew_prefixes)
         if subs:
             return (subs, "comparative")
-    if (
-        diagnostic_enabled
-        and identifiers.has_identifiers
-        and _DIAGNOSTIC_SIGNAL_RE.search(query)
-        and not _FACTOID_RE.match(query)
-    ):
-        stripped = strip_identifiers(query)
-        words = stripped.split()
-        if len(stripped) >= _MIN_STRIPPED_CHARS and len(words) >= _MIN_STRIPPED_WORDS:
-            return ([query, stripped], "diagnostic")
     return ([query], "single")

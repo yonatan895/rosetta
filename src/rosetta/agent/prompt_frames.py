@@ -48,8 +48,7 @@ no delimiter can be joined across them.
 
 Covered: retrieved excerpts, site-source reads, image transcriptions and the caller's Splunk
 context (text the user did not type), every text the planning prompts and the selection prompt
-show (searched texts included, as an image turn's holds the image reads and a condensed
-follow-up's is a model rewrite), and every message the state of play frames. Not covered: the
+show (searched texts included, as an image turn's holds the image reads), and every message the state of play frames. Not covered: the
 user's own typed question in the answer prompt (the user is the principal)."""
 
 from __future__ import annotations

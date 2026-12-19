@@ -45,7 +45,7 @@ bind_module_tracer(__name__, "tracer", "rosetta.agent")
 # The model calls a turn makes, named by the call site (`model_kind`); a call no site named is
 # `other`, so it is still recorded and a test can find the site.
 MODEL_KINDS: Final = frozenset({
-    "answer", "tool_planning", "research_planning", "candidate_selection", "condense",
+    "answer", "tool_planning", "research_planning", "candidate_selection",
     "image_read", "state_of_play", "prompt_count", "other",
 })
 # The tool and retrieval calls: the first retrieval, a model-written or research search of the
