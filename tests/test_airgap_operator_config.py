@@ -576,15 +576,19 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
     ("ANSWER_SELECT_ENABLED", {"exit_evidence": "", "review_by": ""},
      ("exit_evidence (the evidence that ends the key); "
       "review_by (YYYY-MM-DD: the first release cut from that date reviews it)")),
+    ("TRACE_TIMEOUT", {"lifecycle": "derived"}, None),
 ])
 def test_operator_keys_check_refuses_an_entry_without_its_birth_fields(monkeypatch, name, change, lacks):
     """--check names the entry, its file and exactly the fields it lacks: a class for every key,
-    and for a rollout or compat key the evidence that ends it and a review date."""
+    and for a rollout or compat key the evidence that ends it and a review date. No key is born
+    derived: only the derived keys that exist keep that class."""
     from scripts.airgap import operator_keys
 
     entries = tuple(dataclasses.replace(e, **change) if e.name == name else e for e in operator_keys.OPERATOR_KEYS)
     monkeypatch.setattr(operator_keys, "OPERATOR_KEYS", entries)
-    assert operator_keys.check_sync(REPO) == [f"scripts/airgap/operator_keys.py: {name} lacks {lacks}"]
+    want = (f"{name} lacks {lacks}" if lacks else
+            f"{name} is derived, and no key is born derived: derive the value from its source key instead of adding a key")
+    assert operator_keys.check_sync(REPO) == [f"scripts/airgap/operator_keys.py: {want}"]
 
 
 def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):

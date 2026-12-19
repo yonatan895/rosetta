@@ -5063,7 +5063,8 @@ ceilings), `rollout` (a behaviour shipped off or on until evidence settles it), 
 `rollout` or `compat` key is temporary, so it also names `exit_evidence` (the evidence
 that ends it) and `review_by` (a date, `YYYY-MM-DD`: the first release cut from that date
 reviews it). `--check` refuses an entry without them and names the entry, its file and each
-missing field; a key that has ended leaves through `RETIRED_KEYS` and a
+missing field. No key is born `derived` (the existing ones are listed in `DERIVED_KEYS`):
+derive the value from its source key instead. A key that has ended leaves through `RETIRED_KEYS` and a
 [release note](release-notes.md). Before adding a key, say why an existing key, a derived
 value or a fixed rule cannot do the job.
 

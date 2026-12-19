@@ -100,6 +100,8 @@ def ci_only_example_keys(root: Path) -> tuple[str, ...]:
 # cannot do the job.
 LIFECYCLES: tuple[str, ...] = ("site-fact", "interlock", "switch", "capacity", "rollout", "compat", "derived")
 ENDING_LIFECYCLES: tuple[str, ...] = ("rollout", "compat")
+# The derived keys that exist; no key is born derived (derive the value from its source key instead).
+DERIVED_KEYS: tuple[str, ...] = ("QDRANT_IMAGE", "SERVICEMONITOR_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "ZOS_READ_AUDIT_SECRET_KEY", "ZOS_FTP_HOST_IP", "TOOL_RESEARCH_AUDIT_SECRET_KEY")
 _REVIEW_BY = re.compile(r"20[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])")
 
 
@@ -1711,7 +1713,11 @@ def lifecycle_findings(entries: tuple[OperatorKey, ...]) -> list[str]:
             if _REVIEW_BY.fullmatch(entry.review_by) is None:
                 missing.append("review_by (YYYY-MM-DD: the first release cut from that date reviews it)")
         elif entry.exit_evidence or entry.review_by:
-            missing.append(f"nothing: exit_evidence and review_by belong to {' or '.join(ENDING_LIFECYCLES)} keys only")
+            findings.append(f"{where}: {entry.name} carries exit_evidence or review_by but is not a "
+                            f"{' or '.join(ENDING_LIFECYCLES)} key (remove them)")
+        if entry.lifecycle == "derived" and entry.name not in DERIVED_KEYS:
+            findings.append(f"{where}: {entry.name} is derived, and no key is born derived: derive the value"
+                            " from its source key instead of adding a key")
         if missing:
             findings.append(f"{where}: {entry.name} lacks " + "; ".join(missing))
     return findings
