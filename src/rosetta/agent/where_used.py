@@ -22,6 +22,7 @@ from rosetta.ingest.qdrant_io import (
 )
 from rosetta.retrieve.hebrew import parse_prefixes
 from rosetta.retrieve.name_sweep import (
+    SCROLL_PAGE,
     Cut,
     SweepLimits,
     SweepResult,
@@ -100,9 +101,11 @@ class WhereUsedResponse(BaseModel):
 
 
 def sweep_limits(settings: Settings) -> SweepLimits:
-    return SweepLimits(
-        settings.name_sweep_max_chunks, settings.name_sweep_max_pages, settings.name_sweep_timeout_s
-    )
+    """The registered ceilings of one sweep. Every page asks for at most SCROLL_PAGE candidates,
+    so the page bound is the pages the chunk ceiling needs: the chunk ceiling ends a sweep
+    first unless a server returns a short page before the end."""
+    chunks = settings.name_sweep_max_chunks
+    return SweepLimits(chunks, -(-chunks // SCROLL_PAGE), settings.name_sweep_timeout_s)
 
 
 def sweep_prefixes(settings: Settings) -> tuple[str, ...]:

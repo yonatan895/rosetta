@@ -30,7 +30,8 @@ CONFIG = Config("conformance", max_revs=64, reissue=True, empty_revs=True, rever
                 parse_faults=True, store_faults=("u0", "u1", "u2", "u3", "u4", "u5"), other_failures=True,
                 lost_ledger=True, rollback=True, dry_runs=True, abandon=True)
 MUTATING = ("create_collection", "delete_collection", "upsert", "delete", "set_payload", "overwrite_payload",
-            "update_collection_aliases", "create_snapshot", "recover_snapshot", "delete_snapshot")
+            "update_collection_aliases", "create_snapshot", "recover_snapshot", "recover_shard_snapshot",
+            "delete_snapshot")
 
 Proj = tuple[Any, ...]
 

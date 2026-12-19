@@ -209,6 +209,10 @@ def test_the_registry_is_well_formed():
         assert (key.key_type, key.min_value, key.max_value, key.allowed_values, key.description) == (
             entry.kind, entry.minimum, entry.maximum, entry.choices, entry.description)
         assert key.default == (None if entry.unset_means else entry.default)
+        # The birth rule holds for the declaration itself, not only for the registry --check reads.
+        assert (key.lifecycle, key.exit_evidence, key.review_by) == (
+            entry.lifecycle, entry.exit_evidence, entry.review_by)
+        assert operator_keys.lifecycle_findings((key,)) == [], entry.name
     assert [key.name for key in operator_keys.OPERATOR_KEYS if "tunable" in key.surfaces] == [
         entry.name for entry in tunables.TUNABLES]
     assert NAMES.isdisjoint(operator_keys.task_bridge_keys())
@@ -653,7 +657,7 @@ def test_the_zos_read_timeout_never_goes_below_the_bridges_copy():
 #   pending     viable and not keyed yet; the row says its class
 UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ("wiring", "set by the chart from the deployment's structure or from another key"): (
-        "qdrant_url", "qdrant_snapshots_dir", "feedback_url", "feedback_store_path",
+        "qdrant_url", "feedback_url", "feedback_store_path",
         "ingest_parse_tmp_dir", "bm25_cache_dir", "zowe_mcp_enabled", "zowe_mcp_base_url",
         "zowe_mcp_dry_run", "context_cache_path", "tool_research_splunk_url", "tool_research_gitlab_url",
     ),
@@ -687,8 +691,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("pending", "measured; gets an entry in a later slice"): (
         "prompt_max_context_chars", "prompt_max_context_chars_complex", "prompt_max_chunk_chars",
-        "prompt_max_chunk_chars_complex", "splunk_context_max_chars", "prompt_order",
-        "comparative_split_enabled", "rrf_k",
+        "prompt_max_chunk_chars_complex", "splunk_context_max_chars", "prompt_order", "rrf_k",
         "dense_hnsw_ef", "dense_quant_rescore", "dense_quant_oversampling", "rrf_weight_dense_nl",
         "rrf_weight_sparse_nl", "rrf_weight_dense_identifier", "rrf_weight_sparse_identifier",
         "rrf_sparse_boost_syntax", "rrf_sparse_boost_table", "retrieve_max_chunks_per_page",

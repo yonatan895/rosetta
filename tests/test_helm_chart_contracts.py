@@ -4141,6 +4141,8 @@ def test_zos_bridge_workload_contract(zos_chart):
         "MCP_FTP_PLAIN_ACCEPTED": "true", "MCP_FTP_ENCODING": "latin-1",
         "MCP_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00),TEAM.A$$B.JCL(#RUN@1),TEAM.NOTES",
         "MCP_ENABLED_TOOLS": "dataset_read",
+        # The agent's wait (its default here): each call's total deadline.
+        "MCP_FTP_CALL_TIMEOUT_S": "15",
     }
     # Credentials are references only: the READ-only ID and the caller bearer.
     assert {n: e["valueFrom"] for n, e in env.items() if "valueFrom" in e} == {
@@ -4212,6 +4214,19 @@ def test_zos_listing_and_attributes_render_only_when_set_and_reach_the_bridge(zo
     config = bridge_main._config_from_env()
     assert config.dataset_attributes is True
     assert config.enabled_tools == ("dataset_read", "member_list")
+
+
+def test_zos_session_cap_renders_only_when_set_and_reaches_the_bridge(zos_chart, monkeypatch):
+    from rosetta.mcp import __main__ as bridge_main
+
+    assert "MCP_FTP_MAX_SESSIONS" not in env_map(_zos(zos_chart)["Deployment", "rag-mcp-ftp"], "bridge")
+    env = env_map(_zos(zos_chart, ftp={"maxSessions": 4})["Deployment", "rag-mcp-ftp"], "bridge")
+    for name, entry in env.items():
+        if "value" in entry:
+            monkeypatch.setenv(name, entry["value"])
+    monkeypatch.setenv("MCP_FTP_USER", "u")
+    monkeypatch.setenv("MCP_FTP_PASSWORD", "p")
+    assert bridge_main._config_from_env().max_sessions == 4
 
 
 def test_zos_name_forms_render_only_when_set_and_reach_the_bridge(zos_chart, monkeypatch):
@@ -4586,6 +4601,7 @@ ZOS_REFUSED = [
     ("attributes-not-bool", {"datasetAttributes": "true"}, {}, "at '/zosRead/datasetAttributes'"),
     ("member-form-joined", {}, {"memberForm": "'{dsn}{member}'"}, "at '/zosRead/ftp/memberForm'"),
     ("dataset-form-auto-upper", {}, {"datasetForm": "AUTO"}, "at '/zosRead/ftp/datasetForm'"),
+    ("session-cap-above-range", {}, {"maxSessions": 33}, "at '/zosRead/ftp/maxSessions'"),
 ]
 
 

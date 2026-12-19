@@ -221,19 +221,15 @@ class Passthrough:
     @classmethod
     def of(cls, client: object) -> Passthrough:
         """The passthrough of `client`: usable only through the pinned client's REST transport
-        (a QdrantClient of a remote server that does not prefer gRPC); otherwise reason
-        `client`."""
+        (see `rest_remote`); otherwise reason `client`."""
         from httpx import Client
-        from qdrant_client import QdrantClient
         from qdrant_client.http.api_client import ApiClient
-        from qdrant_client.qdrant_remote import QdrantRemote
 
-        if isinstance(client, QdrantClient):
-            remote = client._client
-            if isinstance(remote, QdrantRemote) and remote._prefer_grpc is False:
-                api = remote.http.client
-                if isinstance(api, ApiClient) and isinstance(api._client, Client):
-                    return cls(api)
+        remote = rest_remote(client)
+        if remote is not None:
+            api = remote.http.client
+            if isinstance(api, ApiClient) and isinstance(api._client, Client):
+                return cls(api)
         return cls(None, "client")
 
     def fall_back(self, reason: str) -> None:
@@ -318,6 +314,23 @@ class Passthrough:
             if retry_after_s:
                 raise ResourceExhaustedResponse(message, retry_after_s)
         raise UnexpectedResponse.for_response(response)
+
+
+def rest_remote(client: object) -> Any | None:
+    """The REST remote of the pinned client: the object a QdrantClient of a remote server that
+    does not prefer gRPC hands each call to, after its own checks. None for any other client
+    (local mode, gRPC, a test double) and when the pinned client's internals are not where they
+    were (a client pin bump): callers then use the client's ordinary calls. The one place ingest
+    reaches past the client's public methods (docs/ingest.md#copy-passthrough,
+    docs/ingest.md#direct-writes)."""
+    from qdrant_client import QdrantClient
+    from qdrant_client.qdrant_remote import QdrantRemote
+
+    if isinstance(client, QdrantClient):
+        remote = getattr(client, "_client", None)
+        if isinstance(remote, QdrantRemote) and getattr(remote, "_prefer_grpc", None) is False:
+            return remote
+    return None
 
 
 def _log_fallback(reason: str) -> None:

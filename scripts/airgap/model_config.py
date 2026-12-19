@@ -210,6 +210,34 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
         "fe60a89",
         "remove it; follow-up anchoring (CHAT_FOLLOWUP_ANCHOR_ENABLED) replaced query condensation",
     ),
+    (
+        "QDRANT_TAG",
+        "60f9df2",
+        "remove it; the Qdrant image tag is always derived from QDRANT_IMAGE, the pin load.sh pushes",
+    ),
+    (
+        "QDRANT_STORAGE_SIZE",
+        "60f9df2",
+        ("set each of QDRANT_DATA_SIZE and QDRANT_SNAPSHOT_SIZE that is not already set to this value, "
+         "then remove it"),
+    ),
+    (
+        "NAME_SWEEP_MAX_PAGES",
+        "60f9df2",
+        ("remove it; a name sweep reads pages of 128 candidates, so its page bound follows "
+         "from NAME_SWEEP_MAX_CHUNKS; to keep the bound this value set, keep NAME_SWEEP_MAX_CHUNKS "
+         "at most 128 times it"),
+    ),
+    (
+        "QUERY_HEBREW_VARIANT_MAX_TERMS",
+        "60f9df2",
+        "remove it; the Hebrew prefix variants add at most 1024 terms to one sparse query",
+    ),
+    (
+        "ANSWER_CUT_OFF_LINE_ENABLED",
+        "60f9df2",
+        "remove it; an answer cut by the length limit after some text was shown always ends with the cut-off line",
+    ),
 )
 
 
@@ -853,6 +881,19 @@ def zos_name_form(key: str, raw: str, *, member: bool) -> str:
                if member else "{dsn} between two quotes")
             + ", optionally after //, and otherwise only the characters ' ( ) /")
     return raw
+# The bridge's session cap (ZOS_FTP_MAX_SESSIONS): 0 is no limit; above the most worker threads the
+# bridge's HTTP transport ever has (32), a value could never bind.
+ZOS_MAX_SESSIONS_CEILING = 32
+
+
+def zos_max_sessions(raw: str) -> int:
+    """The session cap key: 0 when unset (no limit, nothing rendered); the refusal names the key."""
+    raw = raw or "0"
+    if re.fullmatch(r"[0-9]{1,2}", raw) is None or int(raw) > ZOS_MAX_SESSIONS_CEILING:
+        raise ValueError(f"ZOS_FTP_MAX_SESSIONS must be an integer from 0 to {ZOS_MAX_SESSIONS_CEILING}")
+    return int(raw)
+
+
 # A kubernetes.io/hostname label value: what the bridge's node pin matches (ZOS_BRIDGE_NODES).
 _K8S_LABEL_VALUE = re.compile(r"[A-Za-z0-9](?:[-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?")
 _ZOS_GUARD_C = ("z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c)); change it, "
@@ -1018,6 +1059,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         raise ValueError(encoding_message) from None
     dataset_form = zos_name_form("ZOS_FTP_DATASET_FORM", values.get("ZOS_FTP_DATASET_FORM", ""), member=False)
     member_form = zos_name_form("ZOS_FTP_MEMBER_FORM", values.get("ZOS_FTP_MEMBER_FORM", ""), member=True)
+    max_sessions = zos_max_sessions(values.get("ZOS_FTP_MAX_SESSIONS", ""))
     resources = _chart_resources(values, "ZOS_BRIDGE")
     nodes = zos_bridge_nodes(values.get("ZOS_BRIDGE_NODES", ""))
     if not enabled:
@@ -1125,6 +1167,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
             # Written only when set: unset, the bridge sends its corrected default forms.
             **({"datasetForm": dataset_form} if dataset_form else {}),
             **({"memberForm": member_form} if member_form else {}),
+            # Written only when set: unset or 0, the bridge keeps no session limit.
+            **({"maxSessions": max_sessions} if max_sessions else {}),
         },
         "resources": resources,
         # Written only when set, so an unpinned deployment's values stay as they were.

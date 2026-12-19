@@ -147,6 +147,7 @@
   - **Catalogue & built tools (D3, D10):** closed four-source table (`z/OS`, `Splunk`, `GitLab`, `manuals`) intersected with `TOOL_RESEARCH_TOOLS` at start-up. Built default-off tools: `dataset_read`, `manuals_search`, `splunk_search` (4 fixed SMF templates; gated by `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` and operation deadline > 300 s, lifting the interim < 300 s cap up to route timeout / 3,599 s), and GitLab `read_file` / `read_job_log`.
   - **Identity, audit, streaming & grounding (D4–D7):** entry requires the mode's own Pipe-held secret (`TOOL_RESEARCH_PIPE_SECRET`) and a well-formed HMAC audit tag (using z/OS audit key when on, else `TOOL_RESEARCH_AUDIT_SECRET`); agent calls Splunk/GitLab gateways as `service:rag-agent`. Every streaming chat turn starts headers before first retrieval with keepalive comments and live start/end progress frames; observations remain untrusted data, never manual citations (`verification_state` unchanged), suppress feedback and `Answer reference:`, and appear in the agent-written ledger.
   - **Role-tiered capabilities (accepted 2026-12-03, T1–T11):** off until tiers are configured (ceiling 4 tiers); per-tier Pipe secrets, Open WebUI stored model grants + drift check, per-tier gateway profiles (`service:rag-agent/<tier>`), chat sharing refused, decoupled z/OS bridge option (T10).
+  - **A step that made no call is planned again (D1, D2 amendment of 2026-12-19, accepted in principle by the maintainer):** behind `TOOL_RESEARCH_REPLAN_ENABLED` (off by default); once in a row, inside every bound; the planner is told each such step by the ledger's fixed sentence.
 - **Still proposed (off by default; not yet accepted by the maintainer):**
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
@@ -1597,8 +1598,9 @@ It changes these and no other, and only with the key above 1:
   concurrent turn may have one more read in flight, of any source, as today.
   The slots are the agent process's, read at start, because what they
   protect is counted per caller, not per turn: a z/OS read is one FTP
-  session of the bridge's one user (the bridge opens one logon at a time and
-  holds no session limit of its own, the site's FTP server does); the Splunk
+  session of the bridge's one user (the bridge opens one logon at a time and,
+  unless `ZOS_FTP_MAX_SESSIONS` is set, holds no session limit of its own;
+  the site's FTP server does); the Splunk
   gateway holds the agent to 3 searches in flight and the GitLab gateway to 4
   calls in flight, for all its users together (ADR-0015 D10, ADR-0014 D4 as
   amended), and a call over either is an `unavailable` observation that
@@ -1617,12 +1619,16 @@ It changes these and no other, and only with the key above 1:
   accepted cost: one read that hangs holds back the pod's further z/OS reads
   until its request has ended. Outside the key remain the reads that take no
   slot, also one a turn left behind, as at 1, and a bridge call that outlasts
-  the agent's timeout, whose session the agent cannot see. At the defaults
-  (the agent's timeout and the bridge's FTP timeout both 15 s) an FTP server
-  that stops answering is that case: the session lasts the bridge's data wait
-  and its `QUIT` wait, the agent's request the first. Bounding it needs a
-  session limit or a call deadline in the bridge, which holds neither; this
-  amendment adds none. Splunk, GitLab
+  the agent's timeout, whose session the agent cannot see. The bridge ends
+  every call at its own total deadline, the agent's timeout counted from the
+  call's arrival at the bridge ([deploy](../deploy.md#zos-call-deadline)), so
+  such a session outlives the agent's request only by the request's transit
+  and the close. Bounding the sessions themselves is the bridge's session
+  cap: with `ZOS_FTP_MAX_SESSIONS` set (off by default;
+  [deploy](../deploy.md#zos-session-cap)) the bridge holds at most that many
+  FTP sessions open whatever the agent's requests do, and a call that finds
+  none free within the FTP timeout is answered `timeout`; unset, the bridge
+  holds no limit. Splunk, GitLab
   and manuals reads are requests the agent cancels itself, counted in flight
   by their own services: their slots come back with the wait.
 - **F5. Order.** Whatever order the reads end in, observations, searches, the
@@ -1686,3 +1692,93 @@ Recovering from a refused action instead of ending the loop, retries, and any
 change of a D2 constant or default. The qualification gains two rows of
 several levels that gate a run only above one read per step
 ([eval](../eval.md#tool-research-qualification)).
+
+
+## Amendment: a step that made no call is planned again
+
+- **Status:** accepted in principle 2026-12-19 by the maintainer ("I accept
+  the amendment"): the loop plans again once, behind a key that is off by
+  default; this section's exact text is his to read at merge. The prompt
+  wording of R2 is his choice of the same day ("Reuse": the ledger's own
+  sentences). Built behind `TOOL_RESEARCH_REPLAN_ENABLED`
+  (default false). Unset or false, nothing of this section applies: prompts,
+  requests, responses, the ledger, logs, spans and the turn record are byte for
+  byte as before.
+- **Why:** a planning reply whose every read is refused, or that is no action,
+  ends the loop although steps and stage time remain: the reads made so far
+  reach the answer, the reads the turn still needed are never made. The same
+  planning prompt sent again would most likely bring the same reply (it is
+  sent at temperature 0), so a second chance has to state what happened.
+
+### Sentences this amendment changes
+
+It changes these and no other, and only with the key on:
+
+- D1, "no retries": a step that made no call (R1) is followed by one more
+  planning step, which is not a retry: it is an ordinary step with a prompt
+  that states the steps that made no call.
+- D2, Stop rule, "on a malformed reply, on an action that fails validation
+  (D3), on a repeated action": these end the loop only when R1 does not plan
+  again. "Nothing is repaired or retried" stands: no reply is repaired, and the
+  refused read is never made.
+- The 2026-12-17 amendment's F3, "a reply whose reads are all refused ends the
+  loop under the first one's reason", and its "Not part of this amendment"
+  line, which named this recovery as out of its scope.
+
+### Decisions
+
+- **R1. A step that made no call.** A step whose reply is `malformed_reply`,
+  or whose every read was refused for `unknown_tool`, `invalid_arguments`,
+  `path_with_space`, `repeated_action`, `duplicate_query`,
+  `screen_unsearchable`, `screen_too_long` or the ceiling of a tool that is
+  no longer offered (`source_call_limit`, `search_limit`, `packed_cap`). The
+  loop then plans again instead of ending. Never after a refusal by the trap
+  screen (`screen_trap`, alone or among the step's refusals), a reply asking
+  again for a fruitless search that was withdrawn (`no_new_hits`), a second
+  reply cut by the length limit (`plan_length`), a failed or timed-out
+  planning call, or any bound. Above one read per step a step where at least
+  one read ran made a call: it plans as before, and its refused reads are not
+  stated (G6's open question stays open).
+- **R2. What the planner is told.** Each later planning prompt of the turn
+  holds, after "Reads already made (do not repeat one):" (after the tool list,
+  or the earlier reads, when no read was made) and before the excerpt frame,
+  the heading `Steps that made no call (nothing was read):` and one line per
+  such step of the turn, in order: `- step N: <sentence>.`, the sentence the
+  ledger states for that stop reason (`STOP_SENTENCES`); a step whose several
+  reads were all refused is stated by its first read's reason. Nothing of the
+  model's reply (a tool name, an argument, prose) is in it. The system prompt
+  is unchanged.
+- **R3. Once in a row.** A second consecutive step that made no call ends the
+  loop under its own reason, with the sentence the ledger states today. A step
+  that made a call starts the count again.
+- **R4. Bounds.** Every replan is an ordinary step: a planning call against
+  `tool_research_max_steps` and `MAX_PLANNING_CALLS`, the stage budget and
+  the answer reserve, with the prompt-fit check before it. When a bound is
+  reached before its planning call is made (the last step, no stage time, a
+  prompt that no longer fits), the loop ends under the reason of the step that
+  made no call, as it would have without the key; never as `step_limit`. A
+  replan whose planning call was made and failed ends under that call's own
+  reason.
+- **R5. What is recorded.** With the key on, every refused read is recorded as
+  (step, reason) in the turn's refused reads (`refused_reads` in the response
+  summary, `rag.tool_research_refused` on the stage span, `refused` in the
+  turn record), at one read per step too. A step whose reply was no action is
+  a step with the span action `malformed`. A turn that then ends on the
+  model's `done` has no stop sentence.
+
+### Guarantees
+
+- G4 (the loop ends): each replan is a step under the unchanged ceilings, and
+  at most one follows another; a model that names a tool that is not offered at
+  every step makes two planning calls, then ends as today.
+- G5 (source text reaches only the model and the chat): R2's lines are fixed
+  text; no reply text enters a prompt, a record or a log.
+- G6 (the user sees every call): unchanged; a refused read is not a call.
+
+### Not part of this amendment
+
+A planning retry with the same bytes after a failed call, the recovery from a
+fruitless search (its own key, D1 as proposed 2026-12-16), stating a refused
+read beside reads that ran, and any change of a D2 constant or default. The
+qualification's rows and expectations are unchanged; a run with the key on is
+compared with one with it off before any default decision.

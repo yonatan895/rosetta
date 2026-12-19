@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import dataclasses
 import json
 import os
 import re
@@ -318,6 +319,13 @@ def test_config_show_groups_by_section_marks_default_vs_set_and_protects_secrets
 
     assert "GATEWAY_API_KEY_SECRET = site-gw-secret (secret-ref)" in out
     assert "TRACE_QUERY_PASSWORD = <redacted>" in out
+    # The keys every site sets come first, each as its section shows it, in registry order.
+    from scripts.airgap.operator_keys import site_sets_keys
+
+    first = out.split("\n\n")[1].splitlines()
+    assert first[0] == "[Keys every site sets]"
+    assert [line.split(" = ")[0].strip() for line in first[1:]] == [e.name for e in site_sets_keys()]
+    assert "  NAMESPACE = cli-override-ns  [set (env)]" in first and out.count("  NAMESPACE = cli-override-ns") == 2
     assert "super-secret-trace-pw" not in out + r.stderr
     assert "sk-ambient-must-never-appear" not in out + r.stderr
 
@@ -550,6 +558,37 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
     common.write_text(before.replace(' UI_ENABLED VLLM_BASE_URL"', ' UI_ENABLED"'), encoding="utf-8")
     findings = check_sync(tmp_path)
     assert any("_RETIRED_ENV_KEYS" in f and "VLLM_BASE_URL" in f for f in findings)
+
+    # The keys-every-site-sets list is generated from the registry's flags, and a live example
+    # line belongs to one of those keys.
+    example = tmp_path / "airgap.env.example"
+    before = example.read_text(encoding="utf-8")
+    assert before.count("#   QDRANT_PEER_URLS ") == 1
+    example.write_text(before.replace("#   QDRANT_PEER_URLS ", "#   QDRANT_PEER_URL "), encoding="utf-8")
+    assert any("keys-every-site-sets block" in f for f in check_sync(tmp_path))
+    example.write_text(before + "TRACE_TIMEOUT=30\n", encoding="utf-8")
+    assert any(f.startswith("airgap.env.example: TRACE_TIMEOUT has a live line") for f in check_sync(tmp_path))
+
+
+@pytest.mark.parametrize(("name", "change", "lacks"), [
+    ("TRACE_TIMEOUT", {"lifecycle": ""},
+     "lifecycle (one of site-fact, interlock, switch, capacity, rollout, compat, derived)"),
+    ("ANSWER_SELECT_ENABLED", {"exit_evidence": "", "review_by": ""},
+     ("exit_evidence (the evidence that ends the key); "
+      "review_by (YYYY-MM-DD: the first release cut from that date reviews it)")),
+    ("TRACE_TIMEOUT", {"lifecycle": "derived"}, None),
+])
+def test_operator_keys_check_refuses_an_entry_without_its_birth_fields(monkeypatch, name, change, lacks):
+    """--check names the entry, its file and exactly the fields it lacks: a class for every key,
+    and for a rollout or compat key the evidence that ends it and a review date. No key is born
+    derived: only the derived keys that exist keep that class."""
+    from scripts.airgap import operator_keys
+
+    entries = tuple(dataclasses.replace(e, **change) if e.name == name else e for e in operator_keys.OPERATOR_KEYS)
+    monkeypatch.setattr(operator_keys, "OPERATOR_KEYS", entries)
+    want = (f"{name} lacks {lacks}" if lacks else
+            f"{name} is derived, and no key is born derived: derive the value from its source key instead of adding a key")
+    assert operator_keys.check_sync(REPO) == [f"scripts/airgap/operator_keys.py: {want}"]
 
 
 def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):

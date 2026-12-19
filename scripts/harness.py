@@ -248,7 +248,8 @@ def restore_snapshot(
 ) -> dict[str, Any]:
     """Restore the RECORDED pin snapshot and verify the post-restore fingerprint; raises on mismatch.
 
-    Assumes the compose snapshot path; `expected_points` is checked because recover can report
+    Assumes the compose snapshot path (the container-internal directory the harness restores
+    file:// pins from; the harness owns it, no setting changes it); `expected_points` is checked because recover can report
     success without rolling back."""
     fp = snapshot_fingerprint(client, collection, prefer_name=snapshot_name)
     if fp is None or snapshot_name not in fp["snapshot_names"]:
@@ -357,7 +358,6 @@ def main(argv: list[str] | None = None) -> int:
             qdrant,
             collection,
             payload,
-            settings.qdrant_snapshots_dir,
             expected_points=recorded.get("points_count"),
         )
         policy_note = f"restored recorded pin {payload!r}"

@@ -238,6 +238,23 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "duplicate_query": "the model asked for a manuals search that had already been made",
 })
 LEDGER_HEADER: Final = "Live reads for this answer:"
+# With TOOL_RESEARCH_REPLAN_ENABLED on (ADR-0017, amendment of 2026-12-19): the stops of
+# a step that made no call after which the loop plans once more instead of ending, and the one
+# section that states such steps to the planner. A screen's trap, a withdrawn fruitless search, a
+# second cut reply and every bound still end the loop. The section's lines are the ledger's own
+# sentences; nothing of the model's reply is repeated.
+REPLANNED: Final[frozenset[ToolStopReason]] = frozenset({
+    "malformed_reply", "unknown_tool", "invalid_arguments", "path_with_space", "repeated_action",
+    "duplicate_query", "screen_unsearchable", "screen_too_long",
+    "source_call_limit", "search_limit", "packed_cap",
+})
+NO_CALL_HEADING: Final = "Steps that made no call (nothing was read):"
+
+
+def no_call_section(steps: Sequence[tuple[int, ToolStopReason]]) -> str:
+    """The planning prompt's statement of the turn's steps that made no call, in order: the one
+    place these prompt bytes are written."""
+    return "\n".join([NO_CALL_HEADING, *(f"- step {step}: {STOP_SENTENCES[reason]}." for step, reason in steps)])
 
 
 def carries_source_observation(messages: Iterable[ChatMessage]) -> bool:
@@ -395,8 +412,9 @@ class ToolLedger:
     searches: tuple[ManualsSearch, ...] = ()
     added: tuple[SearchHit, ...] = ()
     search_timings: Mapping[str, int] = field(default_factory=dict)
-    # Above one read per step: each read a planning reply named and the agent refused before
-    # any call, as (step, the fixed reason), in the order named. Closed words only.
+    # Above one read per step, or with the replan key on: each read a planning reply named and
+    # the agent refused before any call, as (step, the fixed reason), in the order named.
+    # Closed words only.
     refused: tuple[tuple[int, ToolStopReason], ...] = ()
 
     def in_answer(self, supplied: Collection[str]) -> list[int]:
@@ -655,6 +673,7 @@ def build_plan_messages(
     splunk_offers: Sequence[SplunkOffer] = (),
     earlier: Sequence[str] = (),
     reads_per_step: int = 1,
+    no_call: Sequence[tuple[int, ToolStopReason]] = (),
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads included). Excerpt and
@@ -665,7 +684,8 @@ def build_plan_messages(
     templates of a request whose catalogue holds the Splunk tool (none otherwise): the tool's
     line lists them. Every untrusted text is kept from opening or closing any frame, a Splunk
     frame included whether or not the tool is offered. `reads_per_step` above 1 changes the
-    system prompt only (`plan_system_prompt`)."""
+    system prompt only (`plan_system_prompt`). `no_call` are the turn's steps that made no call,
+    each with its stop reason, stated after the calls made (none: the prompt as before)."""
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     sections.append("Tools:\n" + "\n".join(
         tool_line(splunk_offers) if name == "splunk_search"
@@ -683,6 +703,8 @@ def build_plan_messages(
             for index, call in enumerate(_in_call_order(observations, searches), start=1)
         )
         sections.append(f"Reads already made (do not repeat one):\n{made}")
+    if no_call:
+        sections.append(no_call_section(no_call))
     def clip(text: str, limit: int) -> str:
         collapsed = " ".join(text.split())
         return neutralized_cut(
@@ -900,7 +922,14 @@ async def run_tool_research(
     gateway lists for the agent; a Splunk action is validated against them. `earlier` are the
     prompt lines of reads earlier answers state (agent/earlier_reads.py), oldest first: each
     planning prompt lists them while it fits, the newest half kept each time it does not, none
-    last; they are validated, counted and refused like nothing else, so they authorise nothing."""
+    last; they are validated, counted and refused like nothing else, so they authorise nothing.
+    With `tool_research_replan_enabled` (ADR-0017, amendment of 2026-12-19), a step that
+    made no call for a reason in `REPLANNED` (a reply that is no action, or every read it named
+    refused, none for a screen's trap) does not end the loop while another step and stage time
+    remain: the next planning prompt states each such step of the turn (`no_call_section`) and the
+    loop plans once more. Not twice in a row: a second such step ends the loop under its own
+    reason, and so does a replan that ends before its planning call is made. A refused read is
+    then recorded at one read per step too."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -943,6 +972,12 @@ async def run_tool_research(
     # process's turns, or this call's own).
     per_step = min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step)
     limits = None if per_step <= 1 else in_flight or InFlight(settings)
+    replan = settings.tool_research_replan_enabled
+    # The steps that made no call, each with its stop reason, for the planning prompts after it;
+    # the reason a replan ends under until its planning call is made; whether the last step was one.
+    no_call: list[tuple[int, ToolStopReason]] = []
+    pending: ToolStopReason | None = None
+    in_a_row = False
     # Research mode's packed cap (ADR-0013 D4; the rule is `answer_research.packed_room`, on
     # research mode's own Setting): retrieved hits, the first round's and the searches', never
     # exceed it. That stage runs before neighbour expansion and this one after it, so the
@@ -1120,6 +1155,22 @@ async def run_tool_research(
             log.warning("tool research planning call failed (%s)", error_type(exc))
             return "plan_error"
 
+    def _planned_again(step: int, reasons: Sequence[ToolStopReason]) -> bool:
+        """With the replan key on: whether the loop plans once more after `step`, which made no
+        call for `reasons` (the first names the step), and if so the step is noted for it. The
+        bounds are the loop's own, checked before the next planning call (`_bound`)."""
+        nonlocal pending, in_a_row
+        if not replan or in_a_row or not all(reason in REPLANNED for reason in reasons):
+            return False
+        no_call.append((step, reasons[0]))
+        pending, in_a_row = reasons[0], True
+        return True
+
+    def _bound(stop: ToolStopReason) -> ToolLedger:
+        """A bound reached before a planning call: a replan that never made its call ends under
+        the reason of the step it followed, as it would have without the key."""
+        return _finish(pending or stop)
+
     async def _retry_cap(messages: list[ChatMessage]) -> int | None:
         """The cap of the one retry of a planning call cut by the length limit, counted in the
         stage's time; None when there is no time or no room."""
@@ -1137,10 +1188,10 @@ async def run_tool_research(
 
     while True:
         if steps >= max_steps:
-            return _finish("step_limit")
+            return _bound("step_limit")
         remaining = _left()
         if remaining <= 0:
-            return _finish("stage_budget")
+            return _bound("stage_budget")
         offered = [tool for tool in catalogue if _ceiling(tool) is None]
         # With nothing left to offer no planning call is spent on a tool that cannot run. The
         # stop is the ceiling the loop's last call reached; the first listed tool's when the
@@ -1150,7 +1201,7 @@ async def run_tool_research(
             None,
         )
         if not offered and reached is not None:
-            return _finish(reached)
+            return _bound(reached)
         # The earlier reads never cost a step its prompt: the prompt with them, and only when it
         # does not fit, the prompt without them (at most one more count, never started once the
         # stage's time is spent). With none, the one prompt as before.
@@ -1159,7 +1210,7 @@ async def run_tool_research(
                 searched=searched, catalogue=offered, observations=observations, hits=held,
                 searches=searches,
                 splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
-                earlier=shown, reads_per_step=per_step,
+                earlier=shown, reads_per_step=per_step, no_call=no_call,
             )
             for shown in ((earlier, ()) if earlier else ((),))
         ]
@@ -1174,15 +1225,16 @@ async def run_tool_research(
                     if fits:
                         break
         except TimeoutError:
-            return _finish("stage_budget")
+            return _bound("stage_budget")
         if not fits:
-            return _finish("prompt_budget")
+            return _bound("prompt_budget")
         remaining = _left()
         if remaining <= 0:
-            return _finish("stage_budget")
+            return _bound("stage_budget")
 
         steps += 1
         step = steps
+        pending = None
         with start_as_current_span(
             active_tracer,
             "answer.tool_step",
@@ -1213,7 +1265,10 @@ async def run_tool_research(
 
             step_span.set_attribute("rag.tool_step_action", action.kind)
             if action.kind == "malformed":
-                return _finish("plan_length" if retried and plan_cut(reply) else "malformed_reply")
+                malformed: ToolStopReason = "plan_length" if retried and plan_cut(reply) else "malformed_reply"
+                if _planned_again(step, (malformed,)):
+                    continue
+                return _finish(malformed)
             if action.kind == "done":
                 return _finish("model_done")
             # Each read the reply names is checked alone, in the order named, before any call:
@@ -1254,7 +1309,7 @@ async def run_tool_research(
                         admitted.append(_Read(tool, target, source, calls.get(source, 0) + ahead[source]))
                 if refusal is not None:
                     turned_down.append(refusal)
-                    if per_step > 1:
+                    if per_step > 1 or replan:
                         refused.append((step, refusal))
                         note_refused(step, refusal)
             if per_step > 1:
@@ -1263,9 +1318,13 @@ async def run_tool_research(
                     step_span.set_attributes({"rag.tool_step_refused": len(turned_down),
                                               "rag.tool_step_refusals": tuple(turned_down)})
             if not admitted:
-                # Every read of the step was refused: the loop ends under the first one's reason.
+                # Every read of the step was refused: the loop ends under the first one's reason,
+                # unless the replan key gives it one more planning call.
                 step_span.set_attribute("rag.tool_step_action", "refused")
+                if _planned_again(step, turned_down):
+                    continue
                 return _finish(turned_down[0])
+            in_a_row = False
 
             # Once started, a call is not abandoned by the stage budget: it finishes under its
             # own timeout, its result is kept, and the next check ends the loop. The answer

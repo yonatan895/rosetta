@@ -342,9 +342,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   measured; the release recommends none. `LLM_LENGTH_RETRY_ENABLED` (off by
   default) asks a cut answer once more at the lowest offered effort when none of
   it was shown, and a cut planning reply once more at twice its cap; an answer
-  cut after its text was shown ends with a fixed line saying so
-  (`ANSWER_CUT_OFF_LINE_ENABLED`, on by default;
-  [length recovery](agent.md#length-recovery)).
+  cut after its text was shown always ends with a fixed line saying so
+  ([length recovery](agent.md#length-recovery)).
   The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
   the Settings 0 = unbounded) takes the same path through `model_config.embedding_overrides` into
   `models.embedding.maxInputChars`. That one value renders into the agent
@@ -666,9 +665,10 @@ Compatibility and lifecycle decisions:
   reencrypt Route, including an existing Route's CA/timeout
   (`route.destinationCA`, `route.timeoutSeconds`); its namespace and
   operator Secrets must exist first. Dry-run uses an explicit `ROUTE_DESTINATION_CA_FILE`.
-- Qdrant's tag still strips `-unprivileged` before the upstream chart appends it.
+- Qdrant's tag is always derived from `QDRANT_IMAGE` and still strips `-unprivileged`
+  before the upstream chart appends it.
   Snapshot class falls back to `STORAGE_CLASS`. Rehearsal-only sizing inputs
-  (`QDRANT_STORAGE_SIZE`, `QDRANT_EXTRA_VALUES`, `QDRANT_TAG`, `INGEST_WORK_SIZE`,
+  (`QDRANT_EXTRA_VALUES`, `INGEST_WORK_SIZE`,
   `INGEST_EXTRA_PATCH`) retain their existing precedence and never change the
   production defaults. The last remains a client-side CI-only Job patch.
   `QDRANT_EXTRA_VALUES` and `INGEST_EXTRA_PATCH` are CI-rehearsal overrides:
@@ -712,8 +712,10 @@ Compatibility and lifecycle decisions:
   agent keys. The defaults (requests 50m/128Mi, limits 500m/512Mi) are not
   measured yet. Enabling the gateway adds one such pod to the namespace quota,
   with no surge pod: its Deployment uses `Recreate`. GitLab gateway
-  (`teamTools.gitlab.resources`, [GitLab gateway](#gitlab-gateway-deploy)): the
-  `GITLAB_GATEWAY_*` twins of those four keys, the same unmeasured defaults and the
+  (`teamTools.gitlab.resources`, [GitLab gateway](#gitlab-gateway-deploy)):
+  `GITLAB_GATEWAY_CPU_REQUEST` (default 50m), `GITLAB_GATEWAY_MEMORY_REQUEST` (128Mi),
+  `GITLAB_GATEWAY_CPU_LIMIT` (500m) and `GITLAB_GATEWAY_MEMORY_LIMIT` (512Mi), each limit at
+  least its request, validated like the agent keys, with the same unmeasured defaults and the
   same one pod without a surge. z/OS FTP bridge
   (`zosRead.resources`, [z/OS reads](#zos-read-deploy)): `ZOS_BRIDGE_CPU_REQUEST`,
   `ZOS_BRIDGE_MEMORY_REQUEST`, `ZOS_BRIDGE_CPU_LIMIT`,
@@ -756,7 +758,7 @@ Compatibility and lifecycle decisions:
   millicores (`500m`); memory and sizes need a Ki/Mi/Gi/Ti unit. Each value is
   validated before any change; a limit below its request (or below the default
   request when only the limit is set) is refused, and diagnostics never echo the
-  value. The specific size keys win over `QDRANT_STORAGE_SIZE`. A StatefulSet's
+  value. A StatefulSet's
   volume claim templates are immutable: before any change `deploy.sh` reads the
   existing Qdrant StatefulSet (read-only) and refuses when the rendered
   data/snapshot sizes differ from it (the check renders the release's own chart overrides,
@@ -782,8 +784,8 @@ Compatibility and lifecycle decisions:
   1 s default.
 - `deploy.sh` validates every operator string that becomes a Helm value before
   rendering (`STORAGE_CLASS`/`SNAPSHOT_STORAGE_CLASS`: DNS-1123 name,
-  `QDRANT_RELEASE`: DNS-1123 label, `QDRANT_TAG`: image tag,
-  `QDRANT_STORAGE_SIZE`: positive quantity with a Ki/Mi/Gi/Ti unit, `INTERNAL_REGISTRY`:
+  `QDRANT_RELEASE`: DNS-1123 label, the tag of `QDRANT_IMAGE`: image tag (refused as
+  `QDRANT_IMAGE must be an image whose tag is ...`), `INTERNAL_REGISTRY`:
   `host[:port][/path]`) and passes them with `--set-string`, so a comma or `=`
   can never become a second chart value.
 - Rollout waits remain Qdrant 600s, agent 300s and, with the bundled backend, OpenObserve and otelcol 120s each, Open WebUI (default on) 660s, the feedback StatefulSet 120s, the z/OS bridge 180s and the GitLab gateway 330s
@@ -1374,6 +1376,61 @@ cannot schedule on one node — proven).
   The copy, its id-set check and the carry seal are unchanged ([ingest](ingest.md#copy-passthrough)).
   Try it in a test namespace first; to go back, remove the line and re-run `airgap:deploy`;
   setting or unsetting it never starts a build.
+- <a id="direct-writes"></a>Direct writes (site tunable `INGEST_DIRECT_WRITES`, ingest Job, class
+  operational, `true`/`false`, default `false`). On, every point write of an ingest run (new
+  documents, the decoded staging copy, completion markers, receipt, manifest, catalog) sends the
+  request the Qdrant client's upsert sends, through the same client and credentials, without the
+  client's walk over every vector value looking for documents to embed locally; a client it
+  cannot do this through writes as before, with one `action: direct_writes` line. Stored
+  points are the same ([ingest](ingest.md#direct-writes)). Its intended effect is less client CPU
+  in the Job, which has not been measured on a run yet: time a publish with the key off and with
+  it on, in a test namespace first, before keeping it on; to go back, remove the line and re-run `airgap:deploy`; setting or unsetting it never starts a
+  build.
+- <a id="uncompressed-reads"></a>Uncompressed reads (site tunable `INGEST_UNCOMPRESSED_READS`,
+  ingest Job, class operational, `true`/`false`, default `false`). On, the ingest Job's
+  Qdrant clients (its own and its copy and seal workers') ask Qdrant for uncompressed answers,
+  as the agent's client always does, so neither the Job nor Qdrant compresses them; the intended
+  effect, less CPU on both sides, has not been measured on a run yet.
+  **Network cost:** reads with vectors move about 2.3 times the bytes (about 55 kB per point
+  against 24 kB for 4096-dimension vectors, lab measurement), mostly in the staging copy and the
+  seal passes. Time a publish with the key off and with it on before keeping it on: on a slow or
+  metered path between the ingest Job and Qdrant the extra bytes can make a publish slower, so
+  leave it off there ([ingest](ingest.md#uncompressed-reads)). Content read is the same; setting or unsetting it
+  never starts a build.
+- <a id="server-side-copy"></a>Server-side copy (site tunable `INGEST_COPY_SERVER_SIDE`,
+  ingest Job, class operational, `true`/`false`, default `false`). On, the copy of the serving
+  generation's data at the start of a publish run is made by the Qdrant peers: each peer
+  recovers each shard of the new generation from its own stream of the serving shard, so no
+  point passes through the ingest Job. The writer key travels in the body of each of those
+  requests, to the same peer that already receives it as a header; it is never logged. The run
+  proves the copy on every peer (every replica Active, every local shard count and the id set
+  equal to the serving generation's) before it uses it; the control records, the carry seal
+  and the gates are unchanged. It runs only on the layout it was proven on (two or more
+  endpoints in `QDRANT_PEER_URLS`, plain HTTP, every peer holding every shard, the new
+  generation configured as the serving one); otherwise the copy goes through the points API
+  as before, with one `action: server_copy` line naming the reason and
+  `server_copy_fallbacks: 1` in the copy stage line. Each peer must be able to fetch its own
+  URL as `QDRANT_PEER_URLS` writes it: try the key in a test namespace first.
+  **A run that was stopped** during the copy needs nothing by hand: the publish state file
+  carries a mark, and the next run, with the key on or removed, repeats the copy and proves
+  it before anything else. **A copy that cannot be completed** (a peer down, a peer that
+  cannot fetch its own URL) is tried three times; then the run stops with
+  `the server-side staging copy could not be completed; nothing was deleted: run the ingest again`
+  and deletes nothing. Until the copy is completed or given up, every later publish of that
+  alias ends the same way, with the key on or removed: the mark is still on record, the
+  unfinished generation exists with empty shards, and the serving generation is untouched.
+  Once the cause is gone, run the ingest again. To give the build up instead, first wait
+  until every peer's log shows its last `snapshots/recover` request answered (a call outlives
+  the run that sent it), then delete the unfinished generation, its `__completions` control
+  collection when it exists, and the publish state file on `ingest-work` together, and run
+  again. That run follows the key: with it still on, it takes the server-side copy again. So
+  for a cause that does not go away (the one the run cannot read in advance: peers that
+  cannot fetch their own URL as `QDRANT_PEER_URLS` writes it) remove
+  `INGEST_COPY_SERVER_SIDE` and re-run `airgap:deploy` FIRST, then follow the procedure;
+  only then does that run's copy go through the points API. Do not go back to a release from before
+  this key while a stopped copy is on record: that release does not know the mark
+  ([ingest](ingest.md#server-side-copy)). To go back on the key, remove the line and re-run
+  `airgap:deploy`; setting or unsetting it never starts a build.
 - <a id="carry-batch"></a>Carry batch (site tunable `INGEST_CARRY_BATCH`, ingest Job,
   class operational, integers 1–256, default 1). An incremental publish gives every
   document it carries from live its own marker in the new generation's control
@@ -1869,12 +1926,16 @@ exact state, so retries must reuse identical IDs and identical content).
 
 Qdrant collection snapshots are node-specific and do not carry aliases, so
 a snapshot recipe cannot prove that every shard of a 6/3/2 collection was
-captured or restored. Update publications therefore never use snapshots to
-prepare staging: `qdrant_io.clone_collection` copies every point (id, named
+captured or restored. Update publications therefore never use collection
+snapshots to prepare staging: `qdrant_io.clone_collection` copies every point (id, named
 vectors, payload) and completion marker through the points API into a new
 collection created with the selected policy, and refuses unless the copy
 holds exactly the source's point ids; the cutover gates then verify the
-staging pair's distribution and placement. A physical collection squatting
+staging pair's distribution and placement. The one exception is the
+[server-side copy](#server-side-copy) key (off by default): each peer then
+recovers each staging shard from its own stream of the serving shard, shard by
+shard and peer by peer, never a collection snapshot, and the run proves the
+copy on every peer before it uses it. A physical collection squatting
 on the alias name (the pre-publication layout) is unsupported and refused,
 never migrated; deploy and validate refuse it before any change. Its
 migration stages are retired ([ADR-0021](adr/0021-retire-flat-collection-migration.md)):
@@ -1903,7 +1964,7 @@ claim; do not lower RF/W, colocate peers, or relabel a one-node setup to pass.
 | 1 Placement map | `kubectl get pods -o wide -l app.kubernetes.io/name=qdrant` and `kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname`; map peer id (from `/cluster`) -> pod -> worker -> storage volume/backing device | Table peer/pod/worker/zone/PV/storage class | PASS: 3 distinct workers; the site names the independent failure domain (hypervisor/rack/storage array) each worker sits in. FAIL: any two peers share a worker or an undeclared domain; hostname separation alone is recorded as "distinct hosts, domain unproven" |
 | 2 Storage | `df`/PVC capacity and used per peer for data and snapshots; storage class access mode and semantics (RWO block, not shared NFS) | Capacity/used/headroom per peer; storage class YAML | PASS: RWO block on each peer, headroom >= sizing below with margin for staging plus retained generation. FAIL: shared storage between peers, or headroom below one extra generation |
 | 3 Policy and placement | `scripts/verify_placement.py --production` with `QDRANT_URL` the Service and three direct `--peer-url`s, for the live alias and for each staging pair before cutover | Full verifier output including the `VERDICT:` line and exit code | PASS: exit 0, VERDICT healthy, 6/3/2 on corpus and control. FAIL: any other verdict (degraded/recovering/unverifiable/unservable) |
-| 4 Fresh and update generations | Canonical Task/launcher ingest from the protected originals into an empty alias; re-run it unchanged (steady-state re-verify) and restart the ingest Job; then change one source document and run it again (update publication) | Job logs (`action: publish`, `staging_mode`), points count, second-run no-op log, update-run alias target | PASS: first publication succeeds, repeat re-verifies read-only, restart is a no-op, the update publishes a new 6/3/2 generation (`staging_mode: cloned`) while the superseded one is retained, counts equal across all three peers. FAIL: any snapshot/recover path reached, the update refuses, or counts differ |
+| 4 Fresh and update generations | Canonical Task/launcher ingest from the protected originals into an empty alias; re-run it unchanged (steady-state re-verify) and restart the ingest Job; then change one source document and run it again (update publication) | Job logs (`action: publish`, `staging_mode`), points count, second-run no-op log, update-run alias target | PASS: first publication succeeds, repeat re-verifies read-only, restart is a no-op, the update publishes a new 6/3/2 generation (`staging_mode: cloned`) while the superseded one is retained, counts equal across all three peers. FAIL: any snapshot/recover path reached (other than the per-shard recover calls of the [server-side copy](#server-side-copy) key, when the site set it), the update refuses, or counts differ |
 | 5 Exact data | Per peer (direct URL) scroll the corpus and control collections and compare point ids, payload hashes and vector checksums against the first peer; run the golden/real-corpus retrieval check through the alias | Per-peer id/payload/vector digests, retrieval report | PASS: digests identical on all peers, retrieval within the accepted baseline. FAIL: any divergence |
 | 6 Write acknowledgement | Through the entry Service, upsert a marker batch with `wait=true` (W=2), record the acknowledgement; repeat while exactly one peer is stopped by the site | Ack responses, marker ids, read-back from every peer after rejoin | PASS: acknowledged writes succeed with one peer down and every acknowledged id is present exactly on all three peers after rejoin (RPO 0 target). Unacknowledged/ambiguous writes are retried with identical ids and converge without duplicates. FAIL: any acknowledged write missing |
 | 7 Peer loss | One authorized peer loss at a time (pod delete or node cordon+drain; never storage destruction): measure time to first successful search through the entry Service, then verifier with `--allow-degraded` | Timestamps, search results, degraded verdict output | PASS (targets, not SLAs until measured here): reads recover within the recorded bound (target 60 s); verdict `degraded` not `unverifiable`. FAIL: reads unavailable beyond the bound, or any verdict besides degraded |
@@ -3028,6 +3089,11 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   (`RESEARCH_STAGE_BUDGET_S`), whose clock then starts before it, so the start-up bound
   above is unchanged and a slow call leaves less time for planning, never a longer turn
   ([agent contract](agent.md#research-mode)). A nightly evaluation counts the extra call.
+- **Search and planning bounds.** Measured [site tunables](#site-tunables) of the agent:
+  - `RESEARCH_MAX_SEARCHES` (1 to 7, default 3): searches of a turn, the first included; a
+    round makes at most one, so the ceiling is the round ceiling plus one.
+  - `RESEARCH_PLAN_MAX_EXCERPTS` (1 to 64, default 16): excerpts shown to the planning call.
+  - `RESEARCH_PLAN_EXCERPT_CHARS` (100 to 4000, default 2000): characters of each of them.
 - **Grant the entry.** Open WebUI shows a model only with its own read grant: after the deploy an
   admin grants `mainframe_rag_docs.research` to the docs group, as for the depth entries
   ([answer depth](#owui-answer-depth)). Model settings as for the other entries: no tools, no
@@ -3070,7 +3136,7 @@ and every Pipe request are unchanged; `false` renders the agent variable as `"fa
 
 <a id="research-packed-cap"></a>
 **Packed-excerpt cap of research mode and tool research (ADR-0013 D4; ADR-0017 D2).** One
-optional `airgap.env` key, `RESEARCH_MAX_PACKED_EXCERPTS` (an integer from 1 to 64; a
+optional `airgap.env` key, `RESEARCH_MAX_PACKED_EXCERPTS` (an integer from 1 to 256; a
 measured [site tunable](#site-tunables) of the agent), sets the agent's
 `research_max_packed_excerpts`: the most retrieved excerpts a turn holds once research mode's
 follow-up searches, or tool research's manuals searches, have added theirs. Both modes read
@@ -3101,7 +3167,7 @@ deploy are unchanged.
     searches"; its trace has `rag.research_new_hits` per round and
     `rag.research_stop_reason` (`packed_cap` when the cap ended the loop).
   - *Prompt size against the model window.* Each excerpt is at most 4,000 characters, so the
-    retrieved excerpts of a turn reach 4,000 times the cap (256,000 characters at 64) before
+    retrieved excerpts of a turn reach 4,000 times the cap (256,000 characters at 64, 1,024,000 at 256) before
     neighbour expansion adds its own. What does not fit `LLM_MAX_MODEL_LEN` is trimmed from
     the tail, later searches first: the response's `evidence_omitted` counts it, and in the
     trace `rag.hits` minus `rag.evidence` is the same number. A cap whose added excerpts are
@@ -3506,6 +3572,14 @@ release value or script output changes, whatever the keys below hold.
   `TOOL_RESEARCH_DEADLINE_S` is itself at or below the sum, the next run refuses again and
   names that key.
   The rule is ADR-0017 D2's, decided 2026-12-08.
+- **Manuals and z/OS ceilings.** Measured [site tunables](#site-tunables) of the agent:
+  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 6, default 2): z/OS calls of a turn, dataset reads
+    and member listings alike, step 0's included.
+  - `TOOL_RESEARCH_MAX_SEARCHES` (1 to 4, default 2): model-written manuals searches of a
+    turn, apart from the first retrieval.
+  - `TOOL_RESEARCH_LISTING_ROWS` (1 to 100, default 50): member rows kept of one
+    `member_list` result, newest changed first; later planning calls and the answer see
+    the same rows.
 - **How long a turn investigates.** No tool timeout is counted at start-up, because a call
   still running when the answer's reserved time begins is no longer awaited: the answer
   lists it as not finished and is written from what is held. The investigation therefore has
@@ -3677,13 +3751,11 @@ until its request ends: they wait, are not made when their stage's time runs out
   of one read go on. The agent then logs
   `tool research zos read outlived its step and keeps its slot of further reads until it ends (N of K kept so)`.
   Two things stay outside the key. The reads that take no slot (a step's first read, also one
-  a turn left behind) are not counted, as with the first key at 1. And a bridge call that
-  outlasts the agent's timeout keeps its session after the slot is back: each FTP wait of the
-  bridge is `MCP_FTP_TIMEOUT_S` (default 15 s), so at the defaults an FTP server that stops
-  answering is this case (the session lasts the bridge's data wait and its `QUIT` wait, the
-  agent's request only the first), and the sessions of further reads can then pass the key
-  (about twice the key, briefly three times in one run: a session outlives its request on a
-  stalled server), so leave headroom under the FTP server's limit. Splunk, GitLab and manuals
+  a turn left behind) are not counted, as with the first key at 1. And a bridge call ends at its
+  own total deadline, the agent's timeout counted from the call's arrival at the bridge
+  ([call deadline](#zos-call-deadline)), so its session outlives the agent's request only by the
+  request's transit and the close; leave headroom under the FTP server's limit for that moment
+  and for a server slow to end sessions closed on it. Splunk, GitLab and manuals
   reads give their slot back when the turn stops waiting: the agent cancels those requests
   itself and the gateways count the calls in flight themselves. The keys are read at start
   and used only with the first key above 1. What the defaults rest on: a z/OS read is one FTP
@@ -3704,6 +3776,22 @@ answer's ledger lists the reads in the order the planner named them, the turn's 
 line shows several tool entries with the same `step`, and its planning entries are fewer than its
 reads ([turn record](agent.md#turn-record)). Turn it off: remove the line and re-run
 `airgap:deploy`; the in-flight keys then do nothing.
+
+<a id="tool-research-replan"></a>
+**A tool-research step that made no call is planned again.** Off by default. One optional
+`airgap.env` key, a [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_REPLAN_ENABLED`
+(`true`/`false`). Unset renders no variable: manifests, release values, the output of validate
+and deploy, and every prompt are unchanged. With it on, a planning reply that is not a valid
+action, or whose every read the agent refused (a tool that is not offered, arguments that are not
+permitted, a repeated read or search, a query a screen refuses but the trap screen, a tool whose
+limit was reached), no longer ends the investigation while steps and stage time remain: the next
+planning call is told, per such step, the fixed sentence the answer's ledger would state, and
+plans again. Once in a row: a second such step ends the turn as it does today. Each replan is one
+more planning call inside `TOOL_RESEARCH_MAX_STEPS`, `TOOL_RESEARCH_STAGE_BUDGET_S` and the
+answer reserve; the trap screen's refusal and every bound still end the turn
+([agent contract](agent.md#tool-directed-research)). Before switching it on, run the
+[qualification](eval.md#tool-research-qualification) with the key off and with it on and
+compare. Turn it off: remove the line and re-run `airgap:deploy`.
 
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the
@@ -4659,7 +4747,9 @@ repeats the refusals for a direct `helm` render in
   `ZOS_READ_LIBRARY_ALLOWLIST` is set), `MCP_ENABLED_TOOLS`, the optional JES prefix
   lists, `MCP_DATASET_ATTRIBUTES` (only when `ZOS_READ_DATASET_ATTRIBUTES=true`),
   `MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM` (each only when its
-  `ZOS_FTP_*_FORM` key is set; see [name forms](#zos-name-forms))
+  `ZOS_FTP_*_FORM` key is set; see [name forms](#zos-name-forms)),
+  `MCP_FTP_MAX_SESSIONS` (only when `ZOS_FTP_MAX_SESSIONS` is above 0; see
+  [session cap](#zos-session-cap))
   and `MCP_NODE_IP` (the node's address, from the downward API's
   `status.hostIP`, which the probes print). With `ZOS_BRIDGE_NODES` set
   (`zosRead.nodeNames`) the pod also gets a required node affinity on
@@ -4711,6 +4801,126 @@ repeats the refusals for a direct `helm` render in
   `app: rag-mcp-ftp`, and the site binds the ID to that address in its
   security product (D4, D8(b); RACF example: a terminal alias). The label is
   part of that site contract.
+
+<a id="zos-session-cap"></a>
+**Session cap (`ZOS_FTP_MAX_SESSIONS`, off by default).** The bridge logs on
+as one ID for every chat user and opens one FTP session for each call it runs,
+as many at once as it has worker threads. For a site whose FTP server limits
+the sessions of one user, `ZOS_FTP_MAX_SESSIONS=N` (`zosRead.ftp.maxSessions`,
+1 to 32; the pod gets `MCP_FTP_MAX_SESSIONS`) makes the serving bridge process
+hold at most N FTP sessions open at any instant. Unset or 0, nothing renders,
+the bridge keeps no limit and no request, answer or log line changes.
+
+- **A session** is one control connection with the data connection of its
+  current transfer. A call takes a slot after the policy check and before its
+  connection is opened, and gives it back once `QUIT` was tried and the
+  socket is closed: after a read, a refused logon, a failed transfer, and a
+  `QUIT` that got no answer alike. Every tool call is counted, the spool
+  stream and the extra commands of a name form `auto` included (they run on
+  the call's own session).
+- **The wait.** A call that finds no slot waits in the bridge, in the order
+  calls reach the cap, until `MCP_FTP_TIMEOUT_S` (15 s) after its request
+  arrived. Time queued for a worker thread counts, and the wait for the logon
+  slot (D9) takes what is left of the same deadline, so a call opens its
+  connection within one FTP timeout of arriving or not at all. A call out of
+  time opens nothing and is answered `timeout`, the code of a slow FTP step.
+  At the shipped timeouts (`ZOWE_MCP_TIMEOUT_S` and the FTP timeout both
+  15 s) the agent's own client gives up at the same instant, before it reads
+  that answer, and records `upstream_error`: the turn states that the z/OS
+  bridge call failed, not that it timed out, the same `unavailable` outcome
+  as a call the agent abandons at its timeout without the cap; so does a call
+  the bridge's [call deadline](#zos-call-deadline) ends. With
+  `ZOWE_MCP_TIMEOUT_S` above the FTP timeout the agent reads the bridge's
+  `timeout` ("the z/OS bridge timed out"). Once a call has its session, each
+  step (connect, each reply, each data read, `QUIT`) waits up to the FTP
+  timeout, and the whole call ends at its call deadline; the spool stream has
+  shorter totals of its own (`MCP_FTP_SPOOL_STREAM_MAX_S`,
+  `MCP_FTP_SPOOL_STREAM_MAX_BYTES`). A server that stops answering in a
+  transfer keeps a slot for up to two FTP timeouts after its last byte (the
+  data wait, then the `QUIT` wait) or until the call deadline, whichever
+  comes first; one that keeps sending a byte now and then keeps it until the
+  call deadline (in its logon's `PASS` reply, until one FTP timeout after the
+  deadline), no longer. N such sessions make every other call answer
+  `timeout` until they end: with a cap, a stalled server costs waiting calls
+  instead of sessions.
+- **A caller that left.** The agent gives up at its own timeout
+  (`ZOWE_MCP_TIMEOUT_S`, 15 s) and closes its request. Under the cap the
+  bridge sees that: a waiting call whose caller is gone is woken, leaves the
+  line and opens no session, and the check is repeated right before the
+  connection is opened. A call already in its session finishes it, by its
+  call deadline at the latest.
+- **Threads.** A waiting call holds one of the bridge's worker threads (32 at
+  most, fewer where the process sees fewer than 28 CPUs). When all are held,
+  further calls queue for a thread under the same deadline. `/healthz` uses no
+  worker thread and answers as before; a call's `mcp tools/call` line is
+  written when it gets its thread, before it waits for a slot.
+- **What it bounds.** The cap bounds the connections the BRIDGE holds open (for
+  at most each call's deadline; a call cut while the reply to its logon's `PASS`
+  is awaited holds its session and its slot up to one FTP timeout longer, the
+  one cost of counting a refused logon that arrives late), not
+  what a stalled FTP server still counts as logged on after the bridge closed
+  its side. A healthy server may also count a closed session for a moment
+  after the bridge opened the next one. The bound is per bridge process. The
+  chart runs one (`replicas: 1`, `Recreate`, one process), and a rollout
+  ends the old pod before it starts the new one; a pod that was deleted,
+  evicted or cut off with its node may still be ending while its replacement
+  starts. `--site-probe` and `--probe` are processes of their own, one
+  connection each, outside the count; so is anything else that logs on with
+  the same ID.
+- **Sizing.** Take the server's limit of sessions for one user, subtract one
+  for a probe run and whatever else uses the ID, and set N at or below the
+  rest. Leave more room where the server is slow to end sessions that were
+  closed on it: until it ends them it counts them on top of the N the bridge
+  opened since. Too little room does not make a call wait: the server refuses
+  the next logon, and when it answers that with `530` the logon breaker (D9)
+  pauses every read for its cooldown (`MCP_FTP_LOGON_COOLDOWN_S`) or until
+  an operator resets it. Against the agent: each agent replica has at most
+  `TOOL_RESEARCH_ZOS_IN_FLIGHT` further reads and one first read for each
+  request in flight (`REQUEST_MAX_CONCURRENT`), so with N at or above that
+  sum over the agent replicas no read waits for a slot while the server
+  answers; below it, the reads above N wait and, past the FTP timeout, come
+  back unavailable (the wait, above).
+- **In the log** (stderr, counts only): `mcp bridge: ftp session wait limit=N
+  open=N waiting=K` when a call starts to wait, `mcp bridge: ftp session wait
+  timed out limit=N open=N waiting=K` when one runs out of time, and `mcp
+  bridge: ftp session not opened, caller left limit=N open=N waiting=K`. The
+  bridge has no metrics endpoint; these lines are the record.
+
+<a id="zos-call-deadline"></a>
+**Call deadline (no key of its own).** Each tool call that passes the bridge's
+policy check runs under one total deadline: the agent's z/OS read timeout
+`ZOWE_MCP_TIMEOUT_S` (15 to 120 s, default 15), counted from the moment the call
+reaches the bridge, before it queues for a worker thread or a session slot. The
+chart renders that tunable into the bridge as `MCP_FTP_CALL_TIMEOUT_S` (always,
+with reads on: the agent's default 15 s when the tunable is unset), so the agent's
+wait and the bridge's deadline cannot differ. A bridge started without the value
+(by hand, the probes) applies no total deadline: it cannot know how long its
+caller waits, and a deadline shorter than that wait would cut calls the caller
+still waits for. Each FTP step still waits up to `MCP_FTP_TIMEOUT_S`; a
+server that keeps sending a byte now and then restarts those waits, never the
+deadline. When it passes, the bridge shuts down the call's control connection and
+the data connection of its transfer (a read blocked on either ends at once),
+closes the session, gives its slot back under the cap and answers `timeout`
+("FTP operation timed out"), whatever the cut reads returned. The agent has
+stopped waiting by then (its wait started before the request reached the
+bridge), so it misses no answer it could still have read; at equal timeouts it
+mostly records `upstream_error`, as above, and sometimes the bridge's `timeout`
+(the two end at the same instant; the same `unavailable` outcome). The cut does
+end work whose result only the bridge keeps, and two such results are kept. A
+read's [name form](#zos-name-forms) under `auto` is learned when the server
+accepts its `RETR`, before any cut. The reply to a `PASS` already sent is still
+read past the deadline, up to the deadline plus one `MCP_FTP_TIMEOUT_S` in all,
+so a refused logon is counted by the logon breaker (D9) and later calls send no
+credentials; the cut is obeyed at the next command or at that bound, and a cut
+logon that got no reply is not counted as a failure. A listing under `auto` still
+learns only from a listing it read (see name forms). A connection attempt under way at the deadline is
+not cut: it ends within its own wait and logs on to nothing. A stdio bridge
+started with the value runs each call under it from when it reads the call;
+`--probe` and `--site-probe` have none. After every call, whatever ended it, the bridge closes
+the FTP control connection itself once `QUIT` was tried, answered or not. A bridge
+given a value at or below its spool stream total (`MCP_FTP_SPOOL_STREAM_MAX_S`,
+8 s) refuses to start with `call_timeout_s must be above spool_stream_max_s`
+(only a value set by hand can be that low: the chart renders 15 s or more).
 
 <a id="zos-source-address"></a>
 **The source address the z/OS side sees: two topologies.** The site's security
@@ -4942,7 +5152,16 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    as with a fixed form and today's answer: a refused `TYPE`, `PASV`, `EPSV`
    or `SITE`, a final reply after the data, a 53x reply, a timeout, a transient
    reply, a socket or TLS failure. The first success that names the target fixes the form, and
-   from then on every command is one command and a refusal is final. When every
+   from then on every command is one command and a refusal is final. For a read
+   that success is the server's accept of its `RETR` (the transfer opened): the
+   form is fixed then, whatever the transfer does next (cut by the
+   [call deadline](#zos-call-deadline), failed, or stopped at the byte ceiling, as
+   a read stopped at its ceiling always learned without the server's final
+   reply). An entry or member `LIST` fixes it only from a listing it has read
+   that names the target, so a listing slower than the agent's wait ends in
+   `timeout` under either form and, under `auto`, sends its name in each known
+   form on every try until one listing has been read; pinning the form removes
+   that. When every
    known form is refused, the answer is `not_found` if any form was refused as
    not found (550), else the default form's answer, and nothing is learned. What it
    costs: until a form has succeeded, each read of a missing or refused name
@@ -5034,7 +5253,7 @@ an example alone or agent-only render is insufficient.
    section, type (`bool`/`int`/`float`/`enum`/`str`/`path`/`secret-ref`),
    default, bounds or allowed values, one-line description, and
    surfaces (`shell_snapshot`, `task_bridge`, `example`, `preflight`, `mapper`
-   + `helm_path`, `chart_env`, `qdrant_helm`).
+   + `helm_path`, `chart_env`, `qdrant_helm`), and its birth fields (below).
 2. Add the runtime `Settings` field (when applicable), mapper/validation logic
    (`scripts/airgap/model_config.py` / `scripts/airgap/map_values.py`), and
    chart values/schema/template wiring.
@@ -5053,6 +5272,26 @@ an example alone or agent-only render is insufficient.
 4. Run `python3 -I scripts/airgap/operator_keys.py --check` and
    `tests/test_airgap_operator_config.py` — any missing or unregistered surface
    fails closed.
+
+<a id="key-birth-rule"></a>
+**The birth rule.** Every registry entry, an `OperatorKey` or a `Tunable`, says why it
+exists in `lifecycle`: `site-fact` (only the site knows it), `interlock` (a guard the site
+sets on purpose), `switch` (a whole subsystem on or off), `capacity` (sizing, timing,
+ceilings), `rollout` (a behaviour shipped off or on until evidence settles it), `compat`
+(keeps an older behaviour alive) or `derived` (follows another key when unset). A
+`rollout` or `compat` key is temporary, so it also names `exit_evidence` (the evidence
+that ends it) and `review_by` (a date, `YYYY-MM-DD`: the first release cut from that date
+reviews it). `--check` refuses an entry without them and names the entry, its file and each
+missing field. No key is born `derived` (the existing ones are listed in `DERIVED_KEYS`):
+derive the value from its source key instead. A key that has ended leaves through `RETIRED_KEYS` and a
+[release note](release-notes.md). Before adding a key, say why an existing key, a derived
+value or a fixed rule cannot do the job.
+
+<a id="keys-every-site-sets"></a>
+**Keys every site sets.** An entry with `site_sets=True` is one of the short list printed at
+the top of `airgap.env.example` (generated by `--write`, names only) and first in
+`airgap:config show`. A live (uncommented) example line must belong to such a key, so the list
+and the example's filled lines cannot drift apart; every other key may stay unset.
 
 <a id="site-tunables"></a>
 **Site tunables.** `scripts/airgap/operator_keys.py` stays the one registry of operator keys; `scripts/airgap/tunables.py` is where a new tunable is declared, and each declaration becomes an entry of that one registry.
@@ -5119,7 +5358,8 @@ else follows from the entry.
   `Measured site tunables away from their default: KEY, ... (not the configuration the release was evaluated with)`.
   With none set, nothing is printed. A set key is listed whether or not the current
   configuration reads it (a research-mode key while the mode is off, for one).
-- **Adding one.** Add one `Tunable` entry in `scripts/airgap/tunables.py`, then run
+- **Adding one.** Add one `Tunable` entry in `scripts/airgap/tunables.py`, with its
+  [birth fields](#key-birth-rule), then run
   `python3 -I scripts/airgap/operator_keys.py --write`, which regenerates the
   `OPERATOR_ENV_KEYS` line, the example block and the chart schema's `tunables` subtree
   (`--check` fails when any of them drifts; the generated regions are never edited by hand),
@@ -5134,8 +5374,8 @@ else follows from the entry.
 **Hebrew prefix variants and dotted-name phrases (default off).** Two query-side search
 fixes, each a measured agent key with no model call ([retrieval](retrieval.md#hebrew-prefix-variants)
 §§7b, 7c, with the numbers measured on generated documents on a dev host).
-`QUERY_HEBREW_PREFIX_VARIANTS_ENABLED=true` needs nothing else; `QUERY_HEBREW_PREFIXES` and
-`QUERY_HEBREW_VARIANT_MAX_TERMS` tune it. The phrase match needs the index first: set
+`QUERY_HEBREW_PREFIX_VARIANTS_ENABLED=true` needs nothing else; `QUERY_HEBREW_PREFIXES`
+tunes it. The phrase match needs the index first: set
 `INGEST_TEXT_PHRASE_INDEX_ENABLED=true`, deploy, run an ordinary ingest (a live generation
 without the index gets a carried generation: no re-embed, no model calls when carry
 applies, a second generation's storage until the superseded one is disposed of, and again
@@ -5162,7 +5402,7 @@ the agent pod with `python -m rosetta.tools.name_sweep_count NAME --doc-id <the
 converted library>` against the operator's own ISPF search of that library (counts and states
 only; it needs no route key; exit codes in retrieval §7d). The sweep also finds each
 `QUERY_HEBREW_PREFIXES` prefix written straight onto the name. Then set `NAME_SWEEP_ENABLED=true` and deploy;
-`NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_MAX_PAGES` and `NAME_SWEEP_TIMEOUT_S` bound one sweep.
+`NAME_SWEEP_MAX_CHUNKS` and `NAME_SWEEP_TIMEOUT_S` bound one sweep.
 Unsetting the key removes the route.
 
 Maintenance modes follow the same path:
@@ -5176,8 +5416,8 @@ mapper refuses it alone with `INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETI
 chart schema and template refuse it too. See
 [ingest refresh lineage](ingest.md#9-orchestration-run_ingestpy-inventorypy));
 alias publication is the only ingest mode (the Job carries no mode switch, the
-chart schema refuses `ingest.aliasPublish`, and the values mapper refuses
-`INGEST_ALIAS_PUBLISH=false`), and the shared ingest-work progress path is fixed so one authorized
+chart schema refuses `ingest.aliasPublish`, and the values mapper refuses any
+non-empty `INGEST_ALIAS_PUBLISH`, a retired key), and the shared ingest-work progress path is fixed so one authorized
 publisher at a time is enforceable (host-local target lock, no distributed
 lock claim). Replacing the immutable Job waits for foreground deletion of its
 prior pods before applying the replacement; a deletion failure aborts the

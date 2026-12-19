@@ -570,6 +570,8 @@ continue and the run exits non-zero):
 | `DocumentTooLarge` `text_line_chars` | a line is longer than `ingest_max_text_line_chars` (default 16,384) |
 | `text_heading_skipped` (`TextHeadingSkipped`) | a heading has a name the outline rules skip; the count only |
 
+A `DocumentTooLarge` record's `error` reads `document exceeds ingest bound: <dimension> <actual> > <limit>` (numbers only), and `text_check plan` reports the two text bounds as `result` `refused` with `refusal` `over_bound_text_bytes` or `over_bound_text_line_chars`.
+
 A file with no text gives zero chunks and fails as an empty document does (§9).
 The run's `start` log line and its trace attribute keep their names (`pdfs`,
 `ingest.pdfs`) and count every walked document.
@@ -1327,6 +1329,137 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   182 s. With the key on, the copy waits mostly on the server: its read seconds stay far above the
   client's measured cost of reading a page. Setting or
   unsetting it never starts a build.
+- <a id="direct-writes"></a>Direct writes (site key `INGEST_DIRECT_WRITES`, `true`/`false`,
+  default `false`; `qdrant_io.upsert_points`). Before every upsert, the pinned client
+  (`QdrantClient.upsert`) searches the points for documents or images to embed locally, walking
+  every value of every vector, which ingest never sends; then it hands the call to its REST remote.
+  Off, every write is `client.upsert`, as before. On, the ingest path's point writes call that
+  remote directly, with the arguments `client.upsert` passes it, so the request (method, path,
+  query, headers, body bytes), the wait flag, the acknowledgement and the errors raised are the
+  client's own, without the walk. Writes covered: the new documents' points (`upsert_chunks`),
+  the decoded staging copy in each branch, its control copy and the finishing step of an
+  [interrupted copy](#interrupted-copy) (the [passthrough](#copy-passthrough) writes its own
+  bytes and is unaffected), the per-document and carried completion markers, the publication
+  receipt, the manifest (written and re-keyed) and the source catalog. Not covered: the disposal
+  command's tombstone (a separate operator command, one point) and deletes (`client.delete` has
+  no such walk). **Fallback:** a client with no REST remote (local mode, a gRPC client) or, after
+  a client pin bump, a remote not where it was or whose upsert lacks those arguments, writes with
+  `client.upsert` after one `{"action": "direct_writes", "result": "client_upsert", "reason":
+  <client|pin>}` line per client; nothing raises in the middle of a publish. Byte equality
+  against `client.upsert` and the fallback are hermetic cases in `tests/test_qdrant_io.py`;
+  a pin bump that changes either request fails there. The `cloud_inference` client flag also
+  skips the walk, but it is a client-wide switch named for Qdrant Cloud inference, which this
+  product does not use, so it is not set. **What it is for** is client CPU, and its effect on a
+  run has not been measured yet: an early lab profile on synthetic 4096-dimension points with
+  sparse vectors suggested the walk costs about three times the write call's own client CPU (about
+  0.9-1.1 ms against 0.23 ms per point). The intended effect on a run's wall time is only where
+  the writing thread is its limit (the decoded staging copy); where Qdrant or the embedder limits
+  it (a full re-embed) any saving would show as CPU, not time, and a publish with the
+  [passthrough](#copy-passthrough) on writes few points through the client. Time a publish with
+  the key off and with it on before keeping it on. Setting or unsetting it never starts a build.
+- <a id="uncompressed-reads"></a>Uncompressed reads (site key `INGEST_UNCOMPRESSED_READS`,
+  `true`/`false`, default `false`; `config.qdrant_ingest_headers`). Off, the ingest process's
+  Qdrant clients send the client library's default `Accept-Encoding`, so Qdrant compresses every
+  answer with gzip and the client decompresses it, for every point read with its vectors. The
+  intended effect of the key is less CPU on both sides; that effect on a run has not been measured
+  yet. On, the ingest process's
+  own client and each [page worker](#page-workers)'s client are built with the agent client's
+  header `Accept-Encoding: identity` (`agent/app.py`; `config.QDRANT_UNCOMPRESSED_HEADERS`), the same client
+  otherwise (URL, credentials, TLS, timeouts, pool limits). The header goes on every request of
+  those clients, since a client sends one set of headers: the vector reads of the staging copy,
+  the carry guard's seal, the publication seal and the steady run's seal check are what it is for;
+  payload-only and control reads and the answers to writes are small beside them. The clients of
+  the placement gate's peers and of the generations command are unchanged. Content read is the
+  same: content seals computed with the key on equal those computed with it off, in both
+  [seal schemas](#seal-schema) and with one or four readers. The [passthrough](#copy-passthrough)
+  reads through the same client, so it reads identity answers too and forwards them as it does
+  gzip ones (same points, same seals, no fallback). The memory a page holds is unchanged: the
+  client held the decompressed answer before. **Network cost:** a read with vectors moves about
+  2.3 times the bytes: about 55 kB per point uncompressed against 24 kB gzip-compressed for
+  synthetic 4096-dimension float vectors with sparse vectors (lab measurement on the pinned
+  Qdrant); an incremental publish reads every point with its vectors in the staging copy and in
+  each seal pass. Payload-only reads grow too (synthetic
+  payloads about 1.7 kB against 0.3 kB per point) but stay small beside them. Time a publish with
+  the key off and with it on before keeping it on: on a slow or metered path between the Job and
+  Qdrant the extra bytes can make a publish slower. Setting or unsetting it never starts a build.
+- <a id="server-side-copy"></a>Server-side copy (site key `INGEST_COPY_SERVER_SIDE`,
+  `true`/`false`, default `false`; `ingest/server_copy.py`). Unset, and with no mark on
+  record (below), every request of a publish is the one described above. On, a build that
+  clones live into a staging that does not exist yet creates the staging by the same create
+  calls (`qdrant_io.create_copy_target`: the collection, then live's payload indexes), then
+  has the Qdrant peers fill it: for every endpoint in `QDRANT_PEER_URLS` and every shard, one
+  `PUT /collections/<staging>/shards/<n>/snapshots/recover?wait=true` sent to that peer, with
+  `location` that peer's own endpoint
+  (`<endpoint>/collections/<live>/shards/<n>/snapshot`: a stream, no snapshot file is listed
+  or kept), `priority` `no_sync`, and the writer key in the request body (`api_key`: the
+  peer needs it to read its own stream; it goes to the same peer that already receives it as
+  a header and is never logged). Peers work side by side, the shards of one peer one after
+  another. No data point passes through the ingest process; the control records are copied
+  through the points API afterwards, as before, and live is only read.
+  - **Proof before use.** A recover call can leave a replica Active and empty (the Job or a
+    peer stopped part way), and neither replica states nor a read through the entry URL show
+    it. So the copy counts only when, asked of every peer itself: the cluster is healthy and
+    made of exactly the listed peers; the peer holds an Active replica of every staging
+    shard, with no transfer running; each of its local shard point counts equals live's on
+    that peer; and the id set read through that peer equals live's. The run then goes on as
+    after any copy (control copy, the carry guard with its seal, the gates). Each peer's
+    staging replica is a copy of that peer's own replica of live, so a difference between
+    live's replicas with equal ids is carried over, not evened out as by the points copy.
+  - **Only the layout it was proven on.** Two or more endpoints in `QDRANT_PEER_URLS`, all
+    plain `http://`; a healthy cluster of exactly those peers; every peer holding an Active
+    replica of every shard of live (replication factor equal to the peer count); and a
+    staging whose collection configuration and payload indexes equal live's (so not when the
+    dense quantization form changes). Each of these is read before the first recover call;
+    when one does not hold, the copy is made through the points API as before, and the run
+    logs `{"action": "server_copy", "result": "fallback", "reason": <class>}` once:
+    `peers`, `scheme`, `cluster`, `layout` or `config`. The copy stage line's
+    `server_copy_fallbacks` is then 1 (0 otherwise). One condition the run cannot read: each
+    peer must be able to fetch its own endpoint URL as `QDRANT_PEER_URLS` writes it. Where it
+    cannot, the first call fails and the run ends as under **Failure**; the peer's own log
+    has the reason.
+  - **The mark, and a run that was stopped.** Just before the first recover call the publish
+    state file gets `"server_copy": "started"`; the field is removed when the proof passes (a
+    file with another value there is refused, like any unrecognized state). A run that finds
+    the mark, whatever the key says now and forced or not, first sends every (peer, shard)
+    recover again and proves the copy, before anything else touches the staging. It sends all
+    of them, not only those that look different: the pinned server finishes a recover call
+    whose client is gone, runs the calls for one replica in arrival order, and shows the
+    replica Active with its old count meanwhile, so only an answered later call shows that an
+    earlier one has ended. A marked staging that no longer exists (removed by hand) clears the
+    mark with `result: absent`; that run then copies through the points API, whatever the
+    key says. A run stopped after it created the staging and before the mark leaves an empty
+    staging without a mark: the rerun finishes it as an
+    [interrupted copy](#interrupted-copy), through the points API.
+    A release from before this key does not know the mark: after a stopped server-side copy,
+    finish or abandon the build with this release before going back.
+  - **Failure.** A call that is not answered, or a proof that does not pass, is tried again:
+    three attempts per run, 5 s apart, each sending only what is still unanswered or
+    unproven. Then the run logs `result: failed` with `reason` `recover`, `proof` or
+    `layout` and fails with the fixed message
+    `the server-side staging copy could not be completed; nothing was deleted: run the ingest again`.
+    The staging and the mark stay, and this path never deletes a collection (a rerun's
+    control-copy repair may delete and recreate the staging's `__completions` collection, as
+    without the key); the next run, with the key on or unset, repeats the copy. While the
+    cause lasts, every later publish of the alias therefore ends with the same message, the
+    key on or removed, the mark on record and the staging's shards empty, until the cause is
+    gone or the build is abandoned by hand (below). The recover client waits the longer of
+    `QDRANT_INGEST_TIMEOUT_S` and one hour for one call.
+  - **Lines and fields.** `{"action": "server_copy", "result": "copied", "peers", "shards",
+    "calls", "resumed"}` on success; `call_failed` (peer, shard, error type) and
+    `proof_unreadable` (peer, error type) before a retry. Stage fields:
+    [stage timing](#stage-timing).
+  - **Abandoning it by hand** is the [interrupted copy](#interrupted-copy) procedure: delete
+    the unfinished generation, its `__completions` collection when there is one, and the
+    publish state file, together, then run again. That run follows the key: with it on, it
+    takes the server-side copy again. So for a cause that does not go away (peers that cannot
+    fetch their own URL as `QDRANT_PEER_URLS` writes it, the one condition the run cannot
+    read in advance) remove `INGEST_COPY_SERVER_SIDE` first, then delete; only then does
+    that run's copy go through the points API. With only the state file deleted the next
+    run refuses (`staging ... exists from an unrecorded unfinished build`). A recover call
+    outlives the run that sent it: before deleting by hand, wait until every peer's log shows
+    its last `snapshots/recover` request answered, so that none can land in a generation
+    created again under the same name.
+  Setting or unsetting the key never starts a build.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
   (same dim, dummy vectors, keyword indexes on
@@ -1659,7 +1792,8 @@ thread pool.
   point's id, named vectors and payload, AND the completion markers, into
   collections created with the selected policy and verified by exact id
   set; no node-local snapshot, so distributed generations copy
-  shard-complete); a
+  shard-complete; with the [server-side copy](#server-side-copy) key on, each peer instead
+  recovers the staging's shards from its own stream of live's, proven per peer); a
   marker certifies its own `target_collection`, and an inherited marker
   never certifies a skip. **Carry (default on, no setting):** an unchanged walked document is carried into
   the cloned staging instead of re-parsed and re-embedded when every
@@ -1781,8 +1915,8 @@ thread pool.
    Unexplained residue under walked, unwalked or retired docs refuses and is
    preserved. The prod Job reaches these modes through
    `scripts/airgap/ingest.sh`:
-   publication is the only mode (the values mapper refuses
-   `INGEST_ALIAS_PUBLISH=false`), `INGEST_REINGEST=true`
+   publication is the only mode (the values mapper refuses any
+   non-empty `INGEST_ALIAS_PUBLISH`, a retired key), `INGEST_REINGEST=true`
     renders `--reingest` (forced repair), `INGEST_AUTHORIZE_FROM_CATALOG=true`
     renders `--authorize-from-catalog` (chart `ingest.authorizeFromCatalog`,
     default false; the mapper, schema and template each refuse it without
@@ -2047,6 +2181,9 @@ thread pool.
     got, only live's points; the remedy is the next ordinary run, which finishes the copy.
     The reads that decide whether there is such a staging at all (its build binding, its and
     live's manifests) are `ensure_staging`'s own and fail the run as they do there.
+  - **A marked server-side copy comes first.** When the publish state file carries the
+    [server-side copy](#server-side-copy) mark, that copy is repeated and proven before
+    anything else, with this key on or off, and this completion is not run.
   - **Parameters.** The completed staging keeps what the interrupted attempt created it with:
     its dense quantization form, as any recorded build (step 1), and its shard and replica
     policy, which the distribution gate checks before the switch as for any staging.
@@ -2564,7 +2701,12 @@ monotonic wall seconds rounded to the millisecond.
   `passthrough_fallbacks`: how many copy passes fell back to the decoded copy (each
   collection's copy with one stream, each copy stream with several; one per
   `copy_passthrough` line); the field is absent with the key off, and from a `copy` stage
-  that copied no points (`fresh`, `sealed`) or failed.
+  that copied no points (`fresh`, `sealed`) or failed. With `INGEST_COPY_SERVER_SIDE` on,
+  a `copy` stage that creates the staging has `server_copy_fallbacks` (1 when the data copy
+  fell back to the points API, else 0); when the peers made the copy, also on the run that
+  repeats a marked one, it has `server_copy_calls` (answered recover calls) and
+  `recover_seconds` (first call to passed proof), `readback_seconds` holds the id-set reads
+  of the proof, and the read and write fields count the control copy only.
   `carry_seal` has `carry`; `carry_seal`,
   `seal` and `seal_verify` have `points` (data points read with vectors) and, when the
   pass computes in [seal schema 2](#seal-schema), `text_vectors` (value lists it kept as
@@ -2577,19 +2719,19 @@ monotonic wall seconds rounded to the millisecond.
 | `identity` | Opens every document to resolve its id; collapses byte-identical copies and refuses colliding ids (publish; `plan` repeats the gate, its `identity_seconds`) | Documents opened | — |
 | `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
 | `dense_reuse` | Only a new `--reingest` build with `INGEST_DENSE_REUSE=reuse`: the eligibility check and the endpoint's sample check against live, before the copy (the sample's embedding requests are not in `dense_requests`) | Endpoint speed, sample size | `INGEST_DENSE_REUSE` |
-| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH` |
-| `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; a resumed dense reuse build repeats its eligibility and sample check, or drops its markers when it stops reusing; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal, in the schema of that seal | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_DENSE_REUSE`; `INGEST_SEAL_SCHEMA` of the run that published live |
+| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH`, `INGEST_DIRECT_WRITES`, `INGEST_UNCOMPRESSED_READS`, `INGEST_COPY_SERVER_SIDE` |
+| `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; a resumed dense reuse build repeats its eligibility and sample check, or drops its markers when it stops reusing; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal, in the schema of that seal | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_DENSE_REUSE`, `INGEST_UNCOMPRESSED_READS`; `INGEST_SEAL_SCHEMA` of the run that published live |
 | `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
 | `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |
-| `carry_markers` | A staging marker per carried document, then its older markers deleted, one document or a batch at a time | Carried documents × control writes | `INGEST_CARRY_BATCH` |
-| `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE` |
+| `carry_markers` | A staging marker per carried document, then its older markers deleted, one document or a batch at a time | Carried documents × control writes | `INGEST_CARRY_BATCH`, `INGEST_DIRECT_WRITES` |
+| `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE`, `INGEST_DIRECT_WRITES` |
 | `migration` | A new representation contract: proves every point belongs to a verified document, then commits | Points (payload, no vectors) | — |
 | `retire` | Applies approved removals | Points removed | `INGEST_RETIRE_DOCS` |
 | `gates` | Distribution and placement checks (cluster state, no point data) | Peers asked | — |
 | `verify` | Payload pass (or the migration's, reused) and every walked document verified | Points (payload, no vectors) | — |
 | `catalog` | Builds, writes and reads back the source catalog | Documents | — |
-| `seal` | Captures the content seal (every data and control point with vectors), writes the receipt (reading live's for its `dense_reuse` object) | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_SEAL_SCHEMA` |
-| `seal_verify` | Recomputes a seal and checks the catalog (a rerun of the serving generation, a resumed sealed build) | Points × vector size | `INGEST_SEAL_READERS` |
+| `seal` | Captures the content seal (every data and control point with vectors), writes the receipt (reading live's for its `dense_reuse` object) | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_SEAL_SCHEMA`, `INGEST_UNCOMPRESSED_READS` |
+| `seal_verify` | Recomputes a seal and checks the catalog (a rerun of the serving generation, a resumed sealed build) | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_UNCOMPRESSED_READS` |
 | `index_wait` | Waits for the new collection to report green before the switch | The server's index build | `INGEST_SWAP_INDEX_WAIT_S` |
 | `snapshot` | Server-side safety snapshot of the old live generation | Its size on disk | — |
 | `swap` | The one atomic alias call | Nothing | — |
@@ -2715,8 +2857,10 @@ readiness, retrieval, answer/chat/console, recovery tools and evaluation.
   replicas to repair an under-replicated candidate remains the
   snapshot-gated migration slice, never automatic.
   Update staging preparation copies through the points API and is not
-  limited by topology; no node-local snapshot is
-  a restore point ([deploy](deploy.md#distributed-recovery)).
+  limited by topology (with the [server-side copy](#server-side-copy) key on, each
+  peer recovers the staging's shards from its own stream of live's, only on the
+  layout that copy was proven on and the points API otherwise); no node-local
+  snapshot is a restore point ([deploy](deploy.md#distributed-recovery)).
   Supply the comma-separated non-secret URLs via the operator env file or
   caller environment/Task variable (caller takes precedence). The launcher
   maps this to chart `ingest.peerUrls` and the ingest Job environment;

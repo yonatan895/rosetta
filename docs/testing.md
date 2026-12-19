@@ -47,7 +47,14 @@ disabled on short docs on purpose.
   its docstring.
 - Cases guarding security, data loss, stored identity or refusal before change
   are never merged or removed under these rules, and every test named in
-  `tests/hazards/critical.json` keeps its node ID.
+  `tests/hazards/critical.json` keeps its node ID. One exception: a refusal
+  case, or a script-layer repeat of a security refusal tested at its owner,
+  may go when two mutation lists lose no catch: the author's recorded run and
+  a reviewer's blind list; both tables go in the pull request. The script
+  keeps rows for its own rules and one link row per owner check, failing if
+  the script skips the check, runs it after a change, or drops its exit status
+  or message. Data-loss and stored-identity cases, and the only test of a
+  security behaviour, stay.
 - Remove a behavior case only after breaking the code the way it detects and
   seeing a retained test fail; new mappings go in the pull request.
 
@@ -538,6 +545,10 @@ A test earns its place:
 7. **Property tests** (Hypothesis, dev profile only) sit in the parser's own suite
    with `derandomize=True, database=None`, a stated example budget and a
    justified `deadline`; a found counterexample is kept as an `@example`.
+   **Generated inputs.** One test may play many generated inputs or turns
+   against a model or a grammar when an independent oracle judges each and
+   the test pins how many it played, so a shrink shows as a diff. This is
+   not a loop over hand-listed cases, which stay one case each.
 8. **Ceiling.** `tests/suite-ceiling.json` states each area's cases and test
    bytes; `scripts/suite_ceiling.py` checks it (first unit job, both
    pipelines); a train sets it once.

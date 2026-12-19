@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import codecs
 import contextlib
+import contextvars
 import functools
 import re
 import sys
@@ -92,8 +93,9 @@ SPOOL_GAP_MARKER = (
     " of this spool file ...]"
 )
 SPOOL_STOP_MARKER = "[... z/OS bridge stopped reading after {n} bytes; the end was not read ...]"
-# The agent's default zowe_mcp_timeout_s, which the bridge cannot read; the spool stream
-# budget is validated against it (a test pins the two equal).
+# The agent's default zowe_mcp_timeout_s (a test pins the two equal): the spool stream budget is
+# validated against it. The chart renders the agent's timeout, this default included, into the
+# bridge as its call deadline (`call_timeout_s`); the bridge itself assumes none.
 AGENT_CALL_TIMEOUT_DEFAULT_S = 15.0
 
 # Stable tool-error codes (client-visible; never exception or upstream text).
@@ -203,6 +205,11 @@ _LEAD_RUN_RE = re.compile(r"[\w#$@\ufffd-]*")
 _JesUnavailable = JesUnavailable
 _LogonFailed = LogonFailed
 _TlsVerificationError = TlsError
+
+
+class _CallerLeft(TimeoutError):
+    """The caller went away before its FTP connection was opened, so none is opened. Classified
+    as the timeout it would have become; the answer has no reader."""
 
 
 class _LogonBreakerOpen(Exception):
@@ -380,6 +387,13 @@ class FTPConfig:
     # jes_spool_read stream ceilings: past either, the read stops head-only.
     spool_stream_max_bytes: int = 16 * 1024 * 1024
     spool_stream_max_s: float = 8.0
+    # FTP sessions this process may have open at once (MCP_FTP_MAX_SESSIONS); 0: no limit.
+    max_sessions: int = 0
+    # A tools/call's total deadline from its arrival (MCP_FTP_CALL_TIMEOUT_S): the agent's z/OS
+    # read timeout, so the bridge stops when its reader has stopped waiting (`CallDeadline`).
+    # None (unset): no total deadline, as a bridge that does not know its agent's wait must not
+    # cut a call that agent still waits for.
+    call_timeout_s: float | None = None
     # dataset_read asks for the data set's directory entry first (MCP_DATASET_ATTRIBUTES).
     dataset_attributes: bool = False
     # How a data set and a member name are written on the wire (name_forms.py; site keys).
@@ -412,6 +426,10 @@ class FTPConfig:
                 "spool_stream_max_s must be positive and below the agent's "
                 f"{AGENT_CALL_TIMEOUT_DEFAULT_S:g}s call timeout"
             )
+        if self.max_sessions < 0:
+            raise ValueError("max_sessions must be 0 (no limit) or a positive number of sessions")
+        if self.call_timeout_s is not None and not self.call_timeout_s > self.spool_stream_max_s:
+            raise ValueError("call_timeout_s must be above spool_stream_max_s")
         try:
             codecs.lookup(self.encoding)
         except LookupError as exc:
@@ -516,6 +534,197 @@ class LogonBreaker:
         with self._cond:
             self._expire_locked()
             return self._opened_until is not None
+
+
+class SessionCap:
+    """At most `limit` FTP sessions open at once in this process (`MCP_FTP_MAX_SESSIONS`).
+
+    A session is one control connection with the data connection of its current transfer. A
+    call takes a slot before its connection is opened and gives it back once QUIT was tried and
+    the socket closed. A call that finds no slot waits, first come first served, until `wait_s`
+    after it arrived (`arrive`); from then on it takes none, gets `TimeoutError` and opens
+    nothing."""
+
+    def __init__(
+        self, limit: int, *, wait_s: float, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        if limit < 1:
+            raise ValueError("limit must be >= 1")
+        self._limit = limit
+        self._wait_s = wait_s
+        self._clock = clock
+        self._cond = threading.Condition(threading.Lock())
+        self._open = 0
+        self._waiting: deque[SessionCall] = deque()
+
+    def arrive(self, within_s: float | None = None) -> SessionCall:
+        """One call's place at the cap. Its deadline is fixed here, when the request arrives, so
+        time the call spends queued for a worker thread is part of its wait; `within_s` (the
+        call's own total, `call_timeout_s`) can only shorten it."""
+        wait_s = self._wait_s if within_s is None else min(self._wait_s, within_s)
+        return SessionCall(self, self._clock() + wait_s)
+
+    def _counts(self) -> str:
+        return f"limit={self._limit} open={self._open} waiting={len(self._waiting)}"
+
+    def _take(self, call: SessionCall) -> None:
+        call.refuse_if_left()
+        with self._cond:
+            in_time = call._deadline - self._clock() > 0
+            if in_time and self._open < self._limit and not self._waiting:
+                self._open += 1
+                call._held = True
+                return
+            if in_time:
+                self._waiting.append(call)
+            counts = self._counts()
+        if in_time:
+            # Whatever ends the wait, the log write included, the call leaves the line.
+            try:
+                print(f"mcp bridge: ftp session wait {counts}", file=sys.stderr, flush=True)
+                with self._cond:
+                    # The deadline is asked first: a slot that comes free after it is not taken.
+                    while not call._left and (remaining := call._deadline - self._clock()) > 0:
+                        if self._open < self._limit and self._waiting[0] is call:
+                            self._open += 1
+                            call._held = True
+                            break
+                        self._cond.wait(remaining)
+            finally:
+                with self._cond:
+                    self._waiting.remove(call)
+                    counts = self._counts()
+                    self._cond.notify_all()  # the next in line may be first now
+        if call._held:
+            return
+        call.refuse_if_left()
+        print(f"mcp bridge: ftp session wait timed out {counts}", file=sys.stderr, flush=True)
+        raise TimeoutError("no FTP session slot within the FTP timeout")
+
+    def _give_back(self, call: SessionCall) -> None:
+        with self._cond:
+            if call._held:
+                call._held = False
+                self._open -= 1
+                self._cond.notify_all()
+
+
+class SessionCall:
+    """One call at a `SessionCap`: its deadline and the slot it holds."""
+
+    def __init__(self, cap: SessionCap, deadline: float) -> None:
+        self._cap = cap
+        self._deadline = deadline
+        self._held = False
+        self._left = False
+
+    def take(self) -> None:
+        """Take a slot, waiting for one until the deadline (`TimeoutError`) or until the caller
+        is known to have left (`caller_left`)."""
+        self._cap._take(self)
+
+    def caller_left(self) -> None:
+        """The call's caller went away (any thread): a wait for a slot ends now."""
+        with self._cap._cond:
+            self._left = True
+            self._cap._cond.notify_all()
+
+    def refuse_if_left(self) -> None:
+        """Raise (a `TimeoutError`) when the caller is known to have left: asked before a slot is
+        taken and again before the connection is opened."""
+        with self._cap._cond:
+            if not self._left:
+                return
+            counts = self._cap._counts()
+        print(f"mcp bridge: ftp session not opened, caller left {counts}", file=sys.stderr, flush=True)
+        raise _CallerLeft("the caller left before its FTP connection was opened")
+
+    def give_back(self) -> None:
+        """Give the slot back: once, however often it is called and whether or not one is held."""
+        self._cap._give_back(self)
+
+    def remaining(self) -> float:
+        """Seconds left to the deadline: what the wait for a logon slot may still take."""
+        return self._deadline - self._cap._clock()
+
+
+def session_cap(
+    config: FTPConfig, *, clock: Callable[[], float] = time.monotonic
+) -> SessionCap | None:
+    """The cap of a process serving `config`; None while `max_sessions` is 0, so a bridge
+    without the key has no cap on its path. A call waits `timeout_s` for a slot at most."""
+    if config.max_sessions == 0:
+        return None
+    return SessionCap(config.max_sessions, wait_s=config.timeout_s, clock=clock)
+
+
+class CallDeadline:
+    """One tools/call's total deadline (`call_timeout_s` from the call's arrival), whatever its
+    steps' own waits: a server that keeps sending a byte now and then restarts every socket wait,
+    never this one. While `running`, a timer thread marks the deadline `passed` first and then
+    runs, once, every stop registered with `on_pass` (a backend's way to cut its blocked waits; a
+    stop registered later runs at once). A wait that a stop cut is no answer: the call answers
+    `timeout` once its deadline passed, whatever its interrupted reads returned."""
+
+    def __init__(self, at: float, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._at = at
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._marked = False
+        self._stops: list[Callable[[], None]] = []
+
+    @contextlib.contextmanager
+    def running(self) -> Iterator[CallDeadline]:
+        """Arm the timer and make this the running call's deadline (`current_call_deadline`) in
+        this thread; disarm both when the block ends."""
+        timer = threading.Timer(max(0.0, self._at - self._clock()), self._pass)
+        timer.daemon = True
+        token = _CALL_DEADLINE.set(self)
+        timer.start()
+        try:
+            yield self
+        finally:
+            timer.cancel()
+            _CALL_DEADLINE.reset(token)
+
+    def _pass(self) -> None:
+        with self._lock:
+            self._marked = True
+            stops, self._stops = self._stops, []
+        for stop in stops:
+            with contextlib.suppress(Exception):
+                stop()
+
+    def on_pass(self, stop: Callable[[], None]) -> None:
+        """Run `stop` (from the timer's thread) when the deadline passes; at once if it has."""
+        with self._lock:
+            if not self._marked:
+                self._stops.append(stop)
+                return
+        with contextlib.suppress(Exception):
+            stop()
+
+    @property
+    def passed(self) -> bool:
+        return self._marked or self._clock() >= self._at
+
+    def refuse_if_passed(self) -> None:
+        """Raise `TimeoutError` once the deadline passed: asked before each wait of a session."""
+        if self.passed:
+            raise TimeoutError("the call's deadline passed")
+
+    def remaining(self) -> float:
+        return self._at - self._clock()
+
+
+_CALL_DEADLINE: contextvars.ContextVar[CallDeadline | None] = contextvars.ContextVar(
+    "mcp_call_deadline", default=None
+)
+
+
+def current_call_deadline() -> CallDeadline | None:
+    """The deadline of the tools/call running in this thread, if any (probes run with none)."""
+    return _CALL_DEADLINE.get()
 
 
 def screen_zos_text(text: str) -> str:
@@ -1501,6 +1710,8 @@ __all__ = [
     "JesUnavailable",
     "LogonBreaker",
     "LogonFailed",
+    "SessionCall",
+    "SessionCap",
     "SourceNotFound",
     "Timeout",
     "TlsError",

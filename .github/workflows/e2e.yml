@@ -1188,7 +1188,8 @@ jobs:
         if: matrix.lane != 'openwebui-operator'
         env:
           IMAGE_SHA: ${{ env.SHA }}
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
           INGEST_WORK_SIZE: 2Gi
           INGEST_TIMEOUT: "900"
         shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
@@ -1281,7 +1282,8 @@ jobs:
         if: matrix.lane == 'openwebui-operator'
         env:
           IMAGE_SHA: ${{ env.SHA }}
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
           INGEST_WORK_SIZE: 2Gi
           INGEST_TIMEOUT: "900"
           OWUI_STATE: ${{ runner.temp }}/owui-acceptance
@@ -1355,7 +1357,8 @@ jobs:
           OWUI_STATE: ${{ runner.temp }}/owui-acceptance
           OWUI_WORKSPACE: ${{ github.workspace }}/gapbox/qdrant-pdf-rag
           IMAGE_SHA: ${{ env.SHA }}
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
           KIND_BIN: /usr/local/bin/kind
           KUBECTL: /usr/local/bin/kubectl
           HELM: /usr/local/bin/helm
@@ -1413,7 +1416,8 @@ jobs:
           OWUI_STATE: ${{ runner.temp }}/owui-acceptance
           OWUI_WORKSPACE: ${{ github.workspace }}/gapbox/qdrant-pdf-rag
           IMAGE_SHA: ${{ env.SHA }}
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
           KIND_BIN: /usr/local/bin/kind
           KUBECTL: /usr/local/bin/kubectl
           HELM: /usr/local/bin/helm
@@ -1448,7 +1452,8 @@ jobs:
           OWUI_STATE: ${{ runner.temp }}/owui-acceptance
           OWUI_WORKSPACE: ${{ github.workspace }}/gapbox/qdrant-pdf-rag
           IMAGE_SHA: ${{ env.SHA }}
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
           KIND_BIN: /usr/local/bin/kind
           KUBECTL: /usr/local/bin/kubectl
           HELM: /usr/local/bin/helm
@@ -1487,7 +1492,8 @@ jobs:
           OWUI_STATE: ${{ runner.temp }}/owui-acceptance
           OWUI_WORKSPACE: ${{ github.workspace }}/gapbox/qdrant-pdf-rag
           IMAGE_SHA: ${{ env.SHA }}
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
           KIND_BIN: /usr/local/bin/kind
           KUBECTL: /usr/local/bin/kubectl
           HELM: /usr/local/bin/helm
@@ -1579,7 +1585,8 @@ jobs:
       - name: First-party Helm chart lifecycle from the published bundle
         if: matrix.lane == 'lifecycle-chart'
         env:
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
           INGEST_WORK_SIZE: 2Gi
           INGEST_TIMEOUT: "900"
         shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
@@ -1592,7 +1599,8 @@ jobs:
       - name: Three-worker lifecycle and repeated pipeline
         if: matrix.lane == 'lifecycle'
         env:
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
           INGEST_WORK_SIZE: 2Gi
           INGEST_TIMEOUT: "900"
         shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
@@ -1625,7 +1633,8 @@ jobs:
       - name: Gap release rehearsal, declared load and deploy (the change read from the running agent)
         if: matrix.lane == 'gap-rehearsal'
         env:
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
           KUBECTL: /usr/local/bin/kubectl
         shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
         run: |
@@ -1831,7 +1840,8 @@ jobs:
           DENSE_DIM: "768"
           EMBED_MODEL_REVISION: dryrun-rev-1
           EMBED_BASE_URL: http://vllm:8000/v1
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
         run: |
           export PATH="/usr/local/bin:$PATH"
           sh scripts/tools/run-task.sh airgap:deploy
@@ -1855,7 +1865,8 @@ jobs:
           DENSE_DIM: "768"
           EMBED_MODEL_REVISION: dryrun-rev-1
           EMBED_BASE_URL: http://vllm:8000/v1
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
         run: |
           export PATH="/usr/local/bin:$PATH"
           sh scripts/tools/run-task.sh artifacts:app-helm-lint
@@ -1882,7 +1893,8 @@ jobs:
           EMBED_MODEL_REVISION: dryrun-rev-1
           EMBED_BASE_URL: http://vllm:8000/v1
           PULL_SECRET: ci-pull
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
         run: |
           export PATH="/usr/local/bin:$PATH"
           printf 'resources:\n  requests: {cpu: "100m", memory: 256Mi}\n' > "$RUNNER_TEMP/vals.yaml"
@@ -1926,7 +1938,8 @@ jobs:
           EMBED_MODEL_REVISION: dryrun-rev-1
           EMBED_BASE_URL: http://vllm:8000/v1
           METRICS_ENABLED: "true"
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
         run: |
           export PATH="/usr/local/bin:$PATH"
           sh scripts/tools/run-task.sh airgap:deploy
@@ -1950,7 +1963,8 @@ jobs:
           EMBED_BASE_URL: http://vllm:8000/v1
           METRICS_ENABLED: "true"
           OTEL_EXPORTER_OTLP_ENDPOINT: off
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
         run: |
           export PATH="/usr/local/bin:$PATH"
           # Hermetic w.r.t. sibling dry-run steps sharing this workspace, and
@@ -2248,7 +2262,8 @@ jobs:
           LLM_MODEL_REASONING: mock-reasoning
           # The mock lanes keep a 32768-token window, not the default.
           LLM_MAX_MODEL_LEN: "32768"
-          QDRANT_STORAGE_SIZE: 1Gi
+          QDRANT_DATA_SIZE: 1Gi
+          QDRANT_SNAPSHOT_SIZE: 1Gi
         run: |
           export PATH="/usr/local/bin:$PATH"
           cd "$BUNDLE_CHECKOUT"

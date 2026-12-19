@@ -55,7 +55,7 @@ image_identity_enforced() {
 # $1 = role (qdrant|agent|ingest|openobserve|otelcol|openwebui|openwebui_proxy). Prints the registry ref.
 image_role_ref() {
     case "$1" in
-        qdrant) echo "$INTERNAL_REGISTRY/qdrant/qdrant:${QDRANT_TAG}-unprivileged" ;;
+        qdrant) echo "$INTERNAL_REGISTRY/qdrant/qdrant:${QDRANT_IMAGE_TAG}-unprivileged" ;;
         agent) echo "$INTERNAL_REGISTRY/rosetta-agent:$IMAGE_SHA" ;;
         ingest) echo "$INTERNAL_REGISTRY/rosetta-ingest:$IMAGE_SHA" ;;
         openobserve) echo "$INTERNAL_REGISTRY/openobserve/openobserve:v1.1.2" ;;

@@ -23,7 +23,8 @@ from tests.specs.publication import MAIN, Build, Config, Op, Pub, Rd, Sidecar, S
 CONFIG = Config("conformance", retained=0, max_builds=64, dispose=True, hand_alias_moves=True,
                 control_snapshots=True, data_snapshots=True)
 MUTATING = ("create_collection", "delete_collection", "upsert", "delete", "set_payload", "overwrite_payload",
-            "update_collection_aliases", "create_snapshot", "recover_snapshot", "delete_snapshot")
+            "update_collection_aliases", "create_snapshot", "recover_snapshot", "recover_shard_snapshot",
+            "delete_snapshot")
 
 
 class Disagreement(BaseException):

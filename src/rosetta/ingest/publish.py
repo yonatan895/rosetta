@@ -85,6 +85,9 @@ def staging_name_for(collection: str, gen_fp: str, corpus_fp: str) -> str:
 
 
 PUBLISH_STATE_VERSION = 2
+# The publish state's optional `server_copy` field: a server-side staging copy was started
+# and is not yet proven (rosetta.ingest.server_copy); absent at every other time.
+SERVER_COPY_MARK = "started"
 
 # Suffix cap on collisions with a retained generation: allocation must terminate.
 _MAX_STAGING_SUFFIX_ATTEMPTS = 64
@@ -112,11 +115,15 @@ def write_publish_state(
     previous: str | None = None,
     forced: bool = True,
     dense_reuse: str | None = None,
+    server_copy: bool = False,
 ) -> None:
     """Record the in-flight build atomically (tmp + rename). `forced` is sticky across
     attempts of one build (a `--reingest` build never carries); absent reads as forced.
     `dense_reuse` (on, revoking or off; omitted when None, which reads as off) is the build's
-    dense reuse state (docs/ingest.md#dense-reuse); a caller rewriting the record passes it on."""
+    dense reuse state (docs/ingest.md#dense-reuse); a caller rewriting the record passes it on.
+    `server_copy` writes the mark of a server-side staging copy that is not yet proven
+    (docs/ingest.md#server-side-copy; the field is omitted otherwise); a caller rewriting
+    the record passes the mark on until the copy is proven."""
     path = publish_state_path(progress, alias)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -132,6 +139,8 @@ def write_publish_state(
     }
     if dense_reuse is not None:
         payload["dense_reuse"] = dense_reuse
+    if server_copy:
+        payload["server_copy"] = SERVER_COPY_MARK
     if retire_docs is not None:
         payload["retire_docs"] = list(retire_docs)
     if retire_plan is not None:
@@ -254,6 +263,11 @@ def read_publish_state(progress: Path, alias: str) -> dict | None:
     if "dense_reuse" in state and state["dense_reuse"] not in ("on", "revoking", "off"):
         raise RuntimeError(
             f"invalid dense reuse state in publish state at {path}: refusing to guess the "
+            "recorded build — remove it explicitly to abandon it, then rerun."
+        )
+    if "server_copy" in state and state["server_copy"] != SERVER_COPY_MARK:
+        raise RuntimeError(
+            f"invalid server copy mark in publish state at {path}: refusing to guess the "
             "recorded build — remove it explicitly to abandon it, then rerun."
         )
     try:
@@ -421,6 +435,8 @@ def write_publication_metadata(
     took stored dense vectors: docs/ingest.md#dense-reuse); the key is absent otherwise."""
     from qdrant_client import models
 
+    from rosetta.ingest.qdrant_io import upsert_points
+
     try:
         dim = settings.require_dense_dim()
     except RuntimeError:
@@ -450,9 +466,10 @@ def write_publication_metadata(
         "source_catalog": copy.deepcopy(decoded_catalog),
         "content_seal": copy.deepcopy(seal),
     }
-    client.upsert(
+    upsert_points(
+        client,
         completions_collection,
-        points=[
+        [
             models.PointStruct(
                 id=publication_metadata_point_id(completions_collection),
                 vector={
@@ -470,6 +487,7 @@ def write_publication_metadata(
             )
         ],
         wait=True,
+        direct=settings.ingest_direct_writes,
     )
     return seal
 
@@ -951,7 +969,7 @@ def _transfer_staging_metadata(
         # Staging-only: live is never touched and the inner run re-creates any marker it needs.
         client.delete_collection(staging_completions)
     clone_collection(client, settings, live_completions, staging_completions)
-    if not rekey_manifest(client, live_completions, staging_completions):
+    if not rekey_manifest(client, live_completions, staging_completions, direct=settings.ingest_direct_writes):
         raise RuntimeError(
             f"staging metadata transfer failed: {live_completions!r} carries a "
             f"manifest but {staging_completions!r} has none after the clone/re-key "

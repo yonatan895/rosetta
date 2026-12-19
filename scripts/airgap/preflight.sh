@@ -57,11 +57,11 @@ select_qdrant_chart() {
 resolve_qdrant_release_inputs() {
     SNAPSHOT_STORAGE_CLASS=${SNAPSHOT_STORAGE_CLASS:-$STORAGE_CLASS}
     # The chart appends "-unprivileged" to the tag (useUnprivilegedImage=true),
-    # so strip it from the pin; set explicitly so it always matches load.sh.
-    QDRANT_TAG=${QDRANT_TAG:-$(echo "${QDRANT_IMAGE:-docker.io/qdrant/qdrant:v1.19.2-unprivileged}" | sed "s/.*://; s/-unprivileged\$//")}
+    # so strip it from the pin. Always derived (no key sets it; QDRANT_TAG is retired),
+    # so it matches load.sh.
+    QDRANT_IMAGE_TAG=$(echo "${QDRANT_IMAGE:-docker.io/qdrant/qdrant:v1.19.2-unprivileged}" | sed "s/.*://; s/-unprivileged\$//")
     validate_helm_inputs
-    # CI-rehearsal knobs (never set in the air gap); empty keeps the git values.
-    QDRANT_STORAGE_SIZE=${QDRANT_STORAGE_SIZE:-}
+    # CI-rehearsal knob (never set in the air gap); empty keeps the git values.
     QDRANT_EXTRA_VALUES=${QDRANT_EXTRA_VALUES:-}
 }
 
@@ -144,16 +144,11 @@ with_qdrant_overrides() {
     set -- "$@" -n "$NAMESPACE" -f charts/qdrant-openshift.values.yaml
     if [ "$_qo_scope" = release ]; then
         set -- "$@" --set-string "image.repository=$INTERNAL_REGISTRY/qdrant/qdrant" \
-            --set-string "image.tag=$QDRANT_TAG" \
+            --set-string "image.tag=$QDRANT_IMAGE_TAG" \
             --set-string "persistence.storageClassName=$STORAGE_CLASS" \
             --set-string "snapshotPersistence.storageClassName=$SNAPSHOT_STORAGE_CLASS"
     fi
-    if [ -n "$QDRANT_STORAGE_SIZE" ]; then
-        set -- "$@" --set-string "persistence.size=$QDRANT_STORAGE_SIZE" \
-            --set-string "snapshotPersistence.size=$QDRANT_STORAGE_SIZE"
-    fi
-    # Site sizing keys (validated by validate_helm_inputs) win over
-    # QDRANT_STORAGE_SIZE; unset keys add nothing.
+    # Site sizing keys (validated by validate_helm_inputs); unset keys add nothing.
     # The size check renders on when this fails, as it always has; the release refuses.
     _sizing=$(python3 scripts/airgap/model_config.py --qdrant-sizing) || [ "$_qo_scope" = sizes ] ||
         die "invalid Qdrant sizing"

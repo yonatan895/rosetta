@@ -24,9 +24,11 @@ on the wire; the site probe's fallback for a refused fixed form renders the same
 
 from __future__ import annotations
 
+import contextvars
 import re
 import threading
 from collections.abc import Callable
+from functools import partial
 from typing import Final
 
 DATASET_FORM_ENV: Final = "MCP_FTP_DATASET_FORM"
@@ -109,6 +111,24 @@ def _accepted(_result: object) -> bool:
     return True
 
 
+# What the `NameForm.send` attempt under way in this context learns when the server accepts its
+# name-carrying RETR (`transfer_opened`); None when the attempt learns only from its result.
+_ON_ACCEPT: contextvars.ContextVar[Callable[[], None] | None] = contextvars.ContextVar(
+    "name_form_on_accept", default=None
+)
+
+
+def transfer_opened() -> None:
+    """The server accepted the name-carrying RETR of the attempt under way and opened its
+    transfer: under `auto` that is the success that names the target, so its form is fixed for
+    the process now, whatever the transfer does next (it may still be cut by the call's deadline,
+    fail, or stop at its byte ceiling). A listing learns only from what it read. Outside an
+    attempt that learns this way: nothing."""
+    learn = _ON_ACCEPT.get()
+    if learn is not None:
+        learn()
+
+
 def _never(_exc: BaseException) -> bool:
     return False
 
@@ -154,6 +174,11 @@ class NameForm:
             learned = self._learned
         return (learned,) if learned is not None else self._known
 
+    def _learn(self, token: str, form: str) -> None:
+        with self._lock:
+            if self._learned is None:
+                self._learned = (token, form)
+
     def send[T](
         self,
         dsn: str,
@@ -168,7 +193,9 @@ class NameForm:
         raises `FormRefused` only for a permanent refusal of the name-carrying command itself).
         Any other failure ends the command as it would with a fixed form. A success that `proves`
         the form (the reply names the exact target) is learned under `auto`; one that does not
-        is returned without learning. All refused: the first refusal that says the name is
+        is returned without learning. With the default `proves` (a RETR) the success is the
+        server's accept: the form is learned when the transfer opens (`transfer_opened`), so a
+        read cut after that still teaches it. All refused: the first refusal that says the name is
         `missing` (a not-found answer) is raised, else the first refusal (the default form's),
         so a server that cannot parse the default form still answers a missing name as missing."""
         candidates = self.candidates()
@@ -177,6 +204,8 @@ class NameForm:
             name = render(form, dsn, member)
             if use is not None:
                 use.count(self.kind, token, auto=self.auto)
+            on_accept = partial(self._learn, token, form) if self.auto and proves is _accepted else None
+            attempt = _ON_ACCEPT.set(on_accept)
             try:
                 result = send(name)
             except FormRefused as refusal:
@@ -184,10 +213,10 @@ class NameForm:
                     raise refusal.reply from None
                 refusals.append(refusal.reply)
                 continue
+            finally:
+                _ON_ACCEPT.reset(attempt)
             if self.auto and proves(result):
-                with self._lock:
-                    if self._learned is None:
-                        self._learned = (token, form)
+                self._learn(token, form)
             return result
         raise next((exc for exc in refusals if missing(exc)), refusals[0])
 

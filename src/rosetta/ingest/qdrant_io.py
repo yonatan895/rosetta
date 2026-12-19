@@ -5,19 +5,22 @@ Layout and load policy: docs/ingest.md section 8. Payload indexes exist before l
 
 from __future__ import annotations
 
+import inspect
 import json
+import logging
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 from qdrant_client import models
 
 from rosetta.config import DenseQuantization, Settings
 from rosetta.ingest import stage_timing
 from rosetta.ingest.chunk import Chunk
-from rosetta.ingest.copy_passthrough import Passthrough, RawBatch
+from rosetta.ingest.copy_passthrough import Passthrough, RawBatch, rest_remote
 from rosetta.ingest.page_workers import PageWorkers, log_pass
 from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.ports import QdrantPoints, QdrantReader, SparseVector
@@ -27,6 +30,8 @@ if TYPE_CHECKING:
 
     # Annotation-only: ibm_pdf loads PyMuPDF, which the serving agent must not import.
     from rosetta.ingest.ibm_pdf import ParsedDoc
+
+log = logging.getLogger("ingest")
 
 HNSW_M = 16
 HNSW_EF_CONSTRUCT = 128
@@ -69,6 +74,55 @@ def scroll_all_points(
         if offset is None or not page:
             break
     return gathered
+
+
+# The REST remote each client writes through with direct writes on, or None (decided once per
+# client; docs/ingest.md#direct-writes).
+_direct_remotes: WeakKeyDictionary[object, Any] = WeakKeyDictionary()
+_DIRECT_UPSERT_PARAMS = frozenset({"collection_name", "points", "wait"})
+
+
+def _direct_remote_of(client: object) -> Any | None:
+    """`client`'s REST remote when its upsert takes the arguments QdrantClient.upsert passes it;
+    else None, with one log line naming the reason: `client` (local mode, gRPC, a test double)
+    or `pin` (the pinned client's internals are not where they were). Never raises."""
+    try:
+        remote = rest_remote(client)
+        reason = "client" if remote is None else None
+        if remote is not None and not inspect.signature(remote.upsert).parameters.keys() >= _DIRECT_UPSERT_PARAMS:
+            remote, reason = None, "pin"
+    except Exception:  # noqa: BLE001 - a moved internal falls back, never fails a publish
+        remote, reason = None, "pin"
+    if reason is not None:
+        log.info(json.dumps({"action": "direct_writes", "result": "client_upsert", "reason": reason}))
+    return remote
+
+
+def _direct_remote(client: object) -> Any | None:
+    try:
+        return _direct_remotes[client]
+    except KeyError:
+        remote = _direct_remotes[client] = _direct_remote_of(client)
+        return remote
+    except TypeError:  # not weak-referenceable (a test double): decided per call
+        return _direct_remote_of(client)
+
+
+def upsert_points(
+    client: QdrantPoints, collection: str, points: list[models.PointStruct], *, wait: bool,
+    direct: bool = False,
+) -> None:
+    """`client.upsert(collection, points=points, wait=wait)`. With `direct` (site key
+    INGEST_DIRECT_WRITES, docs/ingest.md#direct-writes) the same call goes to the client's REST
+    remote, which QdrantClient.upsert calls after its local-inference inspection (a walk over every
+    vector value looking for documents to embed, which ingest never sends): the same request,
+    acknowledgement and errors, without the walk. A client without that remote writes with
+    client.upsert, after one log line."""
+    remote = _direct_remote(client) if direct else None
+    if remote is None:
+        client.upsert(collection, points=points, wait=wait)
+    else:
+        remote.upsert(collection_name=collection, points=points, wait=wait)
 
 
 class DimMismatchError(RuntimeError):
@@ -503,24 +557,26 @@ def _scroll_page(
 
 
 def _write(
-    client: QdrantPoints, passthrough: Passthrough | None, dst: str, batch: _CopyBatch, *, wait: bool
+    client: QdrantPoints, passthrough: Passthrough | None, dst: str, batch: _CopyBatch, *, wait: bool,
+    direct: bool = False,
 ) -> None:
     if isinstance(batch, RawBatch):
         if passthrough is None:
             raise RuntimeError("a passthrough batch without its passthrough")
         passthrough.upsert(dst, batch, wait=wait)
     else:
-        client.upsert(dst, points=batch, wait=wait)
+        upsert_points(client, dst, batch, wait=wait, direct=direct)
 
 
 def _upsert_each(
-    client: QdrantPoints, dst: str, batches: list[_CopyBatch], passthrough: Passthrough | None = None
+    client: QdrantPoints, dst: str, batches: list[_CopyBatch], passthrough: Passthrough | None = None,
+    direct: bool = False,
 ) -> stage_timing.StepClock:
     """Upsert each batch with wait=True; returns the seconds and count of those writes."""
     calls = stage_timing.StepClock()
     for batch in batches:
         with calls.call("write"):
-            _write(client, passthrough, dst, batch, wait=True)
+            _write(client, passthrough, dst, batch, wait=True, direct=direct)
     return calls
 
 
@@ -529,16 +585,17 @@ _worker_passthrough: tuple[object, Passthrough] | None = None
 
 
 def _copy_page(
-    page: tuple[str, str, list[Any], int, bool],
+    page: tuple[str, str, list[Any], int, bool, bool],
 ) -> tuple[list[str], stage_timing.StepClock]:
     """Worker half of a fanned-out copy: retrieve one page of src ids with payload and vectors,
     upsert them to dst in byte-bounded batches with wait=True; returns the ids written and the
     seconds and count of its reads and writes. With the copy passthrough on (the page's last
-    item) the page moves as the server's bytes while the passthrough holds."""
+    item but one) the page moves as the server's bytes while the passthrough holds; the last item
+    is the direct-writes key."""
     from rosetta.ingest import page_workers
 
     global _worker_passthrough
-    src, dst, ids, budget, passthrough_on = page
+    src, dst, ids, budget, passthrough_on, direct = page
     client = page_workers.worker_client()
     calls = stage_timing.StepClock()
     passthrough = None
@@ -548,13 +605,14 @@ def _copy_page(
         passthrough = _worker_passthrough[1]
     raw = _passthrough_read(passthrough, lambda through: through.retrieve(src, ids), budget, calls)
     if raw is not None:
-        calls.merge(_upsert_each(client, dst, list(raw.batches), passthrough))
+        calls.merge(_upsert_each(client, dst, list(raw.batches), passthrough, direct))
         return sorted(raw.ids), calls
     with calls.call("read"):
         records = client.retrieve(src, ids, with_payload=True, with_vectors=True)
     written: set[str] = set()
     calls.merge(
-        _upsert_each(client, dst, list(byte_bounded_batches(_records_to_points(records, written), budget)))
+        _upsert_each(client, dst, list(byte_bounded_batches(_records_to_points(records, written), budget)),
+                     direct=direct)
     )
     return sorted(written), calls
 
@@ -576,7 +634,7 @@ def _fanned_copy(
     want: set[str] = set()
     written = 0
 
-    def pages() -> Iterator[tuple[str, str, list[Any], int, bool]]:
+    def pages() -> Iterator[tuple[str, str, list[Any], int, bool, bool]]:
         offset: int | str | UUID | None = None
         while True:
             with calls.call("read"):
@@ -590,7 +648,8 @@ def _fanned_copy(
             ids = [record.id for record in page]
             want.update(str(point_id) for point_id in ids)
             if ids:
-                yield src, dst, ids, settings.ingest_copy_request_bytes, settings.ingest_copy_passthrough
+                yield (src, dst, ids, settings.ingest_copy_request_bytes, settings.ingest_copy_passthrough,
+                       settings.ingest_direct_writes)
             if offset is None or not page:
                 return
 
@@ -640,6 +699,7 @@ def _copy_points(
     calls = stage_timing.StepClock()
     # The parent's passthrough (docs/ingest.md#copy-passthrough); copy streams build their own.
     passthrough = Passthrough.of(client) if settings.ingest_copy_passthrough and streams <= 1 else None
+    direct = settings.ingest_direct_writes
     if streams > 1:
         want, written = _fanned_copy(client, settings, src, dst, workers, calls)
     elif single_shard_unreplicated:
@@ -652,7 +712,7 @@ def _copy_points(
                 for index, batch in enumerate(batches):
                     is_last = offset is None and index == len(batches) - 1
                     with calls.call("write"):
-                        _write(client, passthrough, dst, batch, wait=is_last)
+                        _write(client, passthrough, dst, batch, wait=is_last, direct=direct)
                     pending_async = not is_last
                     last_batch = batch
             if offset is None or not page:
@@ -660,7 +720,7 @@ def _copy_points(
         if pending_async and last_batch is not None:
             tail: _CopyBatch = last_batch.tail() if isinstance(last_batch, RawBatch) else [last_batch[-1]]
             with calls.call("write"):
-                _write(client, passthrough, dst, tail, wait=True)
+                _write(client, passthrough, dst, tail, wait=True, direct=direct)
     else:
         with ThreadPoolExecutor(max_workers=1) as pool:
             pending: Future[Any] | None = None
@@ -671,7 +731,7 @@ def _copy_points(
                     pending = None
                 if page:
                     batches = _page_batches(page, want, budget)
-                    pending = pool.submit(_upsert_each, client, dst, batches, passthrough)
+                    pending = pool.submit(_upsert_each, client, dst, batches, passthrough, direct)
                 if offset is None or not page:
                     break
             if pending is not None:
@@ -710,6 +770,15 @@ def clone_collection(
     raises unless dst then holds exactly src's point ids. dst is created with
     `quantization`, whatever src's form; the stored float32 vectors copy unchanged.
     `streams` over 1 copies the pages in that many processes (docs/ingest.md#page-workers)."""
+    create_copy_target(client, settings, src, dst, quantization=quantization)
+    fill_copy_target(client, settings, src, dst, streams=streams)
+
+
+def create_copy_target(
+    client: QdrantPoints, settings: Settings, src: str, dst: str, *, quantization: DenseQuantization
+) -> None:
+    """The first half of `clone_collection`: dst (must not exist) created in `quantization`
+    with the selected policy and src's payload indexes. Copies no point."""
     if client.collection_exists(dst):
         raise RuntimeError(f"copy target {dst!r} already exists — refusing to copy into it.")
     info = client.get_collection(src)
@@ -726,6 +795,13 @@ def clone_collection(
         **settings.collection_distribution_kwargs(),
     )
     _create_payload_indexes(client, info, dst)
+
+
+def fill_copy_target(
+    client: QdrantPoints, settings: Settings, src: str, dst: str, *, streams: int = 1
+) -> None:
+    """The second half of `clone_collection`: every src point upserted into the dst
+    `create_copy_target` made; raises unless dst then holds exactly src's point ids."""
     want, written, workers, started = _copy_points(client, settings, src, dst, streams)
     got = _read_back(client, settings, dst, want)
     if got != want:
@@ -849,5 +925,5 @@ def upsert_chunks(
 
     batch = settings.batch_size
     for i in range(0, len(points), batch):
-        client.upsert(collection, points=points[i : i + batch], wait=True)
+        upsert_points(client, collection, points[i : i + batch], wait=True, direct=settings.ingest_direct_writes)
     return len(points)

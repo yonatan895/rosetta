@@ -303,6 +303,8 @@ overall MRR 0.700→0.712, r@5 unchanged, identifier classes unchanged,
   split as they do in English. With the key
   off no Hebrew word is read: `split_query` takes the English-only path and a
   request is the same as before the key existed.
+  Sign: a Hebrew comparison question gets `rag.split_mode` `comparative` on the
+  `retrieve.search` span with the key on and `single` with it off.
 
 <a id="rrf-fusion"></a>
 ## 4. RRF fusion
@@ -511,6 +513,8 @@ Two ordering rules matter:
   (`tests/test_answer_core.py`), and candidate selection screens a Hebrew trap
   with the key on through the answer path.
   `HEBREW_TRAPS_DEFAULT` is the one constant behind the default.
+  Sign: a question that screens as trap only through a Hebrew shape carries
+  `rag.rerank_bypass_reason` `trap` on the `retrieve.search` span with the key on.
 - **The screen is deliberately narrow — screen ≠ abstain.** Live-state and
   out-of-scope questions (PTF lists, syslogs, nonexistent docs) and
   sibling-competitor traps (nearby message ids, edition suffixes) stay
@@ -615,7 +619,7 @@ question only meets a prefixed section through the add direction. The measuremen
 script stripped any one or two of the seven single letters; this strips listed prefixes
 only, and reproduces its numbers exactly.
 
-`QUERY_HEBREW_VARIANT_MAX_TERMS` (default 1024, 1 to 4096) bounds the added terms per leg.
+A fixed ceiling of 1024 terms (`hebrew.VARIANT_MAX_TERMS`) bounds the added terms per leg.
 Terms are added in a fixed order (every stripped form, then the prefixed forms word by
 word, a term the question already holds skipped) and those past the ceiling are dropped:
 never an error, and the question itself always stays whole; a longer question loses the
@@ -807,11 +811,13 @@ the index left out, so what the index cannot see is named in the coverage line.
 counts its whole-name mentions.
 
 **Ceilings** (agent site tunables, operational): `NAME_SWEEP_MAX_CHUNKS` (default 2000,
-1-5000) candidate chunks read, `NAME_SWEEP_MAX_PAGES` (16, 1-200) scroll pages of 128,
-`NAME_SWEEP_TIMEOUT_S` (10, 1-120) seconds, the scroll in flight included. The sweep stops
-at the first one reached while more candidates remain and reports which (`cut`: `chunks`,
-`pages`, `time`); a cut is never silent. At the defaults 2000 chunks bind first (16 pages
-hold 2048). One scroll per page, so a sweep makes at most `NAME_SWEEP_MAX_PAGES` scrolls
+1-5000) candidate chunks read, `NAME_SWEEP_TIMEOUT_S` (10, 1-120) seconds, the scroll in
+flight included, and a page bound derived from the first: scroll pages of 128, as many as
+the chunk ceiling needs (16 at the default). The sweep stops at the first one reached while
+more candidates remain and reports which (`cut`: `chunks`, `pages`, `time`); a cut is never
+silent. Every page asks for at most the room left, so the chunk ceiling binds first unless
+the server returns a short page before the end. One scroll per page, so a sweep makes at
+most that many scrolls
 (the prefix phrases ride in the same filter). A request deadline (`REQUEST_DEADLINE_S`)
 shorter than the time ceiling ends the request first with its own 504.
 

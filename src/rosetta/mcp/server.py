@@ -126,9 +126,21 @@ def _run_tool(
     config: bridge.FTPConfig,
     connect: ConnectFn,
     breaker: LogonBreaker | None = None,
+    *,
+    session_call: bridge.SessionCall | None = None,
+    deadline: float | None = None,
 ) -> dict:
     """Dispatch one tools/call: unknown tools and bad args raise KeyError/ValueError (-32602);
-    policy denials and backend failures return isError tool results with stable codes."""
+    policy denials and backend failures return isError tool results with stable codes.
+
+    With `call_timeout_s` set, a call that passed the policy check runs under its total deadline
+    (`deadline`, the monotonic time the endpoint stamped at the call's arrival; else
+    `call_timeout_s` from now): once it passes, every wait of the session is cut, the session is
+    closed, and the call answers `timeout` (`bridge.CallDeadline`). Unset: no total deadline. With `session_call` (the session cap,
+    `MCP_FTP_MAX_SESSIONS`) the call takes a session slot before its connection is opened, then
+    the logon slot within what is left of the same deadline, and gives the session slot back
+    after the backend's close(), when its connection is closed. No slot by the deadline is the
+    `timeout` a logon-slot wait answers."""
     if name not in config.enabled_tools:
         raise KeyError(name)
     parsed_args = _extract_tool_args(name, args)
@@ -137,13 +149,78 @@ def _run_tool(
     if policy_error is not None:
         return policy_error
 
+    if deadline is None and config.call_timeout_s is not None:
+        deadline = time.monotonic() + config.call_timeout_s
+    if deadline is None:
+        return _call_in_session(name, parsed_args, config, connect, breaker, session_call, None)
+    call = bridge.CallDeadline(deadline)
+    with call.running():
+        result = _call_in_session(name, parsed_args, config, connect, breaker, session_call, call)
+    if call.passed:
+        return bridge._tool_error(*bridge._classify_error(TimeoutError("the call's deadline passed")))
+    return result
+
+
+def _call_in_session(
+    name: str,
+    parsed_args: dict[str, Any],
+    config: bridge.FTPConfig,
+    connect: ConnectFn,
+    breaker: LogonBreaker | None,
+    session_call: bridge.SessionCall | None,
+    call: bridge.CallDeadline | None,
+) -> dict:
+    """The session part of one call: the cap's slot when there is a cap, then one session, under
+    `call` (the total deadline) when there is one."""
+    if session_call is None:
+        if call is None:
+            return _read_in_session(name, parsed_args, config, connect, breaker, config.timeout_s)
+
+        def opening(cfg: FTPConfig) -> Any:
+            call.refuse_if_passed()
+            return connect(cfg)
+
+        logon_wait_s = min(config.timeout_s, call.remaining())
+        return _read_in_session(name, parsed_args, config, opening, breaker, logon_wait_s)
+    try:
+        session_call.take()
+    except TimeoutError as exc:
+        code, message = bridge._classify_error(exc)
+        return bridge._tool_error(code, message)
+
+    def opening_counted(cfg: FTPConfig) -> Any:
+        session_call.refuse_if_left()
+        if call is not None:
+            call.refuse_if_passed()
+        return connect(cfg)
+
+    left_s = session_call.remaining()
+    try:
+        return _read_in_session(
+            name, parsed_args, config, opening_counted, breaker,
+            left_s if call is None else min(left_s, call.remaining()),
+        )
+    finally:
+        # _read_in_session ended with the backend's close(): its connection is closed now.
+        session_call.give_back()
+
+
+def _read_in_session(
+    name: str,
+    parsed_args: dict[str, Any],
+    config: bridge.FTPConfig,
+    connect: ConnectFn,
+    breaker: LogonBreaker | None,
+    logon_wait_s: float,
+) -> dict:
+    """Open one session, run the tool in it and end it with QUIT."""
     # Only session setup (connect + logon) holds a breaker slot; the read
     # below runs outside it, so concurrent reads stay concurrent.
     try:
         if breaker is None:
             backend = _open_backend(config, connect)
         else:
-            with breaker.logon_slot(wait_s=config.timeout_s):
+            with breaker.logon_slot(wait_s=logon_wait_s):
                 backend = _open_backend(config, connect)
     except Exception as exc:  # noqa: BLE001 — mapped to stable error codes
         code, message = bridge._classify_error(exc)
@@ -265,9 +342,13 @@ def handle_request(
     connect: ConnectFn,
     parent_context: Any | None = None,
     breaker: LogonBreaker | None = None,
+    *,
+    session_call: bridge.SessionCall | None = None,
+    deadline: float | None = None,
 ) -> dict | None:
     """Handle one decoded JSON-RPC message. Returns None for notifications
-    (no reply) and for anything that must not produce output."""
+    (no reply) and for anything that must not produce output. `deadline`: a tools/call's
+    total deadline as stamped at its arrival (`_run_tool`)."""
     if not isinstance(message, dict):
         return _error(None, INVALID_REQUEST, "request must be an object")
     method = message.get("method")
@@ -321,7 +402,10 @@ def handle_request(
             attributes={"mcp.tool": tool_name},
         ) as span:
             try:
-                result = _run_tool(tool_name, arguments, config, connect, breaker=breaker)
+                result = _run_tool(
+                    tool_name, arguments, config, connect, breaker=breaker,
+                    session_call=session_call, deadline=deadline,
+                )
             except (KeyError, ValueError) as exc:
                 return _error(msg_id, INVALID_PARAMS, f"invalid tool call: {exc}")
             span.set_attributes(
@@ -390,6 +474,15 @@ def _valid_bearer(supplied: str, expected: bytes) -> bool:
     return hmac.compare_digest(f"Bearer {token}".encode(), expected)
 
 
+async def _tell_when_caller_leaves(request: Request, call: bridge.SessionCall) -> None:
+    """Tell `call` when its HTTP client goes away: after the body, the server's next message for
+    the request is `http.disconnect`. Cancelled when the call has ended."""
+    with contextlib.suppress(Exception):
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+        call.caller_left()
+
+
 def create_app(
     config: FTPConfig,
     connect: ConnectFn,
@@ -410,6 +503,7 @@ def create_app(
         threshold=config.logon_breaker_threshold,
         cooldown_s=config.logon_breaker_cooldown_s,
     )
+    sessions = bridge.session_cap(config)
     app = FastAPI(
         title="mainframe-ftp-bridge",
         version=SERVER_INFO["version"],
@@ -460,6 +554,15 @@ def create_app(
         except ValueError:
             return JSONResponse(_error(None, PARSE_ERROR, "invalid JSON"), status_code=400)
         parent_ctx = tracing_mod.parent_context(request.headers)
+        # The call's total deadline starts here, before the request queues for a worker thread
+        # (and for a session slot): the agent's wait for this reply started earlier still.
+        deadline = None if config.call_timeout_s is None else time.monotonic() + config.call_timeout_s
+        session_call: bridge.SessionCall | None = None
+        watcher: asyncio.Task[None] | None = None
+        if sessions is not None:
+            # Every request gets one, so no tool call can reach a session without it.
+            session_call = sessions.arrive(within_s=config.call_timeout_s)
+            watcher = asyncio.create_task(_tell_when_caller_leaves(request, session_call))
         try:
             reply = await asyncio.to_thread(
                 handle_request,
@@ -468,11 +571,16 @@ def create_app(
                 connect,
                 parent_context=parent_ctx,
                 breaker=active_breaker,
+                session_call=session_call,
+                deadline=deadline,
             )
         except Exception:  # noqa: BLE001 — framing must never die
             reply = _error(
                 message.get("id") if isinstance(message, dict) else None, -32000, "internal error"
             )
+        finally:
+            if watcher is not None:
+                watcher.cancel()
         if reply is None:
             return JSONResponse({}, status_code=202)
         return JSONResponse(reply)

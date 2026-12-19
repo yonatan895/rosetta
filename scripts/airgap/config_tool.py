@@ -27,7 +27,6 @@ except ModuleNotFoundError:
 
 _DNS_SUBDOMAIN = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?")
-_IMAGE_TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
 _SECRET_DATA_KEY = re.compile(r"[A-Za-z0-9._-]{1,253}")
 _REGISTRY = re.compile(
     r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)*"
@@ -136,6 +135,7 @@ def render_show(
     file_label = str(env_file) if env_file is not None and env_file.is_file() else "none"
     lines: list[str] = [f"# Effective air-gap configuration (env file: {file_label})"]
 
+    shown: dict[str, str] = {}
     by_section: dict[str, list[operator_keys.OperatorKey]] = {sec: [] for sec in operator_keys.SECTIONS}
     for entry in operator_keys.OPERATOR_KEYS:
         by_section[entry.section].append(entry)
@@ -188,8 +188,12 @@ def render_show(
             else:
                 rendered_val = _format_default(entry)
 
-            lines.append(f"  {entry.name} = {rendered_val}  [{source}]")
+            shown[entry.name] = f"  {entry.name} = {rendered_val}  [{source}]"
+            lines.append(shown[entry.name])
 
+    # The keys every site sets come first (the registry's site_sets flag), each line as its
+    # section below shows it.
+    lines[1:1] = ["", "[Keys every site sets]", *(shown[entry.name] for entry in operator_keys.site_sets_keys())]
     return "\n".join(lines) + "\n"
 
 
@@ -357,13 +361,9 @@ def check_config(
         val = values.get(dns_key, "")
         if val and (len(val) > 253 or _DNS_SUBDOMAIN.fullmatch(val) is None):
             _add_unique(errors, f"{dns_key} must be a DNS-1123 name (lowercase alphanumerics, '-', '.')")
-    qtag = values.get("QDRANT_TAG", "")
-    if qtag and _IMAGE_TAG.fullmatch(qtag) is None:
-        _add_unique(errors, "QDRANT_TAG must be an image tag (letters, digits, '_', '.', '-')")
-    for sz_key in ("QDRANT_STORAGE_SIZE", "INGEST_WORK_SIZE"):
-        val = values.get(sz_key, "")
-        if val and _QDRANT_SIZE.fullmatch(val) is None:
-            _add_unique(errors, f"{sz_key} must be a positive quantity with a unit (Ki, Mi, Gi or Ti)")
+    work_size = values.get("INGEST_WORK_SIZE", "")
+    if work_size and _QDRANT_SIZE.fullmatch(work_size) is None:
+        _add_unique(errors, "INGEST_WORK_SIZE must be a positive quantity with a unit (Ki, Mi, Gi or Ti)")
     reg = values.get("INTERNAL_REGISTRY", "")
     if reg and (len(reg) > 253 or _REGISTRY.fullmatch(reg) is None):
         _add_unique(errors, "INTERNAL_REGISTRY must be host[:port][/path] with no spaces, commas or '='")

@@ -19,7 +19,6 @@ def test_env_loads(monkeypatch):
     s = Settings(_env_file=None)
     assert s.require_dense_dim() == 768
     assert s.qdrant_collection == "mainframe_manuals"
-    assert s.qdrant_snapshots_dir == "/qdrant/snapshots"
 
 
 def test_collection_policy_env_override(monkeypatch):
@@ -295,7 +294,6 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "qdrant_url": "http://localhost:6333",
     "qdrant_api_key": None,
     "qdrant_collection": "mainframe_manuals",
-    "qdrant_snapshots_dir": "/qdrant/snapshots",
     "qdrant_timeout_s": 30,
     "qdrant_ingest_timeout_s": 120,
     "qdrant_shard_number": None,
@@ -333,13 +331,11 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     ),
     "query_hebrew_prefix_variants_enabled": False,
     "query_hebrew_prefixes": "ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
-    "query_hebrew_variant_max_terms": 1024,
     "query_hebrew_markers_enabled": False,
     "query_hebrew_trap_screen_enabled": False,
     "retrieve_name_phrase_enabled": False,
     "retrieve_name_phrase_timeout_ms": 2000,
     "ingest_text_phrase_index_enabled": False,
-    "comparative_split_enabled": True,
     "rrf_k": 60,
     "dense_hnsw_ef": 128,
     "dense_quant_rescore": True,
@@ -414,6 +410,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_earlier_reads_enabled": False,
     "tool_research_earlier_reads_max": 12,
     "tool_research_reads_per_step": 1,
+    "tool_research_replan_enabled": False,
     "tool_research_zos_in_flight": 2,
     "tool_research_splunk_in_flight": 1,
     "tool_research_gitlab_in_flight": 1,
@@ -428,7 +425,6 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_thinking_reserve_tokens_complex": 8192,
     "llm_answer_output_ceiling": 0,
     "llm_length_retry_enabled": False,
-    "answer_cut_off_line_enabled": True,
     "llm_token_safety_margin": 128,
     "llm_max_chunk_tokens_narrative": 1200,
     "llm_tokenize_timeout_s": 5.0,
@@ -498,6 +494,9 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_copy_streams": 1,
     "ingest_finish_interrupted_copy": True,
     "ingest_copy_passthrough": False,
+    "ingest_direct_writes": False,
+    "ingest_uncompressed_reads": False,
+    "ingest_copy_server_side": False,
     "ingest_carry_batch": 1,
     "ingest_swap_index_wait_s": 0,
     "dense_quantization": "scalar_int8",
@@ -532,7 +531,6 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "context_cache_path": None,
     "name_sweep_enabled": False,
     "name_sweep_max_chunks": 2000,
-    "name_sweep_max_pages": 16,
     "name_sweep_timeout_s": 10.0,
 }
 

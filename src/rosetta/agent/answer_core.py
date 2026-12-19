@@ -484,7 +484,7 @@ class AnswerCoreOutput:
     # (LLM_LENGTH_RETRY_ENABLED); the output is the call kept (docs/agent.md#length-recovery).
     length_retry: bool = False
     # The answer ended on the length limit after model text reached the client: the transports
-    # end what they show with CUT_OFF_LINE (ANSWER_CUT_OFF_LINE_ENABLED). Never parsed or stored.
+    # end what they show with CUT_OFF_LINE (always; docs/agent.md#length-recovery). Never parsed or stored.
     cut_off: bool = False
 
 
@@ -1044,11 +1044,10 @@ def _retry_seconds(deadline_left: Callable[[], float | None] | None) -> float | 
     return None if left is None else max(0.0, left - LENGTH_RETRY_MARGIN_S)
 
 
-def _cut_off(settings: Settings, output: AnswerCoreOutput) -> bool:
+def _cut_off(output: AnswerCoreOutput) -> bool:
     """Whether the transports end the answer with CUT_OFF_LINE: a length finish with answer
     text only (no text, no line)."""
-    return (settings.answer_cut_off_line_enabled and output.finish_reason == "length"
-            and bool(output.answer.strip()))
+    return output.finish_reason == "length" and bool(output.answer.strip())
 
 
 async def _answer_call(
@@ -1201,8 +1200,8 @@ async def execute_answer_core(
         ttft_ms=chat_res.ttft_ms,
         observations_only=observed,
     )
-    if retry or _cut_off(settings, output):
-        output = replace(output, length_retry=retry, cut_off=_cut_off(settings, output))
+    if retry or _cut_off(output):
+        output = replace(output, length_retry=retry, cut_off=_cut_off(output))
     return _with_tools(_with_notice(output, *_answer_notice(input_data, prepared, hits)),
                        input_data, prepared)
 
@@ -1339,8 +1338,8 @@ async def execute_answer_core_stream(
         ttft_ms=call.ttft_ms,
         observations_only=observed,
     )
-    if retry or _cut_off(settings, output):
-        output = replace(output, length_retry=retry, cut_off=_cut_off(settings, output))
+    if retry or _cut_off(output):
+        output = replace(output, length_retry=retry, cut_off=_cut_off(output))
     yield {"type": "final", "output": _with_tools(
         _with_notice(output, notice, zos_facts), input_data, prepared
     )}

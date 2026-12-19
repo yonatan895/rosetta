@@ -1779,6 +1779,42 @@ re-run `airgap:deploy`. Setting or unsetting it never starts a build.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-18 Ingest writes can skip the client's local-inference search
+
+`INGEST_DIRECT_WRITES`, a new operational site tunable of the ingest Job, off by default.
+Before every write, the Qdrant client library searches each point for documents to embed
+locally, walking every value of every vector; ingest never writes such documents, and an early
+lab profile on synthetic 4096-dimension points suggested that search costs about three times the
+client CPU of the write itself. With the
+key on, every point write of an ingest run (new documents, the decoded staging copy, completion
+markers, receipt, manifest, catalog) goes one layer down in the same client: the same request,
+acknowledgement and errors, without the search. A client it cannot do this through (local
+mode, gRPC, or a later client release whose internals moved) writes as before after one
+`{"action": "direct_writes", "result": "client_upsert", "reason": ...}` line. The intended saving is the Job's CPU (the same profile suggested about three quarters of a point
+write's client CPU), and wall time only where that thread limits a run, mainly the decoded
+staging copy; neither has been measured on a run yet. Time a publish with the key off and with it
+on, in a test namespace first, before keeping it on ([ingest](ingest.md#direct-writes)); to back it out, remove the line
+and re-run `airgap:deploy`. Setting or unsetting it never starts a build.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-18 Ingest can read Qdrant answers uncompressed
+
+`INGEST_UNCOMPRESSED_READS`, a new operational site tunable of the ingest Job, off by default.
+The ingest Job's Qdrant clients ask for gzip-compressed answers by default; for the full reads
+with vectors of an incremental publish (the staging copy, the carry guard's seal, the
+publication seal) that is compression on Qdrant and decompression in the Job for every point.
+With the key on, the Job's clients send the header the agent's client always
+sends (`Accept-Encoding: identity`): the same content, for more bytes on the network: about 2.3
+times for reads with vectors (55 kB against 24 kB per 4096-dimension point, lab measurement).
+The intended effect is less CPU on both sides; it has not been measured on a run yet. Seals and
+the passthrough copy are unchanged. Time a publish with the key off and with it on before keeping
+it on: on a slow or metered path between the Job and Qdrant it can make a publish slower
+([deploy](deploy.md#uncompressed-reads)); to back it out, remove the line and re-run
+`airgap:deploy`. Setting or unsetting it never starts a build.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-19 Retire INGEST_ALIAS_PUBLISH and CHAT_CONDENSE_ENABLED
 
 `INGEST_ALIAS_PUBLISH` and `CHAT_CONDENSE_ENABLED` are retired operator keys in `RETIRED_KEYS`:
@@ -1791,3 +1827,142 @@ values overlay.
 
 - removed `airgap_env_keys:CHAT_CONDENSE_ENABLED`; replaced by `CHAT_FOLLOWUP_ANCHOR_ENABLED`; migration: retired-key in `scripts/airgap/model_config.py`
 - removed `chart_values:mainframe-rag:models.reasoning.condenseEnabled`; replaced by `models.reasoning.followupAnchorEnabled`; migration: refusal in `scripts/airgap/map_values.py`
+
+## 2026-12-19 A cap on the z/OS bridge's concurrent FTP sessions, off by default
+
+`ZOS_FTP_MAX_SESSIONS` (chart `zosRead.ftp.maxSessions`, bridge environment
+`MCP_FTP_MAX_SESSIONS`), a new key of the z/OS bridge, unset by default. The bridge logs on
+as one ID for every chat user and opens one FTP session for each call it runs; a site whose
+FTP server limits the sessions of one user had no bound to set. With the key at N (1 to 32)
+the serving bridge process holds at most N FTP sessions open at any instant. A call takes a
+slot before its connection is opened and gives it back once `QUIT` was tried and the socket
+is closed. A call with no slot waits in the bridge until the FTP timeout (15 s) after its
+request arrived and is then answered `timeout`; at the shipped timeouts (the agent's
+`ZOWE_MCP_TIMEOUT_S` is also 15 s) the agent's own client gives up at the same instant and
+records the call as failed (`upstream_error`, the turn's `unavailable` outcome), and with
+`ZOWE_MCP_TIMEOUT_S` above 15 s it reads the bridge's `timeout`. A waiting call whose caller
+gave up opens no session. The cap bounds the
+connections the bridge holds open, not what a stalled FTP server still counts as logged on
+after the bridge closed its side, and it is per bridge process. Set N from the server's
+limit of sessions for one user, less one for a probe run and whatever else uses the ID
+([deploy](deploy.md#zos-session-cap) has the sizing rule, the wait and the three log lines).
+Unset or 0, nothing renders, the bridge keeps no limit and every request, answer and log
+line is unchanged. To back it out, remove the line and re-run `airgap:deploy`; setting or
+unsetting it never starts a build.
+
+## 2026-12-19 The z/OS bridge ends each call at the agent's timeout and closes its FTP socket after every call
+
+Two changes of default behaviour of the z/OS bridge, approved by the maintainer, with no new
+key. First, a total deadline per tool call: the agent's `ZOWE_MCP_TIMEOUT_S` (default 15 s),
+counted from the call's arrival at the bridge, the wait for a session slot included. Until now
+each FTP step waited up to `MCP_FTP_TIMEOUT_S` and every byte restarted the wait, so a server
+that kept sending a byte now and then held a session (and, under the session cap, its slot)
+without end, long after the agent had stopped waiting. Now the bridge cuts the call at the
+deadline, closes the session and answers `timeout`; the agent, which has stopped waiting by
+then, records the call as it records any abandoned call (mostly `upstream_error` at equal
+timeouts, sometimes `timeout`; the turn's `unavailable` outcome). Two results only the bridge
+keeps are still taken from a cut call: under `auto` a read's name form is learned when the server
+accepts its `RETR`, and the reply to a `PASS` already sent is read up to one
+`MCP_FTP_TIMEOUT_S` past the deadline, so a refused logon still trips the logon breaker (such a
+call holds its session, and its slot under the cap, that much longer). A listing under `auto`
+learns only from a listing it read: one slower than the agent's wait answers `timeout` and sends
+its name in each known form on every try until one is read; pinning the form removes that. A
+bridge given a call deadline at or below `MCP_FTP_SPOOL_STREAM_MAX_S` (only by hand) refuses
+to start with `call_timeout_s must be above spool_stream_max_s`. A call whose read finished but whose `QUIT` reply keeps
+trickling past the deadline is now answered `timeout` too. The chart renders the agent's
+tunable (15 s when unset) into the bridge as `MCP_FTP_CALL_TIMEOUT_S`; a bridge started
+without that value (by hand) applies no total deadline, as before. Second, the bridge closes the FTP control connection itself after every call once
+`QUIT` was tried, answered or not; a socket whose `QUIT` got no answer was before left open
+until the runtime freed it (with the session cap set it was already closed). Answers, FTP
+commands and log lines of every other call are unchanged. To back out, roll back the release;
+nothing is stored.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-19 A tool-research step that made no call can be planned again
+
+`TOOL_RESEARCH_REPLAN_ENABLED`, a new measured site tunable of the agent, off by default. Today a
+planning reply that is not a valid action, or whose every read is refused, ends the investigation
+with steps and time left. With the key on, the next planning call is told which kind of step made
+no call (by the ledger's own fixed sentence, never the model's text) and plans again, once in a
+row and inside the step, stage and answer-reserve bounds; the trap screen's refusal and every
+bound still end the turn, and refused reads are counted in the response summary and the turn
+record at one read per step too. Unset, every prompt and response is as before (ADR-0017,
+amendment of 2026-12-19). Run the tool-research qualification
+with the key off and on before setting it ([deploy](deploy.md#tool-research-replan)). To back it
+out, remove the line and re-run `airgap:deploy`.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-19 Retire five operator keys nobody needs to set
+
+`QDRANT_TAG`, `QDRANT_STORAGE_SIZE`, `NAME_SWEEP_MAX_PAGES`, `QUERY_HEBREW_VARIANT_MAX_TERMS` and
+`ANSWER_CUT_OFF_LINE_ENABLED` are retired operator keys in `RETIRED_KEYS`: any non-empty value now
+refuses at validate, deploy, ingest and smoke before any cluster change, naming the key and what to do.
+For a site that leaves them unset, each surviving value is the default it had, with one exception:
+a site with `NAME_SWEEP_MAX_CHUNKS` above 2048 (see below).
+
+- `QDRANT_TAG` (in every signed cut since 2026-11-02): the Qdrant chart tag is always derived from
+  `QDRANT_IMAGE`, the pin `load.sh` pushes. Delete the line. A site that set a tag other than the
+  one in `QDRANT_IMAGE` now deploys the `QDRANT_IMAGE` tag: put the tag it wants in `QDRANT_IMAGE`.
+  A tag that cannot be derived is refused as `QDRANT_IMAGE must be an image whose tag is ...`.
+- `QDRANT_STORAGE_SIZE` (a rehearsal shorthand, in every signed cut since 2026-11-02): set each of
+  `QDRANT_DATA_SIZE` and `QDRANT_SNAPSHOT_SIZE` that is not already set to its value, then delete
+  it (a size key already set kept its value over the shorthand, and keeps it).
+- `NAME_SWEEP_MAX_PAGES` (since the 2026-12-13 cut): a name sweep reads pages of 128 candidates, so
+  its page bound follows from `NAME_SWEEP_MAX_CHUNKS` (16 pages at the default 2000). Delete the line;
+  to keep the bound it set, keep `NAME_SWEEP_MAX_CHUNKS` at most 128 times its value. This changes
+  one case even for a site that never set it: before, the unset page bound of 16 stopped a sweep at
+  2048 candidates; now a site with `NAME_SWEEP_MAX_CHUNKS` above 2048 (up to 5000) sweeps up to that
+  many, so its where-used counts, coverage line and response size can grow. To keep the old bound,
+  set `NAME_SWEEP_MAX_CHUNKS` to at most 2048.
+- `QUERY_HEBREW_VARIANT_MAX_TERMS` (since the 2026-12-13 cut): the Hebrew prefix variants add at
+  most 1024 terms to one sparse query, as by default. Delete the line; a site that set another value
+  gets 1024.
+- `ANSWER_CUT_OFF_LINE_ENABLED` (in no signed cut): an answer cut by the length limit after some text
+  was shown always ends with the cut-off line; there is no switch to turn it off (a site that set it
+false gets the line). Delete the line.
+
+The agent also stops reading `COMPARATIVE_SPLIT_ENABLED` (the comparative split is always on, as by
+default) and `QDRANT_SNAPSHOTS_DIR` (the evaluation harness's own snapshot path) from its environment;
+neither was an operator key.
+
+- removed `airgap_env_keys:QDRANT_TAG`; replaced by `QDRANT_IMAGE`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:QDRANT_STORAGE_SIZE`; replaced by `QDRANT_DATA_SIZE`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:NAME_SWEEP_MAX_PAGES`; replaced by `NAME_SWEEP_MAX_CHUNKS`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:QUERY_HEBREW_VARIANT_MAX_TERMS`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:ANSWER_CUT_OFF_LINE_ENABLED`; migration: retired-key in `scripts/airgap/model_config.py`
+
+## 2026-12-19 The staging copy can be made by the Qdrant peers
+
+`INGEST_COPY_SERVER_SIDE`, a new operational site tunable of the ingest Job, off by default.
+An incremental publish starts by copying the serving generation into the new one, point by
+point through the ingest Job. With the key on, the Job creates the new generation as before
+and then asks each Qdrant peer to recover each of its shards from that peer's own stream of
+the serving shard (one request per peer and shard, peers side by side); no data point passes
+through the Job. The writer key travels in the body of each of those requests, to the same
+peer that already receives it as a header, and is never logged. The run uses the copy only
+after it has proven it on every peer: every replica Active, every local shard count and the
+id set equal to the serving generation's. The control records, the carry guard's content seal
+and the cutover gates are unchanged, and the run publishes the same content.
+
+It runs only on the layout it was proven on: two or more endpoints in `QDRANT_PEER_URLS`,
+plain HTTP, every peer holding every shard (replication factor equal to the peer count), and
+a new generation configured as the serving one. Anything else is copied through the points
+API as before, with one `{"action": "server_copy", "result": "fallback", "reason": ...}` line
+and `server_copy_fallbacks: 1` in the `copy` stage line. Each peer must be able to fetch its
+own URL as `QDRANT_PEER_URLS` writes it; the run cannot read that in advance, so try the key
+in a test namespace first.
+
+A run stopped during the copy leaves a mark in the publish state file. The next run, with the
+key on or removed, repeats the copy and proves it before anything else. A copy that cannot be
+completed is tried three times; then the run stops with
+`the server-side staging copy could not be completed; nothing was deleted: run the ingest again`
+and deletes nothing. A release from before this key does not know the mark: finish or abandon
+a stopped copy before going back to one ([ingest](ingest.md#server-side-copy),
+[deploy](deploy.md#server-side-copy)). This reverses, for this key only, the earlier rule that
+an update publication never uses a snapshot to prepare staging: the copy is per shard and per
+peer, never a collection snapshot. To back the key out, remove the line and re-run
+`airgap:deploy`. Setting or unsetting it never starts a build.
+
+Nothing is removed from the extension surface.

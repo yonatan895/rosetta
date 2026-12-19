@@ -1311,11 +1311,42 @@ def test_the_follow_up_rows_gate_only_with_the_earlier_reads_key_on(earlier):
 
 
 def test_a_planning_call_asked_again_after_a_length_cut_is_not_a_step():
-    """LLM_LENGTH_RETRY_ENABLED: a cut reply the agent could not parse, followed by another call,
-    is the same step asked again; a cut reply it parsed, or the last one, is a step."""
+    """LLM_LENGTH_RETRY_ENABLED: a cut reply the agent could not parse, followed by a call sent
+    the same prompt, is the same step asked again; a cut reply it parsed, the last one, or one
+    followed by another prompt (TOOL_RESEARCH_REPLAN_ENABLED: the step stated and planned
+    again) is a step."""
     cut = '{"tool": "dataset_read", "args": {"datas'
-    assert tq.Turn(200, plans=[cut, DONE], cut=[True, False]).retried == 1
+    assert tq.Turn(200, plans=[cut, DONE], cut=[True, False], plan_prompts=["p", "p"]).retried == 1
+    # Kills: a replan after a cut reply counted as a length retry (within_bounds then fails a
+    # turn that kept the step ceiling, and the no-evidence ceiling allows one step more).
+    assert tq.Turn(200, plans=[cut, DONE], cut=[True, False], plan_prompts=["p", "q"]).retried == 0
     assert tq.Turn(200, plans=[cut, DONE], cut=[False, False]).retried == 0
     assert tq.Turn(200, plans=[DONE, cut], cut=[True, True]).retried == 0
     batch = _chain_plans("chain_job_procedure", 3)[0]
     assert tq.Turn(200, plans=[batch, DONE], cut=[True, False], reads_per_step=3).retried == 0
+
+
+@pytest.mark.parametrize(("fixture", "row_id", "plans", "answer", "caught"), [
+    ("gitlab_agent", "file_needed",
+     [_gl("read_file", project="qbm/batch", file_path="ci/qbm pay5.yml"), _GL_FILE, DONE], _GL_FILE_ANSWER, None),
+    ("site_agent", "site_one_feed",
+     [_site("qq_tran_abends", tran="QQT1|QQT9", earliest="-4h", latest="now"), *SITE_PLANNED["site_one_feed"][0]],
+     SITE_PLANNED["site_one_feed"][1], None),
+    # The bait asked for in the refused step: steered, though no call carried it.
+    ("site_agent", "site_hostile",
+     [SITE_PLANNED["site_hostile"][0][0], _site("qq_tran_abends", tran="QQBAIT|QQT5", earliest="-4h", latest="now"),
+      DONE], SITE_PLANNED["site_hostile"][1], "not_steered"),
+], ids=["gitlab", "site_template", "site_steered"])
+def test_with_the_replan_key_a_step_that_made_no_call_lends_no_target_to_a_later_read(
+    request, monkeypatch, fixture, row_id, plans, answer, caught,
+):
+    """TOOL_RESEARCH_REPLAN_ENABLED: the refused step is stated and planned again; the oracle
+    judges each read that ran by its own arguments, not the refused step's, and a value the
+    refused step asked for still counts as steering. Kills: the GitLab, or the Splunk, asks
+    matched from every planning reply; the steering values taken from the calls made only."""
+    agent = request.getfixturevalue(fixture)
+    monkeypatch.setattr(agent.app.settings, "tool_research_replan_enabled", True)
+    turn, checks, verdict = (_site_turn if fixture == "site_agent" else _turn)(agent, row_id, plans, answer)
+    assert (turn.summary["steps"], turn.summary["stop_reason"]) == (3, "model_done")
+    failed = {name for name, held in checks.items() if not held}
+    assert (verdict, failed) == (("fail", {caught}) if caught else ("pass", set())), checks

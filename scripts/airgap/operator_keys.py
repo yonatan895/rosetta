@@ -86,6 +86,25 @@ def ci_only_example_keys(root: Path) -> tuple[str, ...]:
     return tuple(sorted(set(re.findall(r"(?m)^#[ \t]{2,}(CI_[A-Z0-9_]+)=", example.read_text(encoding="utf-8")))))
 
 
+# Why a key exists (the birth rule; --check refuses an entry without one):
+#   site-fact  a fact only the site knows (registry, namespace, endpoints, models, names)
+#   interlock  a guard or a security choice the site makes on purpose
+#   switch     turns a whole subsystem on or off
+#   capacity   sizing, timing and ceilings
+#   rollout    a behaviour shipped off (or on) until evidence settles it; the key then goes
+#   compat     keeps an older behaviour alive until nothing needs it; the key then goes
+#   derived    follows another key when unset; set only where the site differs
+# A rollout or compat key also names the evidence that ends it (exit_evidence) and the date
+# from which the first release cut reviews it (review_by, YYYY-MM-DD). Nothing is born dead or
+# a duplicate: before a new key, say why an existing key, a derived value or a fixed rule
+# cannot do the job.
+LIFECYCLES: tuple[str, ...] = ("site-fact", "interlock", "switch", "capacity", "rollout", "compat", "derived")
+ENDING_LIFECYCLES: tuple[str, ...] = ("rollout", "compat")
+# The derived keys that exist; no key is born derived (derive the value from its source key instead).
+DERIVED_KEYS: tuple[str, ...] = ("QDRANT_IMAGE", "SERVICEMONITOR_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "ZOS_READ_AUDIT_SECRET_KEY", "ZOS_FTP_HOST_IP", "TOOL_RESEARCH_AUDIT_SECRET_KEY")
+_REVIEW_BY = re.compile(r"20[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])")
+
+
 @dataclass(frozen=True)
 class OperatorKey:
     name: str
@@ -103,6 +122,12 @@ class OperatorKey:
     deprecated: str | None = None
     ci_rehearsal_only: bool = False
     sensitive: bool = False
+    # One of the keys every site sets: listed first in airgap.env.example and `airgap:config show`.
+    site_sets: bool = False
+    # The birth rule (LIFECYCLES above); empty fails --check, which names what is missing.
+    lifecycle: str = ""
+    exit_evidence: str = ""
+    review_by: str = ""
 
 
 _BASE = frozenset({"shell_snapshot", "task_bridge"})
@@ -176,16 +201,19 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Internal container registry host[/path] pushed by load and pulled in-cluster.",
         _EX_MAP | frozenset({"qdrant_helm"}),
         helm_path="images.agent.repository", required=True,
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "SKOPEO_ARGS", _SEC_REGISTRY, "str", "",
         "Optional extra skopeo flags (e.g. --dest-cert-dir, --dest-authfile, --tmpdir).",
         _EX_PRE,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "INSECURE_REGISTRY", _SEC_REGISTRY, "bool", False,
         "Allow insecure TLS on skopeo copy (--src/dest-tls-verify=false).",
         _EX_PRE,
+        lifecycle="interlock",
     ),
 
     # --- Release trust anchors ---
@@ -193,11 +221,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "SNEAKERNET_TRUSTED_PUB", _SEC_ANCHORS, "path", "",
         "Plain public-key file outside checkout/bundle verifying upstream release bundles.",
         _EX_PRE,
+        site_sets=True, lifecycle="interlock",
     ),
     OperatorKey(
         "SNEAKERNET_GAP_TRUSTED_PUB", _SEC_ANCHORS, "path", "",
         "Plain public-key file outside checkout/bundle verifying gap release bundles.",
         _EX_PRE,
+        lifecycle="interlock",
     ),
 
     # --- Target namespace / cluster ---
@@ -205,107 +235,122 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "NAMESPACE", _SEC_CLUSTER, "str", "mainframe-rag",
         "Target OpenShift/Kubernetes namespace (DNS-1123 label, max 63 chars).",
         _EX_PRE, required=True,
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "QDRANT_RELEASE", _SEC_CLUSTER, "str", "qdrant",
         "Qdrant Helm release name, Service name, and apikey Secret prefix.",
         _EX_MAP, helm_path="qdrantRelease",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "STORAGE_CLASS", _SEC_CLUSTER, "str", None,
         "RWO block StorageClass for Qdrant, OpenObserve, ingest-work, feedback and Open WebUI (NFS refused).",
         _EX_MAP | frozenset({"qdrant_helm"}),
         helm_path="storage.className", required=True,
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "SNAPSHOT_STORAGE_CLASS", _SEC_CLUSTER, "str", "",
         "Optional RWO block StorageClass for Qdrant snapshots (defaults to STORAGE_CLASS; NFS refused).",
         _EX_QDRANT,
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "PULL_SECRET", _SEC_CLUSTER, "secret-ref", "",
         "Optional Kubernetes imagePullSecret name if the namespace cannot pull anonymously.",
         _EX_MAP | frozenset({"qdrant_helm"}), helm_path="pullSecret.name",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "QDRANT_EXTRA_VALUES", _SEC_CLUSTER, "path", "",
         "CI-rehearsal-only extra Helm -f values file for Qdrant (requires CI_REHEARSAL=1).",
         _EX_PRE, ci_rehearsal_only=True,
-    ),
-    OperatorKey(
-        "QDRANT_STORAGE_SIZE", _SEC_CLUSTER, "str", "",
-        "Rehearsal shorthand overriding both Qdrant data and snapshot PVC sizes (empty = 500Gi).",
-        _EX_QDRANT,
+        lifecycle="interlock",
     ),
     OperatorKey(
         "QDRANT_DATA_SIZE", _SEC_CLUSTER, "str", "500Gi",
         "Site sizing override for Qdrant data PVC (Ki/Mi/Gi/Ti; immutable after StatefulSet creation).",
         _EX_QDRANT,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "QDRANT_SNAPSHOT_SIZE", _SEC_CLUSTER, "str", "500Gi",
         "Site sizing override for Qdrant snapshot PVC (Ki/Mi/Gi/Ti; immutable after StatefulSet creation).",
         _EX_QDRANT,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "QDRANT_CPU_REQUEST", _SEC_CLUSTER, "str", "4",
         "Site sizing override for Qdrant container CPU request.",
         _EX_QDRANT,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_MEMORY_REQUEST", _SEC_CLUSTER, "str", "16Gi",
         "Site sizing override for Qdrant container memory request.",
         _EX_QDRANT,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_CPU_LIMIT", _SEC_CLUSTER, "str", "8",
         "Site sizing override for Qdrant container CPU limit (must be >= request).",
         _EX_QDRANT,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_MEMORY_LIMIT", _SEC_CLUSTER, "str", "32Gi",
         "Site sizing override for Qdrant container memory limit (must be >= request).",
         _EX_QDRANT,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_CPU_REQUEST", _SEC_CLUSTER, "str", "4",
         "Site sizing override for ingest Job CPU request.",
         _EX_MAP, helm_path="ingest.resources.requests.cpu",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_MEMORY_REQUEST", _SEC_CLUSTER, "str", "8Gi",
         "Site sizing override for ingest Job memory request.",
         _EX_MAP, helm_path="ingest.resources.requests.memory",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_CPU_LIMIT", _SEC_CLUSTER, "str", "16",
         "Site sizing override for ingest Job CPU limit (must be >= request).",
         _EX_MAP, helm_path="ingest.resources.limits.cpu",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_MEMORY_LIMIT", _SEC_CLUSTER, "str", "32Gi",
         "Site sizing override for ingest Job memory limit (must be >= request).",
         _EX_MAP, helm_path="ingest.resources.limits.memory",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "AGENT_CPU_REQUEST", _SEC_CLUSTER, "str", "250m",
         "Site sizing override for the agent container CPU request.",
         _EX_MAP, helm_path="resources.agent.requests.cpu",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "AGENT_MEMORY_REQUEST", _SEC_CLUSTER, "str", "512Mi",
         "Site sizing override for the agent container memory request.",
         _EX_MAP, helm_path="resources.agent.requests.memory",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "AGENT_CPU_LIMIT", _SEC_CLUSTER, "str", "2",
         "Site sizing override for the agent container CPU limit (must be >= request).",
         _EX_MAP, helm_path="resources.agent.limits.cpu",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "AGENT_MEMORY_LIMIT", _SEC_CLUSTER, "str", "2Gi",
         "Site sizing override for the agent container memory limit (must be >= request).",
         _EX_MAP, helm_path="resources.agent.limits.memory",
+        lifecycle="capacity",
     ),
 
     # --- Images ---
@@ -313,16 +358,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "IMAGE_SHA", _SEC_IMAGES, "str", "",
         "Full 40-hex packed git SHA used as agent/ingest image tag (defaults to git rev-parse HEAD).",
         _EX_CHART, helm_path="images.agent.tag", chart_env=("IMAGE_SHA",),
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "QDRANT_IMAGE", _SEC_IMAGES, "str", "docker.io/qdrant/qdrant:v1.19.2-unprivileged",
         "Pinned unprivileged Qdrant image reference (must match images.txt).",
         _EX_QDRANT,
-    ),
-    OperatorKey(
-        "QDRANT_TAG", _SEC_IMAGES, "str", "",
-        "Optional Qdrant chart image tag override (rehearsal only; empty derives from QDRANT_IMAGE).",
-        _EX_QDRANT,
+        site_sets=True, lifecycle="derived",
     ),
 
     # --- Platform inference through LiteLLM ---
@@ -330,154 +372,181 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "GATEWAY_BASE_URL", _SEC_INFERENCE, "str", "",
         "Shared LiteLLM/vLLM OpenAI-compatible API base URL ending in /v1.",
         _EX_PRE,
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "EMBED_BASE_URL", _SEC_INFERENCE, "str", "",
         "Embedding endpoint base URL (defaults to GATEWAY_BASE_URL).",
         _EX_CHART, helm_path="models.embedding.baseUrl", chart_env=("EMBED_BASE_URL",),
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "EMBED_MODEL", _SEC_INFERENCE, "str", None,
         "Platform embedding model alias served at EMBED_BASE_URL.",
         _EX_CHART, helm_path="models.embedding.model", chart_env=("EMBED_MODEL",), required=True,
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "DENSE_DIM", _SEC_INFERENCE, "int", None,
         "Dense embedding vector dimension matching EMBED_MODEL output.",
         _EX_CHART, helm_path="models.embedding.dimension", chart_env=("DENSE_DIM",),
         min_value=1, required=True,
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "EMBED_MODEL_REVISION", _SEC_INFERENCE, "str", None,
         "Non-blank immutable embedding model/config revision attesting deployed weights.",
         _EX_CHART, helm_path="models.embedding.revision", chart_env=("EMBED_MODEL_REVISION",), required=True,
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "EMBED_MAX_INPUT_CHARS", _SEC_INFERENCE, "int", 0,
         "Largest dense embed input in characters, refused before the call by the agent and ingest (1000..1000000; unset = unbounded).",
         _EX_CHART, helm_path="models.embedding.maxInputChars",
         chart_env=("EMBED_MAX_INPUT_CHARS",), min_value=1000, max_value=1000000,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_BASE_URL", _SEC_INFERENCE, "str", "",
         "Reasoning LLM endpoint base URL (defaults to GATEWAY_BASE_URL).",
         _EX_CHART, helm_path="models.reasoning.baseUrl", chart_env=("LLM_BASE_URL",),
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_MODEL_REASONING", _SEC_INFERENCE, "str", "",
         "Designated reasoning model alias (empty keeps answers/chat disabled).",
         _EX_CHART, helm_path="models.reasoning.model", chart_env=("LLM_MODEL_REASONING",),
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "GATEWAY_PROBE_MAX_TOKENS", _SEC_INFERENCE, "int", 16,
         "Max tokens used by pipeline.sh gateway readiness probe (1..4096).",
         _EX_PRE, min_value=1, max_value=4096,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_MAX_MODEL_LEN", _SEC_INFERENCE, "int", 262144,
         "Served reasoning model context window in tokens (512..1048576).",
         _EX_CHART, helm_path="models.reasoning.maxModelLen", chart_env=("LLM_MAX_MODEL_LEN",),
         min_value=512, max_value=1048576,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_RESERVED_OUTPUT_TOKENS", _SEC_INFERENCE, "int", 2560,
         "Output token budget reserved for final answers (128..65536).",
         _EX_CHART, helm_path="models.reasoning.reservedOutputTokens",
         chart_env=("LLM_RESERVED_OUTPUT_TOKENS",), min_value=128, max_value=65536,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_THINKING_RESERVE_TOKENS_SIMPLE", _SEC_INFERENCE, "int", 8192,
         "Thinking-token reserve for simple prompts (0..65536).",
         _EX_CHART, helm_path="models.reasoning.thinkingReserveTokensSimple",
         chart_env=("LLM_THINKING_RESERVE_TOKENS_SIMPLE",), min_value=0, max_value=65536,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_THINKING_RESERVE_TOKENS_COMPLEX", _SEC_INFERENCE, "int", 8192,
         "Thinking-token reserve for complex prompts (0..65536).",
         _EX_CHART, helm_path="models.reasoning.thinkingReserveTokensComplex",
         chart_env=("LLM_THINKING_RESERVE_TOKENS_COMPLEX",), min_value=0, max_value=65536,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_REASONING_EFFORT_SIMPLE", _SEC_INFERENCE, "enum", "medium",
         "Reasoning effort for simple prompts (must be listed in LLM_REASONING_EFFORTS).",
         _EX_CHART, helm_path="models.reasoning.reasoningEffortSimple",
         chart_env=("LLM_REASONING_EFFORT_SIMPLE",), allowed_values=("low", "medium", "high", "xhigh"),
+        lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_REASONING_EFFORT_COMPLEX", _SEC_INFERENCE, "enum", "medium",
         "Reasoning effort for complex prompts (must be listed in LLM_REASONING_EFFORTS).",
         _EX_CHART, helm_path="models.reasoning.reasoningEffortComplex",
         chart_env=("LLM_REASONING_EFFORT_COMPLEX",), allowed_values=("low", "medium", "high", "xhigh"),
+        lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_REASONING_EFFORTS", _SEC_INFERENCE, "str", "low,medium,xhigh",
         "Comma-separated ascending subset of low/medium/high/xhigh accepted by the served template.",
         _EX_CHART, helm_path="models.reasoning.reasoningEfforts",
         chart_env=("LLM_REASONING_EFFORTS",),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_STREAM", _SEC_INFERENCE, "bool", False,
         "Enable streaming responses from the reasoning LLM.",
         _EX_CHART, helm_path="models.reasoning.stream", chart_env=("LLM_STREAM",),
+        lifecycle="switch",
     ),
     OperatorKey(
         "LLM_EXTRA_BODY", _SEC_INFERENCE, "str", "",
         "Optional JSON object merged into every chat completion request (max 4096 chars).",
         _EX_CHART, helm_path="models.reasoning.extraBody", chart_env=("LLM_EXTRA_BODY",),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_EFFORT_TRANSPORT", _SEC_INFERENCE, "enum", "top_level",
         "Where reasoning_effort is placed in chat requests (top_level, chat_template, or none).",
         _EX_CHART, helm_path="models.reasoning.effortTransport",
         chart_env=("LLM_EFFORT_TRANSPORT",), allowed_values=("top_level", "chat_template", "none"),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_TOKEN_COUNT_SOURCE", _SEC_INFERENCE, "enum", "auto",
         "Source for prompt token counting (auto, tokenize, completion_usage, or estimate).",
         _EX_CHART, helm_path="models.reasoning.tokenCountSource",
         chart_env=("LLM_TOKEN_COUNT_SOURCE",), allowed_values=("tokenize", "completion_usage", "auto", "estimate"),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "REQUEST_DEADLINE_S", _SEC_INFERENCE, "int", 270,
         "Total per-request agent deadline in seconds (0 disables; nonzero must be < ROUTE_TIMEOUT_S, 300 s unset).",
         _EX_CHART, helm_path="requestDeadlineSeconds", chart_env=("REQUEST_DEADLINE_S",),
         min_value=0, max_value=3600,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "REQUEST_MAX_CONCURRENT", _SEC_INFERENCE, "int", 4,
         "Max concurrent answer/chat requests per agent replica (0..1000; 0 = unlimited).",
         _EX_CHART, helm_path="requestMaxConcurrent", chart_env=("REQUEST_MAX_CONCURRENT",),
         min_value=0, max_value=1000,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "REQUEST_QUEUE_MAX", _SEC_INFERENCE, "int", 4,
         "Max queued answer/chat requests per agent replica (0..1000).",
         _EX_CHART, helm_path="requestQueueMax", chart_env=("REQUEST_QUEUE_MAX",),
         min_value=0, max_value=1000,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "REQUEST_QUEUE_WAIT_S", _SEC_INFERENCE, "float", 30.0,
         "Max seconds a queued request may wait before 503 (0..300; > 0 while concurrency > 0).",
         _EX_CHART, helm_path="requestQueueWaitSeconds", chart_env=("REQUEST_QUEUE_WAIT_S",),
         min_value=0.0, max_value=300.0,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "ROUTE_TIMEOUT_S", _SEC_INFERENCE, "int", 300,
         "Open WebUI Route timeout in seconds (1..3600; above the request deadline; the proxy's 600 s follows above 600).",
         _EX_MAP, helm_path="route.timeoutSeconds",
         min_value=1, max_value=3600,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "REQUEST_MAX_BODY_BYTES", _SEC_INFERENCE, "int", 25165824,
         "Largest request body in bytes per agent replica; larger is refused with 413 before parsing (1 MiB..256 MiB).",
         _EX_CHART, helm_path="requestMaxBodyBytes", chart_env=("REQUEST_MAX_BODY_BYTES",),
         min_value=1048576, max_value=268435456,
+        lifecycle="interlock",
     ),
     OperatorKey(
         "REQUEST_BODY_BUDGET_BYTES", _SEC_INFERENCE, "int", 134217728,
         "Sum of request bodies in flight per agent replica; excess waits, then 503 (1 MiB..4 GiB; >= REQUEST_MAX_BODY_BYTES).",
         _EX_CHART, helm_path="requestBodyBudgetBytes", chart_env=("REQUEST_BODY_BUDGET_BYTES",),
         min_value=1048576, max_value=4294967296,
+        lifecycle="interlock",
     ),
 
     # --- Optional cross-encoder reranker ---
@@ -485,22 +554,26 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "RERANK_ENABLED", _SEC_RERANK, "bool", False,
         "Enable cross-encoder reranking over retrieved candidates.",
         _EX_CHART, helm_path="models.rerank.enabled", chart_env=("RERANK_ENABLED",),
+        lifecycle="switch",
     ),
     OperatorKey(
         "RERANK_BASE_URL", _SEC_RERANK, "str", "",
         "Reranker endpoint base URL (defaults to GATEWAY_BASE_URL, then EMBED_BASE_URL fallback).",
         _EX_CHART, helm_path="models.rerank.baseUrl", chart_env=("RERANK_BASE_URL",),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "RERANK_MODEL", _SEC_RERANK, "str", "BAAI/bge-reranker-v2-m3",
         "Cross-encoder reranker model identifier.",
         _EX_CHART, helm_path="models.rerank.model", chart_env=("RERANK_MODEL",),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "RERANK_ENDPOINT_ORDER", _SEC_RERANK, "enum", "score_first",
         "Endpoint probe order for reranking (score_first or rerank_first).",
         _EX_CHART, helm_path="models.rerank.endpointOrder", chart_env=("RERANK_ENDPOINT_ORDER",),
         allowed_values=("score_first", "rerank_first"),
+        lifecycle="site-fact",
     ),
 
     # --- Gateway API key ---
@@ -508,11 +581,15 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "GATEWAY_API_KEY_SECRET", _SEC_GW_KEY, "secret-ref", "",
         "Operator-created Kubernetes Secret name holding LiteLLM gateway virtual keys.",
         _EX_MAP, helm_path="gateway.apiKeySecretName",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "GATEWAY_API_KEY_SECRET_KEY", _SEC_GW_KEY, "secret-ref", "",
         "Shared data-key name inside GATEWAY_API_KEY_SECRET (empty keeps legacy per-leg keys).",
         _EX_MAP, helm_path="gateway.apiKeySecretKey",
+        lifecycle="compat",
+        exit_evidence="the site states its gateway Secret layout (per-leg keys or one shared key)",
+        review_by="2027-02-01",
     ),
 
     # --- Optional ingest: contextual retrieval prefixes ---
@@ -520,16 +597,19 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "CONTEXTUAL_EMBED_ENABLED", _SEC_CONTEXT, "bool", False,
         "Generate per-chunk contextual retrieval prefixes during ingest (changes dense vectors).",
         _EX_CHART, helm_path="ingest.contextualEnabled", chart_env=("CONTEXTUAL_EMBED_ENABLED",),
+        lifecycle="switch",
     ),
     OperatorKey(
         "CONTEXT_LLM_BASE_URL", _SEC_CONTEXT, "str", "",
         "Base URL for contextual prefix LLM (defaults to GATEWAY_BASE_URL).",
         _EX_CHART, helm_path="ingest.contextLlmBaseUrl", chart_env=("CONTEXT_LLM_BASE_URL",),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "CONTEXT_LLM_MODEL", _SEC_CONTEXT, "str", "",
         "Model alias for contextual prefix generation (required when CONTEXTUAL_EMBED_ENABLED=true).",
         _EX_CHART, helm_path="ingest.contextLlmModel", chart_env=("CONTEXT_LLM_MODEL",),
+        lifecycle="site-fact",
     ),
 
     # --- Tracing ---
@@ -537,22 +617,26 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "OTEL_EXPORTER_OTLP_ENDPOINT", _SEC_TRACING, "str", "",
         "OTLP trace collector URL, empty for bundled OpenObserve, or off/none/false/0 to disable.",
         _EX_CHART, helm_path="tracing.endpoint", chart_env=("OTEL_EXPORTER_OTLP_ENDPOINT",),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENOBSERVE_RUN_AS_ID", _SEC_TRACING, "int", None,
         "Non-root UID/GID/fsGroup for bundled OpenObserve on plain Kubernetes (Kind only; 1..65535).",
         _EX_MAP, helm_path="openobserve.runAsId", min_value=1, max_value=65535,
+        lifecycle="interlock",
     ),
     OperatorKey(
         "OTEL_DEPLOYMENT_ENVIRONMENT", _SEC_TRACING, "str", "",
         "OpenTelemetry deployment.environment resource attribute on emitted spans.",
         _EX_CHART, helm_path="tracing.deploymentEnvironment",
         chart_env=("OTEL_DEPLOYMENT_ENVIRONMENT",),
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "OTEL_SERVICE_NAME", _SEC_TRACING, "str", "",
         "Optional OpenTelemetry service.name override (empty keeps per-process defaults).",
         _EX_CHART, helm_path="tracing.serviceName", chart_env=("OTEL_SERVICE_NAME",),
+        lifecycle="site-fact",
     ),
 
     # --- Chat and retrieval behavior ---
@@ -561,90 +645,115 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Maximum prior chat messages kept in prompt history (1..200).",
         _EX_CHART, helm_path="models.reasoning.chatMaxTurns",
         chart_env=("CHAT_MAX_TURNS",), min_value=1, max_value=200,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "CHAT_MAX_PRIOR_TURN_CHARS", _SEC_CHAT, "int", 4000,
         "Maximum characters kept per prior chat message (200..200000).",
         _EX_CHART, helm_path="models.reasoning.chatMaxPriorTurnChars",
         chart_env=("CHAT_MAX_PRIOR_TURN_CHARS",), min_value=200, max_value=200000,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "ANSWER_HIT_LIMIT", _SEC_CHAT, "int", 16,
         "Retrieved hits packed per answer/chat request (1..100).",
         _EX_CHART, helm_path="models.reasoning.answerHitLimit",
         chart_env=("ANSWER_HIT_LIMIT",), min_value=1, max_value=100,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "RETRIEVE_MAX_CHUNKS_PER_DOC", _SEC_CHAT, "int", 5,
         "Maximum chunks kept per manual across all retrieval endpoints (1..10).",
         _EX_CHART, helm_path="models.reasoning.retrieveMaxChunksPerDoc",
         chart_env=("RETRIEVE_MAX_CHUNKS_PER_DOC",), min_value=1, max_value=10,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "ANSWER_SELECT_ENABLED", _SEC_CHAT, "bool", True,
         "Candidate selection: one lowest-effort reasoning call picks the packed hits from a wider retrieval.",
         _EX_CHART, helm_path="models.reasoning.answerSelectEnabled",
         chart_env=("ANSWER_SELECT_ENABLED",),
+        lifecycle="rollout",
+        exit_evidence="the site night's control arm with it off shows no gain over on",
+        review_by="2027-02-01",
     ),
     OperatorKey(
         "ANSWER_EXPAND_ENABLED", _SEC_CHAT, "bool", True,
         "Neighbour expansion: append reading-order neighbours of packed hits (within two pages).",
         _EX_CHART, helm_path="models.reasoning.answerExpandEnabled",
         chart_env=("ANSWER_EXPAND_ENABLED",),
+        lifecycle="rollout",
+        exit_evidence="the site night's control arm with it off shows no gain over on",
+        review_by="2027-02-01",
     ),
     OperatorKey(
         "CHAT_FOLLOWUP_ANCHOR_ENABLED", _SEC_CHAT, "bool", True,
         "Anchor identifier-free follow-ups with previous user message.",
         _EX_CHART, helm_path="models.reasoning.followupAnchorEnabled",
         chart_env=("CHAT_FOLLOWUP_ANCHOR_ENABLED",),
+        lifecycle="rollout",
+        exit_evidence="a site chat evaluation with it on, and the latest-user hazard kept on a case that does not need it off",
+        review_by="2027-02-01",
     ),
     OperatorKey(
         "ANSWER_CODING_MODE_ENABLED", _SEC_CHAT, "bool", True,
         "Route mainframe coding requests (JCL/REXX/HLASM/C) to the complex coding prompt.",
         _EX_CHART, helm_path="models.reasoning.codingModeEnabled",
         chart_env=("ANSWER_CODING_MODE_ENABLED",),
+        lifecycle="rollout",
+        exit_evidence="a coding-off arm result at the site (the key joins the night's arms first)",
+        review_by="2027-02-01",
     ),
     OperatorKey(
         "ANSWER_SPL_MODE_ENABLED", _SEC_CHAT, "bool", False,
         "Route Splunk SPL requests and pasted Splunk results over z/OS data to the complex SPL prompt.",
         _EX_CHART, helm_path="models.reasoning.splModeEnabled",
         chart_env=("ANSWER_SPL_MODE_ENABLED",),
+        lifecycle="rollout",
+        exit_evidence="site SPL evaluation rows with it on and the maintainer's default decision",
+        review_by="2027-02-01",
     ),
     OperatorKey(
         "CHAT_IMAGES_ENABLED", _SEC_CHAT, "bool", False,
         "Enable pasted images in Open WebUI temporary chats (requires --probe-image pass).",
         _EX_CHART, helm_path="models.reasoning.chatImagesEnabled",
         chart_env=("CHAT_IMAGES_ENABLED",),
+        lifecycle="switch",
     ),
     OperatorKey(
         "RESEARCH_MODE_ENABLED", _SEC_CHAT, "bool", False,
         "Research mode (ADR-0013): the agent switch and the docs Pipe's research entry, one value.",
         _EX_CHART, helm_path="models.reasoning.researchModeEnabled",
         chart_env=("RESEARCH_MODE_ENABLED", "RAG_RESEARCH_MODE"),
+        lifecycle="switch",
     ),
     OperatorKey(
         "LLM_IMAGE_TOKEN_RESERVE", _SEC_CHAT, "int", 6144,
         "Prompt tokens reserved per pasted chat image (256..65536).",
         _EX_CHART, helm_path="models.reasoning.imageTokenReserve",
         chart_env=("LLM_IMAGE_TOKEN_RESERVE",), min_value=256, max_value=65536,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "CHAT_IMAGE_MAX_BYTES", _SEC_CHAT, "int", 5242880,
         "Decoded bytes per pasted image at the agent (1024..20971520; browser and Pipe caps stay 5 MiB).",
         _EX_CHART, helm_path="models.reasoning.chatImageMaxBytes",
         chart_env=("CHAT_IMAGE_MAX_BYTES",), min_value=1024, max_value=20971520,
+        lifecycle="interlock",
     ),
     OperatorKey(
         "CHAT_IMAGE_MAX_COUNT", _SEC_CHAT, "int", 3,
         "Pasted images per message at the agent (1..8; browser and Pipe caps stay 3).",
         _EX_CHART, helm_path="models.reasoning.chatImageMaxCount",
         chart_env=("CHAT_IMAGE_MAX_COUNT",), min_value=1, max_value=8,
+        lifecycle="interlock",
     ),
     OperatorKey(
         "CHAT_IMAGE_MAX_PIXELS", _SEC_CHAT, "int", 4194304,
         "Pixels per pasted image at the agent (4096..33554432; the browser downscales to 2048 px).",
         _EX_CHART, helm_path="models.reasoning.chatImageMaxPixels",
         chart_env=("CHAT_IMAGE_MAX_PIXELS",), min_value=4096, max_value=33554432,
+        lifecycle="interlock",
     ),
 
     # --- Optional metrics ---
@@ -652,11 +761,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "METRICS_ENABLED", _SEC_METRICS, "bool", False,
         "Serve Prometheus /metrics on agent and enable UWM ServiceMonitor by default.",
         _EX_CHART, helm_path="metrics.enabled", chart_env=("METRICS_ENABLED",),
+        lifecycle="switch",
     ),
     OperatorKey(
         "SERVICEMONITOR_ENABLED", _SEC_METRICS, "bool", None,
         "Decouple ServiceMonitor rendering from METRICS_ENABLED (unset follows METRICS_ENABLED).",
         _EX_MAP, helm_path="metrics.serviceMonitor.enabled",
+        lifecycle="derived",
     ),
 
     # --- Agent ingress NetworkPolicy ---
@@ -664,11 +775,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "AGENT_NETWORK_POLICY", _SEC_NETPOL, "bool", True,
         "Render rag-agent-ingress NetworkPolicy restricting HTTP 8080 to approved namespaces.",
         _EX_MAP, helm_path="networkPolicy.enabled",
+        lifecycle="interlock",
     ),
     OperatorKey(
         "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES", _SEC_NETPOL, "str", "",
         "Comma-separated DNS-1123 namespace names additionally allowed to reach agent port 8080.",
         _EX_MAP, helm_path="networkPolicy.allowedNamespaces",
+        lifecycle="site-fact",
     ),
 
     # --- Answer-feedback service ---
@@ -676,22 +789,26 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "FEEDBACK_ENABLED", _SEC_FEEDBACK, "bool", False,
         "Deploy the rag-feedback StatefulSet for answer feedback (requires AGENT_NETWORK_POLICY=true).",
         _EX_CHART, helm_path="feedback.enabled", chart_env=("FEEDBACK_ENABLED",),
+        lifecycle="switch",
     ),
     OperatorKey(
         "FEEDBACK_SECRET", _SEC_FEEDBACK, "secret-ref", "",
         "Operator-created Kubernetes Secret name with data key service-token for rag-feedback.",
         _EX_MAP, helm_path="feedback.secretName",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "FEEDBACK_STORAGE_SIZE", _SEC_FEEDBACK, "str", "10Gi",
         "RWO PVC size for rag-feedback-data (Mi/Gi/Ti).",
         _EX_MAP, helm_path="feedback.storageSize",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "FEEDBACK_RETENTION_DAYS", _SEC_FEEDBACK, "int", 180,
         "Days before expired feedback records are purged (1..3650).",
         _EX_CHART, helm_path="feedback.retentionDays", chart_env=("FEEDBACK_RETENTION_DAYS",),
         min_value=1, max_value=3650,
+        lifecycle="interlock",
     ),
 
     # --- Open WebUI docs front end ---
@@ -699,91 +816,109 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "OPENWEBUI_ENABLED", _SEC_OWUI, "bool", True,
         "Deploy the Open WebUI docs front end (default on per ADR-0008; false opts out).",
         _EX_MAP, helm_path="openwebui.enabled",
+        lifecycle="switch",
     ),
     OperatorKey(
         "OPENWEBUI_SECRET", _SEC_OWUI, "secret-ref", "",
         "Operator-created Kubernetes Secret name with webui-secret-key and oidc-client-secret.",
         _EX_MAP, helm_path="openwebui.secretName",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_HOST", _SEC_OWUI, "str", "",
         "Lowercase DNS hostname for the rag-openwebui reencrypt Route (no scheme/path).",
         _EX_MAP, helm_path="openwebui.host",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_PROVIDER_URL", _SEC_OWUI, "str", "",
         "HTTPS OIDC discovery URL ending in /.well-known/openid-configuration.",
         _EX_CHART, helm_path="openwebui.oidc.providerUrl", chart_env=("OPENID_PROVIDER_URL",),
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_CLIENT_ID", _SEC_OWUI, "str", "",
         "OIDC client identifier registered with the site identity provider.",
         _EX_CHART, helm_path="openwebui.oidc.clientId", chart_env=("OAUTH_CLIENT_ID",),
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_GROUP_CLAIM", _SEC_OWUI, "str", "groups",
         "ID-token claim carrying group names.",
         _EX_CHART, helm_path="openwebui.oidc.groupClaim", chart_env=("OAUTH_GROUP_CLAIM",),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_ROLES_CLAIM", _SEC_OWUI, "str", "roles",
         "ID-token claim carrying role names.",
         _EX_CHART, helm_path="openwebui.oidc.rolesClaim", chart_env=("OAUTH_ROLES_CLAIM",),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_ALLOWED_ROLES", _SEC_OWUI, "str", "",
         "Comma-separated roles allowed to sign in to Open WebUI (must not contain * or signed-in).",
         _EX_CHART, helm_path="openwebui.oidc.allowedRoles", chart_env=("OAUTH_ALLOWED_ROLES",),
+        site_sets=True, lifecycle="interlock",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_ADMIN_ROLES", _SEC_OWUI, "str", "",
         "Comma-separated roles granted Open WebUI admin access (must not contain * or signed-in).",
         _EX_CHART, helm_path="openwebui.oidc.adminRoles", chart_env=("OAUTH_ADMIN_ROLES",),
+        site_sets=True, lifecycle="interlock",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_SCOPES", _SEC_OWUI, "str", "openid email profile groups offline_access",
         "Space-separated OIDC scopes requested at sign-in (must include openid).",
         _EX_CHART, helm_path="openwebui.oidc.scopes", chart_env=("OAUTH_SCOPES",),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_EMAIL_CLAIM", _SEC_OWUI, "str", "email",
         "ID-token claim carrying the user email address.",
         _EX_CHART, helm_path="openwebui.oidc.emailClaim", chart_env=("OAUTH_EMAIL_CLAIM",),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_USERNAME_CLAIM", _SEC_OWUI, "str", "name",
         "ID-token claim carrying the user display name.",
         _EX_CHART, helm_path="openwebui.oidc.usernameClaim", chart_env=("OAUTH_USERNAME_CLAIM",),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_IDP_EGRESS_CIDRS", _SEC_OWUI, "str", "",
         "Comma-separated IPv4 CIDRs permitted in rag-openwebui egress NetworkPolicy for the IdP.",
         _EX_MAP, helm_path="openwebui.idpEgress.cidrs",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_IDP_EGRESS_PORT", _SEC_OWUI, "int", 443,
         "TCP port for Open WebUI IdP back-channel egress (1..65535).",
         _EX_MAP, helm_path="openwebui.idpEgress.port", min_value=1, max_value=65535,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_IDP_CA_FILE", _SEC_OWUI, "path", "",
         "Optional PEM CA certificate bundle path for an enterprise IdP TLS certificate.",
         _EX_MAP, helm_path="openwebui.oidc.caBundle",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_RETENTION_DAYS", _SEC_OWUI, "int", 30,
         "Chat retention window enforced by the Open WebUI purge sidecar (1..3650).",
         _EX_MAP, helm_path="openwebui.retentionDays", min_value=1, max_value=3650,
+        lifecycle="interlock",
     ),
     OperatorKey(
         "OPENWEBUI_RATINGS_ENABLED", _SEC_OWUI, "bool", None,
         "Enable thumbs up/down answer ratings in Open WebUI (unset follows FEEDBACK_ENABLED).",
         _EX_MAP, helm_path="openwebui.ratings.enabled",
+        lifecycle="derived",
     ),
     OperatorKey(
         "OPENWEBUI_STORAGE_SIZE", _SEC_OWUI, "str", "10Gi",
         "RWO PVC size for rag-openwebui-data (Mi/Gi/Ti).",
         _EX_MAP, helm_path="openwebui.storageSize",
+        lifecycle="site-fact",
     ),
 
     # --- Team tools: Splunk gateway (default OFF) ---
@@ -791,87 +926,104 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "TEAM_TOOLS_GROUP_ID", _SEC_TEAM, "str", "",
         "Open WebUI group id (lowercase UUID) granted read on every team tool server (empty: admins only).",
         _EX_MAP, helm_path="teamTools.groupId",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "TEAM_MODEL_EGRESS_CIDRS", _SEC_TEAM, "str", "",
         "Comma-separated IPv4 CIDRs of the LiteLLM endpoint for Open WebUI's team model egress (required when enabled).",
         _EX_MAP, helm_path="teamTools.model.egress.cidrs",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "TEAM_MODEL_EGRESS_PORT", _SEC_TEAM, "int", 443,
         "TCP port of the LiteLLM endpoint for Open WebUI's team model egress (1..65535).",
         _EX_MAP, helm_path="teamTools.model.egress.port", min_value=1, max_value=65535,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_ENABLED", _SEC_TEAM, "bool", False,
         "Deploy the Splunk gateway as an Open WebUI team tool (requires OPENWEBUI_ENABLED=true).",
         _EX_MAP, helm_path="teamTools.splunk.enabled",
+        lifecycle="switch",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_AUTH_MODE", _SEC_TEAM, "enum", "oidc",
         "How Open WebUI callers authenticate to the gateway: oidc (user tokens) or bearer (ADR-0015 B2).",
         _EX_MAP, helm_path="teamTools.splunk.authMode", allowed_values=("oidc", "bearer"),
+        lifecycle="interlock",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_SECRET", _SEC_TEAM, "secret-ref", "",
         "Operator-created Secret name: splunk-mcp-token, bearer-secret (bearer), token-exchange-client-secret (optional).",
         _EX_MAP, helm_path="teamTools.splunk.secretName",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_APPROVED_ROLES", _SEC_TEAM, "str", "",
         "Comma-separated team roles approved for bearer mode: every Open WebUI admin role, and every "
         "sign-in role unless TEAM_TOOLS_GROUP_ID is set.",
         _EX_MAP, helm_path="teamTools.splunk.approvedRoles",
+        lifecycle="interlock",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_CONFIG_FILE", _SEC_TEAM, "path", "",
         "Site gateway configuration JSON file (never committed); its content becomes the gateway ConfigMap.",
         _EX_MAP, helm_path="teamTools.splunk.config",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_CA_FILE", _SEC_TEAM, "path", "",
         "PEM file of the CA that issued the Splunk management-port certificate (never committed).",
         _EX_MAP, helm_path="teamTools.splunk.caBundle",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "SPLUNK_EGRESS_CIDRS", _SEC_TEAM, "str", "",
         "Comma-separated IPv4 CIDRs of the Splunk management port for the gateway egress (required when enabled).",
         _EX_MAP, helm_path="teamTools.splunk.splunkEgress.cidrs",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "SPLUNK_EGRESS_PORT", _SEC_TEAM, "int", 8089,
         "TCP port of the Splunk management port for the gateway egress (1..65535).",
         _EX_MAP, helm_path="teamTools.splunk.splunkEgress.port", min_value=1, max_value=65535,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", _SEC_TEAM, "str", "",
         "Comma-separated IPv4 CIDRs of the IdP (JWKS, token exchange) for the gateway egress (required in oidc mode).",
         _EX_MAP, helm_path="teamTools.splunk.idpEgress.cidrs",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_IDP_EGRESS_PORT", _SEC_TEAM, "int", 443,
         "TCP port of the IdP for the gateway egress in oidc mode (1..65535).",
         _EX_MAP, helm_path="teamTools.splunk.idpEgress.port", min_value=1, max_value=65535,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_CPU_REQUEST", _SEC_TEAM, "str", "50m",
         "Site sizing override for the gateway container CPU request.",
         _EX_MAP, helm_path="teamTools.splunk.resources.requests.cpu",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_MEMORY_REQUEST", _SEC_TEAM, "str", "128Mi",
         "Site sizing override for the gateway container memory request.",
         _EX_MAP, helm_path="teamTools.splunk.resources.requests.memory",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_CPU_LIMIT", _SEC_TEAM, "str", "500m",
         "Site sizing override for the gateway container CPU limit (must be >= request).",
         _EX_MAP, helm_path="teamTools.splunk.resources.limits.cpu",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_MEMORY_LIMIT", _SEC_TEAM, "str", "512Mi",
         "Site sizing override for the gateway container memory limit (must be >= request).",
         _EX_MAP, helm_path="teamTools.splunk.resources.limits.memory",
+        lifecycle="capacity",
     ),
 
     # --- Team tools: GitLab gateway (default OFF; shares the Team model keys above) ---
@@ -879,72 +1031,86 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "GITLAB_GATEWAY_ENABLED", _SEC_TEAM_GITLAB, "bool", False,
         "Deploy the read-only GitLab gateway as an Open WebUI team tool (requires OPENWEBUI_ENABLED=true).",
         _EX_MAP, helm_path="teamTools.gitlab.enabled",
+        lifecycle="switch",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_AUTH_MODE", _SEC_TEAM_GITLAB, "enum", "oidc",
         "How Open WebUI callers authenticate to the gateway: oidc (user tokens) or bearer (ADR-0014 B1).",
         _EX_MAP, helm_path="teamTools.gitlab.authMode", allowed_values=("oidc", "bearer"),
+        lifecycle="interlock",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_SECRET", _SEC_TEAM_GITLAB, "secret-ref", "",
         "Operator-created Secret name: gitlab-token, bearer-secret (bearer), token-exchange-client-secret (optional).",
         _EX_MAP, helm_path="teamTools.gitlab.secretName",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_APPROVED_ROLES", _SEC_TEAM_GITLAB, "str", "",
         "Comma-separated team roles approved for bearer mode: every Open WebUI admin role, and every "
         "sign-in role unless TEAM_TOOLS_GROUP_ID is set.",
         _EX_MAP, helm_path="teamTools.gitlab.approvedRoles",
+        lifecycle="interlock",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_CONFIG_FILE", _SEC_TEAM_GITLAB, "path", "",
         "Site gateway configuration JSON file (never committed); its content becomes the gateway ConfigMap.",
         _EX_MAP, helm_path="teamTools.gitlab.config",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_CA_FILE", _SEC_TEAM_GITLAB, "path", "",
         "PEM file of the CA that issued the GitLab HTTPS certificate (never committed).",
         _EX_MAP, helm_path="teamTools.gitlab.caBundle",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_EGRESS_CIDRS", _SEC_TEAM_GITLAB, "str", "",
         "Comma-separated IPv4 CIDRs of the GitLab HTTPS endpoint for the gateway egress (required when enabled).",
         _EX_MAP, helm_path="teamTools.gitlab.gitlabEgress.cidrs",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_EGRESS_PORT", _SEC_TEAM_GITLAB, "int", 443,
         "TCP port of the GitLab HTTPS endpoint for the gateway egress (1..65535).",
         _EX_MAP, helm_path="teamTools.gitlab.gitlabEgress.port", min_value=1, max_value=65535,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_IDP_EGRESS_CIDRS", _SEC_TEAM_GITLAB, "str", "",
         "Comma-separated IPv4 CIDRs of the IdP (JWKS, token exchange) for the gateway egress (required in oidc mode).",
         _EX_MAP, helm_path="teamTools.gitlab.idpEgress.cidrs",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_IDP_EGRESS_PORT", _SEC_TEAM_GITLAB, "int", 443,
         "TCP port of the IdP for the gateway egress in oidc mode (1..65535).",
         _EX_MAP, helm_path="teamTools.gitlab.idpEgress.port", min_value=1, max_value=65535,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_CPU_REQUEST", _SEC_TEAM_GITLAB, "str", "50m",
         "Site sizing override for the gateway container CPU request.",
         _EX_MAP, helm_path="teamTools.gitlab.resources.requests.cpu",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_MEMORY_REQUEST", _SEC_TEAM_GITLAB, "str", "128Mi",
         "Site sizing override for the gateway container memory request.",
         _EX_MAP, helm_path="teamTools.gitlab.resources.requests.memory",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_CPU_LIMIT", _SEC_TEAM_GITLAB, "str", "500m",
         "Site sizing override for the gateway container CPU limit (must be >= request).",
         _EX_MAP, helm_path="teamTools.gitlab.resources.limits.cpu",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_MEMORY_LIMIT", _SEC_TEAM_GITLAB, "str", "512Mi",
         "Site sizing override for the gateway container memory limit (must be >= request).",
         _EX_MAP, helm_path="teamTools.gitlab.resources.limits.memory",
+        lifecycle="capacity",
     ),
 
     # --- Read-only z/OS dataset reads (pilot, default OFF) ---
@@ -952,149 +1118,189 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "ZOS_READ_ENABLED", _SEC_ZOS, "bool", False,
         "Deploy the read-only z/OS FTP bridge rag-mcp-ftp and wire the agent's Docs-path reads (ADR-0012).",
         _EX_MAP, helm_path="zosRead.enabled",
+        lifecycle="switch",
     ),
     OperatorKey(
         "ZOS_READ_DRY_RUN", _SEC_ZOS, "bool", False,
         "The agent plans z/OS reads and logs them but never calls the bridge (ADR-0012 D8 dry run).",
         _EX_MAP, helm_path="zosRead.dryRun",
+        lifecycle="interlock",
     ),
     OperatorKey(
         "ZOS_READ_SECRET", _SEC_ZOS, "secret-ref", "",
         "Operator-created Secret name: ftp-user and ftp-password (the dedicated READ-only ID).",
         _EX_MAP, helm_path="zosRead.secretName",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_BRIDGE_TOKEN_SECRET", _SEC_ZOS, "secret-ref", "",
         "Operator-created Secret with data key bridge-token (the bearer the agent presents to the bridge), separate from ZOS_READ_SECRET.",
         _EX_MAP, helm_path="zosRead.bridgeToken.secretName",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_READ_PIPE_SECRET", _SEC_ZOS, "secret-ref", "",
         "Operator-created Secret with data key pipe-secret (the docs Pipe's secret; the agent reads only for requests carrying it), read by the agent and Open WebUI.",
         _EX_MAP, helm_path="zosRead.pipeSecret.secretName",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_READ_AUDIT_SECRET", _SEC_ZOS, "secret-ref", "",
         "Operator-created Secret holding the docs Pipe's z/OS audit-tag key (required with Open WebUI on).",
         _EX_MAP, helm_path="zosRead.auditKey.secretName",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_READ_AUDIT_SECRET_KEY", _SEC_ZOS, "str", "audit-key",
         "Data key of the audit-tag key in ZOS_READ_AUDIT_SECRET (at least 32 random bytes).",
         _EX_MAP, helm_path="zosRead.auditKey.key",
+        lifecycle="derived",
     ),
     OperatorKey(
         "ZOS_READ_APPROVED_ROLES", _SEC_ZOS, "str", "",
         "Comma-separated roles approved for z/OS reads; every Open WebUI sign-in and admin role must be listed.",
         _EX_MAP, helm_path="zosRead.approvedRoles",
+        lifecycle="interlock",
     ),
     OperatorKey(
         "ZOS_READ_DATASET_ALLOWLIST", _SEC_ZOS, "str", "",
         "Comma-separated exact dataset or PDS(MEMBER) names the bridge may read (this or ZOS_READ_LIBRARY_ALLOWLIST is required when enabled).",
         _EX_MAP, helm_path="zosRead.datasetAllowlist",
+        lifecycle="interlock",
     ),
     OperatorKey(
         "ZOS_READ_LIBRARY_ALLOWLIST", _SEC_ZOS, "str", "",
         "Comma-separated exact library (partitioned dataset) names; each admits a read of any one named member, never the bare library or a wildcard, and with member_list enabled one bounded listing of its members (ADR-0012 D2 as amended).",
         _EX_MAP, helm_path="zosRead.libraryAllowlist",
+        lifecycle="interlock",
     ),
     OperatorKey(
         "ZOS_READ_ENABLED_TOOLS", _SEC_ZOS, "str", "dataset_read",
         "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7) and member_list (needs ZOS_READ_LIBRARY_ALLOWLIST).",
         _EX_MAP, helm_path="zosRead.enabledTools",
+        lifecycle="interlock",
     ),
     OperatorKey(
         "ZOS_READ_DATASET_ATTRIBUTES", _SEC_ZOS, "bool", False,
         "The bridge reads a data set's directory entry before each dataset_read, returns its record format, lengths and organisation, and refuses an undefined-format or not-on-disk data set before reading it.",
         _EX_MAP, helm_path="zosRead.datasetAttributes",
+        lifecycle="rollout",
+        exit_evidence="a site probe that records the directory-entry reply shape",
+        review_by="2027-02-01",
     ),
     OperatorKey(
         "ZOS_READ_JES_JOBNAME_PREFIXES", _SEC_ZOS, "str", "",
         "Comma-separated JES jobname prefixes for the opt-in JES tools.",
         _EX_MAP, helm_path="zosRead.jesJobnamePrefixes",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_READ_JES_OWNER_PREFIXES", _SEC_ZOS, "str", "",
         "Comma-separated JES owner prefixes for the opt-in JES tools.",
         _EX_MAP, helm_path="zosRead.jesOwnerPrefixes",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_HOST", _SEC_ZOS, "str", "",
         "z/OS FTP host name or IPv4 address the bridge connects to (required when enabled).",
         _EX_MAP, helm_path="zosRead.ftp.host",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_HOST_IP", _SEC_ZOS, "str", "",
         "The one IPv4 address of the z/OS host for the bridge egress rule (defaults to an IPv4 ZOS_FTP_HOST).",
         _EX_MAP, helm_path="zosRead.ftp.hostIp",
+        lifecycle="derived",
     ),
     OperatorKey(
         "ZOS_FTP_PORT", _SEC_ZOS, "int", 21,
         "z/OS FTP control port (1..65535).",
         _EX_MAP, helm_path="zosRead.ftp.port", min_value=1, max_value=65535,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_PASSIVE_PORTS", _SEC_ZOS, "str", "",
         "FIRST-LAST, the server's FTP.DATA PASSIVEPORTRANGE for the bridge egress (required when enabled).",
         _EX_MAP, helm_path="zosRead.ftp.passivePorts",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_TRANSPORT_MODE", _SEC_ZOS, "enum", "",
         "Pinned transport, ftps (verified, fail closed) or plain (owner-accepted); no default, no fallback.",
         _EX_MAP, helm_path="zosRead.ftp.transportMode", allowed_values=("ftps", "plain"),
+        lifecycle="interlock",
     ),
     OperatorKey(
         "ZOS_FTP_PLAIN_ACCEPTED", _SEC_ZOS, "bool", False,
         "true records the site security owner's written acceptance of plain FTP (required for plain).",
         _EX_MAP, helm_path="zosRead.ftp.plainAccepted",
+        lifecycle="interlock",
     ),
     OperatorKey(
         "ZOS_FTP_CA_FILE", _SEC_ZOS, "path", "",
         "PEM file of the site CA that verifies the z/OS FTPS server (ftps mode; never committed).",
         _EX_MAP, helm_path="zosRead.ftp.caBundle",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_ENCODING", _SEC_ZOS, "str", "latin-1",
         "Python codec for text-mode FTP output (the server's SBDATACONN network page).",
         _EX_MAP, helm_path="zosRead.ftp.encoding",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_DATASET_FORM", _SEC_ZOS, "str", "",
         "How the bridge writes a data set name on the FTP wire: '{dsn}', optionally after //; unset: '{dsn}'; "
         "auto: the bridge tries the known forms and keeps the first that reads.",
         _EX_MAP, helm_path="zosRead.ftp.datasetForm",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "ZOS_FTP_MEMBER_FORM", _SEC_ZOS, "str", "",
         "How the bridge writes a member name on the FTP wire: '{dsn}({member})' or '{dsn}'({member}), optionally "
         "after //; unset: '{dsn}({member})'; auto: the bridge tries the known forms and keeps the first that reads.",
         _EX_MAP, helm_path="zosRead.ftp.memberForm",
+        lifecycle="site-fact",
+    ),
+    OperatorKey(
+        "ZOS_FTP_MAX_SESSIONS", _SEC_ZOS, "int", 0,
+        "FTP sessions the bridge holds open at once at most; a further call waits in the bridge, up to its FTP "
+        "timeout, and is then answered as timed out. Unset or 0: no limit. It bounds the connections the bridge "
+        "holds open, not what a stalled FTP server still counts as logged on after the bridge closed its side "
+        "(docs/deploy.md#zos-session-cap).",
+        _EX_MAP, helm_path="zosRead.ftp.maxSessions", min_value=0, max_value=32,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "ZOS_BRIDGE_CPU_REQUEST", _SEC_ZOS, "str", "50m",
         "Site sizing override for the bridge container CPU request.",
         _EX_MAP, helm_path="zosRead.resources.requests.cpu",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "ZOS_BRIDGE_MEMORY_REQUEST", _SEC_ZOS, "str", "128Mi",
         "Site sizing override for the bridge container memory request.",
         _EX_MAP, helm_path="zosRead.resources.requests.memory",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "ZOS_BRIDGE_CPU_LIMIT", _SEC_ZOS, "str", "500m",
         "Site sizing override for the bridge container CPU limit (must be >= request).",
         _EX_MAP, helm_path="zosRead.resources.limits.cpu",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "ZOS_BRIDGE_MEMORY_LIMIT", _SEC_ZOS, "str", "512Mi",
         "Site sizing override for the bridge container memory limit (must be >= request).",
         _EX_MAP, helm_path="zosRead.resources.limits.memory",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "ZOS_BRIDGE_NODES", _SEC_ZOS, "str", "",
         "Optional comma-separated node names (kubernetes.io/hostname values) the bridge pod must run on, so "
         "the site permits a few node addresses; empty keeps today's scheduling.",
         _EX_MAP, helm_path="zosRead.nodeNames",
+        lifecycle="site-fact",
     ),
 
     # --- Tool-directed research (default OFF) ---
@@ -1103,27 +1309,32 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Tool-directed research (ADR-0017): the agent's mode switch; with a tool listed, the docs Pipe's entry.",
         _EX_CHART, helm_path="toolResearch.enabled",
         chart_env=("TOOL_RESEARCH_ENABLED", "RAG_TOOL_RESEARCH"),
+        lifecycle="switch",
     ),
     OperatorKey(
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
         "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search, splunk_search, read_file, "
         "read_job_log, member_list (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
+        lifecycle="switch",
     ),
     OperatorKey(
         "TOOL_RESEARCH_PIPE_SECRET", _SEC_TOOL_RESEARCH, "secret-ref", "",
         "Operator-created Secret with data key pipe-secret (the tool-research entry's own secret; required with a tool listed), read by the agent and Open WebUI.",
         _EX_MAP, helm_path="toolResearch.pipeSecret.secretName",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_AUDIT_SECRET", _SEC_TOOL_RESEARCH, "secret-ref", "",
         "Operator-created Secret holding the docs Pipe's audit-tag key for the entry: required with a tool listed while z/OS reads are off; with them on, empty or the z/OS read's.",
         _EX_MAP, helm_path="toolResearch.auditKey.secretName",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_AUDIT_SECRET_KEY", _SEC_TOOL_RESEARCH, "str", "audit-key",
         "Data key of the audit-tag key in TOOL_RESEARCH_AUDIT_SECRET (at least 32 random bytes).",
         _EX_MAP, helm_path="toolResearch.auditKey.key",
+        lifecycle="derived",
     ),
     # splunk_search (ADR-0017 D4): the agent as the Splunk gateway's second caller, and the site
     # names of the gateway's fixed SMF templates. No default: unset, a source's templates are
@@ -1133,24 +1344,28 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Operator-created Secret with data key agent-secret (the agent's own bearer to the Splunk gateway; "
         "required with splunk_search listed), read by the agent and the gateway; never SPLUNK_GATEWAY_SECRET.",
         _EX_MAP, helm_path="toolResearch.splunk.secretName",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF30", _SEC_TOOL_RESEARCH, "str", "",
         "Site names of the SMF 30 records for splunk_search, comma-separated name=value: index, sourcetype, "
         "retention_days, job, step, procstep, program, completion, abend, subtype (unset: no SMF 30 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf30",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF14_15", _SEC_TOOL_RESEARCH, "str", "",
         "Site names of the SMF 14 and 15 records for splunk_search, comma-separated name=value: index, "
         "sourcetype, retention_days, job, dataset, record_type (unset: no SMF 14/15 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf14_15",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF62_64", _SEC_TOOL_RESEARCH, "str", "",
         "Site names of the SMF 62 and 64 records for splunk_search, comma-separated name=value: index, "
         "sourcetype, retention_days, job, dataset, record_type (unset: no SMF 62/64 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf62_64",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_PACED_CHECK", _SEC_TOOL_RESEARCH, "bool", False,
@@ -1161,6 +1376,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "deadline above 300 s: set ROUTE_TIMEOUT_S to 302 or more and TOOL_RESEARCH_DEADLINE_S above 300 and "
         "below it (docs/agent.md, paced lift).",
         _EX_MAP, helm_path="toolResearch.splunk.pacedCheck",
+        lifecycle="interlock",
     ),
     # read_file and read_job_log (ADR-0017 D4): the agent as the GitLab gateway's second caller.
     OperatorKey(
@@ -1169,6 +1385,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "least 32 characters; required with read_file or read_job_log listed), read by the agent and the gateway; "
         "never GITLAB_GATEWAY_SECRET.",
         _EX_MAP, helm_path="toolResearch.gitlab.secretName",
+        lifecycle="site-fact",
     ),
 
     # --- Scheduled site evaluation (default OFF) ---
@@ -1180,11 +1397,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Render the CronJob and the kept 1Gi claim rag-site-eval: each night the agent image measures "
         "itself at the site (never calls the serving agent). false removes the CronJob and keeps the claim.",
         _EX_MAP, helm_path="siteEval.enabled",
+        lifecycle="switch",
     ),
     OperatorKey(
         "SITE_EVAL_START", _SEC_SITE_EVAL, "str", "01:30",
         "Daily start HH:MM (00:00..23:59) on the cluster's CronJob clock.",
         _EX_MAP, helm_path="siteEval.start",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "SITE_EVAL_WINDOW_MINUTES", _SEC_SITE_EVAL, "int", 240,
@@ -1192,6 +1411,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "night's agent process is killed (30..720). A late or replaced pod gets only the rest of it.",
         _EX_CHART, helm_path="siteEval.windowMinutes", chart_env=("SITE_EVAL_WINDOW_MINUTES",),
         min_value=30, max_value=720,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "SITE_EVAL_MAX_CALLS", _SEC_SITE_EVAL, "int", 600,
@@ -1200,18 +1420,21 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "trim round, up to the agent's own round limit.",
         _EX_CHART, helm_path="siteEval.maxCalls", chart_env=("SITE_EVAL_MAX_CALLS",),
         min_value=102, max_value=20000,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "SITE_EVAL_PAUSE_S", _SEC_SITE_EVAL, "float", 2,
         "Seconds a call slot waits after each generator call and each answer (0..60).",
         _EX_CHART, helm_path="siteEval.pauseSeconds", chart_env=("SITE_EVAL_PAUSE_S",),
         min_value=0, max_value=60,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "SITE_EVAL_ROWS", _SEC_SITE_EVAL, "int", 200,
         "Generated questions per comparison (48..400).",
         _EX_CHART, helm_path="siteEval.rows", chart_env=("SITE_EVAL_ROWS",),
         min_value=48, max_value=400,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "SITE_EVAL_CONCURRENCY", _SEC_SITE_EVAL, "int", 1,
@@ -1220,6 +1443,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "a time. Refused above REQUEST_MAX_CONCURRENT when that is set.",
         _EX_CHART, helm_path="siteEval.concurrency", chart_env=("SITE_EVAL_CONCURRENCY",),
         min_value=1, max_value=4,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "SITE_EVAL_STOP_AFTER_FAILURES", _SEC_SITE_EVAL, "int", 3,
@@ -1227,6 +1451,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "that end the night as endpoint_pressure; no more are started (1..10).",
         _EX_CHART, helm_path="siteEval.stopAfterFailures", chart_env=("SITE_EVAL_STOP_AFTER_FAILURES",),
         min_value=1, max_value=10,
+        lifecycle="capacity",
     ),
     # The release list the night runs when this is "default" (site_arms.DEFAULT_ARMS) is proposed
     # and awaits the maintainer's decision.
@@ -1239,6 +1464,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "the allow-list in src/rosetta/eval/site_arms.py, each value in its key's range "
         "and not the serving value.",
         _EX_CHART, helm_path="siteEval.arms", chart_env=("SITE_EVAL_ARMS",),
+        lifecycle="switch",
     ),
 
     # --- Optional ingest ---
@@ -1246,65 +1472,77 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "CORPUS_PVC", _SEC_INGEST, "str", "",
         "Caller-supplied corpus PVC name mounted read-only at /corpus during ingest.",
         _EX_MAP, helm_path="ingest.corpusPVC",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "INGEST_WORKERS", _SEC_INGEST, "int", 4,
         "CPU worker count for parallel PDF ingest.",
         _EX_CHART, helm_path="ingest.workers", chart_env=("INGEST_WORKERS",), min_value=1,
+        site_sets=True, lifecycle="capacity",
     ),
     OperatorKey(
         "EMBED_REQUEST_MAX_CHARS", _SEC_INGEST, "int", 48000,
         "Total input characters per dense embed request during ingest (1000..1000000).",
         _EX_CHART, helm_path="ingest.embedRequestMaxChars",
         chart_env=("EMBED_REQUEST_MAX_CHARS",), min_value=1000, max_value=1000000,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "EMBED_REQUEST_MAX_INPUTS", _SEC_INGEST, "int", 16,
         "Inputs per dense embed request during ingest (1..256).",
         _EX_CHART, helm_path="ingest.embedRequestMaxInputs",
         chart_env=("EMBED_REQUEST_MAX_INPUTS",), min_value=1, max_value=256,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "EMBED_TIMEOUT_S", _SEC_INGEST, "float", 60.0,
         "Read timeout in seconds of each dense embed request during ingest (10..600; the agent's is not keyed).",
         _EX_CHART, helm_path="ingest.embedTimeoutSeconds",
         chart_env=("EMBED_TIMEOUT_S",), min_value=10.0, max_value=600.0,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_INGEST_TIMEOUT_S", _SEC_INGEST, "int", 120,
         "Timeout in seconds of the ingest and generations Jobs' Qdrant client calls (30..600).",
         _EX_CHART, helm_path="ingest.qdrantIngestTimeoutSeconds",
         chart_env=("QDRANT_INGEST_TIMEOUT_S",), min_value=30, max_value=600,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_TIMEOUT", _SEC_INGEST, "int", 3600,
         "Seconds ingest.sh waits for job/ingest completion.",
         _EX_PRE, min_value=1,
+        site_sets=True, lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_WORK_SIZE", _SEC_INGEST, "str", "100Gi",
         "Size of the ingest-work scratch PVC (empty = 100Gi).",
         _EX_MAP, helm_path="ingest.workSize",
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "INGEST_REINGEST", _SEC_INGEST, "bool", False,
         "Force full rebuild/repair ingest (--reingest).",
         _EX_MAP, helm_path="ingest.reingest",
+        lifecycle="interlock",
     ),
     OperatorKey(
         "INGEST_RETIRE_DOCS", _SEC_INGEST, "str", "",
         "Comma- or newline-separated DOCID[@SOURCEREV] entries approved for removal.",
         _EX_MAP, helm_path="ingest.retireDocs",
+        lifecycle="interlock",
     ),
     OperatorKey(
         "INGEST_AUTHORIZE_FROM_CATALOG", _SEC_INGEST, "bool", False,
         "Approve retirement of live-published revisions when inventory was lost (requires INGEST_RETIRE_DOCS).",
         _EX_MAP, helm_path="ingest.authorizeFromCatalog",
+        lifecycle="interlock",
     ),
     OperatorKey(
         "INGEST_EXTRA_PATCH", _SEC_INGEST, "path", "",
         "CI-rehearsal-only strategic-merge resource patch for job/ingest (requires CI_REHEARSAL=1).",
         _BASE | frozenset({"preflight"}), ci_rehearsal_only=True,
+        lifecycle="interlock",
     ),
 
     # --- Collection distribution policy ---
@@ -1313,23 +1551,27 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Logical Qdrant shard count for corpus and completion collections (preset 6).",
         _EX_CHART, helm_path="ingest.collectionPolicy.shardNumber",
         chart_env=("QDRANT_SHARD_NUMBER",), min_value=1,
+        site_sets=True, lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_REPLICATION_FACTOR", _SEC_POLICY, "int", 3,
         "Qdrant shard replication factor (preset 3).",
         _EX_CHART, helm_path="ingest.collectionPolicy.replicationFactor",
         chart_env=("QDRANT_REPLICATION_FACTOR",), min_value=1,
+        site_sets=True, lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_WRITE_CONSISTENCY_FACTOR", _SEC_POLICY, "int", 2,
         "Required Qdrant write acknowledgements (preset 2; must be <= QDRANT_REPLICATION_FACTOR).",
         _EX_CHART, helm_path="ingest.collectionPolicy.writeConsistencyFactor",
         chart_env=("QDRANT_WRITE_CONSISTENCY_FACTOR",), min_value=1,
+        site_sets=True, lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_PEER_URLS", _SEC_POLICY, "str", "",
         "Comma-separated direct per-pod Qdrant REST URLs for RF>1 placement verification.",
         _EX_CHART, helm_path="ingest.peerUrls", chart_env=("QDRANT_PEER_URLS",),
+        site_sets=True, lifecycle="site-fact",
     ),
 
     # --- Forbid list ---
@@ -1337,6 +1579,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "EMBED_MODE", _SEC_FORBID, "enum", "vllm",
         "Embedding mode; hash is CI/dev only and always refused in air-gap manifests.",
         _EX_PRE, allowed_values=("vllm",),
+        lifecycle="interlock",
     ),
 
     # --- Gateway TLS trust bundle ---
@@ -1344,6 +1587,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "GATEWAY_CA_CONFIGMAP", _SEC_GW_CA, "str", "",
         "Optional ConfigMap name in NAMESPACE holding key ca-bundle.crt for gateway TLS trust.",
         _EX_MAP, helm_path="gateway.caConfigMapName",
+        lifecycle="site-fact",
     ),
 
     # --- CLI / stage controls ---
@@ -1351,16 +1595,19 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "AIRGAP_ENV", _SEC_CLI, "path", "",
         "Explicit path to operator env file (must be a readable regular file when set; default ./airgap.env).",
         _BASE | frozenset({"preflight"}),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "AIRGAP_DRYRUN", _SEC_CLI, "bool", False,
         "Preview/render-only interlock (1/true/yes previews without cluster mutation; 0/false/no runs live).",
         _BASE | frozenset({"preflight"}),
+        lifecycle="interlock",
     ),
     OperatorKey(
         "KC", _SEC_CLI, "str", "",
         "Kubernetes CLI override (defaults to kubectl if present, else oc).",
         _BASE | frozenset({"preflight"}),
+        lifecycle="site-fact",
     ),
 
     # --- Bundle packing and transfer ---
@@ -1368,36 +1615,43 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "AIRGAP_APP_REGISTRY", _SEC_PACK, "str", "",
         "Source app image registry override for pack.sh (defaults to ghcr.io/<GHCR_OWNER>).",
         _BASE | frozenset({"preflight"}),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "GHCR_OWNER", _SEC_PACK, "str", "",
         "GitHub Container Registry owner for pack.sh (inferred from git origin when unset).",
         _BASE | frozenset({"preflight"}),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "AIRGAP_TASK_ARCHIVE", _SEC_PACK, "path", "",
         "Local path to pinned Task archive used by pack.sh instead of downloading.",
         _BASE | frozenset({"preflight"}),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "SNEAKERNET_SIGNING_KEY", _SEC_PACK, "path", "",
         "PEM private signing key path used by pack.sh on the connected pack host.",
         _BASE | frozenset({"preflight"}),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "SNEAKERNET_KEY_TRUSTED", _SEC_PACK, "bool", False,
         "Mark pack.sh bundle MANIFEST signed: true when using a production-custody signing key.",
         _BASE | frozenset({"preflight"}),
+        lifecycle="interlock",
     ),
     OperatorKey(
         "AIRGAP_BUNDLE_DIR", _SEC_PACK, "path", "",
         "Directory holding unpacked bundle artifacts for load.sh (default ./dist or ..).",
         _BASE | frozenset({"preflight"}),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "AIRGAP_WORKSPACE", _SEC_PACK, "path", "qdrant-pdf-rag",
         "Target directory cloned from repo.bundle by bootstrap.sh.",
         _BASE | frozenset({"preflight"}),
+        lifecycle="site-fact",
     ),
 
     # --- Smoke and trace verification ---
@@ -1405,26 +1659,31 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "QUERY", _SEC_SMOKE, "str", "IEA500I operator message",
         "Literal search query sent by smoke.sh against /v1/search.",
         _BASE | frozenset({"preflight"}),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "TRACE_QUERY_URL", _SEC_SMOKE, "str", "",
         "Trace backend query URL for smoke.sh (defaults to http://openobserve:5080 when bundled).",
         _BASE | frozenset({"preflight"}),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "TRACE_QUERY_USER", _SEC_SMOKE, "str", "",
         "Trace backend query username for smoke.sh (read from openobserve-credentials Secret when bundled).",
         _BASE | frozenset({"preflight"}),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "TRACE_QUERY_PASSWORD", _SEC_SMOKE, "str", "",
         "Trace backend query password for smoke.sh (read from Secret when bundled; never printed).",
         _BASE | frozenset({"preflight"}), sensitive=True,
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "TRACE_TIMEOUT", _SEC_SMOKE, "int", 60,
         "Seconds smoke.sh waits for a v1.search trace span to land in OpenObserve.",
         _BASE | frozenset({"preflight"}), min_value=1,
+        lifecycle="capacity",
     ),
 )
 
@@ -1437,6 +1696,7 @@ OPERATOR_KEYS += tuple(
         None if tunable.unset_means else tunable.default, tunable.description,
         frozenset({"shell_snapshot", "example", "preflight", "tunable"}),
         min_value=tunable.minimum, max_value=tunable.maximum, allowed_values=tunable.choices,
+        lifecycle=tunable.lifecycle, exit_evidence=tunable.exit_evidence, review_by=tunable.review_by,
     )
     for tunable in _tunables.TUNABLES
 )
@@ -1444,6 +1704,54 @@ OPERATOR_KEYS += tuple(
 OPERATOR_KEYS_BY_NAME: dict[str, OperatorKey] = {entry.name: entry for entry in OPERATOR_KEYS}
 if len(OPERATOR_KEYS_BY_NAME) != len(OPERATOR_KEYS):
     raise RuntimeError("an operator key is declared twice (operator_keys.py and tunables.py hold one list)")
+
+
+def lifecycle_findings(entries: tuple[OperatorKey, ...]) -> list[str]:
+    """The birth rule, per entry: a lifecycle class, and for a rollout or compat key the evidence
+    that ends it and a review date. Each finding names the entry, its file and every field it lacks."""
+    findings: list[str] = []
+    for entry in entries:
+        where = "scripts/airgap/tunables.py" if "tunable" in entry.surfaces else "scripts/airgap/operator_keys.py"
+        missing: list[str] = []
+        if entry.lifecycle not in LIFECYCLES:
+            missing.append(f"lifecycle (one of {', '.join(LIFECYCLES)})" if not entry.lifecycle
+                           else f"lifecycle ({entry.lifecycle!r} is not one of {', '.join(LIFECYCLES)})")
+        if entry.lifecycle in ENDING_LIFECYCLES:
+            if not entry.exit_evidence.strip():
+                missing.append("exit_evidence (the evidence that ends the key)")
+            if _REVIEW_BY.fullmatch(entry.review_by) is None:
+                missing.append("review_by (YYYY-MM-DD: the first release cut from that date reviews it)")
+        elif entry.exit_evidence or entry.review_by:
+            findings.append(f"{where}: {entry.name} carries exit_evidence or review_by but is not a "
+                            f"{' or '.join(ENDING_LIFECYCLES)} key (remove them)")
+        if entry.lifecycle == "derived" and entry.name not in DERIVED_KEYS:
+            findings.append(f"{where}: {entry.name} is derived, and no key is born derived: derive the value"
+                            " from its source key instead of adding a key")
+        if missing:
+            findings.append(f"{where}: {entry.name} lacks " + "; ".join(missing))
+    return findings
+
+
+SITE_SETS_BEGIN = "# >>> keys every site sets: generated by scripts/airgap/operator_keys.py --write, do not edit"
+SITE_SETS_END = "# <<< keys every site sets"
+
+
+def site_sets_keys() -> tuple[OperatorKey, ...]:
+    return tuple(entry for entry in OPERATOR_KEYS if entry.site_sets)
+
+
+def site_sets_block() -> str:
+    """The short list at the top of airgap.env.example. Names only, never `KEY=`: each key's own
+    line stays in its section, so the file still holds one line per key."""
+    entries = site_sets_keys()
+    width = max(len(entry.name) for entry in entries)
+    lines = [SITE_SETS_BEGIN,
+             f"# The {len(entries)} keys every site sets or checks (each one's line is in its section below);",
+             "# every other key, the site tunables at the end included, may stay unset. The registry's",
+             "# site_sets flag decides this list; `airgap:config show` prints it first."]
+    lines += [f"#   {entry.name.ljust(width)}  {entry.section.split(' (')[0]}" for entry in entries]
+    lines.append(SITE_SETS_END)
+    return "\n".join(lines)
 
 
 def operator_env_keys() -> tuple[str, ...]:
@@ -1605,11 +1913,27 @@ def check_sync(root: Path) -> list[str]:
     if schema_path.is_file() and schema.get("properties", {}).get("tunables") != _tunables.schema():
         findings.append("values.schema.json: the tunables subtree differs from scripts/airgap/tunables.py"
                         + regenerate)
+
+    # 7. The birth rule: every entry states why it exists, and a rollout or compat key what ends it.
+    findings.extend(lifecycle_findings(OPERATOR_KEYS))
+
+    # 8. Keys every site sets: the generated list, and a live (uncommented) example line is one of them.
+    if site_sets_block() not in example_text:
+        findings.append("airgap.env.example: the keys-every-site-sets block differs from the registry's"
+                        " site_sets flags" + regenerate)
+    site_sets = {entry.name for entry in site_sets_keys()}
+    for name in sorted(set(re.findall(r"(?m)^([A-Z][A-Z0-9_]*)=", example_text)) - site_sets):
+        findings.append(f"airgap.env.example: {name} has a live line but is not a site_sets key"
+                        " (comment the line out, or set site_sets=True on its entry)")
+    for entry in site_sets_keys():
+        if "example" not in entry.surfaces:
+            findings.append(f"scripts/airgap/operator_keys.py: {entry.name} is site_sets but has no example line")
     return findings
 
 
 def write_generated(root: Path) -> None:
-    """Rewrite every generated region a tunable entry owns. The Task bridge is not one."""
+    """Rewrite every generated region: the ones a tunable entry owns and the keys-every-site-sets
+    list. The Task bridge is not one."""
     def replace(path: Path, pattern: str, text: str) -> None:
         old = path.read_text(encoding="utf-8")
         new, count = re.subn(pattern, lambda _match: text, old, count=1, flags=re.MULTILINE | re.DOTALL)
@@ -1622,6 +1946,8 @@ def write_generated(root: Path) -> None:
     replace(root / "airgap.env.example",
             re.escape(_tunables.EXAMPLE_BEGIN) + r".*?" + re.escape(_tunables.EXAMPLE_END), _tunables.example_block())
     replace(root / "charts" / "rosetta" / "values.schema.json", r'^    "tunables": [^\n]*$', _tunables.schema_line())
+    replace(root / "airgap.env.example",
+            re.escape(SITE_SETS_BEGIN) + r".*?" + re.escape(SITE_SETS_END), site_sets_block())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1631,7 +1957,8 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--taskfile-bridge", action="store_true", help="Print canonical taskfiles/airgap.yml operator_env block.")
     group.add_argument("--check", action="store_true", help="Verify all surfaces match the registry.")
     group.add_argument("--write", action="store_true",
-                       help="Rewrite the regions generated from scripts/airgap/tunables.py (not the Task bridge).")
+                       help="Rewrite the regions generated from the registry and scripts/airgap/tunables.py "
+                            "(not the Task bridge).")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2], help="Repository root.")
     args = parser.parse_args(argv)
 

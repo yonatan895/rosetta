@@ -12,6 +12,13 @@ and prints a text-free JSON-lines receipt (also to `--receipt FILE`, mode
 `MCP_FTP_DATASET_FORM` and `MCP_FTP_MEMBER_FORM` set how names are written on the wire
 (`name_forms.py`); unset, the corrected forms `'{dsn}'` and `'{dsn}({member})'`; `auto`, the
 form that first reads, found among the known forms at run time.
+`MCP_FTP_MAX_SESSIONS` (HTTP transport; unset or 0: no limit) is the most FTP sessions this
+process has open at once: further calls wait up to `MCP_FTP_TIMEOUT_S`, then answer `timeout`.
+Stdio serves one call at a time, and the probes are processes of their own: none is counted.
+`MCP_FTP_CALL_TIMEOUT_S` is each tools/call's total deadline from its arrival, whatever the FTP
+waits inside it: the chart always sets it to the agent's ZOWE_MCP_TIMEOUT_S (15 s by default), so
+the bridge stops when the agent has stopped waiting, answering `timeout`. Unset (a bridge started by
+hand): no total deadline, since such a bridge cannot know its caller's wait. The probes have none.
 `--mock DIR` (or `MCP_MOCK_DIR`) serves a deterministic fixture tree instead
 of the wire: test-only, never in prod manifests (hygiene-gated).
 """
@@ -63,6 +70,10 @@ def _config_from_env() -> FTPConfig:
         except ValueError as exc:
             raise ValueError(f"{name} must be a number") from exc
 
+    def _optional_float(name: str) -> float | None:
+        raw = os.environ.get(name)
+        return None if raw is None or not raw.strip() else _float(name, 0.0)
+
     def _int(name: str, default: int) -> int:
         raw = os.environ.get(name)
         if raw is None or not raw.strip():
@@ -104,6 +115,8 @@ def _config_from_env() -> FTPConfig:
         logon_breaker_cooldown_s=_float("MCP_FTP_LOGON_COOLDOWN_S", 900.0),
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),
         spool_stream_max_s=_float("MCP_FTP_SPOOL_STREAM_MAX_S", 8.0),
+        max_sessions=_int("MCP_FTP_MAX_SESSIONS", 0),
+        call_timeout_s=_optional_float("MCP_FTP_CALL_TIMEOUT_S"),
         dataset_attributes=_env_bool("MCP_DATASET_ATTRIBUTES"),
         # Unset or empty: the corrected forms. A malformed form refuses here, naming the key.
         dataset_form=os.environ.get(DATASET_FORM_ENV, "") or DEFAULT_DATASET_FORM,

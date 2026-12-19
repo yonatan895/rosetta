@@ -815,6 +815,89 @@ def test_a_client_without_the_rest_transport_copies_decoded_and_says_why(caplog)
     assert caplog.messages == ['{"action": "copy_passthrough", "result": "decoded", "reason": "client"}'] * 3
 
 
+# ------------------------------------------------------------------ direct writes
+
+
+def _mixed_points() -> list:
+    """Named dense and sparse vectors, an integer and a UUID id, a point with no payload."""
+    sparse = models.SparseVector(indices=[1, 4294967295], values=[0.5, 3.25e-05])
+    return [
+        models.PointStruct(id=7, vector={"dense": [0.1, -2.5e-07, 3.0], "bm25": sparse},
+                           payload={"text": 'a "q" ' + _HEBREW, "n": 2**63 - 1}),
+        models.PointStruct(id="5c0e4a52-8d4e-4a37-9d38-1f0d3f1c2b9a", vector={"dense": [0.0, 1.0, -1.0], "bm25": sparse}),
+    ]
+
+
+def test_a_direct_write_is_the_clients_upsert_request_without_the_inspection(monkeypatch):
+    """With the key on, a write sends exactly the request client.upsert sends (method, URL and
+    query, headers, body bytes) and the client's local-inference inspection never runs. A client
+    pin bump that changes either request fails here."""
+    from qdrant_client.embed.type_inspector import Inspector
+
+    from rosetta.ingest.qdrant_io import upsert_points
+
+    server = _QdrantRest([])
+    client = server.client()
+    client.upsert("dst", points=_mixed_points(), wait=False)
+    inspected = []
+    monkeypatch.setattr(Inspector, "inspect", lambda self, points: inspected.append(points) or False)
+    upsert_points(client, "dst", _mixed_points(), wait=False, direct=True)
+    today, direct = server.requests
+
+    def seen(request):
+        return request.method, str(request.url), sorted(request.headers.items()), request.content
+
+    assert seen(direct) == seen(today) and not inspected
+
+
+@pytest.mark.parametrize("case", ["local-mode", "pin-bump"])
+def test_a_client_it_cannot_write_directly_through_writes_as_before_and_says_why(monkeypatch, caplog, case):
+    """Local mode, or the pinned client's internals moved: every write goes through
+    client.upsert, nothing raises, and one line per client names the reason."""
+    from qdrant_client import QdrantClient
+
+    from rosetta.ingest import qdrant_io
+    from rosetta.ingest.qdrant_io import collection_vector_configs
+
+    if case == "local-mode":
+        client = QdrantClient(location=":memory:")
+        vectors, sparse = collection_vector_configs(3)
+        client.create_collection("dst", vectors_config=vectors, sparse_vectors_config=sparse)
+    else:
+        server = _QdrantRest([])
+        client = server.client()
+
+        def moved(_client):
+            raise AttributeError("_client")
+
+        monkeypatch.setattr(qdrant_io, "rest_remote", moved)
+    with caplog.at_level("INFO", logger="ingest"):
+        qdrant_io.upsert_points(client, "dst", _mixed_points()[:1], wait=True, direct=True)
+        qdrant_io.upsert_points(client, "dst", _mixed_points()[1:], wait=True, direct=True)
+    reason = "client" if case == "local-mode" else "pin"
+    assert caplog.messages == [f'{{"action": "direct_writes", "result": "client_upsert", "reason": "{reason}"}}']
+    assert client.count("dst").count == 2 if case == "local-mode" else len(server.stores["dst"]) == 2
+
+
+@pytest.mark.parametrize("client_of", ["ingest", "page-worker"])
+def test_uncompressed_reads_ask_every_request_of_the_ingest_clients_for_identity(monkeypatch, client_of):
+    """With the key on, the ingest process's client and each page worker's client send the
+    agent's Accept-Encoding: identity on every request (the copy passthrough's reads included,
+    which are built from the same client)."""
+    from rosetta.ingest import page_workers, run_ingest
+
+    settings = _settings(qdrant_url="http://127.0.0.1:9", ingest_uncompressed_reads=True)
+    if client_of == "ingest":
+        monkeypatch.setattr(run_ingest, "_worker_qdrant", None)
+        client = run_ingest._get_qdrant(settings)
+    else:
+        monkeypatch.setattr(page_workers, "_client", None)
+        monkeypatch.setattr(page_workers, "_settings", settings)
+        client = page_workers.worker_client()
+    request = client.http.client._client.build_request("POST", "http://127.0.0.1:9/collections/c/points/scroll")
+    assert request.headers["accept-encoding"] == "identity"
+
+
 def _copy(server, monkeypatch, branch, **overrides):
     """Run the staging copy of src into dst on the emulated server through one branch."""
     from concurrent.futures import ThreadPoolExecutor
