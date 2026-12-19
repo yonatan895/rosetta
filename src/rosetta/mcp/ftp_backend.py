@@ -15,6 +15,7 @@ import re
 import socket
 import ssl
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -56,7 +57,7 @@ from rosetta.mcp.directory import (
     parse_dataset_entry,
     parse_member_listing,
 )
-from rosetta.mcp.name_forms import FormRefused, NameForms, NameFormUse
+from rosetta.mcp.name_forms import FormRefused, NameForms, NameFormUse, transfer_opened
 
 # SITE pins before every text read (one operand per SITE): strip fixed-record trailing
 # blanks, pin CRLF record ends (the spool window cuts on them). Unverified on site: D8.
@@ -170,6 +171,8 @@ class NameCommand:
             result = original(*args, **kwargs)
             if name == "transfercmd":
                 self._opened = True
+                if self._last == self._command:
+                    transfer_opened()  # the server accepted the name (name_forms.py)
             return result
 
         return watched
@@ -387,32 +390,75 @@ def _shut(sock: object) -> None:
             socket.socket.shutdown(sock, socket.SHUT_RDWR)
 
 
-def _cut_at_deadline(ftp: Any) -> None:
+def _cut_at_deadline(ftp: Any, pass_reply_s: float) -> None:
     """Tie `ftp` to the running call's deadline (`bridge.CallDeadline`), when there is one.
     Every control reply read (`getline`, where the object has one) and every data connection
     opened (`transfercmd`) asks the deadline before and after; when it passes, its timer shuts
     down the control socket and the open data connection, so a read blocked on either (a server
     that keeps sending a byte now and then) ends at once. ftplib reads a cut line as a reply, so
-    the read after the cut raises, and the call answers `timeout`. Instance attributes only, as
-    `NameCommand` watches the same methods (it saves and restores whatever is there)."""
+    the read after the cut raises, and the call answers `timeout`. One exception: once a PASS
+    has gone out, its reply may still be read past the deadline, up to the deadline plus
+    `pass_reply_s` (one per-step wait) in all, so a refusal on its way is read and the logon
+    breaker counts it (ADR-0012 D9); the cut is obeyed at the next command, or at that bound.
+    Instance attributes only, as `NameCommand` watches the same methods (it saves and restores
+    whatever is there)."""
     deadline = current_call_deadline()
     if deadline is None:
         return
     data: list[object] = []
+    lock = threading.Lock()
+    # While a PASS reply is awaited: the monotonic time the cut waits for, and its timer.
+    grace: dict[str, Any] = {"until": None, "timer": None}
 
-    def stop() -> None:
+    def shut_all() -> None:
         _shut(getattr(ftp, "sock", None))
         for conn in data:
             _shut(conn)
 
+    def in_grace() -> bool:
+        until = grace["until"]
+        return until is not None and time.monotonic() < until
+
+    def stop() -> None:
+        with lock:
+            left = 0.0 if grace["until"] is None else grace["until"] - time.monotonic()
+            if left > 0:
+                later = threading.Timer(left, shut_all)
+                later.daemon = True
+                grace["timer"] = later
+                later.start()
+                return
+        shut_all()
+
     instance = vars(ftp)
+    putline = getattr(ftp, "putline", None)
+    if putline is not None:
+
+        def bounded_putline(line: str) -> Any:
+            if line.startswith("PASS "):
+                with lock:
+                    grace["until"] = time.monotonic() + max(0.0, deadline.remaining()) + pass_reply_s
+            elif grace["until"] is not None:
+                with lock:
+                    grace["until"] = None
+                    later, grace["timer"] = grace["timer"], None
+                if later is not None:
+                    later.cancel()
+                if deadline.passed:
+                    shut_all()
+                    raise TimeoutError("the call's deadline passed")
+            return putline(line)
+
+        instance["putline"] = bounded_putline
     getline = getattr(ftp, "getline", None)
     if getline is not None:
 
         def bounded_getline() -> Any:
-            deadline.refuse_if_passed()
+            if not in_grace():
+                deadline.refuse_if_passed()
             line = getline()
-            deadline.refuse_if_passed()
+            if not in_grace():
+                deadline.refuse_if_passed()
             return line
 
         instance["getline"] = bounded_getline
@@ -434,7 +480,7 @@ def _open_session(config: FTPConfig, factory: type[ftplib.FTP], progress: list[s
     if config.transport_mode == "ftps":
         ctx = build_verified_tls_context(config.ca_file)
         ftp: Any = ftplib.FTP_TLS(context=ctx)
-        _cut_at_deadline(ftp)
+        _cut_at_deadline(ftp, config.timeout_s)
         try:
             ftp.connect(config.host, config.port, timeout=config.timeout_s)
             progress.append("connected")
@@ -451,7 +497,7 @@ def _open_session(config: FTPConfig, factory: type[ftplib.FTP], progress: list[s
         if not config.plain_ftp_accepted:
             raise ValueError("plain FTP requires explicit owner acceptance")
         ftp = factory()
-        _cut_at_deadline(ftp)
+        _cut_at_deadline(ftp, config.timeout_s)
         try:
             ftp.connect(config.host, config.port, timeout=config.timeout_s)
             progress.append("connected")

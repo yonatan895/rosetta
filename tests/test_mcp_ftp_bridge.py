@@ -1901,8 +1901,10 @@ def _generate_tls_fixtures(tmp_path: Path) -> dict[str, Path]:
 class _MiniFTPSServer:
     def __init__(self, *, certfile: Path | None = None, keyfile: Path | None = None, reject_auth: bool = False,
                  replies: dict[str, bytes] | None = None, pass_replies: list[bytes] | None = None,
-                 banner: bytes = b"220 mini-ftps ready\r\n", trickle: str | None = None) -> None:
+                 banner: bytes = b"220 mini-ftps ready\r\n", trickle: str | None = None,
+                 pass_delay_s: float = 0.0) -> None:
         self._banner = banner
+        self._pass_delay_s = pass_delay_s  # before each PASS reply
         # A command whose reply does not end: one byte every 50 ms for 3 s or until the client goes away.
         self._trickle = trickle
         self.ended_at: list[float] = []  # monotonic time each connection was seen to end
@@ -1979,6 +1981,7 @@ class _MiniFTPSServer:
                 elif upper.startswith("USER "):
                     conn.sendall(b"331 Password required\r\n")
                 elif upper.startswith("PASS "):
+                    time.sleep(self._pass_delay_s)
                     conn.sendall(self._pass_replies.pop(0) if self._pass_replies else b"230 Logged in\r\n")
                 elif upper == "PBSZ 0":
                     conn.sendall(b"200 PBSZ 0 ok\r\n")
@@ -2564,6 +2567,21 @@ def test_a_call_whose_server_keeps_trickling_ends_at_its_deadline_with_the_socke
     assert 0.6 <= ended < 1.5 and srv.connections == 1
     assert srv.ended_at and srv.ended_at[0] - started < 1.6
     assert "SITE NOTRAILINGBLANKS" in srv.received_commands
+
+
+def test_a_logon_refused_after_the_deadline_is_still_read_and_trips_the_breaker() -> None:
+    # The refusal comes 1.0 s after PASS, past the call's 0.6 s total but inside one 2 s step:
+    # the reply to a PASS already sent is still read (to 0.6 + 2 s at most), so the breaker
+    # counts it (ADR-0012 D9) and the next call sends no credentials.
+    with _MiniFTPSServer(pass_replies=[b"530 PASS command failed\r\n"], pass_delay_s=1.0) as srv:
+        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=2.0, call_timeout_s=0.6,
+                      spool_stream_max_s=0.1)
+        breaker = LogonBreaker(threshold=1, cooldown_s=60.0)
+        texts = [server.handle_request(_READ_CALL, cfg, ftp_backend.connect_backend, breaker=breaker)
+                 ["result"]["content"][0]["text"] for _ in range(2)]
+        sent = list(srv.received_commands)
+    assert texts == ["timeout: FTP operation timed out", "logon_failed: FTP logon paused by failure breaker"]
+    assert sum(c.startswith("PASS ") for c in sent) == 1 and srv.connections == 1
 
 
 @pytest.mark.anyio
@@ -4522,6 +4540,36 @@ def test_auto_learns_the_first_member_form_the_server_reads_and_then_sends_only_
                    "mcp bridge: name forms member=member_after_quote commands=1",
                    "mcp bridge: name forms member=member_after_quote commands=1",
                    "mcp bridge: name forms dataset=default commands=1"]
+
+
+def test_auto_learns_the_form_the_server_accepted_when_the_read_is_then_cut() -> None:
+    # The default form gets a 501; the second form's RETR opens its transfer and the read is then
+    # cut (the call's deadline, here its socket wait): the accept named the target, so the next
+    # read sends only that form.
+    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), member_form="auto")
+    cut = [True]
+
+    class CutAfterAccept(RefusingFTP):
+        def transfercmd(self, cmd: str, rest=None) -> _FakeDataConn:
+            conn = super().transfercmd(cmd, rest)
+            if cut[0]:
+                def recv(_n: int) -> bytes:
+                    raise TimeoutError("timed out")
+                conn.recv = recv  # type: ignore[method-assign]
+            return conn
+
+    def make() -> RefusingFTP:
+        fake = CutAfterAccept({MEMBER_WIRES[0][5:]: ftplib.error_perm("501 Invalid data set name")})
+        fake.files = {MEMBER_WIRES[1][5:]: b"//X\r\n"}
+        return fake
+
+    fakes: list[FakeFTP] = []
+    first = _auto_call(cfg, fakes, make, "dataset_read", {"dataset": "user.jcl(jobcard)"})
+    assert first["content"][0]["text"] == "timeout: FTP operation timed out"
+    assert _named(fakes[-1]) == MEMBER_WIRES[:2]
+    cut[0] = False
+    assert _auto_call(cfg, fakes, make, "dataset_read", {"dataset": "user.jcl(jobcard)"})["isError"] is False
+    assert _named(fakes[-1]) == [MEMBER_WIRES[1]]
 
 
 def test_auto_tries_each_known_form_once_and_learns_nothing_when_all_are_refused() -> None:
