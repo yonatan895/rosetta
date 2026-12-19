@@ -16,7 +16,6 @@ from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.config import Settings
 from rosetta.regexes import DOCNO_RE, MEMBER_RE, MSG_RE, find_system_codes
 from rosetta.retrieve.filters import parse_query
-from rosetta.retrieve.rewrite import expand_query
 
 if TYPE_CHECKING:
     from rosetta.ports import Tokenizer
@@ -176,8 +175,7 @@ def _select_prose(lines: list[str], room: int) -> str:
 def derive_retrieval_query(message: str, settings: Settings) -> str:
     """The message itself within `query_max_chars`; else prose plus identifiers, or its head.
 
-    A derived form aims to fit `retrieval_query_limit` after acronym expansion; the caller's
-    embed-bound check is the guard.
+    A derived form fits `retrieval_query_limit`; the caller's embed-bound check is the guard.
     """
     if len(message) <= settings.query_max_chars:
         return message
@@ -187,18 +185,7 @@ def derive_retrieval_query(message: str, settings: Settings) -> str:
     if not lines and not suffix:
         lines = [" ".join(message.split())]
     room = limit - (len(suffix) + 1 if suffix else 0)
-    for _ in range(_FIT_ROUNDS):
-        query = " ".join(part for part in (_select_prose(lines, room), suffix) if part)
-        over = len(effective_retrieval_text(query, settings)) - limit
-        if over <= 0:
-            return query
-        room -= over
-    return suffix or _cut_at_word(lines[0], limit // 2)
-
-
-def effective_retrieval_text(query: str, settings: Settings) -> str:
-    """The text retrieval embeds for `query` (acronym-expanded when on)."""
-    return expand_query(query, settings=settings) if settings.acronym_expansion_enabled else query
+    return " ".join(part for part in (_select_prose(lines, room), suffix) if part)
 
 
 def _elide(message: str, keep: int) -> tuple[str, int]:

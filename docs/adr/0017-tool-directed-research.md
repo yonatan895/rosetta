@@ -2,7 +2,7 @@
 
 - **Status:** accepted by the maintainer on 2026-12-03 (in session, relayed
   by the coordinating session: "I take the recommendations for the ADR
-  decisions"); record pending merge. It was drafted the same day on the
+  decisions"). It was drafted the same day on the
   maintainer's direction: "multi-step answers, where the agent can actively
   probe gitlab/splunk/zos/other platforms using tools". The maintainer
   decided all eight open points as recommended; each is folded into its
@@ -55,8 +55,8 @@
   **Amended 2026-12-08 (maintainer):** D4's entry is the mode's own
   Pipe-held secret, not the z/OS read's, and that secret admits a read made
   in the mode; it is marked "Decided 2026-12-08" in D4. The build's
-  sentences around it, in D4, D10, G2 and C17 and in ADR-0012, are marked
-  pending the maintainer's approval where they stand.
+  sentences around it, in D4, D10, G2 and C17 and in ADR-0012, were
+  confirmed by the maintainer on 2026-12-19.
   Status note 2026-12-10: D10 step 5, the Splunk tool, is built default-off
   (`splunk_search`: four fixed SMF templates through the Splunk gateway, D2's
   Splunk ceiling of 2, the agent as the gateway's second caller, D4's
@@ -137,6 +137,25 @@
     change once users rely on the mode; a reader of the four records above
     would not expect this loop; each decision below had a real alternative.
 
+## Current Effective Contract
+
+*Summary as of 2026-12-19 (incorporating the 2026-12-03 role-tiered amendment, 2026-12-07/08 streaming and entry rulings, 2026-12-09/10/16 wider ceilings and 2026-12-19 build-wording confirmations). Full decisions, guarantees and amendment history remain below.*
+
+- **Accepted & available (all off by default; `TOOL_RESEARCH_ENABLED=false`, `TOOL_RESEARCH_TOOLS=""`):**
+  - **Stage & exclusion (D1):** sibling stage on streaming chat routes only (`/v1/chat`, `/v1/chat/completions`), exclusive per request with research mode (ADR-0013) and candidate selection; strict JSON planner reply (`{"done": true}` or `{"tool": ..., "args": ...}`), no native `tools` argument; step 0 runs ADR-0012's deterministic read first when `dataset_read` is listed.
+  - **Defaults & code ceilings (D2, amended 2026-12-09/10/16):** defaults / ceilings are 6 / 12 planning steps, 2 / 6 z/OS calls, 2 / 2 Splunk calls, 2 / 6 GitLab calls, 12 total site-source calls, 2 / 4 model-written manuals searches (5 total with first round), 20 s / 900 s stage budget and 8,192 / 32,768 planning tokens. Start-up requires `stage_budget + answer_reserve < operation_deadline` (no tool timeout in the sum); loop ends without a planning call once no catalogue tool remains.
+  - **Catalogue & built tools (D3, D10):** closed four-source table (`z/OS`, `Splunk`, `GitLab`, `manuals`) intersected with `TOOL_RESEARCH_TOOLS` at start-up. Built default-off tools: `dataset_read`, `manuals_search`, `splunk_search` (4 fixed SMF templates; gated by `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` and operation deadline > 300 s, lifting the interim < 300 s cap up to route timeout / 3,599 s), and GitLab `read_file` / `read_job_log`.
+  - **Identity, audit, streaming & grounding (D4–D7):** entry requires the mode's own Pipe-held secret (`TOOL_RESEARCH_PIPE_SECRET`) and a well-formed HMAC audit tag (using z/OS audit key when on, else `TOOL_RESEARCH_AUDIT_SECRET`); agent calls Splunk/GitLab gateways as `service:rag-agent`. Every streaming chat turn starts headers before first retrieval with keepalive comments and live start/end progress frames; observations remain untrusted data, never manual citations (`verification_state` unchanged), suppress feedback and `Answer reference:`, and appear in the agent-written ledger.
+  - **Role-tiered capabilities (accepted 2026-12-03, T1–T11):** off until tiers are configured (ceiling 4 tiers); per-tier Pipe secrets, Open WebUI stored model grants + drift check, per-tier gateway profiles (`service:rag-agent/<tier>`), chat sharing refused, decoupled z/OS bridge option (T10).
+- **Still proposed (off by default; not yet accepted by the maintainer):**
+  - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
+  - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
+  - `LLM_LENGTH_RETRY_ENABLED` (2026-12-17): one doubled-cap retry on a length-truncated planning reply (`plan_length`, D1).
+  - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12).
+  - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
+  - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
+  - **D8 qualification thresholds** (proposed from rung 1, pending site calibration and maintainer approval) and **ADR-0020** batch-pod scope pointer.
+
 ## Terms
 
 - **Step:** one planning call and the one action it returns.
@@ -162,7 +181,7 @@
      an exact dataset, the ADR-0012 planner makes that read first, unchanged,
      and it counts as the first z/OS call. A model that plans nothing useful
      therefore leaves the same evidence as today's answer.
-     *The build's reading, pending the maintainer's approval (2026-12-08):*
+     *The build's reading (2026-12-08; confirmed by the maintainer 2026-12-19):*
      only while `dataset_read` is listed (D4 (2)); with `manuals_search`
      alone no step 0 is made.
    - *Then the loop:* plan, validate, call, record; repeat. One action per
@@ -297,7 +316,7 @@
      the turn instead, so a turn makes at most one; asking for it again ends
      the loop as `no_new_hits`, and with no source call left it ends the
      loop as before.
-     *The build's reading, pending the maintainer's approval:* the cap is
+     *The build's reading (confirmed by the maintainer 2026-12-19):* the cap is
      ADR-0013's own Setting and counts retrieved hits only, the first
      round's and the searches' together, because this stage runs after
      neighbour expansion and ADR-0013's before it; one function computes the
@@ -515,8 +534,8 @@
      only while that source's own switch and deployment guards hold (for
      `dataset_read`, ADR-0012 D3(a) to D3(d)), and a read made in the mode
      is admitted by the mode's secret.
-     *The build's three sentences, each pending the maintainer's approval
-     (2026-12-08):* (1) A request that carries the field, `true` or
+     *The build's three sentences (2026-12-08; confirmed by the maintainer
+     2026-12-19):* (1) A request that carries the field, `true` or
      `false`, is compared with the mode's secret and no other: the z/OS
      read's secret on it is a wrong secret, and the same `422`. An explicit
      `false` that is admitted is an ordinary turn that plans no z/OS read.
@@ -525,8 +544,8 @@
      made in the mode; switching z/OS reads off, or taking `dataset_read`
      off the tool list, does.
    - *Every tool call carries the tag.* The bridge call logs it as today.
-     *The build's sentence, pending the maintainer's approval
-     (2026-12-08):* The tag has one key per deployment: the key of ADR-0012
+     *The build's sentence (2026-12-08; confirmed by the maintainer
+     2026-12-19):* The tag has one key per deployment: the key of ADR-0012
      D3(d) while z/OS reads are on, so a user has the same tag on the ordinary
      read and in the mode, and a key of the mode's own, in its own Secret,
      while they are off; no tool call is made without one.
@@ -556,8 +575,8 @@
      caller paths of ADR-0012 D3(c) are closed. Each premise is restated for
      this audience: E1, E3 and E4 hold only while everyone who can reach the
      mode can already read everything that tool can return.
-     *The build's sentence, pending the maintainer's approval
-     (2026-12-08):* The manuals search has no source of its own to guard: it
+     *The build's sentence (2026-12-08; confirmed by the maintainer
+     2026-12-19):* The manuals search has no source of its own to guard: it
      returns what `/v1/search` returns to every signed-in user (E2), so its switch
      needs the mode's secret and the tag key and no guard of another source.
      *(Amended, accepted 2026-12-03: when a tier is configured,
@@ -725,7 +744,7 @@
      manual citations`; a single `zos_observation` with such an outcome
      counts as one z/OS read when the list holds none, and a source the Pipe
      has no label for counts under `live`. One z/OS read keeps its earlier
-     text; the other strings are proposed text, pending the maintainer. The
+     text; the other strings were confirmed by the maintainer 2026-12-19. The
      fixed part for an answer that rests on observations only is not built.
      *Proposed, pending the maintainer (2026-12-16):* with the site key
      `ANSWER_OBSERVATION_EVIDENCE_ENABLED` on (off by default), an observation
@@ -808,8 +827,8 @@
     accepted 2026-12-03: with tiers configured, a tool switch is refused unless every
     tier that lists the tool passes the tier guards of "Amendment:
     role-tiered capabilities", T3; with no tier configured the rule above is
-    unchanged.)* *The build's wording, pending the maintainer's approval
-    (2026-12-08):* a tool switch without the mode switch, without the mode's
+    unchanged.)* *The build's wording (2026-12-08; confirmed by the maintainer
+    2026-12-19):* a tool switch without the mode switch, without the mode's
     own Secret, or without its render guards (D4), is refused. The docs Pipe
     lists one extra entry only when the mode is on, by the chart-value
     mechanism of ADR-0013 D5, and the entry answers at the standard effort.
@@ -882,7 +901,7 @@ maintainer's decision; [ADR-0020](0020-scheduled-site-evaluation.md), proposed).
 | Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
 |---|---|---|---|---|
 | G1. A tool call is a catalogue read with validated arguments | The source constant, the start-up catalogue (registered tools ∩ operator allowlist), D3's validators, then the bridge or gateway's own checks | Code, through a release; the operator, by restart | Until restart | **Required of the build:** bypass tests per tool (unknown tool, extra key, grammar tricks, a tool listed by a server but not by the operator); the sources' existing bypass suites still pass |
-| G2. No call without a signed-in user's tag | The Pipe secret and tag check, decided once per request (D4). *The build's wording, pending the maintainer's approval (2026-12-08):* the mode's own Pipe secret and tag check, decided once per request (D4) | Holders of the Secret (ADR-0012 D3(e)); the operator. *The build's wording, pending the maintainer's approval (2026-12-08):* holders of the mode's Secret (the same pods and readers as ADR-0012 D3(e)'s); the operator | Until rotation | **Required:** a mode request without the secret is identical to mode-off; no audit line lacks a tag. As in ADR-0012, any holder of the Secret can forge a tag: the tag attributes, it does not authenticate |
+| G2. No call without a signed-in user's tag | The Pipe secret and tag check, decided once per request (D4). *The build's wording (2026-12-08; confirmed by the maintainer 2026-12-19):* the mode's own Pipe secret and tag check, decided once per request (D4) | Holders of the Secret (ADR-0012 D3(e)); the operator. *The build's wording (2026-12-08; confirmed by the maintainer 2026-12-19):* holders of the mode's Secret (the same pods and readers as ADR-0012 D3(e)'s); the operator | Until rotation | **Required:** a mode request without the secret is identical to mode-off; no audit line lacks a tag. As in ADR-0012, any holder of the Secret can forge a tag: the tag attributes, it does not authenticate |
 | G3. Nobody reaches data they could not read directly | Each tool's equal-entitlement premise for the mode's audience, plus the role and caller-path render guards | The site (roles, group membership, allowlists); the operator | Until a role, allowlist or membership changes | Render and deploy refusals with tests. The premise itself cannot be checked by the repository: a site record, reviewed on change |
 | G4. The loop ends | D2's constants and the stage budget | Code, through a release | Standing | **Required:** a scripted model that never says done hits each bound with its stop reason; a start-up test for the inequality |
 | G5. Source text reaches only the model and the user's chat | Text-free logs, spans and progress; generalised feedback suppression (D4, D6) | Product code | Standing | **Required:** tests that logs, spans, progress frames and the feedback store hold no observation, argument or planning text, on tool turns and on follow-ups in a marked chat |
@@ -919,7 +938,7 @@ designed to satisfy it.
 | C16 | ADR-0012 D1 | "The model never chooses a read, and manual, retrieved or model text never names one: the target comes from the user's question and must pass D2." | **Amended** on a mode request: a model-named target must still pass D2. Unchanged for step 0 and every ordinary request |
 | C16a | ADR-0012 D3(d) | The audit line: "request ID, tool/target name, outcome and byte count" with the keyed tag | **Generalised**: one such line per tool call, with step and source (D4) |
 | C16b | ADR-0012 G4 (D6, Option 7A) | Answer records are suppressed "when the turn called `fetch_live` or any prior message in `messages` carries the fixed z/OS observation citation marker" | **Generalised** to any site-source call and any observation marker (D4) |
-| C17 | ADR-0012 D3(e) | "the secret gates dataset reads and nothing else" | **Amended**: it gates every source read the agent makes (D4). *The build's wording, pending the maintainer's approval (2026-12-08):* narrowed to the ordinary read: a request that asks for the mode is admitted by the mode's own secret in the same header pair, and that secret admits a dataset read made in the mode while z/OS reads are on and `dataset_read` is listed (D4) |
+| C17 | ADR-0012 D3(e) | "the secret gates dataset reads and nothing else" | **Amended**: it gates every source read the agent makes (D4). *The build's wording (2026-12-08; confirmed by the maintainer 2026-12-19):* narrowed to the ordinary read: a request that asks for the mode is admitted by the mode's own secret in the same header pair, and that secret admits a dataset read made in the mode while z/OS reads are on and `dataset_read` is listed (D4) |
 | C18 | ADR-0012, shared credentials | E3, "Named exception, pilot only" | Unchanged in scope: the mode adds a way to name a target, not a target. The pilot's premise review now also covers the mode's audience |
 | C19 | ADR-0013 D1 | "It is recorded here so that the reading is not stretched to tools." | Honoured: this record does not stretch it; the maintainer took a new decision (point 1) |
 | C20 | ADR-0013 D10 | "*Tools beyond search* (Team models own them, ADR-0010)" | **Amended**: this stage also owns bounded reads on the Docs path. ADR-0013's stage is unchanged and exclusive with it (D1) |
@@ -937,11 +956,10 @@ the maintainer decided all of them as recommended. Each recommendation is
 the decision, with no change of substance, and sits in the decision it
 belongs to. None of the eight remains open.
 Later rulings of the maintainer (2026-12-07 and 2026-12-08) are folded into
-D2, D4, D6 and D7 and marked there with their date; the wording is proposed text
-until he approves it, except D4's entry rule, which is his text. Two parts of
-the build stay pending his approval: the reading that D2's packed cap counts
-retrieved hits only, and the sentences around D4's entry rule (in D4, D10, G2
-and C17, and in ADR-0012), each marked where it stands.
+D2, D4, D6 and D7 and marked there with their date; the build's wording for
+them — along with the reading that D2's packed cap counts retrieved hits only
+and the sentences around D4's entry rule (in D4, D10, G2 and C17, and in
+ADR-0012) — was confirmed by the maintainer on 2026-12-19.
 
 | Point | Decision (2026-12-03, maintainer) | Alternative considered | Where it lives |
 |---|---|---|---|
@@ -992,7 +1010,7 @@ and C17, and in ADR-0012), each marked where it stands.
 ## Amendment: role-tiered capabilities
 
 - **Status:** accepted by the maintainer on 2026-12-03 (in session, relayed
-  by the coordinating session); record pending merge. It was drafted the
+  by the coordinating session). It was drafted the
   same day on his direction ("in the future, we would like to serve
   capabilities based on different IdP roles"). He decided all five open
   points as recommended; "Decided points of this amendment" lists them.
@@ -1503,3 +1521,168 @@ that caps rows per kind (rejected for now: the template's own pipeline can do it
 - **Confirmed:** the rejected alternative "showing the model the dataset
   allowlist" stands: enumeration is confined to libraries the operator listed
   whole, and the lists themselves are never shown.
+
+## Proposed amendment: several reads per planning step
+
+- **Status:** proposed 2026-12-17, pending the maintainer. Built behind
+  `TOOL_RESEARCH_READS_PER_STEP` (1 to 8, default 1). At 1 nothing of this
+  section applies: prompts, requests, responses, the ledger, logs and spans
+  are byte for byte as before. The new prompt bytes of F2 are sent only above
+  1 and are the maintainer's to approve.
+- **Why:** a question several reads deep, or across z/OS, Splunk, GitLab and
+  the manuals, costs one planning call per read today, and the planning calls
+  are the larger part of such a turn's time. Reads whose targets are already
+  named do not depend on each other and can be asked for, and made, together.
+
+### Sentences this amendment changes
+
+It changes these and no other, and only with the key above 1:
+
+- Terms, "**Step:** one planning call and the one action it returns" reads:
+  one planning call and the action it returns, which is `done`, one tool
+  call, or up to the key's number of tool calls named together.
+- D1, "One action per step, one call in flight, no parallel calls, no
+  retries" reads: one planning reply per step; the calls it names are in
+  flight together, each one after the first inside its source's limit (F4);
+  no retries but the one of D1's own proposed amendment of 2026-12-17 (a
+  reply cut by the length limit, behind its key), whose reply is read as the
+  first would be and may be either form.
+- D2, "a turn's calls are made one at a time" (the GitLab gateway paragraph)
+  holds at 1. Above it the calls of one step are made together; the agent's
+  own limit per source (F4) bounds what that adds, and the gateways' limits
+  for the agent stay the authority over the total (G8).
+- "Why this is not an orchestration framework", "no parallel calls" and "no
+  background work" read: no parallel planning and no background work of the
+  loop's own. One planning call at a time; tasks are started for the reads one validated reply names,
+  in one place, and the step waits for every one of them. The one other task
+  wraps the worker thread of a z/OS read that holds a slot (F4): the step
+  cannot cancel that thread, and all the task does after the step has left is
+  end with it and give the slot back. "One module and one loop of fixed
+  shape (plan, validate, call, record)" stands, and so does every other limit
+  of that list.
+
+### Decisions (proposed)
+
+- **F1. The reply form.** Beside `{"done": true}` and
+  `{"tool": "<name>", "args": {...}}` the planner may reply
+  `{"reads": [{"tool": "<name>", "args": {...}}, ...]}` with 1 to N entries,
+  N the key's value. Strict as before: an empty list, more than N entries, any
+  other key, a repeated key, a wrapper or prose is `malformed_reply`; nothing
+  is repaired or cut to fit.
+- **F2. The planning prompt.** The planning system prompt gains one inserted
+  clause after "to make exactly one read with one listed tool and that tool's
+  arguments": `, or {"reads": [{"tool": "<tool name>", "args": {...}}, ...]}
+  to make up to N reads at the same time, each with one listed tool and that
+  tool's arguments. Use it only for independent reads whose exact targets are
+  already named; a read that depends on another read's result waits for the
+  next step`. No other prompt changes; the user prompt, the tool descriptions
+  and the ledger lines are the same at every value.
+- **F3. Each read is checked alone, in the order named:** its arguments (D3),
+  then for a search the query screens, also against the searches named before
+  it in the same reply, or for a source read the repeat check, also against
+  the reads named before it; then every ceiling of D2, counting the reads
+  admitted before it. A refused read makes no call and has its fixed reason.
+  It stops neither the other reads nor the loop while at least one read of the
+  reply was made; a reply whose reads are all refused ends the loop under the
+  first one's reason, as a refused action does today.
+- **F4. Reads in flight.** The admitted reads of one step run at the same
+  time. The first of them is made at once, as the one read of a step is at 1:
+  a step of one read behaves as with the key at 1, whatever other turns do.
+  Each further read of the step first takes a slot of its source:
+  `TOOL_RESEARCH_ZOS_IN_FLIGHT` and `TOOL_RESEARCH_SEARCHES_IN_FLIGHT`
+  (default 2), `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` and
+  `TOOL_RESEARCH_GITLAB_IN_FLIGHT` (default 1), each 1 to 8. What the keys
+  bound is therefore the reads that several reads per step add: per agent pod
+  and per source, for all the pod's turns together. Beside those, every
+  concurrent turn may have one more read in flight, of any source, as today.
+  The slots are the agent process's, read at start, because what they
+  protect is counted per caller, not per turn: a z/OS read is one FTP
+  session of the bridge's one user (the bridge opens one logon at a time and
+  holds no session limit of its own, the site's FTP server does); the Splunk
+  gateway holds the agent to 3 searches in flight and the GitLab gateway to 4
+  calls in flight, for all its users together (ADR-0015 D10, ADR-0014 D4 as
+  amended), and a call over either is an `unavailable` observation that
+  counts and is not retried; a manuals search is an embedding and a Qdrant
+  query on services every user shares. Step 0 and the ordinary read are not
+  counted. With several agent pods the bound is each pod's. A slot comes back
+  when the step stops waiting for its read, except a z/OS read's (the
+  maintainer's decision of 2026-12-18). Its bridge request runs in a worker
+  thread the agent cannot cancel, and the bridge closes the FTP session before
+  it answers; so the slot is kept until that request has ended (the bridge's
+  answer or failure, or the agent's client giving up, each wait of the
+  request being at most `ZOWE_MCP_TIMEOUT_S`), whatever ended the step's wait
+  (the read's timeout, the answer reserve, a client that left), and a read
+  that holds a slot is asked with that whole timeout. Per pod the agent's
+  requests to the bridge for further reads in flight therefore never exceed the key. The
+  accepted cost: one read that hangs holds back the pod's further z/OS reads
+  until its request has ended. Outside the key remain the reads that take no
+  slot, also one a turn left behind, as at 1, and a bridge call that outlasts
+  the agent's timeout, whose session the agent cannot see. At the defaults
+  (the agent's timeout and the bridge's FTP timeout both 15 s) an FTP server
+  that stops answering is that case: the session lasts the bridge's data wait
+  and its `QUIT` wait, the agent's request the first. Bounding it needs a
+  session limit or a call deadline in the bridge, which holds neither; this
+  amendment adds none. Splunk, GitLab
+  and manuals reads are requests the agent cancels itself, counted in flight
+  by their own services: their slots come back with the wait.
+- **F5. Order.** Whatever order the reads end in, observations, searches, the
+  hits that fill the packed room, the ledger, the next planning prompt and the
+  answer prompt take the order named. A search named after one that filled the
+  room adds nothing and is stated so; it is the cap, not a search that found
+  nothing new. A search that does find nothing new, named beside reads that
+  ran, ends the loop as `no_new_hits` where it would as a step's only action
+  (and the loop goes on without the search where it does so today); the reads
+  made beside it are kept: their observations, ledger lines and counts stand
+  and reach the answer.
+- **F6. Time.** Each read keeps its own bound (its source's timeout, or less
+  when the answer reserve comes first). A read that has started is not
+  abandoned by the stage budget; the answer reserve cuts its wait and it is
+  recorded `unavailable`. A further read (F4) waits for a slot no longer than
+  the stage may still wait (the stage budget, or less when the answer reserve
+  comes first), whoever holds the slots; one still waiting then is never made
+  and the stage ends as `stage_budget`. A client
+  disconnect cancels every read of the step and waits for each to end (a
+  z/OS read's worker thread cannot be cancelled: the step stops waiting for
+  it and its slot, F4, comes back when the thread ends); a search that fails
+  fails the turn as before, after the reads beside it are cancelled.
+- **F7. What is recorded.** One audit line, one `tool.call` span and one
+  entry of the turn's call record per read, with its own duration; the lines
+  of one step carry the same step number. The step span carries the number of
+  reads made and refused and the refusal reasons; the turn's record and the
+  response summary count refused reads (`refused`, `refused_reads`, present
+  only when there is one). The progress stream states one step for the reads
+  of one reply. All closed words and counts.
+- **F8. Ceilings.** Every constant of D2 stands. A reply's reads count one
+  each against the source ceilings and the total; a step is still one planning
+  call against the step ceiling.
+
+### Guarantees
+
+- G4 (the loop ends): unchanged bounds; a reply adds at most N reads and each
+  is counted before it is made.
+- G5 (source text reaches only the model and the chat): the added span
+  attributes, record fields and summary field are counts and closed reasons.
+- G6 (the user sees every call): every call made is a ledger line, in the
+  order named. A read the agent refused before any call is not a call; today a
+  refusal ends the loop and the ledger says why. Above 1 a refused read beside
+  reads that ran is counted in the summary, the spans and the record but has
+  no line in the ledger or in the next planning prompt, since either would be
+  new text for the user and the model. **Open for the maintainer:** whether
+  such a read gets a fixed ledger line.
+- G8 (the mode cannot starve a shared quota): the per-source ceilings bound a
+  turn as before. F4 bounds what this amendment adds: per agent pod and
+  source, at most the key's number of further reads in flight. At the
+  defaults and the chart's default of 3 agent pods that is 3 further Splunk
+  searches and 3 further GitLab reads, against the gateways' 3 searches and 4
+  calls in flight for the agent. F4 does not bound the first read of each
+  concurrent turn's step: as at 1, those grow with the turns in flight, and
+  the agent does not hold their sum under a gateway's limit. The gateways do:
+  a call over their limit is a `busy` observation that counts and is not
+  retried, at 1 and above.
+
+### Not part of this amendment
+
+Recovering from a refused action instead of ending the loop, retries, and any
+change of a D2 constant or default. The qualification gains two rows of
+several levels that gate a run only above one read per step
+([eval](../eval.md#tool-research-qualification)).

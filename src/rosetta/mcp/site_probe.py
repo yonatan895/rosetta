@@ -15,9 +15,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from rosetta.mcp import bridge
+from rosetta.mcp import bridge, ftp_backend
+from rosetta.mcp.backend import JesUnavailable, LogonFailed, SourceNotFound, TlsError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
-from rosetta.mcp.directory import SourceNotFound, name_missing
+from rosetta.mcp.ftp_backend import FTPSession, name_missing
 from rosetta.mcp.name_forms import (
     AUTO,
     KNOWN_DATASET_FORMS,
@@ -58,7 +59,7 @@ NAME_FORM_CHECK = "zos.dataset_name_form"
 # the named data set's entry confirms it on disk, which the bridge requires before any read.
 DATASET_ENTRY_CHECK = "zos.dataset_entry"
 
-# SITE operand -> check id suffix (the operands are bridge.TEXT_FORMAT_SITES).
+# SITE operand -> check id suffix (the operands are ftp_backend.TEXT_FORMAT_SITES).
 _PIN_SUFFIX = {"NOTRAILINGBLANKS": "notrailingblanks", "SBSENDEOL=CRLF": "sbsendeol"}
 
 # STAT: the SBDATACONN line, assumed to carry (file system page, network page);
@@ -147,9 +148,9 @@ def validate_targets(
 # Setup failures the bridge classifies; anything else is unexpected and exits 3.
 _SETUP_ERRORS: tuple[type[BaseException], ...] = (
     *ftplib.all_errors,
-    bridge._LogonFailed,
+    LogonFailed,
     bridge._LogonBreakerOpen,
-    bridge._TlsVerificationError,
+    TlsError,
 )
 
 
@@ -160,7 +161,11 @@ def _reply_code(exc: BaseException) -> str:
 
 def _error_code(exc: BaseException) -> str:
     if isinstance(exc, Exception):
-        return bridge._classify_ftp_error(exc)[0]
+        if isinstance(
+            exc, (bridge._InvalidParamsError, bridge._DeniedError, bridge._LogonBreakerOpen)
+        ):
+            return bridge._classify_error(exc)[0]
+        return bridge._classify_error(ftp_backend.translate_ftp_error(exc))[0]
     return bridge.UPSTREAM_ERROR
 
 
@@ -280,7 +285,7 @@ class _ZosRun:
         elif logon_tried and unexpected:
             self.put("zos.logon", "inconclusive", reason=PROBE_ERROR, logon_attempts=1)
         elif logon_tried and exc is not None:
-            failed = isinstance(exc, bridge._LogonFailed)
+            failed = isinstance(exc, LogonFailed)
             self.put(
                 "zos.logon",
                 "fail",
@@ -292,7 +297,7 @@ class _ZosRun:
             self.default_reason = "session_lost"
 
     def after_logon(self, ftp: Any) -> None:
-        session = bridge.FTPSession(ftp, self.config, clock=self.clock)
+        session = FTPSession(ftp, self.config, clock=self.clock)
         try:
             self.site_pins(ftp, "site")
             self.stat(ftp)
@@ -306,10 +311,10 @@ class _ZosRun:
         self.put("zos.passive_data", "inconclusive", reason="no_transfer")
 
     def site_pins(self, ftp: Any, prefix: str) -> None:
-        for operand in bridge.TEXT_FORMAT_SITES:
+        for operand in ftp_backend.TEXT_FORMAT_SITES:
             check = f"zos.{prefix}_{_PIN_SUFFIX[operand]}"
             try:
-                code, confirmed = bridge.site_reply(ftp, operand)
+                code, confirmed = ftp_backend.site_reply(ftp, operand)
             except ftplib.error_temp as exc:
                 self.put(check, "inconclusive", reason="transient", reply_code=_reply_code(exc))
                 continue
@@ -365,7 +370,7 @@ class _ZosRun:
     def _entry_checked(self) -> bool:
         return self.config.dataset_attributes and self.targets.dataset is not None
 
-    def dataset_entry(self, session: bridge.FTPSession) -> bool:
+    def dataset_entry(self, session: FTPSession) -> bool:
         """With MCP_DATASET_ATTRIBUTES on, the named data set's entry as the bridge reads it
         before a read: pass only when it confirms the data set on disk. Closed values and reply
         codes only. True when a read may follow."""
@@ -374,7 +379,9 @@ class _ZosRun:
         check = DATASET_ENTRY_CHECK
         try:
             entry = bridge.closed_attributes(
-                bridge.ftp_directory(session.ftp, self.config).describe_dataset(self.targets.dataset or "")
+                ftp_backend.ftp_directory(session.ftp, self.config).describe_dataset(
+                    self.targets.dataset or ""
+                )
             )
         except SourceNotFound:
             self.put(check, "fail", reason="not_found", reply_code="550")
@@ -395,7 +402,7 @@ class _ZosRun:
         self.put(check, "pass", **entry)
         return True
 
-    def dataset(self, session: bridge.FTPSession, *, confirmed: bool = True) -> None:
+    def dataset(self, session: FTPSession, *, confirmed: bool = True) -> None:
         check = "zos.dataset_read_ascii"
         dsn, mem = self.targets.dataset, self.targets.member
         if dsn is None:
@@ -408,9 +415,9 @@ class _ZosRun:
         form = self.config.name_forms.of(mem is not None)
         use = NameFormUse()
         try:
-            bridge._pin_text_format(session.ftp)
+            ftp_backend._pin_text_format(session.ftp)
             raw, truncated = form.send(
-                dsn, mem, lambda name: bridge.retr_name(session.ftp, name, self.config.max_bytes),
+                dsn, mem, lambda name: ftp_backend.retr_name(session.ftp, name, self.config.max_bytes),
                 missing=name_missing, use=use,
             )
         except (OSError, EOFError) as exc:
@@ -450,7 +457,7 @@ class _ZosRun:
             # The transfer was aborted: later replies may be out of step.
             raise _SessionLost("after_abort")
 
-    def _known_name_forms(self, session: bridge.FTPSession, dsn: str, mem: str | None) -> None:
+    def _known_name_forms(self, session: FTPSession, dsn: str, mem: str | None) -> None:
         """After a 5xx on the configured name form: each other known form once, on the same
         session and the same allowlisted target, until one reads; that one is recorded. The data
         set check's verdict stays the configured form's."""
@@ -465,7 +472,7 @@ class _ZosRun:
                 continue
             tried.add(name)
             try:
-                _, truncated = bridge._capped_retr(session.ftp, f"RETR {name}", self.config.max_bytes)
+                _, truncated = ftp_backend._capped_retr(session.ftp, f"RETR {name}", self.config.max_bytes)
             except ftplib.error_perm:
                 continue
             except (OSError, EOFError) as exc:
@@ -478,7 +485,7 @@ class _ZosRun:
                 raise _SessionLost("after_abort")
             return
 
-    def member_list(self, session: bridge.FTPSession) -> None:
+    def member_list(self, session: FTPSession) -> None:
         """The named library's entry (location and closed attributes), then, only when it is
         on disk, its member listing: form, rows kept, rows with a date, rows left out, rows
         the server returned outside the prefix. Counts and closed values only."""
@@ -486,7 +493,7 @@ class _ZosRun:
         if library is None:
             return
         check = MEMBER_LIST_CHECK
-        backend = bridge.ftp_directory(session.ftp, self.config)
+        backend = ftp_backend.ftp_directory(session.ftp, self.config)
         try:
             entry = bridge.closed_attributes(backend.describe_dataset(library))
             facts: dict[str, Any] = dict(entry)
@@ -528,15 +535,15 @@ class _ZosRun:
             # The listing was aborted: later replies may be out of step.
             raise _SessionLost("after_abort")
 
-    def jes(self, session: bridge.FTPSession) -> None:
+    def jes(self, session: FTPSession) -> None:
         jid = self.targets.job_id
         if jid is None:
             for check in _JES_CHECKS:
                 self.put(check, "inconclusive", reason="no_job_named")
             return
         try:
-            bridge._jes_mode(session)
-        except bridge._JesUnavailable as exc:
+            ftp_backend._jes_mode(session)
+        except JesUnavailable as exc:
             code = _reply_code(exc)
             self.put("zos.jes_interface_level2", "fail", reason="jes_refused", reply_code=code)
             for check in _JES_CHECKS:
@@ -553,7 +560,7 @@ class _ZosRun:
         if lines is None:
             return
         level2 = "zos.jes_interface_level2"
-        if any(bridge._is_level2_header(line) for line in lines):
+        if any(ftp_backend._is_level2_header(line) for line in lines):
             self.put(level2, "pass", listing_lines=len(lines))
         elif lines:
             self.put(level2, "fail", reason="no_level2_header", listing_lines=len(lines))
@@ -565,7 +572,7 @@ class _ZosRun:
             return
         self.spool_mapping(session, jid, lines)
 
-    def _list_job(self, session: bridge.FTPSession, jid: str) -> list[str] | None:
+    def _list_job(self, session: FTPSession, jid: str) -> list[str] | None:
         lines: list[str] = []
 
         def collect(line: str) -> None:
@@ -594,16 +601,16 @@ class _ZosRun:
         self.put("zos.passive_data", "pass", via="jes_list")
         return lines
 
-    def spool_mapping(self, session: bridge.FTPSession, jid: str, lines: list[str]) -> None:
+    def spool_mapping(self, session: FTPSession, jid: str, lines: list[str]) -> None:
         check = "zos.jes_spool_mapping"
         job: dict[str, Any] | None = None
         spool: dict[int, tuple[str, int | None]] = {}
         for line in lines:
-            parsed_job = bridge._parse_job_line(line)
+            parsed_job = ftp_backend._parse_job_line(line)
             if parsed_job is not None and parsed_job["job_id"] == jid:
                 job = parsed_job
                 continue
-            parsed = bridge._parse_spool_table_line(line)
+            parsed = ftp_backend._parse_spool_table_line(line)
             if parsed is not None:
                 spool[parsed[0]] = (parsed[1], parsed[2])
         if job is None:
@@ -687,7 +694,7 @@ def run_zos_probe(
         active = breaker or LogonBreaker(threshold=1, cooldown_s=config.logon_breaker_cooldown_s)
         progress: list[str] = []
         try:
-            ftp = bridge.connect(config, factory, breaker=active, progress=progress)
+            ftp = ftp_backend.connect(config, factory, breaker=active, progress=progress)
         except Exception as exc:  # noqa: BLE001 — recorded as a reason code only
             run.record_setup(progress, exc, active, None)
             return run.receipt()

@@ -184,7 +184,6 @@ from rosetta.ingest.qdrant_io import (
     dense_quantization_form,
     ensure_collection,
     resolve_live_collection,
-    set_bulk_indexing,
     stored_rules_version,
     swap_alias_to,
     text_phrase_index_state,
@@ -1815,15 +1814,13 @@ def _write_carry_chunks(
 @dataclass(frozen=True)
 class _Preflight:
     """What a passed preflight hands the run: the store client, the held
-    single-writer lock (released by the caller's `finally`), whether a
-    forced resume may reuse verified document checkpoints, and whether bulk
-    indexing was switched on (restored by the caller). Dry runs contact no
+    single-writer lock (released by the caller's `finally`), and whether a
+    forced resume may reuse verified document checkpoints. Dry runs contact no
     store and get the empty record."""
 
     client: Any = None
     run_lock: Any = None
     resume_checkpoints: bool = False
-    bulk_active: bool = False
 
 
 def _preflight(
@@ -1832,18 +1829,15 @@ def _preflight(
     *,
     rules_v: str,
     force_reingest: bool,
-    bulk: bool,
     staging: _StagingBuild,
 ) -> _Preflight:
-    """Every gate before planning and before any worker spawns (issue #583
-    S3), in its established order: immutable-build guard, single-writer
-    lock, collection ensure, extraction-rules gate, identity attestation,
-    forced-resume checkpoint check, representation compatibility,
-    partial-walk migration refusal, then bulk indexing. A refusal raises
-    before the parse pool exists and before any point, completion or
-    manifest write."""
+    """Every gate before planning and before any worker spawns, in its
+    established order: immutable-build guard, single-writer lock, collection
+    ensure, extraction-rules gate, identity attestation, forced-resume
+    checkpoint check, representation compatibility, and partial-walk migration
+    refusal. A refusal raises before the parse pool exists and before any
+    point, completion or manifest write."""
     resume_checkpoints = False
-    bulk_active = False
     # Single-writer guard (issue #359 req 6): a second concurrent run
     # sharing the progress directory fails closed before any stage runs.
     client = _get_qdrant(settings)
@@ -1906,12 +1900,7 @@ def _preflight(
             client, settings, completion_collection_name(settings), rules_v
         )
         _log_record_drift(settings, record_drift)
-    if bulk:
-        # Bulk load: HNSW builds must not compete with the upserts
-        # (ingest_bulk_load, default off; see qdrant_io.set_bulk_indexing).
-        set_bulk_indexing(client, settings.qdrant_collection, bulk=True)
-        bulk_active = True
-    return _Preflight(client, run_lock, resume_checkpoints, bulk_active)
+    return _Preflight(client, run_lock, resume_checkpoints)
 
 
 def _execute(
@@ -2308,7 +2297,6 @@ def _run_impl(
     # Progress counters (issue #20 PR D): files ok / failed / chunks upserted,
     # logged once per run. Logs carry ids and counts, never PDF text.
     stats = _RunStats()
-    bulk = settings.ingest_bulk_load and not dry_run
     manifest_mode: str | None = None
     if dry_run:
         pre = _Preflight()
@@ -2324,11 +2312,10 @@ def _run_impl(
                 progress,
                 rules_v=rules_v,
                 force_reingest=force_reingest,
-                bulk=bulk,
                 staging=staging,
             )
     client, run_lock = pre.client, pre.run_lock
-    resume_checkpoints, bulk_active = pre.resume_checkpoints, pre.bulk_active
+    resume_checkpoints = pre.resume_checkpoints
     try:
         carry_from = _carry_contract_gate(client, settings, staging, rules_v, force_reingest)
         dense_report = _dense_reuse_report(client, settings, staging, rules_v, force_reingest)
@@ -2402,7 +2389,6 @@ def _run_impl(
                     "todo": len(tasks),
                     "workers": workers,
                     "upsert_streams": settings.ingest_upsert_streams,
-                    "bulk_load": bulk,
                     "resume_checkpoints": resume_checkpoints,
                     "carried": len(plan.carries),
                 }
@@ -2455,9 +2441,8 @@ def _run_impl(
             dense_report.log_done()
         if reuse is not None:
             reuse.log_done()
-        # Commit the pending migration contract inside the bulk window (it
-        # is part of the load) and only when no document failed — the scope
-        # proof runs here, before any summary claims success (issue #391 F2).
+        # Commit the pending migration contract only when no document failed —
+        # the scope proof runs here, before any summary claims success.
         if stats.files_failed == 0 and manifest_mode == STATE_PENDING:
             assert client is not None
             has_pending_removals = bool(staging and staging.pending_removals)
@@ -2480,17 +2465,8 @@ def _run_impl(
     finally:
         if run_lock is not None:
             release_run_lock(run_lock)
-        if bulk_active and client is not None:
-            # Restore the default indexing threshold; the optimizer rebuilds
-            # HNSW in the background after the run (status yellow -> green).
-            try:
-                set_bulk_indexing(client, settings.qdrant_collection, bulk=False)
-            except Exception as exc:  # noqa: BLE001
-                log.warning(
-                    json.dumps({"action": "restore_bulk_indexing_failed", "error_type": type(exc).__name__})
-                )
 
-    return _finish_run(root, stats, settings, started, bulk, manifest_mode)
+    return _finish_run(root, stats, settings, started, manifest_mode)
 
 
 def _dense_reuse_report(
@@ -3662,10 +3638,9 @@ def _finish_run(
     stats: _RunStats,
     settings: Settings,
     started: float,
-    bulk_load: bool,
     manifest_mode: str | None,
 ) -> int:
-    """The one end-of-run path (issue #583): root-span counters, the
+    """The one end-of-run path: root-span counters, the
     pending-migration note when failures blocked the commit, the summary,
     and the exit code."""
     root.set_attribute("ingest.files_ok", stats.files_ok)
@@ -3688,12 +3663,12 @@ def _finish_run(
                     }
                 )
             )
-    _log_summary(started, stats, bulk_load)
+    _log_summary(started, stats)
     return 1 if stats.files_failed else 0
 
 
-def _log_summary(started: float, stats: _RunStats, bulk_load: bool) -> None:
-    """One 'done' summary per run (issue #20 PR D): files ok / failed /
+def _log_summary(started: float, stats: _RunStats) -> None:
+    """One 'done' summary per run: files ok / failed /
     chunks upserted / phase seconds / pages_per_s / elapsed_ms. Warning
     level when anything failed."""
     wall = time.monotonic() - started
@@ -3706,7 +3681,6 @@ def _log_summary(started: float, stats: _RunStats, bulk_load: bool) -> None:
         "parse_s": round(stats.parse_seconds, 1),
         "upsert_s": round(stats.upsert_seconds, 1),
         "pages_per_s": round(stats.pages / wall, 1) if wall > 0 and stats.pages else 0.0,
-        "bulk_load": bulk_load,
         "elapsed_ms": int(wall * 1000),
     }
     if stats.files_failed:

@@ -542,8 +542,7 @@ def test_operator_job_peers_reach_real_placement_gate(cluster, seeded_pair, inge
     try:
         for raw, outcome in selections:
             result = ingest_shell._run_ingest(
-                ingest_tree, ("QDRANT_PEER_URLS", raw),
-                ("INGEST_ALIAS_PUBLISH", "true"), policy=("6", "3", "2"),
+                ingest_tree, ("QDRANT_PEER_URLS", raw), policy=("6", "3", "2"),
             )
             if outcome == "missing":
                 # The launcher refuses an empty list before rendering; the gate, given the
@@ -620,7 +619,7 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
         rendered list in the Job's environment (an input the launcher itself refuses)."""
         nonlocal launched
         result = ingest_shell._run_ingest(
-            ingest_tree, ("QDRANT_PEER_URLS", peers), ("INGEST_ALIAS_PUBLISH", "true"),
+            ingest_tree, ("QDRANT_PEER_URLS", peers),
             ("INGEST_WORKERS", "1"), ("DENSE_DIM", str(DIM)),
             ("OTEL_EXPORTER_OTLP_ENDPOINT", "off"),
             policy=("6", "3", "2"), runner=task_runner,
@@ -674,7 +673,7 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
             # Missing peers: the launcher refuses an empty list before rendering, and the
             # Job given none refuses before it reads the corpus, so nothing is staged.
             launcher = ingest_shell._run_ingest(
-                ingest_tree, ("QDRANT_PEER_URLS", ""), ("INGEST_ALIAS_PUBLISH", "true"),
+                ingest_tree, ("QDRANT_PEER_URLS", ""),
                 policy=("6", "3", "2"), runner=task_runner,
             )
             assert launcher.returncode != 0

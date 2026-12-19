@@ -49,9 +49,7 @@ from rosetta.agent.user_message import (
     MESSAGE_WINDOW_SHARE,
     conservative_tokens,
     derive_retrieval_query,
-    effective_retrieval_text,
     fit_message,
-    retrieval_query_limit,
 )
 from rosetta.config import Settings, bearer_auth_headers
 from rosetta.ingest.chunk import (
@@ -65,10 +63,8 @@ from rosetta.model_args import DEFAULT_MODEL_REQUEST_ARGS, ModelRequestArgs, cha
 from rosetta.ports import (
     ChatMessage,
     ChatResult,
-    LLMClient,
     Tokenizer,
     TokenUsage,
-    maybe_await,
 )
 from rosetta.regexes import find_message_ids, find_system_codes
 from rosetta.retrieve.filters import parse_query
@@ -2937,67 +2933,6 @@ def names_identifier(text: str) -> bool:
     from rosetta.retrieve.filters import parse_query
 
     return parse_query(text).has_identifiers or bool(_ABEND_RE.search(text))
-
-
-async def condense_query(
-    llm: LLMClient,
-    messages: list[ChatMessage],
-    settings: Settings | None = None,
-    reasoning_effort: str | None = None,
-    temperature: float | None = None,
-) -> str:
-    """Condense a multi-turn follow-up into a standalone search query; a turn naming an
-    explicit identifier skips the LLM rewrite."""
-    turn = prepare_chat_turn(messages, settings)
-    # A long pasted message is searched as its derived retrieval query, never whole.
-    latest_text = (
-        derive_retrieval_query(turn.query, settings) if settings is not None else turn.query
-    )
-    if names_identifier(latest_text):
-        return latest_text
-
-    cut = _max_prior_turn_chars(settings)
-    history_turns = []
-    for m in turn.history[-4:]:
-        history_turns.append(f"{m.role.capitalize()}: {m.content[:cut]}")
-
-    if not history_turns:
-        return latest_text
-
-    history_str = "\n".join(history_turns)
-    prompt = [
-        ChatMessage(
-            role="system",
-            content=(
-                "Given the conversation history and a follow-up question, rephrase the follow-up "
-                "into a standalone search query for mainframe technical manuals. "
-                "Preserve all technical keywords, subsystem names, and error context. "
-                "Do NOT answer the question. Return ONLY the search query string."
-            ),
-        ),
-        ChatMessage(
-            role="user",
-            content=f"Conversation history:\n{history_str}\n\nFollow-up question: {latest_text}\n\nStandalone search query:",
-        ),
-    ]
-    effort = reasoning_effort or (settings.llm_reasoning_effort_simple if settings else "low")
-    temp = temperature if temperature is not None else (settings.llm_temperature if settings else 0.0)
-    try:
-        res = await maybe_await(llm.chat(prompt, reasoning_effort=effort, temperature=temp))
-        condensed = as_chat_result(res).content.strip()
-        condensed = re.sub(r'^(Standalone (search )?query:|"|\')\s*', "", condensed, flags=re.IGNORECASE)
-        condensed = condensed.strip('"\'').strip()
-        # Search a rewrite only if it fits `retrieval_query_limit`; an empty or over-long
-        # rewrite searches the follow-up's own text instead of reaching the embed-input refusal.
-        if not condensed or (
-            settings is not None
-            and len(effective_retrieval_text(condensed, settings)) > retrieval_query_limit(settings)
-        ):
-            return latest_text
-        return condensed
-    except Exception as exc:  # noqa: BLE001 — coreference fallback must not abort chat
-        log.warning("query condensation failed (%s); using raw latest text", error_type(exc))
-        return latest_text
 
 
 def build_chat_messages(

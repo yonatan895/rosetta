@@ -85,9 +85,8 @@ def test_replay_limits_truncate_and_refuse_beyond_the_recorded_pool():
     }
 
 
-def test_replay_split_modes_merge_differently():
-    """Comparative takes best evidence per doc (tie keeps leg order);
-    diagnostic rank-sums 2:1 symptom-first — the recorded mode decides."""
+def test_replay_comparative_split_interleaves_legs():
+    """Comparative replay interleaves distinct documents per side (tie keeps leg order)."""
     legs = ([_cp("a", "A"), _cp("b", "B")], [_cp("b", "B"), _cp("c", "C")])
     rec = legs_to_record(
         "A versus B",
@@ -100,9 +99,7 @@ def test_replay_split_modes_merge_differently():
         {"split_mode": "comparative", "depth": 200},
     )
     config = SweepConfig(label="t")
-    assert replay_record(rec, config, _settings())[0].chunk_id == "a"
-    rec["_meta"]["split_mode"] = "diagnostic"
-    assert replay_record(rec, config, _settings())[0].chunk_id == "b"
+    assert [h.chunk_id for h in replay_record(rec, config, _settings())] == ["a", "b", "c"]
 
 
 def test_score_hits_doc_level_section_level_and_must_not():

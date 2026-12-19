@@ -35,10 +35,6 @@ log = logging.getLogger("ingest")
 
 HNSW_M = 16
 HNSW_EF_CONSTRUCT = 128
-# Bulk-load mode raises indexing_threshold so HNSW builds do not compete with upserts.
-# Never m=0: that drops existing HNSW on an existing collection.
-BULK_INDEXING_THRESHOLD_KB = 1 << 30
-DEFAULT_INDEXING_THRESHOLD_KB = 20000
 
 _KEYWORD_INDEXES = ("vendor", "product", "version", "doc_id", "chunk_type", "message_ids", "members", "system_codes", "sha256", "source_rev")
 # The full-text index the dotted-name phrase match reads (INGEST_TEXT_PHRASE_INDEX_ENABLED,
@@ -165,19 +161,6 @@ def check_collection_distribution(
             "migrate with a snapshot-gated replica operation (issue #360) or "
             "align the policy — never auto-recreate a populated collection."
         )
-
-
-def set_bulk_indexing(client: QdrantPoints, collection: str, *, bulk: bool) -> None:
-    """bulk=True defers HNSW builds; bulk=False restores the server-default threshold.
-    Off by default: on a single node it measured ~3x slower (unindexed segments slow upserts)."""
-    client.update_collection(
-        collection,
-        optimizer_config=models.OptimizersConfigDiff(
-            indexing_threshold=(
-                BULK_INDEXING_THRESHOLD_KB if bulk else DEFAULT_INDEXING_THRESHOLD_KB
-            )
-        ),
-    )
 
 
 DEFAULT_DENSE_QUANTIZATION: DenseQuantization = "scalar_int8"

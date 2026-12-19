@@ -72,6 +72,19 @@
     "repository-owned tool loop" would not expect a loop here; and each
     decision below had a real alternative.
 
+## Current Effective Contract
+
+*Summary as of 2026-12-19 (incorporating the 2026-12-08 streaming error rule and the 2026-12-09/10 wider ceilings). Full decisions, clause table and amendment trail remain below.*
+
+- **Accepted & available (off by default; `RESEARCH_MODE_ENABLED=false`):**
+  - **Place & exclusivity (D1, D5):** fixed search-only stage on the answer path for buffered/streaming chat routes and the docs Pipe (`mainframe_rag_docs.research` at `standard` effort, listed only when enabled; no field on `/v1/answer`; console retired by ADR-0018). Exclusive per request with tool-directed research (ADR-0017) and with candidate selection (selection bypasses with `research_mode`). Search endpoints (`/v1/search`, MCP, ops CLI) stay LLM-free.
+  - **Query contract & safety (D2, D3, D7):** planning call runs at lowest offered effort, reads only the request's searched texts and held excerpt heads (no raw chat history or images), and emits either `done` or one query string; every follow-up query keeps the request's `product`/`version` scope unchanged and passes `is_unsearchable_query`, `screen_query` (traps bypass the stage) and length limits with no repair/retry. First-round hits are never dropped or reordered; follow-up hits append deduplicated up to the packed cap.
+  - **Defaults & code ceilings (D4, amended 2026-12-09/10):** defaults / ceilings are 2 / 6 follow-up rounds, 3 / 7 total searches, 30 s / 900 s stage budget, 24 / 256 packed excerpts, 16 / 64 planning excerpts, 2,000 / 4,000 planning excerpt chars, and 8,192 / 32,768 planning tokens. Requires `request_deadline_s` at startup; an in-flight follow-up search at stage-budget expiry finishes and its hits are kept.
+  - **Failures, trace & rollout (D6, D8, D9):** planning failure, timeout or malformed reply falls back to held evidence; a failed follow-up search returns `502 upstream_error` on buffered routes and an error frame on streaming chat turns (amended 2026-12-08). Spans and user status expose counts and closed stop reasons only (never query text). Opt-in site pilot is permitted; making the mode a default requires D9 paired passage-level evaluation.
+- **Still proposed (off by default; not yet accepted by the maintainer):**
+  - **`RESEARCH_SELECT_ENABLED` (proposed 2026-12-11):** lets research turns keep candidate selection on the first round, charged to `research_stage_budget_s`.
+  - **`LLM_LENGTH_RETRY_ENABLED` (proposed 2026-12-17):** one doubled-cap retry on a length-truncated planning reply (`plan_length`, D6).
+
 ## Decision
 
 A **research mode**: on an opted-in request, after the ordinary first retrieval,

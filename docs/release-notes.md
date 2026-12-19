@@ -1684,6 +1684,41 @@ the split ([eval](eval.md#tool-research-qualification)).
 
 Nothing is removed from the extension surface.
 
+## 2026-12-17 Several reads per tool-research planning step, off by default
+
+`TOOL_RESEARCH_READS_PER_STEP` (1 to 8, default 1), a new measured site tunable of the agent, and
+four operational ones for the further reads (every read of a step after its first) one agent pod
+has in flight per source: `TOOL_RESEARCH_ZOS_IN_FLIGHT` and `TOOL_RESEARCH_SEARCHES_IN_FLIGHT`
+(default 2), `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` and `TOOL_RESEARCH_GITLAB_IN_FLIGHT` (default 1),
+each 1 to 8. Unset, nothing renders and every
+prompt, call, ledger and log line is as before. With the first key above 1 the tool-research
+planner may name up to that many reads in one reply (a z/OS member, a Splunk search, a GitLab
+file and a manuals search together, for example); the agent checks each alone, runs them at the
+same time (the first at once, the others inside the in-flight limits), and states them in the
+order named. A step of one read never waits for another user's reads. A further z/OS read
+keeps its in-flight slot until the agent's request to the bridge has ended (each wait of it at
+most `ZOWE_MCP_TIMEOUT_S`), also when its turn stopped waiting for it, so a pod never has more
+of the agent's requests to the bridge for such reads in flight than `TOOL_RESEARCH_ZOS_IN_FLIGHT`;
+one read that hangs holds
+back that pod's further z/OS reads for that long, and the agent logs
+`tool research zos read outlived its step and keeps its slot of further reads until it ends (N of K kept so)`.
+A bridge call that outlasts the agent's timeout (an FTP server that stops answering, at the
+default timeouts) still keeps its FTP session after that
+([deploy](deploy.md#reads-per-step) names what stays outside the key). A question several
+reads deep then takes one planning call per level instead of one per read. Every ceiling is
+unchanged, and a read the agent refuses beside reads that ran no longer ends the turn's
+investigation: it is counted (`refused_reads` in the response summary, `refused` in the
+`turn_calls` line). The planning prompt gains one clause above 1 only; it is proposed text,
+pending the maintainer.
+
+Turn it on by setting `TOOL_RESEARCH_READS_PER_STEP` (3 is a reasonable first value) in
+`airgap.env` and re-running `airgap:deploy`, after a qualification run with the key set. Check it
+in the `turn_calls` line of a question that needs several members: several tool entries share one
+`step`. Turn it off by removing the line and deploying again ([deploy](deploy.md#reads-per-step),
+ADR-0017 as proposed). The z/OS bridge client now builds its HTTP client once when calls arrive
+together. The tool qualification gains two rows of several levels; they gate a run only with the
+key above 1 and are otherwise reported ([eval](eval.md#tool-research-qualification)).
+
 ## 2026-12-17 A second content seal schema, INGEST_SEAL_SCHEMA, off by default
 
 `INGEST_SEAL_SCHEMA` (1 or 2, default 1), a new operational site tunable of the ingest Job.
@@ -1732,7 +1767,8 @@ credentials and writes each point as the bytes Qdrant sent. The copy publishes t
 content: its exact id-set check and the carry guard's content seal are unchanged, and each copy
 path keeps its acknowledged writes. A page in a shape the passthrough was not proven on is
 copied the decoded way, from that page on, with one
-`{"action": "copy_passthrough", "result": "decoded", "reason": ...}` line; a collection with
+`{"action": "copy_passthrough", "result": "decoded", "reason": ...}` line and a count in the
+`copy` stage line (`passthrough_fallbacks`); a collection with
 custom sharding is always copied that way. What to expect, from a lab measurement on one host
 (an incremental publish over 102,000 points; medians of three runs): the copy stage about 2.6
 times faster with one copy stream and about 1.9 times faster with four, the whole publish about
@@ -1760,3 +1796,16 @@ in a test namespace first ([ingest](ingest.md#direct-writes)); to back it out, r
 and re-run `airgap:deploy`. Setting or unsetting it never starts a build.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-19 Retire INGEST_ALIAS_PUBLISH and CHAT_CONDENSE_ENABLED
+
+`INGEST_ALIAS_PUBLISH` and `CHAT_CONDENSE_ENABLED` are retired operator keys in `RETIRED_KEYS`:
+any non-empty value now refuses at validate, deploy, ingest and smoke before any cluster change.
+In-place ingest was already retired and alias-published generations are always used, so remove
+`INGEST_ALIAS_PUBLISH` from `airgap.env`. Follow-up anchoring (`CHAT_FOLLOWUP_ANCHOR_ENABLED`,
+on by default) replaced model-based follow-up query condensation, so remove
+`CHAT_CONDENSE_ENABLED` from `airgap.env` and `models.reasoning.condenseEnabled` from any Helm
+values overlay.
+
+- removed `airgap_env_keys:CHAT_CONDENSE_ENABLED`; replaced by `CHAT_FOLLOWUP_ANCHOR_ENABLED`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `chart_values:mainframe-rag:models.reasoning.condenseEnabled`; replaced by `models.reasoning.followupAnchorEnabled`; migration: refusal in `scripts/airgap/map_values.py`

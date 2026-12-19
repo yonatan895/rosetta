@@ -24,7 +24,6 @@
       "ANSWER_WINDOW_ENABLED",
       "ANSWER_WINDOW_HITS",
       "ANSWER_WINDOW_PER_SIDE",
-      "CHAT_CONDENSE_ENABLED",
       "CHAT_FOLLOWUP_ANCHOR_ENABLED",
       "CHAT_IMAGES_ENABLED",
       "CHAT_IMAGE_MAX_BYTES",
@@ -246,6 +245,7 @@
       "TOOL_RESEARCH_EARLIER_READS_ENABLED",
       "TOOL_RESEARCH_EARLIER_READS_MAX",
       "TOOL_RESEARCH_ENABLED",
+      "TOOL_RESEARCH_GITLAB_IN_FLIGHT",
       "TOOL_RESEARCH_GITLAB_SECRET",
       "TOOL_RESEARCH_GITLAB_TIMEOUT_S",
       "TOOL_RESEARCH_LISTING_ROWS",
@@ -256,6 +256,9 @@
       "TOOL_RESEARCH_MAX_ZOS_CALLS",
       "TOOL_RESEARCH_PIPE_SECRET",
       "TOOL_RESEARCH_PLAN_MAX_TOKENS",
+      "TOOL_RESEARCH_READS_PER_STEP",
+      "TOOL_RESEARCH_SEARCHES_IN_FLIGHT",
+      "TOOL_RESEARCH_SPLUNK_IN_FLIGHT",
       "TOOL_RESEARCH_SPLUNK_PACED_CHECK",
       "TOOL_RESEARCH_SPLUNK_SECRET",
       "TOOL_RESEARCH_SPLUNK_SMF14_15",
@@ -265,6 +268,7 @@
       "TOOL_RESEARCH_STAGE_BUDGET_S",
       "TOOL_RESEARCH_TOOLS",
       "TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED",
+      "TOOL_RESEARCH_ZOS_IN_FLIGHT",
       "ZOS_BRIDGE_CPU_LIMIT",
       "ZOS_BRIDGE_CPU_REQUEST",
       "ZOS_BRIDGE_MEMORY_LIMIT",
@@ -298,6 +302,8 @@
     ],
     "retired_env_keys": [
       "AGENT_ROUTE",
+      "CHAT_CONDENSE_ENABLED",
+      "INGEST_ALIAS_PUBLISH",
       "JAEGER_ENABLED",
       "JAEGER_QUERY_URL",
       "OPENSHIFT_NAMESPACE",
@@ -476,7 +482,6 @@
       "mainframe-rag:models.reasoning.chatMaxPriorTurnChars",
       "mainframe-rag:models.reasoning.chatMaxTurns",
       "mainframe-rag:models.reasoning.codingModeEnabled",
-      "mainframe-rag:models.reasoning.condenseEnabled",
       "mainframe-rag:models.reasoning.effortTransport",
       "mainframe-rag:models.reasoning.extraBody",
       "mainframe-rag:models.reasoning.followupAnchorEnabled",
@@ -761,7 +766,8 @@
   },
   "removed": {
     "airgap_env_keys": [
-      "AGENT_ROUTE"
+      "AGENT_ROUTE",
+      "CHAT_CONDENSE_ENABLED"
     ],
     "retired_env_keys": [],
     "task_names": [
@@ -775,6 +781,7 @@
       "mainframe-rag:images.oauthProxy.pullPolicy",
       "mainframe-rag:images.oauthProxy.repository",
       "mainframe-rag:images.oauthProxy.tag",
+      "mainframe-rag:models.reasoning.condenseEnabled",
       "mainframe-rag:route.enabled"
     ],
     "script_flags": [

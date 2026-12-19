@@ -96,8 +96,6 @@
 {{- end }}
 - name: METRICS_ENABLED
   value: {{ .Values.metrics.enabled | toString | quote }}
-- name: CHAT_CONDENSE_ENABLED
-  value: {{ .Values.models.reasoning.condenseEnabled | toString | quote }}
 - name: RERANK_ENABLED
   value: {{ .Values.models.rerank.enabled | toString | quote }}
 - name: RERANK_BASE_URL
