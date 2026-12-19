@@ -172,7 +172,7 @@ reopen gate).
 
 Runs real `retrieve_search(limit=8)` — the 8 gives recall@5 headroom —
 over a live collection and scores doc-level against the golden entries.
-Retrieval runs with `comparative_split_enabled=True` by default, activating
+Retrieval always runs the comparative split, activating
 multi-path retrieval for comparative queries with the per-side document merge
 (`interleave_split_hits`, `retrieval.md` §3b).
 

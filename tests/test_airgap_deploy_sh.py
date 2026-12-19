@@ -634,10 +634,8 @@ def test_invalid_configuration_fails_closed(tree, extra_env, exit_code, messages
 def test_rehearsal_knobs_reach_helm(tree):
     vals = tree[0] / "vals.yaml"
     vals.write_text("resources: {}\n")
-    r = _run(tree, ('QDRANT_EXTRA_VALUES', str(vals)), ('QDRANT_STORAGE_SIZE', '1Gi'), ('CI_REHEARSAL', '1'))
+    r = _run(tree, ('QDRANT_EXTRA_VALUES', str(vals)), ('CI_REHEARSAL', '1'))
     assert r.returncode == 0, r.stderr
-    assert "persistence.size=1Gi" in _helm_log(tree)
-    assert "snapshotPersistence.size=1Gi" in _helm_log(tree)
     args = _helm_log(tree).splitlines()
     assert str(vals) in args
     assert args[args.index(str(vals)) - 1] == "-f"
@@ -650,21 +648,16 @@ def test_rehearsal_knobs_reach_helm(tree):
     ("STORAGE_CLASS", "gp3 csi"),
     ("STORAGE_CLASS", "-gp3"),
     ("SNAPSHOT_STORAGE_CLASS", "snap,image.repository=evil.example/q"),
-    ("QDRANT_TAG", "v1.19.2,image.repository=evil.example/q"),
-    ("QDRANT_TAG", "v1{a}"),
-    ("QDRANT_STORAGE_SIZE", "1Gi,service.type=LoadBalancer"),
-    ("QDRANT_STORAGE_SIZE", "lots"),
-    ("QDRANT_STORAGE_SIZE", "0"),
-    ("QDRANT_STORAGE_SIZE", "100"),
-    ("QDRANT_STORAGE_SIZE", "0Gi"),
+    ("QDRANT_IMAGE", "docker.io/qdrant/qdrant:v1.19.2,image.repository=evil.example/q"),
+    ("QDRANT_IMAGE", "docker.io/qdrant/qdrant:v1{a}"),
     ("INTERNAL_REGISTRY", "reg.internal,image.tag=latest"),
     ("INTERNAL_REGISTRY", "reg internal"),
     ("QDRANT_RELEASE", "Qdrant,x=1"),
 ], ids=lambda v: v[:24] if isinstance(v, str) else v)
 def test_operator_strings_cannot_inject_helm_values(tree, name, value):
-    """Each operator value is exactly one validated Helm value."""
-    env = [(name, value)] + ([("CI_REHEARSAL", "1")] if name == "QDRANT_STORAGE_SIZE" else [])
-    r = _run(tree, *env)
+    """Each operator value is exactly one validated Helm value. The Qdrant tag is derived from
+    QDRANT_IMAGE, and its refusal names QDRANT_IMAGE."""
+    r = _run(tree, (name, value))
     assert r.returncode != 0, r.stdout
     assert f"{name} must be" in r.stderr
     assert "upgrade" not in _helm_log(tree)
@@ -673,7 +666,7 @@ def test_operator_strings_cannot_inject_helm_values(tree, name, value):
 
 def test_valid_operator_strings_reach_helm_as_literal_strings(tree):
     r = _run(tree, ("STORAGE_CLASS", "gp3-csi"), ("SNAPSHOT_STORAGE_CLASS", "snap.class-1"),
-             ("QDRANT_TAG", "v1.19.2"), ("QDRANT_STORAGE_SIZE", "1.5Gi"), ("CI_REHEARSAL", "1"),
+             ("QDRANT_DATA_SIZE", "1.5Gi"), ("QDRANT_SNAPSHOT_SIZE", "1.5Gi"),
              ("INTERNAL_REGISTRY", "reg.internal:5000/team"))
     assert r.returncode == 0, r.stderr
     args = _helm_log(tree).splitlines()
@@ -3147,14 +3140,6 @@ def test_each_qdrant_sizing_key_reaches_helm_as_a_literal_string(tree):
         assert upgrade[upgrade.index(assignment) - 1] == "--set-string", key
 
 
-def test_specific_qdrant_size_keys_win_over_the_rehearsal_storage_size(tree):
-    r = _run(tree, ("QDRANT_STORAGE_SIZE", "1Gi"), ("QDRANT_DATA_SIZE", "40Gi"), ("CI_REHEARSAL", "1"))
-    assert r.returncode == 0, r.stderr
-    upgrade = _upgrade_args(tree)
-    assert upgrade.index("persistence.size=40Gi") > upgrade.index("persistence.size=1Gi")
-    assert "snapshotPersistence.size=1Gi" in upgrade
-
-
 @pytest.mark.parametrize("name,value", [
     ("QDRANT_DATA_SIZE", "0Gi"),                             # storage: the zero branch
     ("QDRANT_DATA_SIZE", "40Gi,service.type=LoadBalancer"),  # a --set injection exposing Qdrant
@@ -3367,9 +3352,8 @@ def test_the_size_check_renders_what_the_deploy_applies(tree):
     render equals the deploy's, except the fields only the deploy's render sets."""
     vals = tree[0] / "extra.yaml"
     vals.write_text("replicaCount: 1\n")
-    # The resource keys only: the size keys would hide QDRANT_STORAGE_SIZE, which they win over.
-    resources = {k: v for k, v in QDRANT_SIZING.items() if not k.endswith("_SIZE")}
-    r = _run(tree, ("CI_REHEARSAL", "1"), ("QDRANT_STORAGE_SIZE", "7Gi"), *resources.items(),
+    sizing = {**QDRANT_SIZING, "QDRANT_DATA_SIZE": "7Gi", "QDRANT_SNAPSHOT_SIZE": "7Gi"}
+    r = _run(tree, ("CI_REHEARSAL", "1"), *sizing.items(),
              ("QDRANT_EXTRA_VALUES", str(vals)), ("PULL_SECRET", "ghcr-pull"))
     assert r.returncode == 0, r.stderr
     probe = (tree[0] / "dist" / "qdrant-size-probe.yaml").read_text()

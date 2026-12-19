@@ -75,7 +75,6 @@ def _split_settings(**overrides: Any) -> Settings:
     base: dict[str, Any] = {
         "embed_mode": "hash",
         "allow_hash_mode": True,
-        "comparative_split_enabled": True,
         "_env_file": None,
     }
     base.update(overrides)
@@ -86,12 +85,6 @@ COMPARATIVE_QUERY = "Compare documented JES2 versus JES3 spool concepts for the 
 
 
 def test_comparative_split_covers_both_entities():
-    off = search(
-        SplitAwareFakeQdrant(), SplitAwareEmbedder(), "coll", COMPARATIVE_QUERY,
-        settings=_split_settings(comparative_split_enabled=False),
-    )[0]
-    assert {h.doc_id for h in off} == {"SHARED-DOC"}
-
     fake = SplitAwareFakeQdrant()
     emb = SplitAwareEmbedder()
     hits, kind, timings = search(fake, emb, "coll", COMPARATIVE_QUERY, settings=_split_settings())

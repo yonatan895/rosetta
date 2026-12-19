@@ -4118,7 +4118,6 @@ async def test_a_client_that_leaves_during_the_retry_closes_the_retrys_model_str
 @pytest.mark.anyio
 @pytest.mark.parametrize(("mode", "first", "overrides"), [
     ("stream", ("", "length"), {}),
-    ("stream", ("Reissue the", "length"), {"answer_cut_off_line_enabled": False}),
     # No answer text, no line: what a client receives is the base's empty cut answer.
     ("json", ("   \nCitations:\n- SA22", "length"), {}),
 ])

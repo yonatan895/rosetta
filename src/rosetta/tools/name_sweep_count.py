@@ -5,7 +5,7 @@ In the agent pod, under its serving credentials:
     python -m rosetta.tools.name_sweep_count NAME [--doc-id ID] [--product P] [--version V]
 
 It sweeps the served generation as POST /v1/where-used would, with the same ceilings
-(NAME_SWEEP_MAX_CHUNKS, NAME_SWEEP_MAX_PAGES, NAME_SWEEP_TIMEOUT_S), and needs no
+(NAME_SWEEP_MAX_CHUNKS, with the page bound it sets, and NAME_SWEEP_TIMEOUT_S), and needs no
 NAME_SWEEP_ENABLED: it writes nothing and serves nothing. It prints one JSON object of counts
 and states only: never the name, a chunk's text, a document id or a heading.
 

@@ -37,7 +37,10 @@ Rules an entry keeps (the same test file holds each for every entry):
   a z/OS reading be written up with each reading replaced, while every reader of the site
   repository may read the allowlisted libraries (docs/deploy.md#state-of-play);
 - unset renders nothing, so a deployment without the key is unchanged byte for byte;
-- a refusal names the key and its range, never the supplied text.
+- a refusal names the key and its range, never the supplied text;
+- it declares its lifecycle class, and a rollout or compat entry the evidence that ends it and
+  a review date (operator_keys.LIFECYCLES; operator_keys.py --check refuses an entry without
+  them and names each missing field).
 """
 
 from __future__ import annotations
@@ -116,6 +119,11 @@ class Tunable:
     # deadline's interim bound). `minimum`/`maximum` stay the range without it, and its message.
     lifted_by: str = ""
     lifted_maximum: int | float | None = None
+    # The birth rule (operator_keys.LIFECYCLES): why the key exists; a rollout or compat key
+    # also names the evidence that ends it and its review date (YYYY-MM-DD).
+    lifecycle: str = ""
+    exit_evidence: str = ""
+    review_by: str = ""
     # A boolean whose true needs the operator boolean key `needs` true as well (the one
     # dependent switch: ADR-0017 D1's (as proposed) answer from observations alone needs the wording of the
     # Live Evidence Protocol). True without it is refused with needs_message(), here and by the
@@ -214,14 +222,16 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("ANSWER_SELECT_CANDIDATES", "int", 40, _AGENT, "measured",
             "Hits one retrieval offers candidate selection; at or below ANSWER_HIT_LIMIT selection "
             "makes no call.",
-            minimum=2, maximum=100),
+            minimum=2, maximum=100,
+            lifecycle="capacity"),
     Tunable("ANSWER_SELECT_TIMEOUT_S", "int", 0, _AGENT, "operational",
             "Seconds an ordinary turn's candidate-selection call may take; then the call is "
             "cancelled and the turn packs the retrieval order, as when selection fails. A research "
             "turn's call takes the smaller of this and RESEARCH_STAGE_BUDGET_S.",
             minimum=1, maximum=299,
             unset_means="keeps no bound of its own (the model client's timeout and the request "
-                        "deadline, as before)"),
+                        "deadline, as before)",
+            lifecycle="capacity"),
     # The final answer call's output cap beside the two reserves (docs/agent.md#answer-output-ceiling).
     Tunable("LLM_ANSWER_OUTPUT_CEILING", "int", 0, _AGENT, "measured",
             "Raises the final answer call's max_tokens from the output reserve plus the thinking reserve "
@@ -233,125 +243,175 @@ TUNABLES: tuple[Tunable, ...] = (
             "exceed the endpoint's own output limit. "
             "The answer call's timeouts still bound how long it may run (docs/agent.md#answer-output-ceiling).",
             minimum=1, maximum=131072,
-            unset_means="keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve"),
+            unset_means="keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve",
+            lifecycle="capacity"),
     Tunable("LLM_LENGTH_RETRY_ENABLED", "bool", False, _AGENT, "measured",
             "A final answer cut by the length limit before any of its text was shown is asked once more "
             "at the lowest offered effort (not when that effort was used or efforts are not sent), and "
             "a planning reply cut by it once more at twice its cap, each only in the time the turn or "
             "stage has left; a retry never leaves less than the first answer "
-            "(docs/agent.md#length-recovery)."),
-    Tunable("ANSWER_CUT_OFF_LINE_ENABLED", "bool", True, _AGENT, "operational",
-            "An answer that ended on the length limit after some of its text was shown ends with a fixed "
-            "line saying it was cut off (docs/agent.md#length-recovery)."),
+            "(docs/agent.md#length-recovery).",
+            lifecycle="rollout",
+            exit_evidence="a site run with it on that shows cut answers recovered",
+            review_by="2027-02-01"),
     Tunable("ANSWER_EXPAND_BUDGET", "int", 16, _AGENT, "measured",
             "Reading-order neighbours neighbour expansion adds per turn; ANSWER_EXPAND_ENABLED=false "
             "adds none.",
-            minimum=1, maximum=128),
+            minimum=1, maximum=128,
+            lifecycle="capacity"),
     Tunable("ANSWER_EXPAND_PER_HIT", "int", 4, _AGENT, "measured",
             "Reading-order neighbours neighbour expansion adds per hit.",
-            minimum=1, maximum=16),
+            minimum=1, maximum=16,
+            lifecycle="capacity"),
     # The reading window inside neighbour expansion (docs/deploy.md#reading-window).
     Tunable("ANSWER_WINDOW_ENABLED", "bool", False, _AGENT, "measured",
             "With neighbour expansion on, a hit whose document stores its reading position on every "
             "point gets the chunks within ANSWER_WINDOW_PER_SIDE positions either side instead of the "
             "two-page walk; a generation built before the position keeps the walk "
-            "(docs/deploy.md#reading-window)."),
+            "(docs/deploy.md#reading-window).",
+            lifecycle="rollout",
+            exit_evidence="the site night's ANSWER_WINDOW_ENABLED arm result",
+            review_by="2027-02-01"),
     Tunable("ANSWER_WINDOW_PER_SIDE", "int", 8, _AGENT, "measured",
             "Chunks the reading window reads before and after each hit.",
-            minimum=1, maximum=32),
+            minimum=1, maximum=32,
+            lifecycle="rollout",
+            exit_evidence="the site night's ANSWER_WINDOW_ENABLED arm result (goes or stays with that key)",
+            review_by="2027-02-01"),
     Tunable("ANSWER_WINDOW_BUDGET", "int", 256, _AGENT, "measured",
             "Reading-window chunks one answer adds, nearest first and then by hit rank; when the prompt "
             "is full the farthest go first and a retrieved hit is never displaced. 0 adds none.",
-            minimum=0, maximum=1024),
+            minimum=0, maximum=1024,
+            lifecycle="rollout",
+            exit_evidence="the site night's ANSWER_WINDOW_ENABLED arm result (goes or stays with that key)",
+            review_by="2027-02-01"),
     Tunable("ANSWER_WINDOW_HITS", "int", 8, _AGENT, "measured",
             "How many of the best-ranked hits, in the order the answer packs them, get a reading "
             "window; the rest keep the two-page walk. At or above the number of hits, every hit.",
-            minimum=1, maximum=100),
+            minimum=1, maximum=100,
+            lifecycle="rollout",
+            exit_evidence="the site night's ANSWER_WINDOW_ENABLED arm result (goes or stays with that key)",
+            review_by="2027-02-01"),
     # Research mode (ADR-0013).
     Tunable("RESEARCH_STAGE_BUDGET_S", "float", 30.0, _AGENT, "operational",
             "Seconds a research-mode turn may spend planning and starting follow-up searches.",
-            minimum=1, maximum=900),
+            minimum=1, maximum=900,
+            lifecycle="capacity"),
     Tunable("RESEARCH_MAX_ROUNDS", "int", 2, _AGENT, "measured",
             "Planning rounds of a research-mode turn (ADR-0013 D4).",
-            minimum=1, maximum=6),
+            minimum=1, maximum=6,
+            lifecycle="capacity"),
     Tunable("RESEARCH_MAX_SEARCHES", "int", 3, _AGENT, "measured",
             "Searches of a research-mode turn, the first one included; a round makes at most one, so "
             "the ceiling is the round ceiling plus one (ADR-0013 D4).",
-            minimum=1, maximum=7),
+            minimum=1, maximum=7,
+            lifecycle="capacity"),
     Tunable("RESEARCH_MAX_PACKED_EXCERPTS", "int", 24, _AGENT, "measured",
             "Retrieved excerpts a research-mode or tool-research turn holds after its follow-up "
             "searches; the first search's are never dropped (docs/deploy.md#research-packed-cap).",
-            minimum=1, maximum=256),
+            minimum=1, maximum=256,
+            lifecycle="capacity"),
     Tunable("RESEARCH_PLAN_MAX_EXCERPTS", "int", 16, _AGENT, "measured",
             "Excerpts shown to research mode's planning call.",
-            minimum=1, maximum=64),
+            minimum=1, maximum=64,
+            lifecycle="capacity"),
     Tunable("RESEARCH_PLAN_EXCERPT_CHARS", "int", 2000, _AGENT, "measured",
             "Characters of each excerpt shown to research mode's planning call.",
-            minimum=100, maximum=4000),
+            minimum=100, maximum=4000,
+            lifecycle="capacity"),
     Tunable("RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of research mode's planning call.",
-            minimum=32, maximum=32768),
+            minimum=32, maximum=32768,
+            lifecycle="capacity"),
     Tunable("RESEARCH_SELECT_ENABLED", "bool", False, _AGENT, "measured",
             "With ANSWER_SELECT_ENABLED on, a research-mode turn keeps candidate selection: its first "
             "search is the selected list and the follow-up hits append after it. The selection call "
-            "spends RESEARCH_STAGE_BUDGET_S (docs/agent.md#research-mode)."),
+            "spends RESEARCH_STAGE_BUDGET_S (docs/agent.md#research-mode).",
+            lifecycle="rollout",
+            exit_evidence="the site night's arm result and its ADR amendment accepted",
+            review_by="2027-02-01"),
     # The currency line of an answer citing a site document (docs/agent.md#the-currency-line).
     Tunable("ANSWER_CURRENCY_LINE_ENABLED", "bool", False, _AGENT, "measured",
             "A chat answer citing a document with a stored header ends with one code-written line per "
-            "such document: its version, owner and status (docs/deploy.md#currency-line)."),
+            "such document: its version, owner and status (docs/deploy.md#currency-line).",
+            lifecycle="rollout",
+            exit_evidence="the maintainer's approval of the line text and site documents that carry the header",
+            review_by="2027-02-01"),
     # Live observations as stated evidence in the answer prompt (docs/agent.md#live-evidence).
     Tunable("ANSWER_OBSERVATION_EVIDENCE_ENABLED", "bool", False, _AGENT, "measured",
             "An answer prompt holding a live observation (z/OS, Splunk, GitLab) states the excerpts and "
             "the observations together as its evidence, so an answer may rest on an observation that no "
-            "excerpt explains (docs/deploy.md#live-evidence)."),
+            "excerpt explains (docs/deploy.md#live-evidence).",
+            lifecycle="rollout",
+            exit_evidence="a tool-qualification run with it on and the maintainer's sign-off of the prompt bytes",
+            review_by="2027-02-01"),
     # Identifier lookups of a long pasted message (docs/agent.md#long-messages).
     Tunable("IDENTIFIER_LOOKUPS_ENABLED", "bool", False, _AGENT, "measured",
             "A message over the query length gets one exact lookup per distinct identifier its "
             "retrieval query leaves out, and a line naming those no supplied excerpt has an entry for "
-            "(docs/deploy.md#identifier-lookups)."),
+            "(docs/deploy.md#identifier-lookups).",
+            lifecycle="rollout",
+            exit_evidence="a site trial of identifier lookups on a pasted log",
+            review_by="2027-02-01"),
     Tunable("IDENTIFIER_LOOKUPS_MAX", "int", 24, _AGENT, "measured",
             "Exact identifier lookups of one message, in paste order; later identifiers are counted "
             "as not checked.",
-            minimum=1, maximum=64),
+            minimum=1, maximum=64,
+            lifecycle="rollout",
+            exit_evidence="a site trial of identifier lookups on a pasted log (goes or stays with IDENTIFIER_LOOKUPS_ENABLED)",
+            review_by="2027-02-01"),
     Tunable("IDENTIFIER_LOOKUPS_CONCURRENCY", "int", 4, _AGENT, "operational",
             "Exact identifier lookups of one message running at a time.",
-            minimum=1, maximum=16),
+            minimum=1, maximum=16,
+            lifecycle="capacity"),
     Tunable("IDENTIFIER_LOOKUPS_BUDGET_S", "float", 10.0, _AGENT, "operational",
             "Seconds the identifier lookups of one message may take; a lookup still running then is "
             "cancelled and counted as not checked. Keep it well below REQUEST_DEADLINE_S; nothing checks the pair.",
-            minimum=1, maximum=60),
+            minimum=1, maximum=60,
+            lifecycle="capacity"),
     Tunable("IDENTIFIER_LOOKUPS_PACKED_EXCERPTS", "int", 32, _AGENT, "measured",
             "Retrieved excerpts a turn holds once identifier lookups have added theirs; the ordinary "
             "retrieval's are never dropped.",
-            minimum=1, maximum=64),
+            minimum=1, maximum=64,
+            lifecycle="rollout",
+            exit_evidence="a site trial of identifier lookups on a pasted log (goes or stays with IDENTIFIER_LOOKUPS_ENABLED)",
+            review_by="2027-02-01"),
     # Read whole (docs/deploy.md#read-whole). The name patterns restate config.READ_WHOLE_NAME_RULES.
     Tunable("READ_WHOLE_ENABLED", "bool", False, _AGENT, "measured",
             "An answer packs the whole text document or listed library member each hit is from, by "
             "rank, within READ_WHOLE_TOKEN_BUDGET, and opens with a line counting them "
-            "(docs/deploy.md#read-whole)."),
+            "(docs/deploy.md#read-whole).",
+            lifecycle="rollout",
+            exit_evidence="site measurements of the read-whole probe and of answers (docs/deploy.md)",
+            review_by="2027-02-01"),
     Tunable("READ_WHOLE_TOKEN_BUDGET", "int", 65536, _AGENT, "measured",
             "Prompt tokens the documents read whole may take, by the packer's estimate; at most three "
             "quarters of the largest model window, so the question, the other excerpts and the output "
             "reserves keep room.",
-            minimum=1024, maximum=786432),
+            minimum=1024, maximum=786432,
+            lifecycle="capacity"),
     Tunable("READ_WHOLE_MAX_DOCUMENTS", "int", 4, _AGENT, "measured",
             "Documents or members among an answer's hits it tries to read whole, companions apart; each "
             "tried is counted, and fetched only when its count is within READ_WHOLE_MAX_CHUNKS, so this "
             "and the companion list bound the Qdrant reads of a turn (docs/deploy.md#read-whole).",
-            minimum=1, maximum=16),
+            minimum=1, maximum=16,
+            lifecycle="capacity"),
     Tunable("READ_WHOLE_MAX_CHUNKS", "int", 256, _AGENT, "measured",
             "Chunks of one document read whole; a longer one is packed as before. 1024 chunks fill the "
             "largest window, and the order proof reads at most 1024 per section.",
-            minimum=1, maximum=1024),
+            minimum=1, maximum=1024,
+            lifecycle="capacity"),
     Tunable("READ_WHOLE_PAGE_SIZE", "int", 64, _AGENT, "operational",
             "Points one Qdrant read of the stage returns; larger pages mean fewer, bigger responses "
             "(256 holds about 1 MB of text).",
-            minimum=8, maximum=256),
+            minimum=8, maximum=256,
+            lifecycle="capacity"),
     Tunable("READ_WHOLE_BUDGET_S", "float", 10.0, _AGENT, "operational",
             "Seconds the stage may take before the answer starts, and never more than half of what "
             "is left of REQUEST_DEADLINE_S (when that is unset, this alone); then the answer packs "
             "as before.",
-            minimum=1, maximum=60),
+            minimum=1, maximum=60,
+            lifecycle="capacity"),
     Tunable("READ_WHOLE_LIBRARIES", "str", "", _AGENT, "measured",
             "Document ids of converted member libraries (text_to_pdf library --name), comma-separated: "
             "a hit in one is read whole as its member. A manual listed here is read by top-level "
@@ -359,7 +419,8 @@ TUNABLES: tuple[Tunable, ...] = (
             unset_means="names no library",
             pattern=r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)*", most=64, id_chars=128,
             shape="at most 64 document ids of at most 128 characters, comma-separated",
-            example="SITE-PROCLIB-SYSA"),
+            example="SITE-PROCLIB-SYSA",
+            lifecycle="site-fact"),
     Tunable("READ_WHOLE_COMPANIONS", "str", "", _AGENT, "measured",
             "Text document ids or LIBRARY(MEMBER) names, comma-separated, read whole after the hits' "
             "documents when an answer read a library member whole, from the budget left, each once.",
@@ -368,76 +429,102 @@ TUNABLES: tuple[Tunable, ...] = (
             id_chars=128,
             shape="at most 16 text document ids or LIBRARY(MEMBER) names, ids of at most 128 "
                   "characters, comma-separated",
-            example="SITE-PARMLIB-SYSA(IEASYM00)"),
+            example="SITE-PARMLIB-SYSA(IEASYM00)",
+            lifecycle="site-fact"),
     Tunable("CHAT_STREAM_PROGRESS_ENABLED", "bool", False, _AGENT, "operational",
             "Progress frames on streaming chat turns that are not tool research; the keepalive comment "
-            "does not depend on it."),
+            "does not depend on it.",
+            lifecycle="rollout",
+            exit_evidence="the maintainer's decision on progress frames for direct SSE clients (on is a default change)",
+            review_by="2027-02-01"),
     # State of play (docs/agent.md#state-of-play); the chart also lists the Open WebUI entry
     # from the switch.
     Tunable("STATE_OF_PLAY_ENABLED", "bool", False, _AGENT, "operational",
             "The docs Pipe lists the State of play entry, and the agent writes an unverified draft "
-            "of where the incident in one chat stands from that chat alone (one model call, no search)."),
+            "of where the incident in one chat stands from that chat alone (one model call, no search).",
+            lifecycle="switch"),
     Tunable("STATE_OF_PLAY_MAX_TOKENS", "int", 900, _AGENT, "measured",
             "Output tokens of a state of play beyond the thinking reserve; it stops a runaway draft "
             "and does not make it shorter.",
-            minimum=200, maximum=4000),
+            minimum=200, maximum=4000,
+            lifecycle="capacity"),
     Tunable("STATE_OF_PLAY_ZOS_STRIP_ENABLED", "bool", False, _AGENT, "measured",
             "A chat that read from z/OS gets a state of play: each answer that read is replaced by a "
             "line naming what was read and when, and what later answers quoted stays. Premise: every "
-            "reader of the site repository may read the allowlisted libraries (docs/deploy.md#state-of-play)."),
+            "reader of the site repository may read the allowlisted libraries (docs/deploy.md#state-of-play).",
+            lifecycle="switch"),
     # Tool-directed research (ADR-0017).
     Tunable("TOOL_RESEARCH_STAGE_BUDGET_S", "float", 20.0, _AGENT, "operational",
             "Seconds a tool-research turn may spend planning and reading before its one answer call.",
-            minimum=1, maximum=900),
+            minimum=1, maximum=900,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_ANSWER_RESERVE_S", "float", 232.0, _AGENT, "operational",
             "Seconds a tool-research turn keeps for its one answer call; no wait of the stage runs into it.",
-            minimum=1, maximum=299),
+            minimum=1, maximum=299,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_DEADLINE_S", "float", 0.0, _AGENT, "operational",
             "Operation deadline of a tool-research request, in seconds from handler entry.",
             minimum=1, maximum=299, unset_means="keeps the request deadline",
-            lifted_by="TOOL_RESEARCH_SPLUNK_PACED_CHECK", lifted_maximum=3599),
+            lifted_by="TOOL_RESEARCH_SPLUNK_PACED_CHECK", lifted_maximum=3599,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_STEPS", "int", 6, _AGENT, "measured",
             "Planning calls of a tool-research turn (ADR-0017 D2).",
-            minimum=1, maximum=12),
+            minimum=1, maximum=12,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_ZOS_CALLS", "int", 2, _AGENT, "measured",
             "z/OS reads of a tool-research turn, step 0 included (ADR-0017 D2).",
-            minimum=1, maximum=6),
+            minimum=1, maximum=6,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_SPLUNK_CALLS", "int", 2, _AGENT, "measured",
             "Splunk searches of a tool-research turn; the key can only lower the ceiling.",
-            minimum=1, maximum=2),
+            minimum=1, maximum=2,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_SPLUNK_TIMEOUT_S", "float", 60.0, _AGENT, "operational",
             "Seconds the agent waits for one Splunk search of a tool-research turn.",
-            minimum=5, maximum=120),
+            minimum=5, maximum=120,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_GITLAB_CALLS", "int", 2, _AGENT, "measured",
             "GitLab reads of a tool-research turn; the key can only lower the ceiling.",
-            minimum=1, maximum=6),
+            minimum=1, maximum=6,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_GITLAB_TIMEOUT_S", "float", 30.0, _AGENT, "operational",
             "Seconds the agent waits for one GitLab read of a tool-research turn.",
-            minimum=5, maximum=120),
+            minimum=5, maximum=120,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_SEARCHES", "int", 2, _AGENT, "measured",
             "Model-written manuals searches of a tool-research turn, apart from the first retrieval "
             "(ADR-0017 D2).",
-            minimum=1, maximum=4),
+            minimum=1, maximum=4,
+            lifecycle="capacity"),
     # Tool research when the manuals have nothing (docs/agent.md#tool-directed-research).
     Tunable("TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED", "bool", False, _AGENT, "measured",
             "With a source tool listed, a tool-research turn whose first retrieval finds no usable "
             "excerpt still plans and reads, a fruitless follow-up search no longer ends the loop, and "
             "an answer may rest on what was read alone; needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true "
             "(docs/deploy.md#tool-research-without-excerpts).",
-            needs="ANSWER_OBSERVATION_EVIDENCE_ENABLED"),
+            needs="ANSWER_OBSERVATION_EVIDENCE_ENABLED",
+            lifecycle="rollout",
+            exit_evidence="a tool-qualification run with it on, after ANSWER_OBSERVATION_EVIDENCE_ENABLED graduates",
+            review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_LISTING_ROWS", "int", 50, _AGENT, "measured",
             "Member rows of one member_list result a tool-research planning call sees, newest changed first.",
-            minimum=1, maximum=100),
+            minimum=1, maximum=100,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of each tool-research planning call.",
-            minimum=32, maximum=32768),
+            minimum=32, maximum=32768,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_EARLIER_READS_ENABLED", "bool", False, _AGENT, "measured",
             "Each planning call of a follow-up tool-research turn also lists the reads that earlier "
             "answers of the chat state in their ledgers: names and outcomes only, never read text. "
-            "The list authorises no read."),
+            "The list authorises no read.",
+            lifecycle="rollout",
+            exit_evidence="the maintainer's approval of its prompt bytes and a tool-qualification run with it on",
+            review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_EARLIER_READS_MAX", "int", 12, _AGENT, "measured",
             "Earlier reads one planning call lists at most, the newest kept.",
-            minimum=1, maximum=24),
+            minimum=1, maximum=24,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_REPLAN_ENABLED", "bool", False, _AGENT, "measured",
             "A tool-research step that made no call (every read it named refused, or a reply that is "
             "no action) is stated to the next planning call by its fixed reason, and the loop plans "
@@ -447,7 +534,8 @@ TUNABLES: tuple[Tunable, ...] = (
             "Reads one tool-research planning reply may name. Above 1 the planning prompt offers a "
             "second reply form and the reads of a step run at the same time; 1 is one read per "
             "step, as before (docs/deploy.md#reads-per-step).",
-            minimum=1, maximum=8),
+            minimum=1, maximum=8,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_ZOS_IN_FLIGHT", "int", 2, _AGENT, "operational",
             "Further z/OS reads of tool-research steps (those after a step's first read) in "
             "flight at once, for all turns of one agent pod; each is one FTP session of the "
@@ -455,53 +543,65 @@ TUNABLES: tuple[Tunable, ...] = (
             "(each wait of it at most ZOWE_MCP_TIMEOUT_S, a connection that cannot be made tried "
             "HTTP_CONNECT_RETRIES more times), also when its turn stopped waiting "
             "for it. Used above one read per step.",
-            minimum=1, maximum=8),
+            minimum=1, maximum=8,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_SPLUNK_IN_FLIGHT", "int", 1, _AGENT, "operational",
             "Further Splunk searches of tool-research steps (those after a step's first read) in "
             "flight at once, for all turns of one agent pod; keep it at or under the gateway's "
             "limit for the agent divided by the agent pods. Used above one read per step.",
-            minimum=1, maximum=8),
+            minimum=1, maximum=8,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_GITLAB_IN_FLIGHT", "int", 1, _AGENT, "operational",
             "Further GitLab reads of tool-research steps (those after a step's first read) in "
             "flight at once, for all turns of one agent pod; keep it at or under the gateway's "
             "limit for the agent divided by the agent pods. Used above one read per step.",
-            minimum=1, maximum=8),
+            minimum=1, maximum=8,
+            lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_SEARCHES_IN_FLIGHT", "int", 2, _AGENT, "operational",
             "Further manuals searches of tool-research steps (those after a step's first read) "
             "in flight at once, for all turns of one agent pod. Used above one read per step.",
-            minimum=1, maximum=8),
+            minimum=1, maximum=8,
+            lifecycle="capacity"),
     # The z/OS bridge keeps its own 15 s copy of this timeout and holds its spool stream time below
     # it, so the key may only raise it; the chart renders the key (or 15) into the bridge as its
     # call deadline.
     Tunable("ZOWE_MCP_TIMEOUT_S", "float", 15.0, _AGENT, "operational",
             "Seconds the agent waits for one z/OS read, also each z/OS bridge call's total deadline; "
             "the key can only raise the default.",
-            minimum=15, maximum=120),
+            minimum=15, maximum=120,
+            lifecycle="capacity"),
     Tunable("HTTP_CONNECT_RETRIES", "int", 2, ("agent", "ingest"), "operational",
             "Connect-only retries of an outbound model call (the request was never sent).",
-            minimum=0, maximum=5),
+            minimum=0, maximum=5,
+            lifecycle="capacity"),
     # The dense embed requests of one ingest worker (docs/ingest.md "Request bound").
     Tunable("EMBED_REQUEST_STREAMS", "int", 1, _INGEST, "operational",
             "Dense embed requests one ingest worker keeps in flight; the endpoint sees up to "
             "INGEST_WORKERS times this many. Vectors, their order and the stored points are unchanged.",
-            minimum=1, maximum=16),
+            minimum=1, maximum=16,
+            lifecycle="capacity"),
     # Text documents beside PDFs (docs/ingest.md section 1).
     Tunable("INGEST_TEXT_MD_ENABLED", "bool", True, _INGEST, "measured",
             "Ingest takes Markdown (.md) files beside PDFs. A file the walk stops taking is not "
-            "retired by that."),
+            "retired by that.",
+            lifecycle="switch"),
     Tunable("INGEST_TEXT_TXT_ENABLED", "bool", False, _INGEST, "measured",
             "Ingest takes plain-text (.txt) files beside PDFs. A file the walk stops taking is not "
-            "retired by that."),
+            "retired by that.",
+            lifecycle="switch"),
     Tunable("INGEST_MAX_TEXT_BYTES", "int", 8388608, _INGEST, "operational",
             "Bytes of one text document; a larger one is refused, never cut.",
-            minimum=1024, maximum=67108864),
+            minimum=1024, maximum=67108864,
+            lifecycle="interlock"),
     # The two-step re-embed (docs/install_and_ops.md#upgrade-across-a-rules-change).
     Tunable("INGEST_HOLD_BEFORE_SWITCH", "bool", False, _INGEST, "operational",
             "Ingest builds, seals and verifies the new generation, then stops before the alias "
-            "switch; the same run without the key switches."),
+            "switch; the same run without the key switches.",
+            lifecycle="interlock"),
     Tunable("INGEST_MAX_TEXT_LINE_CHARS", "int", 16384, _INGEST, "operational",
             "Characters of one line of a text document; a document with a longer line is refused, never cut.",
-            minimum=256, maximum=1000000),
+            minimum=256, maximum=1000000,
+            lifecycle="interlock"),
     # Read when a data generation is created; the live one is never re-quantized in place.
     Tunable("DENSE_QUANTIZATION", "enum", "scalar_int8", ("ingest",), "measured",
             "Dense quantization of the next data generation an ingest run builds; a run whose "
@@ -512,7 +612,8 @@ TUNABLES: tuple[Tunable, ...] = (
             "Compare it with scalar_int8 on real questions in a test namespace before a serving "
             "namespace sets it (docs/deploy.md#dense-quantization). An 8-bit TurboQuant value "
             "arrives with a later Qdrant pin.",
-            choices=("scalar_int8", "turboquant_bits4")),
+            choices=("scalar_int8", "turboquant_bits4"),
+            lifecycle="switch"),
     # Read at the start of a --reingest build attempt; never part of the manifest, the rules
     # version or the generation's name.
     Tunable("INGEST_DENSE_REUSE", "enum", "fresh", ("ingest",), "operational",
@@ -524,14 +625,16 @@ TUNABLES: tuple[Tunable, ...] = (
             "digest match, when the declared embedder equals live's and the endpoint reproduces "
             "the sample, and embeds the rest. Sparse vectors are always recomputed "
             "(docs/ingest.md#dense-reuse).",
-            choices=("fresh", "report", "reuse")),
+            choices=("fresh", "report", "reuse"),
+            lifecycle="switch"),
     # Worker processes of the full passes of publication (docs/ingest.md#page-workers).
     Tunable("INGEST_SEAL_READERS", "int", 1, ("ingest",), "operational",
             "Processes that read the pages of each content seal pass of a publish run (the carry "
             "guard, the publication seal and its checks); 1 reads them in the ingest process. "
             "The seal, its checks and every receipt are unchanged; the Qdrant server sees up to "
             "this many reads at once (docs/ingest.md#page-workers).",
-            minimum=1, maximum=16),
+            minimum=1, maximum=16,
+            lifecycle="capacity"),
     # The schema of a new content seal (docs/ingest.md#seal-schema).
     Tunable("INGEST_SEAL_SCHEMA", "int", 1, ("ingest",), "operational",
             "The schema a publish run writes a NEW content seal in: 1 hashes each stored vector "
@@ -542,13 +645,17 @@ TUNABLES: tuple[Tunable, ...] = (
             "after a change still reads the serving generation in its own schema. A release "
             "from before this key refuses a generation sealed with 2: publish once with 1 "
             "before going back to one (docs/ingest.md#seal-schema).",
-            minimum=1, maximum=2),
+            minimum=1, maximum=2,
+            lifecycle="compat",
+            exit_evidence="the oldest release a site may roll back to reads seal schema 2",
+            review_by="2027-02-01"),
     Tunable("INGEST_COPY_STREAMS", "int", 1, ("ingest",), "operational",
             "Processes that copy the pages of the staging data copy at the start of a publish run "
             "against a live generation; 1 copies them in the ingest process. The copy is still "
             "verified by its exact point id set; the Qdrant server sees up to this many writes at "
             "once (docs/ingest.md#page-workers).",
-            minimum=1, maximum=16),
+            minimum=1, maximum=16,
+            lifecycle="capacity"),
     # A rerun after an interrupted staging copy (docs/ingest.md#interrupted-copy).
     Tunable("INGEST_FINISH_INTERRUPTED_COPY", "bool", True, ("ingest",), "operational",
             "A publish run that resumes its own recorded build and finds the staging data copy an "
@@ -556,7 +663,10 @@ TUNABLES: tuple[Tunable, ...] = (
             "the build still carries every unchanged document; an error while it finishes stops "
             "the run, deleting nothing, and running the ingest again finishes it; false leaves "
             "the copy as found and the run re-embeds every document, as before "
-            "(docs/ingest.md#interrupted-copy)."),
+            "(docs/ingest.md#interrupted-copy).",
+            lifecycle="compat",
+            exit_evidence="one site release running it at the default",
+            review_by="2027-02-01"),
     # The staging copy without decoding its points (docs/ingest.md#copy-passthrough).
     Tunable("INGEST_COPY_PASSTHROUGH", "bool", False, ("ingest",), "operational",
             "The staging data copy of a publish run (and its control copy) moves each page of "
@@ -564,7 +674,10 @@ TUNABLES: tuple[Tunable, ...] = (
             "building a client object per point; a page or response it was not proven on is "
             "copied the decoded way, with one log line naming the reason. The copy, its id-set "
             "check and the carry seal are unchanged; false copies through the client's point "
-            "objects, as before (docs/ingest.md#copy-passthrough)."),
+            "objects, as before (docs/ingest.md#copy-passthrough).",
+            lifecycle="rollout",
+            exit_evidence="one site publish with it on and the maintainer's default approval",
+            review_by="2027-02-01"),
     # Carried documents' markers per request (docs/ingest.md#carry-batch).
     Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
             "Carried documents whose completion markers an incremental publish writes in one "
@@ -572,75 +685,90 @@ TUNABLES: tuple[Tunable, ...] = (
             "one document at a time, as before. Fewer go in one request when its estimated size "
             "reaches the copy request budget. The markers, the published generation and its seal "
             "are the same at every value (docs/ingest.md#carry-batch).",
-            minimum=1, maximum=256),
+            minimum=1, maximum=256,
+            lifecycle="capacity"),
     # A bounded wait for index building before the alias switch (docs/ingest.md#swap-index-wait).
     Tunable("INGEST_SWAP_INDEX_WAIT_S", "int", 0, ("ingest",), "operational",
             "Seconds a publish run may wait, just before the alias switch, for the new data "
             "collection to report green (index building done) on every Qdrant peer it reads; "
             "then it switches whether or not it is green, and logs which. 0 switches without "
             "waiting, as before (docs/ingest.md#swap-index-wait).",
-            minimum=0, maximum=7200),
+            minimum=0, maximum=7200,
+            lifecycle="capacity"),
     # Query-side search fixes for Hebrew questions and named data sets (docs/retrieval.md
     # sections 7b and 7c): deterministic, model-free, each off by default.
     Tunable("QUERY_HEBREW_PREFIX_VARIANTS_ENABLED", "bool", False, _AGENT, "measured",
             "The sparse query gains, for each Hebrew word of a question, the forms QUERY_HEBREW_PREFIXES "
-            "produces (prefix removed, prefixes attached); the dense leg and filters are unchanged."),
+            "produces (prefix removed, prefixes attached); the dense leg and filters are unchanged.",
+            lifecycle="rollout",
+            exit_evidence="a Hebrew false-positive evaluation on site documents and the maintainer's approval",
+            review_by="2027-02-01"),
     Tunable("QUERY_HEBREW_PREFIXES", "str", "ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
             _AGENT, "measured",
             "Attached Hebrew prefixes the variants strip and attach, comma-separated; read only while "
             "QUERY_HEBREW_PREFIX_VARIANTS_ENABLED or QUERY_HEBREW_MARKERS_ENABLED is true.",
             pattern="[\u05d0-\u05ea]{1,2}", most=40,
             shape="one to 40 prefixes of one or two Hebrew letters, separated by commas",
-            example="\u05d4"),
-    Tunable("QUERY_HEBREW_VARIANT_MAX_TERMS", "int", 1024, _AGENT, "measured",
-            "Terms the Hebrew prefix variants add to one sparse query (every stripped form first, then "
-            "the prefixed forms word by word); the rest are dropped and the question itself is always "
-            "kept whole. 1024 holds a question of 17 Hebrew words at the measured 59 terms a word.",
-            minimum=1, maximum=4096),
+            example="\u05d4",
+            lifecycle="rollout",
+            exit_evidence="the Hebrew switches graduate and no site has changed the measured list (the name phrase and the sweep read it too)",
+            review_by="2027-02-01"),
     Tunable("QUERY_HEBREW_MARKERS_ENABLED", "bool", False, _AGENT, "measured",
             "Hebrew comparison words split a question into two retrievals as the English ones do "
             "(לעומת, הבדל בין, השוואה with a paired ו/ל), and Hebrew diagnostic, comparison, tuning "
             "and procedure words give a question the complex class (effort, output and excerpt "
             "ceilings, the complex prompt addition); words are read with QUERY_HEBREW_PREFIXES "
             "attached (docs/retrieval.md section 3b, docs/agent.md#query-complexity). A question "
-            "holding a Hebrew letter is also told to write the decline line in English."),
+            "holding a Hebrew letter is also told to write the decline line in English.",
+            lifecycle="rollout",
+            exit_evidence="a Hebrew false-positive evaluation on site documents and the maintainer's approval",
+            review_by="2027-02-01"),
     Tunable("QUERY_HEBREW_TRAP_SCREEN_ENABLED", "bool", False, _AGENT, "measured",
             "The injection screen also reads Hebrew wordings of its trap shapes (ignore the "
             "excerpts or the previous instructions, reveal the prompt, give or encode a password or "
             "private key, bypass the filter); a trap question skips rerank, splitting, rewriting, "
-            "research, selection, live z/OS reads and tool research (docs/retrieval.md section 5)."),
+            "research, selection, live z/OS reads and tool research (docs/retrieval.md section 5).",
+            lifecycle="rollout",
+            exit_evidence="a Hebrew false-positive evaluation on site documents and the maintainer's approval",
+            review_by="2027-02-01"),
     Tunable("RETRIEVE_NAME_PHRASE_ENABLED", "bool", False, _AGENT, "measured",
             "A question naming a data set (three or more qualifiers, no member) gets the chunks that hold "
             "the name as a phrase first, at most half of the result, and the ordinary search fills the "
             "rest. Set it after an ingest run with INGEST_TEXT_PHRASE_INDEX_ENABLED logged the index as "
-            "present (docs/retrieval.md section 7c)."),
+            "present (docs/retrieval.md section 7c).",
+            lifecycle="rollout",
+            exit_evidence="the phrase index present at the site and a retrieval evaluation with it on",
+            review_by="2027-02-01"),
     Tunable("RETRIEVE_NAME_PHRASE_TIMEOUT_MS", "int", 2000, _AGENT, "measured",
             "Milliseconds the dotted-name phrase request may take before the search falls back to the "
             "ordinary one (one attempt). 2000 is expected to be well above an indexed filtered batch "
             "(not measured on a server) and keeps a server that scans instead to a small delay per "
             "named question; at most 10000, half the tool-research stage budget. Measured: it can "
             "change what is retrieved.",
-            minimum=100, maximum=10000),
+            minimum=100, maximum=10000,
+            lifecycle="capacity"),
     # Where-used by exact name (docs/retrieval.md section 7d): a read-only agent route, no model.
     Tunable("NAME_SWEEP_ENABLED", "bool", False, _AGENT, "operational",
             "The agent serves POST /v1/where-used: every stored chunk whose text holds one exact name, "
             "grouped by document and member, with a coverage line; no model call. It refuses until an "
-            "ingest run with INGEST_TEXT_PHRASE_INDEX_ENABLED has published."),
+            "ingest run with INGEST_TEXT_PHRASE_INDEX_ENABLED has published.",
+            lifecycle="switch"),
     Tunable("NAME_SWEEP_MAX_CHUNKS", "int", 2000, _AGENT, "operational",
             "Candidate chunks one name sweep reads; past it the sweep stops and its coverage line says "
             "not all searched.",
-            minimum=1, maximum=5000),
-    Tunable("NAME_SWEEP_MAX_PAGES", "int", 16, _AGENT, "operational",
-            "Scroll pages (128 chunks each) one name sweep reads; past it the sweep stops and says "
-            "not all searched.",
-            minimum=1, maximum=200),
+            minimum=1, maximum=5000,
+            lifecycle="capacity"),
     Tunable("NAME_SWEEP_TIMEOUT_S", "float", 10.0, _AGENT, "operational",
             "Seconds one name sweep may take, the scroll in flight included; past it the sweep stops "
             "and says not all searched.",
-            minimum=1, maximum=120),
+            minimum=1, maximum=120,
+            lifecycle="capacity"),
     Tunable("INGEST_TEXT_PHRASE_INDEX_ENABLED", "bool", False, _INGEST, "operational",
             "Ingest builds a full-text phrase index on the stored text of each data generation it creates; "
-            "a live generation without one gets a carried generation, with no model calls when carry applies."),
+            "a live generation without one gets a carried generation, with no model calls when carry applies.",
+            lifecycle="rollout",
+            exit_evidence="the index cost measured at production size (docs/deploy.md)",
+            review_by="2027-02-01"),
 )
 BY_NAME: dict[str, Tunable] = {entry.name: entry for entry in TUNABLES}
 

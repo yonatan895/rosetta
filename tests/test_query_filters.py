@@ -1038,7 +1038,7 @@ async def test_async_search_embeds_dense_and_sparse_concurrently_in_batch():
     from rosetta.retrieve.query import async_search
 
     comp_query = "Compare documented JES2 versus JES3 spool concepts for the job."
-    settings = _settings(comparative_split_enabled=True)
+    settings = _settings()
     base_embedder = HashEmbedder()
     barrier = threading.Barrier(2, timeout=2.0)
     seen_dense: list[list[str]] = []
@@ -1095,7 +1095,7 @@ async def test_async_search_prefetches_split_legs_concurrently_preserving_order(
     from rosetta.retrieve.query import async_search
 
     query = "Compare documented JES2 versus JES3 spool concepts for the job."
-    settings = _settings(comparative_split_enabled=True)
+    settings = _settings()
 
     def _doc_point(pid: str, doc_id: str, score: float) -> models.ScoredPoint:
         p = _point(pid, score)
@@ -1204,7 +1204,6 @@ async def test_async_search_batch_dense_preserves_embed_max_input_chars_refusal(
         embed_model="test-embed",
         embed_max_input_chars=79,
         dense_query_prefix="Q: ",
-        comparative_split_enabled=True,
         _env_file=None,
     )
     embedder = VllmEmbedder(settings, client=RecordingHttp())
