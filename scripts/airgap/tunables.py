@@ -697,8 +697,10 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("INGEST_UNCOMPRESSED_READS", "bool", False, ("ingest",), "operational",
             "The ingest process's Qdrant clients (its own and its copy and seal workers') ask "
             "the server for uncompressed answers, as the agent's client does, so neither side "
-            "spends CPU on compression; the vector reads of the copy and the seal passes then "
-            "move about 2.3 times the bytes over the network. Content read is the same; false "
+            "compresses them (intended: less CPU, not yet measured on a run); the vector reads of "
+            "the copy and the seal passes then move about 2.3 times the bytes over the network, "
+            "which on a slow or metered path can make a publish slower; time a publish with it off "
+            "and on before keeping it on. Content read is the same; false "
             "keeps the client's default compressed answers (docs/ingest.md#uncompressed-reads).",
             lifecycle="rollout",
             exit_evidence="one site ingest run with it on, timed against the default",

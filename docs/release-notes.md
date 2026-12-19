@@ -1783,16 +1783,17 @@ Nothing is removed from the extension surface.
 
 `INGEST_DIRECT_WRITES`, a new operational site tunable of the ingest Job, off by default.
 Before every write, the Qdrant client library searches each point for documents to embed
-locally, walking every value of every vector; ingest never writes such documents, and on
-4096-dimension points that search costs about three times the CPU of the write itself. With the
+locally, walking every value of every vector; ingest never writes such documents, and an early
+lab profile on synthetic 4096-dimension points suggested that search costs about three times the
+client CPU of the write itself. With the
 key on, every point write of an ingest run (new documents, the decoded staging copy, completion
 markers, receipt, manifest, catalog) goes one layer down in the same client: the same request,
 acknowledgement and errors, without the search. A client it cannot do this through (local
 mode, gRPC, or a later client release whose internals moved) writes as before after one
-`{"action": "direct_writes", "result": "client_upsert", "reason": ...}` line. The saving is the Job's CPU (about three quarters of a point write's client CPU on
-4096-dimension points, lab measurement); wall time gains where that thread limits a run, mainly
-the decoded staging copy. Try it
-in a test namespace first ([ingest](ingest.md#direct-writes)); to back it out, remove the line
+`{"action": "direct_writes", "result": "client_upsert", "reason": ...}` line. The intended saving is the Job's CPU (the same profile suggested about three quarters of a point
+write's client CPU), and wall time only where that thread limits a run, mainly the decoded
+staging copy; neither has been measured on a run yet. Time a publish with the key off and with it
+on, in a test namespace first, before keeping it on ([ingest](ingest.md#direct-writes)); to back it out, remove the line
 and re-run `airgap:deploy`. Setting or unsetting it never starts a build.
 
 Nothing is removed from the extension surface.
@@ -1804,9 +1805,11 @@ The ingest Job's Qdrant clients ask for gzip-compressed answers by default; for 
 with vectors of an incremental publish (the staging copy, the carry guard's seal, the
 publication seal) that is compression on Qdrant and decompression in the Job for every point.
 With the key on, the Job's clients send the header the agent's client always
-sends (`Accept-Encoding: identity`): the same content, read with less CPU on both sides, for
-more bytes on the network: about 2.3 times for reads with vectors (55 kB against 24 kB per
-4096-dimension point, lab measurement). Seals and the passthrough copy are unchanged. Decide with the network between the Job and Qdrant in mind
+sends (`Accept-Encoding: identity`): the same content, for more bytes on the network: about 2.3
+times for reads with vectors (55 kB against 24 kB per 4096-dimension point, lab measurement).
+The intended effect is less CPU on both sides; it has not been measured on a run yet. Seals and
+the passthrough copy are unchanged. Time a publish with the key off and with it on before keeping
+it on: on a slow or metered path between the Job and Qdrant it can make a publish slower
 ([deploy](deploy.md#uncompressed-reads)); to back it out, remove the line and re-run
 `airgap:deploy`. Setting or unsetting it never starts a build.
 

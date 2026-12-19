@@ -1349,18 +1349,20 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   against `client.upsert` and the fallback are hermetic cases in `tests/test_qdrant_io.py`;
   a pin bump that changes either request fails there. The `cloud_inference` client flag also
   skips the walk, but it is a client-wide switch named for Qdrant Cloud inference, which this
-  product does not use, so it is not set. **What it saves** is client CPU: on synthetic
-  4096-dimension points with sparse vectors the walk cost about three times the write call's own
-  client CPU (about 0.9-1.1 ms against 0.23 ms per point, lab measurement). A run's wall time
-  gains only where the writing thread is its limit (the decoded staging copy); where Qdrant or the
-  embedder limits it (a full re-embed) the saving shows as CPU, not time, and a publish with the
-  [passthrough](#copy-passthrough) on writes few points through the client. Setting or unsetting
-  it never starts a build.
+  product does not use, so it is not set. **What it is for** is client CPU, and its effect on a
+  run has not been measured yet: an early lab profile on synthetic 4096-dimension points with
+  sparse vectors suggested the walk costs about three times the write call's own client CPU (about
+  0.9-1.1 ms against 0.23 ms per point). The intended effect on a run's wall time is only where
+  the writing thread is its limit (the decoded staging copy); where Qdrant or the embedder limits
+  it (a full re-embed) any saving would show as CPU, not time, and a publish with the
+  [passthrough](#copy-passthrough) on writes few points through the client. Time a publish with
+  the key off and with it on before keeping it on. Setting or unsetting it never starts a build.
 - <a id="uncompressed-reads"></a>Uncompressed reads (site key `INGEST_UNCOMPRESSED_READS`,
   `true`/`false`, default `false`; `config.qdrant_ingest_headers`). Off, the ingest process's
   Qdrant clients send the client library's default `Accept-Encoding`, so Qdrant compresses every
-  answer with gzip and the client decompresses it, CPU on both sides for every point read with
-  its vectors. On, the ingest process's
+  answer with gzip and the client decompresses it, for every point read with its vectors. The
+  intended effect of the key is less CPU on both sides; that effect on a run has not been measured
+  yet. On, the ingest process's
   own client and each [page worker](#page-workers)'s client are built with the agent client's
   header `Accept-Encoding: identity` (`agent/app.py`; `config.QDRANT_UNCOMPRESSED_HEADERS`), the same client
   otherwise (URL, credentials, TLS, timeouts, pool limits). The header goes on every request of
@@ -1377,8 +1379,9 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   synthetic 4096-dimension float vectors with sparse vectors (lab measurement on the pinned
   Qdrant); an incremental publish reads every point with its vectors in the staging copy and in
   each seal pass. Payload-only reads grow too (synthetic
-  payloads about 1.7 kB against 0.3 kB per point) but stay small beside them. Setting or unsetting
-  it never starts a build.
+  payloads about 1.7 kB against 0.3 kB per point) but stay small beside them. Time a publish with
+  the key off and with it on before keeping it on: on a slow or metered path between the Job and
+  Qdrant the extra bytes can make a publish slower. Setting or unsetting it never starts a build.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
   (same dim, dummy vectors, keyword indexes on
