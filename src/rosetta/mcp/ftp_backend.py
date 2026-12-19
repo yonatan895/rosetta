@@ -1,0 +1,871 @@
+"""FTP/FTPS ``ZosBackend`` implementation for the read-only z/OS MCP bridge (ADR-0003, ADR-0012).
+
+All ``ftplib`` wire logic lives in this module: verified ``AUTH TLS`` + ``PROT P`` or
+owner-accepted plain FTP, explicit passive mode (``set_pasv(True)``), ``TYPE A`` text
+transfers (never ``retrbinary``/``TYPE I``), ``SITE NOTRAILINGBLANKS`` and
+``SITE SBSENDEOL=CRLF`` pins, ``SITE FILETYPE=JES`` queries, quoted ``name_forms``
+probing, and ``FtpDirectory``. Credentials never enter error strings, logs or results.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import ftplib
+import re
+import socket
+import ssl
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from types import TracebackType
+from typing import Any, Literal, Self
+
+from opentelemetry import trace
+
+from rosetta.mcp.backend import (
+    EMPTY_LISTING,
+    UNKNOWN_ENTRY,
+    ByteRead,
+    DatasetAttributes,
+    JesUnavailable,
+    JobDetail,
+    JobRecord,
+    LogonFailed,
+    MemberListing,
+    SourceNotFound,
+    SpoolFileInfo,
+    SpoolReadResult,
+    Timeout,
+    TlsError,
+    UpstreamError,
+    ZosBackendError,
+)
+from rosetta.mcp.bridge import (
+    TAIL_LOOKBEHIND_BYTES,
+    FTPConfig,
+    LogonBreaker,
+    _OpenKey,
+    _spool_budget,
+    _SpoolCapture,
+)
+from rosetta.mcp.directory import (
+    DESCRIBE_MAX_LINES,
+    LISTING_MAX_LINES,
+    parse_dataset_entry,
+    parse_member_listing,
+)
+from rosetta.mcp.name_forms import FormRefused, NameForms, NameFormUse
+
+# SITE pins before every text read (one operand per SITE): strip fixed-record trailing
+# blanks, pin CRLF record ends (the spool window cuts on them). Unverified on site: D8.
+TEXT_FORMAT_SITES: tuple[str, ...] = ("NOTRAILINGBLANKS", "SBSENDEOL=CRLF")
+
+# Session setup stages in order (`tls` and `protected` in ftps mode only).
+SESSION_STAGES: tuple[str, ...] = ("connected", "tls", "logon", "protected", "passive")
+
+_RECV_CHUNK = 8192
+_JOB_ID_RE = re.compile(r"^JOB\d{5,7}$")
+_JES_IDENT_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@]{0,7}$")
+_COMPLETION_CODE_RE = re.compile(r"^[A-Z0-9]{1,8}$")
+_LEVEL2_HEADER = ("JOBNAME", "JOBID", "OWNER", "STATUS", "CLASS")
+
+# The server's reply when no member matches the pattern. Read only on the member listing,
+# after the entry showed the library on disk, and only in this exact form; any other 550
+# stays "not found" (absent and not permitted look alike).
+_NO_MEMBERS_REPLY = re.compile(r"550 no members found\.?", re.IGNORECASE)
+
+_ABSENT = object()
+
+
+class _LineCeiling(Exception):
+    pass
+
+
+class _NoMembers(Exception):
+    pass
+
+
+class _StopListing(Exception):
+    pass
+
+
+def _is_530_error(exc: Exception) -> bool:
+    return isinstance(exc, ftplib.error_perm) and str(exc).strip().startswith("530")
+
+
+def translate_ftp_error(exc: Exception) -> ZosBackendError:
+    """Map an ``ftplib`` / socket / TLS exception to a typed ``ZosBackendError`` without
+    leaking upstream replies or credentials."""
+    if isinstance(exc, ZosBackendError):
+        return exc
+    if _is_530_error(exc):
+        return LogonFailed("FTP logon failed")
+    if isinstance(exc, ssl.SSLError):
+        return TlsError("FTPS server verification failed")
+    if isinstance(exc, (socket.timeout, TimeoutError)):
+        return Timeout("FTP operation timed out")
+    if isinstance(exc, ftplib.error_perm) and str(exc).strip().startswith("550"):
+        return SourceNotFound("no such dataset, member, path, job, or spool file")
+    return UpstreamError("FTP request failed")
+
+
+def name_refused(exc: BaseException) -> bool:
+    """A permanent reply that may be about the name: a missing or refused name (550, here
+    ``SourceNotFound``) or any other 5xx outside the 53x family (logon, account and security
+    states: 530, 532, 534, 535, ...). A server that cannot parse a name form answers with such
+    a reply (a 501), as one that has no such name does. A transient reply, a timeout, a socket
+    or TLS failure is never one."""
+    if isinstance(exc, SourceNotFound):
+        return True
+    return isinstance(exc, ftplib.error_perm) and not str(exc).strip().startswith("53")
+
+
+def name_missing(exc: BaseException) -> bool:
+    """A refusal that reads as ``not_found`` (550): the answer ``auto`` gives when every
+    known form was refused and one of them was refused this way."""
+    return isinstance(exc, SourceNotFound) or (
+        isinstance(exc, ftplib.error_perm) and str(exc).strip().startswith("550")
+    )
+
+
+class NameCommand:
+    """The one name-carrying command (a RETR or LIST) of a ``NameForm.send`` attempt. Leaving
+    with a permanent refusal (``name_refused``) of that command itself, before its transfer
+    opened, raises ``FormRefused``, the only reply on which ``auto`` tries another form.
+    Anything else leaves unchanged: a refusal of a command the session sent before it (TYPE,
+    PASV, EPSV, SITE), a final reply after the transfer opened or data arrived, a 53x reply,
+    a transient reply, a socket or TLS failure. To know which command was sent last, the
+    session's own ``sendcmd``, ``transfercmd`` and (ftplib) ``putcmd`` are watched while the
+    block runs and restored after; a test double whose ``retrlines`` is the command itself
+    counts its own failure as the command's."""
+
+    _WATCHED = ("sendcmd", "putcmd", "transfercmd")
+
+    def __init__(self, ftp: Any, command: str) -> None:
+        self._ftp = ftp
+        self._command = command
+        self._last: str | None = None
+        self._opened = False
+        self._saved: dict[str, object] = {}
+
+    def data(self) -> None:
+        """Data of the transfer arrived: a later reply is no refusal of the name."""
+        self._opened = True
+
+    def __enter__(self) -> Self:
+        instance = vars(self._ftp)
+        for name in self._WATCHED:
+            original = getattr(self._ftp, name, None)
+            if original is not None:
+                self._saved[name] = instance.get(name, _ABSENT)
+                instance[name] = self._watch(name, original)
+        return self
+
+    def _watch(self, name: str, original: Callable[..., Any]) -> Callable[..., Any]:
+        def watched(*args: Any, **kwargs: Any) -> Any:
+            if args:
+                self._last = str(args[0])
+            result = original(*args, **kwargs)
+            if name == "transfercmd":
+                self._opened = True
+            return result
+
+        return watched
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        instance = vars(self._ftp)
+        for name, before in self._saved.items():
+            if before is _ABSENT:
+                instance.pop(name, None)
+            else:
+                instance[name] = before
+        if (
+            exc is not None
+            and not self._opened
+            and self._last in (None, self._command)
+            and name_refused(exc)
+        ):
+            raise FormRefused(exc) from None
+
+
+class FtpDirectory:
+    """The FTP directory implementation: one ``LIST`` in the default (MVS) file type per read,
+    on an exact quoted name or on the library with the one pattern this class writes. No CWD,
+    no SITE, no other verb. On the member listing the exact "no members found" reply is an
+    empty listing; any other 550 is ``SourceNotFound``; other replies propagate. Names are
+    written through ``forms`` (a fixed form: one LIST; ``auto``: see name_forms.py). The entry
+    LIST learns a data set form only from a reply that names the exact data set; the member
+    LIST learns a member form only from a listing it can read; "no members found" learns
+    nothing and tries no other."""
+
+    def __init__(self, ftp: Any, *, forms: NameForms, use: NameFormUse | None = None) -> None:
+        self._ftp = ftp
+        self._forms = forms
+        self._use = use
+
+    def list_members(self, library: str, prefix: str | None) -> MemberListing:
+        pattern = f"{prefix}*" if prefix else "*"
+
+        def send(name: str) -> MemberListing:
+            command = f"LIST {name}"
+            with NameCommand(self._ftp, command) as watch:
+                lines, stopped = self._list(
+                    command, LISTING_MAX_LINES, stop=True, members=True, on_line=watch.data
+                )
+            return parse_member_listing(lines, stopped=stopped)
+
+        try:
+            return self._forms.member.send(
+                library,
+                pattern,
+                send,
+                missing=name_missing,
+                use=self._use,
+                proves=lambda listing: listing.form != "unrecognized",
+            )
+        except _NoMembers:
+            return EMPTY_LISTING
+
+    def describe_dataset(self, name: str) -> DatasetAttributes:
+        def send(wire: str) -> DatasetAttributes:
+            command = f"LIST {wire}"
+            with NameCommand(self._ftp, command) as watch:
+                lines, overflow = self._list(
+                    command, DESCRIBE_MAX_LINES, stop=False, on_line=watch.data
+                )
+            return UNKNOWN_ENTRY if overflow else parse_dataset_entry(lines, name)
+
+        return self._forms.dataset.send(
+            name,
+            None,
+            send,
+            missing=name_missing,
+            use=self._use,
+            proves=lambda entry: entry.location != "unknown",
+        )
+
+    def _list(
+        self,
+        command: str,
+        cap: int,
+        *,
+        stop: bool,
+        members: bool = False,
+        on_line: Callable[[], None] | None = None,
+    ) -> tuple[list[str], bool]:
+        """At most ``cap`` lines of one listing. With ``stop`` a longer listing is aborted (the
+        session ends after it); without, the rest is received and dropped, so the session
+        stays in step for a read that follows."""
+        lines: list[str] = []
+        overflow = False
+
+        def collect(line: str) -> None:
+            nonlocal overflow
+            if on_line is not None:
+                on_line()
+            if len(lines) < cap:
+                lines.append(line)
+                return
+            if stop:
+                raise _LineCeiling
+            overflow = True
+
+        try:
+            self._ftp.retrlines(command, collect)
+        except _LineCeiling:
+            with contextlib.suppress(Exception):  # best-effort abort only
+                self._ftp.abort()
+            return lines, True
+        except ftplib.error_perm as exc:
+            reply = str(exc).strip()
+            if members and _NO_MEMBERS_REPLY.fullmatch(reply):
+                raise _NoMembers from None
+            if reply.startswith("550"):
+                raise SourceNotFound("no such data set or member") from None
+            raise
+        return lines, overflow
+
+
+def ftp_directory(ftp: Any, config: FTPConfig, use: NameFormUse | None = None) -> FtpDirectory:
+    """The FTP directory backend writing names in the process's forms (``config.name_forms``)."""
+    return FtpDirectory(ftp, forms=config.name_forms, use=use)
+
+
+def build_verified_tls_context(ca_file: str | None = None) -> ssl.SSLContext:
+    """Strict server-verifying TLS context for FTPS (ADR-0012 D5), never ftplib's
+    unverified default context."""
+    ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH, cafile=ca_file)
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.check_hostname = True
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
+@dataclass(frozen=True, slots=True)
+class TransportProbeResult:
+    """Outcome of the one-time logon-free FTP/FTPS connectivity probe."""
+
+    host: str
+    port: int
+    outcome: Literal["ftps_verified", "ftps_unverified", "plain_only", "unreachable"]
+    recommended_mode: Literal["ftps", "plain"] | None
+
+
+def probe_transport(
+    host: str,
+    port: int = 21,
+    *,
+    timeout_s: float = 15.0,
+    ca_file: str | None = None,
+    ftp_cls: type[ftplib.FTP_TLS] | None = None,
+) -> TransportProbeResult:
+    """Logon-free connectivity probe (ADR-0012 D5): tests verified ``AUTH TLS`` on the control
+    port, then ``QUIT``; never sends ``USER`` or ``PASS``."""
+    cls = ftp_cls or ftplib.FTP_TLS
+    ctx = build_verified_tls_context(ca_file)
+    ftp = cls(context=ctx)
+    try:
+        try:
+            ftp.connect(host, port, timeout=timeout_s)
+        except (OSError, ftplib.Error):
+            return TransportProbeResult(
+                host=host, port=port, outcome="unreachable", recommended_mode=None
+            )
+        try:
+            ftp.auth()
+        except (ssl.SSLError, ssl.CertificateError):
+            return TransportProbeResult(
+                host=host, port=port, outcome="ftps_unverified", recommended_mode=None
+            )
+        except ftplib.error_perm:
+            return TransportProbeResult(
+                host=host, port=port, outcome="plain_only", recommended_mode="plain"
+            )
+        except (OSError, ftplib.Error):
+            return TransportProbeResult(
+                host=host, port=port, outcome="ftps_unverified", recommended_mode=None
+            )
+        return TransportProbeResult(
+            host=host, port=port, outcome="ftps_verified", recommended_mode="ftps"
+        )
+    finally:
+        with contextlib.suppress(Exception):
+            ftp.quit()
+        with contextlib.suppress(Exception):
+            ftp.close()
+
+
+def connect(
+    config: FTPConfig,
+    factory: type[ftplib.FTP] = ftplib.FTP,
+    *,
+    breaker: LogonBreaker | None = None,
+    progress: list[str] | None = None,
+) -> Any:
+    """Open one FTP/FTPS session for a tool call, inside ``breaker``'s logon slot when given;
+    always passive (mandatory behind OpenShift EgressIP SNAT). ``ftps`` completes verified
+    ``AUTH TLS`` before login, never falls back, and sends ``PROT P``."""
+    stages: list[str] = [] if progress is None else progress
+    if breaker is None:
+        return _open_session(config, factory, stages)
+    with breaker.logon_slot(wait_s=config.timeout_s):
+        return _open_session(config, factory, stages)
+
+
+def _open_session(config: FTPConfig, factory: type[ftplib.FTP], progress: list[str]) -> Any:
+    if config.transport_mode == "ftps":
+        ctx = build_verified_tls_context(config.ca_file)
+        ftp: Any = ftplib.FTP_TLS(context=ctx)
+        try:
+            ftp.connect(config.host, config.port, timeout=config.timeout_s)
+            progress.append("connected")
+            try:
+                ftp.auth()
+            except (ssl.SSLError, ftplib.error_perm, ftplib.error_temp, OSError) as exc:
+                raise TlsError("FTPS verification failed") from exc
+            progress.append("tls")
+        except Exception:
+            with contextlib.suppress(Exception):
+                ftp.close()
+            raise
+    else:
+        if not config.plain_ftp_accepted:
+            raise ValueError("plain FTP requires explicit owner acceptance")
+        ftp = factory()
+        try:
+            ftp.connect(config.host, config.port, timeout=config.timeout_s)
+            progress.append("connected")
+        except Exception:
+            with contextlib.suppress(Exception):
+                ftp.close()
+            raise
+
+    try:
+        if config.transport_mode == "ftps":
+            # TLS was already established and verified by ftp.auth() above.
+            ftp.login(config.user, config.password, secure=False)
+        else:
+            ftp.login(config.user, config.password)
+    except Exception as exc:
+        with contextlib.suppress(Exception):
+            ftp.close()
+        if _is_530_error(exc):
+            raise LogonFailed("FTP logon failed") from exc
+        raise
+    progress.append("logon")
+
+    try:
+        if config.transport_mode == "ftps" and isinstance(ftp, ftplib.FTP_TLS):
+            ftp.prot_p()
+            progress.append("protected")
+        ftp.set_pasv(True)
+        progress.append("passive")
+    except Exception:
+        with contextlib.suppress(Exception):
+            ftp.close()
+        raise
+    return ftp
+
+
+def _pin_text_format(ftp: Any) -> tuple[str, ...]:
+    """Send the ``TEXT_FORMAT_SITES`` pins; return the names not confirmed (a capacity loss,
+    not a security failure). Kept out of ``connect`` so a SITE failure never trips the
+    breaker."""
+    unconfirmed: list[str] = []
+    for operand in TEXT_FORMAT_SITES:
+        code, confirmed = site_reply(ftp, operand)
+        if confirmed:
+            continue
+        name = operand.split("=", 1)[0]
+        unconfirmed.append(name)
+        print(f"mcp bridge: SITE {name} unconfirmed reply_code={code}", file=sys.stderr, flush=True)
+    if unconfirmed:
+        trace.get_current_span().set_attribute("mcp.ftp.site_unconfirmed", ",".join(unconfirmed))
+    return tuple(unconfirmed)
+
+
+def site_reply(ftp: Any, operand: str) -> tuple[str, bool]:
+    """Send ``SITE <operand>``; return (reply code or ``???``, confirmed) without the text.
+    Confirmed: 200 with no "unrecognized" line (z/OS may 200 an ignored operand; ADR-0012 D8).
+    A 5xx is unconfirmed; a 4xx or socket error propagates."""
+    try:
+        reply = ftp.sendcmd(f"SITE {operand}")
+    except ftplib.error_perm as exc:
+        reply = str(exc)
+    code = reply[:3] if reply[:3].isdigit() else "???"
+    return code, reply.startswith("200") and "unrecogni" not in reply.lower()
+
+
+def _receive_ascii(
+    ftp: Any,
+    command: str,
+    accept: Callable[[bytes], bool],
+    *,
+    deadline: float | None = None,
+    timeout_s: float = 15.0,
+    clock: Callable[[], float] = time.monotonic,
+) -> Literal["complete", "stopped", "deadline"]:
+    """TYPE A receive loop shared by every text read (retrbinary would switch to TYPE I;
+    retrlines drops record ends and refuses lines over 8 KiB). ``accept`` returns False to stop
+    (``"stopped"``); a spent ``deadline`` returns ``"deadline"``; the caller ends the
+    transfer."""
+    ftp.sendcmd("TYPE A")
+    outcome: Literal["complete", "stopped", "deadline"] = "complete"
+    with ftp.transfercmd(command) as conn:
+        while True:
+            if deadline is not None:
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    outcome = "deadline"
+                    break
+                conn.settimeout(min(timeout_s, remaining))
+            try:
+                chunk = conn.recv(_RECV_CHUNK)
+            except TimeoutError:
+                if deadline is not None and clock() >= deadline:
+                    outcome = "deadline"
+                    break
+                raise
+            if not chunk:
+                break
+            if not accept(chunk):
+                outcome = "stopped"
+                break
+        if outcome == "complete" and isinstance(conn, ssl.SSLSocket):
+            conn.unwrap()
+    return outcome
+
+
+def _capped_retr(ftp: Any, command: str, max_bytes: int) -> tuple[bytes, bool]:
+    """Head-only TYPE A receive aborting past max_bytes. Returns (payload, truncated)."""
+    buf = bytearray()
+
+    def accept(chunk: bytes) -> bool:
+        room = max_bytes - len(buf)
+        buf.extend(chunk[:room])
+        return len(chunk) <= room
+
+    truncated = _receive_ascii(ftp, command, accept) == "stopped"
+    if truncated:
+        with contextlib.suppress(Exception):  # best-effort abort only
+            ftp.abort()
+    else:
+        ftp.voidresp()
+    return bytes(buf), truncated
+
+
+def retr_name(ftp: Any, name: str, max_bytes: int) -> tuple[bytes, bool]:
+    """``_capped_retr`` of ``RETR <name>`` with that RETR as the name-carrying command: a
+    permanent refusal of the RETR itself, before its transfer opened, is ``FormRefused``."""
+    command = f"RETR {name}"
+    with NameCommand(ftp, command):
+        return _capped_retr(ftp, command, max_bytes)
+
+
+def _jes_mode(session: FTPSession, owner: str = "*", job_name: str = "*") -> None:
+    try:
+        session.ftp.sendcmd("SITE FILETYPE=JES")
+        session.ftp.sendcmd(f"SITE JESOWNER={owner or '*'}")
+        session.ftp.sendcmd(f"SITE JESJOBNAME={job_name or '*'}")
+        session.ftp.sendcmd("SITE JESSTATUS=ALL")
+    except ftplib.error_perm as exc:
+        # A 550 here means the JES interface refused — not a missing job
+        # (RETR 550s still map to SourceNotFound / NOT_FOUND).
+        raise JesUnavailable(str(exc)) from exc
+
+
+def _parse_job_line(line: str) -> dict[str, Any] | None:
+    """Parse one JES LIST job summary line (skipping headers/separators)."""
+    parts = line.split()
+    if len(parts) < 4:
+        return None
+    if parts[0].upper() == "JOBNAME" and parts[1].upper() == "JOBID":
+        return None
+    if not _JOB_ID_RE.fullmatch(parts[1].upper()):
+        return None
+    job: dict[str, Any] = {
+        "name": parts[0].upper(),
+        "job_id": parts[1].upper(),
+        "owner": parts[2].upper(),
+        "status": parts[3].upper(),
+        "completion": None,
+        "raw": line,
+    }
+    # Completion is rendered from validated tokens only, never raw line text.
+    # Wire spellings beyond RC= are unverified on the site (ADR-0012 D8).
+    rest = " ".join(parts[4:]).upper()
+    for token in parts[4:]:
+        upper = token.upper()
+        if upper.startswith(("RC=", "CC")):
+            value = upper.split("=", 1)[-1]
+            if _COMPLETION_CODE_RE.fullmatch(value):
+                job["completion"] = f"RC={value}"
+        elif upper.startswith("ABEND="):
+            value = upper.split("=", 1)[1]
+            if _COMPLETION_CODE_RE.fullmatch(value):
+                job["completion"] = f"ABEND={value}"
+    if "JCL ERROR" in rest:
+        job["completion"] = "JCL ERROR"
+    elif "SYS FAIL" in rest:
+        job["completion"] = "SYS FAIL"
+    return job
+
+
+def _is_level2_header(line: str) -> bool:
+    """The JESINTERFACELEVEL=2 LIST header; at level 1 the columns differ
+    (no OWNER) and would be misread, so the JES tools require it."""
+    return [p.upper() for p in line.split()[:5]] == list(_LEVEL2_HEADER)
+
+
+def _parse_spool_table_line(line: str) -> tuple[int, str, int | None] | None:
+    """Parse one JESINTERFACELEVEL=2 spool row: (spool_id, ddname, byte_count or None);
+    BYTE-COUNT is only a size hint (units unverified on the site)."""
+    stripped = line.strip()
+    if not stripped or set(stripped) <= {"-"}:
+        return None
+    lower = stripped.lower()
+    if "spool file" in lower:
+        return None
+    parts = stripped.split()
+    if len(parts) < 4:
+        return None
+    if parts[0].upper() in ("ID", "JOBNAME"):
+        return None
+    if not parts[0].isdigit():
+        return None
+    # Exclude job summary lines (where parts[1] is JOBnnnnn).
+    if _JOB_ID_RE.fullmatch(parts[1].upper()):
+        return None
+    spool_num = int(parts[0])
+    # Standard z/OS JESINTERFACELEVEL=2 format:
+    #   ID STEPNAME [PROCSTEP] C DDNAME BYTE-COUNT
+    byte_count: int | None = None
+    if parts[-1].isdigit() and len(parts) >= 5:
+        ddname = parts[-2].upper()
+        byte_count = int(parts[-1])
+    elif len(parts[-2]) == 1:
+        ddname = parts[-1].upper()
+    else:
+        return None
+    if not _JES_IDENT_RE.fullmatch(ddname):
+        return None
+    return spool_num, ddname, byte_count
+
+
+def _report_name_forms(use: NameFormUse) -> None:
+    """Under ``auto`` only: one stderr line and span attributes with the closed name of the
+    form each kind last sent and the number of name-bearing commands (never a name or form
+    text)."""
+    line = use.line()
+    if line is None:
+        return
+    print(line, file=sys.stderr, flush=True)
+    attributes: dict[str, str | int] = {"mcp.ftp.name_commands": use.commands}
+    attributes.update({f"mcp.ftp.name_form.{kind}": token for kind, token in use.forms.items()})
+    trace.get_current_span().set_attributes(attributes)
+
+
+@dataclass
+class FTPSession:
+    """One logged-in FTP/FTPS session implementing the read-only ``ZosBackend`` protocol."""
+
+    ftp: Any = field(repr=False)
+    config: FTPConfig = field(repr=False)
+    clock: Callable[[], float] = field(default_factory=lambda: time.monotonic, repr=False)
+    # The name forms this call sent (closed names and a count; logged under `auto` only).
+    name_use: NameFormUse = field(default_factory=NameFormUse, repr=False)
+    _reported_name_forms: bool = field(default=False, init=False, repr=False)
+
+    def describe_dataset(self, name: str) -> DatasetAttributes:
+        try:
+            return ftp_directory(self.ftp, self.config, self.name_use).describe_dataset(name)
+        except ZosBackendError:
+            raise
+        except Exception as exc:
+            raise translate_ftp_error(exc) from exc
+
+    def list_members(self, library: str, prefix: str | None) -> MemberListing:
+        try:
+            return ftp_directory(self.ftp, self.config, self.name_use).list_members(
+                library, prefix
+            )
+        except ZosBackendError:
+            raise
+        except Exception as exc:
+            raise translate_ftp_error(exc) from exc
+
+    def read_dataset(
+        self, dataset: str, member: str | None, *, max_bytes: int
+    ) -> ByteRead:
+        """TYPE A read of a validated data set or member: the SITE pins once, then RETR in
+        the process's name form (by default the whole fully qualified name in one pair of
+        quotes, member included: ``'LIB(MEMBER)'``); under ``auto``, see name_forms.py."""
+        try:
+            _pin_text_format(self.ftp)
+            raw, truncated = self.config.name_forms.of(member is not None).send(
+                dataset,
+                member,
+                lambda name: retr_name(self.ftp, name, max_bytes),
+                missing=name_missing,
+                use=self.name_use,
+            )
+        except ZosBackendError:
+            raise
+        except Exception as exc:
+            raise translate_ftp_error(exc) from exc
+        return ByteRead(data=raw, truncated=truncated)
+
+    def read_uss(self, path: str, *, max_bytes: int) -> ByteRead:
+        """Head-only TYPE A read of a validated absolute USS path."""
+        try:
+            _pin_text_format(self.ftp)
+            raw, truncated = _capped_retr(self.ftp, f"RETR {path}", max_bytes)
+        except ZosBackendError:
+            raise
+        except Exception as exc:
+            raise translate_ftp_error(exc) from exc
+        return ByteRead(data=raw, truncated=truncated)
+
+    def list_jobs(
+        self,
+        *,
+        job_name: str | None = None,
+        owner: str | None = None,
+        job_id: str | None = None,
+        on_job: Callable[[JobRecord], bool],
+    ) -> None:
+        """Stream JESINTERFACELEVEL=2 job records until EOF or ``on_job`` returns False."""
+        try:
+            _jes_mode(self, owner or "*", job_name or "*")
+            saw_header = False
+
+            def _collect(line: str) -> None:
+                nonlocal saw_header
+                if not saw_header:
+                    saw_header = _is_level2_header(line)
+                    return
+                parsed = _parse_job_line(line)
+                if parsed is None:
+                    return
+                record = JobRecord(
+                    name=parsed["name"],
+                    job_id=parsed["job_id"],
+                    owner=parsed["owner"],
+                    status=parsed["status"],
+                    completion=parsed["completion"],
+                )
+                if not on_job(record):
+                    raise _StopListing
+
+            try:
+                self.ftp.retrlines(f"LIST {job_id}" if job_id else "LIST", _collect)
+            except _StopListing:
+                with contextlib.suppress(Exception):  # best-effort abort only
+                    self.ftp.abort()
+            if not saw_header:
+                raise JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
+        except ZosBackendError:
+            raise
+        except Exception as exc:
+            raise translate_ftp_error(exc) from exc
+
+    def describe_job(self, job_id: str) -> JobDetail:
+        """Read one job's JESINTERFACELEVEL=2 identity and spool DD table via ``LIST <job_id>``."""
+        try:
+            _jes_mode(self)
+            lines: list[str] = []
+            self.ftp.retrlines(f"LIST {job_id}", lines.append)
+            if not any(_is_level2_header(line) for line in lines):
+                raise JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
+            job_info: JobRecord | None = None
+            spool_dds: dict[int, tuple[str, int | None]] = {}
+            for line in lines:
+                parsed_job = _parse_job_line(line)
+                if parsed_job is not None and parsed_job["job_id"] == job_id:
+                    job_info = JobRecord(
+                        name=parsed_job["name"],
+                        job_id=parsed_job["job_id"],
+                        owner=parsed_job["owner"],
+                        status=parsed_job["status"],
+                        completion=parsed_job["completion"],
+                    )
+                    continue
+                parsed_spool = _parse_spool_table_line(line)
+                if parsed_spool is not None:
+                    spool_num, ddname, byte_count = parsed_spool
+                    spool_dds[spool_num] = (ddname, byte_count)
+            if job_info is None:
+                raise SourceNotFound("no such job")
+            spool_files = tuple(
+                SpoolFileInfo(spool_id=sid, ddname=dd, byte_count=bc)
+                for sid, (dd, bc) in spool_dds.items()
+            )
+            return JobDetail(job=job_info, spool_files=spool_files)
+        except ZosBackendError:
+            raise
+        except Exception as exc:
+            raise translate_ftp_error(exc) from exc
+
+    def stream_spool(
+        self,
+        job_id: str,
+        spool_id: str,
+        on_chunk: Callable[[bytes], bool],
+        *,
+        deadline: float | None = None,
+        timeout_s: float = 15.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> SpoolReadResult:
+        """Stream one spool file in TYPE A into ``on_chunk``; closes both connections without
+        ABOR or reply wait when stopped early or past ``deadline``."""
+        try:
+            _pin_text_format(self.ftp)
+            outcome = _receive_ascii(
+                self.ftp,
+                f"RETR {job_id}.{spool_id}",
+                on_chunk,
+                deadline=deadline,
+                timeout_s=timeout_s,
+                clock=clock,
+            )
+            if outcome == "complete":
+                self.ftp.voidresp()
+                return SpoolReadResult(complete=True)
+            with contextlib.suppress(Exception):  # the session ends here
+                self.ftp.close()
+            return SpoolReadResult(complete=False)
+        except ZosBackendError:
+            raise
+        except Exception as exc:
+            raise translate_ftp_error(exc) from exc
+
+    def close(self) -> None:
+        """Best-effort FTP ``QUIT`` followed by ``auto`` name-form reporting (once)."""
+        try:
+            with contextlib.suppress(Exception):  # best-effort close only
+                self.ftp.quit()
+        finally:
+            if not self._reported_name_forms:
+                self._reported_name_forms = True
+                _report_name_forms(self.name_use)
+
+    # Low-level FTP helpers retained for site_probe.py and wire-level tests.
+
+    def read_text(self, command: str) -> tuple[str, bool]:
+        """Head-only text read capped at max_bytes."""
+        _pin_text_format(self.ftp)
+        raw, truncated = _capped_retr(self.ftp, command, self.config.max_bytes)
+        return raw.decode(self.config.encoding, errors="replace"), truncated
+
+    def read_dataset_text(self, dsn: str, member: str | None) -> tuple[str, bool]:
+        """Decoded ``read_dataset`` helper using ``config.max_bytes`` and ``config.encoding``."""
+        read = self.read_dataset(dsn, member, max_bytes=self.config.max_bytes)
+        return read.data.decode(self.config.encoding, errors="replace"), read.truncated
+
+    def read_spool(self, command: str, *, size_hint: int | None = None) -> _SpoolCapture:
+        """Start-and-end windowed text read on a raw FTP RETR command (used by site_probe)."""
+        cfg = self.config
+        _, head_budget, tail_budget = _spool_budget(cfg.max_bytes)
+        capture = _SpoolCapture(
+            head_cap=head_budget,
+            tail_keep=tail_budget + TAIL_LOOKBEHIND_BYTES,
+            ceiling=cfg.spool_stream_max_bytes,
+            head_only=size_hint is not None and size_hint > cfg.spool_stream_max_bytes,
+            keys=_OpenKey(cfg.encoding),
+        )
+        _pin_text_format(self.ftp)
+        outcome = _receive_ascii(
+            self.ftp,
+            command,
+            capture.accept,
+            deadline=self.clock() + cfg.spool_stream_max_s,
+            timeout_s=cfg.timeout_s,
+            clock=self.clock,
+        )
+        if outcome == "complete":
+            self.ftp.voidresp()
+            capture.complete = True
+        else:
+            with contextlib.suppress(Exception):  # the session ends here
+                self.ftp.close()
+        return capture
+
+
+FtpZosBackend = FTPSession
+
+
+def connect_backend(config: FTPConfig) -> FtpZosBackend:
+    """Open one authenticated FTP/FTPS session and wrap it as a ``ZosBackend``."""
+    try:
+        ftp = connect(config)
+    except ZosBackendError:
+        raise
+    except Exception as exc:
+        raise translate_ftp_error(exc) from exc
+    return FtpZosBackend(ftp, config)

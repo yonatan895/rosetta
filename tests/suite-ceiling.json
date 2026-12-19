@@ -11,7 +11,7 @@
     "eval": {"cases": 1681, "bytes": 1146128},
     "gap": {"cases": 448, "bytes": 391235},
     "shared": {"cases": 0, "bytes": 39420},
-    "specs": {"cases": 237, "bytes": 368450},
+    "specs": {"cases": 203, "bytes": 351131},
     "tools": {"cases": 2374, "bytes": 1068168}
   }
 }
