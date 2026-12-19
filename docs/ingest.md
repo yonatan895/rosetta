@@ -1369,9 +1369,10 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
     whose client is gone, runs the calls for one replica in arrival order, and shows the
     replica Active with its old count meanwhile, so only an answered later call shows that an
     earlier one has ended. A marked staging that no longer exists (removed by hand) clears the
-    mark with `result: absent`, and the run builds as its key says. A run stopped after it
-    created the staging and before the mark leaves an empty staging without a mark: the
-    rerun finishes it as an [interrupted copy](#interrupted-copy), through the points API.
+    mark with `result: absent`; that run then copies through the points API, whatever the
+    key says. A run stopped after it created the staging and before the mark leaves an empty
+    staging without a mark: the rerun finishes it as an
+    [interrupted copy](#interrupted-copy), through the points API.
     A release from before this key does not know the mark: after a stopped server-side copy,
     finish or abandon the build with this release before going back.
   - **Failure.** A call that is not answered, or a proof that does not pass, is tried again:
@@ -1389,7 +1390,10 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   - **Abandoning it by hand** is the [interrupted copy](#interrupted-copy) procedure: delete
     the unfinished generation, its `__completions` collection when there is one, and the
     publish state file, together, then run again. With only the state file deleted the next
-    run refuses (`staging ... exists from an unrecorded unfinished build`).
+    run refuses (`staging ... exists from an unrecorded unfinished build`). A recover call
+    outlives the run that sent it: before deleting by hand, wait until every peer's log shows
+    its last `snapshots/recover` request answered, so that none can land in a generation
+    created again under the same name.
   Setting or unsetting the key never starts a build.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`

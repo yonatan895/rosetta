@@ -6465,8 +6465,9 @@ def test_a_run_that_finds_the_server_copy_mark_sends_every_recover_again_before_
     of that shard is Active and empty while the entry store reads whole. The next run, with the
     key on or unset, forced or not, sends every (peer, shard) recover again, clears the mark
     only then, and publishes what an uninterrupted key-off run publishes; the trace conforms to
-    the publication model. When the marked staging was removed by hand there is nothing to
-    finish: one line, the mark cleared, and the run builds as its key says."""
+    the publication model's steps (the recorder sees the state file and the entry client's
+    writes, not the peers' recover calls). When the marked staging was removed by hand there is
+    nothing to finish: one line, the mark cleared, and that run copies through the points API."""
     from contextlib import nullcontext
 
     from tests.specs.conformance import recording

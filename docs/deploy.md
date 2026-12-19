@@ -1394,9 +1394,10 @@ cannot schedule on one node — proven).
   cannot fetch its own URL) is tried three times; then the run stops with
   `the server-side staging copy could not be completed; nothing was deleted: run the ingest again`
   and deletes nothing. Once the cause is gone, run the ingest again. To give the build up
-  instead, delete the unfinished generation, its `__completions` control collection when it
-  exists, and the publish state file on `ingest-work` together, then run again (with the key
-  removed the copy then goes through the points API). Do not go back to a release from before
+  instead, first wait until every peer's log shows its last `snapshots/recover` request
+  answered (a call outlives the run that sent it), then delete the unfinished generation, its
+  `__completions` control collection when it exists, and the publish state file on
+  `ingest-work` together, and run again (the copy of that run goes through the points API). Do not go back to a release from before
   this key while a stopped copy is on record: that release does not know the mark
   ([ingest](ingest.md#server-side-copy)). To go back on the key, remove the line and re-run
   `airgap:deploy`; setting or unsetting it never starts a build.
