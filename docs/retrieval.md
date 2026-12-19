@@ -303,6 +303,8 @@ overall MRR 0.700→0.712, r@5 unchanged, identifier classes unchanged,
   split as they do in English. With the key
   off no Hebrew word is read: `split_query` takes the English-only path and a
   request is the same as before the key existed.
+  Sign: a Hebrew comparison question gets `rag.split_mode` `comparative` on the
+  `retrieve.search` span with the key on and `single` with it off.
 
 <a id="rrf-fusion"></a>
 ## 4. RRF fusion
@@ -511,6 +513,8 @@ Two ordering rules matter:
   (`tests/test_answer_core.py`), and candidate selection screens a Hebrew trap
   with the key on through the answer path.
   `HEBREW_TRAPS_DEFAULT` is the one constant behind the default.
+  Sign: a question that screens as trap only through a Hebrew shape carries
+  `rag.rerank_bypass_reason` `trap` on the `retrieve.search` span with the key on.
 - **The screen is deliberately narrow — screen ≠ abstain.** Live-state and
   out-of-scope questions (PTF lists, syslogs, nonexistent docs) and
   sibling-competitor traps (nearby message ids, edition suffixes) stay

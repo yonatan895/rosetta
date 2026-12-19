@@ -570,6 +570,8 @@ continue and the run exits non-zero):
 | `DocumentTooLarge` `text_line_chars` | a line is longer than `ingest_max_text_line_chars` (default 16,384) |
 | `text_heading_skipped` (`TextHeadingSkipped`) | a heading has a name the outline rules skip; the count only |
 
+A `DocumentTooLarge` record's `error` reads `document exceeds ingest bound: <dimension> <actual> > <limit>` (numbers only), and `text_check plan` reports the two text bounds as `result` `refused` with `refusal` `over_bound_text_bytes` or `over_bound_text_line_chars`.
+
 A file with no text gives zero chunks and fails as an empty document does (§9).
 The run's `start` log line and its trace attribute keep their names (`pdfs`,
 `ingest.pdfs`) and count every walked document.
@@ -1781,8 +1783,8 @@ thread pool.
    Unexplained residue under walked, unwalked or retired docs refuses and is
    preserved. The prod Job reaches these modes through
    `scripts/airgap/ingest.sh`:
-   publication is the only mode (the values mapper refuses
-   `INGEST_ALIAS_PUBLISH=false`), `INGEST_REINGEST=true`
+   publication is the only mode (the values mapper refuses any
+   non-empty `INGEST_ALIAS_PUBLISH`, a retired key), `INGEST_REINGEST=true`
     renders `--reingest` (forced repair), `INGEST_AUTHORIZE_FROM_CATALOG=true`
     renders `--authorize-from-catalog` (chart `ingest.authorizeFromCatalog`,
     default false; the mapper, schema and template each refuse it without

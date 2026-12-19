@@ -712,8 +712,10 @@ Compatibility and lifecycle decisions:
   agent keys. The defaults (requests 50m/128Mi, limits 500m/512Mi) are not
   measured yet. Enabling the gateway adds one such pod to the namespace quota,
   with no surge pod: its Deployment uses `Recreate`. GitLab gateway
-  (`teamTools.gitlab.resources`, [GitLab gateway](#gitlab-gateway-deploy)): the
-  `GITLAB_GATEWAY_*` twins of those four keys, the same unmeasured defaults and the
+  (`teamTools.gitlab.resources`, [GitLab gateway](#gitlab-gateway-deploy)):
+  `GITLAB_GATEWAY_CPU_REQUEST` (default 50m), `GITLAB_GATEWAY_MEMORY_REQUEST` (128Mi),
+  `GITLAB_GATEWAY_CPU_LIMIT` (500m) and `GITLAB_GATEWAY_MEMORY_LIMIT` (512Mi), each limit at
+  least its request, validated like the agent keys, with the same unmeasured defaults and the
   same one pod without a surge. z/OS FTP bridge
   (`zosRead.resources`, [z/OS reads](#zos-read-deploy)): `ZOS_BRIDGE_CPU_REQUEST`,
   `ZOS_BRIDGE_MEMORY_REQUEST`, `ZOS_BRIDGE_CPU_LIMIT`,
@@ -3028,6 +3030,11 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   (`RESEARCH_STAGE_BUDGET_S`), whose clock then starts before it, so the start-up bound
   above is unchanged and a slow call leaves less time for planning, never a longer turn
   ([agent contract](agent.md#research-mode)). A nightly evaluation counts the extra call.
+- **Search and planning bounds.** Measured [site tunables](#site-tunables) of the agent:
+  - `RESEARCH_MAX_SEARCHES` (1 to 7, default 3): searches of a turn, the first included; a
+    round makes at most one, so the ceiling is the round ceiling plus one.
+  - `RESEARCH_PLAN_MAX_EXCERPTS` (1 to 64, default 16): excerpts shown to the planning call.
+  - `RESEARCH_PLAN_EXCERPT_CHARS` (100 to 4000, default 2000): characters of each of them.
 - **Grant the entry.** Open WebUI shows a model only with its own read grant: after the deploy an
   admin grants `mainframe_rag_docs.research` to the docs group, as for the depth entries
   ([answer depth](#owui-answer-depth)). Model settings as for the other entries: no tools, no
@@ -3070,7 +3077,7 @@ and every Pipe request are unchanged; `false` renders the agent variable as `"fa
 
 <a id="research-packed-cap"></a>
 **Packed-excerpt cap of research mode and tool research (ADR-0013 D4; ADR-0017 D2).** One
-optional `airgap.env` key, `RESEARCH_MAX_PACKED_EXCERPTS` (an integer from 1 to 64; a
+optional `airgap.env` key, `RESEARCH_MAX_PACKED_EXCERPTS` (an integer from 1 to 256; a
 measured [site tunable](#site-tunables) of the agent), sets the agent's
 `research_max_packed_excerpts`: the most retrieved excerpts a turn holds once research mode's
 follow-up searches, or tool research's manuals searches, have added theirs. Both modes read
@@ -3101,7 +3108,7 @@ deploy are unchanged.
     searches"; its trace has `rag.research_new_hits` per round and
     `rag.research_stop_reason` (`packed_cap` when the cap ended the loop).
   - *Prompt size against the model window.* Each excerpt is at most 4,000 characters, so the
-    retrieved excerpts of a turn reach 4,000 times the cap (256,000 characters at 64) before
+    retrieved excerpts of a turn reach 4,000 times the cap (256,000 characters at 64, 1,024,000 at 256) before
     neighbour expansion adds its own. What does not fit `LLM_MAX_MODEL_LEN` is trimmed from
     the tail, later searches first: the response's `evidence_omitted` counts it, and in the
     trace `rag.hits` minus `rag.evidence` is the same number. A cap whose added excerpts are
@@ -3506,6 +3513,12 @@ release value or script output changes, whatever the keys below hold.
   `TOOL_RESEARCH_DEADLINE_S` is itself at or below the sum, the next run refuses again and
   names that key.
   The rule is ADR-0017 D2's, decided 2026-12-08.
+- **Manuals and z/OS ceilings.** Measured [site tunables](#site-tunables) of the agent:
+  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 6, default 2): z/OS reads of a turn, step 0's included.
+  - `TOOL_RESEARCH_MAX_SEARCHES` (1 to 4, default 2): model-written manuals searches of a
+    turn, apart from the first retrieval.
+  - `TOOL_RESEARCH_LISTING_ROWS` (1 to 100, default 50): member rows of one `member_list`
+    result a planning call sees, newest changed first.
 - **How long a turn investigates.** No tool timeout is counted at start-up, because a call
   still running when the answer's reserved time begins is no longer awaited: the answer
   lists it as not finished and is written from what is held. The investigation therefore has
@@ -5176,8 +5189,8 @@ mapper refuses it alone with `INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETI
 chart schema and template refuse it too. See
 [ingest refresh lineage](ingest.md#9-orchestration-run_ingestpy-inventorypy));
 alias publication is the only ingest mode (the Job carries no mode switch, the
-chart schema refuses `ingest.aliasPublish`, and the values mapper refuses
-`INGEST_ALIAS_PUBLISH=false`), and the shared ingest-work progress path is fixed so one authorized
+chart schema refuses `ingest.aliasPublish`, and the values mapper refuses any
+non-empty `INGEST_ALIAS_PUBLISH`, a retired key), and the shared ingest-work progress path is fixed so one authorized
 publisher at a time is enforceable (host-local target lock, no distributed
 lock claim). Replacing the immutable Job waits for foreground deletion of its
 prior pods before applying the replacement; a deletion failure aborts the
