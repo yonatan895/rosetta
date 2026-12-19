@@ -184,7 +184,10 @@ class ZosBackend(Protocol):
         clock: Callable[[], float] = time.monotonic,
     ) -> SpoolReadResult: ...
 
-    def close(self) -> None: ...
+    def close(self) -> None:
+        """End the session. When it returns, the transport's connection is closed, whatever the
+        server answered (or did not); a second call does nothing. Never raises."""
+        ...
 
 
 def parse_zos_backend(raw: str | None) -> Literal["ftp"]:

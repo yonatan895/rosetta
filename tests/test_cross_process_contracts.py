@@ -191,6 +191,7 @@ def test_agent_and_zos_bridge_default_caps_timeouts_and_vocabularies_link(monkey
         "MCP_FTP_MAX_BYTES",
         "MCP_FTP_SPOOL_STREAM_MAX_S",
         "MCP_FTP_TIMEOUT_S",
+        "MCP_FTP_CALL_TIMEOUT_S",
         "MCP_FTP_TRANSPORT_MODE",
         "MCP_FTP_PLAIN_ACCEPTED",
     ):
@@ -203,6 +204,8 @@ def test_agent_and_zos_bridge_default_caps_timeouts_and_vocabularies_link(monkey
 
     assert agent_max_bytes >= bridge_cfg.max_bytes > bridge.FRAME_RESERVE_BYTES
     assert bridge_cfg.spool_stream_max_s < bridge.AGENT_CALL_TIMEOUT_DEFAULT_S == agent_timeout_s
+    # Unrendered (ZOWE_MCP_TIMEOUT_S unset), a call's total deadline is the agent's default wait.
+    assert bridge_cfg.call_timeout_s == agent_timeout_s
     assert bridge_cfg.spool_stream_max_s < tunables.BY_NAME["ZOWE_MCP_TIMEOUT_S"].minimum
 
     assert bridge_cfg.max_bytes == model_config.ZOS_BRIDGE_MAX_BYTES_DEFAULT
@@ -405,13 +408,15 @@ def test_helm_render_refuses_mismatched_zos_bridge_agent_bounds(
 
 
 def test_helm_render_accepts_valid_zos_overrides_and_keeps_valid_renders_clean() -> None:
-    """Valid ZOWE_MCP_TIMEOUT_S reaches rag-agent while rag-mcp-ftp stays on fixed 262144-byte / 8.0 s defaults."""
+    """Valid ZOWE_MCP_TIMEOUT_S reaches rag-agent and the bridge's call deadline, while rag-mcp-ftp stays on fixed 262144-byte / 8.0 s defaults."""
     default_on = _helm_render(_zos_chart_values())
     assert default_on.returncode == 0, default_on.stderr
 
     raised = run_new_template(_zos_chart_values({"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 30}}}))
     assert env_map(raised["Deployment", "rag-agent"])["ZOWE_MCP_TIMEOUT_S"]["value"] == "30"
     bridge_env = env_map(raised["Deployment", "rag-mcp-ftp"], "bridge")
+    # A call's total deadline is the agent's wait, rendered from the one tunable.
+    assert bridge_env["MCP_FTP_CALL_TIMEOUT_S"]["value"] == "30"
     assert "MCP_FTP_MAX_BYTES" not in bridge_env
     assert "MCP_FTP_SPOOL_STREAM_MAX_S" not in bridge_env
 

@@ -117,6 +117,11 @@ spec:
             - name: MCP_FTP_MAX_SESSIONS
               value: {{ . | int | toString | quote }}
             {{- end }}
+            {{- /* Each call's total deadline is the agent's own wait for it: one tunable. */}}
+            {{- with dig "agent" "ZOWE_MCP_TIMEOUT_S" nil (.Values.tunables | default dict) }}
+            - name: MCP_FTP_CALL_TIMEOUT_S
+              value: {{ include "rosetta.tunableValue" . }}
+            {{- end }}
             # Names may carry "$": "$$" is the kubelet escape, so a name such as
             # A.$(B) is never read as a variable reference.
             - name: MCP_DATASET_ALLOWLIST

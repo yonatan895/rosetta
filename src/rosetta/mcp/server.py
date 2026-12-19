@@ -128,14 +128,19 @@ def _run_tool(
     breaker: LogonBreaker | None = None,
     *,
     session_call: bridge.SessionCall | None = None,
+    deadline: float | None = None,
 ) -> dict:
     """Dispatch one tools/call: unknown tools and bad args raise KeyError/ValueError (-32602);
     policy denials and backend failures return isError tool results with stable codes.
 
-    With `session_call` (the session cap, `MCP_FTP_MAX_SESSIONS`) the call takes a session slot
-    after the policy check and before its connection is opened, then the logon slot within what
-    is left of the same deadline, and gives the session slot back once QUIT was tried and the
-    socket closed. No slot by the deadline is the `timeout` a logon-slot wait answers."""
+    A call that passed the policy check runs under its total deadline (`deadline`, the
+    monotonic time the endpoint stamped at the call's arrival; else `call_timeout_s` from now):
+    once it passes, every wait of the session is cut, the session is closed, and the call answers
+    `timeout` (`bridge.CallDeadline`). With `session_call` (the session cap,
+    `MCP_FTP_MAX_SESSIONS`) the call takes a session slot before its connection is opened, then
+    the logon slot within what is left of the same deadline, and gives the session slot back
+    after the backend's close(), when its connection is closed. No slot by the deadline is the
+    `timeout` a logon-slot wait answers."""
     if name not in config.enabled_tools:
         raise KeyError(name)
     parsed_args = _extract_tool_args(name, args)
@@ -144,42 +149,53 @@ def _run_tool(
     if policy_error is not None:
         return policy_error
 
+    call = bridge.CallDeadline(
+        time.monotonic() + config.call_timeout_s if deadline is None else deadline
+    )
+    with call.running():
+        result = _call_in_session(name, parsed_args, config, connect, breaker, session_call, call)
+    if call.passed:
+        return bridge._tool_error(*bridge._classify_error(TimeoutError("the call's deadline passed")))
+    return result
+
+
+def _call_in_session(
+    name: str,
+    parsed_args: dict[str, Any],
+    config: bridge.FTPConfig,
+    connect: ConnectFn,
+    breaker: LogonBreaker | None,
+    session_call: bridge.SessionCall | None,
+    call: bridge.CallDeadline,
+) -> dict:
+    """The session part of one call: the cap's slot when there is a cap, then one session."""
     if session_call is None:
-        return _read_in_session(name, parsed_args, config, connect, breaker, config.timeout_s)
+
+        def opening(cfg: FTPConfig) -> Any:
+            call.refuse_if_passed()
+            return connect(cfg)
+
+        logon_wait_s = min(config.timeout_s, call.remaining())
+        return _read_in_session(name, parsed_args, config, opening, breaker, logon_wait_s)
     try:
         session_call.take()
     except TimeoutError as exc:
         code, message = bridge._classify_error(exc)
         return bridge._tool_error(code, message)
-    opened: list[Any] = []
 
-    def counted(cfg: FTPConfig) -> Any:
+    def opening_counted(cfg: FTPConfig) -> Any:
         session_call.refuse_if_left()
-        opened.append(connect(cfg))
-        return opened[-1]
+        call.refuse_if_passed()
+        return connect(cfg)
 
     try:
         return _read_in_session(
-            name, parsed_args, config, counted, breaker, session_call.remaining()
+            name, parsed_args, config, opening_counted, breaker,
+            min(session_call.remaining(), call.remaining()),
         )
     finally:
-        # The backend's close() sent QUIT; ftplib closes the socket only once QUIT was answered.
-        for handle in opened:
-            with contextlib.suppress(Exception):
-                _close_socket(handle)
+        # _read_in_session ended with the backend's close(): its connection is closed now.
         session_call.give_back()
-
-
-def _close_socket(handle: Any) -> None:
-    """Close the FTP control socket of a handle `connect` returned, after its session ended:
-    a raw FTP handle itself, the FTP backend's session (`ftp_backend.FTPSession.ftp`). Any
-    other backend holds no socket here, and its `close()` was its end."""
-    if isinstance(handle, ZosBackend):
-        ftp_backend = sys.modules.get("rosetta.mcp.ftp_backend")
-        if ftp_backend is None or not isinstance(handle, ftp_backend.FTPSession):
-            return
-        handle = handle.ftp
-    handle.close()
 
 
 def _read_in_session(
@@ -321,9 +337,11 @@ def handle_request(
     breaker: LogonBreaker | None = None,
     *,
     session_call: bridge.SessionCall | None = None,
+    deadline: float | None = None,
 ) -> dict | None:
     """Handle one decoded JSON-RPC message. Returns None for notifications
-    (no reply) and for anything that must not produce output."""
+    (no reply) and for anything that must not produce output. `deadline`: a tools/call's
+    total deadline as stamped at its arrival (`_run_tool`)."""
     if not isinstance(message, dict):
         return _error(None, INVALID_REQUEST, "request must be an object")
     method = message.get("method")
@@ -378,7 +396,8 @@ def handle_request(
         ) as span:
             try:
                 result = _run_tool(
-                    tool_name, arguments, config, connect, breaker=breaker, session_call=session_call
+                    tool_name, arguments, config, connect, breaker=breaker,
+                    session_call=session_call, deadline=deadline,
                 )
             except (KeyError, ValueError) as exc:
                 return _error(msg_id, INVALID_PARAMS, f"invalid tool call: {exc}")
@@ -528,12 +547,14 @@ def create_app(
         except ValueError:
             return JSONResponse(_error(None, PARSE_ERROR, "invalid JSON"), status_code=400)
         parent_ctx = tracing_mod.parent_context(request.headers)
+        # The call's total deadline starts here, before the request queues for a worker thread
+        # (and for a session slot): the agent's wait for this reply started earlier still.
+        deadline = time.monotonic() + config.call_timeout_s
         session_call: bridge.SessionCall | None = None
         watcher: asyncio.Task[None] | None = None
         if sessions is not None:
-            # Every request gets one, so no tool call can reach a session without it. Its
-            # deadline starts here, before the request queues for a worker thread.
-            session_call = sessions.arrive()
+            # Every request gets one, so no tool call can reach a session without it.
+            session_call = sessions.arrive(within_s=config.call_timeout_s)
             watcher = asyncio.create_task(_tell_when_caller_leaves(request, session_call))
         try:
             reply = await asyncio.to_thread(
@@ -544,6 +565,7 @@ def create_app(
                 parent_context=parent_ctx,
                 breaker=active_breaker,
                 session_call=session_call,
+                deadline=deadline,
             )
         except Exception:  # noqa: BLE001 — framing must never die
             reply = _error(

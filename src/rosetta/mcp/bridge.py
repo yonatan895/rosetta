@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import codecs
 import contextlib
+import contextvars
 import functools
 import re
 import sys
@@ -92,8 +93,9 @@ SPOOL_GAP_MARKER = (
     " of this spool file ...]"
 )
 SPOOL_STOP_MARKER = "[... z/OS bridge stopped reading after {n} bytes; the end was not read ...]"
-# The agent's default zowe_mcp_timeout_s, which the bridge cannot read; the spool stream
-# budget is validated against it (a test pins the two equal).
+# The agent's default zowe_mcp_timeout_s (a test pins the two equal): the spool stream budget is
+# validated against it, and it is a call's total deadline (`call_timeout_s`) when the chart
+# renders no MCP_FTP_CALL_TIMEOUT_S, as the agent then waits this long too.
 AGENT_CALL_TIMEOUT_DEFAULT_S = 15.0
 
 # Stable tool-error codes (client-visible; never exception or upstream text).
@@ -387,6 +389,9 @@ class FTPConfig:
     spool_stream_max_s: float = 8.0
     # FTP sessions this process may have open at once (MCP_FTP_MAX_SESSIONS); 0: no limit.
     max_sessions: int = 0
+    # A tools/call's total deadline from its arrival (MCP_FTP_CALL_TIMEOUT_S): the agent's z/OS
+    # read timeout, so the bridge stops when its reader has stopped waiting (`CallDeadline`).
+    call_timeout_s: float = AGENT_CALL_TIMEOUT_DEFAULT_S
     # dataset_read asks for the data set's directory entry first (MCP_DATASET_ATTRIBUTES).
     dataset_attributes: bool = False
     # How a data set and a member name are written on the wire (name_forms.py; site keys).
@@ -421,6 +426,8 @@ class FTPConfig:
             )
         if self.max_sessions < 0:
             raise ValueError("max_sessions must be 0 (no limit) or a positive number of sessions")
+        if not self.call_timeout_s > self.spool_stream_max_s:
+            raise ValueError("call_timeout_s must be above spool_stream_max_s")
         try:
             codecs.lookup(self.encoding)
         except LookupError as exc:
@@ -548,10 +555,12 @@ class SessionCap:
         self._open = 0
         self._waiting: deque[SessionCall] = deque()
 
-    def arrive(self) -> SessionCall:
+    def arrive(self, within_s: float | None = None) -> SessionCall:
         """One call's place at the cap. Its deadline is fixed here, when the request arrives, so
-        time the call spends queued for a worker thread is part of its wait."""
-        return SessionCall(self, self._clock() + self._wait_s)
+        time the call spends queued for a worker thread is part of its wait; `within_s` (the
+        call's own total, `call_timeout_s`) can only shorten it."""
+        wait_s = self._wait_s if within_s is None else min(self._wait_s, within_s)
+        return SessionCall(self, self._clock() + wait_s)
 
     def _counts(self) -> str:
         return f"limit={self._limit} open={self._open} waiting={len(self._waiting)}"
@@ -645,6 +654,75 @@ def session_cap(
     if config.max_sessions == 0:
         return None
     return SessionCap(config.max_sessions, wait_s=config.timeout_s, clock=clock)
+
+
+class CallDeadline:
+    """One tools/call's total deadline (`call_timeout_s` from the call's arrival), whatever its
+    steps' own waits: a server that keeps sending a byte now and then restarts every socket wait,
+    never this one. While `running`, a timer thread marks the deadline `passed` first and then
+    runs, once, every stop registered with `on_pass` (a backend's way to cut its blocked waits; a
+    stop registered later runs at once). A wait that a stop cut is no answer: the call answers
+    `timeout` once its deadline passed, whatever its interrupted reads returned."""
+
+    def __init__(self, at: float, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._at = at
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._marked = False
+        self._stops: list[Callable[[], None]] = []
+
+    @contextlib.contextmanager
+    def running(self) -> Iterator[CallDeadline]:
+        """Arm the timer and make this the running call's deadline (`current_call_deadline`) in
+        this thread; disarm both when the block ends."""
+        timer = threading.Timer(max(0.0, self._at - self._clock()), self._pass)
+        timer.daemon = True
+        token = _CALL_DEADLINE.set(self)
+        timer.start()
+        try:
+            yield self
+        finally:
+            timer.cancel()
+            _CALL_DEADLINE.reset(token)
+
+    def _pass(self) -> None:
+        with self._lock:
+            self._marked = True
+            stops, self._stops = self._stops, []
+        for stop in stops:
+            with contextlib.suppress(Exception):
+                stop()
+
+    def on_pass(self, stop: Callable[[], None]) -> None:
+        """Run `stop` (from the timer's thread) when the deadline passes; at once if it has."""
+        with self._lock:
+            if not self._marked:
+                self._stops.append(stop)
+                return
+        with contextlib.suppress(Exception):
+            stop()
+
+    @property
+    def passed(self) -> bool:
+        return self._marked or self._clock() >= self._at
+
+    def refuse_if_passed(self) -> None:
+        """Raise `TimeoutError` once the deadline passed: asked before each wait of a session."""
+        if self.passed:
+            raise TimeoutError("the call's deadline passed")
+
+    def remaining(self) -> float:
+        return self._at - self._clock()
+
+
+_CALL_DEADLINE: contextvars.ContextVar[CallDeadline | None] = contextvars.ContextVar(
+    "mcp_call_deadline", default=None
+)
+
+
+def current_call_deadline() -> CallDeadline | None:
+    """The deadline of the tools/call running in this thread, if any (probes run with none)."""
+    return _CALL_DEADLINE.get()
 
 
 def screen_zos_text(text: str) -> str:
