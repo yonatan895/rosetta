@@ -3787,6 +3787,13 @@ def _assert_nothing_changed(tree):
         assert not (tree[0] / "dist" / name).exists(), name
 
 
+def _assert_refused_before_the_first_write(tree, r):
+    """A link row's check: the refusal stops deploy before its namespace step, the first that
+    can change the cluster, so the owner check cannot move behind a write or lose its exit."""
+    _assert_nothing_changed(tree)
+    assert "==> Namespace:" not in r.stdout
+
+
 @pytest.mark.parametrize("env", [
     # One row links the script to the mapper's guard (b) table (test_map_values.py).
     {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
@@ -3800,7 +3807,7 @@ def test_splunk_bearer_mode_with_the_team_group_fails_before_any_mutation_while_
     assert _SPLUNK_GUARD_B in r.stderr
     for shown in ("staff", "docs-admins", "zq-", SPLUNK_TEAM_GROUP, SPLUNK_TEAM_GROUP[:8]):
         assert shown not in r.stderr
-    _assert_nothing_changed(tree)
+    _assert_refused_before_the_first_write(tree, r)
 
 
 def test_a_splunk_deploy_refused_for_an_admin_role_changes_nothing_and_the_next_approved_deploy_upgrades(tree):
@@ -4076,6 +4083,7 @@ def test_gitlab_bearer_mode_with_the_team_group_fails_before_any_mutation_while_
             assert verb not in log, verb
         for name in ("agent-rendered.yaml", "rosetta-release-values.yaml"):
             assert not (tree[0] / "dist" / name).exists(), name
+        assert "==> Namespace:" not in r.stdout
 
 
 def test_a_deploy_refused_for_an_admin_role_changes_nothing_and_the_next_approved_deploy_upgrades(tree):
@@ -4410,7 +4418,7 @@ def test_unsafe_or_invalid_zos_read_selection_fails_before_any_mutation(tree, en
     r = _zos_deploy(tree, **env)
     assert r.returncode != 0
     assert message in r.stderr
-    assert "upgrade" not in _helm_log(tree)
+    _assert_refused_before_the_first_write(tree, r)
     _assert_token_never_shown(tree, r)
 
 
@@ -4706,7 +4714,8 @@ def test_invalid_tool_research_selection_fails_before_any_mutation(tree, env, me
     r = _zos_deploy(tree, **{**_TOOLS_ON, **env})
     assert r.returncode != 0
     assert message in r.stderr
-    assert "upgrade" not in _helm_log(tree) and "zq_write" not in r.stderr
+    assert "zq_write" not in r.stderr
+    _assert_refused_before_the_first_write(tree, r)
     # The next ordinary deploy after the refusal is accepted.
     r = _zos_deploy(tree, **_TOOLS_ON)
     assert r.returncode == 0, r.stderr

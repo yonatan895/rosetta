@@ -2394,6 +2394,9 @@ def test_validate_reports_the_splunk_gateway_selection(tree):
     # row further down. The switch value and auth mode are also the shell's own checks.
     ({"SPLUNK_GATEWAY_ENABLED": "maybe"}, "SPLUNK_GATEWAY_ENABLED must be true/false"),
     ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    # An unreadable CA file has no other test.
+    pytest.param({"SPLUNK_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "SPLUNK_GATEWAY_CA_FILE is unreadable",
+                 id="env6-SPLUNK_GATEWAY_CA_FILE is unreadable"),
 ])
 def test_validate_refuses_an_invalid_splunk_gateway_selection(tree, env, message):
     """validate.sh runs the mapper's owner (model_config.team_tools_config):
@@ -2568,6 +2571,9 @@ def test_validate_reports_the_gitlab_gateway_selection(tree):
     # row further down. The auth mode is also the shell's own check.
     pytest.param({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer",
                  id="env2-GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    # An unreadable CA file has no other test.
+    pytest.param({"GITLAB_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "GITLAB_GATEWAY_CA_FILE is unreadable",
+                 id="env6-GITLAB_GATEWAY_CA_FILE is unreadable"),
 ])
 def test_validate_refuses_an_invalid_gitlab_gateway_selection(tree, env, message):
     r = _gitlab_validate(tree, **env)
@@ -2736,6 +2742,9 @@ def test_validate_reports_the_zos_read_selection(tree):
     ({"ZOS_READ_ENABLED": "maybe"}, "ZOS_READ_ENABLED must be true/false"),
     # A misspelt key refuses, it does not warn.
     ({"ZOS_READ_DRYRUN": "true"}, "E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?)"),
+    # An unreadable CA file has no other test.
+    ({"ZOS_FTP_TRANSPORT_MODE": "ftps", "ZOS_FTP_CA_FILE": "/nonexistent/zq-site-ca.pem"},
+     "ZOS_FTP_CA_FILE is unreadable"),
 ])
 def test_validate_refuses_an_invalid_or_unsafe_zos_read_selection(tree, env, message):
     """validate.sh runs the mapper's owner (model_config.zos_read_config): the
@@ -2743,6 +2752,7 @@ def test_validate_refuses_an_invalid_or_unsafe_zos_read_selection(tree, env, mes
     r = _zos_validate(tree, **env)
     assert r.returncode != 0
     assert message in r.stderr
+    assert "==> 1. " in r.stdout and "==> 2. " not in r.stdout
     assert "zq-tools" not in r.stderr and "zq-site-ca" not in r.stderr
 
 
@@ -3153,6 +3163,7 @@ def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message)
     r = _zos_validate(tree, **{**_TOOLS_ON, **env})
     assert r.returncode != 0
     assert message in r.stderr
+    assert "==> 1. " in r.stdout and "==> 2. " not in r.stdout
     # validate checks the selection (validate_model_config) before its summary, so a refused
     # value is not printed there either.
     assert "zq_write" not in r.stdout + r.stderr
