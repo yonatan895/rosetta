@@ -1,6 +1,6 @@
 # ADR-0023: Keep stored dense vectors across an extraction-rules change (off by default)
 
-- **Status:** proposed. The maintainer accepts or rejects it at the pull request that adds it.
+- **Status:** accepted (merged on `main`; confirmed by the maintainer 2026-12-19).
 - **Context:** A change of the extraction rules forces `--reingest`, which embeds every chunk
   of the corpus again, though most chunks' dense input strings are byte-identical across the
   change. Every point stores the SHA-256 of the exact string its dense vector was embedded

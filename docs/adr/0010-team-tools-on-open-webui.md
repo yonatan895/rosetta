@@ -1,6 +1,6 @@
 # ADR-0010: Team tools on the same Open WebUI instance, through separate Team models
 
-- **Status:** decisions accepted; record pending merge. The maintainer
+- **Status:** accepted. The maintainer
   accepted TD1 to TD5 on 2026-10-31, and TD6 to TD8 plus the ADR-0005 and
   framework-reading rows below on 2026-11-02 (in session). This record **amends** [ADR-0007](0007-open-webui-docs-front-end.md)
   (its decision paragraph, V2, R2, one no-go item and its reading of the
