@@ -89,10 +89,6 @@ TokenCountSource = Literal["tokenize", "completion_usage", "auto", "estimate"]
 TOKEN_COUNT_SOURCES: tuple[TokenCountSource, ...] = get_args(TokenCountSource)
 # Dense quantization a new data generation is created with (docs/ingest.md section 8).
 DenseQuantization = Literal["scalar_int8", "turboquant_bits4"]
-# The air-gap mapper refuses the same pair with this text (a test pins both).
-CHAT_FOLLOWUP_MODES_CONFLICT = (
-    "CHAT_CONDENSE_ENABLED and CHAT_FOLLOWUP_ANCHOR_ENABLED are mutually exclusive; enable at most one"
-)
 
 
 _CGROUP_ROOT = Path("/sys/fs/cgroup")
@@ -536,9 +532,7 @@ class Settings(BaseSettings):
     llm_stream: bool = Field(default=False, description="Stream chat completions to measure TTFT")
 
     # Multi-turn chat engine
-    chat_condense_enabled: bool = False
-    # Search an identifier-free follow-up also as the previous user message; exclusive
-    # with condensation (_one_follow_up_mode).
+    # Search an identifier-free follow-up also as the previous user message.
     chat_followup_anchor_enabled: bool = True
     # Abuse-only body cap; the Pipe valve MAX_BODY_CHARS must carry the same value.
     chat_max_body_chars: int = Field(default=131072, ge=1000, le=1048576)
@@ -682,8 +676,6 @@ class Settings(BaseSettings):
     ingest_swap_index_wait_s: int = Field(default=0, ge=0, le=7200)
     # Disable HNSW for the initial load only (caveat at qdrant_io.set_bulk_indexing).
     ingest_bulk_load: bool = False
-    # Alias publication is the only mode; the field exists so an explicit false fails closed.
-    ingest_alias_publish: bool = True
     # Dense quantization of a newly created data generation; a live generation is never
     # changed in place, and a steady run whose live form differs builds a carried one.
     dense_quantization: DenseQuantization = "scalar_int8"
@@ -691,15 +683,6 @@ class Settings(BaseSettings):
     # vectors (docs/ingest.md#dense-reuse, ADR-0023): fresh embeds every chunk; report embeds
     # every chunk too and logs what reuse would take; reuse takes the matching stored vectors.
     ingest_dense_reuse: Literal["fresh", "report", "reuse"] = "fresh"
-
-    @model_validator(mode="after")
-    def _one_follow_up_mode(self) -> Settings:
-        """Explicit condense turns the anchor default off; both explicitly true is refused."""
-        if self.chat_condense_enabled and self.chat_followup_anchor_enabled:
-            if "chat_followup_anchor_enabled" in self.model_fields_set:
-                raise ValueError(CHAT_FOLLOWUP_MODES_CONFLICT)
-            object.__setattr__(self, "chat_followup_anchor_enabled", False)
-        return self
 
     @model_validator(mode="after")
     def _body_budget_holds_one_body(self) -> Settings:
@@ -883,15 +866,6 @@ class Settings(BaseSettings):
             raise ValueError(f"{str(info.field_name).upper()} is not a list of names it takes")
         return value
 
-    @field_validator("ingest_alias_publish")
-    @classmethod
-    def _in_place_retired(cls, v: bool) -> bool:
-        if not v:
-            raise ValueError(
-                "in-place ingest was retired (#360): alias publication is the only "
-                "ingest mode; unset INGEST_ALIAS_PUBLISH"
-            )
-        return v
     bm25_model: str = "Qdrant/bm25"
     bm25_cache_dir: str | None = None
     # Test-pinned to bm25-weights.sha256; changing it alters every sparse vector.

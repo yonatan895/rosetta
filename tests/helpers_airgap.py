@@ -778,6 +778,7 @@ RETIRED_ENV_KEYS = (
     "VLLM_BASE_URL",
     "JAEGER_ENABLED",
     "JAEGER_QUERY_URL",
+    "INGEST_ALIAS_PUBLISH",
 )
 RETIRED_ENV_VALUES = {key: f"sentinel-{key.lower().replace('_', '-')}" for key in RETIRED_ENV_KEYS}
 

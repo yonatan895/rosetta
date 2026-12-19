@@ -1464,10 +1464,6 @@ def test_clean_filename_doc_id_is_not_refused(plain_pdf, tmp_path, monkeypatch):
         ("unattested_revision", {}, {"EMBED_MODE": "vllm", "DENSE_DIM": "256"}, ("--reingest",),
          "EMBED_MODEL_REVISION"),
         ("contextual_on_hash", {}, {"CONTEXTUAL_EMBED_ENABLED": "true"}, (), "requires embed_mode=vllm"),
-        # Mode dispatch: refused before the publication lock, build record or staging.
-        ("contextual_on_hash_publish", {},
-         {"CONTEXTUAL_EMBED_ENABLED": "true", "INGEST_ALIAS_PUBLISH": "true"}, (),
-         "requires embed_mode=vllm"),
         ("retire_dry_run", {}, {}, ("--retire-doc", "SA22-7000-00", "--dry-run"), "requires a real run"),
     ],
 )

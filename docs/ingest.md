@@ -1634,7 +1634,8 @@ thread pool.
   `UnsupportedLegacyDataError` (doc id + content ids, never text) before any
   delete: that data is never migrated; build the corpus into a new collection.
 - **Refresh visibility — alias publication** (the only real-run mode; in-place
-  ingest was retired and `INGEST_ALIAS_PUBLISH=false` fails closed;
+  ingest and `INGEST_ALIAS_PUBLISH` are retired — any non-empty value refuses
+  via `RETIRED_KEYS`;
   `ingest/publish.py` + `qdrant_io` alias/snapshot helpers):
   readers resolve `<collection>` through a Qdrant alias. The ordinary
   distinct-staging cutover keeps the old target during preparation; one
@@ -2766,9 +2767,9 @@ only serializes revisions inside one process. Supported operation requires
 operator-serialized jobs, not a claim of distributed lock enforcement. No HA
 claim follows from a single-node run.
 
-**Maintenance and rollback:** in-place ingest was retired: every real
-run is a publication, `INGEST_ALIAS_PUBLISH=false` fails closed (settings,
-values mapper and chart schema), and the builder refuses a real run without
+**Maintenance and rollback:** in-place ingest and `INGEST_ALIAS_PUBLISH` are
+retired: every real run is a publication, any non-empty `INGEST_ALIAS_PUBLISH`
+refuses via `RETIRED_KEYS`, and the builder refuses a real run without
 a publication staging generation. A pre-publication collection that still
 carries the logical name is unsupported and refused, never migrated. Any
 operator repair outside ingest still requires quiescing writers and draining

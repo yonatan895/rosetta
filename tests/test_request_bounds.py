@@ -2971,9 +2971,6 @@ def _turn(env, kind: str) -> tuple[tuple[str, dict], dict[str, str] | None]:
     from tests.test_chat_api import _PIPE_HEADERS, _PIPE_SECRET
     from tests.test_chat_images import _parts, _png, _url
 
-    if kind == "follow-up":
-        env.setattr(app_mod.settings, "chat_condense_enabled", True)
-        return ("/v1/chat", {"messages": FOLLOW_UP, "stream": True}), None
     if kind == "image":
         env.setattr(app_mod.settings, "chat_images_enabled", True)
         content = _parts(None, _url(_png()))
@@ -2990,10 +2987,10 @@ def _turn(env, kind: str) -> tuple[tuple[str, dict], dict[str, str] | None]:
     return _chat_body(), None
 
 
-@pytest.mark.parametrize("kind", ["ordinary", "follow-up", "image", "research"])
+@pytest.mark.parametrize("kind", ["ordinary", "image", "research"])
 def test_chat_response_starts_before_any_remote_call_has_ended(env, kind):
     """For each kind of streaming chat turn the first call that waits on someone else (the
-    first retrieval; a follow-up's condensation call; an image read) is held open: the headers
+    first retrieval; an image read) is held open: the headers
     are sent while it is still in flight and no remote call has ended."""
     async def main():
         search, llm = _PhasedSearch(at=1), _GatedLLM(at=1)
@@ -3005,7 +3002,7 @@ def test_chat_response_starts_before_any_remote_call_has_ended(env, kind):
             assert call.status == 200 and call.headers["content-type"].startswith("text/event-stream")
             # Whichever call came first is still held; nothing remote has ended.
             assert llm.ended == 0 and not search.gate.is_set() and llm.streams == 0
-            assert (llm.chats == 1 and search.calls == 0) is (kind in ("follow-up", "image"))
+            assert (llm.chats == 1 and search.calls == 0) is (kind == "image")
             assert (search.calls == 1 and llm.chats == 0) is (kind in ("ordinary", "research"))
             search.gate.set()
             llm.gate.set()
@@ -3024,7 +3021,6 @@ STREAM_FAILURES = [
     ("ordinary", "retrieval", 502, "upstream_error", ["ERROR"]),
     ("ordinary", "refusal", 422, "invalid_request", ["WARNING"]),
     ("ordinary", "retrieval-deadline", 504, "deadline_exceeded", ["WARNING", "WARNING"]),
-    ("follow-up", "condensation-deadline", 504, "deadline_exceeded", ["WARNING", "WARNING"]),
     ("research", "follow-up-search", 502, "upstream_error", ["ERROR"]),
     ("research", "planning-deadline", 504, "deadline_exceeded", ["WARNING", "WARNING"]),
     ("read", "read-deadline", 504, "deadline_exceeded", ["WARNING", "WARNING"]),
@@ -3038,9 +3034,9 @@ def _failing_legs(failure: str) -> tuple[_PhasedSearch, _GatedLLM]:
     search, llm = _PhasedSearch(), _GatedLLM()
     if failure in ("retrieval", "refusal", "retrieval-deadline"):
         search = _PhasedSearch(at=1, then={"retrieval": "fail", "refusal": "refuse"}.get(failure, "block"))
-    elif failure in ("condensation", "image-read"):
+    elif failure == "image-read":
         llm = _GatedLLM(at=1, then="fail")
-    elif failure in ("condensation-deadline", "planning-deadline", "image-read-timeout"):
+    elif failure in ("planning-deadline", "image-read-timeout"):
         llm = _GatedLLM(at=1)
     elif failure == "follow-up-search":
         search = _PhasedSearch(at=2, then="fail")
@@ -3117,7 +3113,7 @@ def test_failed_chat_stream_is_the_buffered_requests_http_error_in_a_frame(
 
 
 @pytest.mark.parametrize("kind, during", [
-    ("ordinary", "retrieval"), ("follow-up", "condensation"), ("research", "planning"),
+    ("ordinary", "retrieval"), ("research", "planning"),
     ("image", "image-read"), ("read", "read"),
 ])
 def test_chat_disconnect_before_the_answer_ends_the_request_at_once(env, caplog, kind, during):

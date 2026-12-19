@@ -746,11 +746,11 @@ def test_ingest_quota_check_is_off_without_the_job_uid(ingest_tree):
 @pytest.mark.parametrize("extra_env,exit_code,messages", [
     pytest.param({'EMBED_MODEL_REVISION': '  '}, None, ('EMBED_MODEL_REVISION must be a non-blank',),
                  id='ingest_whitespace_embed_revision_fails_closed'),
-    pytest.param({'INGEST_ALIAS_PUBLISH': 'false'}, None, ('in-place ingest was retired',),
+    pytest.param({'INGEST_ALIAS_PUBLISH': 'false'}, None, ('INGEST_ALIAS_PUBLISH (retired in ',),
                  id='ingest_retired_in_place_switch_fails_closed'),
-    pytest.param({'INGEST_ALIAS_PUBLISH': 'true', 'INGEST_RETIRE_DOCS': 'SA22-0000-00@'}, None, ("empty side of '@'",),
+    pytest.param({'INGEST_RETIRE_DOCS': 'SA22-0000-00@'}, None, ("empty side of '@'",),
                  id='ingest_retire_docs_empty_side_fails_closed'),
-    pytest.param({'INGEST_ALIAS_PUBLISH': 'true', 'INGEST_RETIRE_DOCS': 'SA22-0000-00"bad'}, None, ('malformed INGEST_RETIRE_DOCS',),
+    pytest.param({'INGEST_RETIRE_DOCS': 'SA22-0000-00"bad'}, None, ('malformed INGEST_RETIRE_DOCS',),
                  id='ingest_malformed_retire_docs_fails_closed'),
     pytest.param({'INGEST_REINGEST': 'maybe'}, None, ('must be true/false',),
                  id='ingest_invalid_maintenance_bool_fails_closed'),
@@ -806,7 +806,6 @@ def test_ingest_qdrant_readonly_key_fails_closed(ingest_tree, copresent):
 def test_ingest_retire_docs_rendered_with_alias_publish(ingest_tree):
     r = _run_ingest(
         ingest_tree,
-        ("INGEST_ALIAS_PUBLISH", "true"),
         ("INGEST_REINGEST", "true"),
         ("INGEST_RETIRE_DOCS", "SA22-0000-00,\nSA22-7777-01@rev-1"),
     )
@@ -823,7 +822,7 @@ def test_ingest_retire_docs_rendered_with_alias_publish(ingest_tree):
 def test_ingest_authorize_from_catalog_renders_only_with_retire_docs(ingest_tree, with_retire):
     """Mapped end to end into the production Job; without INGEST_RETIRE_DOCS it refuses
     before rendering."""
-    extra = [("INGEST_ALIAS_PUBLISH", "true"), ("INGEST_AUTHORIZE_FROM_CATALOG", "true")]
+    extra = [("INGEST_AUTHORIZE_FROM_CATALOG", "true")]
     if with_retire:
         extra.append(("INGEST_RETIRE_DOCS", "SA22-0000-00@ibm|zos|2.5|abc"))
     r = _run_ingest(ingest_tree, *extra)
@@ -874,7 +873,7 @@ def test_ingest_retire_docs_preserves_interior_spaces_in_product_label(ingest_tr
     assert "z/os communications server" in rev
 
     retire_input = f"  SA23-1380-09@{rev}  ,  SA22-0000-00  "
-    r = _run_ingest(ingest_tree, ('INGEST_ALIAS_PUBLISH', 'true'), ('INGEST_RETIRE_DOCS', retire_input))
+    r = _run_ingest(ingest_tree, ('INGEST_RETIRE_DOCS', retire_input))
     assert r.returncode == 0, r.stderr
     rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
     assert_no_placeholders(rendered)
@@ -1043,7 +1042,7 @@ def test_ingest_direct_peers_roundtrip_and_precedence(ingest_tree, override, via
     caller_peers = " http://override-0:6333 ,\thttp://override-1:6333,http://override-2:6333 "
     env_file = ingest_tree[0] / "peers.env"
     env_file.write_text("QDRANT_PEER_URLS='" + file_peers + "'\n")
-    extra = [("AIRGAP_ENV", str(env_file)), ("INGEST_ALIAS_PUBLISH", "true")]
+    extra = [("AIRGAP_ENV", str(env_file))]
     if override:
         extra.append(("QDRANT_PEER_URLS", caller_peers))
     runner = run_sh
@@ -1067,7 +1066,7 @@ def test_ingest_direct_peers_roundtrip_and_precedence(ingest_tree, override, via
 def test_ingest_does_not_infer_direct_peers(ingest_tree):
     """With 6/3/2 and no peer list the launcher infers none: it refuses before rendering
     the Job or touching the cluster, with the same text as validation."""
-    result = _run_ingest(ingest_tree, ("INGEST_ALIAS_PUBLISH", "true"), policy=("6", "3", "2"))
+    result = _run_ingest(ingest_tree, policy=("6", "3", "2"))
     assert result.returncode == 1
     assert result.stderr.strip().splitlines()[-1].startswith(
         "FAIL: QDRANT_PEER_URLS is empty but the collection distribution policy is not 1/1/1: "

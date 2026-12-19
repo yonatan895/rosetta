@@ -3121,10 +3121,10 @@ async def chat_completions(request: Request, response: Response):
     OpenAI-compatible alias POST /v1/chat/completions.
 
     Supports non-streaming JSON and streaming SSE (OpenAI `data: {...}` chunks
-    terminated by `data: [DONE]`). Follow-up turns condense only when
-    CHAT_CONDENSE_ENABLED is on; retrieval, prompt assembly, reasoning
-    generation, and turn-local citation validation all run through the shared
-    answer core.
+    terminated by `data: [DONE]`). Identifier-free follow-up turns anchor to
+    the previous user message when CHAT_FOLLOWUP_ANCHOR_ENABLED is on;
+    retrieval, prompt assembly, reasoning generation, and turn-local citation
+    validation all run through the shared answer core.
 
     """
     # Body read after admission and the body budget, parsed off-loop; raw bytes dropped once
@@ -3318,7 +3318,7 @@ def _require_embed_legs(
 ) -> None:
     """A streaming chat turn's embed-bound refusal that needs no model call, before the
     headers: each text the first retrieval will embed that is already known (the follow-up's
-    anchor and every acronym-expanded form; not a condensed query, not an image turn's), checked
+    anchor and every acronym-expanded form; not an image turn's reads), checked
     as the embedder checks its leg, with the 422, record and log line of the buffered route."""
     prefix = settings.dense_query_prefix
     source = AnswerCoreInput(

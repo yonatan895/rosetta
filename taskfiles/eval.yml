@@ -158,11 +158,10 @@ tasks:
       - PYTHONPATH=src EMBED_MODE="$TASK_EMBED_MODE" VENUE="$TASK_VENUE" .venv/bin/python -m rosetta.eval.answers {{if .N}}--max-queries "$TASK_N"{{end}} {{if .AGENT_URL}}--agent-url "$TASK_AGENT_URL"{{end}} --out "$TASK_BUNDLE_DIR/eval-answers-report.json" --summary "$TASK_BUNDLE_DIR/eval-answers-summary.md"
 
   chat:
-    desc: Multi-turn condensation A/B on the dev golden set (evidence only)
+    desc: Multi-turn follow-up anchoring A/B on the dev golden set (evidence only)
     summary: |
       `python -m rosetta.eval.chat`, replacing the retired `make eval-chat`. Live stack only;
-      evidence for a future default decision, never a gate. Input: N
-      (default 12; empty falls back).
+      evidence only, never a gate. Input: N (default 12; empty falls back).
     vars:
       BUNDLE_DIR: '{{if hasKey . "BUNDLE_DIR"}}{{.BUNDLE_DIR}}{{else}}bundles{{end}}'
       EMBED_MODE: '{{if hasKey . "EMBED_MODE"}}{{.EMBED_MODE}}{{else}}hash{{end}}'

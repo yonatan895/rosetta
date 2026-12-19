@@ -178,19 +178,17 @@ def test_success_hides_canaries_from_logs_and_spans(client, caplog, monkeypatch)
     assert root.attributes["rag.hits"] == 1
 
 
-@pytest.mark.parametrize("anchor,condense,active,mode", [
-    (False, False, CANARY_QUERY, "literal"),
-    (True, False, CANARY_QUERY, "anchored"),
-    (True, False, f"{CANARY_QUERY} IEA500I", "literal"),
-    (False, True, CANARY_QUERY, "condensed"),
+@pytest.mark.parametrize("anchor,active,mode", [
+    (False, CANARY_QUERY, "literal"),
+    (True, CANARY_QUERY, "anchored"),
+    (True, f"{CANARY_QUERY} IEA500I", "literal"),
 ])
 def test_follow_up_mode_is_a_text_free_root_attribute(
-    client, caplog, monkeypatch, anchor, condense, active, mode
+    client, caplog, monkeypatch, anchor, active, mode
 ):
     """From a fixed vocabulary, never the follow-up or antecedent text."""
     c, exporter = client
     monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", anchor)
-    monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", condense)
     messages = [
         {"role": "user", "content": f"{CANARY_QUERY} opener"},
         {"role": "assistant", "content": "Original synthetic answer"},
@@ -798,11 +796,8 @@ def test_failure_hides_canaries_but_keeps_error_type(client, caplog, monkeypatch
     [
         ("/v1/answer", False, "answer", "sync_retrieval"),
         ("/v1/answer", True, "answer", "awaited_retrieval"),
-        ("/v1/chat", False, "chat", "sync_condensation"),
-        ("/v1/chat", True, "chat", "awaited_condensation"),
         ("/v1/chat/completions", True, "chat", "awaited_retrieval"),
         ("/v1/chat", False, "chat", "sync_retrieval"),
-        ("/v1/chat", False, "chat", "awaited_condensation"),
         ("/v1/chat", True, "chat", "sync_retrieval"),
     ],
 )
@@ -822,12 +817,7 @@ def test_attachment_failures_hide_canaries(
         fail_sync(*args, **kwargs)
 
     fail = fail_awaited if failure.startswith("awaited") else fail_sync
-    condensation = failure.endswith("condensation")
-    if condensation:
-        monkeypatch.setattr(answer_core_mod, "condense_query", fail)
-        monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", True)
-    else:
-        monkeypatch.setattr(app_mod, "retrieve_search", fail)
+    monkeypatch.setattr(app_mod, "retrieve_search", fail)
     messages = [
         {"role": "user", "content": "Original synthetic question"},
         {"role": "assistant", "content": "Original synthetic answer"},
@@ -843,11 +833,7 @@ def test_attachment_failures_hide_canaries(
         response = connection.post(path, headers=headers, json=payload)
     # Anchored follow-ups run the literal and anchor legs concurrently, so both call
     # retrieve_search before fail-fast surfaces the single failure.
-    expected_calls = (
-        [failure, failure]
-        if endpoint == "chat" and not condensation
-        else [failure]
-    )
+    expected_calls = [failure, failure] if endpoint == "chat" else [failure]
     assert calls == expected_calls
     # A /v1/chat* stream has started its response before it retrieves: the same code and
     # message are its one error frame, and everything recorded below (root span, RED labels,
@@ -892,10 +878,6 @@ def test_attachment_failures_hide_canaries(
     assert root.parent.span_id == 0xABCDEF1234567890
     assert len(root.attributes["http.request_id"]) == 12
     assert root.attributes["http.request_id"] in logs_blob
-    if condensation:
-        children = [span for span in spans if span.name == "chat.condense"]
-        assert len(children) == 1
-        assert children[0].parent.span_id == root.context.span_id
     counts = _points(metric_reader, "rag.requests.total")
     assert len(counts) == 1 and counts[0].value == 1
     assert dict(counts[0].attributes) == {

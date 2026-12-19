@@ -657,7 +657,7 @@ def build_plan_messages(
     reads_per_step: int = 1,
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
-    fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads and a condensed query included). Excerpt and
+    fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads included). Excerpt and
     observation text sits inside delimiters it cannot close or reopen. A search is listed
     among the calls made with its counts only, never its query. `catalogue` is what this
     step offers: the loop passes the request's catalogue less every tool that can no longer
