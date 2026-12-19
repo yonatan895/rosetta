@@ -202,12 +202,12 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "INGEST_ALIAS_PUBLISH",
-        "0000000",
+        "fe60a89",
         "remove it; in-place ingest is retired and alias-published generations are always used",
     ),
     (
         "CHAT_CONDENSE_ENABLED",
-        "0000000",
+        "fe60a89",
         "remove it; follow-up anchoring (CHAT_FOLLOWUP_ANCHOR_ENABLED) replaced query condensation",
     ),
 )
