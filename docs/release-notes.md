@@ -1814,4 +1814,23 @@ Unset or 0, nothing renders, the bridge keeps no limit and every request, answer
 line is unchanged. To back it out, remove the line and re-run `airgap:deploy`; setting or
 unsetting it never starts a build.
 
+## 2026-12-19 The z/OS bridge ends each call at the agent's timeout and closes its FTP socket after every call
+
+Two changes of default behaviour of the z/OS bridge, approved by the maintainer, with no new
+key. First, a total deadline per tool call: the agent's `ZOWE_MCP_TIMEOUT_S` (default 15 s),
+counted from the call's arrival at the bridge, the wait for a session slot included. Until now
+each FTP step waited up to `MCP_FTP_TIMEOUT_S` and every byte restarted the wait, so a server
+that kept sending a byte now and then held a session (and, under the session cap, its slot)
+without end, long after the agent had stopped waiting. Now the bridge cuts the call at the
+deadline, closes the session and answers `timeout`; the agent, which has stopped waiting by
+then, records the call as it records any abandoned call (`upstream_error` at equal timeouts,
+the turn's `unavailable` outcome). A call whose read finished but whose `QUIT` reply keeps
+trickling past the deadline is now answered `timeout` too. The chart renders the agent's
+tunable into the bridge as `MCP_FTP_CALL_TIMEOUT_S` when it is set; unset, both sides use
+15 s. Second, the bridge closes the FTP control connection itself after every call once
+`QUIT` was tried, answered or not; a socket whose `QUIT` got no answer was before left open
+until the runtime freed it (with the session cap set it was already closed). Answers, FTP
+commands and log lines of every other call are unchanged. To back out, roll back the release;
+nothing is stored.
+
 Nothing is removed from the extension surface.
