@@ -656,10 +656,10 @@ def test_rehearsal_knobs_reach_helm(tree):
 ], ids=lambda v: v[:24] if isinstance(v, str) else v)
 def test_operator_strings_cannot_inject_helm_values(tree, name, value):
     """Each operator value is exactly one validated Helm value. The Qdrant tag is derived from
-    QDRANT_IMAGE, and its refusal keeps the name QDRANT_TAG."""
+    QDRANT_IMAGE, and its refusal names QDRANT_IMAGE."""
     r = _run(tree, (name, value))
     assert r.returncode != 0, r.stdout
-    assert f"{'QDRANT_TAG' if name == 'QDRANT_IMAGE' else name} must be" in r.stderr
+    assert f"{name} must be" in r.stderr
     assert "upgrade" not in _helm_log(tree)
     assert "template" not in _helm_log(tree)
 

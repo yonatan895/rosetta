@@ -445,8 +445,8 @@ validate_helm_inputs() {
     check_value_syntax STORAGE_CLASS "$_dns" "a DNS-1123 name (lowercase alphanumerics, '-', '.')"
     check_value_syntax SNAPSHOT_STORAGE_CLASS "$_dns" "a DNS-1123 name (lowercase alphanumerics, '-', '.')"
     check_value_syntax QDRANT_RELEASE '[a-z0-9]([-a-z0-9]*[a-z0-9])?' "a DNS-1123 label (lowercase alphanumerics, '-')"
-    # The tag derived from QDRANT_IMAGE; the refusal keeps the text it had while QDRANT_TAG was a key.
-    check_value_syntax QDRANT_IMAGE_TAG '[A-Za-z0-9_][A-Za-z0-9._-]{0,127}' "an image tag (letters, digits, '_', '.', '-')" QDRANT_TAG
+    # The tag derived from QDRANT_IMAGE (QDRANT_TAG is retired), so the refusal names QDRANT_IMAGE.
+    check_value_syntax QDRANT_IMAGE_TAG '[A-Za-z0-9_][A-Za-z0-9._-]{0,127}' "an image whose tag is letters, digits, '_', '.', '-'" QDRANT_IMAGE
     check_value_syntax INTERNAL_REGISTRY '[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)*' "host[:port][/path] with no spaces, commas or '='"
     unset _dns
     # Malformed sizing or limit < request fails before any cluster change.

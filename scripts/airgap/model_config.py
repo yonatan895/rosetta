@@ -218,13 +218,15 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
     (
         "QDRANT_STORAGE_SIZE",
         "60f9df2",
-        "set QDRANT_DATA_SIZE and QDRANT_SNAPSHOT_SIZE to its value, then remove it",
+        ("set each of QDRANT_DATA_SIZE and QDRANT_SNAPSHOT_SIZE that is not already set to this value, "
+         "then remove it"),
     ),
     (
         "NAME_SWEEP_MAX_PAGES",
         "60f9df2",
         ("remove it; a name sweep reads pages of 128 candidates, so its page bound follows "
-         "from NAME_SWEEP_MAX_CHUNKS"),
+         "from NAME_SWEEP_MAX_CHUNKS; to keep the bound this value set, keep NAME_SWEEP_MAX_CHUNKS "
+         "at most 128 times it"),
     ),
     (
         "QUERY_HEBREW_VARIANT_MAX_TERMS",
