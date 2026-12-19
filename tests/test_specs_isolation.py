@@ -24,6 +24,7 @@ CONFORMANCE_HARNESSES: frozenset[str] = frozenset({
     "completion_conformance.py",
     "conformance.py",
     "gap_import_conformance.py",
+    "tool_loop_conformance.py",
 })
 
 # Explicit allowlist for closed public vocabularies imported from `rosetta.*`,
