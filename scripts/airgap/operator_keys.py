@@ -826,19 +826,19 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "OPENWEBUI_HOST", _SEC_OWUI, "str", "",
         "Lowercase DNS hostname for the rag-openwebui reencrypt Route (no scheme/path).",
         _EX_MAP, helm_path="openwebui.host",
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_PROVIDER_URL", _SEC_OWUI, "str", "",
         "HTTPS OIDC discovery URL ending in /.well-known/openid-configuration.",
         _EX_CHART, helm_path="openwebui.oidc.providerUrl", chart_env=("OPENID_PROVIDER_URL",),
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_CLIENT_ID", _SEC_OWUI, "str", "",
         "OIDC client identifier registered with the site identity provider.",
         _EX_CHART, helm_path="openwebui.oidc.clientId", chart_env=("OAUTH_CLIENT_ID",),
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_GROUP_CLAIM", _SEC_OWUI, "str", "groups",
@@ -856,13 +856,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "OPENWEBUI_OIDC_ALLOWED_ROLES", _SEC_OWUI, "str", "",
         "Comma-separated roles allowed to sign in to Open WebUI (must not contain * or signed-in).",
         _EX_CHART, helm_path="openwebui.oidc.allowedRoles", chart_env=("OAUTH_ALLOWED_ROLES",),
-        lifecycle="interlock",
+        site_sets=True, lifecycle="interlock",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_ADMIN_ROLES", _SEC_OWUI, "str", "",
         "Comma-separated roles granted Open WebUI admin access (must not contain * or signed-in).",
         _EX_CHART, helm_path="openwebui.oidc.adminRoles", chart_env=("OAUTH_ADMIN_ROLES",),
-        lifecycle="interlock",
+        site_sets=True, lifecycle="interlock",
     ),
     OperatorKey(
         "OPENWEBUI_OIDC_SCOPES", _SEC_OWUI, "str", "openid email profile groups offline_access",
@@ -886,7 +886,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "OPENWEBUI_IDP_EGRESS_CIDRS", _SEC_OWUI, "str", "",
         "Comma-separated IPv4 CIDRs permitted in rag-openwebui egress NetworkPolicy for the IdP.",
         _EX_MAP, helm_path="openwebui.idpEgress.cidrs",
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_IDP_EGRESS_PORT", _SEC_OWUI, "int", 443,
