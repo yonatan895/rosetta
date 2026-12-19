@@ -120,9 +120,16 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
     return accepted, refused
 
 
+# Keys an entry's whole range needs beside it, written out per entry: an effort word stands only
+# when the served set lists it (model_config.reasoning_overrides and Settings refuse it otherwise;
+# test_map_values and test_config hold that rule).
+COMPANIONS = {"TOOL_RESEARCH_PLAN_EFFORT": {"LLM_REASONING_EFFORTS": "low,medium,high,xhigh"}}
+
+
 def companion(entry: tunables.Tunable) -> dict[str, str]:
-    """The key a dependent switch needs, set true (test_a_switch_that_needs_another_...)."""
-    return {entry.needs: "true"} if entry.needs else {}
+    """The key a dependent switch needs, set true (test_a_switch_that_needs_another_...), and the
+    keys COMPANIONS gives the entry."""
+    return {**({entry.needs: "true"} if entry.needs else {}), **COMPANIONS.get(entry.name, {})}
 
 
 def agent_reads(monkeypatch: pytest.MonkeyPatch, entry: tunables.Tunable, text: str) -> object:

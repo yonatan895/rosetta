@@ -10,7 +10,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, get_args, get_origin
+from typing import Annotated, Any, Literal, cast, get_args, get_origin
 from urllib.parse import urlsplit
 
 import httpx2
@@ -70,6 +70,9 @@ def qdrant_pool_limits(url: str) -> httpx2.Limits:
 # Ascending effort vocabulary; LLM_REASONING_EFFORTS declares the served subset.
 ReasoningEffort = Literal["low", "medium", "high", "xhigh"]
 REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
+# TOOL_RESEARCH_PLAN_EFFORT: "lowest" is the lowest effort LLM_REASONING_EFFORTS lists, resolved
+# at start-up (Settings.tool_research_plan_effort_resolved); any other word is that effort.
+PlanEffort = Literal["lowest", "low", "medium", "high", "xhigh"]
 # The closed table of tools the tool-research stage can offer and the source each belongs to
 # (ADR-0017 D3); the stage's own table (answer_tools.SOURCE_TOOLS) is this one. Start-up guards
 # are per source, so a tool of a source that has them is covered by them. A new name is a new
@@ -442,6 +445,12 @@ class Settings(BaseSettings):
         default=232.0, ge=0.0, le=3600.0, allow_inf_nan=False
     )
     tool_research_plan_max_tokens: int = Field(default=8192, ge=32, le=32768)
+    # The effort of every tool-research planning call (the first attempt and its length retry),
+    # and the effort its prompt-fit count and retry cap are taken at: lowest, the lowest offered,
+    # as the quick depth resolves it; any other must be listed in LLM_REASONING_EFFORTS and sent
+    # (LLM_EFFORT_TRANSPORT not none). The answer call, research mode's planning and every other
+    # auxiliary call keep their own efforts.
+    tool_research_plan_effort: PlanEffort = Field(default="lowest")
     # Earlier reads (ADR-0017 D1, proposed amendment of 2026-12-16): each planning prompt of a
     # follow-up lists the reads earlier answers of the chat state, names and outcomes only
     # (agent/earlier_reads.py). The most listed can only lower earlier_reads.MAX_EARLIER_READS.
@@ -827,7 +836,23 @@ class Settings(BaseSettings):
         for name in ("llm_reasoning_effort_simple", "llm_reasoning_effort_complex"):
             if getattr(self, name) not in efforts:
                 raise ValueError(f"{name.upper()} must be one of LLM_REASONING_EFFORTS")
+        if self.tool_research_plan_effort != "lowest":
+            # Restated by scripts/airgap/model_config.py (reasoning_overrides), word for word.
+            if self.tool_research_plan_effort not in efforts:
+                raise ValueError("TOOL_RESEARCH_PLAN_EFFORT must be one of LLM_REASONING_EFFORTS or lowest")
+            if self.llm_effort_transport == "none":
+                raise ValueError(
+                    "TOOL_RESEARCH_PLAN_EFFORT other than lowest needs LLM_EFFORT_TRANSPORT top_level or "
+                    "chat_template: with none no effort is sent"
+                )
         return self
+
+    def tool_research_plan_effort_resolved(self) -> ReasoningEffort | None:
+        """The one effort of the tool loop's planning calls, their prompt-fit count and their
+        retry cap: the lowest offered unless TOOL_RESEARCH_PLAN_EFFORT names a listed one."""
+        if self.tool_research_plan_effort == "lowest":
+            return self.reasoning_depth_effort("quick")
+        return cast(ReasoningEffort, self.tool_research_plan_effort)
 
     @model_validator(mode="after")
     def _image_types_are_known(self) -> Settings:

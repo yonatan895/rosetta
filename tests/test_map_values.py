@@ -988,13 +988,18 @@ def test_model_budget_invalid_selection_fails_without_artifact(monkeypatch, mapp
     ({"LLM_REASONING_EFFORTS": "low,medium,high", "LLM_REASONING_EFFORT_COMPLEX": "high",
       "LLM_REASONING_EFFORT_SIMPLE": "xhigh"}, "LLM_REASONING_EFFORT_SIMPLE"),
     ({"LLM_REASONING_EFFORTS": "low,high"}, "LLM_REASONING_EFFORT_SIMPLE"),
+    # The planning effort: listed, or lowest; and only where an effort is sent.
+    ({"TOOL_RESEARCH_PLAN_EFFORT": "high"}, "TOOL_RESEARCH_PLAN_EFFORT"),
+    ({"TOOL_RESEARCH_PLAN_EFFORT": "medium", "LLM_EFFORT_TRANSPORT": "none"},
+     "TOOL_RESEARCH_PLAN_EFFORT other than lowest needs LLM_EFFORT_TRANSPORT top_level or chat_template"),
 ])
 def test_effort_outside_served_set_fails_before_artifact(monkeypatch, mapper_env, selected, field):
     for name, value in selected.items():
         monkeypatch.setenv(name, value)
     result, output = mapper_env()
     assert result.returncode != 0
-    assert f"{field} must be one of LLM_REASONING_EFFORTS" in result.stderr
+    refusal = field if " " in field else f"{field} must be one of LLM_REASONING_EFFORTS"
+    assert refusal in result.stderr and "high" not in result.stderr.replace(field, "")
     assert not output.exists()
 
 

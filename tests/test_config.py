@@ -111,6 +111,10 @@ def test_served_efforts_parse_in_vocabulary_order(monkeypatch, efforts, simple, 
     ({"llm_reasoning_efforts": "low,low,high"}, "LLM_REASONING_EFFORTS"),
     ({"llm_reasoning_efforts": "low,maximal-private,high"}, "LLM_REASONING_EFFORTS"),
     ({"llm_reasoning_efforts": ""}, "LLM_REASONING_EFFORTS"),
+    # The planning effort: an effort the served set does not list, or one no transport sends.
+    ({"tool_research_plan_effort": "high"}, "TOOL_RESEARCH_PLAN_EFFORT must be one of LLM_REASONING_EFFORTS"),
+    ({"tool_research_plan_effort": "medium", "llm_effort_transport": "none"},
+     "TOOL_RESEARCH_PLAN_EFFORT other than lowest needs LLM_EFFORT_TRANSPORT"),
 ])
 def test_efforts_outside_the_served_set_refuse_startup(monkeypatch, overrides, field):
     from pydantic import ValidationError
@@ -407,6 +411,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_answer_reserve_s": 232.0,
     "tool_research_deadline_s": 0.0,
     "tool_research_plan_max_tokens": 8192,
+    "tool_research_plan_effort": "lowest",
     "tool_research_earlier_reads_enabled": False,
     "tool_research_earlier_reads_max": 12,
     "tool_research_reads_per_step": 1,

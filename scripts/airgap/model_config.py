@@ -81,6 +81,8 @@ EXTRA_BODY_OWNED_KEYS = {
     "reasoning_effort": "LLM_EFFORT_TRANSPORT and the effort settings",
 }
 EFFORT_TRANSPORT_KEY = "LLM_EFFORT_TRANSPORT"
+# A site tunable (tunables.py) whose effort must also be served and sent (reasoning_overrides).
+PLAN_EFFORT_KEY = "TOOL_RESEARCH_PLAN_EFFORT"
 EFFORT_TRANSPORTS = ("top_level", "chat_template", "none")
 MODEL_ARGUMENT_ENV_KEYS = (EXTRA_BODY_KEY, EFFORT_TRANSPORT_KEY)
 # Prompt-count source. Mirrors config.TOKEN_COUNT_SOURCES; a test pins both
@@ -1848,6 +1850,29 @@ def embedding_overrides(values: Mapping[str, str]) -> dict[str, object]:
     return _bounded_integers(values, EMBEDDING_INTEGER_FIELDS)
 
 
+def served_efforts(values: Mapping[str, str]) -> list[str]:
+    """LLM_REASONING_EFFORTS as listed (its default while unset); refuses unknown or repeated entries."""
+    raw = values.get("LLM_REASONING_EFFORTS", "")
+    parts = [part.strip() for part in (raw or REASONING_EFFORT_DEFAULTS["LLM_REASONING_EFFORTS"]).split(",")]
+    if any(part not in REASONING_EFFORTS for part in parts) or len(set(parts)) != len(parts):
+        raise ValueError("LLM_REASONING_EFFORTS must list distinct low/medium/high/xhigh values")
+    return parts
+
+
+def require_plan_effort_sent(values: Mapping[str, str]) -> None:
+    """The agent's start-up rule for TOOL_RESEARCH_PLAN_EFFORT (config.Settings), restated word for
+    word: an effort other than lowest is one LLM_REASONING_EFFORTS lists, and one the transport
+    sends. A word outside the vocabulary is the tunable's own refusal (tunables.py), made first."""
+    plan = values.get(PLAN_EFFORT_KEY, "")
+    if plan not in REASONING_EFFORTS:
+        return
+    if plan not in served_efforts(values):
+        raise ValueError(f"{PLAN_EFFORT_KEY} must be one of LLM_REASONING_EFFORTS or lowest")
+    if values.get(EFFORT_TRANSPORT_KEY, "") == "none":
+        raise ValueError(f"{PLAN_EFFORT_KEY} other than lowest needs {EFFORT_TRANSPORT_KEY} top_level or "
+                         "chat_template: with none no effort is sent")
+
+
 def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
     """Bound explicit app settings (limits match config.Settings) without inventing deployment
     defaults. Empty stays omitted; zero and false are explicit. Errors never echo supplied text."""
@@ -1863,9 +1888,7 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
     # The served template's effort domain; both efforts, explicit or default,
     # must be members so neither the default nor the complex path sends another.
     raw = values.get("LLM_REASONING_EFFORTS", "")
-    parts = [part.strip() for part in (raw or REASONING_EFFORT_DEFAULTS["LLM_REASONING_EFFORTS"]).split(",")]
-    if any(part not in REASONING_EFFORTS for part in parts) or len(set(parts)) != len(parts):
-        raise ValueError("LLM_REASONING_EFFORTS must list distinct low/medium/high/xhigh values")
+    parts = served_efforts(values)
     if raw != "":
         # Canonical ascending form: whatever preflight accepts, the chart schema accepts.
         result["reasoningEfforts"] = ",".join(effort for effort in REASONING_EFFORTS if effort in parts)
@@ -2097,6 +2120,7 @@ def main(argv: list[str] | None = None) -> int:
         validate_model_config(os.environ)
         # After the owners of the keys it reads, so each keeps its own refusal.
         require_research_mode_starts(os.environ)
+        require_plan_effort_sent(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)
         agent_resources(os.environ)

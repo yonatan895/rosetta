@@ -643,13 +643,30 @@ async def test_a_planning_call_gets_only_the_budget_left():
     assert (ledger.stop_reason, len(model.calls), reads.calls) == ("stage_budget", 1, [])
 
 
-async def test_the_planning_call_is_the_lowest_effort_at_temperature_zero_with_its_reply_cap():
-    model = ScriptedModel('{"done": true}')
-    settings = _settings()
-    await _run(model, Reads(), settings=settings)
-    (call,) = model.calls
-    assert call["reasoning_effort"] == settings.reasoning_depth_effort("quick")
-    assert (call["temperature"], call["max_tokens"]) == (0.0, 512)
+@pytest.mark.parametrize(("overrides", "effort"), [
+    ({}, "low"),   # unset: the lowest effort LLM_REASONING_EFFORTS lists
+    ({"llm_reasoning_efforts": "medium,xhigh"}, "medium"),
+    ({"tool_research_plan_effort": "xhigh"}, "xhigh"),
+], ids=["unset", "unset-lowest-listed", "set"])
+async def test_every_planning_call_its_fit_check_and_retry_cap_take_the_plan_effort_at_temperature_zero(
+    overrides: dict[str, object], effort: str, monkeypatch: pytest.MonkeyPatch,
+):
+    """TOOL_RESEARCH_PLAN_EFFORT: the first attempt, its length retry, the prompt-fit count and
+    the retry cap are all at one effort."""
+    counted: list[object] = []
+    for name in ("_planning_prompt_fits_sync", "plan_retry_cap_sync"):
+        real = getattr(answer_tools, name)
+
+        def recording(messages, settings, tokenizer, at, *rest, _real=real):
+            counted.append(at)
+            return _real(messages, settings, tokenizer, at, *rest)
+
+        monkeypatch.setattr(answer_tools, name, recording)
+    model = ScriptedModel(_cut(), '{"done": true}')
+    await _run(model, Reads(), settings=_settings(llm_length_retry_enabled=True, **overrides))
+    assert [(c["reasoning_effort"], c["temperature"], c["max_tokens"]) for c in model.calls] == [
+        (effort, 0.0, 512), (effort, 0.0, 1024)]
+    assert counted == [effort, effort]   # the fit check, then the retry cap
 
 
 # --- the planning prompt -------------------------------------------------------------------
