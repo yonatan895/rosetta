@@ -4446,21 +4446,13 @@ _ZOS_GUARD_C = "z/OS reads are limited to signed-in team members (ADR-0012 D3 gu
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    # ADR-0012 D3 guard (b): an admin role alone signs a user in.
+    # The selection's refusals are the mapper's table (test_map_values.py): one row (ADR-0012 D3
+    # guard (b)) links deploy to it; the switch value and the Secret name are the shell's own checks.
     ({"ZOS_READ_APPROVED_ROLES": "staff"},
      ("ZOS_READ_ENABLED=true refused: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and OPENWEBUI_OIDC_ADMIN_ROLES "
      "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b)); role names are not shown")),
-    # ADR-0012 D3 guard (c); the retired console Route key is refused for any value (ADR-0018).
-    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
-    ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C),
-    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "tools"},
-     "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: " + _ZOS_GUARD_C),
-    # ADR-0012 D5: the transport is pinned.
-    ({"ZOS_FTP_TRANSPORT_MODE": ""}, "ZOS_FTP_TRANSPORT_MODE must be ftps or plain"),
     ({"ZOS_READ_ENABLED": "maybe"}, "ZOS_READ_ENABLED must be true/false"),
     ({"ZOS_READ_SECRET": "Zos_Read"}, "ZOS_READ_SECRET must be a DNS-subdomain name"),
-    # ADR-0012 D3(d): the docs Pipe answers nothing without its audit key.
-    ({"ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET"),
 ])
 def test_unsafe_or_invalid_zos_read_selection_fails_before_any_mutation(tree, env, message):
     r = _zos_deploy(tree, **env)

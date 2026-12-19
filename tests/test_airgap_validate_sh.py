@@ -2788,32 +2788,10 @@ def test_validate_reports_the_zos_read_selection(tree):
 
 
 @pytest.mark.parametrize(("env", "message"), [
+    # The selection's refusals are the mapper's table (test_map_values.py): one row links validate to
+    # it; the switch value and the misspelt key are the shell's own checks.
     ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
-    # The retired console Route key is refused for any value (ADR-0018).
-    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
-    ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),
-    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"},
-     "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set"),
     ({"ZOS_READ_ENABLED": "maybe"}, "ZOS_READ_ENABLED must be true/false"),
-    ({"ZOS_FTP_TRANSPORT_MODE": ""}, "ZOS_FTP_TRANSPORT_MODE must be ftps or plain"),
-    ({"ZOS_FTP_PLAIN_ACCEPTED": "false"}, "ZOS_FTP_TRANSPORT_MODE=plain requires ZOS_FTP_PLAIN_ACCEPTED=true"),
-    ({"ZOS_READ_SECRET": ""}, "required inputs are missing: ZOS_READ_SECRET."),
-    ({"ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET"),
-    ({"ZOS_FTP_TRANSPORT_MODE": "ftps", "ZOS_FTP_CA_FILE": "/nonexistent/zq-site-ca.pem"},
-     "ZOS_FTP_CA_FILE is unreadable"),
-    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_read"}, "ZOS_READ_ENABLED_TOOLS must be a subset"),
-    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list"},
-     "ZOS_READ_ENABLED_TOOLS names member_list but ZOS_READ_LIBRARY_ALLOWLIST is empty"),
-    ({"ZOS_READ_DATASET_ATTRIBUTES": "maybe"}, "ZOS_READ_DATASET_ATTRIBUTES must be true/false"),
-    ({"ZOS_READ_ENABLED": "false", "ZOS_READ_DATASET_ATTRIBUTES": "on"}, "ZOS_READ_DATASET_ATTRIBUTES must be true/false"),
-    ({"ZOS_BRIDGE_NODES": "worker-a,zq-tools!"}, "ZOS_BRIDGE_NODES must hold node names, comma-separated"),
-    ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET"),
-    ({"ZOS_READ_PIPE_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
-    ({"ZOS_READ_PIPE_SECRET": "zos-audit"}, "ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET"),
-    ({"ZOS_READ_PIPE_SECRET": "", "OPENWEBUI_ENABLED": "false", "ZOS_READ_DRY_RUN": "true",
-      "ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
-    ({"OPENWEBUI_ENABLED": "false"},
-     "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
     # A misspelt key refuses, it does not warn.
     ({"ZOS_READ_DRYRUN": "true"}, "E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?)"),
 ])
