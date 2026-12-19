@@ -828,10 +828,10 @@ ZOS_DEFAULT_ENCODING = "latin-1"
 ZOS_DEFAULT_AUDIT_KEY = "audit-key"
 # Cross-process bridge/agent defaults (rosetta.config.Settings and rosetta.mcp.bridge.FTPConfig;
 # the bastion cannot import them; tests/test_cross_process_contracts.py pins both sides).
-ZOS_AGENT_MAX_BYTES_DEFAULT = 262144
 ZOS_BRIDGE_MAX_BYTES_DEFAULT = 262144
 ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT = 8.0
 ZOS_AGENT_TIMEOUT_DEFAULT_S = 15.0
+_ZOS_UNWIRED_BOUND_KEYS = ("ZOWE_MCP_MAX_BYTES", "MCP_FTP_MAX_BYTES", "MCP_FTP_SPOOL_STREAM_MAX_S")
 _ZOS_QUALIFIER = re.compile(r"[A-Z#$@][A-Z0-9#$@-]{0,7}")
 _ZOS_MEMBER = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
 _ZOS_FORBIDDEN = frozenset("'\"*?%/\\")
@@ -1136,15 +1136,6 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     }
 
 
-def _positive_int_or_default(values: Mapping[str, str], key: str, default: int) -> int:
-    raw = values.get(key, "")
-    if raw == "":
-        return default
-    if re.fullmatch(r"[0-9]{1,12}", raw) is None or int(raw) <= 0:
-        raise ValueError(f"{key} must be a positive integer")
-    return int(raw)
-
-
 def _positive_float_or_default(values: Mapping[str, str], key: str, default: float) -> float:
     raw = values.get(key, "")
     if raw == "":
@@ -1155,26 +1146,22 @@ def _positive_float_or_default(values: Mapping[str, str], key: str, default: flo
 
 
 def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
-    """ADR-0012 D6 cross-process bounds when z/OS reads are on: ZOWE_MCP_MAX_BYTES >=
-    MCP_FTP_MAX_BYTES (otherwise the agent's head-only cap clips the bridge's framed spool
-    tail and END delimiter) and MCP_FTP_SPOOL_STREAM_MAX_S < ZOWE_MCP_TIMEOUT_S (otherwise
-    the agent times out before the bridge stops streaming). Unset sides keep their process
-    default. Diagnostics name keys only, never values."""
+    """ADR-0012 D6 cross-process bounds when z/OS reads are on: ZOWE_MCP_TIMEOUT_S (operator
+    tunable) stays strictly above rag-mcp-ftp's fixed MCP_FTP_SPOOL_STREAM_MAX_S runtime bound
+    (8.0 s), and unwired bridge/agent cap overrides (ZOWE_MCP_MAX_BYTES, MCP_FTP_MAX_BYTES,
+    MCP_FTP_SPOOL_STREAM_MAX_S) are refused rather than silently dropped. Diagnostics name keys
+    only, never values."""
     if not parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
         return
-    agent_max_bytes = _positive_int_or_default(values, "ZOWE_MCP_MAX_BYTES", ZOS_AGENT_MAX_BYTES_DEFAULT)
-    bridge_max_bytes = _positive_int_or_default(values, "MCP_FTP_MAX_BYTES", ZOS_BRIDGE_MAX_BYTES_DEFAULT)
-    if agent_max_bytes < bridge_max_bytes:
-        raise ValueError(
-            "ZOS_READ_ENABLED=true refused: ZOWE_MCP_MAX_BYTES must be at least MCP_FTP_MAX_BYTES "
-            "so the agent's head-only cap never clips the bridge's framed spool tail or END delimiter "
-            "(ADR-0012 D6)"
-        )
-    spool_max_s = _positive_float_or_default(
-        values, "MCP_FTP_SPOOL_STREAM_MAX_S", ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT
-    )
+    for unwired in _ZOS_UNWIRED_BOUND_KEYS:
+        if values.get(unwired, "") != "":
+            raise ValueError(
+                f"ZOS_READ_ENABLED=true refused: {unwired} is not wired to the rendered pods "
+                f"(rag-mcp-ftp and rag-agent keep fixed {ZOS_BRIDGE_MAX_BYTES_DEFAULT}-byte / "
+                f"{ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT:g} s bounds; ADR-0012 D6)"
+            )
     agent_timeout_s = _positive_float_or_default(values, "ZOWE_MCP_TIMEOUT_S", ZOS_AGENT_TIMEOUT_DEFAULT_S)
-    if spool_max_s >= agent_timeout_s:
+    if ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT >= agent_timeout_s:
         raise ValueError(
             "ZOS_READ_ENABLED=true refused: MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below "
             "ZOWE_MCP_TIMEOUT_S so the bridge stops streaming before the agent times out the call "

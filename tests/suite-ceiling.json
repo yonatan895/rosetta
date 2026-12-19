@@ -6,7 +6,7 @@
     "answer": {"cases": 4269, "bytes": 2181208},
     "ci": {"cases": 1100, "bytes": 1143484},
     "corpus": {"cases": 2517, "bytes": 1799203},
-    "deploy": {"cases": 2971, "bytes": 1209093},
+    "deploy": {"cases": 2980, "bytes": 1211471},
     "devkit": {"cases": 1271, "bytes": 1458207},
     "eval": {"cases": 1681, "bytes": 1146128},
     "gap": {"cases": 448, "bytes": 391235},

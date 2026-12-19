@@ -205,7 +205,6 @@ def test_agent_and_zos_bridge_default_caps_timeouts_and_vocabularies_link(monkey
     assert bridge_cfg.spool_stream_max_s < bridge.AGENT_CALL_TIMEOUT_DEFAULT_S == agent_timeout_s
     assert bridge_cfg.spool_stream_max_s < tunables.BY_NAME["ZOWE_MCP_TIMEOUT_S"].minimum
 
-    assert agent_max_bytes == model_config.ZOS_AGENT_MAX_BYTES_DEFAULT
     assert bridge_cfg.max_bytes == model_config.ZOS_BRIDGE_MAX_BYTES_DEFAULT
     assert bridge_cfg.spool_stream_max_s == model_config.ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT
     assert agent_timeout_s == model_config.ZOS_AGENT_TIMEOUT_DEFAULT_S
@@ -255,33 +254,31 @@ def test_zos_framed_spool_tail_survives_agent_head_cap_iff_agent_cap_at_least_br
 @pytest.mark.parametrize(
     ("override", "expected_fragment"),
     [
-        ({"ZOWE_MCP_MAX_BYTES": "65536"}, "ZOWE_MCP_MAX_BYTES must be at least MCP_FTP_MAX_BYTES"),
-        ({"MCP_FTP_MAX_BYTES": "524288"}, "ZOWE_MCP_MAX_BYTES must be at least MCP_FTP_MAX_BYTES"),
+        ({"ZOWE_MCP_MAX_BYTES": "65536"}, "ZOWE_MCP_MAX_BYTES is not wired to the rendered pods"),
+        ({"MCP_FTP_MAX_BYTES": "524288"}, "MCP_FTP_MAX_BYTES is not wired to the rendered pods"),
         (
-            {"ZOWE_MCP_MAX_BYTES": "131072", "MCP_FTP_MAX_BYTES": "262144"},
-            "ZOWE_MCP_MAX_BYTES must be at least MCP_FTP_MAX_BYTES",
+            {"MCP_FTP_SPOOL_STREAM_MAX_S": "20", "ZOWE_MCP_TIMEOUT_S": "30"},
+            "MCP_FTP_SPOOL_STREAM_MAX_S is not wired to the rendered pods",
         ),
         (
-            {"MCP_FTP_SPOOL_STREAM_MAX_S": "15"},
+            {"ZOWE_MCP_TIMEOUT_S": "8"},
             "MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below ZOWE_MCP_TIMEOUT_S",
         ),
         (
-            {"MCP_FTP_SPOOL_STREAM_MAX_S": "20"},
+            {"ZOWE_MCP_TIMEOUT_S": "8.0"},
             "MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below ZOWE_MCP_TIMEOUT_S",
         ),
         (
-            {"MCP_FTP_SPOOL_STREAM_MAX_S": "25", "ZOWE_MCP_TIMEOUT_S": "25"},
+            {"ZOWE_MCP_TIMEOUT_S": "6"},
             "MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below ZOWE_MCP_TIMEOUT_S",
         ),
-        ({"ZOWE_MCP_MAX_BYTES": "0"}, "ZOWE_MCP_MAX_BYTES must be a positive integer"),
-        ({"MCP_FTP_MAX_BYTES": "not-an-int"}, "MCP_FTP_MAX_BYTES must be a positive integer"),
-        ({"MCP_FTP_SPOOL_STREAM_MAX_S": "0"}, "MCP_FTP_SPOOL_STREAM_MAX_S must be a positive number"),
+        ({"ZOWE_MCP_TIMEOUT_S": "0"}, "ZOWE_MCP_TIMEOUT_S must be a positive number"),
     ],
 )
 def test_airgap_preflight_mapper_and_config_check_refuse_mismatched_zos_bounds(
     tmp_path: Path, override: dict[str, str], expected_fragment: str
 ) -> None:
-    """Preflight, values mapper and config check all fail closed on mismatched bridge/agent pairs."""
+    """Preflight, values mapper and config check fail closed on unwired overrides and bad timeouts."""
     env = {**_base_zos_env(tmp_path), **override}
     with pytest.raises(ValueError, match=expected_fragment):
         model_config.require_zos_bridge_agent_bounds(env)
@@ -289,8 +286,12 @@ def test_airgap_preflight_mapper_and_config_check_refuse_mismatched_zos_bounds(
     out = tmp_path / "values.yaml"
     res = _run_mapper(env, out)
     assert res.returncode == 1
-    assert expected_fragment in res.stderr
     assert not out.exists()
+    # Tunables' own range guard (15..120) runs before require_zos_bridge_agent_bounds for ZOWE_MCP_TIMEOUT_S.
+    if set(override) == {"ZOWE_MCP_TIMEOUT_S"}:
+        assert "ZOWE_MCP_TIMEOUT_S must be" in res.stderr
+    else:
+        assert expected_fragment in res.stderr
 
     errors: list[str] = []
     config_tool._check_cross_key_rules(env, errors)
@@ -300,20 +301,20 @@ def test_airgap_preflight_mapper_and_config_check_refuse_mismatched_zos_bounds(
 def test_airgap_zos_bounds_accept_valid_overrides_and_preserve_default_off_and_on_identity(
     tmp_path: Path,
 ) -> None:
-    """Valid overrides pass and render into the agent pod; defaults stay byte-identical."""
+    """Valid ZOWE_MCP_TIMEOUT_S reaches rag-agent; defaults stay byte-identical."""
     base = _base_zos_env(tmp_path)
     out_default = tmp_path / "default-on.yaml"
     assert _run_mapper(base, out_default).returncode == 0
 
-    # Valid raised agent timeout with spool ceiling strictly below it passes and reaches the pod.
-    raised = {**base, "ZOWE_MCP_TIMEOUT_S": "30", "MCP_FTP_SPOOL_STREAM_MAX_S": "20"}
+    # Valid raised operator tunable passes and renders into values.yaml.
+    raised = {**base, "ZOWE_MCP_TIMEOUT_S": "30"}
     out_raised = tmp_path / "raised.yaml"
     res = _run_mapper(raised, out_raised)
     assert res.returncode == 0, res.stderr
     parsed = yaml.safe_load(out_raised.read_text(encoding="utf-8"))
     assert parsed["tunables"]["agent"]["ZOWE_MCP_TIMEOUT_S"] == 30.0
 
-    # With z/OS reads off, bridge/agent mismatch values are inert and do not alter rendered values.
+    # With z/OS reads off, unwired bridge/agent mismatch values are inert and do not alter rendered values.
     off_base = {**base, "ZOS_READ_ENABLED": "false"}
     off_with_bad = {**off_base, "ZOWE_MCP_MAX_BYTES": "65536", "MCP_FTP_SPOOL_STREAM_MAX_S": "99"}
     out_off_a, out_off_b = tmp_path / "off-a.yaml", tmp_path / "off-b.yaml"
@@ -327,30 +328,74 @@ def test_airgap_zos_bounds_accept_valid_overrides_and_preserve_default_off_and_o
     [
         (
             {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 65536}}},
-            "ZOWE_MCP_MAX_BYTES must be at least MCP_FTP_MAX_BYTES",
+            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
         ),
         (
-            {"zosRead": {"ftp": {"maxBytes": 524288}}},
-            "ZOWE_MCP_MAX_BYTES must be at least MCP_FTP_MAX_BYTES",
+            {"zosRead": {"ftp": {"maxBytes": 131072}}, "tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 131072}}},
+            "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp",
+        ),
+        (
+            {"zosRead": {"ftp": {"maxBytes": 524288}}, "tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 524288}}},
+            "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp",
+        ),
+        (
+            {"zosRead": {"ftp": {"spoolStreamMaxSeconds": 5}}, "tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 6}}},
+            "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp",
         ),
         (
             {"zosRead": {"ftp": {"spoolStreamMaxSeconds": 15}}},
-            "MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below ZOWE_MCP_TIMEOUT_S",
+            "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp",
         ),
         (
-            {"zosRead": {"ftp": {"spoolStreamMaxSeconds": 20}}, "tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 20}}},
-            "MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below ZOWE_MCP_TIMEOUT_S",
+            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": True}}},
+            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": "+Inf"}}},
+            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 262144.5}}},
+            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": None}}},
+            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
         ),
         (
             {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 8}}},
-            "MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below ZOWE_MCP_TIMEOUT_S",
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 8.0}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 6}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": True}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": "+Inf"}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": "NaN"}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": None}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
         ),
     ],
 )
 def test_helm_render_refuses_mismatched_zos_bridge_agent_bounds(
     extra: dict[str, Any], expected_fragment: str
 ) -> None:
-    """Helm template guard fails closed on mismatched caps/timeouts even if schema validation is bypassed."""
+    """Helm template guard fails closed on unrendered bridge overrides, bad types/inf and tight agent bounds."""
     schema_res = _helm_render(_zos_chart_values(extra), skip_schema=False)
     assert schema_res.returncode != 0
 
@@ -360,24 +405,25 @@ def test_helm_render_refuses_mismatched_zos_bridge_agent_bounds(
 
 
 def test_helm_render_accepts_valid_zos_overrides_and_keeps_valid_renders_clean() -> None:
-    """Valid ZOWE_MCP_TIMEOUT_S reaches rag-agent; matching caps/timeouts render cleanly."""
+    """Valid ZOWE_MCP_TIMEOUT_S reaches rag-agent while rag-mcp-ftp stays on fixed 262144-byte / 8.0 s defaults."""
     default_on = _helm_render(_zos_chart_values())
     assert default_on.returncode == 0, default_on.stderr
 
     raised = run_new_template(_zos_chart_values({"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 30}}}))
     assert env_map(raised["Deployment", "rag-agent"])["ZOWE_MCP_TIMEOUT_S"]["value"] == "30"
+    bridge_env = env_map(raised["Deployment", "rag-mcp-ftp"], "bridge")
+    assert "MCP_FTP_MAX_BYTES" not in bridge_env
+    assert "MCP_FTP_SPOOL_STREAM_MAX_S" not in bridge_env
 
-    # Matching bridge/agent overrides pass the template guard cleanly.
-    matched = _helm_render(
-        _zos_chart_values(
-            {
-                "zosRead": {"ftp": {"maxBytes": 524288, "spoolStreamMaxSeconds": 20}},
-                "tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 524288, "ZOWE_MCP_TIMEOUT_S": 30}},
-            }
-        ),
+    # Agent-only raised byte cap (>= fixed bridge 262144) passes the template guard and renders into rag-agent.
+    raised_cap = _helm_render(
+        _zos_chart_values({"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 524288, "ZOWE_MCP_TIMEOUT_S": 30}}}),
         skip_schema=True,
     )
-    assert matched.returncode == 0, matched.stderr
+    assert raised_cap.returncode == 0, raised_cap.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(raised_cap.stdout) if d}
+    assert env_map(docs["Deployment", "rag-agent"])["ZOWE_MCP_MAX_BYTES"]["value"] == "524288"
+    assert env_map(docs["Deployment", "rag-agent"])["ZOWE_MCP_TIMEOUT_S"]["value"] == "30"
 
 
 # ---------------------------------------------------------------------------
