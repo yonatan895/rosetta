@@ -1717,12 +1717,13 @@ of the agent cuts a buffered turn that runs longer.
 planning call at the lowest offered effort, its prompt count and one search; a
 tool-research step is one planning call, its count and one read or search (up to
 `tool_research_reads_per_step` of them, made together, with that key above 1).
-Every planning call that continues spends a read or a search (with
-`TOOL_RESEARCH_REPLAN_ENABLED` on, a step that made no call may also continue,
-once in a row, spending a planning call and no read) and none follows
-the last, so with one source and the search at most 10 of the 12 tool-research
-planning calls are reachable (6 reads and 4 searches; 9 when step 0 reads; 6 for
-Splunk). Since the ceilings of 2026-12-16 (6 GitLab reads, 12 source calls) the
+With `TOOL_RESEARCH_REPLAN_ENABLED` off, every planning call that continues
+spends a read or a search and none follows the last, so with one source and the
+search at most 10 of the 12 tool-research planning calls are reachable (6 reads
+and 4 searches; 9 when step 0 reads; 6 for Splunk). With it on, a step that made
+no call also continues, spending a planning call and no read, once in a row: one
+may follow each step that made a call, so all 12 are reachable with one source,
+z/OS alone included. Since the ceilings of 2026-12-16 (6 GitLab reads, 12 source calls) the
 listed tools can allow 12 calls or more (z/OS with GitLab, or two sources with
 the search), and then the 12 planning calls bind first: 12 calls, or 11 after a
 step-0 read. The wider ceilings are reachable only together with
