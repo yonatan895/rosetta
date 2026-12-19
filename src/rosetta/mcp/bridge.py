@@ -568,9 +568,10 @@ class SessionCap:
                 self._waiting.append(call)
             counts = self._counts()
         if in_time:
-            print(f"mcp bridge: ftp session wait {counts}", file=sys.stderr, flush=True)
-            with self._cond:
-                try:
+            # Whatever ends the wait, the log write included, the call leaves the line.
+            try:
+                print(f"mcp bridge: ftp session wait {counts}", file=sys.stderr, flush=True)
+                with self._cond:
                     # The deadline is asked first: a slot that comes free after it is not taken.
                     while not call._left and (remaining := call._deadline - self._clock()) > 0:
                         if self._open < self._limit and self._waiting[0] is call:
@@ -578,7 +579,8 @@ class SessionCap:
                             call._held = True
                             break
                         self._cond.wait(remaining)
-                finally:
+            finally:
+                with self._cond:
                     self._waiting.remove(call)
                     counts = self._counts()
                     self._cond.notify_all()  # the next in line may be first now
