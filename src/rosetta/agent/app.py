@@ -3318,7 +3318,7 @@ def _require_embed_legs(
 ) -> None:
     """A streaming chat turn's embed-bound refusal that needs no model call, before the
     headers: each text the first retrieval will embed that is already known (the follow-up's
-    anchor and every acronym-expanded form; not a condensed query, not an image turn's), checked
+    anchor and split paths; not a condensed query, not an image turn's), checked
     as the embedder checks its leg, with the 422, record and log line of the buffered route."""
     prefix = settings.dense_query_prefix
     source = AnswerCoreInput(

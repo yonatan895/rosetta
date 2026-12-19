@@ -6,7 +6,7 @@ writes a word bare misses a section that writes it with a prefix, and the other 
 With the switch on, the SPARSE query text gains, for each Hebrew word of the question, the
 variants a fixed prefix list produces: the word with a leading listed prefix removed (when at
 least two letters remain), then every listed prefix attached to the word and to each of
-those stripped forms. Deterministic and model-free, like the acronym glossary: no model
+those stripped forms. Deterministic and model-free: no model
 call, no change to the dense leg, to filters or to the text the reranker scores. A question
 without a Hebrew letter is returned unchanged.
 """

@@ -402,31 +402,23 @@ def test_dense_search_params_are_sent_by_the_async_core(embedder):
     ]
 
 
-@pytest.mark.parametrize("query, acronyms, expected", [
-    ("sample query", False, ["sample query"]),
-    ("How is the SMF buffer flushed", False, ["How is the SMF buffer flushed"]),
-    ("How is the SMF buffer flushed", True,
-     ["How is the SMF buffer flushed SMF (System Management Facility)"]),
-    ("compare the spool of JES2 versus JES3 handling", False,
+@pytest.mark.parametrize("query, expected", [
+    ("sample query", ["sample query"]),
+    ("How is the SMF buffer flushed", ["How is the SMF buffer flushed"]),
+    ("compare the spool of JES2 versus JES3 handling",
      ["the spool of JES2 handling", "the spool of JES3 handling"]),
-    ("compare the SMF buffer of JES2 versus JES3 handling", True,
-     ["the SMF buffer of JES2 handling SMF (System Management Facility) JES2 (Job Entry Subsystem 2)",
-      "the SMF buffer of JES3 handling SMF (System Management Facility) JES3 (Job Entry Subsystem 3)"]),
     # An identifier query is embedded too, whole: the identifier only filters and ranks.
-    ("IEF403I", True, ["IEF403I"]),
-    ("SA22-7592-05 IEF403I LPALST00", False, ["SA22-7592-05 IEF403I LPALST00"]),
-    ("compare IEF403I versus IEF404I", False, ["compare IEF403I versus IEF404I"]),
-    # A query that names an identifier is not expanded.
-    ("What does abend S0C4 mean in the SMF exit", True,
-     ["What does abend S0C4 mean in the SMF exit"]),
+    ("IEF403I", ["IEF403I"]),
+    ("SA22-7592-05 IEF403I LPALST00", ["SA22-7592-05 IEF403I LPALST00"]),
+    ("compare IEF403I versus IEF404I", ["compare IEF403I versus IEF404I"]),
 ])
-def test_embedded_texts_are_what_a_search_hands_its_embedder(embedder, query, acronyms, expected):
+def test_embedded_texts_are_what_a_search_hands_its_embedder(embedder, query, expected):
     """`embedded_texts` names, without a model call, the texts a search of the query embeds:
     the chat route checks them against the embed-input bound before a stream starts, so it
-    must be exactly what `async_search` sends, split paths and acronym expansion included."""
+    must be exactly what `async_search` sends, split paths included."""
     from rosetta.retrieve.query import async_search, embedded_texts
 
-    settings = _settings(acronym_expansion_enabled=acronyms)
+    settings = _settings()
     sent: list[list[str]] = []
 
     class Recording:
@@ -1097,25 +1089,13 @@ async def test_async_search_embeds_dense_and_sparse_concurrently_in_batch():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("query", "settings_kw"),
-    [
-        (
-            "Compare documented JES2 versus JES3 spool concepts for the job.",
-            {"comparative_split_enabled": True},
-        ),
-        (
-            "IRA100E reports a CSA shortage. What diagnostic steps and recovery apply?",
-            {"diagnostic_dualpath_enabled": True},
-        ),
-    ],
-)
-async def test_async_search_prefetches_split_legs_concurrently_preserving_order(query, settings_kw):
+async def test_async_search_prefetches_split_legs_concurrently_preserving_order():
     import asyncio
 
     from rosetta.retrieve.query import async_search
 
-    settings = _settings(**settings_kw)
+    query = "Compare documented JES2 versus JES3 spool concepts for the job."
+    settings = _settings(comparative_split_enabled=True)
 
     def _doc_point(pid: str, doc_id: str, score: float) -> models.ScoredPoint:
         p = _point(pid, score)
@@ -1173,18 +1153,6 @@ async def test_async_search_prefetches_split_legs_concurrently_preserving_order(
                     await self._leg1_done.wait()
                 else:
                     self._leg1_done.set()
-            # Trigger empty-filtered fallback on leg 0's first attempt when filtered.
-            if (
-                leg_idx == 0
-                and self.calls <= 2
-                and any(
-                    getattr(c, "key", None) == "message_ids"
-                    for r in requests
-                    if r.filter is not None
-                    for c in (r.filter.must or [])
-                )
-            ):
-                return [SimpleNamespace(points=[]), SimpleNamespace(points=[])]
             return [SimpleNamespace(points=list(_points_for(r))) for r in requests]
 
     conc_client = ConcurrentAsyncQdrant(require_overlap=True)
@@ -1203,8 +1171,7 @@ async def test_async_search_prefetches_split_legs_concurrently_preserving_order(
     assert [h.model_dump() for h in conc_hits] == [h.model_dump() for h in seq_hits]
     assert conc_hits[0].doc_id == "DOC-LEG0"
     assert any(h.doc_id == "DOC-LEG1" for h in conc_hits)
-    expected_calls = 3 if settings_kw.get("diagnostic_dualpath_enabled") else 2
-    assert conc_client.calls == expected_calls and seq_client.calls == expected_calls
+    assert conc_client.calls == 2 and seq_client.calls == 2
 
 
 @pytest.mark.anyio

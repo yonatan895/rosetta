@@ -120,18 +120,15 @@ def replay_record(
     (production's by default) so a deep capture cannot simulate a deeper fetch; CE-less recordings
     stay RRF-only like production."""
     from rosetta.retrieve.query import (
-        SPLIT_MERGE_DIAGNOSTIC,
         _type_boosts,
         diversify_hits,
         interleave_split_hits,
-        merge_split_hits,
         rrf_fuse,
     )
     from rosetta.retrieve.rerank import format_rerank_text, rerank_candidates
 
     settings = _ranking_settings(settings, config)
     meta = record.get("_meta") or {}
-    mode = str(meta.get("split_mode") or "single")
     rerank_active = bool(config.rerank) and meta.get("ce_scored") is True
     prefetch = _prefetch_depth(record, config, settings)
     depth = _recorded_depth(record)
@@ -158,10 +155,8 @@ def replay_record(
 
     if len(fused_lists) == 1:
         fused = fused_lists[0]
-    elif mode == "comparative":
-        fused = interleave_split_hits(fused_lists, settings.rrf_k, fuse_limit)
     else:
-        fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, settings.rrf_k, fuse_limit)
+        fused = interleave_split_hits(fused_lists, settings.rrf_k, fuse_limit)
 
     if rerank_active:
         ce = record.get("ce") or {}

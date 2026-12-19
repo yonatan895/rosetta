@@ -792,45 +792,6 @@ def test_worker_embed_batches_by_batch_size(synthetic_pdf, monkeypatch):
     assert len(vectors) == len(chunks)
 
 
-def test_bulk_load_disables_and_restores_indexing(tmp_path, synthetic_pdf, monkeypatch):
-    """HNSW builds must not compete with a bulk load; default off."""
-    from rosetta.ingest import run_ingest
-    from rosetta.ingest.qdrant_io import (
-        BULK_INDEXING_THRESHOLD_KB,
-        DEFAULT_INDEXING_THRESHOLD_KB,
-    )
-
-    fake = _FakeQdrant()
-    fake.events: list[tuple[str, object]] = []
-    original_upsert = fake.upsert
-
-    def upsert(collection_name, *, points, wait=True):
-        fake.events.append(("upsert", len(points)))
-        return original_upsert(collection_name, points=points, wait=wait)
-
-    def update_collection(collection_name, *, optimizer_config):
-        fake.events.append(("indexing_threshold", optimizer_config.indexing_threshold))
-        return True
-
-    fake.upsert = upsert
-    fake.update_collection = update_collection
-    monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
-    monkeypatch.setenv("EMBED_MODE", "hash")
-    monkeypatch.delenv("DENSE_DIM", raising=False)
-    monkeypatch.setenv("INGEST_BULK_LOAD", "true")
-    progress = tmp_path / "inventory.jsonl"
-    rc = main(["--src", str(synthetic_pdf.parent), "--progress", str(progress), "--workers", "1"])
-    assert rc == 0
-    thresholds = [v for kind, v in fake.events if kind == "indexing_threshold"]
-    assert thresholds[0] == BULK_INDEXING_THRESHOLD_KB, "indexing disabled before the load"
-    assert thresholds[-1] == DEFAULT_INDEXING_THRESHOLD_KB, "restored after the load"
-    upsert_idx = [i for i, (kind, _) in enumerate(fake.events) if kind == "upsert"]
-    assert upsert_idx, "the run must have upserted points"
-    assert upsert_idx[0] > 0 and upsert_idx[-1] < len(fake.events) - 1, (
-        "restore happens strictly after all upserts"
-    )
-
-
 def test_parse_one_error_isolation_and_picklability(tmp_path):
     import pickle
 

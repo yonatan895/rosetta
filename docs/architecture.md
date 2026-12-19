@@ -284,9 +284,7 @@ src/rosetta/
     filters.py        # Query classification & Qdrant filter building
     rerank.py         # Cross-encoder rerank: HashReranker / HttpReranker + dispatch
     screen.py         # Injection trap screen (trap before identifiers)
-    rewrite.py        # Deterministic acronym expansion (default off)
-    split.py          # Comparative/multipath query splitting (comparative ON, diagnostic off)
-    acronyms_v1.json  # Versioned acronym glossary
+    split.py          # Comparative query splitting (default ON)
   agent/
     app.py            # FastAPI service (async routes, SSE) & lifespan client management
     answer.py         # Reasoning LLM client (sync/async/SSE), prompt construction, condensation & citation grounding

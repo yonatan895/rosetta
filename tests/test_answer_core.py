@@ -1936,18 +1936,16 @@ def test_derived_retrieval_query_is_prose_plus_identifiers_and_bounded():
 
 
 def test_derived_retrieval_query_respects_the_embed_input_bound():
-    """Also after acronym expansion; a message within query_max_chars is left to the
+    """A derived query fits the embed-input bound; a message within query_max_chars is left to the
     request guard."""
     from rosetta.agent.user_message import derive_retrieval_query
-    from rosetta.retrieve.rewrite import expand_query
 
     prefix = "Instruct: retrieve the passage\nQuery: "
-    settings = _settings(embed_max_input_chars=300, dense_query_prefix=prefix,
-                         acronym_expansion_enabled=True)
+    settings = _settings(embed_max_input_chars=300, dense_query_prefix=prefix)
     for message in (_synthetic_paste(), "Why does the IPL of the LPAR stop? " * 80):
         assert len(message) > settings.query_max_chars
         query = derive_retrieval_query(message, settings)
-        assert query and len(prefix) + len(expand_query(query)) <= 300
+        assert query and len(prefix) + len(query) <= 300
     for short in ("What does ZQX104E mean?", "Why does the IPL of the LPAR stop? " * 40):
         assert derive_retrieval_query(short, settings) is short
 

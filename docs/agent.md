@@ -247,7 +247,7 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   turns, each cut at `chat_max_prior_turn_chars`), bypasses the LLM entirely
   when the turn already carries a message/member identifier or abend code, and
   falls back to the raw latest text on any failure and on an empty rewrite or
-  one whose effective (acronym-expanded) text exceeds `retrieval_query_limit`.
+  one whose text exceeds `retrieval_query_limit`.
   The condensed query drives retrieval and the retrieval-derived
   prompt decisions (complexity, the resolved-code note, identifier anchoring in
   packing, the no-hits wording); the question the model reads stays the user's
@@ -617,7 +617,7 @@ strict stream-end rule above is the upstream reasoning wire and the
   serving gate and, on a turn without images, the embed-input bound of
   every search text the turn
   knows without a model call (a follow-up's anchor, and each text as the
-  search embeds it, acronym-expanded and split by path:
+  search embeds it, split by path:
   `app._require_embed_legs`, the embedder's own check and its `422`), and
   before the first retrieval, a follow-up's
   condensation call, an image read, a research-mode stage and a
@@ -625,7 +625,7 @@ strict stream-end rule above is the upstream reasoning wire and the
   agent decides alone is refused before the headers. The hash embedder
   (dev and CI only) makes no bound check of its own, so in hash mode a
   streaming turn with one of those texts over the bound (a follow-up's
-  anchor, an acronym-expanded message) is refused while the
+  anchor) is refused while the
   buffered request is served; with the remote embedder both refuse alike.
   Everything
   after them runs inside the stream (owner: `app._chat_stream`), which
@@ -1646,7 +1646,7 @@ readers:
 | `rerank_enabled` / `rerank_model` / `rerank_base_url` / `rerank_api_key` / `rerank_endpoint_order` / `rerank_fusion_alpha` / `rerank_candidates` / `rerank_batch_size` / `rerank_timeout_s` | false / `BAAI/bge-reranker-v2-m3` / gateway URL (unset when no gateway; the reranker then calls the embed URL) / unset (keyless) / `score_first` (see install §4.5 `probe_gateway.py`: `rerank_first` only when the score leg is unavailable) / 1.0 / 50 / 32 / 5.0 | rerank dispatch → retrieve (see `retrieval.md` §6) |
 | `rrf_k` / `rrf_weight_*` / `rrf_sparse_boost_syntax` / `rrf_sparse_boost_table` / `retrieve_max_chunks_per_page|doc` | 60 / 1.0,1.0 – 1.0,3.0 / 1.0 / 1.0 / 1, 3 | retrieve fusion + diversification |
 | `dense_hnsw_ef` / `dense_quant_rescore` / `dense_quant_oversampling` | 128 / `true` / 2.0 (env sets values only; `None`, which omits the field for the server default, is reachable in code, not through env) | dense-leg `SearchParams` on every dense query (`retrieval.md` §2; measured in `records/2026-10-22-search-params.md`) |
-| `acronym_expansion_enabled` / `comparative_split_enabled` / `diagnostic_dualpath_enabled` | `false` / `true` / `false` | rewrite + multipath (see `retrieval.md` §§3b,7) |
+| `comparative_split_enabled` | `true` | comparative multi-path split (see `retrieval.md` §3b) |
 | `query_hebrew_prefix_variants_enabled` / `query_hebrew_prefixes` / `query_hebrew_variant_max_terms` | `false` / the 20 measured prefixes / 1024 (1-4096) | Hebrew prefix variants on the sparse query (`retrieval.md` §7b); the prefix list is also read by the Hebrew comparison and complexity words. Agent only; measured site tunables `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED`, `QUERY_HEBREW_PREFIXES`, `QUERY_HEBREW_VARIANT_MAX_TERMS` |
 | `query_hebrew_markers_enabled` / `query_hebrew_trap_screen_enabled` | `false` / `false` | Hebrew comparison words in the split (`retrieval.md` §3b), Hebrew complexity words ([complexity](#query-complexity)) and the English-decline line for a Hebrew question (decline recognition); Hebrew trap shapes in the injection screen (`retrieval.md` §5, read from the settings each screen caller holds). Agent only; measured site tunables `QUERY_HEBREW_MARKERS_ENABLED`, `QUERY_HEBREW_TRAP_SCREEN_ENABLED` |
 | `name_sweep_enabled` / `name_sweep_max_chunks` / `name_sweep_max_pages` / `name_sweep_timeout_s` | `false` / 2000 (1-5000) / 16 (1-200) / 10.0 (1-120 as a site key) | `POST /v1/where-used` and its ceilings (`retrieval.md` §7d). Agent only; operational site tunables `NAME_SWEEP_ENABLED`, `NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_MAX_PAGES`, `NAME_SWEEP_TIMEOUT_S` |
@@ -1654,7 +1654,7 @@ readers:
 | `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9) |
 | `ingest_hold_before_switch` | `false` | publication stops before the alias switch once the new generation is built, sealed and verified; the same run without it resumes that build, embeds nothing, verifies again and switches ([two-step re-embed](install_and_ops.md#upgrade-across-a-rules-change)). Ingest Job only; site tunable `INGEST_HOLD_BEFORE_SWITCH` |
 | `ingest_text_md_enabled` / `ingest_text_txt_enabled` / `ingest_max_text_bytes` / `ingest_max_text_line_chars` | `true` / `false` / 8388608 (1024-67108864) / 16384 (256-1000000) | text documents beside PDFs: which suffixes ingest walks, and the per-document refusals that have no unbounded value (`docs/ingest.md` §§1, 2, 9). Ingest Job only; site tunables `INGEST_TEXT_MD_ENABLED`, `INGEST_TEXT_TXT_ENABLED`, `INGEST_MAX_TEXT_BYTES`, `INGEST_MAX_TEXT_LINE_CHARS` |
-| ingest-only (`ingest_workers` = CPU-1, counting the cgroup quota and affinity, `batch_size` 128, `ingest_upsert_streams` 4, `ingest_copy_request_bytes` 24 MiB, `ingest_bulk_load` false, `bm25_model`, `bm25_cache_dir` unset, `contextual_*` incl. `context_llm_timeout_s` 30.0 / `context_max_chars` 500 / `context_cache_path` unset) | — | ingest; see `docs/ingest.md` §§6–9 |
+| ingest-only (`ingest_workers` = CPU-1, counting the cgroup quota and affinity, `batch_size` 128, `ingest_upsert_streams` 4, `ingest_copy_request_bytes` 24 MiB, `bm25_model`, `bm25_cache_dir` unset, `contextual_*` incl. `context_llm_timeout_s` 30.0 / `context_max_chars` 500 / `context_cache_path` unset) | — | ingest; see `docs/ingest.md` §§6–9 |
 | `ingest_dense_reuse` | `fresh` (or `report`, `reuse`) | ingest: whether a `--reingest` build across a rules change reports what taking live's stored dense vectors would save (`report`, storing nothing different) or takes them for chunks whose dense input is unchanged (`reuse`, under the conditions of [ADR-0023](adr/0023-dense-reuse-across-rules-change.md)); operator key `INGEST_DENSE_REUSE`, an operational [site tunable](deploy.md#site-tunables) of the ingest Job; see [dense reuse](ingest.md#dense-reuse) |
 | `ingest_seal_readers` / `ingest_copy_streams` / `ingest_swap_index_wait_s` | 1 (1-16) / 1 (1-16) / 0 (0-7200) | ingest: worker processes that read a content seal's pages and copy the staging data's pages (1: in the ingest process, as before; seals, receipts and the id-set check unchanged), and the seconds the alias switch may wait for the new data collection to report green (0: no wait); operator keys `INGEST_SEAL_READERS`, `INGEST_COPY_STREAMS`, `INGEST_SWAP_INDEX_WAIT_S`, operational [site tunables](deploy.md#site-tunables) of the ingest Job; see [page workers](ingest.md#page-workers) and [index wait](ingest.md#swap-index-wait) |
 | `ingest_seal_schema` | 1 (1-2) | ingest: the schema a NEW content seal is written in (1: every vector as JSON text, as before; 2: the same content with vectors as framed 32-bit values, never rounded); a stored seal is always checked in its own schema; operator key `INGEST_SEAL_SCHEMA`, an operational [site tunable](deploy.md#site-tunables) of the ingest Job; see [seal schema](ingest.md#seal-schema) |

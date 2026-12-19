@@ -49,7 +49,6 @@ from rosetta.agent.user_message import (
     MESSAGE_WINDOW_SHARE,
     conservative_tokens,
     derive_retrieval_query,
-    effective_retrieval_text,
     fit_message,
     retrieval_query_limit,
 )
@@ -2991,7 +2990,7 @@ async def condense_query(
         # rewrite searches the follow-up's own text instead of reaching the embed-input refusal.
         if not condensed or (
             settings is not None
-            and len(effective_retrieval_text(condensed, settings)) > retrieval_query_limit(settings)
+            and len(condensed) > retrieval_query_limit(settings)
         ):
             return latest_text
         return condensed

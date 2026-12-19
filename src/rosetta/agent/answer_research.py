@@ -33,7 +33,6 @@ from rosetta.agent.prompt_frames import (
 from rosetta.agent.tokenizer import PromptWindowExceededError, estimate_tokens
 from rosetta.agent.user_message import (
     conservative_tokens,
-    effective_retrieval_text,
     retrieval_query_limit,
 )
 from rosetta.config import ReasoningEffort, Settings
@@ -181,12 +180,11 @@ def screen_followup_query(
         return "screen_unsearchable"
     if screen_query(query, settings=settings) == "trap":
         return "screen_trap"
-    effective = effective_retrieval_text(query, settings)
-    if len(query) > settings.query_max_chars or len(effective) > retrieval_query_limit(settings):
+    if len(query) > settings.query_max_chars or len(query) > retrieval_query_limit(settings):
         return "screen_too_long"
     if (
         settings.embed_max_input_chars > 0
-        and len(settings.dense_query_prefix) + len(effective) > settings.embed_max_input_chars
+        and len(settings.dense_query_prefix) + len(query) > settings.embed_max_input_chars
     ):
         return "screen_too_long"
     if normalize_query(query) in searched_keys:

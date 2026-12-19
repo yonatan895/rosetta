@@ -1128,10 +1128,6 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   ([interrupted copy](#interrupted-copy)).
 - `ensure_collection` verifies the stored dim against settings on both the
   named-vector and single-vector schemas, raising `DimMismatchError`.
-- Bulk indexing raises the threshold to 2³⁰ KB vs the 20000 default — and
-  never to `m=0` (which drops existing HNSW). Default **off**, load-bearing
-  on single-node: a measured 371-doc/246k-point bulk load ran 3× slower
-  with unindexed segments. Do not enable for initial loads on small nodes.
 - Point payload (19 fields + optional `context`): `vendor, product, version,
   doc_id, source_rev, title, heading_path, page_label, page_start, page_end,
   chunk_type, message_ids, members, system_codes, sha256, rules_v, text,
@@ -2491,9 +2487,8 @@ thread pool.
 - Result accounting: `skipped` + `upserted` both count as files-ok; only
   `upserted` adds upserted chunks. `empty` (zero-chunk doc) and
   `error` count as failed and exit nonzero, in a `--dry-run` as in a real run:
-  a dry run records `empty` with the same fixed message. Bulk mode applies to real runs only,
-  restored in a `finally`. The summary logs files-ok/failed/chunks/parse and
-  upsert seconds/pages-per-second/bulk/elapsed-ms and warns on failures;
+  a dry run records `empty` with the same fixed message. The summary logs files-ok/failed/chunks/parse and
+  upsert seconds/pages-per-second/elapsed-ms and warns on failures;
   exit `1` iff any failure.
 - Dry-run embeds nothing (parse + chunk only); used by ingest unit tests.
 - Logs are one JSON object per line — ids and counts only, never PDF text or

@@ -9,7 +9,7 @@ from typing import Any
 from qdrant_client import models
 
 from rosetta.config import Settings
-from rosetta.retrieve.query import max_split_hits, merge_split_hits, search
+from rosetta.retrieve.query import max_split_hits, search
 from tests.conftest import _point
 from tests.helpers_eval_local import hit as _shared_hit
 
@@ -31,14 +31,10 @@ class SplitAwareEmbedder:
 
     def _marker(self, text: str) -> float:
         ql = text.upper()
-        if "IRA100E" in ql:
-            return 3.0
         if "JES2" in ql and "JES3" not in ql:
             return 1.0
         if "JES3" in ql and "JES2" not in ql:
             return 2.0
-        if "SHORTAGE" in ql or "RECOVERY" in ql:
-            return 4.0
         return 0.0
 
     def dense_query(self, queries: list[str]) -> list[list[float]]:
@@ -62,10 +58,6 @@ class SplitAwareFakeQdrant:
             return [_doc_point("a1", "JES2-DOC", 0.9), _doc_point("a2", "JES2-DOC", 0.5)]
         if key == 2.0:
             return [_doc_point("b1", "JES3-DOC", 0.9), _doc_point("b2", "JES3-DOC", 0.5)]
-        if key == 3.0:
-            return [_doc_point("s1", "MSG-DOC", 0.9)]
-        if key == 4.0:
-            return [_doc_point("c1", "PROC-DOC", 0.9)]
         return [_doc_point("z1", "SHARED-DOC", 0.9)]
 
     def _key(self, req: Any) -> float:
@@ -84,7 +76,6 @@ def _split_settings(**overrides: Any) -> Settings:
         "embed_mode": "hash",
         "allow_hash_mode": True,
         "comparative_split_enabled": True,
-        "diagnostic_dualpath_enabled": True,
         "_env_file": None,
     }
     base.update(overrides)
@@ -92,13 +83,12 @@ def _split_settings(**overrides: Any) -> Settings:
 
 
 COMPARATIVE_QUERY = "Compare documented JES2 versus JES3 spool concepts for the job."
-DIAGNOSTIC_QUERY = "IRA100E reports a CSA shortage. What diagnostic steps and recovery apply?"
 
 
 def test_comparative_split_covers_both_entities():
     off = search(
         SplitAwareFakeQdrant(), SplitAwareEmbedder(), "coll", COMPARATIVE_QUERY,
-        settings=_split_settings(comparative_split_enabled=False, diagnostic_dualpath_enabled=False),
+        settings=_split_settings(comparative_split_enabled=False),
     )[0]
     assert {h.doc_id for h in off} == {"SHARED-DOC"}
 
@@ -123,25 +113,17 @@ def test_hebrew_comparison_covers_both_entities_only_with_its_key():
     assert {"JES2-DOC", "JES3-DOC"} <= {h.doc_id for h in hits}
 
 
-def test_diagnostic_dual_path_covers_symptom_and_cause():
-    off = search(
-        SplitAwareFakeQdrant(), SplitAwareEmbedder(), "coll", DIAGNOSTIC_QUERY,
-        settings=_split_settings(comparative_split_enabled=False, diagnostic_dualpath_enabled=False),
-    )[0]
-    assert {h.doc_id for h in off} == {"MSG-DOC"}
-
-    hits, kind, _ = search(
-        SplitAwareFakeQdrant(), SplitAwareEmbedder(), "coll", DIAGNOSTIC_QUERY, settings=_split_settings()
-    )[0:3]
-    assert kind == "identifier"
-    assert {"MSG-DOC", "PROC-DOC"} <= {h.doc_id for h in hits}
-
-
 def test_split_legs_share_original_filter():
-    """Every leg carries the ORIGINAL filter, so a stripped cause leg can never surface
-    docs the symptom filter excluded."""
+    """Every leg carries the ORIGINAL filter, so a split leg can never surface
+    docs the original query's filter excluded."""
     fake = SplitAwareFakeQdrant()
-    search(fake, SplitAwareEmbedder(), "coll", DIAGNOSTIC_QUERY, settings=_split_settings())
+    search(
+        fake,
+        SplitAwareEmbedder(),
+        "coll",
+        "Compare documented use of CSA versus ECSA when planning common-storage sizes in IEASYSxx.",
+        settings=_split_settings(),
+    )
     assert len(fake.batch_requests) == 4
     filters = [r.filter for r in fake.batch_requests]
     assert all(f is not None for f in filters)
@@ -149,7 +131,7 @@ def test_split_legs_share_original_filter():
     for f in filters[1:]:
         assert f == first
     keys = {c.key for c in first.must}
-    assert "message_ids" in keys
+    assert "members" in keys
 
 
 def test_split_legs_each_send_the_dense_search_params():
@@ -288,23 +270,4 @@ def test_comparative_search_shows_each_sides_second_manual():
     hits = search(ManyChunkSplitQdrant(), SplitAwareEmbedder(), "coll", COMPARATIVE_QUERY, settings=_split_settings())[0]
     assert {"JES2-GUIDE", "JES2-CMDS", "JES3-DIAG", "JES3-REF"} <= {h.doc_id for h in hits}
     assert hits[0].doc_id == "JES2-GUIDE"
-
-
-def test_merge_diagnostic_weights_favor_symptom_leg():
-    # Same ranks both legs: symptom leg (weight 2) outranks cause (weight 1).
-    merged = merge_split_hits(
-        [[_hit("s1", "S", 0.5)], [_hit("c1", "C", 0.9)]],
-        (2.0, 1.0), k=2, limit=2,
-    )
-    assert [h.chunk_id for h in merged] == ["s1", "c1"]
-    # Shared chunks dedupe (first seen wins); an empty leg returns the other.
-    merged = merge_split_hits(
-        [[_hit("x", "A", 0.9)], [_hit("x", "A", 0.9), _hit("y", "B", 0.8)]], (1.0, 1.0), k=2, limit=2
-    )
-    assert [h.chunk_id for h in merged] == ["x", "y"]
-    assert merged[0].doc_id == "A"
-    assert [h.chunk_id for h in merge_split_hits([[], [_hit("b1", "B", 0.9)]], (1.0, 1.0), k=2, limit=2)] == ["b1"]
-    assert len(merge_split_hits(
-        [[_hit("a1", "A", 0.9), _hit("a2", "A", 0.8)], [_hit("b1", "B", 0.9)]], (1.0, 1.0), k=2, limit=2
-    )) == 2
 
