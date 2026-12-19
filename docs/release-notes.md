@@ -1842,3 +1842,18 @@ commands and log lines of every other call are unchanged. To back out, roll back
 nothing is stored.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-19 A tool-research step that made no call can be planned again
+
+`TOOL_RESEARCH_REPLAN_ENABLED`, a new measured site tunable of the agent, off by default. Today a
+planning reply that is not a valid action, or whose every read is refused, ends the investigation
+with steps and time left. With the key on, the next planning call is told which kind of step made
+no call (by the ledger's own fixed sentence, never the model's text) and plans again, once in a
+row and inside the step, stage and answer-reserve bounds; the trap screen's refusal and every
+bound still end the turn, and refused reads are counted in the response summary and the turn
+record at one read per step too. Unset, every prompt and response is as before (ADR-0017,
+amendment of 2026-12-19). Run the tool-research qualification
+with the key off and on before setting it ([deploy](deploy.md#tool-research-replan)). To back it
+out, remove the line and re-run `airgap:deploy`.
+
+Nothing is removed from the extension surface.

@@ -3703,6 +3703,22 @@ line shows several tool entries with the same `step`, and its planning entries a
 reads ([turn record](agent.md#turn-record)). Turn it off: remove the line and re-run
 `airgap:deploy`; the in-flight keys then do nothing.
 
+<a id="tool-research-replan"></a>
+**A tool-research step that made no call is planned again.** Off by default. One optional
+`airgap.env` key, a [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_REPLAN_ENABLED`
+(`true`/`false`). Unset renders no variable: manifests, release values, the output of validate
+and deploy, and every prompt are unchanged. With it on, a planning reply that is not a valid
+action, or whose every read the agent refused (a tool that is not offered, arguments that are not
+permitted, a repeated read or search, a query a screen refuses but the trap screen, a tool whose
+limit was reached), no longer ends the investigation while steps and stage time remain: the next
+planning call is told, per such step, the fixed sentence the answer's ledger would state, and
+plans again. Once in a row: a second such step ends the turn as it does today. Each replan is one
+more planning call inside `TOOL_RESEARCH_MAX_STEPS`, `TOOL_RESEARCH_STAGE_BUDGET_S` and the
+answer reserve; the trap screen's refusal and every bound still end the turn
+([agent contract](agent.md#tool-directed-research)). Before switching it on, run the
+[qualification](eval.md#tool-research-qualification) with the key off and with it on and
+compare. Turn it off: remove the line and re-run `airgap:deploy`.
+
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the
 base and derived digests, the licence record, the re-run of every ADR-0007 condition, and an

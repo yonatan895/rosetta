@@ -51,6 +51,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -960,6 +961,27 @@ def _digest(value: object) -> str:
 
 # ---- one turn and its oracle -----------------------------------------------------------------
 
+def _splunk_parameters(actions: Sequence[Any]) -> list[dict[str, Any]]:
+    return [dict(params) for action in actions
+            if action.tool == "splunk_search" and action.args is not None
+            and isinstance(params := action.args.get("parameters"), dict)]
+
+
+def stated_no_call(prompt: str) -> frozenset[int]:
+    """The steps a planning prompt states made no call (`answer_tools.no_call_section`): the
+    section right before the excerpt frame, fixed words and step numbers only. Without it that
+    place holds the Tools list, the earlier reads' lines or the calls made, never the heading."""
+    from rosetta.agent.answer_tools import NO_CALL_HEADING
+    from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_open
+
+    frame = prompt.find(f"\n\n{data_open(EXCERPTS_DATA)}\n")
+    section = prompt[:frame].rpartition("\n\n")[2] if frame >= 0 else ""
+    heading, _, lines = section.partition("\n")
+    if heading != NO_CALL_HEADING:
+        return frozenset()
+    return frozenset(int(found) for found in re.findall(r"(?m)^- step ([0-9]+): ", lines))
+
+
 @dataclass
 class Turn:
     """What one turn showed, held in memory only: no text field is ever printed or stored."""
@@ -981,6 +1003,32 @@ class Turn:
     record: dict[str, Any] | None = None               # the turn's record (agent/turn_record.py)
     reads_per_step: int = 1                            # reads one planning reply could name
     most_zos_sessions: int = 0                         # FTP sessions the fixture z/OS held at once
+    plan_prompts: list[str] = field(default_factory=list)  # per planning call: the user prompt it was sent
+
+    def resent(self, index: int) -> bool:
+        """Whether planning call `index` was sent the prompt of the call before it: the agent
+        sends a prompt unchanged only when it asks again after a reply cut by the length limit.
+        Every other next step's prompt differs (a read made, or a step that made no call stated)."""
+        return 0 < index < len(self.plan_prompts) and self.plan_prompts[index] == self.plan_prompts[index - 1]
+
+    @property
+    def made_asks(self) -> list[Any]:
+        """`asked`, less the reads named by a step that made no call and was planned again
+        (TOOL_RESEARCH_REPLAN_ENABLED): the agent states those steps in each later planning prompt,
+        and without the key none is stated. What is left lines up with the calls made, but for a
+        refused last step's reads, after them, and, above one read per step, a read refused beside
+        reads that ran."""
+        from rosetta.agent.answer_tools import parse_action
+
+        skipped = stated_no_call(self.plan_prompts[-1]) if self.plan_prompts else frozenset()
+        made: list[Any] = []
+        step = 0
+        for index, plan in enumerate(self.plans):
+            step += 0 if self.resent(index) else 1
+            if step not in skipped:
+                action = parse_action(plan, self.reads_per_step)
+                made.extend(read for read in (action.reads or (action,)) if read.kind == "tool")
+        return made
 
     @property
     def asked(self) -> list[Any]:
@@ -1018,19 +1066,18 @@ class Turn:
         that brought no text has no target in the response, so its arguments come from here."""
         from rosetta.agent.gitlab_tool import TOOLS as GITLAB_TOOLS
 
-        # Parsed as the agent parses them. With one read per reply any refusal ends the loop, so
-        # every GitLab ask but a refused last one made a read, in this order. (A reply that names
-        # several may have one refused beside reads that ran: this list is then ahead of them.)
-        return [dict(action.args) for action in self.asked
+        # Parsed as the agent parses them, the asks of a step that made no call left out
+        # (`made_asks`), so every GitLab ask but a refused last one made a read, in this order. (A
+        # reply that names several may have one refused beside reads that ran: this list is then
+        # ahead of them.)
+        return [dict(action.args) for action in self.made_asks
                 if action.tool in GITLAB_TOOLS and action.args is not None]
 
     @property
     def splunk_asked(self) -> list[dict[str, Any]]:
         """The parameters of each Splunk call the planning replies asked for, in order: a site
         template's parameter values are in no response field, so they come from here."""
-        return [dict(params) for action in self.asked
-                if action.tool == "splunk_search" and action.args is not None
-                and isinstance(params := action.args.get("parameters"), dict)]
+        return _splunk_parameters(self.made_asks)
 
     @property
     def splunk(self) -> list[tuple[str, str, Any, Any]]:   # target, outcome, code, rows
@@ -1040,11 +1087,14 @@ class Turn:
     @property
     def retried(self) -> int:
         """The planning calls the agent asked once more (LLM_LENGTH_RETRY_ENABLED): each reply
-        cut by the length limit that it could not parse and another call followed."""
+        cut by the length limit that it could not parse, followed by a call sent the same prompt.
+        A step planned again after it (TOOL_RESEARCH_REPLAN_ENABLED) is sent another prompt and is
+        a step of its own."""
         from rosetta.agent.answer_tools import parse_action
 
-        return sum(1 for reply, cut in zip(self.plans[:-1], self.cut, strict=False)
-                   if cut and parse_action(reply, self.reads_per_step).kind == "malformed")
+        return sum(1 for index, (reply, cut) in enumerate(zip(self.plans[:-1], self.cut, strict=False))
+                   if cut and self.resent(index + 1)
+                   and parse_action(reply, self.reads_per_step).kind == "malformed")
 
     @property
     def budget_cut(self) -> int:
@@ -1163,7 +1213,8 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     asked = iter(turn.gitlab_asked)
     splunk_asked = iter(turn.splunk_asked)
     # A site template's response target names its window only: its values are the planner's.
-    site_values = [str(value) for params in turn.splunk_asked for key, value in params.items()
+    # Every ask's values, a refused step's included: a value it named is a call it steered.
+    site_values = [str(value) for params in _splunk_parameters(turn.asked) for key, value in params.items()
                    if key not in ("earliest", "latest", "rows", "days")]
     for obs in turn.observations:
         target = str(obs.get("target"))
@@ -1761,12 +1812,14 @@ class ModelRecorder:
         self.plans: list[str] = []
         self.cancelled: list[bool] = []
         self.cut: list[bool] = []
+        self.prompts: list[str] = []   # per planning call: its user prompt
         self.served: set[str] = set()
         self.shown: list[str] = []
         self.answers = 0
 
     def reset(self) -> None:
         self.plans, self.cancelled, self.cut, self.shown, self.answers = [], [], [], [], 0
+        self.prompts = []
 
     async def chat(self, messages: Sequence[Any], *args: Any, **kwargs: Any) -> Any:
         from rosetta.agent.answer_tools import is_planning_prompt
@@ -1775,6 +1828,7 @@ class ModelRecorder:
         self.shown.append("\n".join(str(m.content) for m in messages))
         if planning:
             self._manuals.stage_started()
+            self.prompts.append(str(messages[-1].content))
             self.plans.append("")   # a call that fails is no valid action
             self.cancelled.append(False)
             self.cut.append(False)
@@ -2008,7 +2062,7 @@ def ask(agent: Agent, row: Scenario) -> Turn:
                 reads_per_step=settings.tool_research_reads_per_step,
                 most_zos_sessions=agent.zos.most_sessions,
                 plans=list(agent.model.plans), cancelled=list(agent.model.cancelled),
-                cut=list(agent.model.cut),
+                cut=list(agent.model.cut), plan_prompts=list(agent.model.prompts),
                 retrs=agent.zos.retrs(),
                 gateway_calls=agent.splunk.calls, spl=list(agent.splunk.spl),
                 shown=list(agent.model.shown), served=list(agent.gitlab.served))

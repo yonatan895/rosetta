@@ -414,6 +414,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_earlier_reads_enabled": False,
     "tool_research_earlier_reads_max": 12,
     "tool_research_reads_per_step": 1,
+    "tool_research_replan_enabled": False,
     "tool_research_zos_in_flight": 2,
     "tool_research_splunk_in_flight": 1,
     "tool_research_gitlab_in_flight": 1,

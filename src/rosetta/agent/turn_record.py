@@ -558,8 +558,8 @@ def note_stop(stop: object) -> None:
 
 def note_refused(step: object, reason: object) -> None:
     """A read a planning reply named and the agent refused before any call (a step that names
-    several reads): its step and the fixed reason, a closed word of the tool loop. No call
-    was made, so it is no entry of the calls."""
+    several reads, or any step with the tool loop's replan key on): its step and the fixed
+    reason, a closed word of the tool loop. No call was made, so it is no entry of the calls."""
     record = _TURN.get()
     if (record is not None and _count(step) is not None and isinstance(reason, str)
             and reason.isascii() and len(reason) <= _WORD_MAX):
