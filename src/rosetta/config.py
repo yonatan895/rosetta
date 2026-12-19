@@ -837,7 +837,7 @@ class Settings(BaseSettings):
             if getattr(self, name) not in efforts:
                 raise ValueError(f"{name.upper()} must be one of LLM_REASONING_EFFORTS")
         if self.tool_research_plan_effort != "lowest":
-            # Restated by scripts/airgap/model_config.py (reasoning_overrides), word for word.
+            # Restated by scripts/airgap/model_config.py (require_plan_effort_sent), word for word.
             if self.tool_research_plan_effort not in efforts:
                 raise ValueError("TOOL_RESEARCH_PLAN_EFFORT must be one of LLM_REASONING_EFFORTS or lowest")
             if self.llm_effort_transport == "none":

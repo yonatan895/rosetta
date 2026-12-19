@@ -81,7 +81,7 @@ EXTRA_BODY_OWNED_KEYS = {
     "reasoning_effort": "LLM_EFFORT_TRANSPORT and the effort settings",
 }
 EFFORT_TRANSPORT_KEY = "LLM_EFFORT_TRANSPORT"
-# A site tunable (tunables.py) whose effort must also be served and sent (reasoning_overrides).
+# A site tunable (tunables.py) whose effort must also be served and sent (require_plan_effort_sent).
 PLAN_EFFORT_KEY = "TOOL_RESEARCH_PLAN_EFFORT"
 EFFORT_TRANSPORTS = ("top_level", "chat_template", "none")
 MODEL_ARGUMENT_ENV_KEYS = (EXTRA_BODY_KEY, EFFORT_TRANSPORT_KEY)
