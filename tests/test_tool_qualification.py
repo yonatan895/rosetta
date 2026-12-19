@@ -938,6 +938,10 @@ class Efforts(Scripted):
 
     async def chat_stream(self, messages, reasoning_effort=None, temperature=None, **kwargs):
         self.answering.append(reasoning_effort)
+        if len(self.answering) == 1:   # the first answer is cut before any text: asked once more
+            yield {"type": "done", "finish_reason": "length", "ttft_ms": 1,
+                   "usage": TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)}
+            return
         async for event in super().chat_stream(messages, reasoning_effort, temperature, **kwargs):
             yield event
 
@@ -948,12 +952,12 @@ def test_the_run_plans_at_the_pods_planning_effort_and_its_receipt_states_it(pod
     """ADR-0017 D8 qualifies the model at an effort: the run's turns plan at the pod's
     TOOL_RESEARCH_PLAN_EFFORT, the answer keeps its own effort, and the receipt says which."""
     model, out = Efforts(PLANNED), io.StringIO()
-    code = tq.main(["--rows", "read_needed", "--repeats", "1"], environ={**ENV, **pod},
+    code = tq.main(["--rows", "read_needed", "--repeats", "1"], environ={**ENV, **pod, "LLM_LENGTH_RETRY_ENABLED": "true"},
                    llm=model, tokenizer=_FALLBACK, out=out)
     assert code == 0
     assert model.planning and set(model.planning) == {effort}
-    # The answer keeps the standard effort and any other call the lowest, whatever the key.
-    assert (model.answering, set(model.other) <= {"low"}) == (["medium"], True)
+    # The answer keeps the standard effort, and its length retry the lowest, whatever the key.
+    assert (model.answering, model.other) == (["medium", "low"], [])
     assert json.loads(out.getvalue().splitlines()[0])["plan_effort"] == effort
 
 
