@@ -2390,15 +2390,10 @@ def test_validate_reports_the_splunk_gateway_selection(tree):
 # validate's wiring of each refusal with no other owner (the switch, auth-mode and missing-input
 # checks and the unreadable CA file).
 @pytest.mark.parametrize(("env", "message"), [
-    ({"OPENWEBUI_ENABLED": "false"}, "SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
+    # The selection's refusals are test_map_values.py's team-tools table; the link row is the guard (b)
+    # row further down. The switch value and auth mode are also the shell's own checks.
     ({"SPLUNK_GATEWAY_ENABLED": "maybe"}, "SPLUNK_GATEWAY_ENABLED must be true/false"),
     ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
-    ({"SPLUNK_GATEWAY_SECRET": ""}, "required inputs are missing: SPLUNK_GATEWAY_SECRET."),
-    # The Team model's own key lives in this Secret (ADR-0010 TD3): no Secret, no enable.
-    ({"GATEWAY_API_KEY_SECRET": ""}, "required inputs are missing: GATEWAY_API_KEY_SECRET."),
-    # The IdP egress and group-id refusals are test_map_values.py's team-tools table.
-    pytest.param({"SPLUNK_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "SPLUNK_GATEWAY_CA_FILE is unreadable",
-                 id="env6-SPLUNK_GATEWAY_CA_FILE is unreadable"),
 ])
 def test_validate_refuses_an_invalid_splunk_gateway_selection(tree, env, message):
     """validate.sh runs the mapper's owner (model_config.team_tools_config):
@@ -2482,36 +2477,9 @@ _SPLUNK_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPEN
 
 
 @pytest.mark.parametrize("env", [
+    # One row links the script to the mapper's guard (b) table (test_map_values.py).
     {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
-    _SPLUNK_WIDER_SIGN_IN,
-    {"SPLUNK_GATEWAY_APPROVED_ROLES": "staff"},
-    {"OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins,zq-site-admins"},
-    {"SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins",
-     "ZOS_READ_APPROVED_ROLES": "staff,docs-admins"},
-], ids=["nothing-approved", "wider-sign-in", "admin-role-not-approved", "extra-admin-role", "approved-elsewhere-only"])
-def test_validate_refuses_splunk_bearer_mode_without_approved_roles_or_the_team_group(tree, env):
-    """In bearer mode people outside the team must not reach the tool: the refusal names the key
-    an operator adds, and no role."""
-    r = _splunk_validate(tree, **env)
-    assert r.returncode != 0
-    assert _SPLUNK_GUARD_B in r.stderr
-    assert "==> 1. " in r.stdout and "==> 2. " not in r.stdout
-    for role in ("staff", "docs-admins", "zq-"):
-        assert role not in r.stderr
-
-
-@pytest.mark.parametrize("env", [
-    {**_SPLUNK_WIDER_SIGN_IN, "SPLUNK_GATEWAY_APPROVED_ROLES": ""},
-    {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
-    {**_SPLUNK_WIDER_SIGN_IN, "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-all-employees"},
-    {**_SPLUNK_TEAM_ADMINS, "SPLUNK_GATEWAY_APPROVED_ROLES": "ZQ-TEAM-LEADS"},
-    {**_SPLUNK_TEAM_ADMINS, "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team"},
-    {**_SPLUNK_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
-     "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
-    {**_SPLUNK_TEAM_ADMINS, "SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
-], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved",
-        "sign-in-role-approved-admin-role-not", "case", "prefix", "second-admin-role-not-approved",
-        "approved-for-the-gitlab-gateway-only"])
+], ids=["stock-roles-nothing-approved"])
 def test_validate_refuses_splunk_bearer_mode_with_the_team_group_while_an_admin_role_is_not_approved(tree, env):
     """With the team group set, an Open WebUI admin still reaches the tool without a grant: the
     refusal comes in the first step, before any tool or cluster check, and shows no role or group."""

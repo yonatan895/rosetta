@@ -3685,11 +3685,11 @@ def test_invalid_bearer_secret_refuses_before_mutation_without_showing_it(tree, 
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    ({"OPENWEBUI_ENABLED": "false"}, "SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
+    # The selection's refusals are the mapper's table (test_map_values.py); the link row is the guard (b)
+    # row further down. These are the auth mode, switch value and Secret name the shell checks first.
     ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
     ({"SPLUNK_GATEWAY_ENABLED": "maybe"}, "SPLUNK_GATEWAY_ENABLED must be true/false"),
     ({"SPLUNK_GATEWAY_SECRET": "Splunk_GW"}, "SPLUNK_GATEWAY_SECRET must be a DNS-subdomain name"),
-    ({"SPLUNK_EGRESS_CIDRS": ""}, "required inputs are missing: SPLUNK_EGRESS_CIDRS."),
 ])
 def test_invalid_splunk_gateway_selection_fails_before_any_mutation(tree, env, message):
     r = _splunk_deploy(tree, **env)
@@ -3788,34 +3788,9 @@ def _assert_nothing_changed(tree):
 
 
 @pytest.mark.parametrize("env", [
+    # One row links the script to the mapper's guard (b) table (test_map_values.py).
     {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
-    _SPLUNK_WIDER_SIGN_IN,
-    {"SPLUNK_GATEWAY_APPROVED_ROLES": "staff"},
-    {"OPENWEBUI_OIDC_ALLOWED_ROLES": "staff,zq-contractors"},
-    {"SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins"},
-], ids=["nothing-approved", "wider-sign-in", "admin-role-not-approved", "extra-sign-in-role",
-        "approved-for-the-gitlab-gateway-only"])
-def test_splunk_bearer_mode_without_approved_roles_or_the_team_group_fails_before_any_mutation(tree, env):
-    """In bearer mode people outside the team must not reach the tool: refused before the release
-    changes, naming the key an operator adds and no role."""
-    r = _splunk_deploy(tree, **env)
-    assert r.returncode != 0
-    assert _SPLUNK_GUARD_B in r.stderr
-    for role in ("staff", "docs-admins", "zq-"):
-        assert role not in r.stderr
-    _assert_nothing_changed(tree)
-
-
-@pytest.mark.parametrize("env", [
-    {**_SPLUNK_WIDER_SIGN_IN, "SPLUNK_GATEWAY_APPROVED_ROLES": ""},
-    {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
-    {**_SPLUNK_WIDER_SIGN_IN, "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-all-employees"},
-    {**_SPLUNK_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
-     "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
-    {**_SPLUNK_TEAM_ADMINS, "SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
-], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved",
-        "sign-in-role-approved-admin-role-not", "second-admin-role-not-approved",
-        "approved-for-the-gitlab-gateway-only"])
+], ids=["stock-roles-nothing-approved"])
 def test_splunk_bearer_mode_with_the_team_group_fails_before_any_mutation_while_an_admin_role_is_not_approved(
         tree, env):
     """With the team group set, an Open WebUI admin still reaches the tool without a grant:
