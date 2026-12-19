@@ -120,6 +120,8 @@ class OperatorKey:
     deprecated: str | None = None
     ci_rehearsal_only: bool = False
     sensitive: bool = False
+    # One of the keys every site sets: listed first in airgap.env.example and `airgap:config show`.
+    site_sets: bool = False
     # The birth rule (LIFECYCLES above); empty fails --check, which names what is missing.
     lifecycle: str = ""
     exit_evidence: str = ""
@@ -197,7 +199,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Internal container registry host[/path] pushed by load and pulled in-cluster.",
         _EX_MAP | frozenset({"qdrant_helm"}),
         helm_path="images.agent.repository", required=True,
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "SKOPEO_ARGS", _SEC_REGISTRY, "str", "",
@@ -217,7 +219,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "SNEAKERNET_TRUSTED_PUB", _SEC_ANCHORS, "path", "",
         "Plain public-key file outside checkout/bundle verifying upstream release bundles.",
         _EX_PRE,
-        lifecycle="interlock",
+        site_sets=True, lifecycle="interlock",
     ),
     OperatorKey(
         "SNEAKERNET_GAP_TRUSTED_PUB", _SEC_ANCHORS, "path", "",
@@ -231,32 +233,32 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "NAMESPACE", _SEC_CLUSTER, "str", "mainframe-rag",
         "Target OpenShift/Kubernetes namespace (DNS-1123 label, max 63 chars).",
         _EX_PRE, required=True,
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "QDRANT_RELEASE", _SEC_CLUSTER, "str", "qdrant",
         "Qdrant Helm release name, Service name, and apikey Secret prefix.",
         _EX_MAP, helm_path="qdrantRelease",
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "STORAGE_CLASS", _SEC_CLUSTER, "str", None,
         "RWO block StorageClass for Qdrant, OpenObserve, ingest-work, feedback and Open WebUI (NFS refused).",
         _EX_MAP | frozenset({"qdrant_helm"}),
         helm_path="storage.className", required=True,
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "SNAPSHOT_STORAGE_CLASS", _SEC_CLUSTER, "str", "",
         "Optional RWO block StorageClass for Qdrant snapshots (defaults to STORAGE_CLASS; NFS refused).",
         _EX_QDRANT,
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "PULL_SECRET", _SEC_CLUSTER, "secret-ref", "",
         "Optional Kubernetes imagePullSecret name if the namespace cannot pull anonymously.",
         _EX_MAP | frozenset({"qdrant_helm"}), helm_path="pullSecret.name",
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "QDRANT_EXTRA_VALUES", _SEC_CLUSTER, "path", "",
@@ -354,13 +356,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "IMAGE_SHA", _SEC_IMAGES, "str", "",
         "Full 40-hex packed git SHA used as agent/ingest image tag (defaults to git rev-parse HEAD).",
         _EX_CHART, helm_path="images.agent.tag", chart_env=("IMAGE_SHA",),
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "QDRANT_IMAGE", _SEC_IMAGES, "str", "docker.io/qdrant/qdrant:v1.19.2-unprivileged",
         "Pinned unprivileged Qdrant image reference (must match images.txt).",
         _EX_QDRANT,
-        lifecycle="derived",
+        site_sets=True, lifecycle="derived",
     ),
 
     # --- Platform inference through LiteLLM ---
@@ -368,32 +370,32 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "GATEWAY_BASE_URL", _SEC_INFERENCE, "str", "",
         "Shared LiteLLM/vLLM OpenAI-compatible API base URL ending in /v1.",
         _EX_PRE,
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "EMBED_BASE_URL", _SEC_INFERENCE, "str", "",
         "Embedding endpoint base URL (defaults to GATEWAY_BASE_URL).",
         _EX_CHART, helm_path="models.embedding.baseUrl", chart_env=("EMBED_BASE_URL",),
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "EMBED_MODEL", _SEC_INFERENCE, "str", None,
         "Platform embedding model alias served at EMBED_BASE_URL.",
         _EX_CHART, helm_path="models.embedding.model", chart_env=("EMBED_MODEL",), required=True,
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "DENSE_DIM", _SEC_INFERENCE, "int", None,
         "Dense embedding vector dimension matching EMBED_MODEL output.",
         _EX_CHART, helm_path="models.embedding.dimension", chart_env=("DENSE_DIM",),
         min_value=1, required=True,
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "EMBED_MODEL_REVISION", _SEC_INFERENCE, "str", None,
         "Non-blank immutable embedding model/config revision attesting deployed weights.",
         _EX_CHART, helm_path="models.embedding.revision", chart_env=("EMBED_MODEL_REVISION",), required=True,
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "EMBED_MAX_INPUT_CHARS", _SEC_INFERENCE, "int", 0,
@@ -406,13 +408,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "LLM_BASE_URL", _SEC_INFERENCE, "str", "",
         "Reasoning LLM endpoint base URL (defaults to GATEWAY_BASE_URL).",
         _EX_CHART, helm_path="models.reasoning.baseUrl", chart_env=("LLM_BASE_URL",),
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_MODEL_REASONING", _SEC_INFERENCE, "str", "",
         "Designated reasoning model alias (empty keeps answers/chat disabled).",
         _EX_CHART, helm_path="models.reasoning.model", chart_env=("LLM_MODEL_REASONING",),
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "GATEWAY_PROBE_MAX_TOKENS", _SEC_INFERENCE, "int", 16,
@@ -577,7 +579,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "GATEWAY_API_KEY_SECRET", _SEC_GW_KEY, "secret-ref", "",
         "Operator-created Kubernetes Secret name holding LiteLLM gateway virtual keys.",
         _EX_MAP, helm_path="gateway.apiKeySecretName",
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "GATEWAY_API_KEY_SECRET_KEY", _SEC_GW_KEY, "secret-ref", "",
@@ -626,7 +628,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "OpenTelemetry deployment.environment resource attribute on emitted spans.",
         _EX_CHART, helm_path="tracing.deploymentEnvironment",
         chart_env=("OTEL_DEPLOYMENT_ENVIRONMENT",),
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "OTEL_SERVICE_NAME", _SEC_TRACING, "str", "",
@@ -818,7 +820,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "OPENWEBUI_SECRET", _SEC_OWUI, "secret-ref", "",
         "Operator-created Kubernetes Secret name with webui-secret-key and oidc-client-secret.",
         _EX_MAP, helm_path="openwebui.secretName",
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "OPENWEBUI_HOST", _SEC_OWUI, "str", "",
@@ -1459,13 +1461,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "CORPUS_PVC", _SEC_INGEST, "str", "",
         "Caller-supplied corpus PVC name mounted read-only at /corpus during ingest.",
         _EX_MAP, helm_path="ingest.corpusPVC",
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
     OperatorKey(
         "INGEST_WORKERS", _SEC_INGEST, "int", 4,
         "CPU worker count for parallel PDF ingest.",
         _EX_CHART, helm_path="ingest.workers", chart_env=("INGEST_WORKERS",), min_value=1,
-        lifecycle="capacity",
+        site_sets=True, lifecycle="capacity",
     ),
     OperatorKey(
         "EMBED_REQUEST_MAX_CHARS", _SEC_INGEST, "int", 48000,
@@ -1499,7 +1501,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "INGEST_TIMEOUT", _SEC_INGEST, "int", 3600,
         "Seconds ingest.sh waits for job/ingest completion.",
         _EX_PRE, min_value=1,
-        lifecycle="capacity",
+        site_sets=True, lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_WORK_SIZE", _SEC_INGEST, "str", "100Gi",
@@ -1538,27 +1540,27 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Logical Qdrant shard count for corpus and completion collections (preset 6).",
         _EX_CHART, helm_path="ingest.collectionPolicy.shardNumber",
         chart_env=("QDRANT_SHARD_NUMBER",), min_value=1,
-        lifecycle="capacity",
+        site_sets=True, lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_REPLICATION_FACTOR", _SEC_POLICY, "int", 3,
         "Qdrant shard replication factor (preset 3).",
         _EX_CHART, helm_path="ingest.collectionPolicy.replicationFactor",
         chart_env=("QDRANT_REPLICATION_FACTOR",), min_value=1,
-        lifecycle="capacity",
+        site_sets=True, lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_WRITE_CONSISTENCY_FACTOR", _SEC_POLICY, "int", 2,
         "Required Qdrant write acknowledgements (preset 2; must be <= QDRANT_REPLICATION_FACTOR).",
         _EX_CHART, helm_path="ingest.collectionPolicy.writeConsistencyFactor",
         chart_env=("QDRANT_WRITE_CONSISTENCY_FACTOR",), min_value=1,
-        lifecycle="capacity",
+        site_sets=True, lifecycle="capacity",
     ),
     OperatorKey(
         "QDRANT_PEER_URLS", _SEC_POLICY, "str", "",
         "Comma-separated direct per-pod Qdrant REST URLs for RF>1 placement verification.",
         _EX_CHART, helm_path="ingest.peerUrls", chart_env=("QDRANT_PEER_URLS",),
-        lifecycle="site-fact",
+        site_sets=True, lifecycle="site-fact",
     ),
 
     # --- Forbid list ---
@@ -1713,6 +1715,28 @@ def lifecycle_findings(entries: tuple[OperatorKey, ...]) -> list[str]:
         if missing:
             findings.append(f"{where}: {entry.name} lacks " + "; ".join(missing))
     return findings
+
+
+SITE_SETS_BEGIN = "# >>> keys every site sets: generated by scripts/airgap/operator_keys.py --write, do not edit"
+SITE_SETS_END = "# <<< keys every site sets"
+
+
+def site_sets_keys() -> tuple[OperatorKey, ...]:
+    return tuple(entry for entry in OPERATOR_KEYS if entry.site_sets)
+
+
+def site_sets_block() -> str:
+    """The short list at the top of airgap.env.example. Names only, never `KEY=`: each key's own
+    line stays in its section, so the file still holds one line per key."""
+    entries = site_sets_keys()
+    width = max(len(entry.name) for entry in entries)
+    lines = [SITE_SETS_BEGIN,
+             f"# The {len(entries)} keys every site sets or checks (each one's line is in its section below);",
+             "# every other key, the site tunables at the end included, may stay unset. The registry's",
+             "# site_sets flag decides this list; `airgap:config show` prints it first."]
+    lines += [f"#   {entry.name.ljust(width)}  {entry.section.split(' (')[0]}" for entry in entries]
+    lines.append(SITE_SETS_END)
+    return "\n".join(lines)
 
 
 def operator_env_keys() -> tuple[str, ...]:
@@ -1877,11 +1901,24 @@ def check_sync(root: Path) -> list[str]:
 
     # 7. The birth rule: every entry states why it exists, and a rollout or compat key what ends it.
     findings.extend(lifecycle_findings(OPERATOR_KEYS))
+
+    # 8. Keys every site sets: the generated list, and a live (uncommented) example line is one of them.
+    if site_sets_block() not in example_text:
+        findings.append("airgap.env.example: the keys-every-site-sets block differs from the registry's"
+                        " site_sets flags" + regenerate)
+    site_sets = {entry.name for entry in site_sets_keys()}
+    for name in sorted(set(re.findall(r"(?m)^([A-Z][A-Z0-9_]*)=", example_text)) - site_sets):
+        findings.append(f"airgap.env.example: {name} has a live line but is not a site_sets key"
+                        " (comment the line out, or set site_sets=True on its entry)")
+    for entry in site_sets_keys():
+        if "example" not in entry.surfaces:
+            findings.append(f"scripts/airgap/operator_keys.py: {entry.name} is site_sets but has no example line")
     return findings
 
 
 def write_generated(root: Path) -> None:
-    """Rewrite every generated region a tunable entry owns. The Task bridge is not one."""
+    """Rewrite every generated region: the ones a tunable entry owns and the keys-every-site-sets
+    list. The Task bridge is not one."""
     def replace(path: Path, pattern: str, text: str) -> None:
         old = path.read_text(encoding="utf-8")
         new, count = re.subn(pattern, lambda _match: text, old, count=1, flags=re.MULTILINE | re.DOTALL)
@@ -1894,6 +1931,8 @@ def write_generated(root: Path) -> None:
     replace(root / "airgap.env.example",
             re.escape(_tunables.EXAMPLE_BEGIN) + r".*?" + re.escape(_tunables.EXAMPLE_END), _tunables.example_block())
     replace(root / "charts" / "rosetta" / "values.schema.json", r'^    "tunables": [^\n]*$', _tunables.schema_line())
+    replace(root / "airgap.env.example",
+            re.escape(SITE_SETS_BEGIN) + r".*?" + re.escape(SITE_SETS_END), site_sets_block())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1903,7 +1942,8 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--taskfile-bridge", action="store_true", help="Print canonical taskfiles/airgap.yml operator_env block.")
     group.add_argument("--check", action="store_true", help="Verify all surfaces match the registry.")
     group.add_argument("--write", action="store_true",
-                       help="Rewrite the regions generated from scripts/airgap/tunables.py (not the Task bridge).")
+                       help="Rewrite the regions generated from the registry and scripts/airgap/tunables.py "
+                            "(not the Task bridge).")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2], help="Repository root.")
     args = parser.parse_args(argv)
 

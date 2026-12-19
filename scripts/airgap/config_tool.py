@@ -135,6 +135,7 @@ def render_show(
     file_label = str(env_file) if env_file is not None and env_file.is_file() else "none"
     lines: list[str] = [f"# Effective air-gap configuration (env file: {file_label})"]
 
+    shown: dict[str, str] = {}
     by_section: dict[str, list[operator_keys.OperatorKey]] = {sec: [] for sec in operator_keys.SECTIONS}
     for entry in operator_keys.OPERATOR_KEYS:
         by_section[entry.section].append(entry)
@@ -187,8 +188,12 @@ def render_show(
             else:
                 rendered_val = _format_default(entry)
 
-            lines.append(f"  {entry.name} = {rendered_val}  [{source}]")
+            shown[entry.name] = f"  {entry.name} = {rendered_val}  [{source}]"
+            lines.append(shown[entry.name])
 
+    # The keys every site sets come first (the registry's site_sets flag), each line as its
+    # section below shows it.
+    lines[1:1] = ["", "[Keys every site sets]", *(shown[entry.name] for entry in operator_keys.site_sets_keys())]
     return "\n".join(lines) + "\n"
 
 
