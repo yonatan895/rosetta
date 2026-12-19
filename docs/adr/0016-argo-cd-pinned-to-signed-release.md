@@ -1,11 +1,12 @@
 # ADR-0016: Deployment through the platform's Argo CD, pinned to the signed release commit
 
-- **Status:** proposed. The maintainer accepts this record by merging it.
-  Amendment 2026-12-08 (maintainer's decision): this record stays proposed and
-  is not on the delivery path; the delivery decisions in ADR-0009 do not
-  depend on it.
+- **Status:** deferred (withdrawn from delivery path, 2026-12-08 / 2026-12-12;
+  confirmed 2026-12-19). Originally proposed; never accepted onto the delivery
+  path.
+  Amendment 2026-12-08 (maintainer's decision): this record stays off the
+  delivery path; the delivery decisions in ADR-0009 do not depend on it.
   Amendment 2026-12-12 (maintainer's decision): a reopening of the pilot was
-  considered and withdrawn the same day; this record stays proposed and off
+  considered and withdrawn the same day; this record stays deferred and off
   the delivery path. The count under "Considered options" is the reason.
   Prerequisite pull requests are listed in D11. The coordinator's recommendation (central controller, one set of Applications
   per namespace, manual sync, prune off, pilot on a new namespace) was

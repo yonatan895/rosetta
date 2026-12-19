@@ -1,7 +1,7 @@
 """Follow-up turns for the two-turn evals: the one owner of the follow-up questions, and
 the chat history the Open WebUI Pipe would send (its own build_request and fit_request).
 
-No follow-up names the opener's identifier: `condense_query` bypasses the rewrite for those.
+No follow-up names the opener's identifier: follow-up anchoring skips turns that name one.
 Kinds, history replay and the prior-turn cap: docs/eval.md section 5."""
 
 from __future__ import annotations

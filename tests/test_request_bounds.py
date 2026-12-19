@@ -2971,9 +2971,6 @@ def _turn(env, kind: str) -> tuple[tuple[str, dict], dict[str, str] | None]:
     from tests.test_chat_api import _PIPE_HEADERS, _PIPE_SECRET
     from tests.test_chat_images import _parts, _png, _url
 
-    if kind == "follow-up":
-        env.setattr(app_mod.settings, "chat_condense_enabled", True)
-        return ("/v1/chat", {"messages": FOLLOW_UP, "stream": True}), None
     if kind == "image":
         env.setattr(app_mod.settings, "chat_images_enabled", True)
         content = _parts(None, _url(_png()))
@@ -2990,10 +2987,10 @@ def _turn(env, kind: str) -> tuple[tuple[str, dict], dict[str, str] | None]:
     return _chat_body(), None
 
 
-@pytest.mark.parametrize("kind", ["ordinary", "follow-up", "image", "research"])
+@pytest.mark.parametrize("kind", ["ordinary", "image", "research"])
 def test_chat_response_starts_before_any_remote_call_has_ended(env, kind):
     """For each kind of streaming chat turn the first call that waits on someone else (the
-    first retrieval; a follow-up's condensation call; an image read) is held open: the headers
+    first retrieval; an image read) is held open: the headers
     are sent while it is still in flight and no remote call has ended."""
     async def main():
         search, llm = _PhasedSearch(at=1), _GatedLLM(at=1)
@@ -3005,7 +3002,7 @@ def test_chat_response_starts_before_any_remote_call_has_ended(env, kind):
             assert call.status == 200 and call.headers["content-type"].startswith("text/event-stream")
             # Whichever call came first is still held; nothing remote has ended.
             assert llm.ended == 0 and not search.gate.is_set() and llm.streams == 0
-            assert (llm.chats == 1 and search.calls == 0) is (kind in ("follow-up", "image"))
+            assert (llm.chats == 1 and search.calls == 0) is (kind == "image")
             assert (search.calls == 1 and llm.chats == 0) is (kind in ("ordinary", "research"))
             search.gate.set()
             llm.gate.set()
@@ -3024,7 +3021,6 @@ STREAM_FAILURES = [
     ("ordinary", "retrieval", 502, "upstream_error", ["ERROR"]),
     ("ordinary", "refusal", 422, "invalid_request", ["WARNING"]),
     ("ordinary", "retrieval-deadline", 504, "deadline_exceeded", ["WARNING", "WARNING"]),
-    ("follow-up", "condensation-deadline", 504, "deadline_exceeded", ["WARNING", "WARNING"]),
     ("research", "follow-up-search", 502, "upstream_error", ["ERROR"]),
     ("research", "planning-deadline", 504, "deadline_exceeded", ["WARNING", "WARNING"]),
     ("read", "read-deadline", 504, "deadline_exceeded", ["WARNING", "WARNING"]),
@@ -3038,9 +3034,9 @@ def _failing_legs(failure: str) -> tuple[_PhasedSearch, _GatedLLM]:
     search, llm = _PhasedSearch(), _GatedLLM()
     if failure in ("retrieval", "refusal", "retrieval-deadline"):
         search = _PhasedSearch(at=1, then={"retrieval": "fail", "refusal": "refuse"}.get(failure, "block"))
-    elif failure in ("condensation", "image-read"):
+    elif failure == "image-read":
         llm = _GatedLLM(at=1, then="fail")
-    elif failure in ("condensation-deadline", "planning-deadline", "image-read-timeout"):
+    elif failure in ("planning-deadline", "image-read-timeout"):
         llm = _GatedLLM(at=1)
     elif failure == "follow-up-search":
         search = _PhasedSearch(at=2, then="fail")
@@ -3117,7 +3113,7 @@ def test_failed_chat_stream_is_the_buffered_requests_http_error_in_a_frame(
 
 
 @pytest.mark.parametrize("kind, during", [
-    ("ordinary", "retrieval"), ("follow-up", "condensation"), ("research", "planning"),
+    ("ordinary", "retrieval"), ("research", "planning"),
     ("image", "image-read"), ("read", "read"),
 ])
 def test_chat_disconnect_before_the_answer_ends_the_request_at_once(env, caplog, kind, during):
@@ -3515,17 +3511,14 @@ def test_work_that_outlasts_the_stop_wait_adds_nothing_to_the_ended_request(env,
     _run(main)
 
 
-@pytest.mark.parametrize("over", ["anchor", "expanded"])
 def test_embed_bound_refusal_that_needs_no_model_call_stays_an_http_error_on_a_stream(
-    env, caplog, over,
+    env, caplog,
 ):
     """A follow-up whose previous user message (the anchor the first retrieval also searches)
-    is over the embed-input bound, and a message whose acronym-expanded form is: the agent can
-    decide both alone, so a streaming request gets the buffered request's 422 JSON, the same
-    record and the same log line, before any response stream starts and without a search. The
-    retrieval double refuses as the embedder does, which is where the buffered request is
-    refused."""
-    from rosetta.agent.user_message import effective_retrieval_text
+    is over the embed-input bound: the agent can decide it alone, so a streaming request gets
+    the buffered request's 422 JSON, the same record and the same log line, before any
+    response stream starts and without a search. The retrieval double refuses as the embedder
+    does, which is where the buffered request is refused."""
     from rosetta.ingest.bounds import require_embed_inputs_within
 
     class _BoundedSearch(InstantSearch):
@@ -3534,28 +3527,24 @@ def test_embed_bound_refusal_that_needs_no_model_call_stays_an_http_error_on_a_s
             text = kwargs["query"] if "query" in kwargs else args[3]
             bound = app_mod.settings
             require_embed_inputs_within(
-                [bound.dense_query_prefix + effective_retrieval_text(text, bound)],
+                [bound.dense_query_prefix + text],
                 bound.embed_max_input_chars)
             return found
 
-    if over == "anchor":
-        messages = [
-            {"role": "user", "content": "What is the meaning of the initialization phase "
-                                        + "and the phase that follows it " * 3},
-            {"role": "assistant", "content": "It is the start."},
-            {"role": "user", "content": "and what does it mean then"}]
-    else:
-        messages = [{"role": "user", "content": "How is the SMF buffer flushed"}]
+    messages = [
+        {"role": "user", "content": "What is the meaning of the initialization phase "
+                                    + "and the phase that follows it " * 3},
+        {"role": "assistant", "content": "It is the start."},
+        {"role": "user", "content": "and what does it mean then"}]
 
     async def main():
         search = _BoundedSearch()
         async with _serving(env, search):
             take = _accounting(env, caplog)
             bound = app_mod.settings
-            env.setattr(bound, "acronym_expansion_enabled", over == "expanded")
             env.setattr(bound, "embed_max_input_chars", len(bound.dense_query_prefix) + 40)
             active = messages[-1]["content"]
-            assert len(active) <= 40 < len(effective_retrieval_text(messages[0]["content"], bound))
+            assert len(active) <= 40 < len(messages[0]["content"])
             def refusal_lines() -> list[dict]:
                 lines = [json.loads(r.getMessage()) for r in caplog.records
                          if r.name == "agent" and r.levelname == "WARNING"]
@@ -3590,25 +3579,22 @@ _PROSE = ("What is the meaning of the initialization phase "
           + "and the phase that follows it " * 3).strip()
 
 
-@pytest.mark.parametrize("messages, acronyms, room, refused", [
+@pytest.mark.parametrize("messages, room, refused", [
     # A follow-up is anchored on the previous user message: that text is a search leg.
-    ([_PROSE, "and what does it mean then"], False, 40, True),
-    ([_PROSE, "and what does it mean then"], False, len(_PROSE), False),
+    ([_PROSE, "and what does it mean then"], 40, True),
+    ([_PROSE, "and what does it mean then"], len(_PROSE), False),
     # No anchor leg: the active message names an identifier, or repeats the previous one.
-    ([_PROSE, "What does IEF403I mean then"], False, 40, False),
-    (["and what does it mean then", "and what does it mean then"], False, 40, False),
-    # The acronym-expanded text is what is embedded: one character decides.
-    (["How is the SMF buffer flushed"], True, 61, True),
-    (["How is the SMF buffer flushed"], True, 62, False),
-    (["How is the SMF buffer flushed"], False, 29, False),
-    # A split query embeds its paths, never the whole text expanded.
-    (["compare the SMF buffer of JES2 versus JES3 handling"], True, 93, False),
-    (["compare the SMF buffer of JES2 versus JES3 handling"], True, 92, True),
-    # A text that names an identifier is embedded as it is.
-    (["What does abend S0C4 mean in the SMF exit"], True, 41, False),
+    ([_PROSE, "What does IEF403I mean then"], 40, False),
+    (["and what does it mean then", "and what does it mean then"], 40, False),
+    # Plain message: one character decides.
+    (["How is the SMF buffer flushed"], 29, False),
+    (["How is the SMF buffer flushed"], 28, True),
+    # A split query embeds its paths (within the unsplit message's length).
+    (["compare the spool of JES2 versus JES3 handling"], 46, False),
+    (["compare the spool of JES2 versus JES3 handling"], 45, True),
 ])
 def test_streamed_chat_turn_is_refused_for_the_embed_bound_exactly_when_the_buffered_one_is(
-    env, messages, acronyms, room, refused,
+    env, messages, room, refused,
 ):
     """The embed-input bound is `room` characters after the dense prefix. Each leg runs the
     real search against a canned store with the remote embedder's own bound check in place of
@@ -3643,7 +3629,6 @@ def test_streamed_chat_turn_is_refused_for_the_embed_bound_exactly_when_the_buff
     async def main():
         async with _serving(env, _RealLegs()):
             bound = app_mod.settings
-            env.setattr(bound, "acronym_expansion_enabled", acronyms)
             env.setattr(bound, "embed_max_input_chars", len(bound.dense_query_prefix) + room)
             buffered = await _Call("/v1/chat", {"messages": turns}).start().done()
             assert buffered.status == (422 if refused else 200), buffered.body

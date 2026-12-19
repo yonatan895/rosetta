@@ -34,10 +34,9 @@ try:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
-        require_in_place_retired,
         require_no_retired_keys,
-        require_one_follow_up_mode,
         require_research_mode_starts,
+        require_zos_bridge_agent_bounds,
         route_timeout,
         site_eval_config,
         team_tools_config,
@@ -68,10 +67,9 @@ except ModuleNotFoundError:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
-        require_in_place_retired,
         require_no_retired_keys,
-        require_one_follow_up_mode,
         require_research_mode_starts,
+        require_zos_bridge_agent_bounds,
         route_timeout,
         site_eval_config,
         team_tools_config,
@@ -187,6 +185,15 @@ def refuse_retired_ui_value(values: dict) -> None:
             "removed (ADR-0018): remove it")
 
 
+def refuse_retired_condense_value(values: dict) -> None:
+    """No release value may select the retired follow-up condensation toggle (a patched mapper
+    or a values overlay merged into this output). One fixed message."""
+    if "condenseEnabled" in ((values.get("models") or {}).get("reasoning") or {}):
+        die("the release values set the retired chart value models.reasoning.condenseEnabled; "
+            "follow-up anchoring (models.reasoning.followupAnchorEnabled) replaced query "
+            "condensation: remove it")
+
+
 def image_digest(role: str) -> dict:
     """Verified manifest digest exported as IMAGE_DIGEST_<ROLE> by the deploy/ingest
     identity check. Unset keeps the tag-only reference; a malformed value fails
@@ -260,7 +267,6 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     model_config["EMBED_BASE_URL"] = embed_base
     try:
         validate_model_config(model_config)
-        require_one_follow_up_mode({**model_config, "CHAT_CONDENSE_ENABLED": env("CHAT_CONDENSE_ENABLED")})
     except ValueError as exc:
         die(str(exc))
     if not env("EMBED_MODEL_REVISION"):
@@ -345,6 +351,13 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     if generations_args:
         tunable_values = {}
 
+    # ADR-0012 D6 cross-process bridge/agent byte-cap and timeout pairing, after tunables
+    # so ZOWE_MCP_TIMEOUT_S keeps its own range refusal first.
+    try:
+        require_zos_bridge_agent_bounds(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+
     # ADR-0013 research mode: a stage budget the agent would refuse to start with, against the
     # request deadline, stops here too. After the tunables, whose own refusal comes first.
     try:
@@ -404,10 +417,6 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         "resources": sizing,
     }
     if ingest_enabled:
-        try:
-            require_in_place_retired(env("INGEST_ALIAS_PUBLISH"))
-        except ValueError as exc:
-            die(str(exc))
         qdrant_policy = {
             "shardNumber": positive_int("QDRANT_SHARD_NUMBER", env("QDRANT_SHARD_NUMBER")),
             "replicationFactor": positive_int(
@@ -556,8 +565,6 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
                 **embedding_overrides(model_config),
             },
             "reasoning": {"baseUrl": reasoning_base, "model": reasoning_model,
-                          "condenseEnabled": strict_bool("CHAT_CONDENSE_ENABLED",
-                                                         env("CHAT_CONDENSE_ENABLED"), False),
                           **reasoning_overrides(model_config)},
             "rerank": {
                 "enabled": rerank_enabled,
@@ -655,6 +662,7 @@ def main(argv: list[str]) -> int:
     values = build_values(deploy_only=deploy_only, generations_args=generations_args or None)
     refuse_retired_values(values)
     refuse_retired_ui_value(values)
+    refuse_retired_condense_value(values)
     namespace = values.pop("_meta")["namespace"]
     header = (
         "# Generated release values. Deployment input/evidence, "

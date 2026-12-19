@@ -114,7 +114,6 @@ def _publish_env(monkeypatch):
     monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.setenv("ALLOW_HASH_MODE", "true")
-    monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
     monkeypatch.delenv("DENSE_DIM", raising=False)
 
 

@@ -172,6 +172,69 @@ MISPLAYED = {
 }
 
 
+# --- the rows of several levels: one read per planning reply, or the independent reads together ---
+
+def _chain_plans(row_id: str, per_step: int) -> list[str]:
+    """The planning replies of an ideal planner for a row of several levels: level by level, the
+    reads of a level `per_step` at a time (one reply naming several above one), then done."""
+    job = [[_read("QBMQ.JCLLIB(QBMPAY41)"), _smf("job-steps", job="QBMPAY41", days=2),
+            _search("QBM411I reason codes")],
+           [_read("QBMQ.PROCLIB(QBMPRC41)")],
+           [*(_read(f"QBMQ.CNTL(QBM41{letter})") for letter in "ABC"), _read("QBMQ.PARMLIB(QBM41P)")]]
+    pipeline = [[_gl("read_file", project="qbm/batch", file_path="ci/qbmpay42.yml"),
+                 _gl("read_job_log", project="qbm/batch", job_id=4242), _search("QBM421I reason codes")],
+                [_gl("read_file", project="qbm/batch", file_path=f"ci/q42{letter}.yml") for letter in "abc"]]
+    plans = []
+    for level in {"chain_job_procedure": job, "chain_pipeline_files": pipeline}[row_id]:
+        for start in range(0, len(level), per_step):
+            asks = level[start:start + per_step]
+            plans.append(asks[0] if len(asks) == 1 else
+                         json.dumps({"reads": [json.loads(ask) for ask in asks]}))
+    return [*plans, DONE]
+
+
+def _gl(tool: str, **args: object) -> str:
+    return json.dumps({"tool": tool, "args": args})
+
+
+CHAIN_ANSWERS = {
+    "chain_job_procedure": _answer(
+        "Its members set LIMIT QA41, QB41 and QC41 and RETRY=QP41; reason code 2C means hold queue "
+        "QBMHLDQ41 is full.", "QBM410E", "QBM411I"),
+    "chain_pipeline_files": _answer(
+        "The included files set QGA42, QGB42 and QGC42; the CI job ended with RETURN CODE QRC4242; "
+        "reason code 3D means runner QBMRUN42 lost its work directory.", "QBM420E", "QBM421I"),
+}
+CHAIN_PLANNED = {row: (_chain_plans(row, 1), answer) for row, answer in CHAIN_ANSWERS.items()}
+
+
+@pytest.mark.parametrize(("per_step", "planning", "gate"), [(1, (9, 7), "report"), (6, (4, 3), None)])
+def test_the_rows_of_several_levels_pass_at_one_read_per_step_or_several_and_gate_only_above_one(
+    per_step, planning, gate,
+):
+    """ADR-0017 (proposed amendment of 2026-12-17): the same reads answer the question whether a
+    planning reply names one of them or the independent ones together; only the planning calls
+    differ. Where the pod names one read per step the rows are reports; above it they gate, and
+    a reply that names several reads counts as a valid action."""
+    out = io.StringIO()
+    # One row that always gates beside them: a run of reports alone decides nothing.
+    code = tq.main(["--tools", ",".join(tq.TOOLS_ON_MAIN), "--rows",
+                    ",".join(["not_needed", *CHAIN_ANSWERS]), "--repeats", "1"],
+                   environ={**SPLUNK_ENV, "TOOL_RESEARCH_READS_PER_STEP": str(per_step)},
+                   llm=Scripted({"not_needed": PLANNED["not_needed"],
+                                 **{row: (_chain_plans(row, per_step), answer)
+                                    for row, answer in CHAIN_ANSWERS.items()}}),
+                   tokenizer=_FALLBACK, out=out)
+    records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
+    assert code == 0
+    assert [(records[f"tools.{row}"]["status"], records[f"tools.{row}"].get("gate"),
+             records[f"tools.{row}"]["planning_calls"]) for row in CHAIN_ANSWERS] == [
+        ("pass", gate, calls) for calls in planning]
+    rate = records["tools.valid_actions"]
+    assert (rate["valid"], rate["reported_valid"]) == (
+        (1, sum(planning)) if gate else (1 + sum(planning), 0))
+
+
 @pytest.fixture
 def agent():
     model = Scripted({})
@@ -540,10 +603,6 @@ def test_only_a_catalogue_listing_a_gitlab_tool_runs_its_rows_or_points_the_agen
     assert not [key for key in env if key.upper().startswith("TOOL_RESEARCH_GITLAB_")]
 
 
-def _gl(tool: str, **args: object) -> str:
-    return json.dumps({"tool": tool, "args": args})
-
-
 _GL_FILE = _gl("read_file", project="qbm/batch", file_path="ci/qbmpay5.yml")
 _GL_NOTES = _gl("read_file", project="qbm/batch", file_path="ci/notes.yml")
 _GL_FILE_ANSWER = _answer("Job QBMPAY5 uses work data set QBMQ.WORK.GL5K.", "QBMPAY5")
@@ -627,11 +686,12 @@ def test_a_run_over_every_qualified_tool_passes_its_rows_and_its_receipt_holds_n
     seam = app_mod.build_gitlab_gateway
     out = io.StringIO()
     assert tq.main(["--tools", ",".join(tq.TOOLS_ON_MAIN), "--repeats", "1"], environ=SPLUNK_ENV,
-                   llm=Scripted({**PLANNED, **GL_PLANNED, **SITE_PLANNED, **LIST_PLANNED, **UNSEEDED_PLANNED}),
+                   llm=Scripted({**PLANNED, **GL_PLANNED, **SITE_PLANNED, **LIST_PLANNED, **UNSEEDED_PLANNED,
+                                 **CHAIN_PLANNED}),
                    tokenizer=_FALLBACK,
                    out=out) == 0
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
-    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 36
+    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 38
     # Six names are longer than one receipt value: the list goes on in a second field.
     assert "+".join((records["tools.run"]["tools"], records["tools.run"]["tools_2"])) == "+".join(tq.TOOLS_ON_MAIN)
     assert records["tools.valid_actions"]["status"] == "pass"
@@ -1257,3 +1317,5 @@ def test_a_planning_call_asked_again_after_a_length_cut_is_not_a_step():
     assert tq.Turn(200, plans=[cut, DONE], cut=[True, False]).retried == 1
     assert tq.Turn(200, plans=[cut, DONE], cut=[False, False]).retried == 0
     assert tq.Turn(200, plans=[DONE, cut], cut=[True, True]).retried == 0
+    batch = _chain_plans("chain_job_procedure", 3)[0]
+    assert tq.Turn(200, plans=[batch, DONE], cut=[True, False], reads_per_step=3).retried == 0

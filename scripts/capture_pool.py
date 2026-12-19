@@ -275,7 +275,6 @@ def capture_query(
     from rosetta.retrieve.filters import parse_query, query_kind
     from rosetta.retrieve.query import (
         _dense_search_params,
-        _effective_query,
         _prefetch_leg_points,
         _prefetch_limit_for,
         _query_filters,
@@ -293,10 +292,7 @@ def capture_query(
         settings, reranker, query, identifiers.has_identifiers
     )
     sub_queries, _split_mode = _split_paths_for(settings, query)
-    eff_query = _effective_query(settings, query)
-    eff_legs = (
-        [_effective_query(settings, p) for p in sub_queries] if len(sub_queries) > 1 else [eff_query]
-    )
+    eff_legs = list(sub_queries) if len(sub_queries) > 1 else [query]
     prefetch_limit = max(_prefetch_limit_for(settings, rerank_active), depth or 0)
 
     leg_vecs = []
@@ -318,14 +314,14 @@ def capture_query(
     ce_depth = min(prefetch_limit, CE_DEPTH_MAX)
     if score_ce and rerank_active and active_reranker is not None:
         # Score the prefetched union down to ce_depth per leg (a superset of every replayable fusion subset), against the
-        # acronym-expanded question as rerank does; fusing here would truncate under placeholder weights.
+        # question as rerank does; fusing here would truncate under placeholder weights.
         seen: dict[str, Any] = {}
         for leg in legs:
             for point in list(leg["dense"])[:ce_depth] + list(leg["sparse"])[:ce_depth]:
                 seen.setdefault(str(point.id), point)
         hits = [_to_hit(point, 0.0) for point in seen.values()]
         texts = [format_rerank_text(hit) for hit in hits]
-        scores = active_reranker.score(eff_query, texts)
+        scores = active_reranker.score(query, texts)
         if len(scores) != len(hits):
             raise RuntimeError(
                 f"Reranker returned {len(scores)} scores for {len(hits)} captured hits"

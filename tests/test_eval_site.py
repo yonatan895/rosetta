@@ -441,21 +441,18 @@ def test_chat_and_answer_rows_agree_on_the_same_model_output(
 
 
 @pytest.mark.parametrize(("env", "gold_hit"), [
-    pytest.param({"CHAT_CONDENSE_ENABLED": "false", "CHAT_FOLLOWUP_ANCHOR_ENABLED": "false"}, False,
-                 id="off"),
-    # Condense on with the anchor unset: the anchor default yields.
-    pytest.param({"CHAT_CONDENSE_ENABLED": "true"}, True, id="on"),
+    pytest.param({"CHAT_FOLLOWUP_ANCHOR_ENABLED": "false"}, False, id="off"),
     # Nothing set: anchored, the opener is searched as a second leg.
     pytest.param({}, True, id="default-anchored"),
 ])
-def test_two_turn_evidence_follows_the_real_agents_condense_setting(
+def test_two_turn_evidence_follows_the_real_agents_anchor_setting(
     monkeypatch, servable_representation_gate, env, gold_hit,
 ):
     """Evidence is read from what the agent packed. The search double returns the gold doc only
-    for a query naming the message id; the model double condenses the follow-up into one."""
+    for a query naming the message id; anchoring searches the opener as a second leg."""
     from rosetta.eval.answers import run_follow_ups, run_query
     from rosetta.eval.follow_up import load_pipe
-    from rosetta.ports import ChatResult, TokenUsage
+    from rosetta.ports import TokenUsage
     from tests.helpers_agent_local import StreamStubLLM, agent_client, agent_hit
 
     gold = agent_hit(text="IEA500I reports a rejected command.")
@@ -467,18 +464,13 @@ def test_two_turn_evidence_follows_the_real_agents_condense_setting(
         searched.append(query)
         return [gold if "IEA500I" in query else other], "identifier", {"embed_ms": 1, "qdrant_ms": 1}
 
-    class CondensingLLM(StreamStubLLM):
-        def chat(self, *args, **kwargs):
-            return ChatResult(content="IEA500I recovery procedure")
-
-    llm = CondensingLLM((
+    llm = StreamStubLLM((
         {"type": "token", "delta": "The command was rejected [1].", "ttft_ms": 5},
         {"type": "done", "finish_reason": "stop", "ttft_ms": 5,
          "usage": TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)},
     ))
     frames: list[str] = []
-    for name in ("CHAT_CONDENSE_ENABLED", "CHAT_FOLLOWUP_ANCHOR_ENABLED"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", raising=False)
     with agent_client(monkeypatch, llm=llm, search=search, env=env) as client:
         opener = run_query(client, _entry(), stream=True, endpoint="chat", frames=frames,
                            evidence=True)
@@ -486,13 +478,12 @@ def test_two_turn_evidence_follows_the_real_agents_condense_setting(
     assert opener["verdict"] != "error" and follow["verdict"] != "error", follow["failures"]
     assert opener["evidence_gold_hit"] is True
     assert follow["evidence_gold_hit"] is gold_hit
-    expected = {"off": [FOLLOW_UPS["message_id"]], "on": ["IEA500I recovery procedure"],
+    expected = {"off": [FOLLOW_UPS["message_id"]],
                 "default-anchored": [FOLLOW_UPS["message_id"], _entry()["query"]]}
-    mode = ("off" if env.get("CHAT_FOLLOWUP_ANCHOR_ENABLED") == "false"
-            else "on" if env else "default-anchored")
+    mode = "off" if env.get("CHAT_FOLLOWUP_ANCHOR_ENABLED") == "false" else "default-anchored"
     assert searched == [_entry()["query"], *expected[mode]]
     if mode != "default-anchored":
-        assert follow["evidence_doc_ids"] == (["SA22-0000-00"] if gold_hit else [OTHER_DOC])
+        assert follow["evidence_doc_ids"] == [OTHER_DOC]
     else:
         assert "SA22-0000-00" in follow["evidence_doc_ids"]
     assert follow["prior_answer_chars"] > 0

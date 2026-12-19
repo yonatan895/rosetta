@@ -131,7 +131,7 @@ def build_select_messages(
     # Once more over the joined list: a delimiter split between a field and the next.
     listed = neutralize_frames(listed)
     # The searched texts too, as the research planning prompt shows them: an image turn's holds
-    # the image reads and a condensed follow-up's is the model's rewrite.
+    # the image reads.
     earlier = f"Earlier question: {neutralize_frames(anchor)}\n" if anchor is not None else ""
     return [
         ChatMessage(role="system", content=SELECT_SYSTEM_PROMPT.format(limit=limit)),

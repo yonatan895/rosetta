@@ -25,10 +25,9 @@ Stage order:
 1. `parse_query` extracts identifiers; `build_filter` turns them (plus
    product/version) into a Qdrant filter, or `None` when empty.
 2. `_resolve_active_reranker` decides whether the rerank leg runs (§6).
-3. `_split_paths_for` decomposes into 1–2 retrieval paths (§3b). Single
-   path short-circuits: flags-off is byte-identical legacy.
-4. `_effective_query` applies acronym expansion, if enabled (§7), per leg.
-   Identifiers, the filter, and the returned `query_kind` always stay on the
+3. `_split_paths_for` decomposes comparative queries into 1–2 retrieval paths
+   (§3b). Single path short-circuits when the flag is off.
+4. Identifiers, the filter, and the returned `query_kind` always stay on the
    operator's original query. `sparse_query_text` adds the Hebrew prefix
    variants to the BM25 leg's text only, if enabled (§7b), and
    `name_phrase_filter` builds the dotted-name phrase filter of the original
@@ -49,11 +48,10 @@ Stage order:
    best-evidence `max_split_hits` order — each doc's maximum `1/(k+rank+1)`
    across paths, so shared-context noise ranking mid in both legs cannot
    outscore an entity-focused rank-1 the way an RRF sum lets it; ties keep
-   leg order), diagnostic by rank sum 2:1 symptom-first
-   (`merge_split_hits`); `rerank_candidates` optionally rescores the merged pool
+   leg order); `rerank_candidates` optionally rescores the merged pool
    against the original question (§6); `diversify_hits` enforces coverage
    caps (§8). The split lands on the trace as `rag.split_paths` (1–2) and
-   `rag.split_mode` (`single`/`comparative`/`diagnostic`), both bounded.
+   `rag.split_mode` (`single`/`comparative`), both bounded.
 
 Output is `(hits, query_kind, timings)` where `query_kind` is `identifier`
 or `nl`, and timings carry `embed_ms`/`qdrant_ms` plus `rerank_ms` only when
@@ -211,9 +209,8 @@ model.
   A message with neither falls back to its own head, whitespace collapsed,
   cut at a word boundary.
 - The result never exceeds `query_max_chars`, or `embed_max_input_chars`
-  minus the dense query prefix when that is lower, also after acronym
-  expansion (§7) when that is enabled, so the embed-input bound holds for the dense text
-  and the paste never reaches BM25 whole.
+  minus the dense query prefix when that is lower, so the embed-input bound
+  holds for the dense text and the paste never reaches BM25 whole.
 - The derived query then takes the ordinary path: `parse_query`, filters,
   query kind, splitting and rerank dispatch behave as for a typed query with
   the same text. Console output written in capitals contributes identifiers,
@@ -242,17 +239,15 @@ model.
 <a id="multi-path"></a>
 ## 3b. Multi-path splitting
 
-`split_query` (`retrieve/split.py`) decomposes comparative and
-diagnostic queries into at most two retrieval paths — deterministic regexes,
-no LLM. **Measured verdict (frozen holdout 2026-09-12,
-`real_manuals` vllm, rerank off, same-day 2×2, pre-registered adoption
-rule):** comparative ships **default-ON** — comparative r@1 0.286→0.429,
-class MRR 0.429→0.536, overall r@1 0.603→0.619, overall MRR 0.700→0.712,
-r@5 unchanged, identifier classes unchanged, `must_not` 0 (per-query:
-CMP-08 r@1 0→1; CMP-03 MRR 0.333→0.25 with nDCG 0.387→0.544; CMP-09 MRR
-0.333→0.5). Diagnostic stays **default-OFF** — class r@1 flat 0.571, class
-MRR 0.655→0.643, overall r@5 0.873→0.857, overall MRR 0.700→0.697
-(DIA-03 r@5 1→0; DIA-24 MRR 0.143→0).
+`split_query` (`retrieve/split.py`) decomposes comparative queries into at
+most two retrieval paths — deterministic regexes, no LLM. **Measured verdict
+(frozen holdout 2026-09-12, `real_manuals` vllm, rerank off, same-day 2×2,
+pre-registered adoption rule):** comparative ships **default-ON** —
+comparative r@1 0.286→0.429, class MRR 0.429→0.536, overall r@1 0.603→0.619,
+overall MRR 0.700→0.712, r@5 unchanged, identifier classes unchanged,
+`must_not` 0 (per-query: CMP-08 r@1 0→1; CMP-03 MRR 0.333→0.25 with nDCG
+0.387→0.544; CMP-09 MRR 0.333→0.5). Diagnostic dual-path measured negative
+(class MRR 0.655→0.643, overall r@5 0.873→0.857) and was retired.
 
 - Comparative (`versus`/`vs`/`difference(s) between` + paired `and`/
   `between`-`and`/narrow `X and/or Y`): blocked only by exact anchors
@@ -279,10 +274,6 @@ MRR 0.655→0.643, overall r@5 0.873→0.857, overall MRR 0.700→0.697
   0.514→0.542 (CMP-06 r@5 0→1; CMP-10/11/17 rank 4→3); no row worse;
   section probes unchanged. The frozen holdout's comparative rows were not
   used; their one live measurement runs at the site.
-- Diagnostic (identifier query + failure/recovery signal words, excluding
-  pure `what does X mean` factoids): symptom leg (original text, identifier
-  weights) + cause leg (identifiers stripped, NL weights), merged 2:1
-  symptom-first. Every leg shares the original filter.
 - Trap queries never split. `query_kind`, filters, and rerank scoring stay
   on the original question; per-leg weights follow per-leg text.
 - Hebrew comparison words (default off, `QUERY_HEBREW_MARKERS_ENABLED`,
@@ -309,8 +300,7 @@ MRR 0.655→0.643, overall r@5 0.873→0.857, overall MRR 0.700→0.697
   shared with the complexity class), invisible marks beside a marker (right-to-left marks) join
   the marker, and Hebrew comparison glue is dropped at a leg's edges. The legs
   are built by the same removal as the English ones, and exact anchors block the
-  split as they do in English. The diagnostic dual path keeps its English
-  signal words only (it is default off and measured negative). With the key
+  split as they do in English. With the key
   off no Hebrew word is read: `split_query` takes the English-only path and a
   request is the same as before the key existed.
 
@@ -582,7 +572,7 @@ fallback, never a partially zero-filled or re-ordered ranking. Batch size
 `[chunk_type]` tag and bare `message_ids` header, then title/heading, then
 a type-distinct body template (`Table:`/`Syntax:` label line for table/syntax
 bodies; message/narrative keep the bare prose shape), then text
-(not raw chunk text), and the query is the acronym-expanded form. Passages
+(not raw chunk text), and the query is the operator's question. Passages
 cap at `RERANK_PASSAGE_MAX_CHARS` (3000 chars, header-first: header, title,
 heading, and template label stay whole, the body tail is cut). Measured with
 the bge-reranker-v2-m3 tokenizer over 226,917 real-corpus passages:
@@ -599,44 +589,6 @@ a tuple of 8 configuration values (`embed_mode`, `rerank_base_url`, `embed_base_
 `rerank_model`, `rerank_batch_size`, `rerank_timeout_s`, `allow_hash_mode`,
 `http_connect_retries`) in `retrieve/query.py` consumed by `build_reranker()`
 and `HttpReranker`, resolving the GC address-reuse limitation of `id(settings)`.
-
-<a id="acronym-rewrite"></a>
-## 7. Acronym rewrite
-
-Deterministic, model-free, default-off (`acronym_expansion_enabled`). Known
-mainframe acronyms gain inline appositions (`IPL` → `IPL (Initial Program
-Load)`), which helps the dense leg (semantics) and the sparse leg
-(expansion terms). The glossary is versioned (`acronyms_v1.json`, 181
-entries) and loaded once.
-
-Deliberately narrow, in this order: whole-word tokens only (slashed forms
-like `SMP/E`, `TCP/IP`, `PR/SM` match as one token); two-letter tokens
-expand only from the reviewed allowlist `{CF, LU, EE}` (bare two-letter
-matches are overwhelmingly false positives); identifier-shaped tokens never
-expand; identifier-heavy queries bypass rewriting entirely via
-`should_rewrite`, enforced inside `expand_query` itself so no future caller
-can dilute the exact-code path; ambiguous tokens (`DSN`, `PDF`, `AIX`,
-`CA`, `MAP`, `MQ`, …) are excluded from the glossary rather than guessed —
-exclusion beats wrong expansion.
-
-Enforced invariant: the screen runs ahead of rewriting at the
-current call sites, and `should_rewrite` additionally returns `False` for
-screen-class trap queries with `expand_query` enforcing it internally, so a
-trap query containing an acronym is NOT expanded for the embed legs —
-identifier-heavy queries bypass rewriting entirely via the same gate.
-This section documents actual behavior.
-
-Measured verdict (live `real_manuals` A/B, 121 golden answer
-queries): acronym expansion as a retry variant fixes 2 recall@1 misses
-(DIA-02, VER-02) but breaks 4 hits (CMP-07, DIA-23, SYN-30, VER-12) —
-net −2 on the 25 queries where it fires (83 no-op). Expansion stays a
-caller-opted-in global flag; it is not a retry path. Combined with the
-§4 margin result, corrective retry has no measured trigger and no
-measured variant: corrective retrieval stays will-not-pursue. Reopen gate: a variant
-with measured positive headroom plus a trigger with measured separation,
-with per-query attribution on post-freeze pools. These numbers are from the
-September 2026 `real_manuals` collection; a pre-registered re-measurement at
-the production profile may be proposed (ROADMAP.md, the corrective-retrieval entry).
 
 <a id="hebrew-prefix-variants"></a>
 ## 7b. Hebrew prefix variants (sparse leg, default off)
@@ -678,10 +630,10 @@ dev host; the server's cost of a sparse query that long is not measured.
 What does not change: the dense leg, the identifiers and filters, `query_kind`, the rerank
 text and `embedded_texts` (the embed-input bound is a dense-leg bound; the BM25 encoder is
 local). A question without a Hebrew letter sends the same BM25 text as with the key off.
-No model is called. This is the same kind of thing as the acronym glossary (§7): a fixed,
-reviewable list applied deterministically. It is not the closed model-written query
-rewriting (ROADMAP PR-08: HyDE and step-back rewrote the query with a model call per
-search) and not corrective retrieval (ROADMAP PR-12: a second retrieval triggered by a
+No model is called. It is a fixed,
+reviewable list applied deterministically. It is not model-written query
+rewriting (HyDE and step-back rewrote the query with a model call per
+search) and not corrective retrieval (a second retrieval triggered by a
 confidence signal); nothing here retries or calls a model.
 
 Measured on generated documents on a dev host (sparse leg only, Qdrant local mode with the

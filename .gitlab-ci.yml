@@ -193,6 +193,8 @@ test:
       fi
     - export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
     - python -m pytest -q -p anyio.pytest_plugin -p tests.ci_shard --unit-shard="$CI_NODE_INDEX" --unit-shards="$CI_NODE_TOTAL" --unit-durations=tests/unit-durations.json --junitxml=unit-junit.xml
+    # One of the four jobs checks the suite's size against tests/suite-ceiling.json (its own collection run).
+    - if [ "$CI_NODE_INDEX" = 1 ]; then python scripts/suite_ceiling.py check; fi
     # pytest's exit status alone lets skipped/xfailed tests pass.
     - python scripts/check_junit_clean.py unit-junit.xml
   # The only artifact is the JUnit report: no corpus.

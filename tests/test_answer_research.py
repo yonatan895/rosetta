@@ -244,17 +244,6 @@ def test_screen_followup_query_rejects_unsearchable_trap_overlong_and_duplicate(
     )
     assert answer_research.screen_followup_query("a" * 14, searched, tight_embed) is None
 
-    acronym_settings = _research_settings(
-        query_max_chars=200,
-        acronym_expansion_enabled=True,
-        dense_query_prefix="Q: ",
-        embed_max_input_chars=45,  # leaves 42 chars; "SMF RACF" expands well past 42 chars
-    )
-    assert (
-        answer_research.screen_followup_query("SMF RACF VTAM JCL", searched, acronym_settings)
-        == "screen_too_long"
-    )
-
     assert (
         answer_research.screen_followup_query("What causes IEA400I?", searched, settings)
         == "duplicate_query"

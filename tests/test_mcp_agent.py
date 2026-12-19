@@ -72,6 +72,48 @@ def test_call_tool_posts_jsonrpc_and_injects_trace(monkeypatch) -> None:
     client.close()
 
 
+def test_calls_made_at_the_same_time_share_one_http_client(monkeypatch) -> None:
+    """The reads of one step call the bridge from several threads at once (ADR-0017): the
+    first use builds the client once, and every call gets its own reply."""
+    import threading
+    import time
+
+    from rosetta.agent import zowe_mcp
+
+    built: list[httpx2.Client] = []
+    together = threading.Barrier(4, timeout=5)
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        asked = json.loads(request.content)
+        name = asked["params"]["arguments"]["dataset"]
+        return httpx2.Response(200, json={
+            "jsonrpc": "2.0", "id": asked["id"],
+            "result": {"content": [{"type": "text", "text": f"text of {name}"}], "isError": False},
+        })
+
+    def build(*_args, **_kwargs) -> httpx2.Client:
+        time.sleep(0.05)          # the first use takes a moment: every thread is inside it
+        built.append(httpx2.Client(transport=_transport(handler)))
+        return built[-1]
+
+    monkeypatch.setattr(zowe_mcp, "new_http_client", build)
+    client = HttpZoweMCP(_settings())
+    replies: dict[str, dict] = {}
+
+    def call(name: str) -> None:
+        together.wait()
+        replies[name] = client.call_tool("dataset_read", {"dataset": name})
+
+    threads = [threading.Thread(target=call, args=(f"A.B{n}",)) for n in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert {name: reply["content"][0]["text"] for name, reply in replies.items()} == {
+        f"A.B{n}": f"text of A.B{n}" for n in range(4)}
+    assert len(built) == 1
+
+
 def test_call_tool_rejects_off_allowlist_without_http() -> None:
     calls: list = []
 
@@ -491,6 +533,8 @@ def test_tool_research_catalogue_is_set_by_the_real_lifespan(
     with TestClient(app_mod.app) as client:
         assert client.get("/healthz").status_code == 503  # listening; only Qdrant is absent
         assert app_mod.tool_catalogue == catalogue
+        # With the mode on, the limit of reads in flight is the process's, made once here.
+        assert (app_mod.tool_reads_in_flight is not None) == (mode == "on")
     lines = [x for x in capsys.readouterr().err.splitlines() if "tool_research_catalogue" in x]
     # The existing probe lists once; the mode adds one list and its own count-only lines.
     assert len(listed) == (2 if mode == "on" else 1)
@@ -1168,6 +1212,75 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
     # The agent's own settings, so the Hebrew shapes are read as the key says.
     assert screened_with == [agent_settings]
     assert core_input.zos is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("tool", "args"), [
+    ("dataset_read", {"dataset": "A.B(TWO)"}), ("member_list", {"library": "A.LIB"}),
+])
+async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call_has_ended(
+    monkeypatch, tool, args,
+) -> None:
+    """Above one read per step, each z/OS read the agent makes (a data set, a member listing)
+    is made so that a further read's slot comes back when the bridge call has ended in its
+    worker thread: the step stops waiting at the read's timeout and the turn goes on, and the
+    process's one slot stays taken until the bridge answers."""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from opentelemetry import trace
+
+    from rosetta.agent import answer_tools
+    from rosetta.agent import app as app_mod
+    from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput
+    from rosetta.ports import ChatResult
+    from rosetta.retrieve.query import SearchHit
+
+    answered = threading.Event()
+
+    class Bridge(FakeZoweMCP):
+        def call_tool(self, name: str, arguments: dict[str, str], timeout_s: float | None = None) -> dict:
+            if arguments != {"dataset": "A.B(ONE)"}:
+                answered.wait(10)  # the bridge still holds the further read's call
+            return super().call_tool(name, arguments, timeout_s)
+
+    class Planner:
+        async def chat(self, messages, **kwargs) -> ChatResult:
+            return ChatResult(finish_reason="stop", content=json.dumps({"reads": [
+                {"tool": "dataset_read", "args": {"dataset": "A.B(ONE)"}}, {"tool": tool, "args": args}]}))
+
+    agent_settings = _settings(
+        llm_base_url="http://llm.test/v1", llm_model_reasoning="reasoning-test",
+        tool_research_enabled=True, tool_research_tools="dataset_read,member_list",
+        request_deadline_s=270.0, tool_research_reads_per_step=2, tool_research_zos_in_flight=1,
+        zowe_mcp_timeout_s=0.2)
+    flight = answer_tools.InFlight(agent_settings)
+    for name, value in {"settings": agent_settings, "zowe_mcp": Bridge({tool: "PARM=1\n"}),
+                        "tool_catalogue": ("dataset_read", "member_list"),
+                        "tool_reads_in_flight": flight}.items():
+        monkeypatch.setattr(app_mod, name, value, raising=False)
+    request = SimpleNamespace(scope={"headers": []}, state=SimpleNamespace(
+        request_id="req-1", tool_research_decided=True, tool_research_tag="audit"))
+    owner = SimpleNamespace(request=request, span=trace.INVALID_SPAN, remaining=lambda: None,
+                            endpoint="chat")
+    hit = SearchHit(chunk_id="h1", doc_id="SA23-1380-00", title="Synthetic Reference", heading="LFAREA",
+                    page_start=1, page_label="1", chunk_type="narrative", text="LFAREA sets the area.",
+                    score=0.9, cite="SA23-1380-00 Synthetic Reference, LFAREA, p. 1", message_ids=[])
+    core_input = AnswerCoreInput(query="What is LFAREA?", hits=[hit], searched_texts=("What is LFAREA?",))
+    deps = AnswerCoreDeps(settings=agent_settings, llm=Planner(), retrieve=None)  # type: ignore[arg-type]
+    slot = flight.slot("zos")
+    try:
+        await app_mod._attach_tool_research(owner, core_input, deps)  # type: ignore[arg-type]
+        assert core_input.tool_ledger is not None
+        # The step stopped waiting for the further read and the turn went on without it.
+        assert [o.outcome for o in core_input.tool_ledger.observations] == ["complete", "unavailable"]
+        assert slot.locked()
+    finally:
+        answered.set()
+    async with asyncio.timeout(5):
+        while slot.locked():
+            await asyncio.sleep(0.005)
 
 
 @pytest.mark.parametrize("bridge_cut", [False, True])

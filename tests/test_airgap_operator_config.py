@@ -389,7 +389,7 @@ def test_config_check_catches_type_bound_mutual_exclusion_and_deprecated_issues(
     assert "CHAT_MAX_TURNS" in combined
     assert "REQUEST_DEADLINE_S" in combined
     assert "LLM_EFFORT_TRANSPORT" in combined
-    assert "CHAT_CONDENSE_ENABLED and CHAT_FOLLOWUP_ANCHOR_ENABLED are mutually exclusive" in combined
+    assert "CHAT_CONDENSE_ENABLED (retired in " in combined
     assert "INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS" in combined
     assert "SERVICEMONITOR_ENABLED" in combined
     assert "EMBED_MODE=hash" in combined
@@ -415,26 +415,22 @@ def test_config_check_names_the_gap_stage_declarations_process_environment_only(
     assert "declared-in-file" not in combined
 
 
-def test_config_check_reports_deprecated_and_retired_keys(tmp_path):
+def test_config_check_reports_retired_keys(tmp_path):
     make_bin_tree(tmp_path, ["common.sh", "config.sh"])
-    dep_file = tmp_path / "deprecated.env"
-    dep_file.write_text(
-        "INGEST_ALIAS_PUBLISH=true\n"
-        "OPENWEBUI_ENABLED=false\n",
-        encoding="utf-8",
-    )
-    env = {"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(dep_file)}
-    r = _run_config_sh(tmp_path, env, "check")
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert "WARNING:" in r.stdout + r.stderr and "INGEST_ALIAS_PUBLISH" in r.stdout + r.stderr
+    env = {"PATH": system_path(tmp_path / "bin")}
 
-    ret_file = tmp_path / "retired.env"
-    ret_file.write_text("REGISTRY_INTERNAL=secret-old-reg\nOPENWEBUI_ENABLED=false\n", encoding="utf-8")
-    env["AIRGAP_ENV"] = str(ret_file)
-    r2 = _run_config_sh(tmp_path, env, "check")
-    assert r2.returncode != 0
-    assert "REGISTRY_INTERNAL" in r2.stdout + r2.stderr
-    assert "secret-old-reg" not in r2.stdout + r2.stderr
+    for key, val in (
+        ("REGISTRY_INTERNAL", "secret-old-reg"),
+        ("INGEST_ALIAS_PUBLISH", "sentinel-alias"),
+        ("CHAT_CONDENSE_ENABLED", "sentinel-condense"),
+    ):
+        ret_file = tmp_path / f"{key}.env"
+        ret_file.write_text(f"{key}={val}\nOPENWEBUI_ENABLED=false\n", encoding="utf-8")
+        r = _run_config_sh(tmp_path, {**env, "AIRGAP_ENV": str(ret_file)}, "check")
+        assert r.returncode != 0
+        combined = r.stdout + r.stderr
+        assert f"{key} (retired in " in combined
+        assert val not in combined
 
 
 def _validate_tree(tmp_path):

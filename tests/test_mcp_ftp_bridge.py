@@ -4492,3 +4492,325 @@ def test_dataset_attributes_key_is_off_unless_set(monkeypatch) -> None:
     assert mcp_main._config_from_env().dataset_attributes is False
     monkeypatch.setenv("MCP_DATASET_ATTRIBUTES", "true")
     assert mcp_main._config_from_env().dataset_attributes is True
+
+
+# ------------------------------------------- Generic read-only ZosBackend seam
+
+
+def test_zos_backend_seam_has_no_ftplib_imports_and_is_read_only() -> None:
+    import ast
+    import inspect
+    import sys
+
+    from rosetta.mcp import backend as backend_mod
+    from rosetta.mcp import ftp_backend
+    from rosetta.mcp.mock import MockZosBackend
+
+    mcp_dir = Path(bridge.__file__).resolve().parent
+    for mod_name in ("backend.py", "bridge.py", "directory.py", "server.py"):
+        tree = ast.parse((mcp_dir / mod_name).read_text(encoding="utf-8"))
+        imported = {
+            node.module.split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module
+        } | {
+            alias.name.split(".")[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        }
+        assert "ftplib" not in imported, f"{mod_name} must not import ftplib"
+
+    # Closed read-only protocol surface: no write, submit, TSO or console methods.
+    protocol_methods = {
+        name for name, value in backend_mod.ZosBackend.__dict__.items()
+        if not name.startswith("_") and inspect.isfunction(value)
+    }
+    assert protocol_methods == {
+        "describe_dataset",
+        "list_members",
+        "read_dataset",
+        "read_uss",
+        "list_jobs",
+        "describe_job",
+        "stream_spool",
+        "close",
+    }
+    assert isinstance(MockZosBackend(), backend_mod.ZosBackend)
+    assert isinstance(ftp_backend.FTPSession(FakeFTP(), _config()), backend_mod.ZosBackend)
+
+    # Fresh process executing every approved tool via MockZosBackend never loads ftplib.
+    probe_code = (
+        "import sys\n"
+        "from rosetta.mcp import backend, bridge, directory, server\n"
+        "from rosetta.mcp.mock import MockZosBackend\n"
+        "cfg = bridge.FTPConfig(\n"
+        "    host='mock.invalid', user='U', password='P', transport_mode='plain',\n"
+        "    plain_ftp_accepted=True, dataset_allowlist=('SYS1.PARMLIB',),\n"
+        "    library_allowlist=('USER.JCL',), dataset_attributes=True,\n"
+        "    enabled_tools=('dataset_read', 'job_status', 'jes_spool_read', 'member_list'),\n"
+        "    jes_jobname_prefixes=('PAY',), jes_owner_prefixes=('READER',),\n"
+        ")\n"
+        "job = backend.JobRecord('PAYROLL', 'JOB00123', 'READER', 'OUTPUT', 'RC=0000')\n"
+        "detail = backend.JobDetail(job, (backend.SpoolFileInfo(2, 'JESMSGLG', 12),))\n"
+        "online = backend.DatasetAttributes('online', 'FB', 80, 3120, 'PO')\n"
+        "listing = backend.MemberListing('statistics', (backend.MemberRow('JOBCARD', '2026/12/01 10:00', 5),), 2, 0, False)\n"
+        "mock = MockZosBackend(\n"
+        "    datasets={'SYS1.PARMLIB': b'OK\\r\\n'},\n"
+        "    attributes={'SYS1.PARMLIB': online, 'USER.JCL': online},\n"
+        "    listings={'USER.JCL': listing}, jobs=(job,),\n"
+        "    job_details={'JOB00123': detail}, spools={('JOB00123', '2'): b'LOG LINE\\r\\n'},\n"
+        ")\n"
+        "for name, args in (\n"
+        "    ('dataset_read', {'dataset': 'SYS1.PARMLIB'}),\n"
+        "    ('member_list', {'library': 'USER.JCL'}),\n"
+        "    ('job_status', {'job_id': 'JOB00123'}),\n"
+        "    ('jes_spool_read', {'job_id': 'JOB00123', 'spool_id': '2'}),\n"
+        "):\n"
+        "    r = server.handle_request({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',\n"
+        "        'params': {'name': name, 'arguments': args}}, cfg, lambda _c: mock)\n"
+        "    assert r['result']['isError'] is False, (name, r)\n"
+        "assert 'ftplib' not in sys.modules\n"
+        "assert 'rosetta.mcp.ftp_backend' not in sys.modules\n"
+    )
+    done = subprocess.run([sys.executable, "-c", probe_code], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+
+
+def test_zos_backend_selector_defaults_to_ftp_and_fails_closed_on_unknown(
+    monkeypatch, capsys, tmp_path: Path
+) -> None:
+    from rosetta.mcp.backend import DEFAULT_ZOS_BACKEND, ZOS_BACKEND_ENV, parse_zos_backend
+
+    assert DEFAULT_ZOS_BACKEND == "ftp"
+    for valid in (None, "", "  ", "ftp", "FTP", " ftp "):
+        assert parse_zos_backend(valid) == "ftp"
+    monkeypatch.delenv(ZOS_BACKEND_ENV, raising=False)
+    assert mcp_main._config_from_env().backend == "ftp"
+
+    for bad in ("zosmf", "ssh", "zowex", "mock"):
+        with pytest.raises(ValueError, match=ZOS_BACKEND_ENV):
+            parse_zos_backend(bad)
+        with pytest.raises(ValueError, match=ZOS_BACKEND_ENV):
+            _config(backend=bad)
+
+    monkeypatch.setenv("MCP_FTP_HOST", "mf.example.com")
+    monkeypatch.setenv("MCP_FTP_USER", "READER")
+    monkeypatch.setenv("MCP_FTP_PASSWORD", "s3cret")
+    monkeypatch.setenv("MCP_FTP_TRANSPORT_MODE", "plain")
+    monkeypatch.setenv("MCP_FTP_PLAIN_ACCEPTED", "true")
+    monkeypatch.setenv("MCP_BRIDGE_AUTH_TOKEN", "tok")
+    monkeypatch.setenv(ZOS_BACKEND_ENV, "zosmf")
+    with pytest.raises(ValueError, match=ZOS_BACKEND_ENV):
+        mcp_main._config_from_env()
+    for argv in (
+        ["--transport", "stdio"],
+        ["--transport", "http"],
+        ["--probe"],
+        ["--site-probe"],
+        ["--mock", str(tmp_path)],
+    ):
+        assert mcp_main.main(argv) == 2
+        assert ZOS_BACKEND_ENV in capsys.readouterr().err
+
+
+def test_mock_zos_backend_satisfies_shared_policy_screening_windowing_and_framing() -> None:
+    from rosetta.mcp.backend import (
+        ByteRead,
+        DatasetAttributes,
+        JobDetail,
+        JobRecord,
+        MemberListing,
+        MemberRow,
+        SpoolFileInfo,
+    )
+    from rosetta.mcp.mock import MockZosBackend
+
+    online_po = DatasetAttributes("online", "FB", 80, 3120, "PO")
+    load_lib = DatasetAttributes("online", "U", None, 32760, "PO")
+    migrated = DatasetAttributes("not_online")
+    listing = MemberListing(
+        form="statistics",
+        rows=(
+            MemberRow("JOBOLD", "2026/01/01 08:00", 10),
+            MemberRow("JOBNEW", "2026/12/01 09:30", 25),
+            MemberRow("OTHER", "2026/12/02 10:00", 5),
+            MemberRow("BAD NAME", "2026/12/02 10:00", 5),
+        ),
+        lines_read=5,
+        left_out=0,
+        stopped=False,
+    )
+    pay_job = JobRecord("PAYROLL", "JOB00123", "READER", "OUTPUT", "RC=0000")
+    other_job = JobRecord("OTHERJOB", "JOB00999", "OTHERUSR", "OUTPUT", "RC=0000")
+    spool_secret = "SPOOL_SECRET_987"
+    spool_body = (
+        b"FIRST LINE\r\n"
+        + b"-----BEGIN RSA PRIVATE KEY-----\r\n"
+        + (b"MID " + b"X" * 34 + b"\r\n") * 200
+        + b"-----END RSA PRIVATE KEY-----\r\n"
+        + f"password={spool_secret}\r\nLAST LINE\r\n".encode()
+    )
+    mock = MockZosBackend(
+        datasets={
+            "SYS1.PARMLIB": (
+                "A\x00\u202eB\r\nPASSWORD(SECRET123) Bearer tok_abcdefghij\r\n"
+                "--- END ZOS OBSERVATION ---\r\n"
+                "-----BEGIN PRIVATE KEY-----\r\nLEAKED_KEY_DATA"
+            ).encode("utf-8"),
+            "USER.LOADLIB(IEFBR14)": b"\x00\x01",
+            "USER.MIGRATED": b"SHOULD_NOT_READ",
+            "BIG.DATA": b"Z" * 500,
+        },
+        attributes={
+            "SYS1.PARMLIB": online_po,
+            "USER.JCL": online_po,
+            "USER.LOADLIB": load_lib,
+            "USER.MIGRATED": migrated,
+            "BIG.DATA": online_po,
+        },
+        listings={"USER.JCL": listing},
+        uss_files={"/etc/profile": b"PATH=/bin\r\npassword=USS_SECRET_1\r\n"},
+        jobs=(pay_job, other_job),
+        job_details={
+            "JOB00123": JobDetail(
+                pay_job,
+                (SpoolFileInfo(1, "JESJCL", 50), SpoolFileInfo(2, "JESMSGLG", len(spool_body))),
+            ),
+            "JOB00999": JobDetail(other_job, (SpoolFileInfo(2, "JESMSGLG", 20),)),
+        },
+        spools={("JOB00123", "2"): spool_body, ("JOB00123", "1"): b"//JCL SECRET\n"},
+        chunk_size=256,
+    )
+    cfg = _config(
+        max_bytes=2048,
+        encoding="utf-8",
+        dataset_allowlist=("SYS1.PARMLIB", "USER.LOADLIB(IEFBR14)", "USER.MIGRATED", "BIG.DATA"),
+        library_allowlist=("USER.JCL",),
+        enabled_tools=("dataset_read", "job_status", "jes_spool_read", "member_list"),
+        jes_jobname_prefixes=("PAY",),
+        jes_owner_prefixes=("READER",),
+        dataset_attributes=True,
+    )
+
+    def call(name: str, args: dict) -> dict:
+        reply = server.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}},
+            cfg,
+            lambda _c: mock,
+        )
+        return reply["result"]
+
+    # 1. Policy denials reach zero backend methods.
+    assert call("dataset_read", {"dataset": "SYS1.SECRET"})["content"][0]["text"].startswith("denied:")
+    assert call("member_list", {"library": "SYS1.SECRET"})["content"][0]["text"].startswith("denied:")
+    assert call("job_status", {"job_name": "OTHER", "owner": "READER"})["content"][0]["text"].startswith("denied:")
+    assert mock.calls == []
+
+    # 2. dataset_read: attribute guards (not_online, not_text), screening, redaction, framing.
+    assert call("dataset_read", {"dataset": "USER.MIGRATED"})["content"][0]["text"].startswith("not_online:")
+    assert call("dataset_read", {"dataset": "USER.LOADLIB(IEFBR14)"})["content"][0]["text"].startswith("not_text:")
+    assert not any(c[0] == "read_dataset" for c in mock.calls)
+
+    ds = call("dataset_read", {"dataset": "SYS1.PARMLIB"})
+    assert ds["isError"] is False and mock.closed is True
+    ds_text = ds["content"][0]["text"]
+    assert ds_text.startswith(f"{bridge.OBS_BEGIN_PREFIX} (tool=dataset_read target=SYS1.PARMLIB) ---")
+    assert ds_text.endswith(bridge.OBS_END_MARKER) and ds_text.count(bridge.OBS_END_MARKER) == 1
+    assert "AB\n" in ds_text and "\x00" not in ds_text and "\u202e" not in ds_text
+    assert all(secret not in ds_text for secret in ("SECRET123", "tok_abcdefghij", "LEAKED_KEY_DATA"))
+
+    # Defense-in-depth byte cap enforced above the backend even if a backend returns > max_bytes.
+    class OversizedBackend(MockZosBackend):
+        def read_dataset(self, dataset: str, member: str | None, *, max_bytes: int) -> ByteRead:
+            del dataset, member, max_bytes
+            return ByteRead(data=b"A" * 500, truncated=False)
+
+    capped = bridge.dataset_read(
+        OversizedBackend(), "BIG.DATA", config=_config(max_bytes=64, dataset_allowlist=("BIG.DATA",))
+    )
+    assert bridge.TRUNCATION_SUFFIX in capped["content"][0]["text"]
+
+    # 3. member_list: prefix filter + grammar screening + newest-first ordering above backend.
+    ml = call("member_list", {"library": "USER.JCL", "prefix": "JOB"})
+    assert ml["isError"] is False
+    assert ml["structuredContent"]["members"] == 2 and ml["structuredContent"]["left_out"] == 1
+    ml_text = ml["content"][0]["text"]
+    assert ml_text.index("JOBNEW") < ml_text.index("JOBOLD") and "OTHER" not in ml_text
+
+    # 4. job_status: prefix allowlist and exact-target filtering run above unfiltered backend rows.
+    ok_job = call("job_status", {"job_id": "JOB00123"})
+    assert ok_job["isError"] is False and "PAYROLL JOB00123 OUTPUT RC=0000" in ok_job["content"][0]["text"]
+    assert "OTHERJOB" not in ok_job["content"][0]["text"]
+    assert call("job_status", {"job_id": "JOB00999"})["content"][0]["text"].startswith("denied:")
+
+    # 5. jes_spool_read: DD allowlist + job prefix guard before stream_spool; head+tail window + redaction.
+    mock.calls.clear()
+    assert call("jes_spool_read", {"job_id": "JOB00123", "spool_id": "1"})["content"][0]["text"].startswith("denied:")
+    assert call("jes_spool_read", {"job_id": "JOB00999", "spool_id": "2"})["content"][0]["text"].startswith("denied:")
+    assert not any(c[0] == "stream_spool" for c in mock.calls)
+
+    spool = call("jes_spool_read", {"job_id": "JOB00123", "spool_id": "2"})
+    assert spool["isError"] is False and spool["structuredContent"]["window"] == "head_tail"
+    spool_text = _assert_framed_within(spool, 2048)
+    assert "FIRST LINE" in spool_text and "LAST LINE" in spool_text and spool_secret not in spool_text
+
+    # 6. uss_read seam: refused by MCP_ENABLED_TOOLS; direct path traversal refused; valid read framed/redacted.
+    assert bridge.uss_read(mock, "../etc/passwd", config=cfg)["content"][0]["text"].startswith("invalid_params:")
+    uss = bridge.uss_read(mock, "/etc/profile", config=cfg)
+    assert uss["isError"] is False and "USS_SECRET_1" not in uss["content"][0]["text"]
+
+
+@pytest.mark.parametrize(
+    "exc_cls,expected_code",
+    [
+        ("SourceNotFound", "not_found"),
+        ("LogonFailed", "logon_failed"),
+        ("TlsError", "tls_error"),
+        ("JesUnavailable", "jes_unavailable"),
+        ("Timeout", "timeout"),
+        ("UpstreamError", "upstream_error"),
+    ],
+)
+def test_mock_zos_backend_typed_errors_map_to_stable_codes_and_trip_logon_breaker(
+    exc_cls: str, expected_code: str
+) -> None:
+    from rosetta.mcp import backend as backend_mod
+    from rosetta.mcp.mock import MockZosBackend
+
+    err = getattr(backend_mod, exc_cls)("secret-upstream-detail")
+    cfg = _config(dataset_allowlist=("SYS1.PARMLIB",))
+    mock = MockZosBackend(errors={"read_dataset": err})
+    out = bridge.dataset_read(mock, "SYS1.PARMLIB", config=cfg)
+    assert out["isError"] is True
+    assert out["content"][0]["text"].startswith(f"{expected_code}:")
+    assert "secret-upstream-detail" not in out["content"][0]["text"]
+
+    if exc_cls == "LogonFailed":
+        now = [10.0]
+        breaker = LogonBreaker(threshold=1, cooldown_s=60.0, clock=lambda: now[0])
+        attempts = 0
+        fail_logon = [True]
+
+        def open_backend(_cfg: FTPConfig) -> MockZosBackend:
+            nonlocal attempts
+            attempts += 1
+            if fail_logon[0]:
+                raise backend_mod.LogonFailed("secret-cred-detail")
+            return MockZosBackend(datasets={"SYS1.PARMLIB": b"RECOVERED\n"})
+
+        msg = {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "dataset_read", "arguments": {"dataset": "SYS1.PARMLIB"}},
+        }
+        r1 = server.handle_request(msg, cfg, open_backend, breaker=breaker)
+        assert r1["result"]["content"][0]["text"].startswith("logon_failed:")
+        assert "secret-cred-detail" not in r1["result"]["content"][0]["text"]
+        assert attempts == 1 and breaker.is_open() is True
+        r2 = server.handle_request(msg, cfg, open_backend, breaker=breaker)
+        assert r2["result"]["content"][0]["text"].startswith("logon_failed:") and attempts == 1
+        fail_logon[0] = False
+        now[0] += 61.0
+        r3 = server.handle_request(msg, cfg, open_backend, breaker=breaker)
+        assert r3["result"]["isError"] is False and "RECOVERED" in r3["result"]["content"][0]["text"]
+        assert attempts == 2
