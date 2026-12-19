@@ -2024,7 +2024,9 @@ def test_post_cutover_retry_refuses_a_changed_retirement_request(tmp_path, monke
 def test_retry_with_reordered_or_repeated_retire_flags_resumes(tmp_path, monkeypatch, after_swap):
     """Retirement scope is a set. The same documents in another
     argument order, or repeated, resume the recorded build instead of being
-    refused as different retirements."""
+    refused as different retirements. The finished switch (pre-swap) and the resume
+    past it (post-swap) each leave both retired files' latest inventory record
+    `retired`, which is what refuses a later retirement of them."""
     from rosetta.ingest import run_ingest
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
@@ -2041,6 +2043,12 @@ def test_retry_with_reordered_or_repeated_retire_flags_resumes(tmp_path, monkeyp
         "--retire-doc", DOC_B, "--retire-doc", DOC_A, "--retire-doc", DOC_B,
     ) == 0
     assert _live_doc_ids(fake) == {DOC_C}
+    latest = {}
+    for line in progress.read_text().splitlines():
+        if line.strip():
+            record = json.loads(line)
+            latest[record["path"]] = record["status"]
+    assert {path: latest.get(path) for path in (str(a), str(b))} == {str(a): "retired", str(b): "retired"}
 
 
 def test_refused_doc_id_file_does_not_abort_a_retirement_publication(tmp_path, monkeypatch):
