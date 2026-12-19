@@ -438,6 +438,11 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("TOOL_RESEARCH_EARLIER_READS_MAX", "int", 12, _AGENT, "measured",
             "Earlier reads one planning call lists at most, the newest kept.",
             minimum=1, maximum=24),
+    Tunable("TOOL_RESEARCH_REPLAN_ENABLED", "bool", False, _AGENT, "measured",
+            "A tool-research step that made no call (every read it named refused, or a reply that is "
+            "no action) is stated to the next planning call by its fixed reason, and the loop plans "
+            "once more instead of ending: once in a row, inside the step, time and reserve bounds "
+            "(docs/deploy.md#tool-research-replan)."),
     Tunable("TOOL_RESEARCH_READS_PER_STEP", "int", 1, _AGENT, "measured",
             "Reads one tool-research planning reply may name. Above 1 the planning prompt offers a "
             "second reply form and the reads of a step run at the same time; 1 is one read per "

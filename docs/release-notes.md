@@ -1791,3 +1791,18 @@ values overlay.
 
 - removed `airgap_env_keys:CHAT_CONDENSE_ENABLED`; replaced by `CHAT_FOLLOWUP_ANCHOR_ENABLED`; migration: retired-key in `scripts/airgap/model_config.py`
 - removed `chart_values:mainframe-rag:models.reasoning.condenseEnabled`; replaced by `models.reasoning.followupAnchorEnabled`; migration: refusal in `scripts/airgap/map_values.py`
+
+## 2026-12-19 A tool-research step that made no call can be planned again
+
+`TOOL_RESEARCH_REPLAN_ENABLED`, a new measured site tunable of the agent, off by default. Today a
+planning reply that is not a valid action, or whose every read is refused, ends the investigation
+with steps and time left. With the key on, the next planning call is told which kind of step made
+no call (by the ledger's own fixed sentence, never the model's text) and plans again, once in a
+row and inside the step, stage and answer-reserve bounds; the trap screen's refusal and every
+bound still end the turn, and refused reads are counted in the response summary and the turn
+record at one read per step too. Unset, every prompt and response is as before. The prompt lines
+are proposed (ADR-0017, proposed amendment of 2026-12-19); run the tool-research qualification
+with the key off and on before setting it ([deploy](deploy.md#tool-research-replan)). To back it
+out, remove the line and re-run `airgap:deploy`.
+
+Nothing is removed from the extension surface.

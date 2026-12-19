@@ -154,6 +154,7 @@
   - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12).
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
+  - **A step that made no call is planned again** (behind `TOOL_RESEARCH_REPLAN_ENABLED`, off by default, 2026-12-19): once in a row, inside every bound, the planner told each such step by its fixed sentence (D1, D2).
   - **D8 qualification thresholds** (proposed from rung 1, pending site calibration and maintainer approval) and **ADR-0020** batch-pod scope pointer.
 
 ## Terms
@@ -1686,3 +1687,89 @@ Recovering from a refused action instead of ending the loop, retries, and any
 change of a D2 constant or default. The qualification gains two rows of
 several levels that gate a run only above one read per step
 ([eval](../eval.md#tool-research-qualification)).
+
+
+## Proposed amendment: a step that made no call is planned again
+
+- **Status:** proposed 2026-12-19, pending the maintainer. Built behind
+  `TOOL_RESEARCH_REPLAN_ENABLED` (default false). Unset or false, nothing of
+  this section applies: prompts, requests, responses, the ledger, logs, spans
+  and the turn record are byte for byte as before. The new prompt bytes of R2
+  are the maintainer's to approve verbatim.
+- **Why:** a planning reply whose every read is refused, or that is no action,
+  ends the loop although steps and stage time remain: the reads made so far
+  reach the answer, the reads the turn still needed are never made. The same
+  planning prompt sent again would most likely bring the same reply (it is
+  sent at temperature 0), so a second chance has to state what happened.
+
+### Sentences this amendment changes
+
+It changes these and no other, and only with the key on:
+
+- D1, "no retries": a step that made no call (R1) is followed by one more
+  planning step, which is not a retry: it is an ordinary step with a prompt
+  that states the steps that made no call.
+- D2, Stop rule, "on a malformed reply, on an action that fails validation
+  (D3), on a repeated action": these end the loop only when R1 does not plan
+  again. "Nothing is repaired or retried" stands: no reply is repaired, and the
+  refused read is never made.
+- The 2026-12-17 amendment's F3, "a reply whose reads are all refused ends the
+  loop under the first one's reason", and its "Not part of this amendment"
+  line, which named this recovery as out of its scope.
+
+### Decisions (proposed)
+
+- **R1. A step that made no call.** A step whose reply is `malformed_reply`,
+  or whose every read was refused for `unknown_tool`, `invalid_arguments`,
+  `path_with_space`, `repeated_action`, `duplicate_query`,
+  `screen_unsearchable`, `screen_too_long` or the ceiling of a tool that is
+  no longer offered (`source_call_limit`, `search_limit`, `packed_cap`). The
+  loop then plans again instead of ending. Never after a refusal by the trap
+  screen (`screen_trap`, alone or among the step's refusals), a reply asking
+  again for a fruitless search that was withdrawn (`no_new_hits`), a second
+  reply cut by the length limit (`plan_length`), a failed or timed-out
+  planning call, or any bound. Above one read per step a step where at least
+  one read ran made a call: it plans as before, and its refused reads are not
+  stated (G6's open question stays open).
+- **R2. What the planner is told.** Each later planning prompt of the turn
+  holds, after "Reads already made (do not repeat one):" (after the tool list,
+  or the earlier reads, when no read was made) and before the excerpt frame,
+  the heading `Steps that made no call (nothing was read):` and one line per
+  such step of the turn, in order: `- step N: <sentence>.`, the sentence the
+  ledger states for that stop reason (`STOP_SENTENCES`). Nothing of the
+  model's reply (a tool name, an argument, prose) is in it. The system prompt
+  is unchanged.
+- **R3. Once in a row.** A second consecutive step that made no call ends the
+  loop under its own reason, with the sentence the ledger states today. A step
+  that made a call starts the count again.
+- **R4. Bounds.** Every replan is an ordinary step: a planning call against
+  `tool_research_max_steps` and `MAX_PLANNING_CALLS`, the stage budget and
+  the answer reserve, with the prompt-fit check before it. When a bound is
+  reached before its planning call is made (the last step, no stage time, a
+  prompt that no longer fits), the loop ends under the reason of the step that
+  made no call, as it would have without the key; never as `step_limit`. A
+  replan whose planning call was made and failed ends under that call's own
+  reason.
+- **R5. What is recorded.** With the key on, every refused read is recorded as
+  (step, reason) in the turn's refused reads (`refused_reads` in the response
+  summary, `rag.tool_research_refused` on the stage span, `refused` in the
+  turn record), at one read per step too. A step whose reply was no action is
+  a step with the span action `malformed`. A turn that then ends on the
+  model's `done` has no stop sentence.
+
+### Guarantees
+
+- G4 (the loop ends): each replan is a step under the unchanged ceilings, and
+  at most one follows another; a model that names a tool that is not offered at
+  every step makes two planning calls, then ends as today.
+- G5 (source text reaches only the model and the chat): R2's lines are fixed
+  text; no reply text enters a prompt, a record or a log.
+- G6 (the user sees every call): unchanged; a refused read is not a call.
+
+### Not part of this amendment
+
+A planning retry with the same bytes after a failed call, the recovery from a
+fruitless search (its own key, D1 as proposed 2026-12-16), stating a refused
+read beside reads that ran, and any change of a D2 constant or default. The
+qualification's rows and expectations are unchanged; a run with the key on is
+compared with one with it off before any default decision.
