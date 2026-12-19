@@ -600,6 +600,30 @@ code; without it reads would be unattributed. */ -}}
 {{- if and (has "member_list" $tools) (not $z.libraryAllowlist) -}}
 {{- fail "zosRead.enabledTools names member_list but zosRead.libraryAllowlist is empty: the bridge would deny every listing" -}}
 {{- end -}}
+{{- /* ADR-0012 D6 cross-process bounds against rag-mcp-ftp's fixed runtime defaults
+     (262144 bytes, 8.0 s). zos-bridge.yaml does not render override env vars for either
+     bridge cap, so unrendered bridge fields are refused and agent overrides are checked
+     against the bridge's actual runtime bounds. */ -}}
+{{- if or (hasKey $f "maxBytes") (hasKey $f "spoolStreamMaxSeconds") -}}
+{{- fail "zosRead.enabled=true refused: zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp (the bridge runs with fixed 262144-byte and 8.0 s bounds; ADR-0012 D6)" -}}
+{{- end -}}
+{{- $agentTunables := (.Values.tunables | default dict).agent | default dict -}}
+{{- if hasKey $agentTunables "ZOWE_MCP_MAX_BYTES" -}}
+{{- $rawMaxBytes := index $agentTunables "ZOWE_MCP_MAX_BYTES" -}}
+{{- $maxBytesOk := and (or (kindIs "int" $rawMaxBytes) (kindIs "int64" $rawMaxBytes) (kindIs "float64" $rawMaxBytes)) (regexMatch "^[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$" (toString $rawMaxBytes)) -}}
+{{- if $maxBytesOk }}{{- $maxBytesOk = and (eq (floor (float64 $rawMaxBytes)) (float64 $rawMaxBytes)) (ge (int64 $rawMaxBytes) (int64 262144)) -}}{{- end -}}
+{{- if not $maxBytesOk -}}
+{{- fail "zosRead.enabled=true refused: ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES (262144) so the agent's head-only cap never clips the bridge's framed spool tail or END delimiter (ADR-0012 D6)" -}}
+{{- end -}}
+{{- end -}}
+{{- if hasKey $agentTunables "ZOWE_MCP_TIMEOUT_S" -}}
+{{- $rawTimeout := index $agentTunables "ZOWE_MCP_TIMEOUT_S" -}}
+{{- $timeoutOk := and (or (kindIs "int" $rawTimeout) (kindIs "int64" $rawTimeout) (kindIs "float64" $rawTimeout)) (regexMatch "^[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$" (toString $rawTimeout)) -}}
+{{- if $timeoutOk }}{{- $timeoutOk = gt (float64 $rawTimeout) (float64 8.0) -}}{{- end -}}
+{{- if not $timeoutOk -}}
+{{- fail "zosRead.enabled=true refused: MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S so the bridge stops streaming before the agent times out the call (ADR-0012 D6)" -}}
+{{- end -}}
+{{- end -}}
 true
 {{- end -}}
 {{- end -}}
