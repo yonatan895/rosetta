@@ -1,10 +1,10 @@
 {
   "_meta": {
-    "note": "per-metric noise floor (scripts/benchmark.py aggregate_runs) over three --update-baseline --repeats 3 captures on 2026-11-15: runs 43741394315, 43744478619, 43744491411 (branch chore/bench-baseline-qdrant-1192)",
+    "note": "per-metric noise floor (scripts/benchmark.py aggregate_runs) over three --update-baseline --repeats 3 captures on 2026-12-19: runs 50495430337, 50498436677, 50498446666 (main 7b3251d5)",
     "env": {
       "cpu_count": 4,
-      "mem_total_mb": 15700.7,
-      "kernel": "7.0.0-1019-azure",
+      "mem_total_mb": 15983.0,
+      "kernel": "7.0.0-1024-azure",
       "python": "3.14.8",
       "qdrant_image": "docker.io/qdrant/qdrant:v1.19.2-unprivileged",
       "docs": 30
@@ -13,24 +13,24 @@
       "repeats": 3,
       "policy": "noise floor: min latency/footprint, max errors/throughput"
     },
-    "updated": "2026-11-15"
+    "updated": "2026-12-19"
   },
   "ingest": {
-    "peak_rss_mb": 221.7
+    "peak_rss_mb": 224.7
   },
   "qdrant": {
-    "mem_mb": 45.4,
-    "disk_mb": 2.5
+    "mem_mb": 44.6,
+    "disk_mb": 2.7
   },
   "agent": {
     "search": {
       "latency_ms": {
-        "p95": 54.07
+        "p95": 61.74
       }
     },
     "answer": {
       "latency_ms": {
-        "p95": 79.62
+        "p95": 416.65
       }
     }
   }
