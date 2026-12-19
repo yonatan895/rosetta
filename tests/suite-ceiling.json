@@ -2,7 +2,7 @@
   "schema_version": 1,
   "set_from": "35301dacbb227219ca18ffac6993a079111cab05",
   "areas": {
-    "airgap": {"cases": 2143, "bytes": 1340373},
+    "airgap": {"cases": 2143, "bytes": 1340322},
     "answer": {"cases": 4239, "bytes": 2166200},
     "ci": {"cases": 1100, "bytes": 1143095},
     "corpus": {"cases": 2494, "bytes": 1784908},
