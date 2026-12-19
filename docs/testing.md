@@ -47,7 +47,14 @@ disabled on short docs on purpose.
   its docstring.
 - Cases guarding security, data loss, stored identity or refusal before change
   are never merged or removed under these rules, and every test named in
-  `tests/hazards/critical.json` keeps its node ID.
+  `tests/hazards/critical.json` keeps its node ID. One exception: a refusal
+  case may go when a recorded mutation run shows the remaining cases catch
+  every mutation it caught, and a second mutation list, written by a reviewer
+  who has not seen the replacement, is caught too; both tables go in the pull
+  request. A refusal that crosses layers is tested as the owner's table plus
+  one link row per consumer: that row proves the consumer stops, before any
+  change, on a refusal only the owner makes; rows for rules the consumer owns
+  stay.
 - Remove a behavior case only after breaking the code the way it detects and
   seeing a retained test fail; new mappings go in the pull request.
 
