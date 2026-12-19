@@ -4749,7 +4749,8 @@ the bridge keeps no limit and no request, answer or log line changes.
   transfer keeps a slot for up to two FTP timeouts after its last byte (the
   data wait, then the `QUIT` wait) or until the call deadline, whichever
   comes first; one that keeps sending a byte now and then keeps it until the
-  call deadline, no longer. N such sessions make every other call answer
+  call deadline (in its logon's `PASS` reply, until one FTP timeout after the
+  deadline), no longer. N such sessions make every other call answer
   `timeout` until they end: with a cap, a stalled server costs waiting calls
   instead of sessions.
 - **A caller that left.** The agent gives up at its own timeout
@@ -4764,7 +4765,9 @@ the bridge keeps no limit and no request, answer or log line changes.
   worker thread and answers as before; a call's `mcp tools/call` line is
   written when it gets its thread, before it waits for a slot.
 - **What it bounds.** The cap bounds the connections the BRIDGE holds open (for
-  at most each call's deadline), not
+  at most each call's deadline; a call cut while the reply to its logon's `PASS`
+  is awaited holds its session and its slot up to one FTP timeout longer, the
+  one cost of counting a refused logon that arrives late), not
   what a stalled FTP server still counts as logged on after the bridge closed
   its side. A healthy server may also count a closed session for a moment
   after the bridge opened the next one. The bound is per bridge process. The
@@ -4810,12 +4813,24 @@ the data connection of its transfer (a read blocked on either ends at once),
 closes the session, gives its slot back under the cap and answers `timeout`
 ("FTP operation timed out"), whatever the cut reads returned. The agent has
 stopped waiting by then (its wait started before the request reached the
-bridge), so no answer it would have read is lost; at equal timeouts it records
-`upstream_error`, as above. A connection attempt under way at the deadline is
+bridge), so it misses no answer it could still have read; at equal timeouts it
+mostly records `upstream_error`, as above, and sometimes the bridge's `timeout`
+(the two end at the same instant; the same `unavailable` outcome). The cut does
+end work whose result only the bridge keeps, and two such results are kept. A
+read's [name form](#zos-name-forms) under `auto` is learned when the server
+accepts its `RETR`, before any cut. The reply to a `PASS` already sent is still
+read past the deadline, up to the deadline plus one `MCP_FTP_TIMEOUT_S` in all,
+so a refused logon is counted by the logon breaker (D9) and later calls send no
+credentials; the cut is obeyed at the next command or at that bound, and a cut
+logon that got no reply is not counted as a failure. A listing under `auto` still
+learns only from a listing it read (see name forms). A connection attempt under way at the deadline is
 not cut: it ends within its own wait and logs on to nothing. A stdio bridge
 started with the value runs each call under it from when it reads the call;
 `--probe` and `--site-probe` have none. After every call, whatever ended it, the bridge closes
-the FTP control connection itself once `QUIT` was tried, answered or not.
+the FTP control connection itself once `QUIT` was tried, answered or not. A bridge
+given a value at or below its spool stream total (`MCP_FTP_SPOOL_STREAM_MAX_S`,
+8 s) refuses to start with `call_timeout_s must be above spool_stream_max_s`
+(only a value set by hand can be that low: the chart renders 15 s or more).
 
 <a id="zos-source-address"></a>
 **The source address the z/OS side sees: two topologies.** The site's security
@@ -5047,7 +5062,16 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    as with a fixed form and today's answer: a refused `TYPE`, `PASV`, `EPSV`
    or `SITE`, a final reply after the data, a 53x reply, a timeout, a transient
    reply, a socket or TLS failure. The first success that names the target fixes the form, and
-   from then on every command is one command and a refusal is final. When every
+   from then on every command is one command and a refusal is final. For a read
+   that success is the server's accept of its `RETR` (the transfer opened): the
+   form is fixed then, whatever the transfer does next (cut by the
+   [call deadline](#zos-call-deadline), failed, or stopped at the byte ceiling, as
+   a read stopped at its ceiling always learned without the server's final
+   reply). An entry or member `LIST` fixes it only from a listing it has read
+   that names the target, so a listing slower than the agent's wait ends in
+   `timeout` under either form and, under `auto`, sends its name in each known
+   form on every try until one listing has been read; pinning the form removes
+   that. When every
    known form is refused, the answer is `not_found` if any form was refused as
    not found (550), else the default form's answer, and nothing is learned. What it
    costs: until a form has succeeded, each read of a missing or refused name

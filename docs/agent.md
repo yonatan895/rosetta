@@ -3372,7 +3372,10 @@ trap queries stay on the manuals path.
   unset, as in a bridge started by hand, no total deadline):
   when it passes, `bridge.CallDeadline` shuts down the session's sockets, the
   session is closed and the call answers `timeout`, however the FTP waits
-  inside it restarted ([deploy](deploy.md#zos-call-deadline)). The session's
+  inside it restarted, except that the reply to a `PASS` already sent is read
+  up to one FTP timeout past it so the logon breaker counts a refusal, and a
+  read's name form is learned when its `RETR` is accepted
+  ([deploy](deploy.md#zos-call-deadline)). The session's
   `close()` always closes the control connection after `QUIT`, answered or
   not. `dataset_read` and `job_status` output is capped at
   `MCP_FTP_MAX_BYTES` with a truncation suffix. `jes_spool_read` keeps the

@@ -1823,8 +1823,16 @@ each FTP step waited up to `MCP_FTP_TIMEOUT_S` and every byte restarted the wait
 that kept sending a byte now and then held a session (and, under the session cap, its slot)
 without end, long after the agent had stopped waiting. Now the bridge cuts the call at the
 deadline, closes the session and answers `timeout`; the agent, which has stopped waiting by
-then, records the call as it records any abandoned call (`upstream_error` at equal timeouts,
-the turn's `unavailable` outcome). A call whose read finished but whose `QUIT` reply keeps
+then, records the call as it records any abandoned call (mostly `upstream_error` at equal
+timeouts, sometimes `timeout`; the turn's `unavailable` outcome). Two results only the bridge
+keeps are still taken from a cut call: under `auto` a read's name form is learned when the server
+accepts its `RETR`, and the reply to a `PASS` already sent is read up to one
+`MCP_FTP_TIMEOUT_S` past the deadline, so a refused logon still trips the logon breaker (such a
+call holds its session, and its slot under the cap, that much longer). A listing under `auto`
+learns only from a listing it read: one slower than the agent's wait answers `timeout` and sends
+its name in each known form on every try until one is read; pinning the form removes that. A
+bridge given a call deadline at or below `MCP_FTP_SPOOL_STREAM_MAX_S` (only by hand) refuses
+to start with `call_timeout_s must be above spool_stream_max_s`. A call whose read finished but whose `QUIT` reply keeps
 trickling past the deadline is now answered `timeout` too. The chart renders the agent's
 tunable (15 s when unset) into the bridge as `MCP_FTP_CALL_TIMEOUT_S`; a bridge started
 without that value (by hand) applies no total deadline, as before. Second, the bridge closes the FTP control connection itself after every call once
