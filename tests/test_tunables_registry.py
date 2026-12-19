@@ -209,6 +209,10 @@ def test_the_registry_is_well_formed():
         assert (key.key_type, key.min_value, key.max_value, key.allowed_values, key.description) == (
             entry.kind, entry.minimum, entry.maximum, entry.choices, entry.description)
         assert key.default == (None if entry.unset_means else entry.default)
+        # The birth rule holds for the declaration itself, not only for the registry --check reads.
+        assert (key.lifecycle, key.exit_evidence, key.review_by) == (
+            entry.lifecycle, entry.exit_evidence, entry.review_by)
+        assert operator_keys.lifecycle_findings((key,)) == [], entry.name
     assert [key.name for key in operator_keys.OPERATOR_KEYS if "tunable" in key.surfaces] == [
         entry.name for entry in tunables.TUNABLES]
     assert NAMES.isdisjoint(operator_keys.task_bridge_keys())

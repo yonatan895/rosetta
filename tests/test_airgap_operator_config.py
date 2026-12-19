@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import dataclasses
 import json
 import os
 import re
@@ -550,6 +551,23 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
     common.write_text(before.replace(' UI_ENABLED VLLM_BASE_URL"', ' UI_ENABLED"'), encoding="utf-8")
     findings = check_sync(tmp_path)
     assert any("_RETIRED_ENV_KEYS" in f and "VLLM_BASE_URL" in f for f in findings)
+
+
+@pytest.mark.parametrize(("name", "change", "lacks"), [
+    ("TRACE_TIMEOUT", {"lifecycle": ""},
+     "lifecycle (one of site-fact, interlock, switch, capacity, rollout, compat, derived)"),
+    ("ANSWER_SELECT_ENABLED", {"exit_evidence": "", "review_by": ""},
+     "exit_evidence (the evidence that ends the key); "
+     "review_by (YYYY-MM-DD: the first release cut from that date reviews it)"),
+])
+def test_operator_keys_check_refuses_an_entry_without_its_birth_fields(monkeypatch, name, change, lacks):
+    """--check names the entry, its file and exactly the fields it lacks: a class for every key,
+    and for a rollout or compat key the evidence that ends it and a review date."""
+    from scripts.airgap import operator_keys
+
+    entries = tuple(dataclasses.replace(e, **change) if e.name == name else e for e in operator_keys.OPERATOR_KEYS)
+    monkeypatch.setattr(operator_keys, "OPERATOR_KEYS", entries)
+    assert operator_keys.check_sync(REPO) == [f"scripts/airgap/operator_keys.py: {name} lacks {lacks}"]
 
 
 def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):

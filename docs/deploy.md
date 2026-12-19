@@ -5034,7 +5034,7 @@ an example alone or agent-only render is insufficient.
    section, type (`bool`/`int`/`float`/`enum`/`str`/`path`/`secret-ref`),
    default, bounds or allowed values, one-line description, and
    surfaces (`shell_snapshot`, `task_bridge`, `example`, `preflight`, `mapper`
-   + `helm_path`, `chart_env`, `qdrant_helm`).
+   + `helm_path`, `chart_env`, `qdrant_helm`), and its birth fields (below).
 2. Add the runtime `Settings` field (when applicable), mapper/validation logic
    (`scripts/airgap/model_config.py` / `scripts/airgap/map_values.py`), and
    chart values/schema/template wiring.
@@ -5053,6 +5053,19 @@ an example alone or agent-only render is insufficient.
 4. Run `python3 -I scripts/airgap/operator_keys.py --check` and
    `tests/test_airgap_operator_config.py` — any missing or unregistered surface
    fails closed.
+
+<a id="key-birth-rule"></a>
+**The birth rule.** Every registry entry, an `OperatorKey` or a `Tunable`, says why it
+exists in `lifecycle`: `site-fact` (only the site knows it), `interlock` (a guard the site
+sets on purpose), `switch` (a whole subsystem on or off), `capacity` (sizing, timing,
+ceilings), `rollout` (a behaviour shipped off or on until evidence settles it), `compat`
+(keeps an older behaviour alive) or `derived` (follows another key when unset). A
+`rollout` or `compat` key is temporary, so it also names `exit_evidence` (the evidence
+that ends it) and `review_by` (a date, `YYYY-MM-DD`: the first release cut from that date
+reviews it). `--check` refuses an entry without them and names the entry, its file and each
+missing field; a key that has ended leaves through `RETIRED_KEYS` and a
+[release note](release-notes.md). Before adding a key, say why an existing key, a derived
+value or a fixed rule cannot do the job.
 
 <a id="site-tunables"></a>
 **Site tunables.** `scripts/airgap/operator_keys.py` stays the one registry of operator keys; `scripts/airgap/tunables.py` is where a new tunable is declared, and each declaration becomes an entry of that one registry.
@@ -5119,7 +5132,8 @@ else follows from the entry.
   `Measured site tunables away from their default: KEY, ... (not the configuration the release was evaluated with)`.
   With none set, nothing is printed. A set key is listed whether or not the current
   configuration reads it (a research-mode key while the mode is off, for one).
-- **Adding one.** Add one `Tunable` entry in `scripts/airgap/tunables.py`, then run
+- **Adding one.** Add one `Tunable` entry in `scripts/airgap/tunables.py`, with its
+  [birth fields](#key-birth-rule), then run
   `python3 -I scripts/airgap/operator_keys.py --write`, which regenerates the
   `OPERATOR_ENV_KEYS` line, the example block and the chart schema's `tunables` subtree
   (`--check` fails when any of them drifts; the generated regions are never edited by hand),
