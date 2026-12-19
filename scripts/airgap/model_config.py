@@ -826,6 +826,12 @@ ZOS_JES_TOOLS = ("job_status", "jes_spool_read")
 ZOS_TRANSPORT_MODES = ("ftps", "plain")
 ZOS_DEFAULT_ENCODING = "latin-1"
 ZOS_DEFAULT_AUDIT_KEY = "audit-key"
+# Cross-process bridge/agent defaults (rosetta.config.Settings and rosetta.mcp.bridge.FTPConfig;
+# the bastion cannot import them; tests/test_cross_process_contracts.py pins both sides).
+ZOS_BRIDGE_MAX_BYTES_DEFAULT = 262144
+ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT = 8.0
+ZOS_AGENT_TIMEOUT_DEFAULT_S = 15.0
+_ZOS_UNWIRED_BOUND_KEYS = ("ZOWE_MCP_MAX_BYTES", "MCP_FTP_MAX_BYTES", "MCP_FTP_SPOOL_STREAM_MAX_S")
 _ZOS_QUALIFIER = re.compile(r"[A-Z#$@][A-Z0-9#$@-]{0,7}")
 _ZOS_MEMBER = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
 _ZOS_FORBIDDEN = frozenset("'\"*?%/\\")
@@ -1128,6 +1134,39 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         # Written only when set, so an unpinned deployment's values stay as they were.
         **({"nodeNames": nodes} if nodes else {}),
     }
+
+
+def _positive_float_or_default(values: Mapping[str, str], key: str, default: float) -> float:
+    raw = values.get(key, "")
+    if raw == "":
+        return default
+    if re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9})?", raw) is None or float(raw) <= 0:
+        raise ValueError(f"{key} must be a positive number")
+    return float(raw)
+
+
+def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
+    """ADR-0012 D6 cross-process bounds when z/OS reads are on: ZOWE_MCP_TIMEOUT_S (operator
+    tunable) stays strictly above rag-mcp-ftp's fixed MCP_FTP_SPOOL_STREAM_MAX_S runtime bound
+    (8.0 s), and unwired bridge/agent cap overrides (ZOWE_MCP_MAX_BYTES, MCP_FTP_MAX_BYTES,
+    MCP_FTP_SPOOL_STREAM_MAX_S) are refused rather than silently dropped. Diagnostics name keys
+    only, never values."""
+    if not parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
+        return
+    for unwired in _ZOS_UNWIRED_BOUND_KEYS:
+        if values.get(unwired, "") != "":
+            raise ValueError(
+                f"ZOS_READ_ENABLED=true refused: {unwired} is not wired to the rendered pods "
+                f"(rag-mcp-ftp and rag-agent keep fixed {ZOS_BRIDGE_MAX_BYTES_DEFAULT}-byte / "
+                f"{ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT:g} s bounds; ADR-0012 D6)"
+            )
+    agent_timeout_s = _positive_float_or_default(values, "ZOWE_MCP_TIMEOUT_S", ZOS_AGENT_TIMEOUT_DEFAULT_S)
+    if ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT >= agent_timeout_s:
+        raise ValueError(
+            "ZOS_READ_ENABLED=true refused: MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below "
+            "ZOWE_MCP_TIMEOUT_S so the bridge stops streaming before the agent times out the call "
+            "(ADR-0012 D6)"
+        )
 
 
 # Tool-directed research (ADR-0017 D10). The closed table of tools and their sources is the
@@ -2022,6 +2061,9 @@ def main(argv: list[str] | None = None) -> int:
         site_eval_config(os.environ)
         # Site tunables (tunables.py): each set key against its own range.
         tunables.overrides(os.environ)
+        # Cross-process bridge/agent byte-cap and timeout pairing (ADR-0012 D6),
+        # after tunables so ZOWE_MCP_TIMEOUT_S keeps its own range refusal first.
+        require_zos_bridge_agent_bounds(os.environ)
         validate_model_config(os.environ)
         # After the owners of the keys it reads, so each keeps its own refusal.
         require_research_mode_starts(os.environ)
