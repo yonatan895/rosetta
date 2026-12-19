@@ -167,30 +167,47 @@ class Storage:
         return tuple(Slot(self._level(x, points[x]), own[x], anc[x]) for x in range(n))
 
     def _ledger(self) -> tuple[tuple[str, int | None, int | None] | None, frozenset[int]]:
-        from rosetta.ingest.inventory import load_inventory
-
         if not self.progress.exists():
             return None, frozenset()
-        lines = []
-        for line in self.progress.read_text(encoding="utf-8").splitlines():
+        tracked_rows: list[tuple[str, str, str | None]] = []
+        latest_by_path: dict[str, tuple[str, str, str | None]] = {}
+        for lineno, raw in enumerate(self.progress.read_text(encoding="utf-8").splitlines(), 1):
             try:
-                row = json.loads(line)
-            except ValueError:
+                row = json.loads(raw)
+            except ValueError as exc:
+                raise Disagreement(f"ledger line {lineno} is not valid JSON") from exc
+            if not isinstance(row, dict):
+                raise Disagreement(f"ledger line {lineno} is not a JSON object")
+            path = row.get("path")
+            if not isinstance(path, str) or not path:
+                raise Disagreement(f"ledger line {lineno} has invalid path {path!r}")
+            status = row.get("status")
+            if not isinstance(status, str) or status not in model.STATUSES:
+                raise Disagreement(f"ledger line {lineno} has invalid status {status!r}")
+            sha256 = row.get("sha256")
+            if not isinstance(sha256, str):
+                raise Disagreement(f"ledger line {lineno} has invalid sha256 {sha256!r}")
+            source_rev = row.get("source_rev")
+            if source_rev is not None and (not isinstance(source_rev, str) or not source_rev):
+                raise Disagreement(f"ledger line {lineno} has invalid source_rev {source_rev!r}")
+            if Path(path).name != self.tracked:
                 continue
-            if Path(row.get("path", "")).name == self.tracked:
-                lines.append(row)
-                if row.get("source_rev") and row.get("sha256"):
-                    self.learn_rev(row["sha256"], row["source_rev"])
-        recorded = frozenset(self.revs[row["source_rev"]] for row in lines
-                             if row.get("status") in COMPLETE and row.get("source_rev") in self.revs)
-        latest = [rec for path, rec in load_inventory(self.progress).items() if Path(path).name == self.tracked]
-        if not latest:
+            entry = (status, sha256, source_rev)
+            tracked_rows.append(entry)
+            latest_by_path[path] = entry
+            if source_rev and sha256:
+                self.learn_rev(sha256, source_rev)
+        recorded = frozenset(self.revs[rev] for st, _, rev in tracked_rows
+                             if st in COMPLETE and rev is not None and rev in self.revs)
+        if not latest_by_path:
             return None, recorded
-        rec = latest[0]
-        hashed = None if rec.status == "error" or rec.sha256 not in self.shas else self.shas.index(rec.sha256)
-        if rec.source_rev and rec.source_rev not in self.revs:
-            raise Disagreement(f"ledger names source_rev {rec.source_rev!r}, never seen for the tracked path")
-        return (rec.status, hashed, self.revs[rec.source_rev] if rec.source_rev else None), recorded
+        if len(latest_by_path) > 1:
+            raise Disagreement(f"ledger tracks multiple paths for {self.tracked!r}: {sorted(latest_by_path)}")
+        status, sha256, source_rev = next(iter(latest_by_path.values()))
+        hashed = None if status == "error" or sha256 not in self.shas else self.shas.index(sha256)
+        if source_rev is not None and source_rev not in self.revs:
+            raise Disagreement(f"ledger names source_rev {source_rev!r}, never seen for the tracked path")
+        return (status, hashed, self.revs[source_rev] if source_rev is not None else None), recorded
 
     def read(self) -> Proj:
         from rosetta.ingest.publish import publish_state_path
