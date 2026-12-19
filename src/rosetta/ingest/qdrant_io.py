@@ -710,6 +710,15 @@ def clone_collection(
     raises unless dst then holds exactly src's point ids. dst is created with
     `quantization`, whatever src's form; the stored float32 vectors copy unchanged.
     `streams` over 1 copies the pages in that many processes (docs/ingest.md#page-workers)."""
+    create_copy_target(client, settings, src, dst, quantization=quantization)
+    fill_copy_target(client, settings, src, dst, streams=streams)
+
+
+def create_copy_target(
+    client: QdrantPoints, settings: Settings, src: str, dst: str, *, quantization: DenseQuantization
+) -> None:
+    """The first half of `clone_collection`: dst (must not exist) created in `quantization`
+    with the selected policy and src's payload indexes. Copies no point."""
     if client.collection_exists(dst):
         raise RuntimeError(f"copy target {dst!r} already exists — refusing to copy into it.")
     info = client.get_collection(src)
@@ -726,6 +735,13 @@ def clone_collection(
         **settings.collection_distribution_kwargs(),
     )
     _create_payload_indexes(client, info, dst)
+
+
+def fill_copy_target(
+    client: QdrantPoints, settings: Settings, src: str, dst: str, *, streams: int = 1
+) -> None:
+    """The second half of `clone_collection`: every src point upserted into the dst
+    `create_copy_target` made; raises unless dst then holds exactly src's point ids."""
     want, written, workers, started = _copy_points(client, settings, src, dst, streams)
     got = _read_back(client, settings, dst, want)
     if got != want:

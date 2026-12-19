@@ -179,6 +179,24 @@ class QdrantPoints(QdrantReader, Protocol):
 
 
 @runtime_checkable
+class QdrantShardRecovery(Protocol):
+    """One call on one direct peer endpoint: that peer replaces its local replica of a shard
+    with the snapshot it fetches from `location`. Writer key, which also travels in the
+    request body as `api_key` (the peer presents it to `location`); never log the arguments."""
+
+    def recover_shard_snapshot(
+        self,
+        collection_name: str,
+        shard_id: int,
+        location: str,
+        *,
+        api_key: str | None = None,
+        priority: models.SnapshotPriority | None = None,
+        wait: bool = True,
+    ) -> bool | None: ...
+
+
+@runtime_checkable
 class QdrantSnapshotReader(QdrantReader, Protocol):
     """Read surface plus collection and snapshot listing. Snapshot lists are node-local
     (Qdrant v1.19.2), so callers hold one client per direct peer endpoint."""

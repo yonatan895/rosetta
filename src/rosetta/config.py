@@ -670,6 +670,10 @@ class Settings(BaseSettings):
     # Seconds the alias switch may wait for the staging data collection to report green
     # (docs/ingest.md#swap-index-wait); 0 switches without reading its status.
     ingest_swap_index_wait_s: int = Field(default=0, ge=0, le=7200)
+    # The staging data copy is made by the Qdrant peers themselves: each recovers each staging
+    # shard from its own stream of the live shard (docs/ingest.md#server-side-copy); false, or
+    # a layout that copy was not proven on, copies through the points API.
+    ingest_copy_server_side: bool = False
     # Dense quantization of a newly created data generation; a live generation is never
     # changed in place, and a steady run whose live form differs builds a carried one.
     dense_quantization: DenseQuantization = "scalar_int8"

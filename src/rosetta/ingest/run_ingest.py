@@ -44,7 +44,7 @@ from qdrant_client import models
 from qdrant_client.http.exceptions import UnexpectedResponse
 
 from rosetta.config import Settings, load_settings, qdrant_pool_limits
-from rosetta.ingest import dense_reuse, stage_timing
+from rosetta.ingest import dense_reuse, server_copy, stage_timing
 from rosetta.ingest.bounds import require_document_within, require_embed_inputs_within
 from rosetta.ingest.build import (
     BuildBinding,
@@ -3321,6 +3321,10 @@ def _build_and_cut_over(
                 dense_reuse.log_start(decision, live=live)
             reuse_state = dense_reuse.STATE_ON if decision.reuses else dense_reuse.STATE_OFF
 
+    # A server-side staging copy that an earlier attempt started and did not prove
+    # (docs/ingest.md#server-side-copy): every rewrite of the record keeps the mark.
+    copy_marked = state is not None and "server_copy" in state
+
     def record(dense_reuse_state: str | None) -> None:
         write_publish_state(
             progress,
@@ -3334,17 +3338,34 @@ def _build_and_cut_over(
             previous=state["previous"] if state is not None else live,
             forced=forced,
             dense_reuse=dense_reuse_state,
+            server_copy=copy_marked,
         )
+
+    def mark_server_copy(started: bool) -> None:
+        nonlocal copy_marked
+        copy_marked = started
+        record(reuse_state)
 
     record(reuse_state)
     if resumed:
         log.info(json.dumps({"action": "publish_resume", "alias": alias, "staging": staging}))
     with stage_timing.stage("copy", collection=staging) as copy_stage:
-        if settings.ingest_finish_interrupted_copy and resumed and not forced:
+        server_cloned = server_copied = False
+        if copy_marked:
+            # Before anything else touches staging, whatever the key says now and forced or not:
+            # a replica the unproven copy left empty is Active, and no later gate reads per peer.
+            if sealed:
+                raise RuntimeError("candidate build state changed during preparation; refusing mutation")
+            server_copied = server_copy.resume(client, settings, staging_settings, live, mark=mark_server_copy)
+        elif settings.ingest_copy_server_side and not sealed and live is not None:
+            server_cloned = server_copy.clone(client, settings, staging_settings, live, mark=mark_server_copy)
+        if settings.ingest_finish_interrupted_copy and resumed and not forced and not server_copied:
             # Only an unforced build's own recorded copy is finished in place: a forced build never
             # carries, and its staging may hold re-embedded points under live's ids.
             finish_interrupted_copy(client, settings, staging_settings, live)
         mode = ensure_staging(client, settings, staging_settings, live)
+        if server_cloned:
+            mode = "cloned"  # this run created staging and copied live into it; the call above added the controls
         copy_stage.count(mode=mode)
     if sealed != (mode == "sealed"):
         raise RuntimeError("candidate build state changed during preparation; refusing mutation")
