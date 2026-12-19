@@ -3514,11 +3514,13 @@ release value or script output changes, whatever the keys below hold.
   names that key.
   The rule is ADR-0017 D2's, decided 2026-12-08.
 - **Manuals and z/OS ceilings.** Measured [site tunables](#site-tunables) of the agent:
-  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 6, default 2): z/OS reads of a turn, step 0's included.
+  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 6, default 2): z/OS calls of a turn, dataset reads
+    and member listings alike, step 0's included.
   - `TOOL_RESEARCH_MAX_SEARCHES` (1 to 4, default 2): model-written manuals searches of a
     turn, apart from the first retrieval.
-  - `TOOL_RESEARCH_LISTING_ROWS` (1 to 100, default 50): member rows of one `member_list`
-    result a planning call sees, newest changed first.
+  - `TOOL_RESEARCH_LISTING_ROWS` (1 to 100, default 50): member rows kept of one
+    `member_list` result, newest changed first; later planning calls and the answer see
+    the same rows.
 - **How long a turn investigates.** No tool timeout is counted at start-up, because a call
   still running when the answer's reserved time begins is no longer awaited: the answer
   lists it as not finished and is written from what is held. The investigation therefore has
