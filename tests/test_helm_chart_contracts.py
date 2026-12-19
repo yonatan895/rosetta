@@ -4141,6 +4141,8 @@ def test_zos_bridge_workload_contract(zos_chart):
         "MCP_FTP_PLAIN_ACCEPTED": "true", "MCP_FTP_ENCODING": "latin-1",
         "MCP_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00),TEAM.A$$B.JCL(#RUN@1),TEAM.NOTES",
         "MCP_ENABLED_TOOLS": "dataset_read",
+        # The agent's wait (its default here): each call's total deadline.
+        "MCP_FTP_CALL_TIMEOUT_S": "15",
     }
     # Credentials are references only: the READ-only ID and the caller bearer.
     assert {n: e["valueFrom"] for n, e in env.items() if "valueFrom" in e} == {

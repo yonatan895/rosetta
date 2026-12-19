@@ -133,10 +133,10 @@ def _run_tool(
     """Dispatch one tools/call: unknown tools and bad args raise KeyError/ValueError (-32602);
     policy denials and backend failures return isError tool results with stable codes.
 
-    A call that passed the policy check runs under its total deadline (`deadline`, the
-    monotonic time the endpoint stamped at the call's arrival; else `call_timeout_s` from now):
-    once it passes, every wait of the session is cut, the session is closed, and the call answers
-    `timeout` (`bridge.CallDeadline`). With `session_call` (the session cap,
+    With `call_timeout_s` set, a call that passed the policy check runs under its total deadline
+    (`deadline`, the monotonic time the endpoint stamped at the call's arrival; else
+    `call_timeout_s` from now): once it passes, every wait of the session is cut, the session is
+    closed, and the call answers `timeout` (`bridge.CallDeadline`). Unset: no total deadline. With `session_call` (the session cap,
     `MCP_FTP_MAX_SESSIONS`) the call takes a session slot before its connection is opened, then
     the logon slot within what is left of the same deadline, and gives the session slot back
     after the backend's close(), when its connection is closed. No slot by the deadline is the
@@ -149,9 +149,11 @@ def _run_tool(
     if policy_error is not None:
         return policy_error
 
-    call = bridge.CallDeadline(
-        time.monotonic() + config.call_timeout_s if deadline is None else deadline
-    )
+    if deadline is None and config.call_timeout_s is not None:
+        deadline = time.monotonic() + config.call_timeout_s
+    if deadline is None:
+        return _call_in_session(name, parsed_args, config, connect, breaker, session_call, None)
+    call = bridge.CallDeadline(deadline)
     with call.running():
         result = _call_in_session(name, parsed_args, config, connect, breaker, session_call, call)
     if call.passed:
@@ -166,10 +168,13 @@ def _call_in_session(
     connect: ConnectFn,
     breaker: LogonBreaker | None,
     session_call: bridge.SessionCall | None,
-    call: bridge.CallDeadline,
+    call: bridge.CallDeadline | None,
 ) -> dict:
-    """The session part of one call: the cap's slot when there is a cap, then one session."""
+    """The session part of one call: the cap's slot when there is a cap, then one session, under
+    `call` (the total deadline) when there is one."""
     if session_call is None:
+        if call is None:
+            return _read_in_session(name, parsed_args, config, connect, breaker, config.timeout_s)
 
         def opening(cfg: FTPConfig) -> Any:
             call.refuse_if_passed()
@@ -185,13 +190,15 @@ def _call_in_session(
 
     def opening_counted(cfg: FTPConfig) -> Any:
         session_call.refuse_if_left()
-        call.refuse_if_passed()
+        if call is not None:
+            call.refuse_if_passed()
         return connect(cfg)
 
+    left_s = session_call.remaining()
     try:
         return _read_in_session(
             name, parsed_args, config, opening_counted, breaker,
-            min(session_call.remaining(), call.remaining()),
+            left_s if call is None else min(left_s, call.remaining()),
         )
     finally:
         # _read_in_session ended with the backend's close(): its connection is closed now.
@@ -549,7 +556,7 @@ def create_app(
         parent_ctx = tracing_mod.parent_context(request.headers)
         # The call's total deadline starts here, before the request queues for a worker thread
         # (and for a session slot): the agent's wait for this reply started earlier still.
-        deadline = time.monotonic() + config.call_timeout_s
+        deadline = None if config.call_timeout_s is None else time.monotonic() + config.call_timeout_s
         session_call: bridge.SessionCall | None = None
         watcher: asyncio.Task[None] | None = None
         if sessions is not None:

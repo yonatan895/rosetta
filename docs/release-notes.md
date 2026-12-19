@@ -1826,8 +1826,8 @@ deadline, closes the session and answers `timeout`; the agent, which has stopped
 then, records the call as it records any abandoned call (`upstream_error` at equal timeouts,
 the turn's `unavailable` outcome). A call whose read finished but whose `QUIT` reply keeps
 trickling past the deadline is now answered `timeout` too. The chart renders the agent's
-tunable into the bridge as `MCP_FTP_CALL_TIMEOUT_S` when it is set; unset, both sides use
-15 s. Second, the bridge closes the FTP control connection itself after every call once
+tunable (15 s when unset) into the bridge as `MCP_FTP_CALL_TIMEOUT_S`; a bridge started
+without that value (by hand) applies no total deadline, as before. Second, the bridge closes the FTP control connection itself after every call once
 `QUIT` was tried, answered or not; a socket whose `QUIT` got no answer was before left open
 until the runtime freed it (with the session cap set it was already closed). Answers, FTP
 commands and log lines of every other call are unchanged. To back out, roll back the release;

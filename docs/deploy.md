@@ -4798,9 +4798,12 @@ the bridge keeps no limit and no request, answer or log line changes.
 policy check runs under one total deadline: the agent's z/OS read timeout
 `ZOWE_MCP_TIMEOUT_S` (15 to 120 s, default 15), counted from the moment the call
 reaches the bridge, before it queues for a worker thread or a session slot. The
-chart renders that tunable into the bridge as `MCP_FTP_CALL_TIMEOUT_S` (only when
-it is set; unset, both sides use 15 s), so the agent's wait and the bridge's
-deadline cannot differ. Each FTP step still waits up to `MCP_FTP_TIMEOUT_S`; a
+chart renders that tunable into the bridge as `MCP_FTP_CALL_TIMEOUT_S` (always,
+with reads on: the agent's default 15 s when the tunable is unset), so the agent's
+wait and the bridge's deadline cannot differ. A bridge started without the value
+(by hand, the probes) applies no total deadline: it cannot know how long its
+caller waits, and a deadline shorter than that wait would cut calls the caller
+still waits for. Each FTP step still waits up to `MCP_FTP_TIMEOUT_S`; a
 server that keeps sending a byte now and then restarts those waits, never the
 deadline. When it passes, the bridge shuts down the call's control connection and
 the data connection of its transfer (a read blocked on either ends at once),
@@ -4809,9 +4812,9 @@ closes the session, gives its slot back under the cap and answers `timeout`
 stopped waiting by then (its wait started before the request reached the
 bridge), so no answer it would have read is lost; at equal timeouts it records
 `upstream_error`, as above. A connection attempt under way at the deadline is
-not cut: it ends within its own wait and logs on to nothing. Stdio calls run
-under the same deadline from when the bridge reads them; `--probe` and
-`--site-probe` have none. After every call, whatever ended it, the bridge closes
+not cut: it ends within its own wait and logs on to nothing. A stdio bridge
+started with the value runs each call under it from when it reads the call;
+`--probe` and `--site-probe` have none. After every call, whatever ended it, the bridge closes
 the FTP control connection itself once `QUIT` was tried, answered or not.
 
 <a id="zos-source-address"></a>

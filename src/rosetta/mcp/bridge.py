@@ -94,8 +94,8 @@ SPOOL_GAP_MARKER = (
 )
 SPOOL_STOP_MARKER = "[... z/OS bridge stopped reading after {n} bytes; the end was not read ...]"
 # The agent's default zowe_mcp_timeout_s (a test pins the two equal): the spool stream budget is
-# validated against it, and it is a call's total deadline (`call_timeout_s`) when the chart
-# renders no MCP_FTP_CALL_TIMEOUT_S, as the agent then waits this long too.
+# validated against it. The chart renders the agent's timeout, this default included, into the
+# bridge as its call deadline (`call_timeout_s`); the bridge itself assumes none.
 AGENT_CALL_TIMEOUT_DEFAULT_S = 15.0
 
 # Stable tool-error codes (client-visible; never exception or upstream text).
@@ -391,7 +391,9 @@ class FTPConfig:
     max_sessions: int = 0
     # A tools/call's total deadline from its arrival (MCP_FTP_CALL_TIMEOUT_S): the agent's z/OS
     # read timeout, so the bridge stops when its reader has stopped waiting (`CallDeadline`).
-    call_timeout_s: float = AGENT_CALL_TIMEOUT_DEFAULT_S
+    # None (unset): no total deadline, as a bridge that does not know its agent's wait must not
+    # cut a call that agent still waits for.
+    call_timeout_s: float | None = None
     # dataset_read asks for the data set's directory entry first (MCP_DATASET_ATTRIBUTES).
     dataset_attributes: bool = False
     # How a data set and a member name are written on the wire (name_forms.py; site keys).
@@ -426,7 +428,7 @@ class FTPConfig:
             )
         if self.max_sessions < 0:
             raise ValueError("max_sessions must be 0 (no limit) or a positive number of sessions")
-        if not self.call_timeout_s > self.spool_stream_max_s:
+        if self.call_timeout_s is not None and not self.call_timeout_s > self.spool_stream_max_s:
             raise ValueError("call_timeout_s must be above spool_stream_max_s")
         try:
             codecs.lookup(self.encoding)

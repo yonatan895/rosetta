@@ -204,8 +204,8 @@ def test_agent_and_zos_bridge_default_caps_timeouts_and_vocabularies_link(monkey
 
     assert agent_max_bytes >= bridge_cfg.max_bytes > bridge.FRAME_RESERVE_BYTES
     assert bridge_cfg.spool_stream_max_s < bridge.AGENT_CALL_TIMEOUT_DEFAULT_S == agent_timeout_s
-    # Unrendered (ZOWE_MCP_TIMEOUT_S unset), a call's total deadline is the agent's default wait.
-    assert bridge_cfg.call_timeout_s == agent_timeout_s
+    # A bridge given no call deadline assumes none: it cannot know its caller's wait.
+    assert bridge_cfg.call_timeout_s is None
     assert bridge_cfg.spool_stream_max_s < tunables.BY_NAME["ZOWE_MCP_TIMEOUT_S"].minimum
 
     assert bridge_cfg.max_bytes == model_config.ZOS_BRIDGE_MAX_BYTES_DEFAULT
@@ -411,6 +411,10 @@ def test_helm_render_accepts_valid_zos_overrides_and_keeps_valid_renders_clean()
     """Valid ZOWE_MCP_TIMEOUT_S reaches rag-agent and the bridge's call deadline, while rag-mcp-ftp stays on fixed 262144-byte / 8.0 s defaults."""
     default_on = _helm_render(_zos_chart_values())
     assert default_on.returncode == 0, default_on.stderr
+    # The bridge's call deadline is the agent's wait: its default when the tunable is unset.
+    default_docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(default_on.stdout) if d}
+    default_bridge = env_map(default_docs["Deployment", "rag-mcp-ftp"], "bridge")
+    assert default_bridge["MCP_FTP_CALL_TIMEOUT_S"]["value"] == f"{Settings.model_fields['zowe_mcp_timeout_s'].default:g}"
 
     raised = run_new_template(_zos_chart_values({"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 30}}}))
     assert env_map(raised["Deployment", "rag-agent"])["ZOWE_MCP_TIMEOUT_S"]["value"] == "30"

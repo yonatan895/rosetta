@@ -15,9 +15,10 @@ form that first reads, found among the known forms at run time.
 `MCP_FTP_MAX_SESSIONS` (HTTP transport; unset or 0: no limit) is the most FTP sessions this
 process has open at once: further calls wait up to `MCP_FTP_TIMEOUT_S`, then answer `timeout`.
 Stdio serves one call at a time, and the probes are processes of their own: none is counted.
-`MCP_FTP_CALL_TIMEOUT_S` (unset: 15, the agent's default) is each tools/call's total deadline from
-its arrival, whatever the FTP waits inside it: the chart sets it to the agent's ZOWE_MCP_TIMEOUT_S,
-so the bridge stops when the agent has stopped waiting, answering `timeout`. The probes have none.
+`MCP_FTP_CALL_TIMEOUT_S` is each tools/call's total deadline from its arrival, whatever the FTP
+waits inside it: the chart always sets it to the agent's ZOWE_MCP_TIMEOUT_S (15 s by default), so
+the bridge stops when the agent has stopped waiting, answering `timeout`. Unset (a bridge started by
+hand): no total deadline, since such a bridge cannot know its caller's wait. The probes have none.
 `--mock DIR` (or `MCP_MOCK_DIR`) serves a deterministic fixture tree instead
 of the wire: test-only, never in prod manifests (hygiene-gated).
 """
@@ -35,7 +36,6 @@ from typing import Literal, cast
 from rosetta import tracing as tracing_mod
 from rosetta.mcp.backend import ZOS_BACKEND_ENV, parse_zos_backend
 from rosetta.mcp.bridge import (
-    AGENT_CALL_TIMEOUT_DEFAULT_S,
     DEFAULT_ENABLED_TOOLS,
     FTPConfig,
     parse_dataset_allowlist,
@@ -69,6 +69,10 @@ def _config_from_env() -> FTPConfig:
             return float(raw)
         except ValueError as exc:
             raise ValueError(f"{name} must be a number") from exc
+
+    def _optional_float(name: str) -> float | None:
+        raw = os.environ.get(name)
+        return None if raw is None or not raw.strip() else _float(name, 0.0)
 
     def _int(name: str, default: int) -> int:
         raw = os.environ.get(name)
@@ -112,7 +116,7 @@ def _config_from_env() -> FTPConfig:
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),
         spool_stream_max_s=_float("MCP_FTP_SPOOL_STREAM_MAX_S", 8.0),
         max_sessions=_int("MCP_FTP_MAX_SESSIONS", 0),
-        call_timeout_s=_float("MCP_FTP_CALL_TIMEOUT_S", AGENT_CALL_TIMEOUT_DEFAULT_S),
+        call_timeout_s=_optional_float("MCP_FTP_CALL_TIMEOUT_S"),
         dataset_attributes=_env_bool("MCP_DATASET_ATTRIBUTES"),
         # Unset or empty: the corrected forms. A malformed form refuses here, naming the key.
         dataset_form=os.environ.get(DATASET_FORM_ENV, "") or DEFAULT_DATASET_FORM,

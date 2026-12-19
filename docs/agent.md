@@ -3368,7 +3368,8 @@ trap queries stay on the manuals path.
   on after the bridge closed its side; stdio mode serves one call at a time
   and is not counted ([deploy](deploy.md#zos-session-cap)). Every tool call
   runs under one total deadline from its arrival, `MCP_FTP_CALL_TIMEOUT_S`
-  (the chart's copy of the agent's `ZOWE_MCP_TIMEOUT_S`; unset, 15 s):
+  (the chart's copy of the agent's `ZOWE_MCP_TIMEOUT_S`, 15 s by default;
+  unset, as in a bridge started by hand, no total deadline):
   when it passes, `bridge.CallDeadline` shuts down the session's sockets, the
   session is closed and the call answers `timeout`, however the FTP waits
   inside it restarted ([deploy](deploy.md#zos-call-deadline)). The session's
