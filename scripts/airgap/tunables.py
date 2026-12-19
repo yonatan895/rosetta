@@ -717,7 +717,12 @@ TUNABLES: tuple[Tunable, ...] = (
             "the publish state file: the next run, whatever this key says then, repeats the copy "
             "and proves it before it goes on, and after three failed attempts stops, deleting "
             "nothing; false copies through the points API, as before "
-            "(docs/ingest.md#server-side-copy)."),
+            "(docs/ingest.md#server-side-copy).",
+            lifecycle="rollout",
+            exit_evidence="One site update publication with the key on whose copy stage line shows "
+                          "server_copy_fallbacks 0 and server_copy_calls equal to peers times shards, "
+                          "with the carry seal and the publication seal passing.",
+            review_by="2027-02-01"),
     # Carried documents' markers per request (docs/ingest.md#carry-batch).
     Tunable("INGEST_CARRY_BATCH", "int", 1, ("ingest",), "operational",
             "Carried documents whose completion markers an incremental publish writes in one "
