@@ -147,6 +147,7 @@
   - **Catalogue & built tools (D3, D10):** closed four-source table (`z/OS`, `Splunk`, `GitLab`, `manuals`) intersected with `TOOL_RESEARCH_TOOLS` at start-up. Built default-off tools: `dataset_read`, `manuals_search`, `splunk_search` (4 fixed SMF templates; gated by `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` and operation deadline > 300 s, lifting the interim < 300 s cap up to route timeout / 3,599 s), and GitLab `read_file` / `read_job_log`.
   - **Identity, audit, streaming & grounding (D4–D7):** entry requires the mode's own Pipe-held secret (`TOOL_RESEARCH_PIPE_SECRET`) and a well-formed HMAC audit tag (using z/OS audit key when on, else `TOOL_RESEARCH_AUDIT_SECRET`); agent calls Splunk/GitLab gateways as `service:rag-agent`. Every streaming chat turn starts headers before first retrieval with keepalive comments and live start/end progress frames; observations remain untrusted data, never manual citations (`verification_state` unchanged), suppress feedback and `Answer reference:`, and appear in the agent-written ledger.
   - **Role-tiered capabilities (accepted 2026-12-03, T1–T11):** off until tiers are configured (ceiling 4 tiers); per-tier Pipe secrets, Open WebUI stored model grants + drift check, per-tier gateway profiles (`service:rag-agent/<tier>`), chat sharing refused, decoupled z/OS bridge option (T10).
+  - **A step that made no call is planned again (D1, D2 amendment of 2026-12-19, accepted by the maintainer):** behind `TOOL_RESEARCH_REPLAN_ENABLED` (off by default); once in a row, inside every bound; the planner is told each such step by the ledger's fixed sentence.
 - **Still proposed (off by default; not yet accepted by the maintainer):**
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
@@ -154,7 +155,6 @@
   - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12).
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
-  - **A step that made no call is planned again** (behind `TOOL_RESEARCH_REPLAN_ENABLED`, off by default, 2026-12-19): once in a row, inside every bound, the planner told each such step by its fixed sentence (D1, D2).
   - **D8 qualification thresholds** (proposed from rung 1, pending site calibration and maintainer approval) and **ADR-0020** batch-pod scope pointer.
 
 ## Terms
@@ -1689,13 +1689,15 @@ several levels that gate a run only above one read per step
 ([eval](../eval.md#tool-research-qualification)).
 
 
-## Proposed amendment: a step that made no call is planned again
+## Amendment: a step that made no call is planned again
 
-- **Status:** proposed 2026-12-19, pending the maintainer. Built behind
-  `TOOL_RESEARCH_REPLAN_ENABLED` (default false). Unset or false, nothing of
-  this section applies: prompts, requests, responses, the ledger, logs, spans
-  and the turn record are byte for byte as before. The new prompt bytes of R2
-  are the maintainer's to approve verbatim.
+- **Status:** accepted 2026-12-19 by the maintainer ("I accept the
+  amendment"): the loop plans again once, behind a key that is off by
+  default. The prompt wording of R2 is his choice of the same day ("Reuse":
+  the ledger's own sentences). Built behind `TOOL_RESEARCH_REPLAN_ENABLED`
+  (default false). Unset or false, nothing of this section applies: prompts,
+  requests, responses, the ledger, logs, spans and the turn record are byte for
+  byte as before.
 - **Why:** a planning reply whose every read is refused, or that is no action,
   ends the loop although steps and stage time remain: the reads made so far
   reach the answer, the reads the turn still needed are never made. The same
@@ -1717,7 +1719,7 @@ It changes these and no other, and only with the key on:
   loop under the first one's reason", and its "Not part of this amendment"
   line, which named this recovery as out of its scope.
 
-### Decisions (proposed)
+### Decisions
 
 - **R1. A step that made no call.** A step whose reply is `malformed_reply`,
   or whose every read was refused for `unknown_tool`, `invalid_arguments`,

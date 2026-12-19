@@ -238,7 +238,7 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "duplicate_query": "the model asked for a manuals search that had already been made",
 })
 LEDGER_HEADER: Final = "Live reads for this answer:"
-# With TOOL_RESEARCH_REPLAN_ENABLED on (ADR-0017, proposed amendment of 2026-12-19): the stops of
+# With TOOL_RESEARCH_REPLAN_ENABLED on (ADR-0017, amendment of 2026-12-19): the stops of
 # a step that made no call after which the loop plans once more instead of ending, and the one
 # section that states such steps to the planner. A screen's trap, a withdrawn fruitless search, a
 # second cut reply and every bound still end the loop. The section's lines are the ledger's own
@@ -922,7 +922,7 @@ async def run_tool_research(
     prompt lines of reads earlier answers state (agent/earlier_reads.py), oldest first: each
     planning prompt lists them while it fits, the newest half kept each time it does not, none
     last; they are validated, counted and refused like nothing else, so they authorise nothing.
-    With `tool_research_replan_enabled` (ADR-0017, proposed amendment of 2026-12-19), a step that
+    With `tool_research_replan_enabled` (ADR-0017, amendment of 2026-12-19), a step that
     made no call for a reason in `REPLANNED` (a reply that is no action, or every read it named
     refused, none for a screen's trap) does not end the loop while another step and stage time
     remain: the next planning prompt states each such step of the turn (`no_call_section`) and the

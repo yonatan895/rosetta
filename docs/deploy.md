@@ -3717,8 +3717,7 @@ planning call is told, per such step, the fixed sentence the answer's ledger wou
 plans again. Once in a row: a second such step ends the turn as it does today. Each replan is one
 more planning call inside `TOOL_RESEARCH_MAX_STEPS`, `TOOL_RESEARCH_STAGE_BUDGET_S` and the
 answer reserve; the trap screen's refusal and every bound still end the turn
-([agent contract](agent.md#tool-directed-research)). The new planning-prompt lines are
-proposed and the maintainer's to approve. Before switching it on, run the
+([agent contract](agent.md#tool-directed-research)). Before switching it on, run the
 [qualification](eval.md#tool-research-qualification) with the key off and with it on and
 compare. Turn it off: remove the line and re-run `airgap:deploy`.
 

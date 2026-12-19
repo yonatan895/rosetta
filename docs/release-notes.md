@@ -1800,8 +1800,8 @@ with steps and time left. With the key on, the next planning call is told which 
 no call (by the ledger's own fixed sentence, never the model's text) and plans again, once in a
 row and inside the step, stage and answer-reserve bounds; the trap screen's refusal and every
 bound still end the turn, and refused reads are counted in the response summary and the turn
-record at one read per step too. Unset, every prompt and response is as before. The prompt lines
-are proposed (ADR-0017, proposed amendment of 2026-12-19); run the tool-research qualification
+record at one read per step too. Unset, every prompt and response is as before (ADR-0017,
+amendment of 2026-12-19). Run the tool-research qualification
 with the key off and on before setting it ([deploy](deploy.md#tool-research-replan)). To back it
 out, remove the line and re-run `airgap:deploy`.
 

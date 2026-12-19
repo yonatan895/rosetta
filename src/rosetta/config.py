@@ -456,7 +456,7 @@ class Settings(BaseSettings):
     tool_research_searches_in_flight: int = Field(default=2, ge=1, le=8)
     # A step that made no call (every read it named refused, or a reply that is no action) is
     # stated to the next planning call and the loop plans once more instead of ending: once in a
-    # row, inside every bound (ADR-0017, proposed amendment of 2026-12-19; the rule is
+    # row, inside every bound (ADR-0017, amendment of 2026-12-19; the rule is
     # answer_tools.run_tool_research's). Off: every prompt and every stop as before.
     tool_research_replan_enabled: bool = False
     # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
