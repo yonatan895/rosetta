@@ -520,9 +520,9 @@ TUNABLES: tuple[Tunable, ...] = (
             "effort LLM_REASONING_EFFORTS lists, as before; another must be listed there, and is refused "
             "with LLM_EFFORT_TRANSPORT=none, which sends no effort. The answer call, research mode's "
             "planning, answer selection and every other auxiliary call keep their efforts. A higher "
-            "effort spends more of each call's TOOL_RESEARCH_PLAN_MAX_TOKENS on reasoning and more of "
+            "effort can spend more of each call's TOOL_RESEARCH_PLAN_MAX_TOKENS on reasoning and more of "
             "the turn's TOOL_RESEARCH_STAGE_BUDGET_S, which every planning call of a turn shares: raise "
-            "those two with it. A changed value needs a new tool-qualification run (ADR-0017 D8). "
+            "those two if planning is cut short. A changed value needs a new tool-qualification run (ADR-0017 D8). "
             "No existing key does this: LLM_REASONING_EFFORTS also moves the quick answer depth and "
             "every other auxiliary call.",
             choices=("lowest", "low", "medium", "high", "xhigh"),

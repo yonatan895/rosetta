@@ -3807,11 +3807,11 @@ move the quick answer depth and those calls too. An effort `LLM_REASONING_EFFORT
 and any effort with `LLM_EFFORT_TRANSPORT=none` (which sends none), is refused by validate,
 deploy and the agent's start-up with a fixed message that names the keys; the chart schema refuses
 a word outside the five. What a higher effort changes inside a planning call: its reasoning counts
-against `TOOL_RESEARCH_PLAN_MAX_TOKENS` (default 8,192), and each call takes longer while every
+against `TOOL_RESEARCH_PLAN_MAX_TOKENS` (default 8,192), and each call can take longer, while every
 planning call of a turn shares `TOOL_RESEARCH_STAGE_BUDGET_S` (default 20 s). So a turn can end
 with a reply cut by the length limit (`malformed_reply`, or `plan_length` with
 `LLM_LENGTH_RETRY_ENABLED`), with `plan_timeout`, or stop planning early when the stage budget is
-spent; raise those two keys with it. The start-up bound (stage budget plus answer reserve strictly
+spent; if it does, raise those two keys. The start-up bound (stage budget plus answer reserve strictly
 below the operation deadline) still holds. Nothing here is measured. A change of the key needs a
 new [qualification](eval.md#tool-research-qualification) run: its receipt states the planning
 effort (`plan_effort`). Turn it off: remove the line and re-run `airgap:deploy`.
