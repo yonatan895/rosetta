@@ -1597,8 +1597,9 @@ It changes these and no other, and only with the key above 1:
   concurrent turn may have one more read in flight, of any source, as today.
   The slots are the agent process's, read at start, because what they
   protect is counted per caller, not per turn: a z/OS read is one FTP
-  session of the bridge's one user (the bridge opens one logon at a time and
-  holds no session limit of its own, the site's FTP server does); the Splunk
+  session of the bridge's one user (the bridge opens one logon at a time and,
+  unless `ZOS_FTP_MAX_SESSIONS` is set, holds no session limit of its own;
+  the site's FTP server does); the Splunk
   gateway holds the agent to 3 searches in flight and the GitLab gateway to 4
   calls in flight, for all its users together (ADR-0015 D10, ADR-0014 D4 as
   amended), and a call over either is an `unavailable` observation that
@@ -1620,9 +1621,12 @@ It changes these and no other, and only with the key above 1:
   the agent's timeout, whose session the agent cannot see. At the defaults
   (the agent's timeout and the bridge's FTP timeout both 15 s) an FTP server
   that stops answering is that case: the session lasts the bridge's data wait
-  and its `QUIT` wait, the agent's request the first. Bounding it needs a
-  session limit or a call deadline in the bridge, which holds neither; this
-  amendment adds none. Splunk, GitLab
+  and its `QUIT` wait, the agent's request the first. Bounding it is the
+  bridge's session cap: with `ZOS_FTP_MAX_SESSIONS` set (off by default;
+  [deploy](../deploy.md#zos-session-cap)) the bridge holds at most that many
+  FTP sessions open whatever the agent's requests do, and a call that finds
+  none free within the FTP timeout is answered `timeout`; unset, the bridge
+  holds no limit, and it has no call deadline either way. Splunk, GitLab
   and manuals reads are requests the agent cancels itself, counted in flight
   by their own services: their slots come back with the wait.
 - **F5. Order.** Whatever order the reads end in, observations, searches, the

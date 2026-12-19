@@ -1801,8 +1801,11 @@ FTP server limits the sessions of one user had no bound to set. With the key at 
 the serving bridge process holds at most N FTP sessions open at any instant. A call takes a
 slot before its connection is opened and gives it back once `QUIT` was tried and the socket
 is closed. A call with no slot waits in the bridge until the FTP timeout (15 s) after its
-request arrived and is then answered `timeout`, which the agent already reports as the
-bridge timing out; a waiting call whose caller gave up opens no session. The cap bounds the
+request arrived and is then answered `timeout`; at the shipped timeouts (the agent's
+`ZOWE_MCP_TIMEOUT_S` is also 15 s) the agent's own client gives up at the same instant and
+records the call as failed (`upstream_error`, the turn's `unavailable` outcome), and with
+`ZOWE_MCP_TIMEOUT_S` above 15 s it reads the bridge's `timeout`. A waiting call whose caller
+gave up opens no session. The cap bounds the
 connections the bridge holds open, not what a stalled FTP server still counts as logged on
 after the bridge closed its side, and it is per bridge process. Set N from the server's
 limit of sessions for one user, less one for a probe run and whatever else uses the ID

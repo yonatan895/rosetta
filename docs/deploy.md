@@ -4735,8 +4735,14 @@ the bridge keeps no limit and no request, answer or log line changes.
   arrived. Time queued for a worker thread counts, and the wait for the logon
   slot (D9) takes what is left of the same deadline, so a call opens its
   connection within one FTP timeout of arriving or not at all. A call out of
-  time opens nothing and is answered `timeout`, the code of a slow FTP step;
-  the agent reports the bridge as timed out. Once a call has its session, its
+  time opens nothing and is answered `timeout`, the code of a slow FTP step.
+  At the shipped timeouts (`ZOWE_MCP_TIMEOUT_S` and the FTP timeout both
+  15 s) the agent's own client gives up at the same instant, before it reads
+  that answer, and records `upstream_error`: the turn states that the z/OS
+  bridge call failed, not that it timed out, the same `unavailable` outcome
+  as a call the agent abandons at its timeout without the cap. With
+  `ZOWE_MCP_TIMEOUT_S` above the FTP timeout the agent reads the bridge's
+  `timeout` ("the z/OS bridge timed out"). Once a call has its session, its
   FTP time is what it was: each step (connect, each reply, each data read,
   `QUIT`) waits up to the FTP timeout, and only the spool stream has totals
   (`MCP_FTP_SPOOL_STREAM_MAX_S`, `MCP_FTP_SPOOL_STREAM_MAX_BYTES`), which
@@ -4769,11 +4775,15 @@ the bridge keeps no limit and no request, answer or log line changes.
   for a probe run and whatever else uses the ID, and set N at or below the
   rest. Leave more room where the server is slow to end sessions that were
   closed on it: until it ends them it counts them on top of the N the bridge
-  opened since. Against the agent: each request in flight makes one z/OS read at a time,
-  so with N at or above the agent's requests in flight
-  (`REQUEST_MAX_CONCURRENT` times the agent replicas) no read waits for a slot
-  while the server answers; below it, the reads above N wait and, past the
-  FTP timeout, come back as timed out.
+  opened since. Too little room does not make a call wait: the server refuses
+  the next logon, and when it answers that with `530` the logon breaker (D9)
+  pauses every read for its cooldown (`MCP_FTP_LOGON_COOLDOWN_S`) or until
+  an operator resets it. Against the agent: each agent replica has at most
+  `TOOL_RESEARCH_ZOS_IN_FLIGHT` further reads and one first read for each
+  request in flight (`REQUEST_MAX_CONCURRENT`), so with N at or above that
+  sum over the agent replicas no read waits for a slot while the server
+  answers; below it, the reads above N wait and, past the FTP timeout, come
+  back unavailable (the wait, above).
 - **In the log** (stderr, counts only): `mcp bridge: ftp session wait limit=N
   open=N waiting=K` when a call starts to wait, `mcp bridge: ftp session wait
   timed out limit=N open=N waiting=K` when one runs out of time, and `mcp
