@@ -1269,6 +1269,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "holds open, not what a stalled FTP server still counts as logged on after the bridge closed its side "
         "(docs/deploy.md#zos-session-cap).",
         _EX_MAP, helm_path="zosRead.ftp.maxSessions", min_value=0, max_value=32,
+        lifecycle="capacity",
     ),
     OperatorKey(
         "ZOS_BRIDGE_CPU_REQUEST", _SEC_ZOS, "str", "50m",
