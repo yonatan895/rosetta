@@ -514,6 +514,23 @@ TUNABLES: tuple[Tunable, ...] = (
             "Output tokens of each tool-research planning call.",
             minimum=32, maximum=32768,
             lifecycle="capacity"),
+    Tunable("TOOL_RESEARCH_PLAN_EFFORT", "enum", "lowest", _AGENT, "measured",
+            "Reasoning effort of every tool-research planning call (the first attempt and its length "
+            "retry), at which its prompt-fit count and retry cap are taken too: lowest is the lowest "
+            "effort LLM_REASONING_EFFORTS lists, as before; another must be listed there, and is refused "
+            "with LLM_EFFORT_TRANSPORT=none, which sends no effort. The answer call, research mode's "
+            "planning, answer selection and every other auxiliary call keep their efforts. A higher "
+            "effort spends more of each call's TOOL_RESEARCH_PLAN_MAX_TOKENS on reasoning and more of "
+            "the turn's TOOL_RESEARCH_STAGE_BUDGET_S, which every planning call of a turn shares: raise "
+            "those two with it. A changed value needs a new tool-qualification run (ADR-0017 D8). "
+            "No existing key does this: LLM_REASONING_EFFORTS also moves the quick answer depth and "
+            "every other auxiliary call.",
+            choices=("lowest", "low", "medium", "high", "xhigh"),
+            lifecycle="rollout",
+            exit_evidence="a paired tool-qualification run (planning at lowest against the set effort, same "
+                          "scenarios) and the maintainer's choice of the value that stays; the value then "
+                          "becomes fixed or follows another key",
+            review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_EARLIER_READS_ENABLED", "bool", False, _AGENT, "measured",
             "Each planning call of a follow-up tool-research turn also lists the reads that earlier "
             "answers of the chat state in their ledgers: names and outcomes only, never read text. "

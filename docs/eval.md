@@ -1677,7 +1677,7 @@ with the mode off: the module switches the mode on for its own process only.
   `--tools` and an entry secret made for the run; a listed GitLab tool gets the fixture gateway's
   address and a secret made for the run. The site's other
   tool-research Settings (stage budget, answer reserve, lowered ceilings, the planning reply
-  cap, the mode deadline, `TOOL_RESEARCH_SPLUNK_PACED_CHECK`) are kept: the run sets no paced
+  cap and effort, the mode deadline, `TOOL_RESEARCH_SPLUNK_PACED_CHECK`) are kept: the run sets no paced
   check or deadline, so `splunk_search` qualifies only where the pod's own Settings carry the
   paced check and an operation deadline above 300 s (ADR-0017 D6); else it is refused (exit 2). The model client is the lifespan's own, so
   the site's model, effort and transport answer. Each row is one streamed `/v1/chat` turn as
@@ -1798,7 +1798,7 @@ with the mode off: the module switches the mode on for its own process only.
 - **Receipt** (stdout): the [probe receipt](../src/rosetta/probe_receipt.py) form.
   `tools.run`: `thresholds` (`proposed` until the maintainer approves them), `purpose`
   (`qualification`, or `calibration` with `--calibration`), release (`IMAGE_SHA`), digests of the model id, of the Settings away from default
-  and of the scenario set, the tools (continued in `tools_2` when the names are longer than one receipt value), repeats, turns, planning plus answer calls (token-count
+  and of the scenario set, `plan_effort` (the effort every planning call was sent at, `TOOL_RESEARCH_PLAN_EFFORT` resolved; `not_sent` with `LLM_EFFORT_TRANSPORT=none`; a changed key needs a new run), the tools (continued in `tools_2` when the names are longer than one receipt value), repeats, turns, planning plus answer calls (token-count
   requests are not counted), seconds, then `served_model`: the digest of the model name the
   upstream reported in its planning replies, made as `model` is from the configured name (so
   equal to it when the upstream names the configured model, and different for two models behind

@@ -35,6 +35,7 @@ try:
         reasoning_overrides,
         request_overrides,
         require_no_retired_keys,
+        require_plan_effort_sent,
         require_research_mode_starts,
         require_zos_bridge_agent_bounds,
         route_timeout,
@@ -68,6 +69,7 @@ except ModuleNotFoundError:
         reasoning_overrides,
         request_overrides,
         require_no_retired_keys,
+        require_plan_effort_sent,
         require_research_mode_starts,
         require_zos_bridge_agent_bounds,
         route_timeout,
@@ -362,6 +364,11 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     # request deadline, stops here too. After the tunables, whose own refusal comes first.
     try:
         require_research_mode_starts(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+    # The planning effort a pod would refuse to start with (listed, and sent), after the tunables.
+    try:
+        require_plan_effort_sent(os.environ)
     except ValueError as exc:
         die(str(exc))
 

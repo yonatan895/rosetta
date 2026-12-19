@@ -2193,6 +2193,10 @@ def identity(agent: Agent, pod_env: Mapping[str, str], repeats: int) -> dict[str
         "release": release if release and SAFE_VALUE_RE.fullmatch(release) else "unknown",
         "model": _digest(settings.llm_model_reasoning or ""),
         "settings": _digest(settings.away_from_default()),
+        # The effort every planning call of the run was sent at (TOOL_RESEARCH_PLAN_EFFORT; D8
+        # qualifies the model at an effort); not_sent where the transport sends none.
+        "plan_effort": (settings.tool_research_plan_effort_resolved() or "not_sent")
+        if settings.llm_effort_transport != "none" else "not_sent",
         "scenarios": scenarios_digest(),
         **_tool_fields(agent.catalogue),
         "repeats": repeats,

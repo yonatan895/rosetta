@@ -921,6 +921,46 @@ def test_the_receipt_names_the_model_that_answered_beside_the_configured_one():
     assert both["served_names"] == 2 and both["served_model"] not in (first["served_model"], second["served_model"])
 
 
+class Efforts(Scripted):
+    """The effort each planning call and each answer call was sent with."""
+
+    def __init__(self, plays) -> None:
+        super().__init__(plays)
+        self.planning: list[str | None] = []
+        self.other: list[str | None] = []   # every other non-streamed call (answer selection)
+        self.answering: list[str | None] = []
+
+    async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+        from rosetta.agent.answer_tools import is_planning_prompt
+
+        (self.planning if is_planning_prompt(messages[0].content) else self.other).append(reasoning_effort)
+        return await super().chat(messages, reasoning_effort, temperature, max_tokens)
+
+    async def chat_stream(self, messages, reasoning_effort=None, temperature=None, **kwargs):
+        self.answering.append(reasoning_effort)
+        if len(self.answering) == 1:   # the first answer is cut before any text: asked once more
+            yield {"type": "done", "finish_reason": "length", "ttft_ms": 1,
+                   "usage": TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)}
+            return
+        async for event in super().chat_stream(messages, reasoning_effort, temperature, **kwargs):
+            yield event
+
+
+@pytest.mark.parametrize(("pod", "effort"), [({}, "low"), ({"TOOL_RESEARCH_PLAN_EFFORT": "xhigh"}, "xhigh")],
+                         ids=["unset", "set"])
+def test_the_run_plans_at_the_pods_planning_effort_and_its_receipt_states_it(pod, effort):
+    """ADR-0017 D8 qualifies the model at an effort: the run's turns plan at the pod's
+    TOOL_RESEARCH_PLAN_EFFORT, the answer keeps its own effort, and the receipt says which."""
+    model, out = Efforts(PLANNED), io.StringIO()
+    code = tq.main(["--rows", "read_needed", "--repeats", "1"], environ={**ENV, **pod, "LLM_LENGTH_RETRY_ENABLED": "true"},
+                   llm=model, tokenizer=_FALLBACK, out=out)
+    assert code == 0
+    assert model.planning and set(model.planning) == {effort}
+    # The answer keeps the standard effort, and its length retry the lowest, whatever the key.
+    assert (model.answering, model.other) == (["medium", "low"], [])
+    assert json.loads(out.getvalue().splitlines()[0])["plan_effort"] == effort
+
+
 # --- the member-listing rows: an agent that lists member_list beside the read -------------------
 
 LIST = ("dataset_read", "manuals_search", "member_list")
