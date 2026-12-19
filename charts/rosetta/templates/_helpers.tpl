@@ -15,8 +15,13 @@ Shared helpers; no general-purpose PodSpec framework. Protected defaults
 {{- define "rosetta.tunablesEnv" -}}
 {{- range $name, $value := (dig .pod (dict) (.ctx.Values.tunables | default (dict))) }}
 - name: {{ $name }}
-  value: {{ if and (kindIs "float64" $value) (eq (floor $value) $value) }}{{ int64 $value | toString | quote }}{{ else }}{{ $value | toString | quote }}{{ end }}
+  value: {{ include "rosetta.tunableValue" $value }}
 {{- end }}
+{{- end -}}
+
+{{- /* A tunable's value as env text (a whole float64 without its ".0"). */ -}}
+{{- define "rosetta.tunableValue" -}}
+{{- if and (kindIs "float64" .) (eq (floor .) .) }}{{ int64 . | toString | quote }}{{ else }}{{ . | toString | quote }}{{ end -}}
 {{- end -}}
 
 {{- define "rosetta.qdrantUrl" -}}

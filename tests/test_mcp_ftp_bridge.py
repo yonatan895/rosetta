@@ -31,7 +31,7 @@ from hypothesis import strategies as st
 
 from rosetta.agent import live_state
 from rosetta.mcp import __main__ as mcp_main
-from rosetta.mcp import bridge, name_forms, server, site_probe
+from rosetta.mcp import bridge, ftp_backend, name_forms, server, site_probe
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.probe_receipt import Receipt, ReceiptError
 from tests import helpers_redaction_props as props
@@ -1901,8 +1901,13 @@ def _generate_tls_fixtures(tmp_path: Path) -> dict[str, Path]:
 class _MiniFTPSServer:
     def __init__(self, *, certfile: Path | None = None, keyfile: Path | None = None, reject_auth: bool = False,
                  replies: dict[str, bytes] | None = None, pass_replies: list[bytes] | None = None,
-                 banner: bytes = b"220 mini-ftps ready\r\n") -> None:
+                 banner: bytes = b"220 mini-ftps ready\r\n", trickle: str | None = None,
+                 pass_delay_s: float = 0.0) -> None:
         self._banner = banner
+        self._pass_delay_s = pass_delay_s  # before each PASS reply
+        # A command whose reply does not end: one byte every 50 ms for 3 s or until the client goes away.
+        self._trickle = trickle
+        self.ended_at: list[float] = []  # monotonic time each connection was seen to end
         self._certfile = certfile
         self._keyfile = keyfile
         self._reject_auth = reject_auth
@@ -1957,6 +1962,12 @@ class _MiniFTPSServer:
                     continue
                 self.received_commands.append(line)
                 upper = line.upper()
+                if upper == self._trickle:
+                    conn.sendall(b"200-")
+                    for _ in range(60):
+                        time.sleep(0.05)
+                        conn.sendall(b"x")
+                    return
                 if upper in self._replies:
                     conn.sendall(self._replies[upper])
                 elif upper == "AUTH TLS":
@@ -1970,6 +1981,7 @@ class _MiniFTPSServer:
                 elif upper.startswith("USER "):
                     conn.sendall(b"331 Password required\r\n")
                 elif upper.startswith("PASS "):
+                    time.sleep(self._pass_delay_s)
                     conn.sendall(self._pass_replies.pop(0) if self._pass_replies else b"230 Logged in\r\n")
                 elif upper == "PBSZ 0":
                     conn.sendall(b"200 PBSZ 0 ok\r\n")
@@ -1983,6 +1995,7 @@ class _MiniFTPSServer:
         except (OSError, ssl.SSLError):
             return
         finally:
+            self.ended_at.append(time.monotonic())
             with contextlib.suppress(OSError):
                 conn.close()
 
@@ -2369,9 +2382,11 @@ def test_the_session_cap_never_has_more_sessions_open_than_its_limit() -> None:
     assert all("CAP-OK" in text for text in texts)
 
 
-def test_a_session_slot_comes_back_only_after_quit_ended_and_the_socket_closed() -> None:
-    # A QUIT that waits and then times out: ftplib leaves that socket open, so the bridge closes it.
-    cfg = _config(max_sessions=1)
+@pytest.mark.parametrize("limit", [1, 0], ids=["under the cap", "cap unset"])
+def test_a_session_slot_comes_back_only_after_quit_ended_and_the_socket_closed(limit: int) -> None:
+    # A QUIT that waits and then times out: ftplib leaves that socket open, so the session's
+    # close() closes it, with or without the cap; under the cap the slot comes back only then.
+    cfg = _config(max_sessions=limit)
     cap = bridge.session_cap(cfg)
     sessions = _Sessions()
     in_quit = threading.Event()
@@ -2384,6 +2399,11 @@ def test_a_session_slot_comes_back_only_after_quit_ended_and_the_socket_closed()
             raise TimeoutError("timed out")
 
     sessions.quit = quit_
+    if cap is None:
+        reply = server.handle_request(_READ_CALL, cfg, sessions)
+        assert "CAP-OK" in reply["result"]["content"][0]["text"]
+        assert (sessions.made, sessions.open) == (1, 0)
+        return
     first_call = cap.arrive()
     held_at_close: list[bool] = []
     sessions.on_close = lambda: held_at_close.append(first_call._held)
@@ -2524,6 +2544,73 @@ def test_a_call_whose_caller_left_while_it_waited_for_the_logon_slot_opens_no_se
     assert left == "timeout: FTP operation timed out" and sessions.made == 0
     assert len(waits) == 1 and cfg.timeout_s - 6.0 < waits[0] <= cfg.timeout_s - 5.0
     assert "CAP-OK" in _capped_read(cfg, cap, sessions)
+
+
+# ------------------------------------------- Total deadline per call (MCP_FTP_CALL_TIMEOUT_S)
+
+
+def test_a_call_whose_server_keeps_trickling_ends_at_its_deadline_with_the_socket_closed() -> None:
+    # Each byte restarts the 2 s socket wait, never the call's own 0.6 s total.
+    with _MiniFTPSServer(trickle="SITE NOTRAILINGBLANKS") as srv:
+        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=2.0, call_timeout_s=0.6,
+                      spool_stream_max_s=0.1)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            started = time.monotonic()
+            reply = pool.submit(server.handle_request, _READ_CALL, cfg, ftp_backend.connect_backend)
+            text = reply.result(timeout=5.0)["result"]["content"][0]["text"]
+            ended = time.monotonic() - started
+        for _ in range(100):
+            if srv.ended_at:
+                break
+            time.sleep(0.01)
+    assert text == "timeout: FTP operation timed out"
+    assert 0.6 <= ended < 1.5 and srv.connections == 1
+    assert srv.ended_at and srv.ended_at[0] - started < 1.6
+    assert "SITE NOTRAILINGBLANKS" in srv.received_commands
+
+
+def test_a_logon_refused_after_the_deadline_is_still_read_and_trips_the_breaker() -> None:
+    # The refusal comes 1.0 s after PASS, past the call's 0.6 s total but inside one 2 s step:
+    # the reply to a PASS already sent is still read (to 0.6 + 2 s at most), so the breaker
+    # counts it (ADR-0012 D9) and the next call sends no credentials.
+    with _MiniFTPSServer(pass_replies=[b"530 PASS command failed\r\n"], pass_delay_s=1.0) as srv:
+        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=2.0, call_timeout_s=0.6,
+                      spool_stream_max_s=0.1)
+        breaker = LogonBreaker(threshold=1, cooldown_s=60.0)
+        texts = [server.handle_request(_READ_CALL, cfg, ftp_backend.connect_backend, breaker=breaker)
+                 ["result"]["content"][0]["text"] for _ in range(2)]
+        sent = list(srv.received_commands)
+    assert texts == ["timeout: FTP operation timed out", "logon_failed: FTP logon paused by failure breaker"]
+    assert sum(c.startswith("PASS ") for c in sent) == 1 and srv.connections == 1
+
+
+@pytest.mark.anyio
+async def test_a_calls_deadline_counts_its_wait_for_a_session_slot() -> None:
+    # Arrival to answer is at most the call's total: a call that waited 0.5 s for its slot has
+    # 0.5 s left, so its 0.8 s read answers timeout; its slot and session come back after it.
+    cfg = _config(max_sessions=1, call_timeout_s=1.0, spool_stream_max_s=0.1)
+    sessions = _Sessions()
+    reading = threading.Event()
+    release = threading.Event()
+    reads = iter([lambda: (reading.set(), release.wait(timeout=5.0))])
+    sessions.read = lambda: next(reads, lambda: time.sleep(0.8))()
+    app = server.create_app(cfg, sessions, auth_token="tok")
+    headers = {"Authorization": "Bearer tok"}
+    async with (
+        app.router.lifespan_context(app),
+        httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://bridge") as client,
+    ):
+        holder = asyncio.create_task(client.post("/mcp", headers=headers, json=_READ_CALL))
+        while not reading.is_set():
+            await asyncio.sleep(0.01)
+        waiter = asyncio.create_task(client.post("/mcp", headers=headers, json=_READ_CALL))
+        await asyncio.sleep(0.5)
+        release.set()
+        assert "CAP-OK" in (await holder).json()["result"]["content"][0]["text"]
+        assert (await waiter).json()["result"]["content"][0]["text"] == "timeout: FTP operation timed out"
+        after = await client.post("/mcp", headers=headers, json=_READ_CALL)
+        assert "CAP-OK" in after.json()["result"]["content"][0]["text"]
+    assert (sessions.most, sessions.made, sessions.open) == (1, 3, 0)
 
 
 # ------------------------------------------- D4 Point 2: bearer caller auth
@@ -4453,6 +4540,36 @@ def test_auto_learns_the_first_member_form_the_server_reads_and_then_sends_only_
                    "mcp bridge: name forms member=member_after_quote commands=1",
                    "mcp bridge: name forms member=member_after_quote commands=1",
                    "mcp bridge: name forms dataset=default commands=1"]
+
+
+def test_auto_learns_the_form_the_server_accepted_when_the_read_is_then_cut() -> None:
+    # The default form gets a 501; the second form's RETR opens its transfer and the read is then
+    # cut (the call's deadline, here its socket wait): the accept named the target, so the next
+    # read sends only that form.
+    cfg = _config(dataset_allowlist=(), library_allowlist=(LIB,), member_form="auto")
+    cut = [True]
+
+    class CutAfterAccept(RefusingFTP):
+        def transfercmd(self, cmd: str, rest=None) -> _FakeDataConn:
+            conn = super().transfercmd(cmd, rest)
+            if cut[0]:
+                def recv(_n: int) -> bytes:
+                    raise TimeoutError("timed out")
+                conn.recv = recv  # type: ignore[method-assign]
+            return conn
+
+    def make() -> RefusingFTP:
+        fake = CutAfterAccept({MEMBER_WIRES[0][5:]: ftplib.error_perm("501 Invalid data set name")})
+        fake.files = {MEMBER_WIRES[1][5:]: b"//X\r\n"}
+        return fake
+
+    fakes: list[FakeFTP] = []
+    first = _auto_call(cfg, fakes, make, "dataset_read", {"dataset": "user.jcl(jobcard)"})
+    assert first["content"][0]["text"] == "timeout: FTP operation timed out"
+    assert _named(fakes[-1]) == MEMBER_WIRES[:2]
+    cut[0] = False
+    assert _auto_call(cfg, fakes, make, "dataset_read", {"dataset": "user.jcl(jobcard)"})["isError"] is False
+    assert _named(fakes[-1]) == [MEMBER_WIRES[1]]
 
 
 def test_auto_tries_each_known_form_once_and_learns_nothing_when_all_are_refused() -> None:

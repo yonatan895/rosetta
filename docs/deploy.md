@@ -3677,13 +3677,11 @@ until its request ends: they wait, are not made when their stage's time runs out
   of one read go on. The agent then logs
   `tool research zos read outlived its step and keeps its slot of further reads until it ends (N of K kept so)`.
   Two things stay outside the key. The reads that take no slot (a step's first read, also one
-  a turn left behind) are not counted, as with the first key at 1. And a bridge call that
-  outlasts the agent's timeout keeps its session after the slot is back: each FTP wait of the
-  bridge is `MCP_FTP_TIMEOUT_S` (default 15 s), so at the defaults an FTP server that stops
-  answering is this case (the session lasts the bridge's data wait and its `QUIT` wait, the
-  agent's request only the first), and the sessions of further reads can then pass the key
-  (about twice the key, briefly three times in one run: a session outlives its request on a
-  stalled server), so leave headroom under the FTP server's limit. Splunk, GitLab and manuals
+  a turn left behind) are not counted, as with the first key at 1. And a bridge call ends at its
+  own total deadline, the agent's timeout counted from the call's arrival at the bridge
+  ([call deadline](#zos-call-deadline)), so its session outlives the agent's request only by the
+  request's transit and the close; leave headroom under the FTP server's limit for that moment
+  and for a server slow to end sessions closed on it. Splunk, GitLab and manuals
   reads give their slot back when the turn stops waiting: the agent cancels those requests
   itself and the gateways count the calls in flight themselves. The keys are read at start
   and used only with the first key above 1. What the defaults rest on: a z/OS read is one FTP
@@ -4740,28 +4738,36 @@ the bridge keeps no limit and no request, answer or log line changes.
   15 s) the agent's own client gives up at the same instant, before it reads
   that answer, and records `upstream_error`: the turn states that the z/OS
   bridge call failed, not that it timed out, the same `unavailable` outcome
-  as a call the agent abandons at its timeout without the cap. With
+  as a call the agent abandons at its timeout without the cap; so does a call
+  the bridge's [call deadline](#zos-call-deadline) ends. With
   `ZOWE_MCP_TIMEOUT_S` above the FTP timeout the agent reads the bridge's
-  `timeout` ("the z/OS bridge timed out"). Once a call has its session, its
-  FTP time is what it was: each step (connect, each reply, each data read,
-  `QUIT`) waits up to the FTP timeout, and only the spool stream has totals
-  (`MCP_FTP_SPOOL_STREAM_MAX_S`, `MCP_FTP_SPOOL_STREAM_MAX_BYTES`), which
-  also bound how long one spool read keeps its slot. A server that stops
-  answering in a transfer keeps a slot for up to two FTP timeouts after its
-  last byte (the data wait, then the `QUIT` wait). N such sessions make every
-  other call answer `timeout` until they end: with a cap, a stalled server
-  costs waiting calls instead of sessions.
+  `timeout` ("the z/OS bridge timed out"). Once a call has its session, each
+  step (connect, each reply, each data read, `QUIT`) waits up to the FTP
+  timeout, and the whole call ends at its call deadline; the spool stream has
+  shorter totals of its own (`MCP_FTP_SPOOL_STREAM_MAX_S`,
+  `MCP_FTP_SPOOL_STREAM_MAX_BYTES`). A server that stops answering in a
+  transfer keeps a slot for up to two FTP timeouts after its last byte (the
+  data wait, then the `QUIT` wait) or until the call deadline, whichever
+  comes first; one that keeps sending a byte now and then keeps it until the
+  call deadline (in its logon's `PASS` reply, until one FTP timeout after the
+  deadline), no longer. N such sessions make every other call answer
+  `timeout` until they end: with a cap, a stalled server costs waiting calls
+  instead of sessions.
 - **A caller that left.** The agent gives up at its own timeout
   (`ZOWE_MCP_TIMEOUT_S`, 15 s) and closes its request. Under the cap the
   bridge sees that: a waiting call whose caller is gone is woken, leaves the
   line and opens no session, and the check is repeated right before the
-  connection is opened. A call already in its session finishes it.
+  connection is opened. A call already in its session finishes it, by its
+  call deadline at the latest.
 - **Threads.** A waiting call holds one of the bridge's worker threads (32 at
   most, fewer where the process sees fewer than 28 CPUs). When all are held,
   further calls queue for a thread under the same deadline. `/healthz` uses no
   worker thread and answers as before; a call's `mcp tools/call` line is
   written when it gets its thread, before it waits for a slot.
-- **What it bounds.** The cap bounds the connections the BRIDGE holds open, not
+- **What it bounds.** The cap bounds the connections the BRIDGE holds open (for
+  at most each call's deadline; a call cut while the reply to its logon's `PASS`
+  is awaited holds its session and its slot up to one FTP timeout longer, the
+  one cost of counting a refused logon that arrives late), not
   what a stalled FTP server still counts as logged on after the bridge closed
   its side. A healthy server may also count a closed session for a moment
   after the bridge opened the next one. The bound is per bridge process. The
@@ -4789,6 +4795,42 @@ the bridge keeps no limit and no request, answer or log line changes.
   timed out limit=N open=N waiting=K` when one runs out of time, and `mcp
   bridge: ftp session not opened, caller left limit=N open=N waiting=K`. The
   bridge has no metrics endpoint; these lines are the record.
+
+<a id="zos-call-deadline"></a>
+**Call deadline (no key of its own).** Each tool call that passes the bridge's
+policy check runs under one total deadline: the agent's z/OS read timeout
+`ZOWE_MCP_TIMEOUT_S` (15 to 120 s, default 15), counted from the moment the call
+reaches the bridge, before it queues for a worker thread or a session slot. The
+chart renders that tunable into the bridge as `MCP_FTP_CALL_TIMEOUT_S` (always,
+with reads on: the agent's default 15 s when the tunable is unset), so the agent's
+wait and the bridge's deadline cannot differ. A bridge started without the value
+(by hand, the probes) applies no total deadline: it cannot know how long its
+caller waits, and a deadline shorter than that wait would cut calls the caller
+still waits for. Each FTP step still waits up to `MCP_FTP_TIMEOUT_S`; a
+server that keeps sending a byte now and then restarts those waits, never the
+deadline. When it passes, the bridge shuts down the call's control connection and
+the data connection of its transfer (a read blocked on either ends at once),
+closes the session, gives its slot back under the cap and answers `timeout`
+("FTP operation timed out"), whatever the cut reads returned. The agent has
+stopped waiting by then (its wait started before the request reached the
+bridge), so it misses no answer it could still have read; at equal timeouts it
+mostly records `upstream_error`, as above, and sometimes the bridge's `timeout`
+(the two end at the same instant; the same `unavailable` outcome). The cut does
+end work whose result only the bridge keeps, and two such results are kept. A
+read's [name form](#zos-name-forms) under `auto` is learned when the server
+accepts its `RETR`, before any cut. The reply to a `PASS` already sent is still
+read past the deadline, up to the deadline plus one `MCP_FTP_TIMEOUT_S` in all,
+so a refused logon is counted by the logon breaker (D9) and later calls send no
+credentials; the cut is obeyed at the next command or at that bound, and a cut
+logon that got no reply is not counted as a failure. A listing under `auto` still
+learns only from a listing it read (see name forms). A connection attempt under way at the deadline is
+not cut: it ends within its own wait and logs on to nothing. A stdio bridge
+started with the value runs each call under it from when it reads the call;
+`--probe` and `--site-probe` have none. After every call, whatever ended it, the bridge closes
+the FTP control connection itself once `QUIT` was tried, answered or not. A bridge
+given a value at or below its spool stream total (`MCP_FTP_SPOOL_STREAM_MAX_S`,
+8 s) refuses to start with `call_timeout_s must be above spool_stream_max_s`
+(only a value set by hand can be that low: the chart renders 15 s or more).
 
 <a id="zos-source-address"></a>
 **The source address the z/OS side sees: two topologies.** The site's security
@@ -5020,7 +5062,16 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    as with a fixed form and today's answer: a refused `TYPE`, `PASV`, `EPSV`
    or `SITE`, a final reply after the data, a 53x reply, a timeout, a transient
    reply, a socket or TLS failure. The first success that names the target fixes the form, and
-   from then on every command is one command and a refusal is final. When every
+   from then on every command is one command and a refusal is final. For a read
+   that success is the server's accept of its `RETR` (the transfer opened): the
+   form is fixed then, whatever the transfer does next (cut by the
+   [call deadline](#zos-call-deadline), failed, or stopped at the byte ceiling, as
+   a read stopped at its ceiling always learned without the server's final
+   reply). An entry or member `LIST` fixes it only from a listing it has read
+   that names the target, so a listing slower than the agent's wait ends in
+   `timeout` under either form and, under `auto`, sends its name in each known
+   form on every try until one listing has been read; pinning the form removes
+   that. When every
    known form is refused, the answer is `not_found` if any form was refused as
    not found (550), else the default form's answer, and nothing is learned. What it
    costs: until a form has succeeded, each read of a missing or refused name

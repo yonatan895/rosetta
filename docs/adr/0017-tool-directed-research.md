@@ -1618,15 +1618,16 @@ It changes these and no other, and only with the key above 1:
   accepted cost: one read that hangs holds back the pod's further z/OS reads
   until its request has ended. Outside the key remain the reads that take no
   slot, also one a turn left behind, as at 1, and a bridge call that outlasts
-  the agent's timeout, whose session the agent cannot see. At the defaults
-  (the agent's timeout and the bridge's FTP timeout both 15 s) an FTP server
-  that stops answering is that case: the session lasts the bridge's data wait
-  and its `QUIT` wait, the agent's request the first. Bounding it is the
-  bridge's session cap: with `ZOS_FTP_MAX_SESSIONS` set (off by default;
+  the agent's timeout, whose session the agent cannot see. The bridge ends
+  every call at its own total deadline, the agent's timeout counted from the
+  call's arrival at the bridge ([deploy](../deploy.md#zos-call-deadline)), so
+  such a session outlives the agent's request only by the request's transit
+  and the close. Bounding the sessions themselves is the bridge's session
+  cap: with `ZOS_FTP_MAX_SESSIONS` set (off by default;
   [deploy](../deploy.md#zos-session-cap)) the bridge holds at most that many
   FTP sessions open whatever the agent's requests do, and a call that finds
   none free within the FTP timeout is answered `timeout`; unset, the bridge
-  holds no limit, and it has no call deadline either way. Splunk, GitLab
+  holds no limit. Splunk, GitLab
   and manuals reads are requests the agent cancels itself, counted in flight
   by their own services: their slots come back with the wait.
 - **F5. Order.** Whatever order the reads end in, observations, searches, the

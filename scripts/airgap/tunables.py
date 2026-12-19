@@ -465,10 +465,12 @@ TUNABLES: tuple[Tunable, ...] = (
             "Further manuals searches of tool-research steps (those after a step's first read) "
             "in flight at once, for all turns of one agent pod. Used above one read per step.",
             minimum=1, maximum=8),
-    # The z/OS bridge keeps its own 15 s copy of this timeout and holds its spool stream time
-    # below it, so the key may only raise it.
+    # The z/OS bridge keeps its own 15 s copy of this timeout and holds its spool stream time below
+    # it, so the key may only raise it; the chart renders the key (or 15) into the bridge as its
+    # call deadline.
     Tunable("ZOWE_MCP_TIMEOUT_S", "float", 15.0, _AGENT, "operational",
-            "Seconds the agent waits for one z/OS read; the key can only raise the default.",
+            "Seconds the agent waits for one z/OS read, also each z/OS bridge call's total deadline; "
+            "the key can only raise the default.",
             minimum=15, maximum=120),
     Tunable("HTTP_CONNECT_RETRIES", "int", 2, ("agent", "ingest"), "operational",
             "Connect-only retries of an outbound model call (the request was never sent).",

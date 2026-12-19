@@ -15,6 +15,7 @@ import re
 import socket
 import ssl
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -48,6 +49,7 @@ from rosetta.mcp.bridge import (
     _OpenKey,
     _spool_budget,
     _SpoolCapture,
+    current_call_deadline,
 )
 from rosetta.mcp.directory import (
     DESCRIBE_MAX_LINES,
@@ -55,7 +57,7 @@ from rosetta.mcp.directory import (
     parse_dataset_entry,
     parse_member_listing,
 )
-from rosetta.mcp.name_forms import FormRefused, NameForms, NameFormUse
+from rosetta.mcp.name_forms import FormRefused, NameForms, NameFormUse, transfer_opened
 
 # SITE pins before every text read (one operand per SITE): strip fixed-record trailing
 # blanks, pin CRLF record ends (the spool window cuts on them). Unverified on site: D8.
@@ -169,6 +171,8 @@ class NameCommand:
             result = original(*args, **kwargs)
             if name == "transfercmd":
                 self._opened = True
+                if self._last == self._command:
+                    transfer_opened()  # the server accepted the name (name_forms.py)
             return result
 
         return watched
@@ -378,10 +382,105 @@ def connect(
         return _open_session(config, factory, stages)
 
 
+def _shut(sock: object) -> None:
+    """Shut a socket down for both directions (never close: its own thread still owns it), which
+    wakes a read blocked on it; a socket already closed is left alone."""
+    if isinstance(sock, socket.socket):
+        with contextlib.suppress(OSError):
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+def _cut_at_deadline(ftp: Any, pass_reply_s: float) -> None:
+    """Tie `ftp` to the running call's deadline (`bridge.CallDeadline`), when there is one.
+    Every control reply read (`getline`, where the object has one) and every data connection
+    opened (`transfercmd`) asks the deadline before and after; when it passes, its timer shuts
+    down the control socket and the open data connection, so a read blocked on either (a server
+    that keeps sending a byte now and then) ends at once. ftplib reads a cut line as a reply, so
+    the read after the cut raises, and the call answers `timeout`. One exception: once a PASS
+    has gone out, its reply may still be read past the deadline, up to the deadline plus
+    `pass_reply_s` (one per-step wait) in all, so a refusal on its way is read and the logon
+    breaker counts it (ADR-0012 D9); the cut is obeyed at the next command, or at that bound.
+    Instance attributes only, as `NameCommand` watches the same methods (it saves and restores
+    whatever is there)."""
+    deadline = current_call_deadline()
+    if deadline is None:
+        return
+    data: list[object] = []
+    lock = threading.Lock()
+    # While a PASS reply is awaited: the monotonic time the cut waits for, and its timer.
+    grace: dict[str, Any] = {"until": None, "timer": None}
+
+    def shut_all() -> None:
+        _shut(getattr(ftp, "sock", None))
+        for conn in data:
+            _shut(conn)
+
+    def in_grace() -> bool:
+        until = grace["until"]
+        return until is not None and time.monotonic() < until
+
+    def stop() -> None:
+        with lock:
+            left = 0.0 if grace["until"] is None else grace["until"] - time.monotonic()
+            if left > 0:
+                later = threading.Timer(left, shut_all)
+                later.daemon = True
+                grace["timer"] = later
+                later.start()
+                return
+        shut_all()
+
+    instance = vars(ftp)
+    putline = getattr(ftp, "putline", None)
+    if putline is not None:
+
+        def bounded_putline(line: str) -> Any:
+            if line.startswith("PASS "):
+                with lock:
+                    grace["until"] = time.monotonic() + max(0.0, deadline.remaining()) + pass_reply_s
+            elif grace["until"] is not None:
+                with lock:
+                    grace["until"] = None
+                    later, grace["timer"] = grace["timer"], None
+                if later is not None:
+                    later.cancel()
+                if deadline.passed:
+                    shut_all()
+                    raise TimeoutError("the call's deadline passed")
+            return putline(line)
+
+        instance["putline"] = bounded_putline
+    getline = getattr(ftp, "getline", None)
+    if getline is not None:
+
+        def bounded_getline() -> Any:
+            if not in_grace():
+                deadline.refuse_if_passed()
+            line = getline()
+            if not in_grace():
+                deadline.refuse_if_passed()
+            return line
+
+        instance["getline"] = bounded_getline
+    transfercmd = ftp.transfercmd
+
+    def bounded_transfercmd(*args: Any, **kwargs: Any) -> Any:
+        deadline.refuse_if_passed()
+        conn = transfercmd(*args, **kwargs)
+        data[:] = [conn]
+        if deadline.passed:  # passed while it opened: its stop ran before the connection was here
+            _shut(conn)
+        return conn
+
+    instance["transfercmd"] = bounded_transfercmd
+    deadline.on_pass(stop)
+
+
 def _open_session(config: FTPConfig, factory: type[ftplib.FTP], progress: list[str]) -> Any:
     if config.transport_mode == "ftps":
         ctx = build_verified_tls_context(config.ca_file)
         ftp: Any = ftplib.FTP_TLS(context=ctx)
+        _cut_at_deadline(ftp, config.timeout_s)
         try:
             ftp.connect(config.host, config.port, timeout=config.timeout_s)
             progress.append("connected")
@@ -398,6 +497,7 @@ def _open_session(config: FTPConfig, factory: type[ftplib.FTP], progress: list[s
         if not config.plain_ftp_accepted:
             raise ValueError("plain FTP requires explicit owner acceptance")
         ftp = factory()
+        _cut_at_deadline(ftp, config.timeout_s)
         try:
             ftp.connect(config.host, config.port, timeout=config.timeout_s)
             progress.append("connected")
@@ -640,7 +740,7 @@ class FTPSession:
     clock: Callable[[], float] = field(default_factory=lambda: time.monotonic, repr=False)
     # The name forms this call sent (closed names and a count; logged under `auto` only).
     name_use: NameFormUse = field(default_factory=NameFormUse, repr=False)
-    _reported_name_forms: bool = field(default=False, init=False, repr=False)
+    _closed: bool = field(default=False, init=False, repr=False)
 
     def describe_dataset(self, name: str) -> DatasetAttributes:
         try:
@@ -806,14 +906,21 @@ class FTPSession:
             raise translate_ftp_error(exc) from exc
 
     def close(self) -> None:
-        """Best-effort FTP ``QUIT`` followed by ``auto`` name-form reporting (once)."""
+        """End the session once: ``QUIT`` with its bounded wait, then the connection closed
+        whatever the server answered (ftplib closes it only after an answered QUIT), then the
+        ``auto`` name-form report. A second call sends nothing."""
+        if self._closed:
+            return
+        self._closed = True
         try:
-            with contextlib.suppress(Exception):  # best-effort close only
-                self.ftp.quit()
+            try:
+                with contextlib.suppress(Exception):  # best-effort QUIT only
+                    self.ftp.quit()
+            finally:
+                with contextlib.suppress(Exception):
+                    self.ftp.close()
         finally:
-            if not self._reported_name_forms:
-                self._reported_name_forms = True
-                _report_name_forms(self.name_use)
+            _report_name_forms(self.name_use)
 
     # Low-level FTP helpers retained for site_probe.py and wire-level tests.
 
