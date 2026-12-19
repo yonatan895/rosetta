@@ -17,6 +17,7 @@ import socket
 import ssl
 import subprocess
 import threading
+import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -2299,9 +2300,9 @@ class _Sessions:
         self.lock = threading.Lock()
         self.open = self.most = self.made = 0
         self.connect_error: Exception | None = None
-        self.read = self.quit = lambda: None
+        self.read = self.quit = self.on_close = lambda: None
 
-    def __call__(self, _cfg: FTPConfig) -> FakeFTP:
+    def __call__(self, cfg: FTPConfig) -> bridge.FTPSession:
         outer = self
         if self.connect_error is not None:
             raise self.connect_error
@@ -2317,6 +2318,7 @@ class _Sessions:
                 return "221 bye"
 
             def close(self) -> None:
+                outer.on_close()
                 with outer.lock:
                     outer.open -= not self.closed
                     self.closed = True
@@ -2327,7 +2329,7 @@ class _Sessions:
             self.most = max(self.most, self.open)
         session = Session()
         session.files["'SYS1.PARMLIB'"] = b"CAP-OK\n"
-        return session
+        return bridge.FTPSession(session, cfg)  # what the production connect returns
 
     def park(self, n: int) -> None:
         """Each read waits for `n` reads at once: they meet only if `n` sessions are open together."""
@@ -2382,12 +2384,16 @@ def test_a_session_slot_comes_back_only_after_quit_ended_and_the_socket_closed()
             raise TimeoutError("timed out")
 
     sessions.quit = quit_
+    first_call = cap.arrive()
+    held_at_close: list[bool] = []
+    sessions.on_close = lambda: held_at_close.append(first_call._held)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(_capped_read, cfg, cap, sessions)
+        first = pool.submit(_capped_read, cfg, cap, sessions, first_call)
         assert in_quit.wait(timeout=5.0)
         second = _capped_read(cfg, cap, sessions)
         assert "CAP-OK" in first.result(timeout=5.0) and "CAP-OK" in second
     assert (sessions.most, sessions.made, sessions.open) == (1, 2, 0)
+    assert held_at_close[0]  # the first socket closed while its slot was still held
 
 
 @pytest.mark.parametrize("late", [False, True], ids=["the wait runs out", "queued past the deadline"])
@@ -2498,19 +2504,25 @@ async def test_a_waiting_call_whose_client_left_is_woken_and_opens_no_session(ca
 
 
 def test_a_call_whose_caller_left_while_it_waited_for_the_logon_slot_opens_no_session() -> None:
+    # The logon slot's wait is what is left of the call's deadline, not a whole FTP timeout.
+    shift = [0.0]
     cfg = _config(max_sessions=1)
-    cap = bridge.session_cap(cfg)
+    cap = bridge.session_cap(cfg, clock=lambda: time.monotonic() + shift[0])
     sessions = _Sessions()
     call = cap.arrive()
+    shift[0] += 5.0
+    waits: list[float] = []
 
     class LeavesDuringTheLogonWait:
         @contextlib.contextmanager
         def logon_slot(self, *, wait_s: float):
+            waits.append(wait_s)
             call.caller_left()
             yield
 
     left = _capped_read(cfg, cap, sessions, call, breaker=LeavesDuringTheLogonWait())
     assert left == "timeout: FTP operation timed out" and sessions.made == 0
+    assert len(waits) == 1 and cfg.timeout_s - 6.0 < waits[0] <= cfg.timeout_s - 5.0
     assert "CAP-OK" in _capped_read(cfg, cap, sessions)
 
 
