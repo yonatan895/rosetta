@@ -2596,15 +2596,10 @@ def test_validate_reports_the_gitlab_gateway_selection(tree):
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    # The Open WebUI, switch-value and IdP egress refusals are test_map_values.py's GitLab table.
+    # The selection's refusals are test_map_values.py's GitLab table; the link row is the guard (b)
+    # row further down. The auth mode is also the shell's own check.
     pytest.param({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer",
                  id="env2-GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
-    pytest.param({"GITLAB_GATEWAY_SECRET": ""}, "required inputs are missing: GITLAB_GATEWAY_SECRET.",
-                 id="env3-required inputs are missing: GITLAB_GATEWAY_SECRET."),
-    pytest.param({"GATEWAY_API_KEY_SECRET": ""}, "required inputs are missing: GATEWAY_API_KEY_SECRET.",
-                 id="env4-required inputs are missing: GATEWAY_API_KEY_SECRET."),
-    pytest.param({"GITLAB_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "GITLAB_GATEWAY_CA_FILE is unreadable",
-                 id="env6-GITLAB_GATEWAY_CA_FILE is unreadable"),
 ])
 def test_validate_refuses_an_invalid_gitlab_gateway_selection(tree, env, message):
     r = _gitlab_validate(tree, **env)
@@ -2627,30 +2622,9 @@ _GITLAB_NO_GROUP = {"TEAM_TOOLS_GROUP_ID": "", "GITLAB_GATEWAY_APPROVED_ROLES": 
 
 
 @pytest.mark.parametrize("env", [
-    {},
-    _GITLAB_WIDER_SIGN_IN,
-    {"GITLAB_GATEWAY_APPROVED_ROLES": "staff"},
-    {"GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins,zq-site-admins"},
-], ids=["nothing-approved", "wider-sign-in", "admin-role-not-approved", "extra-admin-role"])
-def test_validate_refuses_gitlab_bearer_mode_without_approved_roles_or_the_team_group(tree, env):
-    """ADR-0014 D4 guard (b): in bearer mode people outside the team must not reach the tools."""
-    r = _gitlab_validate(tree, **{**_GITLAB_NO_GROUP, **env})
-    assert r.returncode != 0
-    assert _GITLAB_GUARD_B in r.stderr
-    for role in ("staff", "docs-admins", "zq-"):
-        assert role not in r.stderr
-
-
-@pytest.mark.parametrize("env", [
-    {**_GITLAB_WIDER_SIGN_IN, "GITLAB_GATEWAY_APPROVED_ROLES": ""},
+    # One row links the script to the mapper's guard (b) table (test_map_values.py).
     {"GITLAB_GATEWAY_APPROVED_ROLES": ""},
-    {**_GITLAB_WIDER_SIGN_IN, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-all-employees"},
-    {**_GITLAB_TEAM_ADMINS, "GITLAB_GATEWAY_APPROVED_ROLES": "ZQ-TEAM-LEADS"},
-    {**_GITLAB_TEAM_ADMINS, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team"},
-    {**_GITLAB_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
-     "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
-], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved",
-        "sign-in-role-approved-admin-role-not", "case", "prefix", "second-admin-role-not-approved"])
+], ids=["stock-roles-nothing-approved"])
 def test_validate_refuses_gitlab_bearer_mode_with_the_team_group_while_an_admin_role_is_not_approved(tree, env):
     """With the team group set, an Open WebUI admin still reaches the tools without a grant: the
     refusal comes in the first step, before any tool or cluster check, and shows no role or group."""

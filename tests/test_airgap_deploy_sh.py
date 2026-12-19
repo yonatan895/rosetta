@@ -4058,11 +4058,11 @@ def test_invalid_gitlab_bearer_secret_refuses_before_mutation_without_showing_it
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    ({"OPENWEBUI_ENABLED": "false"}, "GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
+    # The selection's refusals are the mapper's table (test_map_values.py); the link row is the guard (b)
+    # row further down. These are the auth mode, switch value and Secret name the shell checks first.
     ({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
     ({"GITLAB_GATEWAY_ENABLED": "maybe"}, "GITLAB_GATEWAY_ENABLED must be true/false"),
     ({"GITLAB_GATEWAY_SECRET": "GitLab_GW"}, "GITLAB_GATEWAY_SECRET must be a DNS-subdomain name"),
-    ({"GITLAB_GATEWAY_EGRESS_CIDRS": ""}, "required inputs are missing: GITLAB_GATEWAY_EGRESS_CIDRS."),
 ])
 def test_invalid_gitlab_gateway_selection_fails_before_any_mutation(tree, env, message):
     r = _gitlab_deploy(tree, **env)
@@ -4078,35 +4078,12 @@ _GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: every rol
 _GITLAB_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
 # People outside the team sign in for Docs, and the one admin role is a team role.
 _GITLAB_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads"}
-# No team group and no approved list (the fixture sets both).
-_GITLAB_NO_GROUP = {"TEAM_TOOLS_GROUP_ID": "", "GITLAB_GATEWAY_APPROVED_ROLES": ""}
 
 
 @pytest.mark.parametrize("env", [
-    {},
-    _GITLAB_WIDER_SIGN_IN,
-    {"GITLAB_GATEWAY_APPROVED_ROLES": "staff"},
-    {"GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins", "OPENWEBUI_OIDC_ALLOWED_ROLES": "staff,zq-contractors"},
-], ids=["nothing-approved", "wider-sign-in", "admin-role-not-approved", "extra-sign-in-role"])
-def test_gitlab_bearer_mode_without_approved_roles_or_the_team_group_fails_before_any_mutation(tree, env):
-    """ADR-0014 D4 guard (b): refused before the release changes, alone and beside the Splunk gateway."""
-    for splunk in (False, True):
-        r = _gitlab_deploy(tree, splunk=splunk, **{**_GITLAB_NO_GROUP, **env})
-        assert r.returncode != 0
-        assert _GITLAB_GUARD_B in r.stderr
-        for role in ("staff", "docs-admins", "zq-"):
-            assert role not in r.stderr
-        assert "upgrade" not in _helm_log(tree)
-
-
-@pytest.mark.parametrize("env", [
-    {**_GITLAB_WIDER_SIGN_IN, "GITLAB_GATEWAY_APPROVED_ROLES": ""},
+    # One row links the script to the mapper's guard (b) table (test_map_values.py).
     {"GITLAB_GATEWAY_APPROVED_ROLES": ""},
-    {**_GITLAB_WIDER_SIGN_IN, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-all-employees"},
-    {**_GITLAB_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
-     "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
-], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved",
-        "sign-in-role-approved-admin-role-not", "second-admin-role-not-approved"])
+], ids=["stock-roles-nothing-approved"])
 def test_gitlab_bearer_mode_with_the_team_group_fails_before_any_mutation_while_an_admin_role_is_not_approved(
         tree, env):
     """With the team group set, an Open WebUI admin still reaches the tools without a grant:
