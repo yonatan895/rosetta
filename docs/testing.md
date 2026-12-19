@@ -425,9 +425,9 @@ source_rev_key(... multi-word product ...)
   -> backend selector against synthetic approved inventory
 ```
 
-Assert exact value and argument count, not substring presence or YAML parseability alone. Keep an independent expected result; do not call the changed serializer on both sides of the assertion. Include a domain boundary that differs from the comfortable happy-path fixture, such as internal whitespace or an actual delimiter. No real private source is needed.
+Assert exact value and argument count, not substring presence or YAML parseability alone, against an independent expected result (never call the changed serializer on both sides), including a boundary input such as internal whitespace or a delimiter; no private source is needed. Cross-process cap, timeout, header and envelope pairs across the agent, z/OS bridge, team gateways, docs Pipe and knowledge MCP live in `tests/test_cross_process_contracts.py`.
 
-A reviewer cannot narrow the supported domain to the current sample corpus merely because the producer's broader inputs expose a defect. Either preserve the contract or obtain an explicit authorized compatibility decision with truthful documentation.
+Never narrow a supported domain to the current sample corpus; preserve the contract or record an authorized compatibility decision.
 
 ### B. One action after successful cleanup
 

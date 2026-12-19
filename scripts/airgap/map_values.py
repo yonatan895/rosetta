@@ -38,6 +38,7 @@ try:
         require_no_retired_keys,
         require_one_follow_up_mode,
         require_research_mode_starts,
+        require_zos_bridge_agent_bounds,
         route_timeout,
         site_eval_config,
         team_tools_config,
@@ -72,6 +73,7 @@ except ModuleNotFoundError:
         require_no_retired_keys,
         require_one_follow_up_mode,
         require_research_mode_starts,
+        require_zos_bridge_agent_bounds,
         route_timeout,
         site_eval_config,
         team_tools_config,
@@ -344,6 +346,13 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         die(str(exc))
     if generations_args:
         tunable_values = {}
+
+    # ADR-0012 D6 cross-process bridge/agent byte-cap and timeout pairing, after tunables
+    # so ZOWE_MCP_TIMEOUT_S keeps its own range refusal first.
+    try:
+        require_zos_bridge_agent_bounds(os.environ)
+    except ValueError as exc:
+        die(str(exc))
 
     # ADR-0013 research mode: a stage budget the agent would refuse to start with, against the
     # request deadline, stops here too. After the tunables, whose own refusal comes first.

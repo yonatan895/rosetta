@@ -55,7 +55,7 @@ AREAS = {
               'generic_pdf hash_embed identifiers ingest integration_sim name_sweep parser publication_lifecycle '
               'qdrant query representation rerank rewrite rules_version run_ingest screen sim_parallel simulator '
               'split synthetic_png text_doc text_to_pdf',
-    'deploy': 'adfs check_defaults_diff config dependency egress_gate extension_surface ha_cluster helm '
+    'deploy': 'adfs check_defaults_diff config cross_process dependency egress_gate extension_surface ha_cluster helm '
               'license_inventory manifest map_values openshift_identities placement release tunables '
               'workspace_manifests',
     'devkit': 'advisor agents broker_load devkit isolation_proof opencode specs/agent specs/agents specs_agent',

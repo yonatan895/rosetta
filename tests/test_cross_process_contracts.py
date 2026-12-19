@@ -1,0 +1,777 @@
+"""Hermetic cross-process contract-link checks across the four service boundaries.
+
+Each boundary pins producer-to-consumer invariants that single-process validation cannot
+observe on its own:
+1. Agent <-> z/OS FTP bridge (byte caps, spool stream vs call timeout, tool/error maps,
+   plus fail-closed Helm render and air-gap preflight/mapper refusals).
+2. Agent <-> Splunk and GitLab gateways (tool timeouts, result/observation byte and row
+   caps, concurrency sizing, and rendered chart wiring).
+3. Open WebUI Docs Pipe <-> Agent (image/body caps, audit/secret header round-trips,
+   timeout ordering, and rendered chart wiring).
+4. Knowledge MCP adapter <-> Exact-evidence service (max_bytes/limit ceilings, full-cap
+   JSON envelope headroom, and timeout ordering).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from scripts.airgap import config_tool, model_config, tunables
+
+from rosetta.agent import app as agent_app
+from rosetta.agent import evidence, gitlab_tool, live_state, splunk_tool, zowe_mcp
+from rosetta.config import Settings
+from rosetta.gateways import common as gw_common
+from rosetta.gateways import gitlab as gw_gitlab
+from rosetta.gateways import splunk as gw_splunk
+from rosetta.mcp import __main__ as mcp_main
+from rosetta.mcp import bridge, knowledge
+from tests.helpers_helm import (
+    CHART,
+    FAKE_CA,
+    IMAGE_SHA,
+    REPO,
+    base_values,
+    env_map,
+    merge_values,
+    run,
+    run_new_template,
+)
+from tests.helpers_openwebui import docs_pipe
+
+VALUES_YAML = CHART / "values.yaml"
+MAP_VALUES = REPO / "scripts" / "airgap" / "map_values.py"
+VALID_PEM_CA = (REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text(encoding="utf-8")
+PIPE_SECRET = "pipe_secret_0123456789abcdef0123456789"
+ENTRY_SECRET = "entry_secret_0123456789abcdef012345678"
+AUDIT_KEY = "audit_key_0123456789abcdef0123456789ab"
+
+
+def _field_bound(model_cls: type[Any], field_name: str, attr: str) -> Any:
+    for item in model_cls.model_fields[field_name].metadata:
+        if hasattr(item, attr):
+            return getattr(item, attr)
+    raise AssertionError(f"{model_cls.__name__}.{field_name} has no {attr} metadata")
+
+
+def _query_bound(fn: Any, param_name: str, attr: str) -> Any:
+    default = inspect.signature(fn).parameters[param_name].default
+    for item in getattr(default, "metadata", ()):
+        if hasattr(item, attr):
+            return getattr(item, attr)
+    raise AssertionError(f"{fn.__name__}({param_name}) has no {attr} metadata")
+
+
+def _owui_values() -> dict[str, Any]:
+    return {
+        "openwebui": {
+            "enabled": True,
+            "secretName": "owui-secret",
+            "host": "docs.example.invalid",
+            "oidc": {
+                "providerUrl": "https://idp.example.invalid/.well-known/openid-configuration",
+                "clientId": "rosetta-client",
+                "allowedRoles": "team-users",
+                "adminRoles": "team-admins",
+            },
+            "idpEgress": {"cidrs": ["192.0.2.10/32"], "port": 443},
+        },
+        "route": {"timeoutSeconds": 300, "destinationCA": FAKE_CA},
+    }
+
+
+def _zos_chart_values(extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    values = _owui_values()
+    values["zosRead"] = {
+        "enabled": True,
+        "secretName": "zos-read-creds",
+        "bridgeToken": {"secretName": "zos-bridge-token"},
+        "pipeSecret": {"secretName": "zos-pipe-secret"},
+        "auditKey": {"secretName": "zos-audit-key", "key": "audit-key"},
+        "approvedRoles": ["team-users", "team-admins"],
+        "datasetAllowlist": ["SYS1.PARMLIB(IEASYS00)"],
+        "enabledTools": ["dataset_read"],
+        "ftp": {
+            "host": "zos.example.invalid",
+            "port": 21,
+            "hostIp": "192.0.2.44",
+            "passivePorts": {"first": 50000, "last": 50100},
+            "transportMode": "plain",
+            "plainAccepted": True,
+            "encoding": "latin-1",
+        },
+    }
+    if extra:
+        merge_values(values, extra)
+    return values
+
+
+def _helm_render(values: dict[str, Any], *, skip_schema: bool = False) -> subprocess.CompletedProcess[str]:
+    merged = merge_values(base_values(), values)
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as handle:
+        yaml.safe_dump(merged, handle)
+        values_path = Path(handle.name)
+    try:
+        cmd = ["helm", "template", "test", str(CHART), "--namespace", "ns", "-f", str(values_path)]
+        if skip_schema:
+            cmd.append("--skip-schema-validation")
+        return run(cmd, cwd=REPO)
+    finally:
+        values_path.unlink(missing_ok=True)
+
+
+def _base_zos_env(tmp_path: Path) -> dict[str, str]:
+    ca_file = tmp_path / "route-ca.pem"
+    ca_file.write_text(FAKE_CA + "\n", encoding="utf-8")
+    return {
+        "INTERNAL_REGISTRY": "reg.internal",
+        "NAMESPACE": "mainframe-rag",
+        "IMAGE_SHA": IMAGE_SHA,
+        "STORAGE_CLASS": "block-rwo",
+        "EMBED_BASE_URL": "http://vllm:8000/v1",
+        "EMBED_MODEL": "embed-model",
+        "EMBED_MODEL_REVISION": "rev-1",
+        "DENSE_DIM": "768",
+        "OPENWEBUI_ENABLED": "true",
+        "OPENWEBUI_SECRET": "owui-secret",
+        "OPENWEBUI_HOST": "docs.example.invalid",
+        "OPENWEBUI_OIDC_PROVIDER_URL": "https://idp.example.invalid/.well-known/openid-configuration",
+        "OPENWEBUI_OIDC_CLIENT_ID": "rosetta-client",
+        "OPENWEBUI_OIDC_ALLOWED_ROLES": "team-users",
+        "OPENWEBUI_OIDC_ADMIN_ROLES": "team-admins",
+        "OPENWEBUI_IDP_EGRESS_CIDRS": "192.0.2.10/32",
+        "ROUTE_DESTINATION_CA_FILE": str(ca_file),
+        "ZOS_READ_ENABLED": "true",
+        "ZOS_READ_SECRET": "zos-read-creds",
+        "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge-token",
+        "ZOS_READ_PIPE_SECRET": "zos-pipe-secret",
+        "ZOS_READ_AUDIT_SECRET": "zos-audit-key",
+        "ZOS_READ_APPROVED_ROLES": "team-users,team-admins",
+        "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
+        "ZOS_FTP_HOST": "zos.example.invalid",
+        "ZOS_FTP_HOST_IP": "192.0.2.44",
+        "ZOS_FTP_PASSIVE_PORTS": "50000-50100",
+        "ZOS_FTP_TRANSPORT_MODE": "plain",
+        "ZOS_FTP_PLAIN_ACCEPTED": "true",
+    }
+
+
+def _run_mapper(env: dict[str, str], out: Path) -> subprocess.CompletedProcess[str]:
+    clean = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "TMPDIR")}
+    clean.update(env)
+    return subprocess.run(
+        [sys.executable, "-I", str(MAP_VALUES), "--out", str(out)],
+        cwd=REPO,
+        env=clean,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. Agent <-> z/OS FTP bridge
+# ---------------------------------------------------------------------------
+
+
+def test_agent_and_zos_bridge_default_caps_timeouts_and_vocabularies_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both processes' defaults, preflight mirrors, tool sets and error codes agree."""
+    for name in (
+        "MCP_FTP_MAX_BYTES",
+        "MCP_FTP_SPOOL_STREAM_MAX_S",
+        "MCP_FTP_TIMEOUT_S",
+        "MCP_FTP_TRANSPORT_MODE",
+        "MCP_FTP_PLAIN_ACCEPTED",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("MCP_FTP_TRANSPORT_MODE", "ftps")
+    bridge_cfg = mcp_main._config_from_env()
+
+    agent_max_bytes = Settings.model_fields["zowe_mcp_max_bytes"].default
+    agent_timeout_s = Settings.model_fields["zowe_mcp_timeout_s"].default
+
+    assert agent_max_bytes >= bridge_cfg.max_bytes > bridge.FRAME_RESERVE_BYTES
+    assert bridge_cfg.spool_stream_max_s < bridge.AGENT_CALL_TIMEOUT_DEFAULT_S == agent_timeout_s
+    assert bridge_cfg.spool_stream_max_s < tunables.BY_NAME["ZOWE_MCP_TIMEOUT_S"].minimum
+
+    assert bridge_cfg.max_bytes == model_config.ZOS_BRIDGE_MAX_BYTES_DEFAULT
+    assert bridge_cfg.spool_stream_max_s == model_config.ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT
+    assert agent_timeout_s == model_config.ZOS_AGENT_TIMEOUT_DEFAULT_S
+
+    assert zowe_mcp.ALLOWLIST == bridge.CLOSED_TOOLS
+    bridge_codes = {
+        bridge.NOT_FOUND,
+        bridge.DENIED,
+        bridge.LOGON_FAILED,
+        bridge.TLS_ERROR,
+        bridge.JES_UNAVAILABLE,
+        bridge.TIMEOUT,
+        bridge.UPSTREAM_ERROR,
+        bridge.INVALID_PARAMS,
+        bridge.NOT_CONFIGURED,
+        bridge.NOT_TEXT,
+        bridge.NOT_ONLINE,
+    }
+    assert bridge_codes <= set(zowe_mcp._BRIDGE_ERROR_MAP)
+
+
+def test_zos_framed_spool_tail_survives_agent_head_cap_iff_agent_cap_at_least_bridge_cap() -> None:
+    """ADR-0012 D6: the agent's head-only cap preserves the bridge's framed spool tail and
+    END delimiter only when ZOWE_MCP_MAX_BYTES >= MCP_FTP_MAX_BYTES."""
+    bridge_cap = bridge.FTPConfig.__dataclass_fields__["max_bytes"].default
+    agent_cap = Settings.model_fields["zowe_mcp_max_bytes"].default
+
+    head = "IEF236I ALLOC. FOR JOB01234\n"
+    tail = "IEF450I JOB01234 STEP01 - ABEND=S0C4 U0000\n"
+    filler_budget = bridge_cap - bridge.FRAME_RESERVE_BYTES - len(head) - len(tail)
+    body = head + ("X" * max(0, filler_budget)) + tail
+    framed = bridge.frame_untrusted_observation(body, tool="jes_spool_read", target="JOB01234.2")
+    assert len(framed.encode("utf-8")) <= bridge_cap
+
+    kept, cut = live_state._truncate(framed, agent_cap)
+    assert not cut
+    assert tail.strip() in kept
+    assert kept.endswith(bridge.OBS_END_MARKER)
+
+    # Counterexample: lowering the agent cap below the bridge cap drops the tail and END delimiter.
+    clipped, was_cut = live_state._truncate(framed, bridge_cap // 2)
+    assert was_cut
+    assert bridge.OBS_END_MARKER not in clipped
+    assert tail.strip() not in clipped
+
+
+@pytest.mark.parametrize(
+    ("override", "expected_fragment"),
+    [
+        ({"ZOWE_MCP_MAX_BYTES": "65536"}, "ZOWE_MCP_MAX_BYTES is not wired to the rendered pods"),
+        ({"MCP_FTP_MAX_BYTES": "524288"}, "MCP_FTP_MAX_BYTES is not wired to the rendered pods"),
+        (
+            {"MCP_FTP_SPOOL_STREAM_MAX_S": "20", "ZOWE_MCP_TIMEOUT_S": "30"},
+            "MCP_FTP_SPOOL_STREAM_MAX_S is not wired to the rendered pods",
+        ),
+        (
+            {"ZOWE_MCP_TIMEOUT_S": "8"},
+            "MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"ZOWE_MCP_TIMEOUT_S": "8.0"},
+            "MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"ZOWE_MCP_TIMEOUT_S": "6"},
+            "MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        ({"ZOWE_MCP_TIMEOUT_S": "0"}, "ZOWE_MCP_TIMEOUT_S must be a positive number"),
+    ],
+)
+def test_airgap_preflight_mapper_and_config_check_refuse_mismatched_zos_bounds(
+    tmp_path: Path, override: dict[str, str], expected_fragment: str
+) -> None:
+    """Preflight, values mapper and config check fail closed on unwired overrides and bad timeouts."""
+    env = {**_base_zos_env(tmp_path), **override}
+    with pytest.raises(ValueError, match=expected_fragment):
+        model_config.require_zos_bridge_agent_bounds(env)
+
+    out = tmp_path / "values.yaml"
+    res = _run_mapper(env, out)
+    assert res.returncode == 1
+    assert not out.exists()
+    # Tunables' own range guard (15..120) runs before require_zos_bridge_agent_bounds for ZOWE_MCP_TIMEOUT_S.
+    if set(override) == {"ZOWE_MCP_TIMEOUT_S"}:
+        assert "ZOWE_MCP_TIMEOUT_S must be" in res.stderr
+    else:
+        assert expected_fragment in res.stderr
+
+    errors: list[str] = []
+    config_tool._check_cross_key_rules(env, errors)
+    assert any(expected_fragment in err for err in errors), errors
+
+
+def test_airgap_zos_bounds_accept_valid_overrides_and_preserve_default_off_and_on_identity(
+    tmp_path: Path,
+) -> None:
+    """Valid ZOWE_MCP_TIMEOUT_S reaches rag-agent; defaults stay byte-identical."""
+    base = _base_zos_env(tmp_path)
+    out_default = tmp_path / "default-on.yaml"
+    assert _run_mapper(base, out_default).returncode == 0
+
+    # Valid raised operator tunable passes and renders into values.yaml.
+    raised = {**base, "ZOWE_MCP_TIMEOUT_S": "30"}
+    out_raised = tmp_path / "raised.yaml"
+    res = _run_mapper(raised, out_raised)
+    assert res.returncode == 0, res.stderr
+    parsed = yaml.safe_load(out_raised.read_text(encoding="utf-8"))
+    assert parsed["tunables"]["agent"]["ZOWE_MCP_TIMEOUT_S"] == 30.0
+
+    # With z/OS reads off, unwired bridge/agent mismatch values are inert and do not alter rendered values.
+    off_base = {**base, "ZOS_READ_ENABLED": "false"}
+    off_with_bad = {**off_base, "ZOWE_MCP_MAX_BYTES": "65536", "MCP_FTP_SPOOL_STREAM_MAX_S": "99"}
+    out_off_a, out_off_b = tmp_path / "off-a.yaml", tmp_path / "off-b.yaml"
+    assert _run_mapper(off_base, out_off_a).returncode == 0
+    assert _run_mapper(off_with_bad, out_off_b).returncode == 0
+    assert out_off_a.read_bytes() == out_off_b.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected_fragment"),
+    [
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 65536}}},
+            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
+        ),
+        (
+            {"zosRead": {"ftp": {"maxBytes": 131072}}, "tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 131072}}},
+            "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp",
+        ),
+        (
+            {"zosRead": {"ftp": {"maxBytes": 524288}}, "tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 524288}}},
+            "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp",
+        ),
+        (
+            {"zosRead": {"ftp": {"spoolStreamMaxSeconds": 5}}, "tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 6}}},
+            "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp",
+        ),
+        (
+            {"zosRead": {"ftp": {"spoolStreamMaxSeconds": 15}}},
+            "zosRead.ftp.maxBytes and zosRead.ftp.spoolStreamMaxSeconds are not wired to rag-mcp-ftp",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": True}}},
+            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": "+Inf"}}},
+            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 262144.5}}},
+            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": None}}},
+            "ZOWE_MCP_MAX_BYTES must be an integer at least MCP_FTP_MAX_BYTES",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 8}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 8.0}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 6}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": True}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": "+Inf"}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": "NaN"}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+        (
+            {"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": None}}},
+            "MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S",
+        ),
+    ],
+)
+def test_helm_render_refuses_mismatched_zos_bridge_agent_bounds(
+    extra: dict[str, Any], expected_fragment: str
+) -> None:
+    """Helm template guard fails closed on unrendered bridge overrides, bad types/inf and tight agent bounds."""
+    schema_res = _helm_render(_zos_chart_values(extra), skip_schema=False)
+    assert schema_res.returncode != 0
+
+    tmpl_res = _helm_render(_zos_chart_values(extra), skip_schema=True)
+    assert tmpl_res.returncode != 0
+    assert expected_fragment in tmpl_res.stderr
+
+
+def test_helm_render_accepts_valid_zos_overrides_and_keeps_valid_renders_clean() -> None:
+    """Valid ZOWE_MCP_TIMEOUT_S reaches rag-agent while rag-mcp-ftp stays on fixed 262144-byte / 8.0 s defaults."""
+    default_on = _helm_render(_zos_chart_values())
+    assert default_on.returncode == 0, default_on.stderr
+
+    raised = run_new_template(_zos_chart_values({"tunables": {"agent": {"ZOWE_MCP_TIMEOUT_S": 30}}}))
+    assert env_map(raised["Deployment", "rag-agent"])["ZOWE_MCP_TIMEOUT_S"]["value"] == "30"
+    bridge_env = env_map(raised["Deployment", "rag-mcp-ftp"], "bridge")
+    assert "MCP_FTP_MAX_BYTES" not in bridge_env
+    assert "MCP_FTP_SPOOL_STREAM_MAX_S" not in bridge_env
+
+    # Agent-only raised byte cap (>= fixed bridge 262144) passes the template guard and renders into rag-agent.
+    raised_cap = _helm_render(
+        _zos_chart_values({"tunables": {"agent": {"ZOWE_MCP_MAX_BYTES": 524288, "ZOWE_MCP_TIMEOUT_S": 30}}}),
+        skip_schema=True,
+    )
+    assert raised_cap.returncode == 0, raised_cap.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(raised_cap.stdout) if d}
+    assert env_map(docs["Deployment", "rag-agent"])["ZOWE_MCP_MAX_BYTES"]["value"] == "524288"
+    assert env_map(docs["Deployment", "rag-agent"])["ZOWE_MCP_TIMEOUT_S"]["value"] == "30"
+
+
+# ---------------------------------------------------------------------------
+# 2. Agent <-> Splunk / GitLab gateways
+# ---------------------------------------------------------------------------
+
+
+def test_agent_and_team_gateways_timeouts_caps_and_concurrency_link() -> None:
+    """Agent tool-research defaults align with Splunk and GitLab gateway limits and chart replicas."""
+    chart_defaults = yaml.safe_load(VALUES_YAML.read_text(encoding="utf-8"))
+    replicas = int(chart_defaults["replicaCount"])
+
+    # Splunk timeouts & caps
+    splunk_agent_timeout = Settings.model_fields["tool_research_splunk_timeout_s"].default
+    splunk_gw_timeout = gw_splunk.LIMIT_DEFAULTS["tool_timeout_s"]
+    splunk_backend_timeout = gw_splunk.SplunkBackend.__dataclass_fields__["timeout_s"].default
+    assert splunk_agent_timeout >= splunk_gw_timeout > splunk_backend_timeout
+    assert splunk_gw_timeout == model_config.SPLUNK_TOOL_TIMEOUT_DEFAULT
+    assert splunk_backend_timeout == model_config.SPLUNK_BACKEND_TIMEOUT_DEFAULT
+
+    default_limits = gw_common.Limits()
+    assert default_limits.max_result_bytes >= splunk_tool.MAX_BYTES
+    assert default_limits.max_rows == splunk_tool.MAX_ROWS
+    assert gw_splunk.SplunkBackend.__dataclass_fields__["max_rows"].default <= splunk_tool.MAX_ROWS
+    assert splunk_tool.GATEWAY_ROW_CAP_LINE == gw_splunk.ROW_CAP_LINE
+    assert splunk_tool.SITE_MAX_TEMPLATES == gw_splunk.AGENT_MAX_TEMPLATES
+    assert splunk_tool.SITE_MAX_PARAMS == gw_splunk.AGENT_MAX_PARAMS
+    assert splunk_tool.SITE_MAX_ENUM_VALUES == gw_splunk.AGENT_MAX_ENUM_VALUES
+    assert splunk_tool.SITE_DESCRIPTION_MAX == gw_splunk.AGENT_DESCRIPTION_MAX
+    assert splunk_tool.SITE_PARAM_DESCRIPTION_MAX == gw_splunk.AGENT_PARAM_DESCRIPTION_MAX
+    assert splunk_tool.SITE_MAX_LAG_S == gw_splunk.AGENT_MAX_LAG_S
+    assert splunk_tool._TIME_PATTERN == gw_splunk._TIME_PATTERN
+
+    # GitLab timeouts & caps
+    gitlab_agent_timeout = Settings.model_fields["tool_research_gitlab_timeout_s"].default
+    gitlab_gw_timeout = default_limits.tool_timeout_s
+    gitlab_log_read_s = gw_gitlab.GitLabBackend.__dataclass_fields__["max_job_log_read_s"].default
+    gitlab_backend_timeout = gw_gitlab.GitLabBackend.__dataclass_fields__["timeout_s"].default
+    assert gitlab_agent_timeout >= gitlab_gw_timeout > gitlab_log_read_s
+    assert gitlab_gw_timeout > gitlab_backend_timeout
+    assert gitlab_gw_timeout == model_config.GITLAB_TOOL_TIMEOUT_DEFAULT
+    assert gitlab_log_read_s == model_config.GITLAB_JOB_LOG_READ_DEFAULT
+    assert gw_gitlab.LONG_TEXT_LIMIT_DEFAULTS["max_result_bytes"] >= gitlab_tool.MAX_BYTES
+    assert gitlab_tool.TOOLS == gw_gitlab.AGENT_TOOLS
+    assert gitlab_tool.GATEWAY_LINE_RE.pattern == gw_gitlab._MARKER_LOOKALIKE_RE.pattern
+
+    # Default per-pod in-flight caps across chart replicas fit each gateway's agent concurrency cap.
+    assert Settings.model_fields["tool_research_splunk_in_flight"].default * replicas <= (
+        gw_splunk.AGENT_LIMITS["max_concurrent_per_user"]
+    )
+    assert Settings.model_fields["tool_research_gitlab_in_flight"].default * replicas <= (
+        gw_gitlab.AGENT_LIMITS["max_concurrent_per_user"]
+    )
+
+
+def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeout_links() -> None:
+    """Rendered chart wires matching URLs, Secrets and aligned timeout overrides across pods."""
+    splunk_cfg = json.dumps(
+        {
+            "gateway": "splunk",
+            "limits": {"tool_timeout_s": 75},
+            "backend": {
+                "base_url": "https://splunk.example.invalid:8089",
+                "ca_file": model_config.SPLUNK_GATEWAY_CA_PATH,
+                "allowed_indexes": ["main"],
+                "timeout_s": 50,
+                "templates": [],
+            },
+        }
+    )
+    gitlab_cfg = json.dumps(
+        {
+            "gateway": "gitlab",
+            "limits": {"tool_timeout_s": 45},
+            "backend": {
+                "base_url": "https://gitlab.example.invalid",
+                "ca_file": model_config.GITLAB_GATEWAY_CA_PATH,
+                "allowed_groups": ["team"],
+                "max_job_log_read_s": 20,
+            },
+        }
+    )
+    values = _owui_values()
+    merge_values(
+        values,
+        {
+            "models": {
+                "reasoning": {
+                    "baseUrl": "http://llm.example.invalid/v1",
+                    "model": "reasoner",
+                }
+            },
+            "gateway": {"apiKeySecretName": "gw-keys"},
+            "route": {"timeoutSeconds": 400, "destinationCA": FAKE_CA},
+            "teamTools": {
+                "model": {"egress": {"cidrs": ["198.51.100.1/32"], "port": 443}},
+                "splunk": {
+                    "enabled": True,
+                    "authMode": "bearer",
+                    "secretName": "splunk-gw-secret",
+                    "approvedRoles": ["team-users", "team-admins"],
+                    "config": splunk_cfg,
+                    "caBundle": VALID_PEM_CA,
+                    "splunkEgress": {"cidrs": ["192.0.2.20/32"], "port": 8089},
+                },
+                "gitlab": {
+                    "enabled": True,
+                    "authMode": "bearer",
+                    "secretName": "gitlab-gw-secret",
+                    "approvedRoles": ["team-users", "team-admins"],
+                    "config": gitlab_cfg,
+                    "caBundle": VALID_PEM_CA,
+                    "gitlabEgress": {"cidrs": ["192.0.2.30/32"], "port": 443},
+                },
+            },
+            "toolResearch": {
+                "enabled": True,
+                "tools": ["splunk_search", "read_file", "read_job_log"],
+                "pipeSecret": {"secretName": "tr-pipe-secret"},
+                "auditKey": {"secretName": "tr-audit-key", "key": "audit-key"},
+                "splunk": {
+                    "secretName": "tr-splunk-agent-secret",
+                    "pacedCheck": True,
+                    "smf": {
+                        "smf30": {
+                            "index": "main",
+                            "sourcetype": "smf30",
+                            "retention_days": 30,
+                            "job": "job",
+                            "step": "step",
+                            "procstep": "procstep",
+                            "program": "program",
+                            "completion": "completion",
+                            "abend": "abend",
+                            "subtype": "subtype",
+                        }
+                    },
+                },
+                "gitlab": {"secretName": "tr-gitlab-agent-secret"},
+            },
+            "tunables": {
+                "agent": {
+                    "TOOL_RESEARCH_DEADLINE_S": 360,
+                    "TOOL_RESEARCH_SPLUNK_TIMEOUT_S": 75,
+                    "TOOL_RESEARCH_GITLAB_TIMEOUT_S": 45,
+                }
+            },
+        },
+    )
+    docs = run_new_template(values)
+    agent_env = env_map(docs["Deployment", "rag-agent"])
+    splunk_env = env_map(docs["Deployment", "rag-splunk-gateway"], "gateway")
+    gitlab_env = env_map(docs["Deployment", "rag-gitlab-gateway"], "gateway")
+
+    splunk_port = docs["Service", "rag-splunk-gateway"]["spec"]["ports"][0]["port"]
+    gitlab_port = docs["Service", "rag-gitlab-gateway"]["spec"]["ports"][0]["port"]
+    assert agent_env["TOOL_RESEARCH_SPLUNK_URL"]["value"] == f"http://rag-splunk-gateway:{splunk_port}"
+    assert agent_env["TOOL_RESEARCH_GITLAB_URL"]["value"] == f"http://rag-gitlab-gateway:{gitlab_port}"
+    assert agent_env["TOOL_RESEARCH_SPLUNK_SECRET"]["valueFrom"] == splunk_env["SPLUNK_GATEWAY_AGENT_SECRET"]["valueFrom"]
+    assert agent_env["TOOL_RESEARCH_GITLAB_SECRET"]["valueFrom"] == gitlab_env["GITLAB_GATEWAY_AGENT_SECRET"]["valueFrom"]
+
+    rendered_splunk = json.loads(docs["ConfigMap", "rag-splunk-gateway"]["data"]["config.json"])
+    rendered_gitlab = json.loads(docs["ConfigMap", "rag-gitlab-gateway"]["data"]["config.json"])
+    assert float(agent_env["TOOL_RESEARCH_SPLUNK_TIMEOUT_S"]["value"]) >= rendered_splunk["limits"]["tool_timeout_s"]
+    assert rendered_splunk["limits"]["tool_timeout_s"] > rendered_splunk["backend"]["timeout_s"]
+    assert float(agent_env["TOOL_RESEARCH_GITLAB_TIMEOUT_S"]["value"]) >= rendered_gitlab["limits"]["tool_timeout_s"]
+    assert rendered_gitlab["limits"]["tool_timeout_s"] > rendered_gitlab["backend"]["max_job_log_read_s"]
+
+
+# ---------------------------------------------------------------------------
+# 3. Open WebUI Docs Pipe <-> Agent
+# ---------------------------------------------------------------------------
+
+
+def test_docs_pipe_caps_headers_timeouts_and_route_link_to_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pipe defaults, Valve bounds, emitted headers, timeouts and route match the agent."""
+    valves = docs_pipe.Pipe.Valves()
+    chart_defaults = yaml.safe_load(VALUES_YAML.read_text(encoding="utf-8"))
+
+    # Image and body defaults + bounds match Settings.
+    assert Settings.model_fields["chat_image_max_bytes"].default == docs_pipe.DEFAULT_MAX_IMAGE_BYTES
+    assert Settings.model_fields["chat_image_max_count"].default == docs_pipe.DEFAULT_MAX_IMAGES
+    assert Settings.model_fields["chat_max_body_chars"].default == docs_pipe.DEFAULT_MAX_BODY_CHARS
+    for valve_name, setting_name in (
+        ("MAX_IMAGE_BYTES", "chat_image_max_bytes"),
+        ("MAX_IMAGES", "chat_image_max_count"),
+        ("MAX_BODY_CHARS", "chat_max_body_chars"),
+    ):
+        for bound in ("ge", "le"):
+            assert _field_bound(docs_pipe.Pipe.Valves, valve_name, bound) == _field_bound(
+                Settings, setting_name, bound
+            )
+
+    # Header names and real producer-to-consumer header round-trip.
+    assert docs_pipe.ZOS_AUDIT_HEADER.lower().encode("ascii") == live_state.AUDIT_TAG_HEADER
+    assert docs_pipe.ZOS_PIPE_SECRET_HEADER.lower().encode("ascii") == live_state.PIPE_SECRET_HEADER
+    assert docs_pipe._PIPE_SECRET.pattern == live_state._PIPE_SECRET_RE.pattern
+
+    monkeypatch.setenv(docs_pipe.ZOS_AUDIT_ENV, "true")
+    monkeypatch.setenv(docs_pipe.ZOS_AUDIT_KEY_ENV, AUDIT_KEY)
+    monkeypatch.setenv(docs_pipe.ZOS_PIPE_SECRET_ENV, PIPE_SECRET)
+    monkeypatch.setenv(docs_pipe.TOOL_RESEARCH_SECRET_ENV, ENTRY_SECRET)
+    ordinary_headers = docs_pipe._audit_headers({"id": "operator-42"})
+    assert ordinary_headers is not None
+    raw_ordinary = [(k.encode("ascii"), v.encode("ascii")) for k, v in ordinary_headers.items()]
+    zos_settings = Settings(zowe_mcp_enabled=True, zowe_mcp_pipe_secret=PIPE_SECRET)
+    assert live_state.docs_read_tag(zos_settings, raw_ordinary) == ordinary_headers[docs_pipe.ZOS_AUDIT_HEADER]
+
+    tr_headers = docs_pipe._tool_research_headers({"id": "operator-42"}, ordinary_headers)
+    assert tr_headers is not None
+    raw_tr = [(k.encode("ascii"), v.encode("ascii")) for k, v in tr_headers.items()]
+    tr_settings = Settings(
+        tool_research_enabled=True,
+        tool_research_entry_secret=ENTRY_SECRET,
+        request_deadline_s=270.0,
+    )
+    assert live_state.tool_research_entry_tag(tr_settings, raw_tr) == tr_headers[docs_pipe.ZOS_AUDIT_HEADER]
+    # Mode secret must never satisfy ordinary z/OS reads, and vice versa.
+    assert live_state.docs_read_tag(zos_settings, raw_tr) is None
+    assert live_state.tool_research_entry_tag(tr_settings, raw_ordinary) is None
+
+    # Timeout ordering and endpoint path.
+    assert Settings.model_fields["answer_timeout_s"].default == valves.TIMEOUT_S
+    assert valves.TIMEOUT_S >= float(chart_defaults["route"]["timeoutSeconds"]) > float(
+        chart_defaults["requestDeadlineSeconds"]
+    )
+    chat_routes = [
+        r for r in agent_app.app.routes if getattr(r, "path", None) == docs_pipe.CHAT_PATH
+    ]
+    assert chat_routes and "POST" in getattr(chat_routes[0], "methods", set())
+
+
+def test_rendered_openwebui_and_agent_wiring_agree_on_url_images_and_secrets() -> None:
+    """Rendered Open WebUI and agent Deployments carry matching service URL, image caps and Secrets."""
+    docs = run_new_template(
+        _zos_chart_values(
+            {
+                "models": {"reasoning": {"chatImagesEnabled": True}},
+                "toolResearch": {
+                    "enabled": True,
+                    "tools": ["dataset_read"],
+                    "pipeSecret": {"secretName": "tr-pipe-secret"},
+                },
+            }
+        )
+    )
+    agent_env = env_map(docs["Deployment", "rag-agent"])
+    owui_env = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+    agent_port = docs["Service", "rag-agent"]["spec"]["ports"][0]["port"]
+
+    assert f"http://rag-agent:{agent_port}" == docs_pipe.Pipe.Valves().AGENT_URL
+    assert owui_env["RAG_CHAT_IMAGES"]["value"] == agent_env["CHAT_IMAGES_ENABLED"]["value"] == "true"
+    assert int(owui_env["RAG_FILE_MAX_SIZE"]["value"]) * 1048576 == docs_pipe.DEFAULT_MAX_IMAGE_BYTES
+    assert int(owui_env["RAG_FILE_MAX_COUNT"]["value"]) == docs_pipe.DEFAULT_MAX_IMAGES
+    assert owui_env["RAG_ZOS_AUDIT_TAG"]["value"] == agent_env["ZOWE_MCP_ENABLED"]["value"] == "true"
+    assert owui_env["RAG_ZOS_PIPE_SECRET"]["valueFrom"] == agent_env["ZOWE_MCP_PIPE_SECRET"]["valueFrom"]
+    assert (
+        owui_env["RAG_TOOL_RESEARCH_ENTRY_SECRET"]["valueFrom"]
+        == agent_env["TOOL_RESEARCH_ENTRY_SECRET"]["valueFrom"]
+    )
+
+
+# ---------------------------------------------------------------------------
+# 4. Knowledge MCP adapter <-> Exact-evidence service
+# ---------------------------------------------------------------------------
+
+
+def test_knowledge_mcp_caps_envelope_headroom_and_timeout_link_to_evidence_service() -> None:
+    """Knowledge MCP ceilings match agent/evidence and MAX_RESPONSE_BYTES fits a 1 MiB JSON envelope."""
+    schema_max_bytes = knowledge.TOOL_SCHEMAS["evidence_read"]["inputSchema"]["properties"]["max_bytes"]["maximum"]
+    settings_max_bytes = _field_bound(Settings, "evidence_max_bytes", "le")
+    route_max_bytes = _query_bound(agent_app.v1_evidence, "max_bytes", "le")
+    assert schema_max_bytes == settings_max_bytes == route_max_bytes == 1048576
+
+    schema_sources_max = knowledge.TOOL_SCHEMAS["sources_list"]["inputSchema"]["properties"]["limit"]["maximum"]
+    route_sources_max = _query_bound(agent_app.v1_sources, "limit", "le")
+    assert schema_sources_max == route_sources_max == evidence.SOURCES_LIMIT_MAX
+
+    # Runtime argument check matches the schema ceiling (1048576 accepted; 1048577 refused).
+    class _StubBackend:
+        async def search(self, query: str, product: str | None, version: str | None, limit: int) -> tuple[int, dict]:
+            return 200, {}
+
+        async def read(
+            self, reference: str, max_bytes: int | None, product: str | None, version: str | None
+        ) -> tuple[int, dict]:
+            return 200, {"max_bytes": max_bytes}
+
+        async def list_sources(
+            self, limit: int, cursor: str | None, product: str | None, version: str | None
+        ) -> tuple[int, dict]:
+            return 200, {}
+
+    ok = asyncio.run(
+        knowledge.run_tool("evidence_read", {"reference": "ep1.stub", "max_bytes": schema_max_bytes}, _StubBackend())
+    )
+    assert not ok.get("isError")
+    with pytest.raises(ValueError, match="max_bytes"):
+        asyncio.run(
+            knowledge.run_tool(
+                "evidence_read", {"reference": "ep1.stub", "max_bytes": schema_max_bytes + 1}, _StubBackend()
+            )
+        )
+
+    # Full 1 MiB chunk text + real EvidenceResponse metadata fits inside knowledge.MAX_RESPONSE_BYTES.
+    build_id = str(uuid.uuid4())
+    chunk_id = str(uuid.uuid4())
+    digest_bytes = b"\xab" * 32
+    full_text = "A" * settings_max_bytes
+    response_model = agent_app.EvidenceResponse(
+        request_id="req-0123456789ab",
+        reference=evidence.encode_reference(build_id, chunk_id, digest_bytes),
+        digest=digest_bytes.hex(),
+        completeness="complete",
+        build_id=build_id,
+        chunk_id=chunk_id,
+        generation_fingerprint="f" * 64,
+        source_revision="z/OS 3.1::SA22-7638-00::rev-1",
+        source_sha256="0" * 64,
+        doc_id="SA22-7638-00",
+        title="MVS System Messages Volume 6 (GOS-IEA)",
+        product="z/OS",
+        version="3.1",
+        heading="Chapter 10 > IEA Messages > IEA500I",
+        chunk_type="message_entry",
+        text=full_text,
+        text_bytes=len(full_text.encode("utf-8")),
+        atomic_spans=[agent_app.AtomicSpan(start=0, end=128)],
+        location=agent_app.EvidenceLocation(
+            physical_page_start=12, physical_page_end=13, printed_label="10-12"
+        ),
+    )
+    wire_bytes = response_model.model_dump_json().encode("utf-8")
+    assert settings_max_bytes < len(wire_bytes) <= knowledge.MAX_RESPONSE_BYTES
+    assert evidence.SOURCES_PAGE_BYTES < knowledge.MAX_RESPONSE_BYTES
+
+    class _FakeResp:
+        status_code = 200
+        content = wire_bytes
+
+        def json(self) -> dict[str, Any]:
+            return json.loads(wire_bytes)
+
+    backend = knowledge.HttpKnowledgeBackend("http://rag-agent:8080", client=object())
+    status, decoded = asyncio.run(backend._json(_FakeResp()))
+    assert status == 200
+    assert decoded["text_bytes"] == settings_max_bytes
+
+    # Adapter HTTP timeout stays strictly above the service's evidence read deadline.
+    adapter_timeout = inspect.signature(knowledge.HttpKnowledgeBackend.__init__).parameters["timeout_s"].default
+    assert adapter_timeout > Settings.model_fields["evidence_timeout_s"].default
