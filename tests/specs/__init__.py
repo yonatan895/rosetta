@@ -20,7 +20,9 @@ by its `tests/test_specs_<model>.py`:
 - `agent_prune.py`: prune beside live workers, its removal steps across
   crashes and the start free-space guard (docs/agents-vm.md#retention-and-disk);
 - `agent_supervise.py`: a worker's supervisor, the processes it adopts and
-  who reaps them (docs/agents-vm.md#worker-time-limit).
+  who reaps them (docs/agents-vm.md#worker-time-limit);
+- `tool_loop.py`: the tool-research loop's stop rule and endings (ADR-0017 D2),
+  as an interpreter that lists every turn of a configuration.
 The agents VM's real-code pins of the defects these models pin on main are
 host-run, in `tests/agents_specs_pins_contracts.py`.
 
@@ -33,6 +35,16 @@ event onto the model and requires a model step for every change; its unit-lane
 mutants (one real step skipped or moved) must fail on a named event. A step
 that changes nothing stored (a read-only recheck, a guard, the lock) can be
 skipped and still conform.
+
+A model may instead list turns for its harness to play (`tool_loop.runs`,
+`tool_loop_conformance.py`): every listed turn runs against the real code under
+doubles and its projected outcome must equal the model's; a disagreement names
+the turn and the fields that differ. The test pins how many turns each
+configuration lists, and `tests/helpers_specs_adequacy.py` changes the model one
+rule at a time: a change that alters no listed turn is a rule the check cannot
+see, and is either given a turn that reaches it or pinned with its reason. A
+site key is a `Config` field, so every configuration without it is the code
+with the key unset.
 
 Rules:
 - `checker.py` and abstract models never import `rosetta`, `src`/`scripts`/non-spec
@@ -59,4 +71,8 @@ Rules:
   by bending the model or the recorder; an environment move the code really
   makes (e.g. the safety snapshot of a direct `swap_alias_to`) is modelled
   behind a Config flag.
+- Never make a model check or conformance pass by narrowing the projection,
+  shrinking a configuration's bounds or alphabet, adding an expected violation
+  or an adequacy exemption, or changing a double, unless that is the assigned
+  change; if a turn cannot be made to agree, name the turn and say why.
 """

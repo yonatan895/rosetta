@@ -1046,8 +1046,31 @@ def test_the_ledger_lists_every_call_in_order_and_states_an_early_stop():
     assert answer_tools.ToolLedger((), "model_done", 1).text() is None
     assert answer_tools.ToolLedger((), "malformed_reply", 1).text() == (
         "The investigation ended early: the model's next step was not a valid action.")
+    # Every ending's sentence, byte for byte: a client reads them. Four endings state nothing.
+    refused_query = "the model asked for a manuals search with a query that is not permitted"
+    assert dict(answer_tools.STOP_SENTENCES) == {
+        "step_limit": "the step limit was reached",
+        "source_call_limit": "the limit on live reads was reached",
+        "stage_budget": "the time allowed for live reads ran out",
+        "prompt_budget": "the planning prompt no longer fit the model window",
+        "plan_timeout": "a planning call timed out",
+        "plan_error": "a planning call failed",
+        "malformed_reply": "the model's next step was not a valid action",
+        "plan_length": "a planning call reached the length limit twice",
+        "unknown_tool": "the model asked for a tool that is not offered",
+        "invalid_arguments": "the model asked for a read with arguments that are not permitted",
+        "path_with_space": "the model asked for a GitLab file whose path holds a space, which is not read",
+        "repeated_action": "the model asked for a read it had already made",
+        "search_limit": "the limit on follow-up searches of the manuals was reached",
+        "packed_cap": "the limit on excerpts that follow-up searches of the manuals can add was reached",
+        "no_new_hits": "a follow-up search of the manuals found no new excerpts",
+        "screen_unsearchable": refused_query,
+        "screen_trap": refused_query,
+        "screen_too_long": refused_query,
+        "duplicate_query": "the model asked for a manuals search that had already been made",
+    }
     reasons = set(answer_tools.ToolStopReason.__value__.__args__)
-    assert set(answer_tools.STOP_SENTENCES) == reasons - {
+    assert reasons - set(answer_tools.STOP_SENTENCES) == {
         "model_done", "no_hits", "no_usable_excerpts", "trap_query"}
 
 
