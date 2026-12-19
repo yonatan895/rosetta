@@ -3539,7 +3539,8 @@ release value or script output changes, whatever the keys below hold.
   and refuses every tool-research turn. A list with a z/OS tool the bridge's list does not name
   is refused (above), because the agent offers the whole list or none of it.
 - **Before turning it on.** Each tool is switched on only after its qualification receipt
-  (ADR-0017 D8): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>` (Task entry:
+  (ADR-0017 D8), and a change of `TOOL_RESEARCH_PLAN_EFFORT` needs a new one
+  ([planning effort](#tool-research-plan-effort)): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>` (Task entry:
   `sh scripts/tools/run-task.sh airgap:qualify-tools -- --tools <the tools to be listed>`), read-only,
   works with the mode still off, and exits 0 only when every row meets the thresholds
   ([tool-research qualification](eval.md#tool-research-qualification)). Exit 0 is necessary,
@@ -3792,6 +3793,28 @@ answer reserve; the trap screen's refusal and every bound still end the turn
 ([agent contract](agent.md#tool-directed-research)). Before switching it on, run the
 [qualification](eval.md#tool-research-qualification) with the key off and with it on and
 compare. Turn it off: remove the line and re-run `airgap:deploy`.
+
+<a id="tool-research-plan-effort"></a>
+**The reasoning effort of tool-research planning.** One optional `airgap.env` key, a measured
+[site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_PLAN_EFFORT` (`lowest`, `low`,
+`medium`, `high` or `xhigh`). Unset, or `lowest`, every planning call of a tool-research turn
+is sent at the lowest effort `LLM_REASONING_EFFORTS` lists, as before; unset renders no variable,
+so manifests, release values, the output of validate and deploy, and every request are unchanged.
+Set to an effort, every planning call (the first attempt and its length retry) is sent at it, and
+its prompt-fit count and retry cap are taken at it. The answer call, research mode's planning,
+answer selection and every other auxiliary call keep their efforts; `LLM_REASONING_EFFORTS` would
+move the quick answer depth and those calls too. An effort `LLM_REASONING_EFFORTS` does not list,
+and any effort with `LLM_EFFORT_TRANSPORT=none` (which sends none), is refused by validate,
+deploy and the agent's start-up with a fixed message that names the keys; the chart schema refuses
+a word outside the five. What a higher effort changes inside a planning call: its reasoning counts
+against `TOOL_RESEARCH_PLAN_MAX_TOKENS` (default 8,192), and each call can take longer, while every
+planning call of a turn shares `TOOL_RESEARCH_STAGE_BUDGET_S` (default 20 s). So a turn can end
+with a reply cut by the length limit (`malformed_reply`, or `plan_length` with
+`LLM_LENGTH_RETRY_ENABLED`), with `plan_timeout`, or stop planning early when the stage budget is
+spent; if it does, raise those two keys. The start-up bound (stage budget plus answer reserve strictly
+below the operation deadline) still holds. Nothing here is measured. A change of the key needs a
+new [qualification](eval.md#tool-research-qualification) run: its receipt states the planning
+effort (`plan_effort`). Turn it off: remove the line and re-run `airgap:deploy`.
 
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the

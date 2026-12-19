@@ -994,7 +994,8 @@ async def run_tool_research(
     searched_keys: set[str] = {normalize_query(text) for text in searched}
     seen_ids: set[str] = {hit.chunk_id for hit in held}
     stage_deadline = clock() + settings.tool_research_stage_budget_s
-    plan_effort = settings.reasoning_depth_effort("quick")
+    # One effort for every planning call of the turn, its prompt-fit count and its retry cap.
+    plan_effort = settings.tool_research_plan_effort_resolved()
     last_called: tuple[str, ...] = ()
     # Set by a follow-up search that added nothing while the loop went on (`unseeded` only):
     # the search is not offered again, and a reply asking for it ends the loop as before.

@@ -1966,3 +1966,19 @@ peer, never a collection snapshot. To back the key out, remove the line and re-r
 `airgap:deploy`. Setting or unsetting it never starts a build.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-20 The reasoning effort of tool-research planning is a site key
+
+`TOOL_RESEARCH_PLAN_EFFORT`, a new measured site tunable of the agent (`lowest`, `low`,
+`medium`, `high` or `xhigh`). Unset or `lowest`, every tool-research planning call is sent at
+the lowest effort `LLM_REASONING_EFFORTS` lists, as before, and every request is unchanged. Set
+to an effort that list holds, every planning call of a turn (and its length retry) is sent at it,
+and its prompt-fit count and retry cap are taken at it; the answer, research mode's planning and
+every other auxiliary call keep their efforts. An unlisted effort, or any effort with
+`LLM_EFFORT_TRANSPORT=none`, is refused at validate, deploy and start-up. A higher effort spends
+more of `TOOL_RESEARCH_PLAN_MAX_TOKENS` and of the shared `TOOL_RESEARCH_STAGE_BUDGET_S`: raise
+them with it. Run the tool-research qualification again after changing it; its receipt states
+`plan_effort` ([deploy](deploy.md#tool-research-plan-effort)). To back it out, remove the line and
+re-run `airgap:deploy`.
+
+Nothing is removed from the extension surface.

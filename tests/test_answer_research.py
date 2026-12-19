@@ -343,6 +343,7 @@ async def test_research_multi_round_appends_deduped_hits_and_grounds_citations(t
         research_max_rounds=2,
         research_max_searches=3,
         research_plan_max_tokens=321,
+        tool_research_plan_effort="high",   # the tool loop's key: research planning stays lowest
     )
     llm = FakeLLM(
         [

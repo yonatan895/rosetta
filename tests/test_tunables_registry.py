@@ -120,9 +120,16 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
     return accepted, refused
 
 
+# Keys an entry's whole range needs beside it, written out per entry: an effort word stands only
+# when the served set lists it (model_config.require_plan_effort_sent and Settings refuse it
+# otherwise: test_a_planning_effort_the_pod_would_refuse_... and test_config hold that rule).
+COMPANIONS = {"TOOL_RESEARCH_PLAN_EFFORT": {"LLM_REASONING_EFFORTS": "low,medium,high,xhigh"}}
+
+
 def companion(entry: tunables.Tunable) -> dict[str, str]:
-    """The key a dependent switch needs, set true (test_a_switch_that_needs_another_...)."""
-    return {entry.needs: "true"} if entry.needs else {}
+    """The key a dependent switch needs, set true (test_a_switch_that_needs_another_...), and the
+    keys COMPANIONS gives the entry."""
+    return {**({entry.needs: "true"} if entry.needs else {}), **COMPANIONS.get(entry.name, {})}
 
 
 def agent_reads(monkeypatch: pytest.MonkeyPatch, entry: tunables.Tunable, text: str) -> object:
@@ -334,6 +341,26 @@ def test_a_switch_that_needs_another_is_refused_true_alone_everywhere(monkeypatc
     with pytest.raises(ValueError) as caught:
         tunables.effective({entry.name: "yes"})
     assert str(caught.value) == entry.message()
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"TOOL_RESEARCH_PLAN_EFFORT": "high"}, "TOOL_RESEARCH_PLAN_EFFORT must be one of LLM_REASONING_EFFORTS or lowest"),
+    ({"TOOL_RESEARCH_PLAN_EFFORT": "medium", "LLM_EFFORT_TRANSPORT": "none"},
+     ("TOOL_RESEARCH_PLAN_EFFORT other than lowest needs LLM_EFFORT_TRANSPORT top_level or chat_template: "
+      "with none no effort is sent")),
+], ids=["not-listed", "not-sent"])
+def test_a_planning_effort_the_pod_would_refuse_stops_validate_the_mapper_and_config_check(env, message, tmp_path):
+    """The agent's start-up rule between TOOL_RESEARCH_PLAN_EFFORT and the effort keys, restated:
+    the same names-only message at validate, in the mapper and in airgap:config check; listed
+    and sent, the same effort passes."""
+    from scripts.airgap.config_tool import check_config
+
+    out = tmp_path / "values.yaml"
+    for done in (run_tool("model_config.py", env=env), run_tool("map_values.py", "--out", str(out), env=env)):
+        assert (done.returncode, done.stderr, done.stdout) == (1, f"FAIL: {message}\n", "") and not out.exists()
+    assert message in check_config({"OPENWEBUI_ENABLED": "false", **env})[0]
+    served = {**env, "LLM_REASONING_EFFORTS": "low,medium,high", "LLM_EFFORT_TRANSPORT": "top_level"}
+    assert run_tool("model_config.py", env=served).returncode == 0
 
 
 def test_unset_writes_no_values_and_no_environment(tmp_path):
