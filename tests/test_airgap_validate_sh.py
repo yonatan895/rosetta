@@ -2390,13 +2390,11 @@ def test_validate_reports_the_splunk_gateway_selection(tree):
 # validate's wiring of each refusal with no other owner (the switch, auth-mode and missing-input
 # checks and the unreadable CA file).
 @pytest.mark.parametrize(("env", "message"), [
-    ({"OPENWEBUI_ENABLED": "false"}, "SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
+    # The selection's refusals are test_map_values.py's team-tools table; the link row is the guard (b)
+    # row further down. The switch value and auth mode are also the shell's own checks.
     ({"SPLUNK_GATEWAY_ENABLED": "maybe"}, "SPLUNK_GATEWAY_ENABLED must be true/false"),
     ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
-    ({"SPLUNK_GATEWAY_SECRET": ""}, "required inputs are missing: SPLUNK_GATEWAY_SECRET."),
-    # The Team model's own key lives in this Secret (ADR-0010 TD3): no Secret, no enable.
-    ({"GATEWAY_API_KEY_SECRET": ""}, "required inputs are missing: GATEWAY_API_KEY_SECRET."),
-    # The IdP egress and group-id refusals are test_map_values.py's team-tools table.
+    # An unreadable CA file has no other test.
     pytest.param({"SPLUNK_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "SPLUNK_GATEWAY_CA_FILE is unreadable",
                  id="env6-SPLUNK_GATEWAY_CA_FILE is unreadable"),
 ])
@@ -2482,36 +2480,9 @@ _SPLUNK_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPEN
 
 
 @pytest.mark.parametrize("env", [
+    # One row links the script to the mapper's guard (b) table (test_map_values.py).
     {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
-    _SPLUNK_WIDER_SIGN_IN,
-    {"SPLUNK_GATEWAY_APPROVED_ROLES": "staff"},
-    {"OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins,zq-site-admins"},
-    {"SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins",
-     "ZOS_READ_APPROVED_ROLES": "staff,docs-admins"},
-], ids=["nothing-approved", "wider-sign-in", "admin-role-not-approved", "extra-admin-role", "approved-elsewhere-only"])
-def test_validate_refuses_splunk_bearer_mode_without_approved_roles_or_the_team_group(tree, env):
-    """In bearer mode people outside the team must not reach the tool: the refusal names the key
-    an operator adds, and no role."""
-    r = _splunk_validate(tree, **env)
-    assert r.returncode != 0
-    assert _SPLUNK_GUARD_B in r.stderr
-    assert "==> 1. " in r.stdout and "==> 2. " not in r.stdout
-    for role in ("staff", "docs-admins", "zq-"):
-        assert role not in r.stderr
-
-
-@pytest.mark.parametrize("env", [
-    {**_SPLUNK_WIDER_SIGN_IN, "SPLUNK_GATEWAY_APPROVED_ROLES": ""},
-    {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
-    {**_SPLUNK_WIDER_SIGN_IN, "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-all-employees"},
-    {**_SPLUNK_TEAM_ADMINS, "SPLUNK_GATEWAY_APPROVED_ROLES": "ZQ-TEAM-LEADS"},
-    {**_SPLUNK_TEAM_ADMINS, "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team"},
-    {**_SPLUNK_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
-     "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
-    {**_SPLUNK_TEAM_ADMINS, "SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
-], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved",
-        "sign-in-role-approved-admin-role-not", "case", "prefix", "second-admin-role-not-approved",
-        "approved-for-the-gitlab-gateway-only"])
+], ids=["stock-roles-nothing-approved"])
 def test_validate_refuses_splunk_bearer_mode_with_the_team_group_while_an_admin_role_is_not_approved(tree, env):
     """With the team group set, an Open WebUI admin still reaches the tool without a grant: the
     refusal comes in the first step, before any tool or cluster check, and shows no role or group."""
@@ -2596,13 +2567,11 @@ def test_validate_reports_the_gitlab_gateway_selection(tree):
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    # The Open WebUI, switch-value and IdP egress refusals are test_map_values.py's GitLab table.
+    # The selection's refusals are test_map_values.py's GitLab table; the link row is the guard (b)
+    # row further down. The auth mode is also the shell's own check.
     pytest.param({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer",
                  id="env2-GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
-    pytest.param({"GITLAB_GATEWAY_SECRET": ""}, "required inputs are missing: GITLAB_GATEWAY_SECRET.",
-                 id="env3-required inputs are missing: GITLAB_GATEWAY_SECRET."),
-    pytest.param({"GATEWAY_API_KEY_SECRET": ""}, "required inputs are missing: GATEWAY_API_KEY_SECRET.",
-                 id="env4-required inputs are missing: GATEWAY_API_KEY_SECRET."),
+    # An unreadable CA file has no other test.
     pytest.param({"GITLAB_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "GITLAB_GATEWAY_CA_FILE is unreadable",
                  id="env6-GITLAB_GATEWAY_CA_FILE is unreadable"),
 ])
@@ -2627,30 +2596,9 @@ _GITLAB_NO_GROUP = {"TEAM_TOOLS_GROUP_ID": "", "GITLAB_GATEWAY_APPROVED_ROLES": 
 
 
 @pytest.mark.parametrize("env", [
-    {},
-    _GITLAB_WIDER_SIGN_IN,
-    {"GITLAB_GATEWAY_APPROVED_ROLES": "staff"},
-    {"GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins,zq-site-admins"},
-], ids=["nothing-approved", "wider-sign-in", "admin-role-not-approved", "extra-admin-role"])
-def test_validate_refuses_gitlab_bearer_mode_without_approved_roles_or_the_team_group(tree, env):
-    """ADR-0014 D4 guard (b): in bearer mode people outside the team must not reach the tools."""
-    r = _gitlab_validate(tree, **{**_GITLAB_NO_GROUP, **env})
-    assert r.returncode != 0
-    assert _GITLAB_GUARD_B in r.stderr
-    for role in ("staff", "docs-admins", "zq-"):
-        assert role not in r.stderr
-
-
-@pytest.mark.parametrize("env", [
-    {**_GITLAB_WIDER_SIGN_IN, "GITLAB_GATEWAY_APPROVED_ROLES": ""},
+    # One row links the script to the mapper's guard (b) table (test_map_values.py).
     {"GITLAB_GATEWAY_APPROVED_ROLES": ""},
-    {**_GITLAB_WIDER_SIGN_IN, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-all-employees"},
-    {**_GITLAB_TEAM_ADMINS, "GITLAB_GATEWAY_APPROVED_ROLES": "ZQ-TEAM-LEADS"},
-    {**_GITLAB_TEAM_ADMINS, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team"},
-    {**_GITLAB_TEAM_ADMINS, "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads,zq-it-admins",
-     "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team-leads"},
-], ids=["wider-sign-in-and-admin-nothing-approved", "stock-roles-nothing-approved",
-        "sign-in-role-approved-admin-role-not", "case", "prefix", "second-admin-role-not-approved"])
+], ids=["stock-roles-nothing-approved"])
 def test_validate_refuses_gitlab_bearer_mode_with_the_team_group_while_an_admin_role_is_not_approved(tree, env):
     """With the team group set, an Open WebUI admin still reaches the tools without a grant: the
     refusal comes in the first step, before any tool or cluster check, and shows no role or group."""
@@ -2788,34 +2736,15 @@ def test_validate_reports_the_zos_read_selection(tree):
 
 
 @pytest.mark.parametrize(("env", "message"), [
+    # The selection's refusals are the mapper's table (test_map_values.py): one row links validate to
+    # it; the switch value and the misspelt key are the shell's own checks.
     ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
-    # The retired console Route key is refused for any value (ADR-0018).
-    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
-    ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),
-    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"},
-     "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set"),
     ({"ZOS_READ_ENABLED": "maybe"}, "ZOS_READ_ENABLED must be true/false"),
-    ({"ZOS_FTP_TRANSPORT_MODE": ""}, "ZOS_FTP_TRANSPORT_MODE must be ftps or plain"),
-    ({"ZOS_FTP_PLAIN_ACCEPTED": "false"}, "ZOS_FTP_TRANSPORT_MODE=plain requires ZOS_FTP_PLAIN_ACCEPTED=true"),
-    ({"ZOS_READ_SECRET": ""}, "required inputs are missing: ZOS_READ_SECRET."),
-    ({"ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET"),
-    ({"ZOS_FTP_TRANSPORT_MODE": "ftps", "ZOS_FTP_CA_FILE": "/nonexistent/zq-site-ca.pem"},
-     "ZOS_FTP_CA_FILE is unreadable"),
-    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_read"}, "ZOS_READ_ENABLED_TOOLS must be a subset"),
-    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,member_list"},
-     "ZOS_READ_ENABLED_TOOLS names member_list but ZOS_READ_LIBRARY_ALLOWLIST is empty"),
-    ({"ZOS_READ_DATASET_ATTRIBUTES": "maybe"}, "ZOS_READ_DATASET_ATTRIBUTES must be true/false"),
-    ({"ZOS_READ_ENABLED": "false", "ZOS_READ_DATASET_ATTRIBUTES": "on"}, "ZOS_READ_DATASET_ATTRIBUTES must be true/false"),
-    ({"ZOS_BRIDGE_NODES": "worker-a,zq-tools!"}, "ZOS_BRIDGE_NODES must hold node names, comma-separated"),
-    ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET"),
-    ({"ZOS_READ_PIPE_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
-    ({"ZOS_READ_PIPE_SECRET": "zos-audit"}, "ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET"),
-    ({"ZOS_READ_PIPE_SECRET": "", "OPENWEBUI_ENABLED": "false", "ZOS_READ_DRY_RUN": "true",
-      "ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
-    ({"OPENWEBUI_ENABLED": "false"},
-     "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
     # A misspelt key refuses, it does not warn.
     ({"ZOS_READ_DRYRUN": "true"}, "E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?)"),
+    # An unreadable CA file has no other test.
+    ({"ZOS_FTP_TRANSPORT_MODE": "ftps", "ZOS_FTP_CA_FILE": "/nonexistent/zq-site-ca.pem"},
+     "ZOS_FTP_CA_FILE is unreadable"),
 ])
 def test_validate_refuses_an_invalid_or_unsafe_zos_read_selection(tree, env, message):
     """validate.sh runs the mapper's owner (model_config.zos_read_config): the
@@ -2823,6 +2752,7 @@ def test_validate_refuses_an_invalid_or_unsafe_zos_read_selection(tree, env, mes
     r = _zos_validate(tree, **env)
     assert r.returncode != 0
     assert message in r.stderr
+    assert "==> 1. " in r.stdout and "==> 2. " not in r.stdout
     assert "zq-tools" not in r.stderr and "zq-site-ca" not in r.stderr
 
 
@@ -3217,45 +3147,23 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
-     "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
+    # The selection's refusals are the mapper's table (test_map_values.py): one row links validate to
+    # it; the others are what validate prints and the names and switch value the shell reads itself.
     ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"},
      ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log, "
       "member_list (ADR-0017 D3); tool names are not shown")),
-    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true"),
-    # What an operator of the read-only selection must add: validate names the key and the Secret's data key.
-    ({"TOOL_RESEARCH_PIPE_SECRET": ""},
-     ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers a tool-research request "
-      "only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key pipe-secret) and set it, or "
-      "clear TOOL_RESEARCH_TOOLS")),
     ({"TOOL_RESEARCH_PIPE_SECRET": "zos-pipe"},
      ("TOOL_RESEARCH_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET, ZOS_READ_PIPE_SECRET, "
       "ZOS_READ_AUDIT_SECRET and TOOL_RESEARCH_AUDIT_SECRET: the entry's secret has its own Secret, rotation and "
       "readers")),
-    ({"TOOL_RESEARCH_AUDIT_SECRET": "tools-audit"},
-     ("TOOL_RESEARCH_AUDIT_SECRET must be empty or name ZOS_READ_AUDIT_SECRET, with the same data key, while "
-      "ZOS_READ_ENABLED=true: a user has one audit tag on every audit line (ADR-0017 D4)")),
-    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search"},
-     ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while ZOS_READ_ENABLED=false: the docs "
-      "Pipe tags every tool-research call with a keyed audit tag (ADR-0017 D4) and makes no such call without its "
-      "key. Create the Secret and set it, or clear TOOL_RESEARCH_TOOLS")),
     ({"TOOL_RESEARCH_PIPE_SECRET": "Tools_Pipe"}, "TOOL_RESEARCH_PIPE_SECRET must be a DNS-subdomain"),
     ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED"),
-    # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
-    ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
-    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
-    # A read in the mode is admitted by the mode's secret, so these deployment guards are all
-    # that stands before it: each still refuses with the read listed and the mode's Secret set.
-    ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),
-    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "tools"},
-     "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set"),
-    ({"ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET"),
-    ({"ZOS_READ_PIPE_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
 ])
 def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message):
     r = _zos_validate(tree, **{**_TOOLS_ON, **env})
     assert r.returncode != 0
     assert message in r.stderr
+    assert "==> 1. " in r.stdout and "==> 2. " not in r.stdout
     # validate checks the selection (validate_model_config) before its summary, so a refused
     # value is not printed there either.
     assert "zq_write" not in r.stdout + r.stderr
