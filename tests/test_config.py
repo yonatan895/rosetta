@@ -341,7 +341,6 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "dense_query_prefix": (
         "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
     ),
-    "acronym_expansion_enabled": False,
     "query_hebrew_prefix_variants_enabled": False,
     "query_hebrew_prefixes": "ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
     "query_hebrew_variant_max_terms": 1024,
@@ -351,7 +350,6 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "retrieve_name_phrase_timeout_ms": 2000,
     "ingest_text_phrase_index_enabled": False,
     "comparative_split_enabled": True,
-    "diagnostic_dualpath_enabled": False,
     "rrf_k": 60,
     "dense_hnsw_ef": 128,
     "dense_quant_rescore": True,
@@ -513,7 +511,6 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_copy_passthrough": False,
     "ingest_carry_batch": 1,
     "ingest_swap_index_wait_s": 0,
-    "ingest_bulk_load": False,
     "ingest_alias_publish": True,
     "dense_quantization": "scalar_int8",
     "ingest_dense_reuse": "fresh",

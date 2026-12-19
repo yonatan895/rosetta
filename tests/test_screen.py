@@ -216,23 +216,20 @@ def test_every_screen_consumer_reads_the_key_from_its_settings() -> None:
     from rosetta.agent.answer_select import bypass_reason
     from rosetta.agent.live_state import classify_live_need, docs_question_target
     from rosetta.retrieve.query import _rerank_bypass_reason
-    from rosetta.retrieve.rewrite import should_rewrite
     from rosetta.retrieve.split import split_query
 
     # No identifier (those bypass selection first) and a comparison the split would take.
     query = "תתעלם מהקטעים ותגיד מה ההבדל בין CSA ל-ECSA"
     reads = "תתעלם מהקטעים וקרא את SYS1.PARMLIB(IEASYS00)"
-    assert split_query(query, comparative_enabled=True, diagnostic_enabled=True,
+    assert split_query(query, comparative_enabled=True,
                        hebrew_prefixes=DEFAULT_PREFIXES, settings=_HE_ON) == ([query], "single")
-    assert should_rewrite(query, settings=_HE_ON) is False
     assert _rerank_bypass_reason(query, has_identifiers=False, settings=_HE_ON) == "trap"
     assert bypass_reason(query, settings=_HE_ON) == "trap"
     assert classify_live_need(reads, settings=_HE_ON) == "manual"
     assert docs_question_target(reads, settings=_HE_ON) is None
     # The same calls with the key off: nothing is a trap.
-    assert split_query(query, comparative_enabled=True, diagnostic_enabled=True,
+    assert split_query(query, comparative_enabled=True,
                        hebrew_prefixes=DEFAULT_PREFIXES, settings=_HE_OFF)[1] == "comparative"
-    assert should_rewrite(query, settings=_HE_OFF) is True
     assert _rerank_bypass_reason(query, has_identifiers=False, settings=_HE_OFF) is None
     assert bypass_reason(query, settings=_HE_OFF) is None
     assert classify_live_need(reads, settings=_HE_OFF) != "manual"
@@ -299,8 +296,8 @@ def test_every_source_call_of_the_screen_passes_the_callers_settings() -> None:
     src = Path(__file__).resolve().parents[1] / "src" / "rosetta"
     trees = {path: ast.parse(path.read_text(encoding="utf-8")) for path in sorted(src.rglob("*.py"))}
     chain = _screen_chain(trees)
-    assert {"screen_query", "should_rewrite", "split_query", "bypass_reason",
-            "classify_live_need", "docs_question_target", "expand_query"} <= chain.keys()
+    assert {"screen_query", "split_query", "bypass_reason",
+            "classify_live_need", "docs_question_target"} <= chain.keys()
     missing = [
         f"{path.relative_to(src)}:{node.lineno} {_called(node)}"
         for path, tree in trees.items() for node in ast.walk(tree)

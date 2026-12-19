@@ -211,7 +211,7 @@ CITATION_PINNED = {
         "ibm_pdf", "chrome", "chunk", "classify", "walk", "identity", "payload"))),
         "payload rule module: its bytes are the rules version"),
     **dict.fromkeys(("src/rosetta/ingest/run_ingest.py", "src/rosetta/ingest/bounds.py",
-                     *(f"src/rosetta/retrieve/{m}.py" for m in ("query", "rewrite", "split", "filters", "screen"))),
+                     *(f"src/rosetta/retrieve/{m}.py" for m in ("query", "split", "filters", "screen"))),
                     "former recipe source, no longer digested (ADR-0019 D1); its citations await their own sweep"),
     "scripts/fetch_bm25_weights.py": "hashed with the pinned BM25 weights",
     **dict.fromkeys(("tests/conftest.py", "tests/ci_shard.py", "scripts/unit_evidence.py",

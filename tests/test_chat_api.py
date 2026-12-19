@@ -433,14 +433,12 @@ async def test_condense_query_without_settings_cuts_at_the_settings_default():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("acronyms", [False, True])
-async def test_condense_query_falls_back_to_the_follow_up_on_an_over_long_rewrite(acronyms):
-    """An empty or over-limit rewrite (after acronym expansion when on) searches the
-    follow-up's own text instead of reaching the embed-input refusal."""
+async def test_condense_query_falls_back_to_the_follow_up_on_an_over_long_rewrite():
+    """An empty or over-limit rewrite searches the follow-up's own text instead of
+    reaching the embed-input refusal."""
     from rosetta.agent.user_message import retrieval_query_limit
-    from rosetta.retrieve.rewrite import expand_query
 
-    settings = _condense_settings(acronym_expansion_enabled=acronyms)
+    settings = _condense_settings()
     limit = retrieval_query_limit(settings)
     active = "What should the operator do next?"
     messages = [
@@ -449,16 +447,9 @@ async def test_condense_query_falls_back_to_the_follow_up_on_an_over_long_rewrit
         ChatMessage(role="user", content=active),
     ]
     fits = ("IOS recovery steps " * 400)[:limit].strip()
-    while len(expand_query(fits) if acronyms else fits) > limit:
-        fits = fits[: len(fits) - 10].strip()
     assert await condense_query(_RewriteLLM(fits), messages, settings) == fits  # type: ignore[arg-type]
     for rewrite in ("x" * (limit + 1), "", "  "):
         assert await condense_query(_RewriteLLM(rewrite), messages, settings) == active  # type: ignore[arg-type]
-    if acronyms:
-        # Within the limit as written, over it once expanded.
-        grown = "RACF " + "a" * (limit - 10)
-        assert len(grown) <= limit < len(expand_query(grown))
-        assert await condense_query(_RewriteLLM(grown), messages, settings) == active  # type: ignore[arg-type]
 
 
 _PRIOR_TURNS = [
