@@ -3217,40 +3217,17 @@ def test_validate_accepts_the_operator_lanes_tool_research_airgap_env_and_states
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
-     "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
+    # The selection's refusals are the mapper's table (test_map_values.py): one row links validate to
+    # it; the others are what validate prints and the names and switch value the shell reads itself.
     ({"TOOL_RESEARCH_TOOLS": "dataset_read,zq_write"},
      ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log, "
       "member_list (ADR-0017 D3); tool names are not shown")),
-    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true"),
-    # What an operator of the read-only selection must add: validate names the key and the Secret's data key.
-    ({"TOOL_RESEARCH_PIPE_SECRET": ""},
-     ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers a tool-research request "
-      "only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key pipe-secret) and set it, or "
-      "clear TOOL_RESEARCH_TOOLS")),
     ({"TOOL_RESEARCH_PIPE_SECRET": "zos-pipe"},
      ("TOOL_RESEARCH_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET, ZOS_READ_PIPE_SECRET, "
       "ZOS_READ_AUDIT_SECRET and TOOL_RESEARCH_AUDIT_SECRET: the entry's secret has its own Secret, rotation and "
       "readers")),
-    ({"TOOL_RESEARCH_AUDIT_SECRET": "tools-audit"},
-     ("TOOL_RESEARCH_AUDIT_SECRET must be empty or name ZOS_READ_AUDIT_SECRET, with the same data key, while "
-      "ZOS_READ_ENABLED=true: a user has one audit tag on every audit line (ADR-0017 D4)")),
-    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search"},
-     ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while ZOS_READ_ENABLED=false: the docs "
-      "Pipe tags every tool-research call with a keyed audit tag (ADR-0017 D4) and makes no such call without its "
-      "key. Create the Secret and set it, or clear TOOL_RESEARCH_TOOLS")),
     ({"TOOL_RESEARCH_PIPE_SECRET": "Tools_Pipe"}, "TOOL_RESEARCH_PIPE_SECRET must be a DNS-subdomain"),
     ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED"),
-    # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
-    ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
-    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
-    # A read in the mode is admitted by the mode's secret, so these deployment guards are all
-    # that stands before it: each still refuses with the read listed and the mode's Secret set.
-    ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),
-    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "tools"},
-     "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set"),
-    ({"ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET"),
-    ({"ZOS_READ_PIPE_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
 ])
 def test_validate_refuses_an_invalid_tool_research_selection(tree, env, message):
     r = _zos_validate(tree, **{**_TOOLS_ON, **env})

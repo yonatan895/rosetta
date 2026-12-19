@@ -4751,31 +4751,12 @@ def test_tool_research_deploy_sets_both_pods_and_the_next_deploy_takes_it_off(tr
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    ({"TOOL_RESEARCH_ENABLED": "", "TOOL_RESEARCH_TOOLS": "dataset_read"},
-     "TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode switch"),
-    ({"TOOL_RESEARCH_TOOLS": "zq_write"},
-     ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, read_job_log, "
-      "member_list (ADR-0017 D3); tool names are not shown")),
-    ({"ZOS_READ_ENABLED": "false"}, "TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true"),
-    # What an operator of the read-only selection must add: the refusal names the key and the Secret's data key.
-    ({"TOOL_RESEARCH_PIPE_SECRET": ""},
-     ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET: the agent answers a tool-research request "
-      "only with the entry's own Pipe-held secret (ADR-0017 D4). Create the Secret (key pipe-secret) and set it, or "
-      "clear TOOL_RESEARCH_TOOLS")),
+    # The selection's refusals are the mapper's table (test_map_values.py): one row links deploy to
+    # it, and the switch value is the shell's own check.
     ({"TOOL_RESEARCH_PIPE_SECRET": "zos-pipe"},
      ("TOOL_RESEARCH_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET, ZOS_READ_PIPE_SECRET, "
       "ZOS_READ_AUDIT_SECRET and TOOL_RESEARCH_AUDIT_SECRET")),
-    ({"TOOL_RESEARCH_AUDIT_SECRET": "tools-audit"},
-     ("TOOL_RESEARCH_AUDIT_SECRET must be empty or name ZOS_READ_AUDIT_SECRET, with the same data key, while "
-      "ZOS_READ_ENABLED=true: a user has one audit tag on every audit line (ADR-0017 D4)")),
-    ({"ZOS_READ_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "manuals_search"},
-     ("TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while ZOS_READ_ENABLED=false: the docs "
-      "Pipe tags every tool-research call with a keyed audit tag (ADR-0017 D4) and makes no such call without its "
-      "key")),
     ({"TOOL_RESEARCH_ENABLED": "maybe"}, "TOOL_RESEARCH_ENABLED must be true/false"),
-    # The tool's render guards are the z/OS read's (ADR-0017 D4), from their owner.
-    ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
-    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
 ])
 def test_invalid_tool_research_selection_fails_before_any_mutation(tree, env, message):
     r = _zos_deploy(tree, **{**_TOOLS_ON, **env})
@@ -4953,16 +4934,10 @@ def test_the_manuals_search_alone_deploys_with_zos_reads_off_and_the_next_deploy
     ({"FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET + "\n")}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
     ({"FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET + " x")}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
     ({"FAKE_ENTRY_SECRET_B64": ""}, "E_TOOL_RESEARCH_PIPE_SECRET: "),
-    ({"TOOL_RESEARCH_PIPE_SECRET": ""}, "TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_PIPE_SECRET"),
-    ({"TOOL_RESEARCH_AUDIT_SECRET": ""},
-     "TOOL_RESEARCH_TOOLS lists a tool without TOOL_RESEARCH_AUDIT_SECRET while ZOS_READ_ENABLED=false"),
-    ({"TOOL_RESEARCH_TOOLS": "dataset_read"}, "TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true"),
-    ({"TOOL_RESEARCH_TOOLS": "manuals_search,dataset_read"},
-     "TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true"),
 ])
 def test_an_unusable_entry_secret_refuses_before_any_mutation_without_showing_it(tree, env, message):
-    """With z/OS reads off: the entry's Secret is checked like the read's Pipe secret, and the
-    read stays refused without its own switch. The next deploy with the Secret in place runs."""
+    """With z/OS reads off: the entry's Secret is checked like the read's Pipe secret. The next
+    deploy with the Secret in place runs."""
     r = _tools_alone_deploy(tree, **env)
     assert r.returncode != 0
     assert message in r.stderr
