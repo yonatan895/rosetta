@@ -38,7 +38,7 @@ class World:
         self.corpus.mkdir()
         self.progress = tmp_path / "inventory.jsonl"
         self.monkeypatch = monkeypatch
-        for key, value in (("EMBED_MODE", "hash"), ("ALLOW_HASH_MODE", "true"), ("INGEST_ALIAS_PUBLISH", "true"),
+        for key, value in (("EMBED_MODE", "hash"), ("ALLOW_HASH_MODE", "true"),
                            ("QDRANT_COLLECTION", alias), ("DENSE_DIM", "256"), ("EMBED_MODEL_REVISION", ""),
                            ("BATCH_SIZE", "16")):
             monkeypatch.setenv(key, value)

@@ -42,7 +42,6 @@ from rosetta.agent.answer import (
     build_messages,
     classify_query_complexity,
     coding_mode_applies,
-    condense_query,
     names_identifier,
     parse_answer,
     spl_mode_applies,
@@ -112,7 +111,7 @@ class AnswerCoreInput:
     query_kind: str | None = None
     timings: dict[str, int] | None = None
     reasoning_effort: ReasoningEffort | None = None
-    # The condensed query of a chat follow-up; None: the message's own retrieval query.
+    # Effective retrieval text (e.g. anchored follow-up or image reads); None: message's own query.
     search_query: str | None = None
     # The latest user message's images and their reads (/v1/chat only).
     images: TurnImages | None = None
@@ -190,40 +189,21 @@ async def resolve_search_query(
     deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None,
 ) -> str:
-    """The one owner of the follow-up condensation rule (CHAT_CONDENSE_ENABLED).
-
-    Every other turn searches its derived retrieval query, never a model call."""
+    """Resolve the active message's derived retrieval query without calling a model."""
     input_data = _prepare_chat_input(input_data, deps.settings)
-    history = _condensed_from(input_data, deps.settings)
-    if history is not None:
-        ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
-        with (start_as_current_span(tracer, "chat.condense", kind=SpanKind.CLIENT, context=ctx),
-              turn_record.model_kind("condense")):
-            return await condense_query(deps.llm, history, deps.settings)
     return derive_retrieval_query(input_data.query, deps.settings)
-
-
-def _condensed_from(input_data: AnswerCoreInput, settings: Settings) -> list[ChatMessage] | None:
-    """The messages a follow-up's search query is condensed from, else None."""
-    messages = input_data.messages
-    if input_data.is_chat and messages and len(messages) > 1 and settings.chat_condense_enabled:
-        return messages
-    return None
 
 
 def local_search_queries(input_data: AnswerCoreInput, settings: Settings) -> list[str]:
     """What `plan_search` will search that needs no model call to know, in leg order: the
-    derived retrieval query unless the follow-up is condensed, then the anchor."""
+    derived retrieval query, then the anchor when follow-up anchoring applies."""
     input_data = _prepare_chat_input(input_data, settings)
-    queries = (
-        [] if _condensed_from(input_data, settings) is not None
-        else [derive_retrieval_query(input_data.query, settings)]
-    )
+    queries = [derive_retrieval_query(input_data.query, settings)]
     anchor = _anchor_query(input_data, settings)
     return queries if anchor is None else [*queries, anchor]
 
 
-type FollowUpMode = Literal["literal", "condensed", "anchored"]
+type FollowUpMode = Literal["literal", "anchored"]
 
 
 @dataclass(frozen=True)
@@ -269,12 +249,9 @@ async def plan_search(
 
     The mode is set on `parent_span` for chat follow-ups as a fixed label, never text."""
     input_data = _prepare_chat_input(input_data, deps.settings)
-    literal = derive_retrieval_query(input_data.query, deps.settings)
     query = await resolve_search_query(input_data, deps, parent_span)
     anchor = _anchor_query(input_data, deps.settings)
-    mode: FollowUpMode = (
-        "anchored" if anchor is not None else "condensed" if query != literal else "literal"
-    )
+    mode: FollowUpMode = "anchored" if anchor is not None else "literal"
     if parent_span is not None and input_data.is_chat and len(input_data.messages or []) > 1:
         parent_span.set_attribute("rag.followup_mode", mode)
     return SearchPlan(mode, query, anchor)

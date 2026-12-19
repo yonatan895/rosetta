@@ -1778,3 +1778,16 @@ namespace first ([ingest](ingest.md#copy-passthrough)); to back it out, remove t
 re-run `airgap:deploy`. Setting or unsetting it never starts a build.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-19 Retire INGEST_ALIAS_PUBLISH and CHAT_CONDENSE_ENABLED
+
+`INGEST_ALIAS_PUBLISH` and `CHAT_CONDENSE_ENABLED` are retired operator keys in `RETIRED_KEYS`:
+any non-empty value now refuses at validate, deploy, ingest and smoke before any cluster change.
+In-place ingest was already retired and alias-published generations are always used, so remove
+`INGEST_ALIAS_PUBLISH` from `airgap.env`. Follow-up anchoring (`CHAT_FOLLOWUP_ANCHOR_ENABLED`,
+on by default) replaced model-based follow-up query condensation, so remove
+`CHAT_CONDENSE_ENABLED` from `airgap.env` and `models.reasoning.condenseEnabled` from any Helm
+values overlay.
+
+- removed `airgap_env_keys:CHAT_CONDENSE_ENABLED`; replaced by `CHAT_FOLLOWUP_ANCHOR_ENABLED`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `chart_values:mainframe-rag:models.reasoning.condenseEnabled`; replaced by `models.reasoning.followupAnchorEnabled`; migration: refusal in `scripts/airgap/map_values.py`

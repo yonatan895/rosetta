@@ -1614,7 +1614,7 @@ def test_validate_file_model_budgets_fail_before_later_stages(tree, key, bad):
 
 
 # One parser (model_config.parse_strict_bool) serves every key, so each appears once with
-# another accepted spelling. INGEST_ALIAS_PUBLISH false spellings are pinned by the refusal test.
+# another accepted spelling.
 _ACCEPTED_BOOLEANS = [('CONTEXTUAL_EMBED_ENABLED', 'YES'), ('LLM_STREAM', 'no')]
 
 
@@ -1627,13 +1627,14 @@ def test_validate_valid_operator_boolean_accepted(tree, key, value):
     assert r.returncode == 0, r.stderr
 
 
-@pytest.mark.parametrize("value", ["False", "0"])
-def test_validate_refuses_the_retired_in_place_switch(tree, value):
-    """INGEST_ALIAS_PUBLISH accepts only unset/true: an explicit false fails
-    closed at preflight with the retirement, never silently ignored."""
-    r = _run(tree, {"INGEST_ALIAS_PUBLISH": value})
-    assert r.returncode != 0
-    assert "in-place ingest was retired" in r.stderr
+def test_validate_refuses_retired_ingest_and_condense_switches(tree):
+    """Any non-empty value for INGEST_ALIAS_PUBLISH or CHAT_CONDENSE_ENABLED fails
+    closed at preflight with the retired-key refusal."""
+    for key in ("INGEST_ALIAS_PUBLISH", "CHAT_CONDENSE_ENABLED"):
+        for value in ("true", "false"):
+            r = _run(tree, {key: value})
+            assert r.returncode != 0
+            assert f"{key} (retired in " in r.stderr
 
 
 def test_validate_invalid_boolean_from_env_file_then_corrected(tree):

@@ -188,8 +188,11 @@ restores the snapshot over whatever the file assigned; empty stays unset
   (`model_config.RETIRED_KEYS`; values are never printed): set
   `INTERNAL_REGISTRY`, `NAMESPACE` and `EMBED_BASE_URL` (or `GATEWAY_BASE_URL`),
   and remove the Jaeger keys (`OTEL_EXPORTER_OTLP_ENDPOINT`/`TRACE_QUERY_URL`
-  replace them). `UI_ENABLED` is refused the same way: remove it (the operator
-  console is removed; [release notes](release-notes.md)).
+  replace them). `UI_ENABLED`, `INGEST_ALIAS_PUBLISH` and
+  `CHAT_CONDENSE_ENABLED` are refused the same way: remove them (the operator
+  console is removed, alias publication is always used, and
+  `CHAT_FOLLOWUP_ANCHOR_ENABLED` replaced query condensation;
+  [release notes](release-notes.md)).
 - `require_env` collects **all** missing keys before failing, so one run
   tells the operator everything to fill in. `EMBED_MODEL_REVISION` is a
   required key on every air-gap launch path (vllm mode refuses a blank
@@ -199,12 +202,11 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `STORAGE_CLASS` and `SNAPSHOT_STORAGE_CLASS` are checked (the latter
   defaults to the former); the corpus PVC is not.
 - Operator booleans `CONTEXTUAL_EMBED_ENABLED`,
-  `INGEST_ALIAS_PUBLISH`, `INGEST_REINGEST`, `INGEST_AUTHORIZE_FROM_CATALOG`,
-  `CHAT_CONDENSE_ENABLED`, `CHAT_FOLLOWUP_ANCHOR_ENABLED`, `LLM_STREAM`
+  `INGEST_REINGEST`, `INGEST_AUTHORIZE_FROM_CATALOG`,
+  `CHAT_FOLLOWUP_ANCHOR_ENABLED`, `LLM_STREAM`,
   `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, as are `OPENWEBUI_ENABLED` and `CHAT_FOLLOWUP_ANCHOR_ENABLED`)
   accept only `true/1/yes` or `false/0/no` (any case; unset keeps the
-  default). `INGEST_ALIAS_PUBLISH` may only be unset or true: in-place ingest
-  was retired and an explicit false fails closed.
+  default).
   `validate.sh` rejects any other value before the pipeline pushes
   images; the diagnostic names the key, never the value. One parser
   (`tunables.parse_strict_bool`, re-exported by `model_config`) serves preflight,
@@ -395,8 +397,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
     into a receipt.
   - `sh scripts/tools/run-task.sh airgap:config -- check` checks for unknown
     keys in `airgap.env` (with "did you mean" suggestions), type and bound
-    violations, mutually exclusive settings (such as `CHAT_CONDENSE_ENABLED`
-    with `CHAT_FOLLOWUP_ANCHOR_ENABLED`), deprecated/retired keys, forbidden
+    violations, cross-key rules, deprecated/retired keys, forbidden
     plaintext gateway keys, and process-env-only overrides set in the file. It
     emits fixed messages only (receipt-safe) and exits nonzero on errors.
     `airgap:validate` runs `config check` as a non-fatal warning first; run
@@ -5523,11 +5524,9 @@ behaviour before this change.
   not grow with the window except a long pasted message, which is kept
   whole up to the request-size guard instead of being shortened, and
   `max_tokens` stays the reserve cap (never window minus prompt).
-- **Condensation.** `CHAT_CONDENSE_ENABLED=true` with
-  `CHAT_FOLLOWUP_ANCHOR_ENABLED` unset turns the anchoring default off, in the
-  pod's Settings; preflight, the mapper and the chart schema write no anchor
-  value for it. A deployment that condensed before this change keeps starting and
-  condensing. Both set true explicitly is still refused everywhere.
+- **Condensation (retired).** `CHAT_CONDENSE_ENABLED` and chart value
+  `models.reasoning.condenseEnabled` are retired; follow-up anchoring
+  (`CHAT_FOLLOWUP_ANCHOR_ENABLED`, default on) replaced query condensation.
 - **Count calls.** Where the gateway serves `/tokenize`, `auto` counts with it
   exactly as `tokenize` did. Where it does not, each answer's verified count
   is one 1-token completion (about one short gateway call per answer,
@@ -5588,18 +5587,14 @@ the new default; the last column restores the behaviour before this change.
 
 ### Local follow-up and tokenizer acceptance
 
-`CHAT_CONDENSE_ENABLED` is an explicit boolean operator input mapped to Helm
-`models.reasoning.condenseEnabled` and the agent environment. It preserves the
-application's false default. The chat history caps `CHAT_MAX_TURNS` and
+`CHAT_CONDENSE_ENABLED` and `models.reasoning.condenseEnabled` are retired
+(`RETIRED_KEYS` refuses any non-empty value; follow-up anchoring replaced query
+condensation). The chat history caps `CHAT_MAX_TURNS` and
 `CHAT_MAX_PRIOR_TURN_CHARS` map to `models.reasoning.chatMaxTurns` and
 `chatMaxPriorTurnChars`; unset renders neither variable, so the pod keeps the
 application defaults (10 and 4000; 1000 before the [default changes](#default-changes-1274)). `CHAT_FOLLOWUP_ANCHOR_ENABLED` maps to
 `models.reasoning.followupAnchorEnabled` and renders only when set; unset keeps
-the application default, on since the [default changes](#default-changes-1274). It is exclusive with
-`CHAT_CONDENSE_ENABLED`: preflight, the mapper and the chart schema refuse both
-set true, and so would the pod's Settings. An explicit
-`CHAT_CONDENSE_ENABLED=true` with the anchor unset turns the anchor default off,
-so a deployment that condensed before then keeps condensing. Site ablation
+the application default, on since the [default changes](#default-changes-1274). Site ablation
 arms: [docs/eval.md](eval.md#at-a-site). The retrieval depth
 inputs `ANSWER_HIT_LIMIT` (hits per answer and chat
 retrieval; `/v1/search` keeps its caller's limit) and

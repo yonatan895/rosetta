@@ -557,12 +557,6 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
 
     # --- Chat and retrieval behavior ---
     OperatorKey(
-        "CHAT_CONDENSE_ENABLED", _SEC_CHAT, "bool", False,
-        "Rewrite follow-up chat questions via reasoning model (mutually exclusive with CHAT_FOLLOWUP_ANCHOR_ENABLED).",
-        _EX_CHART, helm_path="models.reasoning.condenseEnabled",
-        chart_env=("CHAT_CONDENSE_ENABLED",),
-    ),
-    OperatorKey(
         "CHAT_MAX_TURNS", _SEC_CHAT, "int", 10,
         "Maximum prior chat messages kept in prompt history (1..200).",
         _EX_CHART, helm_path="models.reasoning.chatMaxTurns",
@@ -600,7 +594,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "CHAT_FOLLOWUP_ANCHOR_ENABLED", _SEC_CHAT, "bool", True,
-        "Anchor identifier-free follow-ups with previous user message (mutually exclusive with CHAT_CONDENSE_ENABLED).",
+        "Anchor identifier-free follow-ups with previous user message.",
         _EX_CHART, helm_path="models.reasoning.followupAnchorEnabled",
         chart_env=("CHAT_FOLLOWUP_ANCHOR_ENABLED",),
     ),
@@ -1306,12 +1300,6 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "INGEST_AUTHORIZE_FROM_CATALOG", _SEC_INGEST, "bool", False,
         "Approve retirement of live-published revisions when inventory was lost (requires INGEST_RETIRE_DOCS).",
         _EX_MAP, helm_path="ingest.authorizeFromCatalog",
-    ),
-    OperatorKey(
-        "INGEST_ALIAS_PUBLISH", _SEC_INGEST, "bool", True,
-        "Deprecated alias-publication switch (in-place ingest was retired; unset or true only).",
-        _BASE | frozenset({"preflight"}),
-        deprecated="in-place ingest was retired (#360); alias publication is always on — remove INGEST_ALIAS_PUBLISH",
     ),
     OperatorKey(
         "INGEST_EXTRA_PATCH", _SEC_INGEST, "path", "",

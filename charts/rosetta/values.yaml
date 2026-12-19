@@ -74,8 +74,6 @@ models:
     revision: dryrun-rev-1
     dimension: 768
   reasoning:
-    # Opt-in condensing of pronoun-only follow-ups; exclusive with followupAnchorEnabled.
-    condenseEnabled: false
     # Empty model disables /v1/answer; when set, baseUrl is required.
     baseUrl: ""
     model: ""

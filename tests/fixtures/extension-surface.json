@@ -24,7 +24,6 @@
       "ANSWER_WINDOW_ENABLED",
       "ANSWER_WINDOW_HITS",
       "ANSWER_WINDOW_PER_SIDE",
-      "CHAT_CONDENSE_ENABLED",
       "CHAT_FOLLOWUP_ANCHOR_ENABLED",
       "CHAT_IMAGES_ENABLED",
       "CHAT_IMAGE_MAX_BYTES",
@@ -302,6 +301,8 @@
     ],
     "retired_env_keys": [
       "AGENT_ROUTE",
+      "CHAT_CONDENSE_ENABLED",
+      "INGEST_ALIAS_PUBLISH",
       "JAEGER_ENABLED",
       "JAEGER_QUERY_URL",
       "OPENSHIFT_NAMESPACE",
@@ -480,7 +481,6 @@
       "mainframe-rag:models.reasoning.chatMaxPriorTurnChars",
       "mainframe-rag:models.reasoning.chatMaxTurns",
       "mainframe-rag:models.reasoning.codingModeEnabled",
-      "mainframe-rag:models.reasoning.condenseEnabled",
       "mainframe-rag:models.reasoning.effortTransport",
       "mainframe-rag:models.reasoning.extraBody",
       "mainframe-rag:models.reasoning.followupAnchorEnabled",
@@ -765,7 +765,8 @@
   },
   "removed": {
     "airgap_env_keys": [
-      "AGENT_ROUTE"
+      "AGENT_ROUTE",
+      "CHAT_CONDENSE_ENABLED"
     ],
     "retired_env_keys": [],
     "task_names": [
@@ -779,6 +780,7 @@
       "mainframe-rag:images.oauthProxy.pullPolicy",
       "mainframe-rag:images.oauthProxy.repository",
       "mainframe-rag:images.oauthProxy.tag",
+      "mainframe-rag:models.reasoning.condenseEnabled",
       "mainframe-rag:route.enabled"
     ],
     "script_flags": [
