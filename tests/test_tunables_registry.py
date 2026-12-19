@@ -653,7 +653,7 @@ def test_the_zos_read_timeout_never_goes_below_the_bridges_copy():
 #   pending     viable and not keyed yet; the row says its class
 UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ("wiring", "set by the chart from the deployment's structure or from another key"): (
-        "qdrant_url", "qdrant_snapshots_dir", "feedback_url", "feedback_store_path",
+        "qdrant_url", "feedback_url", "feedback_store_path",
         "ingest_parse_tmp_dir", "bm25_cache_dir", "zowe_mcp_enabled", "zowe_mcp_base_url",
         "zowe_mcp_dry_run", "context_cache_path", "tool_research_splunk_url", "tool_research_gitlab_url",
     ),
@@ -687,8 +687,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("pending", "measured; gets an entry in a later slice"): (
         "prompt_max_context_chars", "prompt_max_context_chars_complex", "prompt_max_chunk_chars",
-        "prompt_max_chunk_chars_complex", "splunk_context_max_chars", "prompt_order",
-        "comparative_split_enabled", "rrf_k",
+        "prompt_max_chunk_chars_complex", "splunk_context_max_chars", "prompt_order", "rrf_k",
         "dense_hnsw_ef", "dense_quant_rescore", "dense_quant_oversampling", "rrf_weight_dense_nl",
         "rrf_weight_sparse_nl", "rrf_weight_dense_identifier", "rrf_weight_sparse_identifier",
         "rrf_sparse_boost_syntax", "rrf_sparse_boost_table", "retrieve_max_chunks_per_page",

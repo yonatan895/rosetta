@@ -1791,3 +1791,31 @@ values overlay.
 
 - removed `airgap_env_keys:CHAT_CONDENSE_ENABLED`; replaced by `CHAT_FOLLOWUP_ANCHOR_ENABLED`; migration: retired-key in `scripts/airgap/model_config.py`
 - removed `chart_values:mainframe-rag:models.reasoning.condenseEnabled`; replaced by `models.reasoning.followupAnchorEnabled`; migration: refusal in `scripts/airgap/map_values.py`
+
+## 2026-12-19 Retire five operator keys nobody needs to set
+
+`QDRANT_TAG`, `QDRANT_STORAGE_SIZE`, `NAME_SWEEP_MAX_PAGES`, `QUERY_HEBREW_VARIANT_MAX_TERMS` and
+`ANSWER_CUT_OFF_LINE_ENABLED` are retired operator keys in `RETIRED_KEYS`: any non-empty value now
+refuses at validate, deploy, ingest and smoke before any cluster change, naming the key and what to do.
+Nothing changes for a site that leaves them unset (each surviving value is the default it had):
+
+- `QDRANT_TAG` (in every signed cut since 2026-11-02): the Qdrant chart tag is always derived from
+  `QDRANT_IMAGE`, the pin `load.sh` pushes. Delete the line.
+- `QDRANT_STORAGE_SIZE` (a rehearsal shorthand, in every signed cut since 2026-11-02): set
+  `QDRANT_DATA_SIZE` and `QDRANT_SNAPSHOT_SIZE` to its value, then delete it.
+- `NAME_SWEEP_MAX_PAGES` (since the 2026-12-13 cut): a name sweep reads pages of 128 candidates, so
+  its page bound follows from `NAME_SWEEP_MAX_CHUNKS` (16 pages at the default 2000). Delete the line.
+- `QUERY_HEBREW_VARIANT_MAX_TERMS` (since the 2026-12-13 cut): the Hebrew prefix variants add at
+  most 1024 terms to one sparse query, as by default. Delete the line.
+- `ANSWER_CUT_OFF_LINE_ENABLED` (in no signed cut): an answer cut by the length limit after some text
+  was shown always ends with the cut-off line; there is no switch to turn it off. Delete the line.
+
+The agent also stops reading `COMPARATIVE_SPLIT_ENABLED` (the comparative split is always on, as by
+default) and `QDRANT_SNAPSHOTS_DIR` (the evaluation harness's own snapshot path) from its environment;
+neither was an operator key.
+
+- removed `airgap_env_keys:QDRANT_TAG`; replaced by `QDRANT_IMAGE`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:QDRANT_STORAGE_SIZE`; replaced by `QDRANT_DATA_SIZE`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:NAME_SWEEP_MAX_PAGES`; replaced by `NAME_SWEEP_MAX_CHUNKS`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:QUERY_HEBREW_VARIANT_MAX_TERMS`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:ANSWER_CUT_OFF_LINE_ENABLED`; migration: retired-key in `scripts/airgap/model_config.py`

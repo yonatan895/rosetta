@@ -342,9 +342,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   measured; the release recommends none. `LLM_LENGTH_RETRY_ENABLED` (off by
   default) asks a cut answer once more at the lowest offered effort when none of
   it was shown, and a cut planning reply once more at twice its cap; an answer
-  cut after its text was shown ends with a fixed line saying so
-  (`ANSWER_CUT_OFF_LINE_ENABLED`, on by default;
-  [length recovery](agent.md#length-recovery)).
+  cut after its text was shown always ends with a fixed line saying so
+  ([length recovery](agent.md#length-recovery)).
   The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
   the Settings 0 = unbounded) takes the same path through `model_config.embedding_overrides` into
   `models.embedding.maxInputChars`. That one value renders into the agent
@@ -666,9 +665,10 @@ Compatibility and lifecycle decisions:
   reencrypt Route, including an existing Route's CA/timeout
   (`route.destinationCA`, `route.timeoutSeconds`); its namespace and
   operator Secrets must exist first. Dry-run uses an explicit `ROUTE_DESTINATION_CA_FILE`.
-- Qdrant's tag still strips `-unprivileged` before the upstream chart appends it.
+- Qdrant's tag is always derived from `QDRANT_IMAGE` and still strips `-unprivileged`
+  before the upstream chart appends it.
   Snapshot class falls back to `STORAGE_CLASS`. Rehearsal-only sizing inputs
-  (`QDRANT_STORAGE_SIZE`, `QDRANT_EXTRA_VALUES`, `QDRANT_TAG`, `INGEST_WORK_SIZE`,
+  (`QDRANT_EXTRA_VALUES`, `INGEST_WORK_SIZE`,
   `INGEST_EXTRA_PATCH`) retain their existing precedence and never change the
   production defaults. The last remains a client-side CI-only Job patch.
   `QDRANT_EXTRA_VALUES` and `INGEST_EXTRA_PATCH` are CI-rehearsal overrides:
@@ -756,7 +756,7 @@ Compatibility and lifecycle decisions:
   millicores (`500m`); memory and sizes need a Ki/Mi/Gi/Ti unit. Each value is
   validated before any change; a limit below its request (or below the default
   request when only the limit is set) is refused, and diagnostics never echo the
-  value. The specific size keys win over `QDRANT_STORAGE_SIZE`. A StatefulSet's
+  value. A StatefulSet's
   volume claim templates are immutable: before any change `deploy.sh` reads the
   existing Qdrant StatefulSet (read-only) and refuses when the rendered
   data/snapshot sizes differ from it (the check renders the release's own chart overrides,
@@ -782,8 +782,8 @@ Compatibility and lifecycle decisions:
   1 s default.
 - `deploy.sh` validates every operator string that becomes a Helm value before
   rendering (`STORAGE_CLASS`/`SNAPSHOT_STORAGE_CLASS`: DNS-1123 name,
-  `QDRANT_RELEASE`: DNS-1123 label, `QDRANT_TAG`: image tag,
-  `QDRANT_STORAGE_SIZE`: positive quantity with a Ki/Mi/Gi/Ti unit, `INTERNAL_REGISTRY`:
+  `QDRANT_RELEASE`: DNS-1123 label, the tag of `QDRANT_IMAGE`: image tag (refused as
+  `QDRANT_TAG must be ...`), `INTERNAL_REGISTRY`:
   `host[:port][/path]`) and passes them with `--set-string`, so a comma or `=`
   can never become a second chart value.
 - Rollout waits remain Qdrant 600s, agent 300s and, with the bundled backend, OpenObserve and otelcol 120s each, Open WebUI (default on) 660s, the feedback StatefulSet 120s, the z/OS bridge 180s and the GitLab gateway 330s
@@ -5134,8 +5134,8 @@ else follows from the entry.
 **Hebrew prefix variants and dotted-name phrases (default off).** Two query-side search
 fixes, each a measured agent key with no model call ([retrieval](retrieval.md#hebrew-prefix-variants)
 §§7b, 7c, with the numbers measured on generated documents on a dev host).
-`QUERY_HEBREW_PREFIX_VARIANTS_ENABLED=true` needs nothing else; `QUERY_HEBREW_PREFIXES` and
-`QUERY_HEBREW_VARIANT_MAX_TERMS` tune it. The phrase match needs the index first: set
+`QUERY_HEBREW_PREFIX_VARIANTS_ENABLED=true` needs nothing else; `QUERY_HEBREW_PREFIXES`
+tunes it. The phrase match needs the index first: set
 `INGEST_TEXT_PHRASE_INDEX_ENABLED=true`, deploy, run an ordinary ingest (a live generation
 without the index gets a carried generation: no re-embed, no model calls when carry
 applies, a second generation's storage until the superseded one is disposed of, and again
@@ -5162,7 +5162,7 @@ the agent pod with `python -m rosetta.tools.name_sweep_count NAME --doc-id <the
 converted library>` against the operator's own ISPF search of that library (counts and states
 only; it needs no route key; exit codes in retrieval §7d). The sweep also finds each
 `QUERY_HEBREW_PREFIXES` prefix written straight onto the name. Then set `NAME_SWEEP_ENABLED=true` and deploy;
-`NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_MAX_PAGES` and `NAME_SWEEP_TIMEOUT_S` bound one sweep.
+`NAME_SWEEP_MAX_CHUNKS` and `NAME_SWEEP_TIMEOUT_S` bound one sweep.
 Unsetting the key removes the route.
 
 Maintenance modes follow the same path:

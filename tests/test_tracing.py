@@ -1071,9 +1071,9 @@ def test_search_stage_tree_nl_with_rerank():
 
 
 def test_search_stage_tree_split_reports_paths_and_mode():
-    """Emitted, not just allowed, on both twins: comparative NL splits 2 with flags on, 1 off."""
+    """Emitted, not just allowed, on both twins: comparative NL splits in 2."""
 
-    settings = Settings(comparative_split_enabled=True, _env_file=None)
+    settings = Settings(_env_file=None)
     query = "Compare JES2 versus JES3 spool concepts for the job."
     (_hits, kind, _timings), exporter = _run_and_collect(
         search, _qdrant(),

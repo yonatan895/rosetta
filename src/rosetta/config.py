@@ -206,8 +206,6 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str | None = None
     qdrant_collection: str = "mainframe_manuals"
-    # Container-internal snapshot dir the harness restores file:// pins from.
-    qdrant_snapshots_dir: str = "/qdrant/snapshots"
     # Query vs ingest-upsert timeouts, whole seconds (qdrant-client types timeout as int).
     qdrant_timeout_s: int = 30
     qdrant_ingest_timeout_s: int = 120
@@ -277,13 +275,13 @@ class Settings(BaseSettings):
     )
 
     # Hebrew prefix variants on the sparse query (retrieve/hebrew.py, docs/retrieval.md
-    # section 7b): off by default; the list is the measured one, the ceiling bounds added terms.
+    # section 7b): off by default; the list is the measured one, and hebrew.VARIANT_MAX_TERMS bounds
+    # the added terms.
     query_hebrew_prefix_variants_enabled: bool = False
     query_hebrew_prefixes: str = Field(
         default=",".join(HEBREW_DEFAULT_PREFIXES),
         pattern=HEBREW_PREFIX_LIST_PATTERN,
     )
-    query_hebrew_variant_max_terms: int = Field(default=1024, ge=1, le=4096)
     # Hebrew comparison and complexity words (retrieve/split.py, agent/answer.py; docs/retrieval.md
     # section 3b, docs/agent.md#query-complexity), read with the prefix list above, and the
     # English-decline line for a Hebrew question (agent/answer.py): off by default.
@@ -298,16 +296,12 @@ class Settings(BaseSettings):
     retrieve_name_phrase_timeout_ms: int = Field(default=2000, ge=100, le=10000)
     ingest_text_phrase_index_enabled: bool = False
     # Where-used by exact name (retrieve/name_sweep.py, docs/retrieval.md section 7d): the
-    # agent's POST /v1/where-used exists only while this is on; the ceilings bound one sweep
+    # agent's POST /v1/where-used exists only while this is on; the ceilings bound one sweep, and its
+    # page bound follows from the chunk ceiling (agent/where_used.py)
     # (the chunk ceiling also bounds the response: up to about 3.6 KB a chunk, 18 MB at 5000).
     name_sweep_enabled: bool = False
     name_sweep_max_chunks: int = Field(default=2000, ge=1, le=5000)
-    name_sweep_max_pages: int = Field(default=16, ge=1, le=200)
     name_sweep_timeout_s: float = Field(default=10.0, gt=0.0, le=120.0)
-
-    # Comparative split on (holdout 2026-09-12: comparative r@1 0.286->0.429).
-    # Every leg shares the original query's filter.
-    comparative_split_enabled: bool = True
 
     # RRF fusion; k 60 measured 2026-10-21: r@1 0.658->0.702, r@5 0.930->0.956.
     rrf_k: int = Field(default=60, ge=1, le=100)
@@ -514,9 +508,6 @@ class Settings(BaseSettings):
     # for a planning reply cut by it, at twice its cap (docs/agent.md#length-recovery). Off: no
     # call is repeated.
     llm_length_retry_enabled: bool = False
-    # The fixed line after an answer's shown text when the answer ended on the length limit
-    # (docs/agent.md#length-recovery).
-    answer_cut_off_line_enabled: bool = True
     llm_token_safety_margin: int = Field(default=128, ge=0, le=1024)
     # Complex-path narrative cap above the largest chunk (~1150 tokens); a higher cap changes
     # nothing.

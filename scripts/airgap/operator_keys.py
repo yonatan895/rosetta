@@ -233,11 +233,6 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         _EX_PRE, ci_rehearsal_only=True,
     ),
     OperatorKey(
-        "QDRANT_STORAGE_SIZE", _SEC_CLUSTER, "str", "",
-        "Rehearsal shorthand overriding both Qdrant data and snapshot PVC sizes (empty = 500Gi).",
-        _EX_QDRANT,
-    ),
-    OperatorKey(
         "QDRANT_DATA_SIZE", _SEC_CLUSTER, "str", "500Gi",
         "Site sizing override for Qdrant data PVC (Ki/Mi/Gi/Ti; immutable after StatefulSet creation).",
         _EX_QDRANT,
@@ -317,11 +312,6 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     OperatorKey(
         "QDRANT_IMAGE", _SEC_IMAGES, "str", "docker.io/qdrant/qdrant:v1.19.2-unprivileged",
         "Pinned unprivileged Qdrant image reference (must match images.txt).",
-        _EX_QDRANT,
-    ),
-    OperatorKey(
-        "QDRANT_TAG", _SEC_IMAGES, "str", "",
-        "Optional Qdrant chart image tag override (rehearsal only; empty derives from QDRANT_IMAGE).",
         _EX_QDRANT,
     ),
 

@@ -210,6 +210,32 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
         "fe60a89",
         "remove it; follow-up anchoring (CHAT_FOLLOWUP_ANCHOR_ENABLED) replaced query condensation",
     ),
+    (
+        "QDRANT_TAG",
+        "0000000",
+        "remove it; the Qdrant image tag is always derived from QDRANT_IMAGE, the pin load.sh pushes",
+    ),
+    (
+        "QDRANT_STORAGE_SIZE",
+        "0000000",
+        "set QDRANT_DATA_SIZE and QDRANT_SNAPSHOT_SIZE to its value, then remove it",
+    ),
+    (
+        "NAME_SWEEP_MAX_PAGES",
+        "0000000",
+        ("remove it; a name sweep reads pages of 128 candidates, so its page bound follows "
+         "from NAME_SWEEP_MAX_CHUNKS"),
+    ),
+    (
+        "QUERY_HEBREW_VARIANT_MAX_TERMS",
+        "0000000",
+        "remove it; the Hebrew prefix variants add at most 1024 terms to one sparse query",
+    ),
+    (
+        "ANSWER_CUT_OFF_LINE_ENABLED",
+        "0000000",
+        "remove it; an answer cut by the length limit after some text was shown always ends with the cut-off line",
+    ),
 )
 
 

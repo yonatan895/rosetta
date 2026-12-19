@@ -48,8 +48,8 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   mentions}]}]}`: every stored chunk of the served generation whose text holds the name whole,
   grouped by document and member or section, and the code-written coverage line. No chunk
   text: the response stays up to about 3.6 KB a chunk (retrieval §7d, bytes). No model,
-  embed or rerank call; serving credentials, read-only; bounded by `NAME_SWEEP_MAX_CHUNKS`,
-  `NAME_SWEEP_MAX_PAGES` and `NAME_SWEEP_TIMEOUT_S` (`cut` names the one that ended it).
+  embed or rerank call; serving credentials, read-only; bounded by `NAME_SWEEP_MAX_CHUNKS`
+  (and the page bound it sets) and `NAME_SWEEP_TIMEOUT_S` (`cut` names the one that ended it).
   Refused without a confirmed full-text phrase index on the served generation (§2). Logs and
   span attributes carry counts and the cut, never the name or text; RED metrics do not observe
   the route (a path label would count the key-off 404 too).
@@ -1563,7 +1563,7 @@ readers:
 
 | Setting | Default | Read by |
 |---|---|---|
-| `qdrant_url` / `qdrant_api_key` / `qdrant_collection` / `qdrant_snapshots_dir` | `http://localhost:6333` / unset / `mainframe_manuals` / `/qdrant/snapshots` | lifespan, healthz readyZ, retrieve calls, manifests, harness snapshot restore |
+| `qdrant_url` / `qdrant_api_key` / `qdrant_collection` | `http://localhost:6333` / unset / `mainframe_manuals` | lifespan, healthz readyZ, retrieve calls, manifests (the harness restores snapshots from its own `/qdrant/snapshots`) |
 | `qdrant_timeout_s` / `qdrant_ingest_timeout_s` | 30 / 120 | query path / ingest path (split: different call shapes); the agent's client requests `Accept-Encoding: identity`, since gzip-chunked Qdrant responses stalled payload reads ~40 ms each; its pool expires idle connections after `QDRANT_CLIENT_KEEPALIVE_EXPIRY_S` (2.0 s), below Qdrant's 5 s keep-alive timeout (closes measured from 4.5 s), and the `/healthz` readyz probe (shared pool) sends `Connection: close`, so neither reuses a socket the server closed. The ingest writer, placement-peer and eval clients get the same expiry through `qdrant_pool_limits(url)`; operator key `QDRANT_INGEST_TIMEOUT_S` (30..600) reaches the ingest and generations Jobs |
 | `embed_mode` | `vllm` (normalized lower/strip) | lifespan fail-fast, embedder dispatch, ingest |
 | `embed_base_url` / `embed_model` / `dense_dim` / `embed_api_key` | unset / unset / 4096 (Qwen3-Embedding-8B) / unset (endpoint and model required in vLLM; key unset = keyless) | endpoint+model validation, healthz ping, dim check, `Authorization` on embed calls |
@@ -1611,7 +1611,6 @@ readers:
 | `llm_max_model_len` / `llm_reserved_output_tokens` / `llm_thinking_reserve_tokens_complex` / `llm_token_safety_margin` / `llm_max_chunk_tokens_narrative` / `llm_tokenize_timeout_s` | 262144 (512..1048576) / 2560 (128..65536) / 8192 (0..65536) / 128 (0..1024) / 1200 (50..2048) / 5.0 (up to 60) | tokenizer-path budgeting. `llm_max_model_len` must not exceed the served `--max-model-len`. With a server-verified prompt count the reserved output plus the path's thinking reserve is sent as `max_tokens` (prompt + cap stays inside the window minus the margin), so a runaway xhigh generation ends as `finish_reason: length` → `generation_incomplete`; an estimator-only prompt gets the same full cap only when its byte upper bound plus that cap fits, otherwise it runs uncapped (never a smaller cap) |
 | `llm_answer_output_ceiling` | 0 (unset; operator key 1..131072) | raises the final answer call's `max_tokens`: unset, the cap is the reserved output plus the path's thinking reserve; set, the cap rises to the room the counted prompt leaves, up to this value, never below that sum, except that a turn carrying images keeps that sum and a large prompt whose count could not be verified is still sent with no cap, as before ([output ceiling](#answer-output-ceiling)). Operator key `LLM_ANSWER_OUTPUT_CEILING`, a measured [site tunable](deploy.md#site-tunables) of the agent |
 | `llm_length_retry_enabled` | `false` | [length recovery](#length-recovery): one more call for a final answer cut by the length limit before any of it was shown (lowest offered effort) and for a planning reply cut by it (twice its cap, at most 32768); a second cut planning reply ends the loop as `plan_length`. Operator key `LLM_LENGTH_RETRY_ENABLED`, a measured [site tunable](deploy.md#site-tunables) of the agent |
-| `answer_cut_off_line_enabled` | `true` | [length recovery](#length-recovery): the fixed line after the shown text of an answer that ended on the length limit. Operator key `ANSWER_CUT_OFF_LINE_ENABLED`, an operational [site tunable](deploy.md#site-tunables) of the agent |
 | `llm_token_count_source` | `auto` | [token count sources](#token-count-sources): `tokenize` (`/tokenize`, else the estimator), `completion_usage` (a 1-token completion's `usage.prompt_tokens`), `auto` (per count: `/tokenize` until pinned as not served, then completion usage until pinned, else the estimator; a startup check names the source), `estimate` (never ask the server) |
 | `llm_extra_body` / `llm_effort_transport` | empty / `top_level` | [model request arguments](#model-request-arguments): one JSON object merged into every chat request by `_chat_body`; how the effort travels (`top_level`, `chat_template`, `none`). Both validated at startup; with both unset the request carries no extra arguments and the effort at top level |
 | `llm_thinking_reserve_tokens_simple` | 8192 (0..65536) | reasoning headroom in single-turn and chat prompt budgets (provisional for xhigh); environment input `LLM_THINKING_RESERVE_TOKENS_SIMPLE` |
@@ -1634,10 +1633,9 @@ readers:
 | `rerank_enabled` / `rerank_model` / `rerank_base_url` / `rerank_api_key` / `rerank_endpoint_order` / `rerank_fusion_alpha` / `rerank_candidates` / `rerank_batch_size` / `rerank_timeout_s` | false / `BAAI/bge-reranker-v2-m3` / gateway URL (unset when no gateway; the reranker then calls the embed URL) / unset (keyless) / `score_first` (see install §4.5 `probe_gateway.py`: `rerank_first` only when the score leg is unavailable) / 1.0 / 50 / 32 / 5.0 | rerank dispatch → retrieve (see `retrieval.md` §6) |
 | `rrf_k` / `rrf_weight_*` / `rrf_sparse_boost_syntax` / `rrf_sparse_boost_table` / `retrieve_max_chunks_per_page|doc` | 60 / 1.0,1.0 – 1.0,3.0 / 1.0 / 1.0 / 1, 3 | retrieve fusion + diversification |
 | `dense_hnsw_ef` / `dense_quant_rescore` / `dense_quant_oversampling` | 128 / `true` / 2.0 (env sets values only; `None`, which omits the field for the server default, is reachable in code, not through env) | dense-leg `SearchParams` on every dense query (`retrieval.md` §2; measured in `records/2026-10-22-search-params.md`) |
-| `comparative_split_enabled` | `true` | comparative multi-path split (see `retrieval.md` §3b) |
-| `query_hebrew_prefix_variants_enabled` / `query_hebrew_prefixes` / `query_hebrew_variant_max_terms` | `false` / the 20 measured prefixes / 1024 (1-4096) | Hebrew prefix variants on the sparse query (`retrieval.md` §7b); the prefix list is also read by the Hebrew comparison and complexity words. Agent only; measured site tunables `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED`, `QUERY_HEBREW_PREFIXES`, `QUERY_HEBREW_VARIANT_MAX_TERMS` |
+| `query_hebrew_prefix_variants_enabled` / `query_hebrew_prefixes` | `false` / the 20 measured prefixes | Hebrew prefix variants on the sparse query, at most 1024 added terms (`retrieval.md` §7b); the prefix list is also read by the Hebrew comparison and complexity words. Agent only; measured site tunables `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED`, `QUERY_HEBREW_PREFIXES` |
 | `query_hebrew_markers_enabled` / `query_hebrew_trap_screen_enabled` | `false` / `false` | Hebrew comparison words in the split (`retrieval.md` §3b), Hebrew complexity words ([complexity](#query-complexity)) and the English-decline line for a Hebrew question (decline recognition); Hebrew trap shapes in the injection screen (`retrieval.md` §5, read from the settings each screen caller holds). Agent only; measured site tunables `QUERY_HEBREW_MARKERS_ENABLED`, `QUERY_HEBREW_TRAP_SCREEN_ENABLED` |
-| `name_sweep_enabled` / `name_sweep_max_chunks` / `name_sweep_max_pages` / `name_sweep_timeout_s` | `false` / 2000 (1-5000) / 16 (1-200) / 10.0 (1-120 as a site key) | `POST /v1/where-used` and its ceilings (`retrieval.md` §7d). Agent only; operational site tunables `NAME_SWEEP_ENABLED`, `NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_MAX_PAGES`, `NAME_SWEEP_TIMEOUT_S` |
+| `name_sweep_enabled` / `name_sweep_max_chunks` / `name_sweep_timeout_s` | `false` / 2000 (1-5000) / 10.0 (1-120 as a site key) | `POST /v1/where-used` and its ceilings, the page bound derived from the chunk ceiling (`retrieval.md` §7d). Agent only; operational site tunables `NAME_SWEEP_ENABLED`, `NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_TIMEOUT_S` |
 | `retrieve_name_phrase_enabled` / `retrieve_name_phrase_timeout_ms` / `ingest_text_phrase_index_enabled` | `false` / 2000 (100-10000) / `false` | dotted data set names as a phrase on stored text, the phrase request's own time limit, and the full-text index ingest builds for it (`retrieval.md` §7c, `ingest.md` §8). Site tunables `RETRIEVE_NAME_PHRASE_ENABLED`, `RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (agent, measured) and `INGEST_TEXT_PHRASE_INDEX_ENABLED` (ingest Job, operational) |
 | `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9) |
 | `ingest_hold_before_switch` | `false` | publication stops before the alias switch once the new generation is built, sealed and verified; the same run without it resumes that build, embeds nothing, verifies again and switches ([two-step re-embed](install_and_ops.md#upgrade-across-a-rules-change)). Ingest Job only; site tunable `INGEST_HOLD_BEFORE_SWITCH` |
@@ -2867,8 +2865,8 @@ tokenizer share; a later named profile can carry its own instance.
   asked once more: [length recovery](#length-recovery)), so raise those keys
   where the site's stop reasons show it.
 - <a id="length-recovery"></a>**Length recovery** (`LLM_LENGTH_RETRY_ENABLED`, a
-  measured [site tunable](deploy.md#site-tunables) of the agent, off by default;
-  `ANSWER_CUT_OFF_LINE_ENABLED`, an operational one, on by default). A call that
+  measured [site tunable](deploy.md#site-tunables) of the agent, off by default; the
+  cut-off line is always on). A call that
   ends with `finish_reason: length` ran out of its cap.
   - *A final answer cut before any of it was shown.* With the retry key on, an
     answer call that ends on length before any model text reached the client (a
@@ -2906,8 +2904,7 @@ tokenizer share; a later named profile can carry its own instance.
     delta as the list), and in chat JSON it sits at the same place. On
     `/v1/answer` it ends `answer`, and the stream also sends it as a last
     token event before `final`. It is agent text: citations, the verification
-    state and the log's counts are computed before it is added. Off
-    (`ANSWER_CUT_OFF_LINE_ENABLED=false`), nothing is added.
+    state and the log's counts are computed before it is added.
   - *A planning reply cut by its cap.* With the retry key on, a tool-research
     or research-mode planning reply that ended on length and does not parse is
     asked once more, with the same messages and effort and twice the cap. That

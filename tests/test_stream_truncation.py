@@ -542,7 +542,7 @@ def test_length_finish_mid_citation_keeps_body_drops_fragment(
     assert len(transport.post_bodies) == 0
     assert final["state"] == "generation_incomplete"
     assert final["citations"] == []
-    if final["answer"] is not None:  # the cut-off line (ANSWER_CUT_OFF_LINE_ENABLED, on) ends it
+    if final["answer"] is not None:  # the cut-off line (always on) ends it
         assert final["answer"] == ("Reissue the command.\n\n"
                                    "[The answer was cut off at the length limit before it finished.]")
     if path == "/v1/chat":

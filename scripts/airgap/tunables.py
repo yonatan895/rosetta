@@ -240,9 +240,6 @@ TUNABLES: tuple[Tunable, ...] = (
             "a planning reply cut by it once more at twice its cap, each only in the time the turn or "
             "stage has left; a retry never leaves less than the first answer "
             "(docs/agent.md#length-recovery)."),
-    Tunable("ANSWER_CUT_OFF_LINE_ENABLED", "bool", True, _AGENT, "operational",
-            "An answer that ended on the length limit after some of its text was shown ends with a fixed "
-            "line saying it was cut off (docs/agent.md#length-recovery)."),
     Tunable("ANSWER_EXPAND_BUDGET", "int", 16, _AGENT, "measured",
             "Reading-order neighbours neighbour expansion adds per turn; ANSWER_EXPAND_ENABLED=false "
             "adds none.",
@@ -585,11 +582,6 @@ TUNABLES: tuple[Tunable, ...] = (
             pattern="[\u05d0-\u05ea]{1,2}", most=40,
             shape="one to 40 prefixes of one or two Hebrew letters, separated by commas",
             example="\u05d4"),
-    Tunable("QUERY_HEBREW_VARIANT_MAX_TERMS", "int", 1024, _AGENT, "measured",
-            "Terms the Hebrew prefix variants add to one sparse query (every stripped form first, then "
-            "the prefixed forms word by word); the rest are dropped and the question itself is always "
-            "kept whole. 1024 holds a question of 17 Hebrew words at the measured 59 terms a word.",
-            minimum=1, maximum=4096),
     Tunable("QUERY_HEBREW_MARKERS_ENABLED", "bool", False, _AGENT, "measured",
             "Hebrew comparison words split a question into two retrievals as the English ones do "
             "(לעומת, הבדל בין, השוואה with a paired ו/ל), and Hebrew diagnostic, comparison, tuning "
@@ -623,10 +615,6 @@ TUNABLES: tuple[Tunable, ...] = (
             "Candidate chunks one name sweep reads; past it the sweep stops and its coverage line says "
             "not all searched.",
             minimum=1, maximum=5000),
-    Tunable("NAME_SWEEP_MAX_PAGES", "int", 16, _AGENT, "operational",
-            "Scroll pages (128 chunks each) one name sweep reads; past it the sweep stops and says "
-            "not all searched.",
-            minimum=1, maximum=200),
     Tunable("NAME_SWEEP_TIMEOUT_S", "float", 10.0, _AGENT, "operational",
             "Seconds one name sweep may take, the scroll in flight included; past it the sweep stops "
             "and says not all searched.",

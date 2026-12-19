@@ -330,7 +330,6 @@ def test_fresh_alias_publication_at_4096_then_next_ingest_on_real_server(
         "BM25_MODEL": str(defaults["bm25_model"].default),
         "BM25_WEIGHTS_REVISION": str(defaults["bm25_weights_revision"].default),
         "DENSE_QUERY_PREFIX": "Original: ",
-        "COMPARATIVE_SPLIT_ENABLED": "true",
         "CONTEXTUAL_EMBED_ENABLED": "false",
         "CONTEXT_MAX_CHARS": str(defaults["context_max_chars"].default),
         "EMBED_MAX_INPUT_CHARS": "0", "INGEST_MAX_PDF_BYTES": "0", "INGEST_MAX_DOC_PAGES": "0",

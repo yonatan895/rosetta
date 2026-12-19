@@ -41,7 +41,12 @@ from rosetta.retrieve.filters import (
     parse_query,
     query_kind,
 )
-from rosetta.retrieve.hebrew import marker_prefixes, parse_prefixes, sparse_variant_text
+from rosetta.retrieve.hebrew import (
+    VARIANT_MAX_TERMS,
+    marker_prefixes,
+    parse_prefixes,
+    sparse_variant_text,
+)
 from rosetta.retrieve.name_phrase import (
     dataset_names,
     phrase_filter,
@@ -716,7 +721,7 @@ def sparse_query_text(settings: Settings | None, text: str) -> str:
     if settings is None or not settings.query_hebrew_prefix_variants_enabled:
         return text
     return sparse_variant_text(
-        text, parse_prefixes(settings.query_hebrew_prefixes), settings.query_hebrew_variant_max_terms
+        text, parse_prefixes(settings.query_hebrew_prefixes), VARIANT_MAX_TERMS
     )
 
 
@@ -730,14 +735,15 @@ def name_phrase_filter(settings: Settings | None, query: str) -> models.Filter |
 
 
 def _split_paths_for(settings: Settings | None, query: str) -> tuple[list[str], str]:
-    """Split gate shared by both twins (one rule per concept): flag off or
-    no settings → single path. Otherwise split_query owns trap and
-    identifier bypass, so the twins cannot diverge on gating."""
-    if settings is None or not settings.comparative_split_enabled:
+    """Split gate shared by both twins (one rule per concept): no settings → single path.
+    Otherwise split_query owns trap and identifier bypass, so the twins cannot diverge on
+    gating. The comparative split is always on (holdout 2026-09-12: comparative r@1
+    0.286->0.429); every leg shares the original query's filter."""
+    if settings is None:
         return ([query], "single")
     return split_query(
         query,
-        comparative_enabled=settings.comparative_split_enabled,
+        comparative_enabled=True,
         hebrew_prefixes=marker_prefixes(settings),
         settings=settings,
     )

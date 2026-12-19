@@ -29,6 +29,9 @@ HEBREW_WORD_RE = re.compile("[\u05d0-\u05ea]+")
 PREFIX_LIST_PATTERN = "^[\u05d0-\u05ea]{1,2}(?:,[\u05d0-\u05ea]{1,2}){0,39}$"
 # A stripped form keeps at least this many letters.
 MIN_BASE_LETTERS = 2
+# Terms the variants add to one sparse query, the rest dropped (the question itself is always
+# kept whole): 1024 holds a question of 17 Hebrew words at the measured 59 terms a word.
+VARIANT_MAX_TERMS = 1024
 # The shipped prefix list: the QUERY_HEBREW_PREFIXES default, and the fixed list of the trap
 # screen (retrieve/screen.py), which a retrieval key must not narrow.
 DEFAULT_PREFIXES: tuple[str, ...] = (
