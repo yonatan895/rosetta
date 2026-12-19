@@ -1327,6 +1327,70 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   182 s. With the key on, the copy waits mostly on the server: its read seconds stay far above the
   client's measured cost of reading a page. Setting or
   unsetting it never starts a build.
+- <a id="server-side-copy"></a>Server-side copy (site key `INGEST_COPY_SERVER_SIDE`,
+  `true`/`false`, default `false`; `ingest/server_copy.py`). Unset, and with no mark on
+  record (below), every request of a publish is the one described above. On, a build that
+  clones live into a staging that does not exist yet creates the staging by the same create
+  calls (`qdrant_io.create_copy_target`: the collection, then live's payload indexes), then
+  has the Qdrant peers fill it: for every endpoint in `QDRANT_PEER_URLS` and every shard, one
+  `PUT /collections/<staging>/shards/<n>/snapshots/recover?wait=true` sent to that peer, with
+  `location` that peer's own endpoint
+  (`<endpoint>/collections/<live>/shards/<n>/snapshot`: a stream, no snapshot file is listed
+  or kept), `priority` `no_sync`, and the writer key in the request body (`api_key`: the
+  peer needs it to read its own stream; it goes to the same peer that already receives it as
+  a header and is never logged). Peers work side by side, the shards of one peer one after
+  another. No data point passes through the ingest process; the control records are copied
+  through the points API afterwards, as before, and live is only read.
+  - **Proof before use.** A recover call can leave a replica Active and empty (the Job or a
+    peer stopped part way), and neither replica states nor a read through the entry URL show
+    it. So the copy counts only when, asked of every peer itself: the cluster is healthy and
+    made of exactly the listed peers; the peer holds an Active replica of every staging
+    shard, with no transfer running; each of its local shard point counts equals live's on
+    that peer; and the id set read through that peer equals live's. The run then goes on as
+    after any copy (control copy, the carry guard with its seal, the gates).
+  - **Only the layout it was proven on.** Two or more endpoints in `QDRANT_PEER_URLS`, all
+    plain `http://`; a healthy cluster of exactly those peers; every peer holding an Active
+    replica of every shard of live (replication factor equal to the peer count); and a
+    staging whose collection configuration and payload indexes equal live's (so not when the
+    dense quantization form changes). Each of these is read before the first recover call;
+    when one does not hold, the copy is made through the points API as before, and the run
+    logs `{"action": "server_copy", "result": "fallback", "reason": <class>}` once:
+    `peers`, `scheme`, `cluster`, `layout` or `config`. The copy stage line's
+    `server_copy_fallbacks` is then 1 (0 otherwise). One condition the run cannot read: each
+    peer must be able to fetch its own endpoint URL as `QDRANT_PEER_URLS` writes it. Where it
+    cannot, the first call fails and the run ends as under **Failure**; the peer's own log
+    has the reason.
+  - **The mark, and a run that was stopped.** Just before the first recover call the publish
+    state file gets `"server_copy": "started"`; the field is removed when the proof passes (a
+    file with another value there is refused, like any unrecognized state). A run that finds
+    the mark, whatever the key says now and forced or not, first sends every (peer, shard)
+    recover again and proves the copy, before anything else touches the staging. It sends all
+    of them, not only those that look different: the pinned server finishes a recover call
+    whose client is gone, runs the calls for one replica in arrival order, and shows the
+    replica Active with its old count meanwhile, so only an answered later call shows that an
+    earlier one has ended. A marked staging that no longer exists (removed by hand) clears the
+    mark with `result: absent`, and the run builds as its key says. A run stopped after it
+    created the staging and before the mark leaves an empty staging without a mark: the
+    rerun finishes it as an [interrupted copy](#interrupted-copy), through the points API.
+    A release from before this key does not know the mark: after a stopped server-side copy,
+    finish or abandon the build with this release before going back.
+  - **Failure.** A call that is not answered, or a proof that does not pass, is tried again:
+    three attempts per run, 5 s apart, each sending only what is still unanswered or
+    unproven. Then the run logs `result: failed` with `reason` `recover`, `proof` or
+    `layout` and fails with the fixed message
+    `the server-side staging copy could not be completed; nothing was deleted: run the ingest again`.
+    The staging and the mark stay, and this path never deletes a collection; the next run,
+    with the key on or unset, repeats the copy. The recover client waits the longer of
+    `QDRANT_INGEST_TIMEOUT_S` and one hour for one call.
+  - **Lines and fields.** `{"action": "server_copy", "result": "copied", "peers", "shards",
+    "calls", "resumed"}` on success; `call_failed` (peer, shard, error type) and
+    `proof_unreadable` (peer, error type) before a retry. Stage fields:
+    [stage timing](#stage-timing).
+  - **Abandoning it by hand** is the [interrupted copy](#interrupted-copy) procedure: delete
+    the unfinished generation, its `__completions` collection when there is one, and the
+    publish state file, together, then run again. With only the state file deleted the next
+    run refuses (`staging ... exists from an unrecorded unfinished build`).
+  Setting or unsetting the key never starts a build.
 - Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
   (same dim, dummy vectors, keyword indexes on
@@ -1659,7 +1723,8 @@ thread pool.
   point's id, named vectors and payload, AND the completion markers, into
   collections created with the selected policy and verified by exact id
   set; no node-local snapshot, so distributed generations copy
-  shard-complete); a
+  shard-complete; with the [server-side copy](#server-side-copy) key on, each peer instead
+  recovers the staging's shards from its own stream of live's, proven per peer); a
   marker certifies its own `target_collection`, and an inherited marker
   never certifies a skip. **Carry (default on, no setting):** an unchanged walked document is carried into
   the cloned staging instead of re-parsed and re-embedded when every
@@ -2047,6 +2112,9 @@ thread pool.
     got, only live's points; the remedy is the next ordinary run, which finishes the copy.
     The reads that decide whether there is such a staging at all (its build binding, its and
     live's manifests) are `ensure_staging`'s own and fail the run as they do there.
+  - **A marked server-side copy comes first.** When the publish state file carries the
+    [server-side copy](#server-side-copy) mark, that copy is repeated and proven before
+    anything else, with this key on or off, and this completion is not run.
   - **Parameters.** The completed staging keeps what the interrupted attempt created it with:
     its dense quantization form, as any recorded build (step 1), and its shard and replica
     policy, which the distribution gate checks before the switch as for any staging.
@@ -2564,7 +2632,12 @@ monotonic wall seconds rounded to the millisecond.
   `passthrough_fallbacks`: how many copy passes fell back to the decoded copy (each
   collection's copy with one stream, each copy stream with several; one per
   `copy_passthrough` line); the field is absent with the key off, and from a `copy` stage
-  that copied no points (`fresh`, `sealed`) or failed.
+  that copied no points (`fresh`, `sealed`) or failed. With `INGEST_COPY_SERVER_SIDE` on,
+  a `copy` stage that creates the staging has `server_copy_fallbacks` (1 when the data copy
+  fell back to the points API, else 0); when the peers made the copy, also on the run that
+  repeats a marked one, it has `server_copy_calls` (answered recover calls) and
+  `recover_seconds` (first call to passed proof), `readback_seconds` holds the id-set reads
+  of the proof, and the read and write fields count the control copy only.
   `carry_seal` has `carry`; `carry_seal`,
   `seal` and `seal_verify` have `points` (data points read with vectors) and, when the
   pass computes in [seal schema 2](#seal-schema), `text_vectors` (value lists it kept as
@@ -2577,7 +2650,7 @@ monotonic wall seconds rounded to the millisecond.
 | `identity` | Opens every document to resolve its id; collapses byte-identical copies and refuses colliding ids (publish; `plan` repeats the gate, its `identity_seconds`) | Documents opened | — |
 | `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
 | `dense_reuse` | Only a new `--reingest` build with `INGEST_DENSE_REUSE=reuse`: the eligibility check and the endpoint's sample check against live, before the copy (the sample's embedding requests are not in `dense_requests`) | Endpoint speed, sample size | `INGEST_DENSE_REUSE` |
-| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH` |
+| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH`, `INGEST_COPY_SERVER_SIDE` |
 | `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; a resumed dense reuse build repeats its eligibility and sample check, or drops its markers when it stops reusing; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal, in the schema of that seal | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_DENSE_REUSE`; `INGEST_SEAL_SCHEMA` of the run that published live |
 | `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
 | `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |
@@ -2715,8 +2788,10 @@ readiness, retrieval, answer/chat/console, recovery tools and evaluation.
   replicas to repair an under-replicated candidate remains the
   snapshot-gated migration slice, never automatic.
   Update staging preparation copies through the points API and is not
-  limited by topology; no node-local snapshot is
-  a restore point ([deploy](deploy.md#distributed-recovery)).
+  limited by topology (with the [server-side copy](#server-side-copy) key on, each
+  peer recovers the staging's shards from its own stream of live's, only on the
+  layout that copy was proven on and the points API otherwise); no node-local
+  snapshot is a restore point ([deploy](deploy.md#distributed-recovery)).
   Supply the comma-separated non-secret URLs via the operator env file or
   caller environment/Task variable (caller takes precedence). The launcher
   maps this to chart `ingest.peerUrls` and the ingest Job environment;
