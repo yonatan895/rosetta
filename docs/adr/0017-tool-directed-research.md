@@ -147,7 +147,7 @@
   - **Catalogue & built tools (D3, D10):** closed four-source table (`z/OS`, `Splunk`, `GitLab`, `manuals`) intersected with `TOOL_RESEARCH_TOOLS` at start-up. Built default-off tools: `dataset_read`, `manuals_search`, `splunk_search` (4 fixed SMF templates; gated by `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` and operation deadline > 300 s, lifting the interim < 300 s cap up to route timeout / 3,599 s), and GitLab `read_file` / `read_job_log`.
   - **Identity, audit, streaming & grounding (D4–D7):** entry requires the mode's own Pipe-held secret (`TOOL_RESEARCH_PIPE_SECRET`) and a well-formed HMAC audit tag (using z/OS audit key when on, else `TOOL_RESEARCH_AUDIT_SECRET`); agent calls Splunk/GitLab gateways as `service:rag-agent`. Every streaming chat turn starts headers before first retrieval with keepalive comments and live start/end progress frames; observations remain untrusted data, never manual citations (`verification_state` unchanged), suppress feedback and `Answer reference:`, and appear in the agent-written ledger.
   - **Role-tiered capabilities (accepted 2026-12-03, T1–T11):** off until tiers are configured (ceiling 4 tiers); per-tier Pipe secrets, Open WebUI stored model grants + drift check, per-tier gateway profiles (`service:rag-agent/<tier>`), chat sharing refused, decoupled z/OS bridge option (T10).
-  - **A step that made no call is planned again (D1, D2 amendment of 2026-12-19, accepted by the maintainer):** behind `TOOL_RESEARCH_REPLAN_ENABLED` (off by default); once in a row, inside every bound; the planner is told each such step by the ledger's fixed sentence.
+  - **A step that made no call is planned again (D1, D2 amendment of 2026-12-19, accepted in principle by the maintainer):** behind `TOOL_RESEARCH_REPLAN_ENABLED` (off by default); once in a row, inside every bound; the planner is told each such step by the ledger's fixed sentence.
 - **Still proposed (off by default; not yet accepted by the maintainer):**
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
@@ -1691,10 +1691,11 @@ several levels that gate a run only above one read per step
 
 ## Amendment: a step that made no call is planned again
 
-- **Status:** accepted 2026-12-19 by the maintainer ("I accept the
-  amendment"): the loop plans again once, behind a key that is off by
-  default. The prompt wording of R2 is his choice of the same day ("Reuse":
-  the ledger's own sentences). Built behind `TOOL_RESEARCH_REPLAN_ENABLED`
+- **Status:** accepted in principle 2026-12-19 by the maintainer ("I accept
+  the amendment"): the loop plans again once, behind a key that is off by
+  default; this section's exact text is his to read at merge. The prompt
+  wording of R2 is his choice of the same day ("Reuse": the ledger's own
+  sentences). Built behind `TOOL_RESEARCH_REPLAN_ENABLED`
   (default false). Unset or false, nothing of this section applies: prompts,
   requests, responses, the ledger, logs, spans and the turn record are byte for
   byte as before.
@@ -1738,7 +1739,8 @@ It changes these and no other, and only with the key on:
   or the earlier reads, when no read was made) and before the excerpt frame,
   the heading `Steps that made no call (nothing was read):` and one line per
   such step of the turn, in order: `- step N: <sentence>.`, the sentence the
-  ledger states for that stop reason (`STOP_SENTENCES`). Nothing of the
+  ledger states for that stop reason (`STOP_SENTENCES`); a step whose several
+  reads were all refused is stated by its first read's reason. Nothing of the
   model's reply (a tool name, an argument, prose) is in it. The system prompt
   is unchanged.
 - **R3. Once in a row.** A second consecutive step that made no call ends the

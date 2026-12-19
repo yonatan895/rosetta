@@ -412,8 +412,9 @@ class ToolLedger:
     searches: tuple[ManualsSearch, ...] = ()
     added: tuple[SearchHit, ...] = ()
     search_timings: Mapping[str, int] = field(default_factory=dict)
-    # Above one read per step: each read a planning reply named and the agent refused before
-    # any call, as (step, the fixed reason), in the order named. Closed words only.
+    # Above one read per step, or with the replan key on: each read a planning reply named and
+    # the agent refused before any call, as (step, the fixed reason), in the order named.
+    # Closed words only.
     refused: tuple[tuple[int, ToolStopReason], ...] = ()
 
     def in_answer(self, supplied: Collection[str]) -> list[int]:
