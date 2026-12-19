@@ -8,8 +8,11 @@ Steps and the code they stand for
 Publisher `P<i>` (`run_ingest._run_publish` -> `_run_publish_locked`):
   lock+resolve  `acquire_publish_lock`, `_resolve_publication`, `write_publish_state`;
                 a recorded build that already serves goes to `_recertify_live`
-  clone         `ensure_staging` (`clone_collection`; skipped when staging data exists, whose
-                unfinished copy `finish_interrupted_copy` completes in place: no new state)
+  clone         `ensure_staging` (`clone_collection`, or with the server-side copy key
+                `server_copy.clone`: the same create, then per-peer shard recovers; skipped
+                when staging data exists, whose unfinished copy `finish_interrupted_copy` or,
+                under the sidecar's server-copy mark, `server_copy.resume` completes in place:
+                no new state)
   stage         `_transfer_staging_metadata` and the build (`_run_impl`), or a sealed
                 candidate's `verify_publication_seal`/`verify_build_catalog`
   recheck       the pre-swap `resolve_live_collection` recheck
@@ -36,7 +39,8 @@ Environment: operator snapshots of control (and, for trace conformance, data)
 collections, a hand re-point of the serving alias, a lookup fault.
 
 Abstractions (simplified or not modelled)
-- more than one node: "a snapshot is listed" is one flag per collection;
+- more than one node: "a snapshot is listed" is one flag per collection, and a peer's own
+  replica of a staging shard (what the server-side copy proves) is not a state;
 - intermediate states of the staging metadata transfer, the build, catalog+receipt;
 - the tombstone a staging clone inherits; ADR-0016's snapshot restore and
   administrative rollback (the hand alias move stands for the manual one);

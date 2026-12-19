@@ -1397,6 +1397,40 @@ cannot schedule on one node — proven).
   metered path between the ingest Job and Qdrant the extra bytes can make a publish slower, so
   leave it off there ([ingest](ingest.md#uncompressed-reads)). Content read is the same; setting or unsetting it
   never starts a build.
+- <a id="server-side-copy"></a>Server-side copy (site tunable `INGEST_COPY_SERVER_SIDE`,
+  ingest Job, class operational, `true`/`false`, default `false`). On, the copy of the serving
+  generation's data at the start of a publish run is made by the Qdrant peers: each peer
+  recovers each shard of the new generation from its own stream of the serving shard, so no
+  point passes through the ingest Job. The writer key travels in the body of each of those
+  requests, to the same peer that already receives it as a header; it is never logged. The run
+  proves the copy on every peer (every replica Active, every local shard count and the id set
+  equal to the serving generation's) before it uses it; the control records, the carry seal
+  and the gates are unchanged. It runs only on the layout it was proven on (two or more
+  endpoints in `QDRANT_PEER_URLS`, plain HTTP, every peer holding every shard, the new
+  generation configured as the serving one); otherwise the copy goes through the points API
+  as before, with one `action: server_copy` line naming the reason and
+  `server_copy_fallbacks: 1` in the copy stage line. Each peer must be able to fetch its own
+  URL as `QDRANT_PEER_URLS` writes it: try the key in a test namespace first.
+  **A run that was stopped** during the copy needs nothing by hand: the publish state file
+  carries a mark, and the next run, with the key on or removed, repeats the copy and proves
+  it before anything else. **A copy that cannot be completed** (a peer down, a peer that
+  cannot fetch its own URL) is tried three times; then the run stops with
+  `the server-side staging copy could not be completed; nothing was deleted: run the ingest again`
+  and deletes nothing. Until the copy is completed or given up, every later publish of that
+  alias ends the same way, with the key on or removed: the mark is still on record, the
+  unfinished generation exists with empty shards, and the serving generation is untouched.
+  Once the cause is gone, run the ingest again. To give the build up instead, first wait
+  until every peer's log shows its last `snapshots/recover` request answered (a call outlives
+  the run that sent it), then delete the unfinished generation, its `__completions` control
+  collection when it exists, and the publish state file on `ingest-work` together, and run
+  again. That run follows the key: with it still on, it takes the server-side copy again. So
+  for a cause that does not go away (the one the run cannot read in advance: peers that
+  cannot fetch their own URL as `QDRANT_PEER_URLS` writes it) remove
+  `INGEST_COPY_SERVER_SIDE` and re-run `airgap:deploy` FIRST, then follow the procedure;
+  only then does that run's copy go through the points API. Do not go back to a release from before
+  this key while a stopped copy is on record: that release does not know the mark
+  ([ingest](ingest.md#server-side-copy)). To go back on the key, remove the line and re-run
+  `airgap:deploy`; setting or unsetting it never starts a build.
 - <a id="carry-batch"></a>Carry batch (site tunable `INGEST_CARRY_BATCH`, ingest Job,
   class operational, integers 1–256, default 1). An incremental publish gives every
   document it carries from live its own marker in the new generation's control
@@ -1892,12 +1926,16 @@ exact state, so retries must reuse identical IDs and identical content).
 
 Qdrant collection snapshots are node-specific and do not carry aliases, so
 a snapshot recipe cannot prove that every shard of a 6/3/2 collection was
-captured or restored. Update publications therefore never use snapshots to
-prepare staging: `qdrant_io.clone_collection` copies every point (id, named
+captured or restored. Update publications therefore never use collection
+snapshots to prepare staging: `qdrant_io.clone_collection` copies every point (id, named
 vectors, payload) and completion marker through the points API into a new
 collection created with the selected policy, and refuses unless the copy
 holds exactly the source's point ids; the cutover gates then verify the
-staging pair's distribution and placement. A physical collection squatting
+staging pair's distribution and placement. The one exception is the
+[server-side copy](#server-side-copy) key (off by default): each peer then
+recovers each staging shard from its own stream of the serving shard, shard by
+shard and peer by peer, never a collection snapshot, and the run proves the
+copy on every peer before it uses it. A physical collection squatting
 on the alias name (the pre-publication layout) is unsupported and refused,
 never migrated; deploy and validate refuse it before any change. Its
 migration stages are retired ([ADR-0021](adr/0021-retire-flat-collection-migration.md)):
@@ -1926,7 +1964,7 @@ claim; do not lower RF/W, colocate peers, or relabel a one-node setup to pass.
 | 1 Placement map | `kubectl get pods -o wide -l app.kubernetes.io/name=qdrant` and `kubectl get nodes -L topology.kubernetes.io/zone,kubernetes.io/hostname`; map peer id (from `/cluster`) -> pod -> worker -> storage volume/backing device | Table peer/pod/worker/zone/PV/storage class | PASS: 3 distinct workers; the site names the independent failure domain (hypervisor/rack/storage array) each worker sits in. FAIL: any two peers share a worker or an undeclared domain; hostname separation alone is recorded as "distinct hosts, domain unproven" |
 | 2 Storage | `df`/PVC capacity and used per peer for data and snapshots; storage class access mode and semantics (RWO block, not shared NFS) | Capacity/used/headroom per peer; storage class YAML | PASS: RWO block on each peer, headroom >= sizing below with margin for staging plus retained generation. FAIL: shared storage between peers, or headroom below one extra generation |
 | 3 Policy and placement | `scripts/verify_placement.py --production` with `QDRANT_URL` the Service and three direct `--peer-url`s, for the live alias and for each staging pair before cutover | Full verifier output including the `VERDICT:` line and exit code | PASS: exit 0, VERDICT healthy, 6/3/2 on corpus and control. FAIL: any other verdict (degraded/recovering/unverifiable/unservable) |
-| 4 Fresh and update generations | Canonical Task/launcher ingest from the protected originals into an empty alias; re-run it unchanged (steady-state re-verify) and restart the ingest Job; then change one source document and run it again (update publication) | Job logs (`action: publish`, `staging_mode`), points count, second-run no-op log, update-run alias target | PASS: first publication succeeds, repeat re-verifies read-only, restart is a no-op, the update publishes a new 6/3/2 generation (`staging_mode: cloned`) while the superseded one is retained, counts equal across all three peers. FAIL: any snapshot/recover path reached, the update refuses, or counts differ |
+| 4 Fresh and update generations | Canonical Task/launcher ingest from the protected originals into an empty alias; re-run it unchanged (steady-state re-verify) and restart the ingest Job; then change one source document and run it again (update publication) | Job logs (`action: publish`, `staging_mode`), points count, second-run no-op log, update-run alias target | PASS: first publication succeeds, repeat re-verifies read-only, restart is a no-op, the update publishes a new 6/3/2 generation (`staging_mode: cloned`) while the superseded one is retained, counts equal across all three peers. FAIL: any snapshot/recover path reached (other than the per-shard recover calls of the [server-side copy](#server-side-copy) key, when the site set it), the update refuses, or counts differ |
 | 5 Exact data | Per peer (direct URL) scroll the corpus and control collections and compare point ids, payload hashes and vector checksums against the first peer; run the golden/real-corpus retrieval check through the alias | Per-peer id/payload/vector digests, retrieval report | PASS: digests identical on all peers, retrieval within the accepted baseline. FAIL: any divergence |
 | 6 Write acknowledgement | Through the entry Service, upsert a marker batch with `wait=true` (W=2), record the acknowledgement; repeat while exactly one peer is stopped by the site | Ack responses, marker ids, read-back from every peer after rejoin | PASS: acknowledged writes succeed with one peer down and every acknowledged id is present exactly on all three peers after rejoin (RPO 0 target). Unacknowledged/ambiguous writes are retried with identical ids and converge without duplicates. FAIL: any acknowledged write missing |
 | 7 Peer loss | One authorized peer loss at a time (pod delete or node cordon+drain; never storage destruction): measure time to first successful search through the entry Service, then verifier with `--allow-degraded` | Timestamps, search results, degraded verdict output | PASS (targets, not SLAs until measured here): reads recover within the recorded bound (target 60 s); verdict `degraded` not `unverifiable`. FAIL: reads unavailable beyond the bound, or any verdict besides degraded |

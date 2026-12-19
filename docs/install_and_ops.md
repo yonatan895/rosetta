@@ -2391,7 +2391,10 @@ on three distinct peers again.
   with explicitly accepted downtime (POC path); no untested
   distributed-restore or uninterrupted-HA promise is implied.
 - Update publications over a distributed (multi-shard or replicated) live
-  generation prepare staging by an exact points-API copy, never a snapshot,
+  generation prepare staging by an exact points-API copy, never a collection
+  snapshot (with the site key `INGEST_COPY_SERVER_SIDE`, off by default, each
+  peer recovers each staging shard from its own stream of the serving shard and
+  the run proves the copy per peer: `deploy.md#server-side-copy`),
   and a pre-publication layout (a physical collection squatting on the alias
   name) is refused, never migrated (`deploy.md#distributed-recovery`). The site qualification steps and the
   sizing/HA-scope decision are in `deploy.md#site-qualification` and

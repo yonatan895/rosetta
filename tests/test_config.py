@@ -496,6 +496,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_copy_passthrough": False,
     "ingest_direct_writes": False,
     "ingest_uncompressed_reads": False,
+    "ingest_copy_server_side": False,
     "ingest_carry_batch": 1,
     "ingest_swap_index_wait_s": 0,
     "dense_quantization": "scalar_int8",

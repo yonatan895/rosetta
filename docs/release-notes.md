@@ -1932,3 +1932,37 @@ neither was an operator key.
 - removed `airgap_env_keys:NAME_SWEEP_MAX_PAGES`; replaced by `NAME_SWEEP_MAX_CHUNKS`; migration: retired-key in `scripts/airgap/model_config.py`
 - removed `airgap_env_keys:QUERY_HEBREW_VARIANT_MAX_TERMS`; migration: retired-key in `scripts/airgap/model_config.py`
 - removed `airgap_env_keys:ANSWER_CUT_OFF_LINE_ENABLED`; migration: retired-key in `scripts/airgap/model_config.py`
+
+## 2026-12-19 The staging copy can be made by the Qdrant peers
+
+`INGEST_COPY_SERVER_SIDE`, a new operational site tunable of the ingest Job, off by default.
+An incremental publish starts by copying the serving generation into the new one, point by
+point through the ingest Job. With the key on, the Job creates the new generation as before
+and then asks each Qdrant peer to recover each of its shards from that peer's own stream of
+the serving shard (one request per peer and shard, peers side by side); no data point passes
+through the Job. The writer key travels in the body of each of those requests, to the same
+peer that already receives it as a header, and is never logged. The run uses the copy only
+after it has proven it on every peer: every replica Active, every local shard count and the
+id set equal to the serving generation's. The control records, the carry guard's content seal
+and the cutover gates are unchanged, and the run publishes the same content.
+
+It runs only on the layout it was proven on: two or more endpoints in `QDRANT_PEER_URLS`,
+plain HTTP, every peer holding every shard (replication factor equal to the peer count), and
+a new generation configured as the serving one. Anything else is copied through the points
+API as before, with one `{"action": "server_copy", "result": "fallback", "reason": ...}` line
+and `server_copy_fallbacks: 1` in the `copy` stage line. Each peer must be able to fetch its
+own URL as `QDRANT_PEER_URLS` writes it; the run cannot read that in advance, so try the key
+in a test namespace first.
+
+A run stopped during the copy leaves a mark in the publish state file. The next run, with the
+key on or removed, repeats the copy and proves it before anything else. A copy that cannot be
+completed is tried three times; then the run stops with
+`the server-side staging copy could not be completed; nothing was deleted: run the ingest again`
+and deletes nothing. A release from before this key does not know the mark: finish or abandon
+a stopped copy before going back to one ([ingest](ingest.md#server-side-copy),
+[deploy](deploy.md#server-side-copy)). This reverses, for this key only, the earlier rule that
+an update publication never uses a snapshot to prepare staging: the copy is per shard and per
+peer, never a collection snapshot. To back the key out, remove the line and re-run
+`airgap:deploy`. Setting or unsetting it never starts a build.
+
+Nothing is removed from the extension surface.
