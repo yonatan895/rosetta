@@ -458,7 +458,7 @@ re-capture in the gate's own env instead of widening tolerances.
 | `evals/holdout.jsonl` + `holdout-baseline.json` | RC-only vs `real_manuals` (`sh scripts/tools/run-task.sh eval:holdout` declares `VENUE=rc`) | Never tune locally; sha-verified on RC. |
 | `benchmarks/baseline.json` | CI runner (`cpu_count`, `qdrant_image`) | Never gate a dev-machine capture; repeats ≥3. |
 | `benchmarks/harness[-vllm].json` + L3 perf | GPU RC host (5-key env check, `concurrency` included) | Never merge GPU numbers into the CI bench JSON. |
-| Chat condensation A/B (evidence only — no baseline gate) | Live GPU stack; `real_manuals` under `VENUE=rc` | `sh scripts/tools/run-task.sh eval:chat`; record the row in `docs/eval.md` before any `CHAT_CONDENSE_ENABLED` default flip. |
+| Chat follow-up anchoring A/B (evidence only — no baseline gate) | Live GPU stack; `real_manuals` under `VENUE=rc` | `sh scripts/tools/run-task.sh eval:chat`. |
 
 `VENUE=rc` is the operator declaration for every real-corpus row above:
 the frozen holdout and `real_manuals` fail closed without it, and dev

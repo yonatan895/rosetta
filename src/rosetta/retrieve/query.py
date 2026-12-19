@@ -47,7 +47,6 @@ from rosetta.retrieve.name_phrase import (
     phrase_filter,
     phrase_slots,
 )
-from rosetta.retrieve.rewrite import expand_query, should_rewrite
 from rosetta.retrieve.screen import screen_query
 from rosetta.retrieve.split import split_query
 from rosetta.tracing import bind_module_tracer, start_as_current_span
@@ -64,12 +63,6 @@ RRF_WEIGHTS_IDENTIFIER = (1.0, 3.0)  # (dense, bm25): identifiers favor exact te
 RRF_WEIGHTS_NL = (1.0, 1.0)
 # Ranked candidates one exact identifier lookup reads; the one headed by the identifier leads.
 IDENTIFIER_LOOKUP_WINDOW = 8
-
-# Second-level fusion across split retrieval paths (issue #214): comparative
-# peers merge by distinct document per side (interleave_split_hits, #825);
-# diagnostic legs merge by rank sum favoring the symptom anchor (anchor
-# trust, issue #117).
-SPLIT_MERGE_DIAGNOSTIC: tuple[float, float] = (2.0, 1.0)
 
 
 RETRIEVE_PAYLOAD_FIELDS: tuple[str, ...] = (
@@ -470,32 +463,6 @@ def rrf_fuse(
     return [_to_hit(by_id[key], score) for key, score in ranked[:limit]]
 
 
-def merge_split_hits(
-    lists: list[list[SearchHit]],
-    weights: tuple[float, float],
-    k: int = RRF_K,
-    limit: int = 8,
-) -> list[SearchHit]:
-    """Second-level RRF over already-fused per-path rankings (issue #214).
-
-    Same 1/(k+rank+1) shape as rrf_fuse, applied to hit ranks instead of
-    point ranks; weights favor the anchor leg (diagnostic symptom-first).
-    First-seen hit wins the object; its score becomes the merged score so
-    downstream legs (diversify backfill, rerank RRF fusion) see one scale.
-    Stable sort: full ties keep leg-1-then-leg-2 order.
-    """
-    by_id: dict[str, SearchHit] = {}
-    scores: dict[str, float] = defaultdict(float)
-    for weight, hits in zip(weights, lists, strict=True):
-        for rank, hit in enumerate(hits):
-            key = hit.chunk_id
-            if key not in by_id:
-                by_id[key] = hit
-            scores[key] += weight / (k + rank + 1)
-    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:limit]
-    return [by_id[key].model_copy(update={"score": score}) for key, score in ranked]
-
-
 def max_split_hits(
     lists: list[list[SearchHit]],
     k: int = RRF_K,
@@ -742,15 +709,6 @@ def _resolve_active_reranker(
     return active_reranker, active_reranker is not None, bypass_reason
 
 
-def _effective_query(settings: Settings | None, query: str) -> str:
-    """Deterministic acronym expansion (issue #82) feeds both retrieval legs
-    (and rerank scoring below). Identifiers, filters, and the returned
-    query_kind stay on the operator's original query."""
-    if settings and settings.acronym_expansion_enabled and should_rewrite(query, settings=settings):
-        return expand_query(query, settings=settings)
-    return query
-
-
 def sparse_query_text(settings: Settings | None, text: str) -> str:
     """The text one retrieval leg hands the BM25 query encoder: the leg's text, plus its
     Hebrew prefix variants when that key is on (retrieve/hebrew.py). The dense leg, the
@@ -772,17 +730,14 @@ def name_phrase_filter(settings: Settings | None, query: str) -> models.Filter |
 
 
 def _split_paths_for(settings: Settings | None, query: str) -> tuple[list[str], str]:
-    """Split gate shared by both twins (one rule per concept): flags off or
-    no settings → legacy single path. Otherwise split_query owns trap and
+    """Split gate shared by both twins (one rule per concept): flag off or
+    no settings → single path. Otherwise split_query owns trap and
     identifier bypass, so the twins cannot diverge on gating."""
-    if settings is None or (
-        not settings.comparative_split_enabled and not settings.diagnostic_dualpath_enabled
-    ):
+    if settings is None or not settings.comparative_split_enabled:
         return ([query], "single")
     return split_query(
         query,
         comparative_enabled=settings.comparative_split_enabled,
-        diagnostic_enabled=settings.diagnostic_dualpath_enabled,
         hebrew_prefixes=marker_prefixes(settings),
         settings=settings,
     )
@@ -790,11 +745,10 @@ def _split_paths_for(settings: Settings | None, query: str) -> tuple[list[str], 
 
 def embedded_texts(settings: Settings | None, query: str) -> list[str]:
     """The texts one search of `query` hands its embedder, in order (`async_search`'s
-    `eff_legs`, pinned equal by test): each split path, or the query itself, acronym-expanded.
+    `eff_legs`, pinned equal by test): each split path, or the query itself.
     No model call."""
     sub_queries, split_mode = _split_paths_for(settings, query)
-    paths = [query] if split_mode == "single" else sub_queries
-    return [_effective_query(settings, path) for path in paths]
+    return [query] if split_mode == "single" else list(sub_queries)
 
 
 def _prefetch_limit_for(settings: Settings | None, rerank_active: bool) -> int:
@@ -1184,14 +1138,8 @@ async def async_search(
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
         settings, reranker, query, identifiers.has_identifiers
     )
-    # Split on the operator's words (expansion never adds markers or ids);
-    # each leg is expanded independently below. Single path short-circuits
-    # so flags-off stays byte-identical legacy (no double expansion).
     sub_queries, split_mode = _split_paths_for(settings, query)
-    query = _effective_query(settings, query)
-    eff_legs = (
-        [_effective_query(settings, p) for p in sub_queries] if split_mode != "single" else [query]
-    )
+    eff_legs = list(sub_queries) if split_mode != "single" else [query]
 
     prefetch_limit = _prefetch_limit_for(settings, rerank_active)
 
@@ -1296,14 +1244,12 @@ async def async_search(
         if split_mode == "single":
             leg_weights = [weights]
         else:
-            # Per-leg ranking text, shared constraint filter: comparative
-            # legs are NL; the diagnostic cause leg is identifier-stripped.
+            # Per-leg ranking text, shared constraint filter.
             leg_weights = [
                 _ranking_params(settings, parse_query(sub).has_identifiers)[0]
                 for sub in sub_queries
             ]
-        # Entry-headed ranking (issue #922) follows each leg's own ranking
-        # text, like the weights: a stripped cause leg ranks by score alone.
+        # Entry-headed ranking follows each leg's own ranking text, like the weights.
         leg_entry_ids = (
             [identifiers.message_ids]
             if split_mode == "single"
@@ -1330,10 +1276,8 @@ async def async_search(
                 ]
                 if split_mode == "single":
                     fused = fused_lists[0]
-                elif split_mode == "comparative":
-                    fused = interleave_split_hits(fused_lists, k, rrf_limit)
                 else:
-                    fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, k, rrf_limit)
+                    fused = interleave_split_hits(fused_lists, k, rrf_limit)
                 t_rr = time.monotonic()
                 # Cross-encoder scoring is sync HTTP (batches of settings.rerank_batch_size);
                 # offload like the embed leg above (review S1).
@@ -1368,10 +1312,8 @@ async def async_search(
                 ]
                 if split_mode == "single":
                     fused = fused_lists[0]
-                elif split_mode == "comparative":
-                    fused = interleave_split_hits(fused_lists, k, fuse_limit)
                 else:
-                    fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, k, fuse_limit)
+                    fused = interleave_split_hits(fused_lists, k, fuse_limit)
             return fused
 
         # The dotted-name rule (section 7c): phrase hits first, at most half of the result,

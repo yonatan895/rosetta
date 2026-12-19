@@ -284,9 +284,7 @@ src/rosetta/
     filters.py        # Query classification & Qdrant filter building
     rerank.py         # Cross-encoder rerank: HashReranker / HttpReranker + dispatch
     screen.py         # Injection trap screen (trap before identifiers)
-    rewrite.py        # Deterministic acronym expansion (default off)
-    split.py          # Comparative/multipath query splitting (comparative ON, diagnostic off)
-    acronyms_v1.json  # Versioned acronym glossary
+    split.py          # Comparative query splitting (default ON)
   agent/
     app.py            # FastAPI service (async routes, SSE) & lifespan client management
     answer.py         # Reasoning LLM client (sync/async/SSE), prompt construction, condensation & citation grounding
@@ -314,10 +312,15 @@ src/rosetta/
   serve/              # Local vLLM VRAM budget profiles (LOCAL_RT_8GB) + resolve CLI
   eval/               # Evaluation measurement core: datasets, retrieval scoring, answers/answer-tier, judging, chat A/B, performance/quality gates, promotion verdicts, reports, statistics, load
   mcp/
-    server.py         # MCP framing: JSON-RPC dispatch, tool schemas, transports
+    server.py         # MCP framing: JSON-RPC dispatch, tool schemas, transports (consumes ZosBackend)
     knowledge.py      # Read-only knowledge MCP adapter over the agent's search, evidence and sources routes
-    bridge.py         # FTP transport for the read-only Zowe MCP bridge (ADR-0003)
-    mock.py           # Filesystem-backed mock z/OS backend (test-only)
+    backend.py        # Typed read-only ZosBackend protocol, records/errors and MCP_ZOS_BACKEND selector
+    bridge.py         # Shared z/OS bridge policy, screening, redaction, windowing and framing above ZosBackend
+    directory.py      # DirectoryBackend types and DIR listing parsers (member_list, dataset attributes)
+    ftp_backend.py    # Default FTP/FTPS ZosBackend implementation (TYPE A, SITE pins, passive mode, name forms, FtpDirectory)
+    name_forms.py     # Quoted FTP wire name forms and bounded auto discovery
+    site_probe.py     # Read-only D8 FTP site probe
+    mock.py           # MockFTPSession (FTP-wire tests), MockDirectory and typed MockZosBackend (test-only)
   config.py           # Pydantic Settings & environment validation
   logs.py             # One-JSON-object-per-line logging
   manifest.py         # Run manifests (unreachable Qdrant version is unknown, never the pin)

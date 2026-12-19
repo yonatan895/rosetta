@@ -67,7 +67,6 @@ def test_base_contract_with_independent_controls():
         "IMAGE_SHA": IMAGE_SHA,
         "OTEL_DEPLOYMENT_ENVIRONMENT": "",
         "METRICS_ENABLED": "false",
-        "CHAT_CONDENSE_ENABLED": "false",
         "RERANK_ENABLED": "false",
         "RERANK_BASE_URL": "",
         "RERANK_MODEL": "BAAI/bge-reranker-v2-m3",
@@ -564,35 +563,23 @@ def test_window_bounds_are_the_settings_bounds_everywhere():
     assert "LLM_MAX_MODEL_LEN" not in env_map(run_new_template({})["Deployment", "rag-agent"])
 
 
-def test_direct_chart_refuses_condense_and_anchor_together():
-    """Either mode alone, or anchoring with condensation explicitly off, renders."""
-    result = _helm_template_with_values(set_path(set_path(
-        base_values(), "models.reasoning.condenseEnabled", True), "models.reasoning.followupAnchorEnabled", True))
-    assert result.returncode != 0
-    for one in ({"condenseEnabled": True, "followupAnchorEnabled": False},
-                {"condenseEnabled": False, "followupAnchorEnabled": True}):
-        pod = env_map(run_new_template({"models": {"reasoning": one}})["Deployment", "rag-agent"])
-        assert pod["CHAT_CONDENSE_ENABLED"]["value"] == str(one["condenseEnabled"]).lower()
-
-
-@pytest.mark.parametrize("reasoning,want", [
-    ({}, (False, True)),
-    ({"condenseEnabled": True}, (True, False)),
-    ({"condenseEnabled": True, "followupAnchorEnabled": False}, (True, False)),
-    ({"followupAnchorEnabled": False}, (False, False)),
-], ids=["default", "condense-only", "condense-anchor-off", "anchor-off"])
-def test_condense_only_render_starts_a_condensing_pod(monkeypatch, reasoning, want):
-    """Anchoring is on by default; a release that sets only condenseEnabled=true still
-    renders, and Settings resolve it to condensation with anchoring off, not a startup refusal."""
+def test_direct_chart_refuses_retired_condense_value(monkeypatch):
+    """models.reasoning.condenseEnabled is retired from the chart schema; followupAnchorEnabled
+    renders cleanly and defaults on in Settings."""
     from rosetta.config import Settings
 
-    pod = env_map(run_new_template({"models": {"reasoning": reasoning}})["Deployment", "rag-agent"])
-    for name in ("CHAT_CONDENSE_ENABLED", "CHAT_FOLLOWUP_ANCHOR_ENABLED"):
-        monkeypatch.delenv(name, raising=False)
-        if name in pod:
-            monkeypatch.setenv(name, pod[name]["value"])
-    settings = Settings(_env_file=None)
-    assert (settings.chat_condense_enabled, settings.chat_followup_anchor_enabled) == want
+    for flag in (True, False):
+        result = _helm_template_with_values(
+            set_path(base_values(), "models.reasoning.condenseEnabled", flag)
+        )
+        assert result.returncode != 0
+    for reasoning, want in (({}, True), ({"followupAnchorEnabled": True}, True), ({"followupAnchorEnabled": False}, False)):
+        pod = env_map(run_new_template({"models": {"reasoning": reasoning}})["Deployment", "rag-agent"])
+        assert "CHAT_CONDENSE_ENABLED" not in pod
+        monkeypatch.delenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", raising=False)
+        if "CHAT_FOLLOWUP_ANCHOR_ENABLED" in pod:
+            monkeypatch.setenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", pod["CHAT_FOLLOWUP_ANCHOR_ENABLED"]["value"])
+        assert Settings(_env_file=None).chat_followup_anchor_enabled is want
 
 
 def test_model_request_arguments_reach_the_pod_as_settings_accept_them():

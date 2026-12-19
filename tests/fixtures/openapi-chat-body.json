@@ -12,7 +12,7 @@
     },
     "description": "Validation Error"
    },
-   "description": "Multi-turn chat completions: native POST /v1/chat and its\nOpenAI-compatible alias POST /v1/chat/completions.\n\nSupports non-streaming JSON and streaming SSE (OpenAI `data: {...}` chunks\nterminated by `data: [DONE]`). Follow-up turns condense only when\nCHAT_CONDENSE_ENABLED is on; retrieval, prompt assembly, reasoning\ngeneration, and turn-local citation validation all run through the shared\nanswer core.",
+   "description": "Multi-turn chat completions: native POST /v1/chat and its\nOpenAI-compatible alias POST /v1/chat/completions.\n\nSupports non-streaming JSON and streaming SSE (OpenAI `data: {...}` chunks\nterminated by `data: [DONE]`). Identifier-free follow-up turns anchor to\nthe previous user message when CHAT_FOLLOWUP_ANCHOR_ENABLED is on;\nretrieval, prompt assembly, reasoning generation, and turn-local citation\nvalidation all run through the shared answer core.",
    "requestBody": {
     "content": {
      "application/json": {
@@ -35,7 +35,7 @@
     },
     "description": "Validation Error"
    },
-   "description": "Multi-turn chat completions: native POST /v1/chat and its\nOpenAI-compatible alias POST /v1/chat/completions.\n\nSupports non-streaming JSON and streaming SSE (OpenAI `data: {...}` chunks\nterminated by `data: [DONE]`). Follow-up turns condense only when\nCHAT_CONDENSE_ENABLED is on; retrieval, prompt assembly, reasoning\ngeneration, and turn-local citation validation all run through the shared\nanswer core.",
+   "description": "Multi-turn chat completions: native POST /v1/chat and its\nOpenAI-compatible alias POST /v1/chat/completions.\n\nSupports non-streaming JSON and streaming SSE (OpenAI `data: {...}` chunks\nterminated by `data: [DONE]`). Identifier-free follow-up turns anchor to\nthe previous user message when CHAT_FOLLOWUP_ANCHOR_ENABLED is on;\nretrieval, prompt assembly, reasoning generation, and turn-local citation\nvalidation all run through the shared answer core.",
    "requestBody": {
     "content": {
      "application/json": {

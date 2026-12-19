@@ -276,19 +276,23 @@ def test_metrics_literal_true_only(monkeypatch, mapper_env):
     assert mapped(mapper_env)["metrics"] == {"enabled": True, "serviceMonitor": {"enabled": True}}
 
 
-@pytest.mark.parametrize("raw,accepted", [("true", True), ("false", False)])
-def test_retired_in_place_switch(monkeypatch, mapper_env, raw, accepted):
-    """In-place ingest is retired: unset or true renders with no chart switch; an
-    explicit false fails closed, never rendering a publication nobody asked for."""
+@pytest.mark.parametrize("key", ["INGEST_ALIAS_PUBLISH", "CHAT_CONDENSE_ENABLED"])
+@pytest.mark.parametrize("raw", ["true", "false"])
+def test_mapper_refuses_retired_ingest_and_condense_switches(monkeypatch, mapper_env, key, raw):
+    """Any non-empty value for INGEST_ALIAS_PUBLISH or CHAT_CONDENSE_ENABLED, true or false,
+    fails closed before writing a values file and never echoes the value; empty is unset."""
     monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
-    monkeypatch.setenv("INGEST_ALIAS_PUBLISH", raw)
+    monkeypatch.setenv(key, raw)
     r, out = mapper_env()
-    if accepted:
-        assert r.returncode == 0, r.stderr
-        assert "aliasPublish" not in load_values(out)["ingest"]
-    else:
-        assert r.returncode != 0
-        assert "in-place ingest was retired" in r.stderr
+    assert r.returncode != 0
+    assert not out.exists()
+    assert re.findall(r"(?m)^  ([A-Z_]+) \(retired in ", r.stderr) == [key]
+    assert re.search(rf"\b{raw}\b", r.stdout + r.stderr) is None
+    monkeypatch.setenv(key, "")
+    ok, out = mapper_env()
+    assert ok.returncode == 0, ok.stderr
+    assert "aliasPublish" not in load_values(out)["ingest"]
+    assert "condenseEnabled" not in load_values(out)["models"]["reasoning"]
 
 
 
@@ -741,12 +745,12 @@ def test_reasoning_leg_is_mapped_only_when_model_is_set(monkeypatch, mapper_env)
     monkeypatch.setenv("LLM_BASE_URL", "http://litellm:4000/v1")
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
-    assert load_values(out)["models"]["reasoning"] == {"baseUrl": "", "model": "", "condenseEnabled": False}
+    assert load_values(out)["models"]["reasoning"] == {"baseUrl": "", "model": ""}
     monkeypatch.setenv("LLM_MODEL_REASONING", "mock-reasoning")
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     assert load_values(out)["models"]["reasoning"] == {
-        "baseUrl": "http://litellm:4000/v1", "model": "mock-reasoning", "condenseEnabled": False}
+        "baseUrl": "http://litellm:4000/v1", "model": "mock-reasoning"}
 
 
 def test_reasoning_fails_closed_when_model_set_without_base_url(monkeypatch, mapper_env):
@@ -779,27 +783,11 @@ def test_namespace_rejects_invalid_label_before_values_write(mapper_env, monkeyp
         assert not out.exists()
 
 
-@pytest.mark.parametrize("raw,want", [("", False), ("true", True)])
-def test_chat_condensation_operator_mapping(monkeypatch, mapper_env, raw, want):
-    monkeypatch.setenv("CHAT_CONDENSE_ENABLED", raw)
-    assert mapped(mapper_env)["models"]["reasoning"]["condenseEnabled"] is want
-
-
 @pytest.mark.parametrize("raw,want", [("", None), ("true", True), ("no", False)])
 def test_follow_up_anchoring_operator_mapping(monkeypatch, mapper_env, raw, want):
     """Unset writes no key (pod default on); an explicit spelling, false included, is a boolean."""
     monkeypatch.setenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", raw)
     assert mapped(mapper_env)["models"]["reasoning"].get("followupAnchorEnabled") is want
-
-
-def test_condense_with_anchor_unset_maps_without_refusal(monkeypatch, mapper_env):
-    """No anchor key is written, so the pod's Settings turn the anchor default off
-    (tests/test_config.py)."""
-    monkeypatch.setenv("CHAT_CONDENSE_ENABLED", "true")
-    monkeypatch.delenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", raising=False)
-    reasoning = mapped(mapper_env)["models"]["reasoning"]
-    assert reasoning["condenseEnabled"] is True
-    assert "followupAnchorEnabled" not in reasoning
 
 
 @pytest.mark.parametrize("raw,want", [("", None), ("false", False), ("0", False), ("true", True)])
@@ -839,26 +827,6 @@ def test_answer_select_and_expand_operator_mapping(monkeypatch, mapper_env, name
     """Unset writes no key (pod default on); an explicit boolean, false included, reaches models.reasoning."""
     monkeypatch.setenv(name, raw)
     assert mapped(mapper_env)["models"]["reasoning"].get(field) is want
-
-
-@pytest.mark.parametrize("anchor,condense", [("true", "true"), ("1", "yes")])
-def test_condense_and_anchor_together_fail_without_artifact(monkeypatch, mapper_env, anchor, condense):
-    """The mapper refuses the pair with the application's fixed message."""
-    from scripts.airgap import model_config
-
-    from rosetta.config import CHAT_FOLLOWUP_MODES_CONFLICT
-
-    assert model_config.CHAT_FOLLOWUP_MODES_CONFLICT == CHAT_FOLLOWUP_MODES_CONFLICT
-    monkeypatch.setenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", anchor)
-    monkeypatch.setenv("CHAT_CONDENSE_ENABLED", condense)
-    result, output = mapper_env()
-    assert result.returncode != 0
-    assert CHAT_FOLLOWUP_MODES_CONFLICT in result.stderr
-    assert not output.exists()
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        model_config.validate_operator_booleans(
-            {"CHAT_FOLLOWUP_ANCHOR_ENABLED": anchor, "CHAT_CONDENSE_ENABLED": condense})
-    model_config.validate_operator_booleans({"CHAT_FOLLOWUP_ANCHOR_ENABLED": anchor})
 
 
 def test_chat_history_limits_reach_rendered_agent(monkeypatch, mapper_env):
@@ -946,7 +914,7 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
         "LLM_REASONING_EFFORT_COMPLEX": complex_effort,
         "LLM_REASONING_EFFORTS": efforts,
         "LLM_STREAM": stream,
-        "CHAT_CONDENSE_ENABLED": "true", "RERANK_ENABLED": "false",
+        "RERANK_ENABLED": "false",
     }
     for name, value in selected.items():
         monkeypatch.setenv(name, value)
@@ -1203,7 +1171,7 @@ def test_empty_model_budget_inputs_preserve_application_defaults(monkeypatch, ma
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     assert load_values(output)["models"]["reasoning"] == {
-        "baseUrl": "", "model": "", "condenseEnabled": False,
+        "baseUrl": "", "model": "",
     }
 
 
@@ -2136,6 +2104,22 @@ def test_mapper_refuses_release_values_that_set_the_retired_ui_value(mapper_env)
     assert "ui" not in load_values(out)
 
 
+def test_mapper_refuses_release_values_that_set_the_retired_condense_value(mapper_env):
+    """The chart value models.reasoning.condenseEnabled is retired. The mapper's guard
+    refuses any release values that still carry it with one fixed message, and an ordinary
+    mapping never emits it."""
+    from scripts.airgap import map_values
+
+    for val in (True, False):
+        with pytest.raises(SystemExit) as caught:
+            map_values.refuse_retired_condense_value({"models": {"reasoning": {"condenseEnabled": val}}})
+        assert caught.value.code == 1
+    map_values.refuse_retired_condense_value({"models": {"reasoning": {"followupAnchorEnabled": True}}})
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert "condenseEnabled" not in load_values(out)["models"]["reasoning"]
+
+
 def test_current_airgap_env_example_is_not_refused():
     """Live and commented assignments in the shipped example name no retired key."""
     from scripts.airgap.model_config import RETIRED_KEYS, require_no_retired_keys
@@ -2155,6 +2139,7 @@ def test_retired_key_table_entries_are_complete_and_fixed():
     assert [entry[0] for entry in RETIRED_KEYS] == [
         "REGISTRY_INTERNAL", "OPENSHIFT_NAMESPACE", "VLLM_BASE_URL",
         "JAEGER_ENABLED", "JAEGER_QUERY_URL", "AGENT_ROUTE", "UI_ENABLED",
+        "INGEST_ALIAS_PUBLISH", "CHAT_CONDENSE_ENABLED",
     ]
     for _key, ref, message in RETIRED_KEYS:
         assert re.fullmatch(r"[0-9a-f]{7}", ref) and message

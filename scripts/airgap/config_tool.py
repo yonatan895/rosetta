@@ -282,15 +282,7 @@ def check_config(
         if not raw:
             continue
         if entry.deprecated is not None:
-            if entry.name == "INGEST_ALIAS_PUBLISH":
-                try:
-                    model_config.require_in_place_retired(raw)
-                except ValueError as exc:
-                    _add_unique(errors, str(exc))
-                else:
-                    _add_unique(warnings, f"{entry.name} is deprecated: {entry.deprecated}")
-            else:
-                _add_unique(warnings, f"{entry.name} is deprecated: {entry.deprecated}")
+            _add_unique(warnings, f"{entry.name} is deprecated: {entry.deprecated}")
         if entry.ci_rehearsal_only and ci_rehearsal != "1":
             _add_unique(
                 errors,
@@ -432,11 +424,6 @@ def _safe_bool(values: Mapping[str, str], key: str, default: bool) -> bool | Non
 
 def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> None:
     try:
-        model_config.require_one_follow_up_mode(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
-
-    try:
         model_config.reasoning_overrides(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
@@ -477,6 +464,11 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
 
     try:
         model_config.zos_read_config(effective)
+    except ValueError as exc:
+        _add_unique(errors, str(exc))
+
+    try:
+        model_config.require_zos_bridge_agent_bounds(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
 

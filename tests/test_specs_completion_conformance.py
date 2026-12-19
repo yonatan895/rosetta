@@ -38,7 +38,7 @@ class World:
         self.corpus.mkdir()
         self.progress = tmp_path / "inventory.jsonl"
         self.monkeypatch = monkeypatch
-        for key, value in (("EMBED_MODE", "hash"), ("ALLOW_HASH_MODE", "true"), ("INGEST_ALIAS_PUBLISH", "true"),
+        for key, value in (("EMBED_MODE", "hash"), ("ALLOW_HASH_MODE", "true"),
                            ("QDRANT_COLLECTION", alias), ("DENSE_DIM", "256"), ("EMBED_MODEL_REVISION", ""),
                            ("BATCH_SIZE", "16")):
             monkeypatch.setenv(key, value)
@@ -477,3 +477,66 @@ def test_a_gate_without_its_residue_guards_does_not_conform(world, monkeypatch):
                         lambda markers, acc: finalize(markers, {r: a for r, a in acc.items() if r in markers}))
     with pytest.raises(Disagreement, match=MUTANT["gate"]):
         world.run()
+
+
+def test_ledger_projection_reads_raw_jsonl_independently(tmp_path, monkeypatch):
+    import ast
+    import inspect
+    import json
+
+    from rosetta.ingest import inventory
+    from tests.specs import completion_conformance
+    from tests.specs.completion_conformance import Storage
+
+    tree = ast.parse(inspect.getsource(completion_conformance))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            assert all(not alias.name.startswith("rosetta.ingest.inventory") for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            assert not mod.startswith("rosetta.ingest.inventory")
+            if mod == "rosetta.ingest":
+                assert all(alias.name != "inventory" for alias in node.names)
+
+    def _forbidden(*_args, **_kwargs):
+        raise AssertionError("conformance projection must not invoke product inventory parser")
+
+    monkeypatch.setattr(inventory, "load_inventory", _forbidden)
+    monkeypatch.setattr(inventory.InventoryRecord, "model_validate_json", _forbidden)
+
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    progress = tmp_path / "inventory.jsonl"
+    sha0, sha1 = "a" * 64, "b" * 64
+    rev0, rev1 = f"v|p|1|{sha0}", f"v|p|1|{sha1}"
+    tracked_path = str(corpus / TRACKED)
+    storage = Storage(client=None, alias=ALIAS, progress=progress, corpus=corpus, tracked=TRACKED, shas=[sha0, sha1])
+
+    progress.write_text("\n".join(json.dumps(row) for row in (
+        {"path": str(corpus / "beta.pdf"), "status": "upserted", "sha256": "c" * 64, "source_rev": "v|p|1|" + "c" * 64},
+        {"path": tracked_path, "status": "upserted", "sha256": sha0, "source_rev": rev0},
+        {"path": tracked_path, "status": "error", "sha256": "", "source_rev": None},
+    )) + "\n", encoding="utf-8")
+    assert storage._ledger() == (("error", None, None), frozenset({0}))
+
+    with progress.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"path": tracked_path, "status": "upserted", "sha256": sha1, "source_rev": rev1}) + "\n")
+    assert storage._ledger() == (("upserted", 1, 1), frozenset({0, 1}))
+
+    valid = json.dumps({"path": tracked_path, "status": "upserted", "sha256": sha0, "source_rev": rev0})
+    malformed_cases = (
+        (f"{valid}\n{{truncated\n", "not valid JSON"),
+        (f"{valid}\n[1, 2]\n", "not a JSON object"),
+        (f"{valid}\n" + json.dumps({"status": "upserted", "sha256": sha0}) + "\n", "invalid path"),
+        (f"{valid}\n" + json.dumps({"path": tracked_path, "sha256": sha0}) + "\n", "invalid status"),
+        (f"{valid}\n" + json.dumps({"path": tracked_path, "status": "pending", "sha256": sha0}) + "\n", "invalid status"),
+        (f"{valid}\n" + json.dumps({"path": tracked_path, "status": "upserted"}) + "\n", "invalid sha256"),
+        (f"{valid}\n" + json.dumps({"path": tracked_path, "status": "upserted", "sha256": sha0, "source_rev": 123}) + "\n",
+         "invalid source_rev"),
+        (f"{valid}\n" + json.dumps({"path": f"/other/{TRACKED}", "status": "upserted", "sha256": sha1, "source_rev": rev1}) + "\n",
+         "multiple paths"),
+    )
+    for payload, pattern in malformed_cases:
+        progress.write_text(payload, encoding="utf-8")
+        with pytest.raises(Disagreement, match=pattern):
+            storage._ledger()

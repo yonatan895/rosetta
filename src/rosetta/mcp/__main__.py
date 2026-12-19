@@ -30,16 +30,16 @@ from pathlib import Path
 from typing import Literal, cast
 
 from rosetta import tracing as tracing_mod
+from rosetta.mcp.backend import ZOS_BACKEND_ENV, parse_zos_backend
 from rosetta.mcp.bridge import (
     DEFAULT_ENABLED_TOOLS,
     FTPConfig,
-    connect,
     parse_dataset_allowlist,
     parse_enabled_tools,
     parse_jes_prefixes,
     parse_library_allowlist,
-    probe_transport,
 )
+from rosetta.mcp.ftp_backend import connect_backend, probe_transport
 from rosetta.mcp.http import serve_http
 from rosetta.mcp.name_forms import (
     DATASET_FORM_ENV,
@@ -47,7 +47,7 @@ from rosetta.mcp.name_forms import (
     DEFAULT_MEMBER_FORM,
     MEMBER_FORM_ENV,
 )
-from rosetta.mcp.server import create_app, sample_ratio_from_env, serve_stdio
+from rosetta.mcp.server import ConnectFn, create_app, sample_ratio_from_env, serve_stdio
 from rosetta.mcp.site_probe import name_form_lines, run_zos_probe, validate_targets
 from rosetta.probe_receipt import write_receipt
 
@@ -86,6 +86,7 @@ def _config_from_env() -> FTPConfig:
     )
     ca_file = os.environ.get("MCP_FTP_CA_FILE", "").strip() or None
     encoding = os.environ.get("MCP_FTP_ENCODING", "latin-1").strip() or "latin-1"
+    backend = parse_zos_backend(os.environ.get(ZOS_BACKEND_ENV))
 
     return FTPConfig(
         host=os.environ.get("MCP_FTP_HOST", "").strip(),
@@ -111,6 +112,7 @@ def _config_from_env() -> FTPConfig:
         # Unset or empty: the corrected forms. A malformed form refuses here, naming the key.
         dataset_form=os.environ.get(DATASET_FORM_ENV, "") or DEFAULT_DATASET_FORM,
         member_form=os.environ.get(MEMBER_FORM_ENV, "") or DEFAULT_MEMBER_FORM,
+        backend=backend,
     )
 
 
@@ -232,6 +234,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.probe:
+        try:
+            parse_zos_backend(os.environ.get(ZOS_BACKEND_ENV))
+        except ValueError as exc:
+            print(f"mcp bridge probe: invalid configuration ({exc})", file=sys.stderr)
+            return 2
         host = os.environ.get("MCP_FTP_HOST", "").strip()
         if not host:
             print("mcp bridge probe: MCP_FTP_HOST must be set", file=sys.stderr)
@@ -267,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     raw_auth_token = os.environ.get("MCP_BRIDGE_AUTH_TOKEN", "").strip()
     auth_token: str | None = raw_auth_token or None
 
+    connect_fn: ConnectFn
     if mock_dir:
         # Fixtures only, never the wire: the start-up FTP credential and HTTP token checks are
         # live-only (the live branch below still refuses without them).
@@ -287,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        connect_fn = connect
+        connect_fn = connect_backend
 
     if args.transport == "stdio":
         tracing_mod.setup_tracing(

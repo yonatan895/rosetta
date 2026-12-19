@@ -87,13 +87,8 @@ MODEL_ARGUMENT_ENV_KEYS = (EXTRA_BODY_KEY, EFFORT_TRANSPORT_KEY)
 # sides. Empty keeps the application default (auto).
 TOKEN_COUNT_SOURCE_KEY = "LLM_TOKEN_COUNT_SOURCE"
 TOKEN_COUNT_SOURCES = ("tokenize", "completion_usage", "auto", "estimate")
-# Antecedent-anchored follow-up retrieval: optional boolean, exclusive
-# with CHAT_CONDENSE_ENABLED. The refusal mirrors config.CHAT_FOLLOWUP_MODES_CONFLICT
-# (a test pins both sides).
+# Antecedent-anchored follow-up retrieval: optional boolean (default on).
 FOLLOWUP_ANCHOR_KEY = "CHAT_FOLLOWUP_ANCHOR_ENABLED"
-CHAT_FOLLOWUP_MODES_CONFLICT = (
-    "CHAT_CONDENSE_ENABLED and CHAT_FOLLOWUP_ANCHOR_ENABLED are mutually exclusive; enable at most one"
-)
 # Optional booleans; empty keeps the Settings default (coding mode, candidate
 # selection and neighbour expansion on; SPL mode, pasted images and research mode off).
 CODING_MODE_KEY = "ANSWER_CODING_MODE_ENABLED"
@@ -152,8 +147,8 @@ MODEL_CONFIG_KEYS = (
 # Operator booleans that fail closed on any non-boolean spelling. One parser
 # for preflight and the values mapper (map_values.strict_bool wraps it).
 OPERATOR_BOOL_KEYS = (
-    "CONTEXTUAL_EMBED_ENABLED", "INGEST_ALIAS_PUBLISH",
-    "INGEST_REINGEST", "INGEST_AUTHORIZE_FROM_CATALOG", "CHAT_CONDENSE_ENABLED", "LLM_STREAM", "AGENT_NETWORK_POLICY",
+    "CONTEXTUAL_EMBED_ENABLED",
+    "INGEST_REINGEST", "INGEST_AUTHORIZE_FROM_CATALOG", "LLM_STREAM", "AGENT_NETWORK_POLICY",
     "FEEDBACK_ENABLED", "OPENWEBUI_ENABLED", "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_CODING_MODE_ENABLED",
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
     "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED",
@@ -205,6 +200,16 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
         "8a5e606",
         "remove it; the operator console was removed and Open WebUI is the only front end",
     ),
+    (
+        "INGEST_ALIAS_PUBLISH",
+        "fe60a89",
+        "remove it; in-place ingest is retired and alias-published generations are always used",
+    ),
+    (
+        "CHAT_CONDENSE_ENABLED",
+        "fe60a89",
+        "remove it; follow-up anchoring (CHAT_FOLLOWUP_ANCHOR_ENABLED) replaced query condensation",
+    ),
 )
 
 
@@ -247,15 +252,6 @@ def require_no_retired_keys(values: Mapping[str, str]) -> None:
             "or empty/remove each key before any cluster change:\n" + "\n".join(lines)
         )
 
-
-def require_in_place_retired(raw: str) -> None:
-    """In-place ingest was retired: INGEST_ALIAS_PUBLISH may be unset
-    or true, and an explicit false fails closed instead of being ignored."""
-    if not parse_strict_bool("INGEST_ALIAS_PUBLISH", raw, True):
-        raise ValueError(
-            "in-place ingest was retired (#360): alias publication is the only "
-            "ingest mode; unset INGEST_ALIAS_PUBLISH"
-        )
 
 
 def network_policy(values: Mapping[str, str]) -> tuple[bool, list[str]]:
@@ -826,6 +822,12 @@ ZOS_JES_TOOLS = ("job_status", "jes_spool_read")
 ZOS_TRANSPORT_MODES = ("ftps", "plain")
 ZOS_DEFAULT_ENCODING = "latin-1"
 ZOS_DEFAULT_AUDIT_KEY = "audit-key"
+# Cross-process bridge/agent defaults (rosetta.config.Settings and rosetta.mcp.bridge.FTPConfig;
+# the bastion cannot import them; tests/test_cross_process_contracts.py pins both sides).
+ZOS_BRIDGE_MAX_BYTES_DEFAULT = 262144
+ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT = 8.0
+ZOS_AGENT_TIMEOUT_DEFAULT_S = 15.0
+_ZOS_UNWIRED_BOUND_KEYS = ("ZOWE_MCP_MAX_BYTES", "MCP_FTP_MAX_BYTES", "MCP_FTP_SPOOL_STREAM_MAX_S")
 _ZOS_QUALIFIER = re.compile(r"[A-Z#$@][A-Z0-9#$@-]{0,7}")
 _ZOS_MEMBER = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
 _ZOS_FORBIDDEN = frozenset("'\"*?%/\\")
@@ -1144,6 +1146,39 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         # Written only when set, so an unpinned deployment's values stay as they were.
         **({"nodeNames": nodes} if nodes else {}),
     }
+
+
+def _positive_float_or_default(values: Mapping[str, str], key: str, default: float) -> float:
+    raw = values.get(key, "")
+    if raw == "":
+        return default
+    if re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9})?", raw) is None or float(raw) <= 0:
+        raise ValueError(f"{key} must be a positive number")
+    return float(raw)
+
+
+def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
+    """ADR-0012 D6 cross-process bounds when z/OS reads are on: ZOWE_MCP_TIMEOUT_S (operator
+    tunable) stays strictly above rag-mcp-ftp's fixed MCP_FTP_SPOOL_STREAM_MAX_S runtime bound
+    (8.0 s), and unwired bridge/agent cap overrides (ZOWE_MCP_MAX_BYTES, MCP_FTP_MAX_BYTES,
+    MCP_FTP_SPOOL_STREAM_MAX_S) are refused rather than silently dropped. Diagnostics name keys
+    only, never values."""
+    if not parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
+        return
+    for unwired in _ZOS_UNWIRED_BOUND_KEYS:
+        if values.get(unwired, "") != "":
+            raise ValueError(
+                f"ZOS_READ_ENABLED=true refused: {unwired} is not wired to the rendered pods "
+                f"(rag-mcp-ftp and rag-agent keep fixed {ZOS_BRIDGE_MAX_BYTES_DEFAULT}-byte / "
+                f"{ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT:g} s bounds; ADR-0012 D6)"
+            )
+    agent_timeout_s = _positive_float_or_default(values, "ZOWE_MCP_TIMEOUT_S", ZOS_AGENT_TIMEOUT_DEFAULT_S)
+    if ZOS_BRIDGE_SPOOL_STREAM_MAX_S_DEFAULT >= agent_timeout_s:
+        raise ValueError(
+            "ZOS_READ_ENABLED=true refused: MCP_FTP_SPOOL_STREAM_MAX_S must be strictly below "
+            "ZOWE_MCP_TIMEOUT_S so the bridge stops streaming before the agent times out the call "
+            "(ADR-0012 D6)"
+        )
 
 
 # Tool-directed research (ADR-0017 D10). The closed table of tools and their sources is the
@@ -1639,16 +1674,6 @@ def validate_operator_booleans(values: Mapping[str, str]) -> None:
     require_no_retired_keys(values)
     for name in OPERATOR_BOOL_KEYS:
         parse_strict_bool(name, values.get(name, ""), False)
-    require_in_place_retired(values.get("INGEST_ALIAS_PUBLISH", ""))
-    require_one_follow_up_mode(values)
-
-
-def require_one_follow_up_mode(values: Mapping[str, str]) -> None:
-    """Condensation and anchoring are exclusive arms; the pod would
-    refuse the pair at startup, so preflight and the mapper refuse it first."""
-    if (parse_strict_bool("CHAT_CONDENSE_ENABLED", values.get("CHAT_CONDENSE_ENABLED", ""), False)
-            and parse_strict_bool(FOLLOWUP_ANCHOR_KEY, values.get(FOLLOWUP_ANCHOR_KEY, ""), False)):
-        raise ValueError(CHAT_FOLLOWUP_MODES_CONFLICT)
 
 
 def yaml_json_string(text: str) -> str:
@@ -2038,6 +2063,9 @@ def main(argv: list[str] | None = None) -> int:
         site_eval_config(os.environ)
         # Site tunables (tunables.py): each set key against its own range.
         tunables.overrides(os.environ)
+        # Cross-process bridge/agent byte-cap and timeout pairing (ADR-0012 D6),
+        # after tunables so ZOWE_MCP_TIMEOUT_S keeps its own range refusal first.
+        require_zos_bridge_agent_bounds(os.environ)
         validate_model_config(os.environ)
         # After the owners of the keys it reads, so each keeps its own refusal.
         require_research_mode_starts(os.environ)

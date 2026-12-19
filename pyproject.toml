@@ -162,7 +162,6 @@ module = [
     "rosetta.retrieve",
     "rosetta.retrieve.filters",
     "rosetta.retrieve.rerank",
-    "rosetta.retrieve.rewrite",
     "rosetta.retrieve.screen",
     "rosetta.retrieve.split",
     "rosetta.serve",

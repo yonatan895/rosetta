@@ -1,4 +1,4 @@
-"""Unit tests for the multi-turn condensation A/B helpers (eval.chat).
+"""Unit tests for the multi-turn follow-up anchoring A/B helpers (eval.chat).
 
 Hermetic: follow-up templates, per-arm entry construction, and pure
 aggregation only. The live tier runs via `sh scripts/tools/run-task.sh eval:chat` on the RC stack.
@@ -67,7 +67,7 @@ def test_select_entries_filters_and_limits_deterministically():
     assert [e.id for e in selected] == ["a", "b"]
 
 
-def test_evaluate_sessions_preserves_both_arms_and_condensation_accounting(monkeypatch):
+def test_evaluate_sessions_preserves_both_arms_and_anchoring_accounting(monkeypatch):
     from types import SimpleNamespace
 
     import qdrant_client
@@ -79,7 +79,7 @@ def test_evaluate_sessions_preserves_both_arms_and_condensation_accounting(monke
     events = []
     settings = SimpleNamespace(qdrant_url="http://synthetic.invalid", qdrant_api_key=None,
                                qdrant_timeout_s=9, qdrant_collection="synthetic",
-                               embed_mode="hash", llm_model_reasoning="synthetic-model")
+                               embed_mode="hash")
 
     class Storage:
         def __init__(self, **kwargs):
@@ -95,36 +95,20 @@ def test_evaluate_sessions_preserves_both_arms_and_condensation_accounting(monke
         def close(self):
             events.append(("close", "storage"))
 
-    class LLM:
-        def __init__(self, actual):
-            assert actual is settings
-
-        def close(self):
-            events.append(("close", "llm"))
-
-    async def condense(llm, messages, actual):
-        assert isinstance(llm, LLM) and actual is settings
-        assert [message.role for message in messages] == ["user", "assistant", "user"]
-        opener = messages[0].content
-        events.append(("condense", opener))
-        if opener == "broken":
-            raise RuntimeError("synthetic condensation failure")
-        return "rewritten identifier" if opener == "rewrite" else ""
-
     def search(client, embedder, collection, query, **kwargs):
         assert isinstance(client, Storage) and embedder is sentinel
         # Measured through the serving gate's validated physical.
         assert collection == "synthetic__gen1" and kwargs["limit"] == 8
         assert kwargs["settings"] is settings and kwargs["reranker"] is None
         events.append(("retrieve", query))
+        if query == "broken":
+            raise RuntimeError("synthetic anchor failure")
         return [], "identifier", {"synthetic_ms": 1}
 
     sentinel = object()
     monkeypatch.setattr(qdrant_client, "QdrantClient", Storage)
     monkeypatch.setattr(embed, "build_embedder", lambda actual: sentinel)
     monkeypatch.setattr(rerank, "build_reranker", lambda actual: None)
-    monkeypatch.setattr(chat, "HttpxLLMClient", LLM)
-    monkeypatch.setattr(chat, "condense_query", condense)
     monkeypatch.setattr(chat, "retrieve_search", search)
     from rosetta.agent.serving import ServingGeneration
 
@@ -134,36 +118,36 @@ def test_evaluate_sessions_preserves_both_arms_and_condensation_accounting(monke
         lambda c, s: verdicts.append(s) or ServingGeneration("synthetic__gen1", "compatible"),
     )
     entries = [GoldenEntry(id=name, query=name, expected_doc_ids=["doc"])
-               for name in ("rewrite", "broken", "fallback")]
+               for name in ("opener-a", "broken", "opener-b")]
     report = chat.evaluate_sessions(entries, settings)
     assert verdicts == [settings]
     assert report["representation"]["servable"] is True
     assert report["representation"]["physical"] == "synthetic__gen1"
     follow_up = "Tell me more about this."
     assert events == [
-        ("retrieve", follow_up), ("condense", "rewrite"), ("retrieve", "rewritten identifier"),
-        ("retrieve", follow_up), ("condense", "broken"),
-        ("retrieve", follow_up), ("condense", "fallback"), ("retrieve", follow_up),
-        ("close", "llm"), ("close", "storage"),
+        ("retrieve", follow_up), ("retrieve", "opener-a"),
+        ("retrieve", follow_up), ("retrieve", "broken"),
+        ("retrieve", follow_up), ("retrieve", "opener-b"),
+        ("close", "storage"),
     ]
     assert [(row["session"], row["arm"]) for row in report["rows"]] == [
-        ("rewrite", "literal"), ("rewrite", "condensed"),
-        ("broken", "literal"), ("broken", "condensed"),
-        ("fallback", "literal"), ("fallback", "condensed"),
+        ("opener-a", "literal"), ("opener-a", "anchored"),
+        ("broken", "literal"), ("broken", "anchored"),
+        ("opener-b", "literal"), ("opener-b", "anchored"),
     ]
-    assert report["rows"][3]["error"] == "synthetic condensation failure"
-    assert report["rows"][1]["follow_up"] == "rewritten identifier"
-    assert report["rows"][5]["follow_up"] == follow_up
+    assert report["rows"][3]["error"] == "synthetic anchor failure"
+    assert report["rows"][1]["anchor"] == "opener-a"
+    assert report["rows"][5]["anchor"] == "opener-b"
     assert report["failures"] == 1
     assert report["summary"]["literal"]["n"] == 3
-    assert report["summary"]["condensed"]["n"] == 2
+    assert report["summary"]["anchored"]["n"] == 2
     assert report["summary"]["delta_recall@1"] == 0.0
 
 
 @pytest.mark.parametrize("query_class", [*sorted(FOLLOW_UPS), "default", *RESTATE_FOLLOW_UPS])
 def test_follow_ups_name_no_identifier(query_class):
-    """condense_query skips the rewrite for a turn naming an identifier, so such a follow-up would measure nothing."""
-    from rosetta.agent.answer import _ABEND_RE  # the predicate condense_query applies
+    """Follow-up anchoring skips turns naming an identifier, so such a follow-up would measure nothing."""
+    from rosetta.agent.answer import _ABEND_RE
     from rosetta.retrieve.filters import parse_query
 
     text = RESTATE_FOLLOW_UPS.get(query_class) or FOLLOW_UPS.get(query_class, DEFAULT_FOLLOW_UP)

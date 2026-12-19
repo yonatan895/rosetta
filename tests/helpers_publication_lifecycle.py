@@ -66,7 +66,6 @@ def exercise_publication_trace(tmp_path, monkeypatch, client, operations, fault,
     progress = tmp_path / "trace.jsonl"
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.setenv("ALLOW_HASH_MODE", "true")
-    monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
     monkeypatch.setenv("QDRANT_COLLECTION", alias)
     monkeypatch.setenv("DENSE_DIM", "256")
     monkeypatch.setenv("EMBED_MODEL_REVISION", "")

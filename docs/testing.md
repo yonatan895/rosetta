@@ -425,9 +425,9 @@ source_rev_key(... multi-word product ...)
   -> backend selector against synthetic approved inventory
 ```
 
-Assert exact value and argument count, not substring presence or YAML parseability alone. Keep an independent expected result; do not call the changed serializer on both sides of the assertion. Include a domain boundary that differs from the comfortable happy-path fixture, such as internal whitespace or an actual delimiter. No real private source is needed.
+Assert exact value and argument count, not substring presence or YAML parseability alone, against an independent expected result (never call the changed serializer on both sides), including a boundary input such as internal whitespace or a delimiter; no private source is needed. Cross-process cap, timeout, header and envelope pairs across the agent, z/OS bridge, team gateways, docs Pipe and knowledge MCP live in `tests/test_cross_process_contracts.py`.
 
-A reviewer cannot narrow the supported domain to the current sample corpus merely because the producer's broader inputs expose a defect. Either preserve the contract or obtain an explicit authorized compatibility decision with truthful documentation.
+Never narrow a supported domain to the current sample corpus; preserve the contract or record an authorized compatibility decision.
 
 ### B. One action after successful cleanup
 
@@ -553,11 +553,12 @@ green runs are not current evidence.
 ### E. Executable specs
 
 `tests/specs/` holds explicit-state models of hidden state machines, checked
-exhaustively and against real-code traces; its `__init__.py` owns the practice. A change
-to a modelled machine updates its model, Broken flags and tests in the same PR;
-a violation the model finds on main is reported, not fixed in the model. Broken
-flags and expected violations describe the defect and its fix in words; issue,
-PR and commit references go in the PR body only.
+exhaustively and against real-code traces; its `__init__.py` owns the practice.
+Models and `checker.py` never import `rosetta` or dynamic-import helpers
+(`tests/test_specs_isolation.py`); only conformance harnesses cross that
+boundary. Updating a modelled machine updates its model, Broken flags and tests
+together; main violations are reported, not fixed in the model, and flags carry
+no issue, PR or commit references.
 
 <a id="helm-coverage"></a>
 ## Helm deployment coverage
