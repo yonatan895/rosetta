@@ -1071,6 +1071,14 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         _EX_MAP, helm_path="zosRead.ftp.memberForm",
     ),
     OperatorKey(
+        "ZOS_FTP_MAX_SESSIONS", _SEC_ZOS, "int", 0,
+        "FTP sessions the bridge holds open at once at most; a further call waits in the bridge, up to its FTP "
+        "timeout, and is then answered as timed out. Unset or 0: no limit. It bounds the connections the bridge "
+        "holds open, not what a stalled FTP server still counts as logged on after the bridge closed its side "
+        "(docs/deploy.md#zos-session-cap).",
+        _EX_MAP, helm_path="zosRead.ftp.maxSessions", min_value=0, max_value=32,
+    ),
+    OperatorKey(
         "ZOS_BRIDGE_CPU_REQUEST", _SEC_ZOS, "str", "50m",
         "Site sizing override for the bridge container CPU request.",
         _EX_MAP, helm_path="zosRead.resources.requests.cpu",

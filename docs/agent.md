@@ -3355,7 +3355,18 @@ trap queries stay on the manuals path.
   without contacting the server, and none logs on until the cooldown
   (`MCP_FTP_LOGON_COOLDOWN_S`) passes or an operator resets it
   (`POST /admin/reset-logon-breaker`); only session setup is bounded, reads
-  run concurrently. `dataset_read` and `job_status` output is capped at
+  run concurrently. `MCP_FTP_MAX_SESSIONS` (site key `ZOS_FTP_MAX_SESSIONS`;
+  unset or 0: no limit and nothing changes) caps the FTP sessions the HTTP
+  bridge process has open at once (`bridge.SessionCap`): a call takes a slot
+  after the policy check and before its connection is opened and gives it back
+  once `QUIT` was tried and the socket is closed; with no slot it waits, in
+  the order calls reach the cap, until `MCP_FTP_TIMEOUT_S` after its request
+  arrived (the logon slot's wait takes what is left of that deadline), then
+  answers `timeout` and opens nothing; a waiting call whose HTTP client
+  disconnected is woken and opens nothing either. It bounds the connections
+  the bridge holds open, not what a stalled FTP server still counts as logged
+  on after the bridge closed its side; stdio mode serves one call at a time
+  and is not counted ([deploy](deploy.md#zos-session-cap)). `dataset_read` and `job_status` output is capped at
   `MCP_FTP_MAX_BYTES` with a truncation suffix. `jes_spool_read` keeps the
   start and end of a job log instead: a file whose screened and neutralized text fits the cap
   less 1 KiB returns whole, a longer one keeps its first quarter and last three
