@@ -3317,8 +3317,13 @@ sys.exit(1 if hits else 0)' "$NAME" &&
    stored" is not reached. A `SEALED` line cannot be cleared: no command of this
    release removes a held build that was abandoned (Path 1 take-back).
 
-Measured on a disposable single-peer Qdrant with the points copy: after these
-steps no stored file or snapshot held the retired text.
+Measured on a disposable two-peer Qdrant (two shards, two replicas) with
+generated documents: with `INGEST_COPY_SERVER_SIDE=true`, the generation built
+after the retirement held the retired text in its own files on both peers,
+with 0 points of the document. With the key removed in steps 3 and 4, after
+step 7 no data collection or snapshot on either peer held the retired text,
+and the next ordinary ingest was `already_live`. The same held on a single
+peer. Its id and title stay in the control collections (below).
 
 **Still holds the document after Path 5:** a `SEALED` build left by an abandoned
 held run (no command removes it); the control records (ids, titles,
