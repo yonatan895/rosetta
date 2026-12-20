@@ -5107,7 +5107,7 @@ def test_the_research_start_up_rule_is_the_agents_over_every_budget_deadline_and
     """The restated rule against the agent's own Settings over a grid: every budget of the
     operator range's ends and middle, each deadline around its bound with rerank off and on,
     and no deadline. One search's embed and Qdrant timeouts are the agent's defaults by Setting
-    name; its rerank timeout is a site tunable, tried at its operator range's ends and default."""
+    name; its rerank timeout is a site tunable at its default here (the pod table above sets it)."""
     from pydantic import ValidationError
     from scripts.airgap import model_config, tunables
 
@@ -5124,21 +5124,18 @@ def test_the_research_start_up_rule_is_the_agents_over_every_budget_deadline_and
     entry = tunables.BY_NAME["RESEARCH_STAGE_BUDGET_S"]
     budgets = (entry.minimum, 1.5, 29.5, entry.default, 30.5, 60, 119.5, entry.maximum)
     rows = mismatches = accepted = 0
-    timeout = tunables.BY_NAME["RERANK_TIMEOUT_S"]
-    reranks = ((False, timeout.maximum), (True, timeout.minimum), (True, timeout.default), (True, timeout.maximum))
     for budget in budgets:
-        for rerank, rerank_timeout in reranks:
-            bound = budget + 90 + (rerank_timeout if rerank else 0)
+        for rerank in (False, True):
+            bound = budget + (95 if rerank else 90)
             for deadline in (0, 1, bound - 1, bound - 0.5, bound, bound + 0.5, bound + 1, 270, 299, 3600):
                 try:
                     Settings(_env_file=None, research_mode_enabled=True, research_stage_budget_s=budget,
-                             rerank_enabled=rerank, rerank_timeout_s=rerank_timeout, request_deadline_s=deadline)
+                             rerank_enabled=rerank, request_deadline_s=deadline)
                     agent_starts = True
                 except ValidationError:
                     agent_starts = False
-                assert agent_starts is (deadline > bound), (budget, rerank, rerank_timeout, deadline)
+                assert agent_starts is (deadline > bound), (budget, rerank, deadline)
                 rows += 1
                 accepted += agent_starts
-                mismatches += model_config.research_mode_starts(
-                    deadline, budget, rerank, rerank_timeout) is not agent_starts
-    assert (rows, mismatches) == (320, 0) and 0 < accepted < rows
+                mismatches += model_config.research_mode_starts(deadline, budget, rerank) is not agent_starts
+    assert (rows, mismatches) == (160, 0) and 0 < accepted < rows

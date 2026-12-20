@@ -639,6 +639,10 @@ def test_every_setting_default_is_pinned(tmp_path, monkeypatch):
     for name, want in PINNED_SETTING_DEFAULTS.items():
         got = fields[name].get_default()
         assert got == want, f"{name} default changed: {got!r} != pinned {want!r}"
+    # A search without settings uses the retrieval module's constants: each is its Setting's default.
+    from rosetta.retrieve import query
+
+    assert (query.RRF_K, query.PREFETCH_LIMIT) == (fields["rrf_k"].default, fields["retrieve_prefetch_limit"].default)
     # Without a cgroup quota the default stays CPU-1.
     monkeypatch.setattr(config, "_CGROUP_ROOT", tmp_path)
     monkeypatch.setattr(config, "_PROC_CGROUP", tmp_path / "absent")
