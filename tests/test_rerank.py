@@ -4,6 +4,9 @@ the gates that keep trap and identifier queries away from the cross-encoder."""
 
 from __future__ import annotations
 
+import asyncio
+import json
+import threading
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -13,7 +16,8 @@ import pytest
 from qdrant_client import models
 
 from rosetta.config import Settings
-from rosetta.retrieve.query import SearchHit, diversify_hits, search
+from rosetta.ports import AsyncReaderAdapter
+from rosetta.retrieve.query import SearchHit, async_search, diversify_hits, search
 from rosetta.retrieve.rerank import (
     HashReranker,
     HttpReranker,
@@ -22,7 +26,7 @@ from rosetta.retrieve.rerank import (
     probe_reranker,
     rerank_candidates,
 )
-from tests.conftest import FakeEmbedder, MockReranker, PromotingReranker, _make_hit
+from tests.conftest import FakeEmbedder, MockReranker, PromotingReranker, _make_hit, _point
 from tests.fakes import batch_via_query_points
 from tests.helpers_eval_local import point as _spoint
 
@@ -881,3 +885,42 @@ def test_probe_reranker_failure_reports_error_type_only():
     err = probe_reranker(reranker)
     assert err is not None and "SECRET-XYZ" not in err
     assert "ConnectError" in err
+
+
+def test_a_cancelled_search_sends_no_further_rerank_batch():
+    """The scoring thread is not preemptible: once the async search is cancelled (its deadline
+    included) no further batch goes out; the request in flight is the only one."""
+    entered, release, sent = threading.Event(), threading.Event(), []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request.url.path)
+        entered.set()
+        release.wait(5)
+        texts = json.loads(request.content)["text_2"]
+        return httpx2.Response(200, json={"data": [{"index": i, "score": 0.5} for i in range(len(texts))]})
+
+    settings = Settings(rerank_enabled=True, rerank_base_url="http://rerank.invalid/v1", rerank_batch_size=8,
+                        embed_mode="hash", allow_hash_mode=True, _env_file=None)
+    reranker = HttpReranker(settings, client=httpx2.Client(transport=httpx2.MockTransport(handler)))
+    points = [_point(f"c{i}") for i in range(40)]
+    store = AsyncReaderAdapter(FakeQdrantPoints(points))
+
+    async def run() -> None:
+        task = asyncio.create_task(async_search(store, FakeEmbedder(), "mainframe_manuals",
+                                                "sizing the lookaside facility", limit=5,
+                                                settings=settings, reranker=reranker))
+        await asyncio.to_thread(entered.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        release.set()  # the request in flight returns; asyncio.run then waits for its thread
+
+    asyncio.run(run())
+    assert sent == ["/v1/score"]
+
+    # Not cancelled: every batch goes out (40 candidates at 8 per request).
+    sent.clear()
+    asyncio.run(async_search(store, FakeEmbedder(), "mainframe_manuals", "sizing the lookaside facility",
+                             limit=5, settings=settings, reranker=reranker))
+    assert sent == ["/v1/score"] * 5

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
 import time
 import unicodedata
 from collections import defaultdict
@@ -1290,7 +1291,7 @@ async def async_search(
         ) -> list[SearchHit]:
             """One prefetched pool fused and reranked when active (not yet diversified)."""
             if rerank_active and active_reranker is not None:
-                from rosetta.retrieve.rerank import rerank_candidates
+                from rosetta.retrieve.rerank import RERANK_STOP, rerank_candidates
 
                 rrf_limit = settings.rerank_candidates if settings else 50
                 fused_lists = [
@@ -1316,9 +1317,17 @@ async def async_search(
                     attributes={"rag.candidates": len(fused)},
                 ) as rr_span:
                     fusion_alpha = settings.rerank_fusion_alpha if settings else 1.0
-                    reranked = await asyncio.to_thread(
-                        rerank_candidates, query, fused, active_reranker, alpha=fusion_alpha
-                    )
+                    stop = threading.Event()
+                    stop_token = RERANK_STOP.set(stop)
+                    try:
+                        reranked = await asyncio.to_thread(
+                            rerank_candidates, query, fused, active_reranker, alpha=fusion_alpha
+                        )
+                    except asyncio.CancelledError:
+                        stop.set()  # the thread sends no further batch (RERANK_STOP)
+                        raise
+                    finally:
+                        RERANK_STOP.reset(stop_token)
                     rr_span.set_attributes(
                         {
                             "rag.rerank_scores": ",".join(f"{h.score:.3f}" for h in reranked[:5]),

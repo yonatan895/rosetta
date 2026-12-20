@@ -578,6 +578,8 @@ otherwise break strict JSON output) is a spent leg and follows the same
 fallback, never a partially zero-filled or re-ordered ranking. Batch size
 32 (`rerank_batch_size`) and a 5 s timeout per request (`rerank_timeout_s`):
 one search sends ceil(candidates / batch size) requests, one after another.
+Once an async search is cancelled (its deadline included) the scoring thread
+sends no further batch; the request in flight finishes or times out.
 Anything else raises fail-closed. Rerank input passages are `product/version/doc_id` plus a
 `[chunk_type]` tag and bare `message_ids` header, then title/heading, then
 a type-distinct body template (`Table:`/`Syntax:` label line for table/syntax
