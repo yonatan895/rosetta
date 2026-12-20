@@ -962,21 +962,29 @@ from any of them; the measured verdicts above (sections 2, 4 and 6) stand.
 | `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |
 | `RERANK_TIMEOUT_S` (1..30), `RERANK_BATCH_SIZE` (8..128) | each rerank request's timeout, and passages per request; no ranking effect. At least 8 per batch, so a search sends at most 13 requests |
 
-A search's trace states what it ran with, as bounded numbers and booleans:
-`rag.prefetch_limit`, `rag.max_chunks_per_page`, `rag.max_chunks_per_doc`,
-`rag.dense_hnsw_ef`, `rag.dense_quant_rescore` and
-`rag.dense_quant_oversampling` on `retrieve.search` (a parameter the
-request omits is omitted), `rag.rrf_k`, `rag.rrf_weights` and
-`rag.rrf_type_boosts` on `retrieve.rrf`, and `rag.rerank_alpha`,
-`rag.rerank_batch_size` and `rag.rerank_timeout_s` on `retrieve.rerank`.
+A search's trace states what it ran with, never text from the query or the
+corpus. As bounded numbers and booleans: `rag.prefetch_limit`,
+`rag.max_chunks_per_page`, `rag.max_chunks_per_doc`, `rag.dense_hnsw_ef`,
+`rag.dense_quant_rescore` and `rag.dense_quant_oversampling` on
+`retrieve.search` (a parameter the request omits is omitted), `rag.rrf_k` on
+`retrieve.rrf`, and `rag.rerank_alpha`, `rag.rerank_batch_size` and
+`rag.rerank_timeout_s` on `retrieve.rerank`. As short strings:
+`rag.rrf_weights` (`dense,sparse`) and `rag.rrf_type_boosts`
+(`type=boost` pairs) on `retrieve.rrf`.
 
 Offline measurement ([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local)):
 the capture and the replay read these keys from the Settings of the shell
 they run in, not from the pod. The three `DENSE_*` keys act inside Qdrant,
-so each value needs its own capture; one capture recorded deep enough lets
-the replay sweep the others (the timeout and batch size have no ranking
-effect). The replay refuses a prefetch or candidate depth deeper than the
-pools recorded, rather than replaying a shallower pool.
+so each value needs its own capture. Over one capture recorded deep enough,
+`RRF_K`, the weights and boosts, `RETRIEVE_MAX_CHUNKS_PER_PAGE` and
+`RETRIEVE_PREFETCH_LIMIT` exported in the replay's shell move the production
+row (and every row that does not set its own). `RERANK_FUSION_ALPHA` moves
+no row, since each row carries its own alpha, and `RERANK_CANDIDATES` moves
+only the default grid's alpha rows; the production row never reranks, so
+measure both through the `--grid rerank` rows (candidate depth x alpha) and
+the default grid's alpha and `rerank100` rows. The timeout and batch size
+have no ranking effect. The replay refuses a prefetch or candidate depth
+deeper than the pools recorded, rather than replaying a shallower pool.
 
 Deep reranking stays at most 100 candidates. Pool capture records
 cross-encoder scores to 100 per leg and replay cannot rerank deeper

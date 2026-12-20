@@ -1996,7 +1996,19 @@ Setting; the constant stays the depth without settings), `RRF_K` (1..100, 60), t
 `RERANK_FUSION_ALPHA` (0..1, 1). Operational: `RERANK_TIMEOUT_S` (1..30, 5) and
 `RERANK_BATCH_SIZE` (8..128, 32). They are there to be measured at a deployment, which then
 graduates each value to the default or retires the key (review from 2027-02-01); no gain is
-expected from any of them ([retrieval](retrieval.md#tuning-keys)). With research mode and
+expected from any of them ([retrieval](retrieval.md#tuning-keys)). What to measure, per group,
+with the capture and replay of [eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local):
+- `RRF_K`, the `RRF_WEIGHT_*` and the `RRF_SPARSE_BOOST_*`: recall and MRR per query kind of
+  the replay rows over one capture, `--grid rrf` or the key exported in the replay's shell.
+- `RETRIEVE_PREFETCH_LIMIT` and `RETRIEVE_MAX_CHUNKS_PER_PAGE`: the same replay over a capture
+  recorded at least as deep as the prefetch value; the deeper prefetch also costs Qdrant reads.
+- `RERANK_CANDIDATES` and `RERANK_FUSION_ALPHA`: the `--grid rerank` rows and the default
+  grid's alpha and `rerank100` rows over cross-encoder-scored pools (the shell's alpha moves no
+  row); live, the rerank endpoint's load grows with the candidates.
+- `DENSE_HNSW_EF`, `DENSE_QUANT_RESCORE` and `DENSE_QUANT_OVERSAMPLING`: one capture per value,
+  the key set in the capture's shell, compared through the production row, and Qdrant latency.
+- `RERANK_TIMEOUT_S` and `RERANK_BATCH_SIZE`: no ranking effect; only timeouts and the rerank
+  time in the trace, live. With research mode and
 rerank on, the agent, validate and deploy count `RERANK_TIMEOUT_S` in research mode's start-up
 rule once per sequential rerank request of one search (ceil(`RERANK_CANDIDATES` /
 `RERANK_BATCH_SIZE`)) but one, at least one: one timeout with the keys unset, as before, and every

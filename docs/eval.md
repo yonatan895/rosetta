@@ -2530,7 +2530,12 @@ own read it from the Settings of the shell the sweep runs in
 pool records less than that, or fewer cross-encoder scores for a reranked row,
 the sweep refuses the whole run with exit 2, a fixed message naming the key,
 the value and the recorded depth, and writes no table or `--json`, rather than
-replaying a shallower pool under the deeper value's name. A pool
+replaying a shallower pool under the deeper value's name. `RERANK_FUSION_ALPHA`
+in that shell moves no row, since each row carries its own alpha, and
+`RERANK_CANDIDATES` moves only the default grid's alpha rows (the production
+row never reranks): measure both through the rows that set them, `--grid
+rerank` (candidate depth x alpha) and the default grid's alpha and `rerank100`
+rows. A pool
 without `_meta.depth` predates depth recording and refuses outright: recapture it. `rerank100` in the grid needs
 `DEPTH>=100`.
 
