@@ -62,6 +62,7 @@ from rosetta.ingest.chrome import strip_chrome
 from rosetta.ingest.chunk import Chunk, make_chunks
 from rosetta.ingest.completion import (
     CompletionRecord,
+    CompletionSnapshot,
     VerificationSnapshot,
     acquire_publish_lock,
     acquire_run_lock,
@@ -137,9 +138,9 @@ from rosetta.ingest.inventory import (
     InventoryRecord,
     append_record,
     complete_revision_history,
+    ever_retired_doc_ids,
     load_inventory,
     refresh_lineage,
-    retired_doc_ids,
     should_skip,
 )
 from rosetta.ingest.page_workers import seal_readers
@@ -335,8 +336,7 @@ class _Carry:
 class _Plan:
     """Planning result: the gated walk, the queued tasks, the per-path
     lineage map for refresh replacement, how many files skipped as
-    already ingested (counted as ok), the carried documents, and the
-    retired documents a queued file may bring back (`retired_doc_ids`)."""
+    already ingested (counted as ok), and the carried documents."""
 
     walk_entries: list[tuple[str, str]]
     tasks: list[ParseTask]
@@ -344,7 +344,6 @@ class _Plan:
     skipped_ok: int
     unreadable: tuple[str, ...] = ()
     carries: tuple[_Carry, ...] = ()
-    retired_docs: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1698,8 +1697,7 @@ def _plan(
             )
         )
     return _Plan(
-        walk_entries, tasks, lineage_by_path, skipped_ok, tuple(unreadable), tuple(carries),
-        retired_doc_ids(progress),
+        walk_entries, tasks, lineage_by_path, skipped_ok, tuple(unreadable), tuple(carries)
     )
 
 
@@ -1924,7 +1922,6 @@ def _execute(
     ancestor: str | None = None,
     dense_report: DenseReuseReport | None = None,
     reuse: DenseReuse | None = None,
-    retired_docs: frozenset[str] = frozenset(),
 ) -> None:
     """Execution (issue #583 S4): the parse process pool and the upsert
     threads under one combined in-flight window. The parent alone appends
@@ -2262,13 +2259,6 @@ def _execute(
                         stats.files_ok += 1
                     if record.status == "upserted":
                         stats.chunks_upserted += record.chunks
-                    if record.status in ("upserted", "skipped") and record.doc_id in retired_docs:
-                        # A retired document ingested again: kept, and said once (docs/ingest.md,
-                        # `retired_document_returned`); the identity gate allows one walked file per id.
-                        stats.retired_returned += 1
-                        log.warning(json.dumps({
-                            "path": record.path, "doc_id": record.doc_id, "action": "retired_document_returned",
-                        }))
                     append_record(progress, record)
                     if revoked is not None and reuse is not None:
                         reuse.revoke("written_differs")
@@ -2448,7 +2438,6 @@ def _run_impl(
                     ancestor=staging.live if staging is not None else None,
                     dense_report=dense_report,
                     reuse=reuse,
-                    retired_docs=plan.retired_docs,
                 )
                 docs_stage.count(pages=stats.pages - pages, chunks=stats.chunks_upserted - chunks)
         if dense_report is not None:
@@ -3201,6 +3190,39 @@ def _certify_live(
         )
 
 
+def _say_returned(
+    client: QdrantPoints,
+    settings: Settings,
+    progress: Path,
+    prewalked: list[tuple[str, str]],
+    *,
+    published: str,
+    previous: str | None,
+    served: CompletionSnapshot | None = None,
+) -> int:
+    """Once per generation going live: one WARNING line for each document a retirement record
+    names that `published` serves and `previous` (the generation it replaces) did not, read from
+    the progress log and the two generations' completion markers, never from this process's
+    memory. Returns the count. Reads nothing when no document was ever retired."""
+    candidates = ever_retired_doc_ids(progress)
+    if not candidates:
+        return 0
+    if served is None:
+        served = prefetch_completions(client, settings.model_copy(update={"qdrant_collection": published}))
+    returned = candidates & served.markers_by_doc.keys()
+    if returned and previous is not None:
+        before = prefetch_completions(client, settings.model_copy(update={"qdrant_collection": previous}))
+        returned -= before.markers_by_doc.keys()
+    walked = {path for path, _ in prewalked}
+    paths = {rec.doc_id: path for path, rec in load_inventory(progress).items() if path in walked and rec.doc_id}
+    for doc_id in sorted(returned):
+        log.warning(json.dumps({
+            "path": paths.get(doc_id), "doc_id": doc_id, "alias": settings.qdrant_collection,
+            "physical": published, "action": "retired_document_returned",
+        }))
+    return len(returned)
+
+
 def _recertify_live(
     res: _Resolution,
     client: QdrantPoints,
@@ -3222,6 +3244,13 @@ def _recertify_live(
     _certify_live(
         res, client, progress, settings, staging_settings, prewalked=prewalked, rules_v=rules_v
     )
+    returned = 0
+    if state is not None and state.get("staging") == live:
+        # A build whose switch ran in a run that stopped before its cleanup: this run finishes
+        # the publication, so it says what came back (a stop after the lines repeats them).
+        assert live is not None
+        returned = _say_returned(client, settings, progress, prewalked, published=live,
+                                 previous=state.get("previous"))
     if state and state.get("retire_plan"):
         commit_retired_inventory(progress, load_inventory(progress), state["retire_plan"])
     if not force_reingest:
@@ -3249,6 +3278,8 @@ def _recertify_live(
                 "physical": live,
                 "result": "already_live",
                 "docs": len(prewalked),
+                # Only when not zero, so every other publish line is unchanged.
+                **({"retired_returned": returned} if returned else {}),
             }
         )
     )
@@ -3631,6 +3662,12 @@ def _build_and_cut_over(
     summary = swap_alias_to(client, settings, staging, live, build_id=build_id)
     summary["docs"] = str(len(prewalked))
     summary["staging_mode"] = mode
+    # Said after the switch and before the sidecar goes, so a run that stops in between leaves
+    # the saying to the run that finishes this publication (_recertify_live).
+    returned = _say_returned(client, settings, progress, prewalked, published=staging,
+                             previous=live, served=snap.completions)
+    if returned:
+        summary["retired_returned"] = str(returned)
     if retire_plan:
         commit_retired_inventory(progress, load_inventory(progress), retire_plan)
     if forced or res.forced_published:
@@ -3663,7 +3700,6 @@ class _RunStats:
     files_failed: int = 0
     chunks_upserted: int = 0
     carried: int = 0  # issue #1372: walked documents carried, included in files_ok
-    retired_returned: int = 0  # retired documents ingested again, included in files_ok
     parse_seconds: float = 0.0
     upsert_seconds: float = 0.0
     pages: int = 0
@@ -3683,7 +3719,6 @@ def _finish_run(
     root.set_attribute("ingest.files_failed", stats.files_failed)
     root.set_attribute("ingest.chunks_upserted", stats.chunks_upserted)
     root.set_attribute("ingest.carried", stats.carried)
-    root.set_attribute("ingest.retired_returned", stats.retired_returned)
     root.set_attribute("ingest.pages", stats.pages)
     if stats.files_failed:
         root.set_status(Status(StatusCode.ERROR, "document failures"))
@@ -3720,9 +3755,6 @@ def _log_summary(started: float, stats: _RunStats) -> None:
         "pages_per_s": round(stats.pages / wall, 1) if wall > 0 and stats.pages else 0.0,
         "elapsed_ms": int(wall * 1000),
     }
-    if stats.retired_returned:
-        # Only when nonzero, so a run with no returned document keeps its summary unchanged.
-        payload["retired_returned"] = stats.retired_returned
     if stats.files_failed:
         log.warning(json.dumps(payload))
     else:

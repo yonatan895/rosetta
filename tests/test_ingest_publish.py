@@ -7041,12 +7041,12 @@ def test_a_changed_text_document_replaces_its_revision_in_an_ordinary_run(tmp_pa
 
 
 def _returned_lines(capsys) -> tuple[list[dict], dict]:
-    """The `retired_document_returned` lines (field names, values and level) and the done
-    summary of the run since the last call."""
+    """The `retired_document_returned` lines (field names, values and level) and the publish
+    line of the run since the last call ({} when it published nothing)."""
     lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
-    [done] = [line for line in lines if line["action"] == "done"]
+    publish = [line for line in lines if line["action"] == "publish"]
     returned = [line for line in lines if line["action"] == "retired_document_returned"]
-    return [{k: v for k, v in line.items() if k not in ("ts", "logger")} for line in returned], done
+    return [{k: v for k, v in line.items() if k not in ("ts", "logger")} for line in returned], (publish or [{}])[-1]
 
 
 @pytest.mark.parametrize("retired, lines, back", [
@@ -7091,22 +7091,60 @@ def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_al
 
     (corpus / back).mkdir(exist_ok=True)
     back_path = _text_doc(corpus / back, TEXT_DOC, lines)
-    assert _run_main(monkeypatch, corpus, progress, "--dry-run") == 0  # its `dry` record decides nothing
-    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--dry-run") == 0
+    assert _returned_lines(capsys) == ([], {}), "a dry run makes nothing live"
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}, "a retired text document may return"
     assert set(lines) <= _stored_lines(fake, TEXT_DOC)
     assert _doc_points(fake, fake.aliases[ALIAS], DOC_A) == pdf_points
-    returned, done = _returned_lines(capsys)
-    assert returned == [{"path": str(back_path), "doc_id": TEXT_DOC,
-                         "action": "retired_document_returned", "level": "WARNING"}]
-    assert done["retired_returned"] == 1 and done["files_ok"] == 2
+    returned, publish = _returned_lines(capsys)
+    assert returned == [{"path": str(back_path), "doc_id": TEXT_DOC, "alias": ALIAS,
+                         "physical": fake.aliases[ALIAS], "action": "retired_document_returned",
+                         "level": "WARNING"}]
+    assert publish["physical"] == fake.aliases[ALIAS] and publish["retired_returned"] == "1"
 
-    # The next run changes the returned file: an ordinary refresh, no return.
+    # The next generation still serves it: not a return. The refresh builds and switches one.
     _text_doc(corpus / back, TEXT_DOC, _TEXT_LINES_1 if lines == _TEXT_LINES_2 else _TEXT_LINES_2)
     assert _run_main(monkeypatch, corpus, progress) == 0
-    returned, done = _returned_lines(capsys)
-    assert returned == [] and "retired_returned" not in done, "the return is said once"
+    returned, publish = _returned_lines(capsys)
+    assert returned == [] and publish["staging_mode"] and "retired_returned" not in publish, (
+        "said once, by the generation that serves it again")
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["switch_fails", "stops_after_switch"])
+def test_the_run_that_makes_returned_documents_live_says_so(tmp_path, monkeypatch, capsys, after):
+    """A run that ingests returned documents and stops before its publication ends says nothing;
+    the run that switches the alias, or finishes a switch made before a stop, names each one."""
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    _build_doc_with_id(corpus, "doc_a", DOC_A)
+    docs = {TEXT_DOC: _TEXT_LINES_1, TEXT_DOC + "-B": _TEXT_LINES_2}
+    for stem, lines in docs.items():
+        _text_doc(corpus, stem, lines)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    for stem in docs:
+        (corpus / f"{stem}.md").unlink()
+    assert _run_main(monkeypatch, corpus, progress, *(f for stem in docs for f in ("--retire-doc", stem))) == 0
+    retired_gen = fake.aliases[ALIAS]
+    for stem, lines in docs.items():
+        _text_doc(corpus, stem, lines)
+    _build_doc_with_id(corpus, "doc_b", DOC_B)  # added in the same run, never retired: no return
+    capsys.readouterr()
+
+    _crash_at_cutover(monkeypatch, run_ingest, after=after)
+    with pytest.raises(RuntimeError, match="interrupted cutover"):
+        _run_main(monkeypatch, corpus, progress)
+    assert (fake.aliases[ALIAS] != retired_gen) is after
+    assert _returned_lines(capsys)[0] == [], "the stopped run's publication did not end"
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    returned, publish = _returned_lines(capsys)
+    assert [(line["doc_id"], line["physical"], line["level"]) for line in returned] == [
+        (doc_id, fake.aliases[ALIAS], "WARNING") for doc_id in sorted(docs)]
+    assert str(publish["retired_returned"]) == "2"
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _returned_lines(capsys)[0] == [], "once per generation going live"
 
 
 @pytest.mark.parametrize("where", ["beside", "elsewhere"])

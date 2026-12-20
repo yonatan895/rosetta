@@ -1986,10 +1986,15 @@ Nothing is removed from the extension surface.
 ## 2026-12-20 Ingest says when a retired document comes back
 
 A document retired with `--retire-doc` (`INGEST_RETIRE_DOCS`) whose file is put back in the
-corpus is still ingested and served again by the next ordinary run, as before; that run now logs
-one WARNING line per such document, `action: retired_document_returned` with its `path` and
-`doc_id`, and its `done` summary carries `retired_returned` (only when not zero). Nothing is
-refused and the exit code is unchanged: to keep the document out, remove its file and retire it
-again ([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)). A run with no returned document logs exactly as before.
+corpus is still ingested and served again by the next ordinary run, as before. Now the run that
+makes its generation live (the switch, the run that finishes a stopped switch, or the release of
+a held build) logs one WARNING line per such document, `action: retired_document_returned` with
+its `path`, `doc_id`, `alias` and `physical`, and its `publish` line carries
+`retired_returned` (only when not zero). A run that fails before the switch says nothing; the
+run that then publishes says it, once per generation going live. Nothing is refused and the exit
+code is unchanged: to keep the document out, remove its file and retire it again
+([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)). Not reported: a retired
+revision while its document still serves another revision, and anything when the progress log
+was lost. A run with no returned document logs exactly as before.
 
 Nothing is removed from the extension surface.
