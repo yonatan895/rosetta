@@ -4657,11 +4657,12 @@ TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_NEEDS_MODE = ("toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10)")
 TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list (ADR-0017 D3); tool names are not shown")
-TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read or member_list without zosRead.enabled=true: the tools' render guards "
-                   "are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
+                   "read_job_log, member_list, job_status, jes_spool_read (ADR-0017 D3); tool names are not shown")
+TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read without "
+                   "zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
 TOOLS_NOT_REGISTERED = (
-    "toolResearch.tools names dataset_read or member_list that zosRead.enabledTools does not name: the agent "
+    "toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read that zosRead.enabledTools "
+    "does not name: the agent "
     "offers the whole list only when the bridge registers every z/OS tool on it, else no tool, and refuses every "
     "tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to zosRead.enabledTools "
     "(ZOS_READ_ENABLED_TOOLS in airgap.env), or remove it from TOOL_RESEARCH_TOOLS")
@@ -4855,8 +4856,8 @@ def test_tool_research_entry_is_listed_only_while_the_agent_can_run_the_mode(zos
                  id="tool without the mode"),
     pytest.param(lambda: _zos_values(toolResearch={"enabled": False, "tools": ["dataset_read"]}),
                  TOOLS_NEEDS_MODE, id="tool with the mode off"),
-    pytest.param(lambda: _tools_values({"tools": ["dataset_read", "job_status"]}), TOOLS_CATALOGUE,
-                 id="a bridge tool outside the mode's catalogue"),
+    pytest.param(lambda: _tools_values({"tools": ["dataset_read", "job_status"]}), TOOLS_NOT_REGISTERED,
+                 id="a job tool the bridge does not register"),
     pytest.param(lambda: _tools_values({"tools": ["gitlab_search"]}), TOOLS_CATALOGUE,
                  id="unknown tool"),
     pytest.param(lambda: _zos_values(toolResearch={"tools": ["no_such_tool"]}), TOOLS_CATALOGUE,
@@ -4897,7 +4898,7 @@ def test_tool_research_refusals_are_fixed_messages(zos_chart, values, want):
     name or other value is echoed."""
     stderr = _tools_fail(zos_chart, values())
     assert want in stderr
-    for value in ("gitlab_search", "no_such_tool", "job_status", "zos-pipe", "zos-audit", "zos-read",
+    for value in ("gitlab_search", "no_such_tool", "zos-pipe", "zos-audit", "zos-read",
                   "zos-bridge", "rag-tools-pipe", "rag-tools-audit", "other-key"):
         assert value not in stderr.split("execution error")[-1]
 
@@ -4978,7 +4979,7 @@ def test_tool_research_chart_catalogue_is_the_agents():
 _METRICS_ON = {"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}
 _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object]] = {
     "zos": (((lambda tool: _tools_alone_values({"tools": [tool]}),
-              "toolResearch.tools names dataset_read or member_list without zosRead.enabled=true"),), None),
+              "toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read without zosRead"),), None),
     "manuals": ((), None),
     "splunk": (((lambda tool: _tools_alone_values({"tools": [tool]}),
                  "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true"),
@@ -5037,7 +5038,7 @@ def test_a_second_tool_of_a_source_the_chart_guards_by_name_fails_naming_the_cha
     chart = tmp_path / "rosetta"
     shutil.copytree(owui_chart, chart)
     helpers = chart / "templates" / "_helpers.tpl"
-    listed = '"splunk_search" "read_file" "read_job_log" "member_list" -}}'
+    listed = '"read_job_log" "member_list" "job_status" "jes_spool_read" -}}'
     before = helpers.read_text(encoding="utf-8")
     helpers.write_text(before.replace(listed, listed.replace(" -}}", ' "splunk_stub" -}}'), 1), encoding="utf-8")
     assert helpers.read_text(encoding="utf-8") != before

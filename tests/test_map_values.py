@@ -3522,14 +3522,15 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
 TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
 TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list (ADR-0017 D3); "
+                   "read_job_log, member_list, job_status, jes_spool_read (ADR-0017 D3); "
                    "tool names are not shown")
-TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true: the "
-                   "tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set "
-                   "ZOS_READ_ENABLED=true, or remove dataset_read and member_list from TOOL_RESEARCH_TOOLS")
+TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read without "
+                   "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
+                   "ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove dataset_read, member_list, job_status "
+                   "and jes_spool_read from TOOL_RESEARCH_TOOLS")
 TOOLS_NOT_REGISTERED = (
-    "TOOL_RESEARCH_TOOLS names dataset_read or member_list that ZOS_READ_ENABLED_TOOLS does not name (dataset_read "
-    "when unset): the agent offers the whole list only when the bridge registers every z/OS tool on it, else no "
+    "TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read that ZOS_READ_ENABLED_TOOLS "
+    "does not name (dataset_read when unset): the agent offers the whole list only when the bridge registers every z/OS tool on it, else no "
     "tool, and refuses every tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to "
     "ZOS_READ_ENABLED_TOOLS, or remove it from TOOL_RESEARCH_TOOLS")
 TOOLS_NEED_SECRET = (
@@ -3749,7 +3750,7 @@ def test_tool_research_mode_alone_sets_the_agent_and_lists_no_entry(monkeypatch,
 _TOOLS_REFUSALS = [
     ({"TOOL_RESEARCH_ENABLED": None}, TOOLS_NEEDS_MODE),
     ({"TOOL_RESEARCH_ENABLED": "false"}, TOOLS_NEEDS_MODE),
-    ({"TOOL_RESEARCH_TOOLS": "dataset_read,job_status"}, TOOLS_CATALOGUE),
+    ({"TOOL_RESEARCH_TOOLS": "dataset_read,job_status"}, TOOLS_NOT_REGISTERED),
     ({"TOOL_RESEARCH_TOOLS": "zq_write"}, TOOLS_CATALOGUE),
     ({"TOOL_RESEARCH_TOOLS": "Dataset Read"}, TOOLS_CATALOGUE),
     ({"TOOL_RESEARCH_ENABLED": "false", "TOOL_RESEARCH_TOOLS": "zq_write"}, TOOLS_CATALOGUE),
@@ -3808,7 +3809,7 @@ def test_tool_research_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_
     r, out = mapper_env()
     assert r.returncode != 0 and not out.exists()
     assert message in r.stderr
-    for value in ("zq_write", "zq-tools", "job_status", "Dataset Read", "zos-pipe", "tools-pipe", "tools-audit",
+    for value in ("zq_write", "zq-tools", "Dataset Read", "zos-pipe", "tools-pipe", "tools-audit",
                   "Tools_Pipe", "Tools Audit", "other-key"):
         assert value not in r.stderr, value
 

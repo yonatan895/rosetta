@@ -1217,12 +1217,13 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
 # keeps a copy; tests fail when they differ. The guards below are per source, so a tool of a
 # source that has them is covered by them.
 TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-                              "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos"}
+                              "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
+                              "job_status": "zos", "jes_spool_read": "zos"}
 TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
 TOOL_RESEARCH_QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
-                                 "member_list")
+                                 "member_list", "job_status", "jes_spool_read")
 # Whether listing a tool of each source closes the agent's caller paths in the deploy decision
 # (map_values.observability: no agent ServiceMonitor; ADR-0017 D4). The Splunk and GitLab tools
 # read through a gateway as its second caller. A z/OS tool needs ZOS_READ_ENABLED=true, whose own
@@ -1516,17 +1517,19 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     sources = {TOOL_RESEARCH_TOOL_SOURCES[tool] for tool in tools}
     if "zos" in sources and not parse_strict_bool(
             "ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
-        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true: the "
-                         "tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set "
-                         "ZOS_READ_ENABLED=true, or remove dataset_read and member_list from TOOL_RESEARCH_TOOLS")
+        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read without "
+                         "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
+                         "ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove dataset_read, member_list, job_status "
+                         "and jes_spool_read from TOOL_RESEARCH_TOOLS")
     # The agent offers the whole list only when the bridge registers every z/OS tool on it, else
     # nothing (ADR-0017 D3, answer_tools.start_catalogue): both lists are known here, so a list
     # the bridge's would leave empty is refused instead of deployed as a mode that refuses
     # every turn. The bridge's list is the effective one, its default set when the key is unset.
     registered = zos_bridge_tools(values)
-    if any(TOOL_RESEARCH_TOOL_SOURCES[tool] == "zos" and tool not in registered for tool in tools):
-        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read or member_list that ZOS_READ_ENABLED_TOOLS does not "
-                         "name (dataset_read when unset): the agent offers the whole list only when the bridge "
+    unregistered = {tool for tool in tools if TOOL_RESEARCH_TOOL_SOURCES[tool] == "zos" and tool not in registered}
+    if unregistered:
+        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read that "
+                         "ZOS_READ_ENABLED_TOOLS does not name (dataset_read when unset): the agent offers the whole list only when the bridge "
                          "registers every z/OS tool on it, else no tool, and refuses every tool-research turn "
                          "(ADR-0017 D3); tool names are not shown. Add the tool to ZOS_READ_ENABLED_TOOLS, or "
                          "remove it from TOOL_RESEARCH_TOOLS")

@@ -279,7 +279,8 @@ def test_the_grammar_has_one_owner_and_the_agent_client_allowlist_is_not_the_cat
     assert live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00)")
     assert not live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00) ")
     zos_tools = {tool for tool, source in answer_tools.SOURCE_TOOLS.items() if source == "zos"}
-    assert zos_tools == {"dataset_read", "member_list"} and zos_tools < set(zowe_mcp.ALLOWLIST)
+    assert zos_tools == {"dataset_read", "member_list", "job_status", "jes_spool_read"}
+    assert zos_tools < set(zowe_mcp.ALLOWLIST)
     # The manuals search is the agent's own retrieval, never a bridge tool.
     assert "manuals_search" not in zowe_mcp.ALLOWLIST
     source = Path(answer_tools.__file__).read_text(encoding="utf-8")
@@ -309,6 +310,7 @@ def test_start_catalogue_is_the_operator_list_only_when_the_source_registers_all
     ("zq_write", {"registered": ["dataset_read"]}, (), "unknown_tool"),
     ("dataset_read", {"registered": None}, (), "bridge_tools_unreadable"),
     ("dataset_read,member_list", {"registered": ["dataset_read"]}, (), "zos_tool_not_registered"),
+    ("job_status", {"registered": ["dataset_read", "member_list"]}, (), "zos_tool_not_registered"),
     ("splunk_search", {"registered": None, "splunk_offers": ()}, (), "no_splunk_template"),
     ("splunk_search", {"registered": None, "splunk_offers": None}, (), "no_splunk_template"),
     ("read_file", {"registered": None, "gitlab_schemas": {"read_job_log": {}}}, (), "gitlab_tool_not_listed"),
@@ -337,7 +339,8 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
     assert answer_tools.MAX_MANUALS_SEARCHES == 4
     assert dict(answer_tools.SOURCE_TOOLS) == {
         "dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-        "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos"}
+        "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
+        "job_status": "zos", "jes_spool_read": "zos"}
     assert tuple(answer_tools.SOURCE_TOOLS) == config.TOOL_RESEARCH_TOOL_NAMES
     for table in (answer_tools.SOURCE_TOOLS, answer_tools.SOURCE_CALL_CEILINGS):
         assert isinstance(table, MappingProxyType)
@@ -1434,7 +1437,7 @@ def test_every_declared_tool_fails_the_start_catalogue_closed_without_its_source
 def test_a_tool_needs_the_mode_its_source_and_room_inside_the_request_deadline():
     with pytest.raises(ValidationError, match="TOOL_RESEARCH_ENABLED"):
         Settings(_env_file=None, tool_research_tools="dataset_read", zowe_mcp_enabled=True)
-    for unknown in ("uss_read", "dataset_read,job_status", "search", "splunk_run_query"):
+    for unknown in ("uss_read", "dataset_read,jes_submit", "search", "splunk_run_query"):
         with pytest.raises(ValidationError, match="does not offer"):
             _settings(tool_research_tools=unknown)
     # The Splunk search needs its gateway and the agent's own secret for it.
@@ -3530,6 +3533,122 @@ async def test_a_listing_is_one_zos_call_of_the_ceiling_and_a_repeated_one_ends_
     repeated = await _run(ScriptedModel(_list_ask(_LIB), _list_ask(_LIB)), Reads(), settings=settings,
                           catalogue=_LIST_CATALOGUE)
     assert (repeated.stop_reason, [o.target for o in repeated.observations]) == ("repeated_action", ["USER.JCL(*)"])
+
+
+# --- the job tools (ADR-0017 D3 as proposed 2026-12-20): job_status and jes_spool_read ---------
+
+_JOB_CATALOGUE = ("job_status", "jes_spool_read")
+
+
+def _job_ask(tool: str, **args: object) -> str:
+    return json.dumps({"tool": tool, "args": args})
+
+
+@pytest.mark.parametrize(("tool", "args", "target", "commands"), [
+    ("job_status", {"job_id": "JOB00123"}, "JOB00123", ["LIST JOB00123"]),
+    ("job_status", {"job_name": "PAYROLL", "owner": "READER"}, "PAYROLL/READER", ["LIST"]),
+    ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESMSGLG"}, "JOB00123(JESMSGLG)",
+     ["LIST JOB00123", "RETR JOB00123.2"]),
+    ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESYSMSG"}, "JOB00123(JESYSMSG)",
+     ["LIST JOB00123", "RETR JOB00123.3"]),
+])
+def test_a_permitted_job_call_is_its_canonical_target_and_reaches_the_bridge_exactly(
+    tool: str, args: dict, target: str, commands: list[str],
+):
+    """The model's arguments become one canonical target whose arguments are the model's again,
+    key for key; the real bridge reads exactly that job, a log by the id its own LIST gives the DD."""
+    from rosetta.mcp import server
+    from tests.test_mcp_ftp_bridge import JES_FIXTURE, JES_LIST_JOB00123, FakeFTP, _jes_config
+
+    assert answer_tools.validated_target(_action(tool, args), _JOB_CATALOGUE) == (tool, target)
+    assert live_state.job_arguments(tool, target) == args
+    fakes: list[FakeFTP] = []
+
+    def connect(_cfg: object) -> FakeFTP:
+        fake = FakeFTP()
+        fake.jes_lines = list(JES_FIXTURE)
+        fake.jes_list_by_job["JOB00123"] = list(JES_LIST_JOB00123)
+        fake.files.update({"JOB00123.2": b"IEF142I PAYROLL ENDED\n", "JOB00123.3": b"IEF236I ALLOC.\n"})
+        fakes.append(fake)
+        return fake
+
+    reply = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": {"name": tool, "arguments": live_state.job_arguments(tool, target)}},
+                                  _jes_config(), connect)
+    assert reply["result"]["isError"] is False
+    assert [c for f in fakes for c in f.commands if c.startswith(("LIST", "RETR"))] == commands
+
+
+@pytest.mark.parametrize(("tool", "args"), [
+    ("job_status", {}), ("job_status", {"job_id": "job00123"}), ("job_status", {"job_id": "JOB0012"}),
+    ("job_status", {"job_id": "JOB00123456"}), ("job_status", {"job_id": " JOB00123"}),
+    ("job_status", {"job_id": "JOB0012*"}), ("job_status", {"job_id": "JOB００123"}),
+    ("job_status", {"job_id": 123}), ("job_status", {"job_id": "JOB00123", "owner": "READER"}),
+    ("job_status", {"job_name": "PAY*", "owner": "READER"}), ("job_status", {"job_name": "PAYROLL"}),
+    ("job_status", {"job_name": "payroll", "owner": "READER"}), ("job_status", {"owner": "READER"}),
+    ("jes_spool_read", {"job_id": "JOB00123"}), ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESJCL"}),
+    ("jes_spool_read", {"job_id": "JOB00123", "ddname": "SYSPRINT"}),
+    ("jes_spool_read", {"job_id": "JOB00123", "ddname": "jesmsglg"}),
+    ("jes_spool_read", {"job_id": "JOB00123", "spool_id": "2"}),
+    ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESMSGLG", "spool_id": "2"}),
+    ("jes_spool_read", {"job_name": "PAYROLL", "ddname": "JESMSGLG"}),
+])
+def test_any_other_job_action_is_refused_before_any_call(tool: str, args: dict):
+    """Nothing is trimmed, case-folded or repaired; no spool id, other DD, wildcard or extra key."""
+    assert answer_tools.validated_target(_action(tool, args), _JOB_CATALOGUE) == "invalid_arguments"
+    assert answer_tools.validated_target(_action(tool, {"job_id": "JOB00123"}), _CATALOGUE) == "unknown_tool"
+
+
+def _status_obs(target: str, body: str) -> live_state.ZosJobStatus:
+    return live_state.ZosJobStatus(target=target, outcome="complete", acquired_at=_NOW, body=body,
+                                   byte_count=len(body))
+
+
+# A job tool sends a job's names only when the query, an excerpt or a read made before the step
+# names each one as a whole word, in any case; else the read is refused before any call.
+@pytest.mark.parametrize(("searched", "replies", "per_step", "calls", "stop"), [
+    ("Did job job04711 post?", [_job_ask("job_status", job_id="JOB04711"), '{"done": true}'], 1,
+     [("job_status", "JOB04711", 1)], "model_done"),
+    ("Did the payroll job post?", [_job_ask("job_status", job_id="JOB04799")], 1, [], "invalid_arguments"),
+    ("Did JOB047110 post?", [_job_ask("job_status", job_id="JOB04711")], 1, [], "invalid_arguments"),
+    ("Did QBMPAY5 of QBMOPER end?", [_job_ask("job_status", job_name="QBMPAY5", owner="QBMOPER"),
+                                     _job_ask("jes_spool_read", job_id="JOB04711", ddname="JESMSGLG"),
+                                     '{"done": true}'], 1,
+     [("job_status", "QBMPAY5/QBMOPER", 1), ("jes_spool_read", "JOB04711(JESMSGLG)", 2)], "source_call_limit"),
+    ("Did QBMPAY5 of QBMOPER end?", ['{"reads": [' + _job_ask("job_status", job_name="QBMPAY5", owner="QBMOPER")
+                                     + ", " + _job_ask("jes_spool_read", job_id="JOB04711", ddname="JESMSGLG") + "]}",
+                                     '{"done": true}'], 2, [("job_status", "QBMPAY5/QBMOPER", 1)], "model_done"),
+], ids=["named-in-query-any-case", "forged", "inside-a-longer-word", "named-by-a-status-to-the-zos-ceiling",
+        "not-by-a-read-of-the-same-step"])
+async def test_a_job_is_read_only_when_named_before_the_step_and_within_the_zos_ceiling(
+    searched: str, replies: list[str], per_step: int, calls: list, stop: str,
+):
+    reads = Reads({"QBMPAY5/QBMOPER": _status_obs("QBMPAY5/QBMOPER", "QBMPAY5 JOB04711 OUTPUT RC=0004")})
+    settings = _settings(tool_research_tools="job_status,jes_spool_read", tool_research_reads_per_step=per_step)
+    model = ScriptedModel(*replies)
+    ledger = await _run(model, reads, settings=settings, catalogue=_JOB_CATALOGUE, searched=(searched,))
+    assert (reads.calls, ledger.stop_reason) == (calls, stop)
+    tools = model.calls[0]["messages"][1].content  # type: ignore[index]
+    assert all(answer_tools._TOOL_LINES[tool] in tools for tool in _JOB_CATALOGUE)
+
+
+def test_a_job_reads_ledger_line_names_what_was_read_and_no_reader_takes_it_for_a_data_set():
+    """The status and the log state their kind of read; the state of play refuses a chat holding
+    such a line with the strip key on, as it refuses a listing's, and the earlier reads list none."""
+    from rosetta.agent import earlier_reads, state_of_play
+
+    status = _status_obs("JOB04711", "QBMPAY5 JOB04711 OUTPUT RC=0004")
+    log = live_state.ZosJobLog(target="JOB04711(JESMSGLG)", outcome="complete", acquired_at=_NOW, body="IEF404I")
+    assert status.ledger_line() == (f"{live_state.ZOS_OBSERVATION_MARKER} JOB04711: job status read from z/OS, "
+                                    f"acquired_at {_NOW}, outcome: complete.")
+    assert log.ledger_line() == (f"{live_state.ZOS_OBSERVATION_MARKER} JOB04711(JESMSGLG): job log read from z/OS, "
+                                 f"acquired_at {_NOW}, outcome: complete.")
+    for line in (status.ledger_line(), log.ledger_line()):
+        assert earlier_reads.parse_line(line) is None
+        chat = [ChatMessage(role="user", content="q"),
+                ChatMessage(role="assistant", content=f"{state_of_play.LEDGER_HEADER}\n1. {line}\n\nAnswer.")]
+        with pytest.raises(state_of_play.ObservationChat):
+            state_of_play.plan(chat, strip_zos=True, room_tokens=10**6)
 
 
 # --- live evidence (docs/agent.md#live-evidence): ANSWER_OBSERVATION_EVIDENCE_ENABLED -----------

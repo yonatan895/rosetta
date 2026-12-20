@@ -52,7 +52,8 @@ MODEL_KINDS: Final = frozenset({
 # manuals, the source tools of ADR-0017's table, and the optional retrieval stages.
 TOOL_NAMES: Final = frozenset({
     "retrieval", "manuals_search", "dataset_read", "member_list", "splunk_search", "read_file",
-    "read_job_log", "identifier_lookups", "neighbour_expansion", "read_whole",
+    "read_job_log", "job_status", "jes_spool_read", "identifier_lookups", "neighbour_expansion",
+    "read_whole",
 })
 OUTCOMES: Final = frozenset({
     "ok", "empty", "refused", "unavailable", "timeout", "cancelled", "error", "fallback",
