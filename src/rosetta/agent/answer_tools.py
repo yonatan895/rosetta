@@ -42,10 +42,14 @@ from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.gitlab_tool import cut_short as gitlab_cut_short
 from rosetta.agent.gitlab_tool import validated_target as gitlab_target
 from rosetta.agent.live_state import (
+    JOB_TOOLS,
     ZosObservation,
+    cut_short_job,
     cut_short_listing,
     cut_short_read,
     exact_dataset_name,
+    job_names,
+    job_target,
     listing_target,
 )
 from rosetta.agent.prompt_frames import (
@@ -106,6 +110,8 @@ type Observation = ZosObservation | SplunkObservation | GitLabObservation
 
 
 def _zos_cut_short(tool: str, target: str) -> Observation:
+    if tool in JOB_TOOLS:
+        return cut_short_job(tool, target)
     return cut_short_listing(target) if tool == "member_list" else cut_short_read(target)
 
 
@@ -279,6 +285,23 @@ _TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
         "Use it for a library named in the query, an excerpt or an observation when the exact "
         "member name is not known. A list shows which members exist and when they changed, not "
         "which one the system uses. No wildcards, quotes, members or names written with a symbol."
+    ),
+    # The job tools (ADR-0017 D3, proposed amendment of 2026-12-20). PROPOSED BYTES, PENDING THE
+    # MAINTAINER: sent only while TOOL_RESEARCH_TOOLS lists the tool.
+    "job_status": (
+        "- job_status: reads the status of one z/OS batch job (job name, job id, status and "
+        'completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 '
+        'digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the '
+        "jobs of that name and owner. Use it for a job named in the query, an excerpt or an "
+        "observation. No wildcards, prefixes or partial names."
+    ),
+    "jes_spool_read": (
+        "- jes_spool_read: reads one log file of one z/OS batch job by its exact job id: "
+        "JESMSGLG (the job log: start, end, completion and abend messages) or JESYSMSG (the "
+        "system messages: allocations and step completion codes). Long logs come as their "
+        'first and last lines. Arguments: {"job_id": "<exact upper-case job id>", "ddname": '
+        '"JESMSGLG" or "JESYSMSG"}. Use it for a job id named in the query, an excerpt or an '
+        "observation. No other spool file, wildcards or job names."
     ),
     "manuals_search": (
         "- manuals_search: searches the IBM manuals once more, in the scope of the question, "
@@ -570,6 +593,11 @@ def validated_target(
             return tool, canonical
         path = args.get("file_path")
         return "path_with_space" if isinstance(path, str) and " " in path else "invalid_arguments"
+    if tool in JOB_TOOLS:
+        # Exactly the bridge's arguments in its grammars (live_state.job_target); whether each
+        # name was named before is the loop's check (`job_named`), against what it holds.
+        target = job_target(tool, args)
+        return "invalid_arguments" if target is None else (tool, target)
     if tool == "member_list":
         # One exact library and an optional member prefix (live_state.listing_target), nothing
         # else; the bridge checks the library against its own list and writes the one wildcard.
@@ -641,6 +669,36 @@ def start_catalogue(
     own retrieval: it needs the operator's listing and no registration, and a server that
     registers its name does not offer it."""
     return start_catalogue_with_reason(settings, registered, splunk_offers, gitlab_schemas)[0]
+
+
+# What may touch a name for it to count as named: a letter, a digit or a national character.
+_NAME_EDGE: Final = "A-Za-z0-9#$@"
+
+
+def held_text(
+    searched: Sequence[str], hits: Sequence[SearchHit], observations: Sequence[Observation],
+) -> list[str]:
+    """What a planning step holds that names a job: the searched texts, the excerpts the planning
+    prompt shows (label, heading, text) and the text of the reads this turn made so far, of any
+    source. A read's target and the earlier reads' lines are names the model wrote: they name
+    nothing."""
+    return [
+        *searched,
+        *(f"{hit.cite}\n{hit.heading}\n{hit.text}" for hit in _usable_hits(hits)[:PLAN_MAX_EXCERPTS]),
+        *(obs.body for obs in observations),
+    ]
+
+
+def job_named(tool: str, target: str, held: Sequence[str]) -> bool:
+    """Whether every name a job target sends to the bridge (the job id, or the job name and
+    owner) stands as a whole word, in any case, in `held` (`held_text`): a job tool reads only
+    a job named in the query, an excerpt or an observation (ADR-0017 D3 as proposed 2026-12-20).
+    A name the model wrote from nowhere is refused before any call."""
+    return all(
+        any(re.search(rf"(?<![{_NAME_EDGE}]){re.escape(name)}(?![{_NAME_EDGE}])", text,
+                      re.IGNORECASE | re.ASCII) for text in held)
+        for name in job_names(tool, target)
+    )
 
 
 def without_excerpts(settings: Settings, catalogue: Sequence[str]) -> bool:
@@ -1278,6 +1336,9 @@ async def run_tool_research(
             # ceiling with the reads admitted before it counted. A refused read is dropped,
             # never repaired, and holds back no other.
             named = action.reads or (action,)
+            # A job is named by what the step holds before any of its reads is made.
+            holding = (held_text(searched, held, observations)
+                       if any(name in JOB_TOOLS for name in catalogue) else [])
             admitted: list[_Read] = []
             turned_down: list[ToolStopReason] = []
             ahead: dict[str, int] = {}
@@ -1289,7 +1350,9 @@ async def run_tool_research(
                 else:
                     tool, target = checked
                     source = SOURCE_TOOLS[tool]
-                    if SOURCES[source].lane == "search":
+                    if tool in JOB_TOOLS and not job_named(tool, target, holding):
+                        refusal = "invalid_arguments"
+                    elif SOURCES[source].lane == "search":
                         refusal = screen_followup_query(
                             target,
                             searched_keys | {normalize_query(one.target) for one in admitted

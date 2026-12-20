@@ -100,6 +100,7 @@
   - **Content & feedback boundary (D6):** `TYPE A` text (`latin-1` default), trailing-blank strip, 256 KiB cap (head/tail windowing for job logs with open-key redaction), screened and delimited as `[z/OS observation]`. Product code never writes read content to logs, traces, Qdrant or feedback (`_record_feedback` suppressed and `Answer reference:` omitted on observation turns/histories; `STATE_OF_PLAY_ZOS_STRIP_ENABLED=false` by default, confirmed 2026-12-19).
 - **Still proposed (off by default; not yet accepted by the maintainer):**
   - **Worker-node egress topology (proposed 2026-12-11):** worker-node addresses as a second topology beside `EgressIP` (`ZOS_BRIDGE_NODES` node affinity, empty by default).
+  - **Spool read by DD name (proposed 2026-12-20):** `jes_spool_read` takes `ddname` (`JESMSGLG` or `JESYSMSG`) in place of `spool_id`; same scope (ADR-0017's job tools).
   - **Library member listing & dataset attributes (proposed 2026-12-12):** `member_list` fifth operation (off unless named in `ZOS_READ_ENABLED_TOOLS`) and `ZOS_READ_DATASET_ATTRIBUTES` (`MCP_DATASET_ATTRIBUTES`, default `false`).
 
 ## Decision
@@ -168,6 +169,14 @@
      `JESMSGLG` and `JESYSMSG` only — `JESJCL`, `SYSPRINT` and `SYSOUT` are
      excluded to preserve E3 sensitivity and avoid hitting the 256 KiB cap.
      Any off-allowlist job, prefix or DD is `denied` with no `RETR`.
+     *Proposed 2026-12-20, pending the maintainer:* `jes_spool_read` may
+     name `ddname` (`JESMSGLG` or `JESYSMSG`) instead of `spool_id`,
+     exactly one of the two. The bridge then reads the lowest spool id its
+     `LIST` of the job gives that DD among the ids `spool_id` may name (1
+     and up), the same `LIST` and checks first; a job without such a row of
+     that DD is `not_found`, and any other DD name is `denied` with no
+     command. The scope is unchanged: the same two DDs, no wildcard,
+     no listing by prefix.
 3. **D3, one dedicated READ-only ID (named exception E3 to ADR-0011), role and
    caller guards, and pseudonymous audit attribution.** The bridge logs on with
    one dedicated z/OS user ID, defined in the site's security product (RACF,

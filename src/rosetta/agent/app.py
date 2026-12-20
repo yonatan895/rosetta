@@ -137,6 +137,7 @@ from rosetta.agent.images import (
     split_chat_images,
 )
 from rosetta.agent.live_state import (
+    JOB_TOOLS,
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
     audit_gitlab_read,
@@ -148,6 +149,7 @@ from rosetta.agent.live_state import (
     list_named_library,
     observe_docs_question,
     read_named_dataset,
+    read_named_job,
     tool_research_entry_tag,
 )
 from rosetta.agent.metrics import (
@@ -1126,6 +1128,12 @@ async def _attach_tool_research(
         # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
         # step keeps its slot until that thread has ended (`to_its_end`; without a slot it is
         # `asyncio.to_thread`).
+        if tool in JOB_TOOLS:
+            with use_span(owner.span, end_on_exit=False):
+                return await to_its_end(
+                    partial(read_named_job, step=step, timeout_s=timeout_s),
+                    settings, zowe_mcp, request.state.request_id, tool, target, tag,
+                )
         if tool == "member_list":
             with use_span(owner.span, end_on_exit=False):
                 return await to_its_end(
