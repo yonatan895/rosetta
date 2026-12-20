@@ -1480,6 +1480,10 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
     after any copy (control copy, the carry guard with its seal, the gates). Each peer's
     staging replica is a copy of that peer's own replica of live, so a difference between
     live's replicas with equal ids is carried over, not evened out as by the points copy.
+    The stream also carries the payload Qdrant still keeps for points deleted from live
+    (a retirement's removals) into the staging's files; the points copy carries only
+    the points that exist. A build that must not keep retired text is made with the key
+    off ([operator procedure](install_and_ops.md#retire-and-delete), Path 5).
   - **Only the layout it was proven on.** Two or more endpoints in `QDRANT_PEER_URLS`, all
     plain `http://`; a healthy cluster of exactly those peers; every peer holding an Active
     replica of every shard of live (replication factor equal to the peer count); and a
@@ -1979,8 +1983,14 @@ thread pool.
    preserves sibling revision B across planning, walked-document conflict
    checks, migration commit exclusions, deletion, and residue audits.
    Retired document revisions that reappear in the walk (or whole documents
-   reappearing when retired wholesale), and unknown retirement names or
-   unapproved revisions, fail closed before any mutation.
+   reappearing when retired wholesale) in the run that retires them, and unknown
+   retirement names or unapproved revisions, fail closed before any mutation. In a
+   later ordinary run without the retirement, a returning file is an ordinary
+   addition and is served again. The removal deletes points from a clone of live:
+   Qdrant keeps their payload in that generation's files, and in snapshots of it,
+   until the generation is disposed of, and a server-side copy of that generation
+   carries it into the next one
+   ([operator procedure](install_and_ops.md#retire-and-delete)).
    Committed retirements persist into the inventory progress log (`status: retired`)
    upon publication cutover (and recover from the in-flight publish state sidecar
    if interrupted between swap and cleanup), ensuring subsequent ordinary runs

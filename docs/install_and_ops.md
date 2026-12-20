@@ -1941,7 +1941,9 @@ files are parsed and embedded.
 `INGEST_RETIRE_DOCS=SITE-MACLIB-SYSA-20260501` in `airgap.env` for that one
 ingest run, then clear it. A file missing from the walk is not a removal
 instruction: without the retirement the publication refuses
-([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)).
+([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)). When an
+ingest already ran without it, recover first; the whole procedure, with a
+check after each step, is [retire documents and delete vectors](#retire-and-delete).
 
 ### 4.6 Verification & Smoke Testing
 
@@ -2353,7 +2355,11 @@ on three distinct peers again.
   deployed agent is this release's agent (the release that refuses
   tombstoned builds) on every replica, then holds the agent at 0 around the
   Job and restores it ([deploy](deploy.md#generations-job)). Nothing else,
-  and no manual recipe, deletes a generation or any control collection.
+  and no manual recipe, deletes a generation or any control collection, with
+  one exception: an abandoned staging collection that `generations.sh list`
+  shows as `NOT_MANAGED` with `NO_RECEIPT`, and its `__completions` companion,
+  deleted by hand after an alias check
+  ([retire and delete](#retire-and-delete), Path 5 step 6).
 - **Existing-collection topology changes** are snapshot-gated and explicit:
   same-shard-count replication repair establishes actual copies and waits
   for ACTIVE state; a shard-count change rebuilds a distinct 6/3/2
@@ -2996,3 +3002,355 @@ Site qualification (peer→pod→worker layout, failure domains, storage
 headroom, measured failover/resync/restore) is recorded in the approved
 venue with private details kept out of git; three loopback containers
 prove distributed software behavior only.
+
+<a id="retire-and-delete"></a>
+### 5.5 Retire documents and delete vectors
+
+This is the operator procedure for taking documents out of search, and for
+removing their stored vectors. The rules behind it are owned elsewhere: the
+retirement rules in [ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)
+("Corpus deletions are NOT swept"), the kept generations in
+[retained generations](ingest.md#retained-generations), the delete of one
+generation in [data disposal](ingest.md#data-disposal), and the site launcher
+in [deploy](deploy.md#generations-job).
+
+Two outcomes are different, and each step says which one it reaches:
+
+- **Not served:** no search, answer or source listing returns the document.
+  Paths 1 to 3 reach this. There is no outage.
+- **Not stored:** no Qdrant file on the cluster holds the document's text.
+  Path 5 reaches this, and it takes more runs than Path 1.
+
+**Choose the path:**
+
+| You want to | Path |
+|---|---|
+| Stop serving a whole document | 1 |
+| Stop serving one revision; a newer revision of the same document id comes from another folder or other labels | 2 |
+| Replace a document by a changed file at the same path, or by a PDF reissued at the same path under a new form number | 3 (an ordinary run, no key) |
+| Free the storage of old generations and their snapshots | 4 |
+| The document must be gone from storage too | 1 or 2, then 5 |
+
+Never just delete a file from the corpus volume and run ingest: the run
+refuses (see refusals below) and you must recover first.
+
+#### The checks
+
+Run these from the bastion. They use the agent's own API inside the agent pod,
+as `airgap:smoke` does; they read only.
+
+**Check S (sources).** Lists the documents of the serving build: id, revision
+and stored chunk count. Give a document id to list only that document, or
+nothing to list all.
+
+```sh
+oc -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 - SITE-DOC-ID <<'EOF'
+import json, os, sys, urllib.parse, urllib.request
+base = os.environ.get("AGENT", "http://localhost:8080")
+want = sys.argv[1] if len(sys.argv) > 1 else None
+cursor, n = None, 0
+while True:
+    q = {"limit": "50"} | ({"cursor": cursor} if cursor else {})
+    with urllib.request.urlopen(base + "/v1/sources?" + urllib.parse.urlencode(q), timeout=30) as r:
+        page = json.load(r)
+    if cursor is None:
+        print("BUILD", page["build_id"])
+    for s in page["sources"]:
+        if want in (None, s["doc_id"]):
+            n += 1
+            print("SOURCE", s["doc_id"], s["source_revision"], "chunks", s["chunk_count"])
+    cursor = page["next_cursor"]
+    if cursor is None:
+        break
+print("TOTAL", n)
+EOF
+```
+
+**Check Q (search).** Searches for a few words that only this document
+contains and counts the hits that come from it. Use words, not a whole
+paragraph, and keep them out of tickets.
+
+```sh
+oc -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 - "a few words" SITE-DOC-ID <<'EOF'
+import json, os, sys, urllib.request
+base = os.environ.get("AGENT", "http://localhost:8080")
+words, doc = sys.argv[1], sys.argv[2]
+req = urllib.request.Request(base + "/v1/search", data=json.dumps({"query": words, "limit": 40}).encode(),
+                             headers={"Content-Type": "application/json"})
+with urllib.request.urlopen(req, timeout=30) as r:
+    hits = json.load(r)["hits"]
+print("HITS", len(hits), "FROM", doc, sum(h["doc_id"] == doc for h in hits))
+EOF
+```
+
+`airgap:smoke` is not a substitute: it prints only a hit count, and any
+query has hits in a non-empty corpus.
+
+**Check G (generations).** `sh scripts/airgap/generations.sh list` prints every
+build with its phase (`LIVE`, `RETAINED`, `RETIRED`, `SEALED`,
+`NOT_MANAGED`), point count and snapshots.
+
+A check right after a switch can still see the old build for up to
+`REPRESENTATION_CACHE_TTL_S` (5 s by default). Wait that long first.
+
+#### Path 1: stop serving a whole document
+
+1. **Record the state before.** Run Check S with no id and keep the output.
+   Run Check Q for the document. Expected: a `SOURCE` line for it, and
+   `FROM <doc> N` with N above 0.
+2. **Move the file out of the corpus volume.** Do not run ingest yet.
+3. **Set the retirement for one run.** In `airgap.env`:
+   `INGEST_RETIRE_DOCS=<doc id>` (a comma or a newline between several).
+   Run `sh scripts/tools/run-task.sh airgap:ingest`. Expected in
+   `oc -n "$NAMESPACE" logs job/ingest`: a line with `"action":"publish_retire"`
+   and `"removed":{"<doc id>":1}`, then a line with `"action":"publish"` naming the
+   new `physical`, the `previous` one and a `safety_snapshot`. The Job
+   completes. When nothing else changed, no document is read or embedded again.
+4. **Remove `INGEST_RETIRE_DOCS` from `airgap.env`.** Left set, the next run
+   refuses with `has no approved history`.
+5. **Check.** Check S for the document: `TOTAL 0`. Check S with no id: every
+   other document has the same revision and chunk count as in step 1. Check Q:
+   `FROM <doc> 0`.
+6. **Run the next ordinary ingest** (`airgap:ingest` with no key). Expected: a
+   `"action":"publish"` line with `"result":"already_live"`; nothing is written.
+
+**Warning: a file put back comes back.** In this release, when the file of a
+retired document returns to the corpus folder (a restored backup, a folder
+copied again), the next ordinary ingest reads it and serves it again, and no log
+line says that it was retired before. Keep the file out of every copy of the
+corpus, and run Check S for the document after any restore. From the next
+release: the run that ingests such a file logs one `WARNING` line with
+`"action":"retired_document_returned"` (fields `path` and `doc_id`) per document,
+and the run's done line carries `retired_returned` with the count when it is not
+zero. A revision that was retired after a newer one replaced it at the same path
+leaves no retired record, so its return is not logged.
+
+**Take-back.** Before the switch: add `INGEST_HOLD_BEFORE_SWITCH=true` in step 3.
+The run builds and verifies the new generation, logs `"action":"publish_held"` and
+does not switch; Check S still lists the document. To go on, remove the hold
+key (keep the retirement) and run again: the log then has one
+`"action":"publish"` line with `"staging_mode":"sealed"` and no `publish_retire`
+line (the removal ran in the held run); continue at step 4. To abandon, remove `publish-<alias>.json` (see recovery below), put the
+file back and run an ordinary ingest: nothing changes. The held build stays,
+listed as `SEALED` by Check G, and no command of this release removes it. It
+holds the text of every document that was served when it was built, so Path 5
+cannot finish for any of those documents while it exists. After the switch: put
+the file back and run an ordinary ingest with no key; the document is read and
+embedded again and served as before. Do not go back by re-pointing the alias
+with `retire_legacy.sh --rollback`: the document is served again, but every
+ordinary ingest then refuses it as residue, and a new retirement refuses with
+`has no approved history`; only re-pointing forward to the retiring generation
+clears it.
+
+**Not removed by this path:** the previous generation and its safety
+snapshot (both still hold the document, and both are rollback points), the
+build control records (the document id, title, revision and checksum, never its
+text), the inventory record (now `retired`), and the document's text inside
+the new generation's own Qdrant files (Path 5).
+
+#### Path 2: stop serving one revision
+
+Use this when a document id was published from one folder (or with one set of
+labels) and a newer revision of it now comes from another. Two revisions of one
+document id cannot be in the corpus at the same time: the run refuses with
+`revision collision` before any write.
+
+1. Run Check S for the document. Copy the old revision exactly: the text after the
+   document id on its `SOURCE` line, for example `ibm|z/os|3.1|<sha256>`.
+2. Move the old file out and place the new file in its folder.
+3. Set `INGEST_RETIRE_DOCS=<doc id>@<old revision>` and run `airgap:ingest`.
+   Quote the value in `airgap.env` when the revision has spaces. Expected: as in
+   Path 1 step 3; the new revision is read and embedded.
+4. Remove the key. Check S for the document: one `SOURCE` line, the new revision.
+   (Check Q cannot tell two revisions of one id apart.) Then run the next
+   ordinary ingest as in Path 1 step 6.
+
+A wrong revision refuses with `names unapproved revision(s) [...]: approved
+revisions are [...]`; the message lists the right one. When the ingest inventory
+on `ingest-work` was lost, also set `INGEST_AUTHORIZE_FROM_CATALOG=true` for that run
+(the log then has `"action":"retire_authorized_from_catalog"`; rules in
+[ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)).
+
+**Take-back.** Swap the files back (the old file in its old folder, the new
+one out) and retire the new revision in one run: `INGEST_RETIRE_DOCS=<doc
+id>@<new revision>`, the revision copied from Check S. Check S then shows the
+old revision again. Putting both files in the corpus refuses with `revision
+collision`. What is not removed: as in Path 1.
+
+#### Path 3: replace a document in place
+
+A changed file at the same path, or a PDF at the same path that now prints a
+new form number, needs no key: run an ordinary ingest. The old revision (or the
+old document id) is removed in the same run. Check S shows only the new one.
+What is not removed: as in Path 1.
+
+#### Refusals and recovery
+
+Each refusal fails the ingest Job. The last line of the Job log is the fixed
+message. Search keeps serving the same build.
+
+| Last log line contains | Meaning | Do |
+|---|---|---|
+| `unmarked residue detected ... refusing cutover without an explicit approved removal ... alias untouched` | A published document is missing from the folder and no retirement names it | Recover (below), then either put the file back or retire it |
+| `publish state records staging '...' for different retirements` or `for different inputs` | An earlier refused run is recorded, and this run's inputs differ | Recover (below) |
+| `--retire-doc '<doc>' has no approved history` | Unknown id, already retired, or the key was left set | Check the id with Check S; clear the key |
+| `retired document(s) [...] still present in the walked corpus` | The file is still in the folder | Move the file out |
+| `names unapproved revision(s)` | Wrong revision | Use the revision the message lists |
+| `INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS` (before the Job starts) | The catalog key without a retirement | Set both or neither |
+
+All but the first refuse before anything is written. The first writes a
+staging generation and records it; it does not change the serving build.
+
+**Recover after a refused run.** Remove the recorded build: delete
+`job/ingest`, start a pod that mounts the `ingest-work` claim, delete
+`publish-<alias>.json` from it, delete the pod
+([adding documents](#adding-documents) has the same steps), then run again with
+the files and keys you want. The refused staging stays: Check G lists it as
+`NOT_MANAGED` with `NO_RECEIPT`. It holds a full copy of the corpus, the
+missing document included, and Path 5 removes it.
+
+#### Path 4: free the storage of old generations
+
+Each publish keeps the generation it replaced and a safety snapshot of it.
+Disposal deletes one named old build at a time.
+
+1. Check G. Pick a `RETAINED` build that the line does not mark
+   `protected`. The newest retained build is always protected (`KEEP_N`,
+   keep at least 1).
+2. Snapshots only (no outage): `sh scripts/airgap/generations.sh dispose-snapshots
+   --build-id <uuid>` prints the plan; add `--execute` (and `--recovery-ref
+   <ticket>`). Expected: `DONE deleted N data snapshot(s) ... 0 data snapshots of the
+   named builds remain`. The build stays a rollback point.
+3. The whole build: `sh scripts/airgap/generations.sh dispose --build-id <uuid>`
+   prints the plan and `PLAN DIGEST <digest>`. Then run it again with
+   `--execute --plan-digest <digest> --recovery-ref <ticket>`. **Outage:** the
+   agent is held at 0 replicas while the Job runs and is restored after it
+   ([launcher](deploy.md#data-disposal-launcher)). Expected: lines `S1` to `S5`,
+   then `DONE build <uuid> is retired: <collection>, its data build alias and its
+   snapshots are gone; <collection>__completions, its control alias and the
+   tombstone are kept`. A rerun prints `ALREADY RETIRED ... nothing to do`.
+4. Check G: the build is `RETIRED` with a `TOMBSTONE retired` line, no points
+   and no snapshots. Check S and Check Q work as before: the agent is back.
+5. Run the next ordinary ingest: `already_live`, nothing written.
+
+Refusals (the Job log line starts `FAIL:` and ends `nothing changed`, or
+`nothing deleted` for `dispose-snapshots`):
+`E_NOT_DISPOSABLE: <uuid> (KEEP_N)` for the newest retained build, also with
+`--allow-below-keep`; `(LIVE)` for the serving build; `(NOT_RETAINED)` for a
+`SEALED` held build. The other codes are in [data disposal](ingest.md#data-disposal).
+
+**Take-back.** Before `--execute`: nothing has changed. After it: none. The
+deleted build cannot come back from the cluster, and going back to it refuses
+with `E_REPOINT_TARGET: the build aliases of <collection> name another
+collection; nothing changed`. An interrupted disposal is finished by running
+the same `--execute` command again.
+
+**Not removed by this path:** the build's control collection (completion
+markers and the source catalog: document ids, titles, revisions, checksums,
+counts; never text), its control snapshots, the tombstone and the audit
+records beside the inventory.
+
+#### Path 5: gone from storage too
+
+A retirement builds the new generation as a copy of the serving one and then
+deletes the document's points from the copy. Qdrant keeps the deleted text in
+that generation's own files (its write-ahead log and payload pages), and in any
+snapshot taken of it, although no search reaches it. Every older generation
+still holds the document as points. So the text is gone from storage only when
+the retiring generation and every generation built before it are disposed of.
+With keep 1 the newest retained build cannot be disposed of, so two more
+generations must be built after the retirement.
+
+The generations built in this path must be copied through the points API, which
+copies only the points that exist. A server-side copy (`INGEST_COPY_SERVER_SIDE=true`)
+copies each shard as Qdrant stores it, deleted text included
+([server-side copy](ingest.md#server-side-copy)), so it carries the retired text
+into the new generation.
+
+1. Finish Path 1 or 2. Write down the `BUILD` line of Check S from Path 1
+   step 5: that is the retiring build.
+2. Remove `INGEST_COPY_SERVER_SIDE` from `airgap.env` (or set it to `false`) for
+   every run of this path. Put it back afterwards if the site uses it.
+3. Build a generation: an ordinary ingest with any other corpus change, or a run
+   with `INGEST_REINGEST=true` (a full re-embed). An unchanged corpus builds
+   nothing.
+4. If step 3 used `INGEST_REINGEST`, run one ordinary ingest without it
+   (`--reingest` builds again only after that). Then build one more generation as
+   in step 3. Remove the key afterwards.
+5. Check G. Dispose of every `RETAINED` build that is not protected (Path 4,
+   step 3), one at a time. Only the live build and the newest retained build stay;
+   both were built in steps 3 and 4.
+6. Delete the abandoned staging collections. This is the one manual delete in
+   this guide, and no command of this release does it. Do it only when no ingest
+   Job runs and Check G's first line says `sidecar absent`. Take the name from a
+   line of Check G that reads `NOT_MANAGED <name> NO_RECEIPT`, never from
+   anywhere else. Run, from the bastion (the key is read from the Secret, never
+   typed or printed):
+
+   ```sh
+   KEY=$(oc -n "$NAMESPACE" get secret <release>-apikey -o jsonpath='{.data.api-key}' | base64 -d)
+   oc -n "$NAMESPACE" port-forward svc/<release> 16333:6333 >/dev/null & pf=$!
+   sleep 3
+   NAME=<name>
+   curl -fsS -H "api-key: $KEY" http://127.0.0.1:16333/aliases | python3 -c '
+import json, sys
+name = sys.argv[1]
+hits = [a["alias_name"] for a in json.load(sys.stdin)["result"]["aliases"]
+        if a["collection_name"] in (name, name + "__completions")]
+print("STOP aliased by: " + " ".join(hits) if hits else "SAFE " + name)
+sys.exit(1 if hits else 0)' "$NAME" &&
+   for c in "$NAME" "$NAME"__completions; do
+     curl -fsS -X DELETE -H "api-key: $KEY" "http://127.0.0.1:16333/collections/$c?wait=true"; echo
+   done
+   kill "$pf"
+   ```
+
+   The alias check runs first. **Safe:** it prints `SAFE <name>`, then each delete
+   prints a line with `"result":true`. **Stop:** it prints `STOP aliased by:` and
+   the alias names, and nothing is deleted. An alias means the collection is a
+   live, retained or held build: never delete it by hand. Report it instead.
+   Repeat for each `NOT_MANAGED ... NO_RECEIPT` line. Then run the next
+   ordinary ingest: `already_live`.
+7. **Finish condition.** Check G must show the retiring build (step 1) and every
+   build that finished before it as `RETIRED`, and no `SEALED` and no
+   `NOT_MANAGED` line. Anything else means the text is still stored: "not
+   stored" is not reached. A `SEALED` line cannot be cleared: no command of this
+   release removes a held build that was abandoned (Path 1 take-back).
+
+Measured on a disposable two-peer Qdrant (two shards, two replicas) with
+generated documents: with `INGEST_COPY_SERVER_SIDE=true`, the generation built
+after the retirement held the retired text in its own files on both peers,
+with 0 points of the document. With the key removed in steps 3 and 4, after
+step 7 no data collection or snapshot on either peer held the retired text,
+and the next ordinary ingest was `already_live`. The same held on a single
+peer. Its id and title stay in the control collections (below).
+
+**Still holds the document after Path 5:** a `SEALED` build left by an abandoned
+held run (no command removes it); the control records (ids, titles,
+checksums); the ingest inventory; Open WebUI chat history and the answer
+feedback store (answers that quoted it,
+[ADR-0005](adr/0005-answer-feedback-data-boundary.md)); the contextual gist cache
+beside the inventory when `CONTEXTUAL_EMBED_ENABLED` was on (append-only,
+[ingest §6](ingest.md#6-contextual-prefixes-contextpy)); and any backup or copy of
+the corpus volume. Logs hold ids and counts, not text.
+
+#### Evidence
+
+Unit and real-Qdrant tests pin the steps:
+`tests/test_ingest_publish.py` (`test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_alone`,
+`test_retirement_only_build_carries_the_retained_documents`,
+`test_retire_refusals_mutate_nothing`,
+`test_retire_revision_a_while_retaining_and_walking_revision_b_succeeds`,
+`test_authorize_from_catalog_retires_a_published_revision_after_inventory_loss`),
+`tests/test_integration_sim.py` (`test_revision_scoped_retirement_on_real_server`,
+`test_data_disposal_lifecycle_on_real_server`, `test_retained_snapshot_disposal_on_real_server`),
+and the launcher against stub `oc` in `tests/test_airgap_generations_sh.py` and
+`tests/test_airgap_ingest_sh.py`. No CI lane runs the site launchers on a
+cluster.
+
+The steps above were run through the module commands the site Jobs run, on a
+disposable Qdrant with generated documents, at commit `f4069c75`; the log lines
+marked "from the next release" were not. From the next
+release a forced rebuild across a rules change no longer copies the serving
+generation, so the `INGEST_REINGEST` builds of Path 5 and the missing-file
+refusal and its recovery are marked run at `f4069c75` only.
