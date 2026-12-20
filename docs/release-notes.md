@@ -2020,8 +2020,12 @@ script.
 
 **Re-embed.** The extraction rules version changes: the next ingest
 re-embeds every corpus, as the upgrade across a rules change describes
-([install and ops](install_and_ops.md#upgrade-across-a-rules-change)). In
-this release every chunk is embedded again; `INGEST_DENSE_REUSE=report` only
-measures what keeping stored vectors would save.
+([install and ops](install_and_ops.md#upgrade-across-a-rules-change)).
+Every chunk is embedded again unless the build sets `INGEST_DENSE_REUSE=reuse`
+([ingest](ingest.md#dense-reuse)): then a chunk whose embedded string is
+byte-identical under both rule sets keeps its stored vector, and every other
+chunk, each piece of a cut statement included, is embedded. Reuse needs a live
+generation whose points store the dense-input digest and a passing sample check;
+otherwise the build embeds everything.
 
 Nothing is removed from the extension surface.
