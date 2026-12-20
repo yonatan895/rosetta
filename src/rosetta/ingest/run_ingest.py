@@ -139,6 +139,7 @@ from rosetta.ingest.inventory import (
     complete_revision_history,
     load_inventory,
     refresh_lineage,
+    retired_doc_ids,
     should_skip,
 )
 from rosetta.ingest.page_workers import seal_readers
@@ -334,7 +335,8 @@ class _Carry:
 class _Plan:
     """Planning result: the gated walk, the queued tasks, the per-path
     lineage map for refresh replacement, how many files skipped as
-    already ingested (counted as ok), and the carried documents."""
+    already ingested (counted as ok), the carried documents, and the
+    retired documents a queued file may bring back (`retired_doc_ids`)."""
 
     walk_entries: list[tuple[str, str]]
     tasks: list[ParseTask]
@@ -342,6 +344,7 @@ class _Plan:
     skipped_ok: int
     unreadable: tuple[str, ...] = ()
     carries: tuple[_Carry, ...] = ()
+    retired_docs: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1695,7 +1698,8 @@ def _plan(
             )
         )
     return _Plan(
-        walk_entries, tasks, lineage_by_path, skipped_ok, tuple(unreadable), tuple(carries)
+        walk_entries, tasks, lineage_by_path, skipped_ok, tuple(unreadable), tuple(carries),
+        retired_doc_ids(progress),
     )
 
 
@@ -1920,6 +1924,7 @@ def _execute(
     ancestor: str | None = None,
     dense_report: DenseReuseReport | None = None,
     reuse: DenseReuse | None = None,
+    retired_docs: frozenset[str] = frozenset(),
 ) -> None:
     """Execution (issue #583 S4): the parse process pool and the upsert
     threads under one combined in-flight window. The parent alone appends
@@ -2257,6 +2262,13 @@ def _execute(
                         stats.files_ok += 1
                     if record.status == "upserted":
                         stats.chunks_upserted += record.chunks
+                    if record.status in ("upserted", "skipped") and record.doc_id in retired_docs:
+                        # A retired document ingested again: kept, and said once (docs/ingest.md,
+                        # `retired_document_returned`); the identity gate allows one walked file per id.
+                        stats.retired_returned += 1
+                        log.warning(json.dumps({
+                            "path": record.path, "doc_id": record.doc_id, "action": "retired_document_returned",
+                        }))
                     append_record(progress, record)
                     if revoked is not None and reuse is not None:
                         reuse.revoke("written_differs")
@@ -2436,6 +2448,7 @@ def _run_impl(
                     ancestor=staging.live if staging is not None else None,
                     dense_report=dense_report,
                     reuse=reuse,
+                    retired_docs=plan.retired_docs,
                 )
                 docs_stage.count(pages=stats.pages - pages, chunks=stats.chunks_upserted - chunks)
         if dense_report is not None:
@@ -3650,6 +3663,7 @@ class _RunStats:
     files_failed: int = 0
     chunks_upserted: int = 0
     carried: int = 0  # issue #1372: walked documents carried, included in files_ok
+    retired_returned: int = 0  # retired documents ingested again, included in files_ok
     parse_seconds: float = 0.0
     upsert_seconds: float = 0.0
     pages: int = 0
@@ -3669,6 +3683,7 @@ def _finish_run(
     root.set_attribute("ingest.files_failed", stats.files_failed)
     root.set_attribute("ingest.chunks_upserted", stats.chunks_upserted)
     root.set_attribute("ingest.carried", stats.carried)
+    root.set_attribute("ingest.retired_returned", stats.retired_returned)
     root.set_attribute("ingest.pages", stats.pages)
     if stats.files_failed:
         root.set_status(Status(StatusCode.ERROR, "document failures"))
@@ -3705,6 +3720,9 @@ def _log_summary(started: float, stats: _RunStats) -> None:
         "pages_per_s": round(stats.pages / wall, 1) if wall > 0 and stats.pages else 0.0,
         "elapsed_ms": int(wall * 1000),
     }
+    if stats.retired_returned:
+        # Only when nonzero, so a run with no returned document keeps its summary unchanged.
+        payload["retired_returned"] = stats.retired_returned
     if stats.files_failed:
         log.warning(json.dumps(payload))
     else:

@@ -107,6 +107,20 @@ def refresh_lineage(
     return lineage
 
 
+def retired_doc_ids(progress_path: Path) -> frozenset[str]:
+    """Documents a committed retirement removed that no run has ingested since: a doc_id whose
+    last `retired` or complete record at some path is `retired`, and at no path complete. A
+    `dry`, `error` or `empty` record decides nothing, so a preflight or a failed attempt does not
+    hide the return. A walked file of one is ingested again as an ordinary addition, and the run
+    logs it (docs/ingest.md, `retired_document_returned`)."""
+    decided: dict[str, InventoryRecord] = {}
+    for rec in _read_records(progress_path):
+        if rec.status == "retired" or rec.status in COMPLETE_STATUSES:
+            decided[rec.path] = rec
+    retired = {rec.doc_id for rec in decided.values() if rec.status == "retired" and rec.doc_id}
+    return frozenset(retired - {rec.doc_id for rec in decided.values() if rec.status in COMPLETE_STATUSES})
+
+
 def should_skip(
     record: InventoryRecord | None,
     sha256: str,

@@ -1689,8 +1689,8 @@ thread pool.
   PDF resolves to (a PDF converted from the same source is the same document,
   and ingesting both would store it twice: keep one, and retire the other's
   id if it was published; a published PDF whose id is the stem is retired
-  with the text file out of the walk, which is placed again in a later run,
-  because a walked id cannot be retired and the PDF's revision would be
+  with the text file out of the walk, which is placed again in a later run
+  (that run logs it as `retired_document_returned`), because a walked id cannot be retired and the PDF's revision would be
   residue); and `TextSameBytesError` (code `text_same_bytes`)
   when a text document holds the same bytes as a walked file with another
   stem (each stem would be a document id, but equal bytes under equal labels
@@ -1911,6 +1911,21 @@ thread pool.
    if interrupted between swap and cleanup), ensuring subsequent ordinary runs
    recognize deliberate retirements without demanding missing chunks or allocating
    redundant generations.
+   A retired document whose file is put back in the corpus (wholesale, or its
+   one retired revision; at its old path or another) is ingested again by the
+   next ordinary run, as an ordinary addition, and that run says so: one
+   WARNING line `{"path", "doc_id", "action": "retired_document_returned"}`
+   per such document, and `retired_returned` (the count) in its `done`
+   summary, present only when not zero. Nothing is refused, stored or
+   published differently, and the exit code is unchanged; retire it again to
+   remove it. "Retired" is read from the inventory: a `doc_id` whose last
+   `retired` or complete record at some path is `retired`, and at no path
+   complete (a `dry`, `error` or `empty` record decides nothing). So a
+   revision retired while its path already held a newer one (no `retired`
+   record is written) is not reported when it returns; the line is in the log
+   of the run that ingested the document, which is the build run, not the
+   switching run, under `INGEST_HOLD_BEFORE_SWITCH`, and a failed run when
+   that run failed after recording the document (its rerun is silent).
    A point without a source revision is never covered by the audit.
    Unexplained residue under walked, unwalked or retired docs refuses and is
    preserved. The prod Job reaches these modes through

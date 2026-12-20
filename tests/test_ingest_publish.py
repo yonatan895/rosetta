@@ -7040,7 +7040,23 @@ def test_a_changed_text_document_replaces_its_revision_in_an_ordinary_run(tmp_pa
     assert set(_TEXT_LINES_2) <= stored and not set(_TEXT_LINES_1) & stored
 
 
-def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_alone(tmp_path, monkeypatch):
+def _returned_lines(capsys) -> tuple[list[dict], dict]:
+    """The `retired_document_returned` lines (field names, values and level) and the done
+    summary of the run since the last call."""
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    [done] = [line for line in lines if line["action"] == "done"]
+    returned = [line for line in lines if line["action"] == "retired_document_returned"]
+    return [{k: v for k, v in line.items() if k not in ("ts", "logger")} for line in returned], done
+
+
+@pytest.mark.parametrize("retired, lines, back", [
+    ("whole", _TEXT_LINES_2, "."),  # new bytes at the same path
+    ("revision", _TEXT_LINES_1, "restored"),  # the retired revision itself, at another path
+])
+def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_alone(
+    tmp_path, monkeypatch, capsys, retired, lines, back,
+):
+    from rosetta.ingest.inventory import load_inventory
     from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
@@ -7048,9 +7064,11 @@ def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_al
     _build_doc_with_id(corpus, "doc_a", DOC_A)
     path = _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
     assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _returned_lines(capsys)[0] == [], "a document never retired is no return"
     gen1 = fake.aliases[ALIAS]
     assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
     pdf_points = _doc_points(fake, gen1, DOC_A)
+    rev_1 = load_inventory(progress)[str(path)].source_rev
 
     path.unlink()
     with pytest.raises(RuntimeError, match="unmarked residue"):
@@ -7059,19 +7077,36 @@ def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_al
 
     # Documented path through: abandon the refused build, retire explicitly.
     publish_state_path(progress, ALIAS).unlink()
-    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", TEXT_DOC) == 0
+    capsys.readouterr()
+    flag = TEXT_DOC if retired == "whole" else f"{TEXT_DOC}@{rev_1}"
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", flag) == 0
     gen2 = fake.aliases[ALIAS]
     assert gen2 != gen1 and _live_doc_ids(fake) == {DOC_A}
     assert _doc_points(fake, gen2, DOC_A) == pdf_points
     assert _doc_markers(fake, gen2, TEXT_DOC) == []
+    assert _returned_lines(capsys)[0] == [], "the retiring run returns nothing"
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert fake.aliases[ALIAS] == gen2, "the next ordinary run after the retirement is steady state"
+    capsys.readouterr()
 
-    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_2)
+    (corpus / back).mkdir(exist_ok=True)
+    back_path = _text_doc(corpus / back, TEXT_DOC, lines)
+    assert _run_main(monkeypatch, corpus, progress, "--dry-run") == 0  # its `dry` record decides nothing
+    capsys.readouterr()
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}, "a retired text document may return"
-    assert set(_TEXT_LINES_2) <= _stored_lines(fake, TEXT_DOC)
+    assert set(lines) <= _stored_lines(fake, TEXT_DOC)
     assert _doc_points(fake, fake.aliases[ALIAS], DOC_A) == pdf_points
+    returned, done = _returned_lines(capsys)
+    assert returned == [{"path": str(back_path), "doc_id": TEXT_DOC,
+                         "action": "retired_document_returned", "level": "WARNING"}]
+    assert done["retired_returned"] == 1 and done["files_ok"] == 2
+
+    # The next run changes the returned file: an ordinary refresh, no return.
+    _text_doc(corpus / back, TEXT_DOC, _TEXT_LINES_1 if lines == _TEXT_LINES_2 else _TEXT_LINES_2)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    returned, done = _returned_lines(capsys)
+    assert returned == [] and "retired_returned" not in done, "the return is said once"
 
 
 @pytest.mark.parametrize("where", ["beside", "elsewhere"])
