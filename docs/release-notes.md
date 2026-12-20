@@ -1993,8 +1993,9 @@ change, and the site probe with `--job-id` first. The planner may ask for one ex
 (by id, or by exact name and owner) and for one exact job's `JESMSGLG` or `JESYSMSG` by its DD
 name, and only for a job the question, an excerpt or an earlier read names. Each call is a z/OS
 call of the existing ceiling (default 2, at most 6): a job question usually needs
-`TOOL_RESEARCH_MAX_ZOS_CALLS` raised. Whether the site's JES3 FTP server answers the JES
-interface for the read-only id is not known; when it does not, the probe's
+`TOOL_RESEARCH_MAX_ZOS_CALLS` raised. Whether a site's FTP server answers the JES interface for
+the read-only id (some JES3 systems do not) is known only once the probe has run; when it does
+not, the probe's
 `zos.jes_interface_level2` reads `fail` (`jes_refused`) and every job call reads `unavailable`
 ([deploy](deploy.md#tool-research-job-tools)).
 

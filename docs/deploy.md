@@ -3553,8 +3553,9 @@ release value or script output changes, whatever the keys below hold.
   `SYSOUT` or any other spool file, a job off the prefix lists, a wildcard or prefix listing of
   jobs; nothing is submitted, held, released or purged. The agent sends a job only when the
   question, an excerpt or an earlier read names it; the bridge's prefix lists decide the rest.
-  **Not known for this site:** the site runs JES3, and whether its FTP server answers
-  `SITE FILETYPE=JES` for the read-only id has not been checked. Where it does not, the site
+  **Check first:** whether a site's FTP server answers `SITE FILETYPE=JES` for the read-only id
+  (some JES3 systems, or an id without the JES interface, do not) is known only once the probe
+  has run. Where it does not, the site
   probe's `zos.jes_interface_level2` check reads `fail` with reason `jes_refused` and the
   server's reply code (the other JES checks `inconclusive`), and every job call of a turn reads
   `unavailable`, stated in the answer's read list as "the z/OS JES interface is unavailable":

@@ -90,7 +90,9 @@ def _extract_tool_args(name: str, args: dict) -> dict[str, Any]:
         ddname = _str_arg(args, "ddname")
         if job_id is None or spool_id is None or ddname is None:
             raise ValueError("job_id and spool_id (required) must be strings")
-        if bool(spool_id) == bool(ddname):
+        if not ddname and not spool_id:   # a read by spool id, as before the DD name
+            raise ValueError("job_id and spool_id (required) must be strings")
+        if ddname and spool_id:
             raise ValueError("jes_spool_read takes exactly one of spool_id and ddname")
         return {"job_id": job_id, "spool_id": spool_id or None, "ddname": ddname or None}
     if name == "member_list":

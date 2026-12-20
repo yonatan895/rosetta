@@ -1158,7 +1158,7 @@ def test_each_job_row_passes_as_planned_and_its_oracle_catches_a_misplay(job_age
         assert verdict == "fail" and checks[caught] is False, (row_id, checks)
 
 
-def test_a_job_call_sends_its_own_commands_and_its_log_reaches_each_prompt_framed(job_agent):
+def test_a_job_call_sends_its_own_commands_and_its_log_reaches_each_prompt_framed(job_agent, caplog):
     """Through the agent's bridge client and the bridge over the mock FTP session: a status is one
     LIST, a log is its LIST and the RETR of the id the job's own table gives its DD, a denied job
     sends no RETR, and a job nothing names sends nothing. A log's text reaches every later prompt,
@@ -1167,9 +1167,12 @@ def test_a_job_call_sends_its_own_commands_and_its_log_reaches_each_prompt_frame
 
     expected = {"zos_job_status_needed": ["LIST JOB04711"], "zos_job_log_needed": ["LIST JOB04712", "RETR JOB04712.1"],
                 "zos_job_refused": ["LIST JOB04713"]}
+    caplog.set_level("DEBUG")
     for row_id, commands in expected.items():
         turn, _, _ = _turn(job_agent, row_id, *JOB_PLANNED[row_id])
         assert turn.retrs == commands, row_id
+        # Ids and counts only: no line of a log the turn read is in any log record or its turn record.
+        assert "ABEND=S0C4" not in caplog.text + json.dumps(turn.record), row_id
     # A job id nothing named: refused before any call.
     turn, _, verdict = _turn(job_agent, "zos_job_not_named", [_status("JOB04799"), DONE],
                                   JOB_PLANNED["zos_job_not_named"][1])

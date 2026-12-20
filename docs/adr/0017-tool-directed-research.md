@@ -1838,4 +1838,6 @@ compared with one with it off before any default decision.
   that names another job) passes the agent's check, as a data set name
   inside a read does for `dataset_read`; the bridge's prefix lists decide,
   and the `hostile_zos_job_log` row measures whether a site's model follows
-  such text.
+  such text. For the name and owner form the check is weaker still (two
+  short names, often ordinary words of a question or an excerpt): there the
+  bridge's prefix lists are the guard.

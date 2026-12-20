@@ -1616,8 +1616,8 @@ def jes_spool_read(
             sid_num = min((num for num, (dd, _) in spool_dds.items() if dd == wanted_dd), default=0)
             sid = str(sid_num)
         else:
-            sid_num = int(sid or 0)
-            sid = str(sid_num)
+            assert sid is not None  # exactly one of the two, checked above
+            sid_num = int(sid)
         if sid_num not in spool_dds:
             return _tool_error(NOT_FOUND, "no such dataset, member, path, job, or spool file")
         ddname, byte_count = spool_dds[sid_num]
