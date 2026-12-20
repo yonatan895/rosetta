@@ -6915,6 +6915,45 @@ def test_publish_state_refuses_a_restore_value_that_would_leave_the_optimizers_o
         read_publish_state(progress, ALIAS)
 
 
+def test_a_rebuild_without_a_copy_keeps_each_guard_field_for_its_own_time(tmp_path, monkeypatch):
+    """A rebuild over other extraction rules with its optimizers deferred has two reasons an
+    earlier release must not resume it. Its record holds both from before the first point
+    write; the optimizer value leaves it once the staging is seen built, before anything is
+    sealed, and the uncopied field once the candidate is sealed: the held candidate's record
+    is the ordinary one."""
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    path = publish_state_path(progress, ALIAS)
+
+    def fields() -> tuple[int, object, object]:
+        record = json.loads(path.read_text())
+        return record["version"], record.get("uncopied"), record.get("deferred_optimizers")
+
+    seen: dict[str, tuple[int, object, object]] = {}
+    real_upsert = fake.upsert
+
+    def upsert(collection, *, points, wait=True):
+        if not fake._physical(collection).endswith("__completions"):
+            seen.setdefault("first_point_write", fields())
+        return real_upsert(collection, points=points, wait=wait)
+
+    monkeypatch.setattr(fake, "upsert", upsert)
+    for name in ("write_publication_metadata", "verify_publication_receipt"):
+        def spy(*args, _real=getattr(run_ingest, name), _name=name, **kwargs):
+            seen.setdefault(_name, fields())
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(run_ingest, name, spy)
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert seen == {"first_point_write": (3, True, "auto"),
+                    "write_publication_metadata": (3, True, None),
+                    "verify_publication_receipt": (3, True, None)}
+    assert fake.aliases[ALIAS] == gen_a and fields() == (2, None, None)
+
+
 def test_the_server_side_copy_runs_with_the_staging_optimizers_as_created(tmp_path, monkeypatch):
     """The server-side copy creates the staging, compares its configuration with the serving
     generation's and has every peer recover its shards before any optimizer request: at each
