@@ -5,7 +5,7 @@
     "airgap": {"cases": 2053, "bytes": 1328031},
     "answer": {"cases": 4242, "bytes": 2171313},
     "ci": {"cases": 1100, "bytes": 1143095},
-    "corpus": {"cases": 2513, "bytes": 1806558},
+    "corpus": {"cases": 2514, "bytes": 1808563},
     "deploy": {"cases": 2990, "bytes": 1211418},
     "devkit": {"cases": 1271, "bytes": 1458207},
     "eval": {"cases": 1685, "bytes": 1148878},
