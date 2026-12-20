@@ -2527,8 +2527,14 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   and not retired still stops the build before the switch
   (`representation migration incomplete: N completion marker(s) remain under another
   contract`). How long the build takes at site scale is unmeasured. There is no key: the
-  earlier release is the only way back to the copying build
-  ([ingest](ingest.md#rebuild-copy)).
+  earlier release is the only way back to the copying build. A release from before this one
+  never resumes this build: until B's generation is sealed, that release's ingest stops with
+  `unrecognized publish state`, with or without `INGEST_REINGEST`, and changes nothing. Its
+  message suggests removing the file: that abandons B's build. Do it only to go on with
+  that release, and then also delete the unfinished generation and its `__completions`
+  companion in Qdrant with the writer credentials; until they are gone that release's
+  `INGEST_REINGEST` run refuses (`exists from an unrecorded unfinished build`), afterwards
+  it builds its own copy ([ingest](ingest.md#rebuild-copy)).
 - **Fewer embeddings (optional, off by default).** With `INGEST_DENSE_REUSE=reuse` in
   airgap.env for the build, a chunk whose dense input string is unchanged keeps A's stored
   dense vector and only the rest are embedded; sparse vectors are always recomputed. The

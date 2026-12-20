@@ -7963,13 +7963,16 @@ def test_a_rebuild_over_other_rules_copies_a_live_generation_it_cannot_account_f
     assert record["version"] == 2 and "uncopied" not in record, "a copied staging is any release's to resume"
 
 
-def test_a_rebuild_that_copies_nothing_says_so_in_its_record_before_the_staging_exists_until_the_switch(
-        tmp_path, monkeypatch):
+@pytest.mark.parametrize("stopped", ["in_its_first_write", "between_its_seal_and_the_record"])
+def test_a_rebuild_that_copies_nothing_says_so_in_its_record_from_before_the_staging_until_the_seal(
+        tmp_path, monkeypatch, stopped):
     """An earlier release takes every staging for a copy of live, so the record of a staging
     created without one is written in the version that release refuses before the staging
-    exists, and every later rewrite keeps it: after a run that died in its first write, and
-    while the finished candidate is held. The switch removes the record; the ordinary build
-    after it is recorded as before."""
+    exists, and every rewrite keeps it, also in the run after one that died. Sealed, the
+    candidate is complete and no release rewrites it: the record is the ordinary one again
+    while the candidate is held, also when the run that sealed it died before saying so. The
+    ordinary build after the switch is recorded as before."""
+    from rosetta.ingest import run_ingest
     from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
@@ -7988,7 +7991,10 @@ def test_a_rebuild_that_copies_nothing_says_so_in_its_record_before_the_staging_
 
     monkeypatch.setattr(fake, "create_collection", create_collection)
     with monkeypatch.context() as patched:
-        _crash_in_copy(patched, fake, kind="data", keep="none")
+        if stopped == "in_its_first_write":
+            _crash_in_copy(patched, fake, kind="data", keep="none")
+        else:
+            _crash_before(patched, run_ingest, "verify_publication_receipt")
         with pytest.raises(KeyboardInterrupt):
             _run_main(monkeypatch, corpus, progress, "--reingest")
     staging = json.loads(path.read_text())["staging"]
@@ -7996,8 +8002,14 @@ def test_a_rebuild_that_copies_nothing_says_so_in_its_record_before_the_staging_
     assert marks() == (3, True)
 
     monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    if stopped == "in_its_first_write":
+        with monkeypatch.context() as patched:
+            _crash_before(patched, run_ingest, "write_publication_metadata")
+            with pytest.raises(KeyboardInterrupt):
+                _run_main(monkeypatch, corpus, progress, "--reingest")
+        assert marks() == (3, True), "a resumed run keeps the field until it seals"
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
-    assert fake.aliases[ALIAS] == gen_a and marks() == (3, True)
+    assert fake.aliases[ALIAS] == gen_a and marks() == (2, None)
     monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
     assert fake.aliases[ALIAS] == staging and not path.exists()
