@@ -2633,6 +2633,34 @@ def test_lineage_never_takes_a_revision_another_path_serves(tmp_path, monkeypatc
     assert fake.aliases[ALIAS] == live
 
 
+@pytest.mark.parametrize(("ancestor_points", "written", "stale"), [
+    (3, {0, 1, 2}, 0),
+    (3, {0, 2}, 1),
+    (150, set(range(150)), 0),
+    (150, set(range(100)), 1),
+], ids=["every_id_written", "one_id_after_the_first_missing", "every_id_of_two_pages_written",
+        "an_id_of_the_second_page_missing"])
+def test_a_marker_of_the_ancestor_counts_while_the_ancestor_holds_a_point_the_staging_lacks(
+        ancestor_points, written, stale):
+    """A staging started without the ancestor's points: a marker bound to the ancestor under
+    other rules, whose revision has no point under its document id here, counts as long as the
+    ancestor holds any point of that revision under an id the staging does not hold, wherever
+    in the read of the ancestor that point comes."""
+    from rosetta.ingest.completion import stale_completion_markers
+
+    fake = PublishFake()
+    settings = _settings(qdrant_collection="staging", ingest_scan_page_size=100)
+    earlier = {"doc_id": "DOC_EARLIER", "source_rev": "rev1"}
+    fake.collections["live"] = [SimpleNamespace(id=f"id-{n}", payload=dict(earlier)) for n in range(ancestor_points)]
+    fake.collections["staging"] = [SimpleNamespace(id=f"id-{n}", payload={"doc_id": "DOC_NOW", "source_rev": "rev1"})
+                                   for n in sorted(written)]
+    fake.collections["staging__completions"] = [SimpleNamespace(id="marker", payload={
+        **earlier, "manifest_digest": "old", "target_collection": "live", "rules_v": "earlier"})]
+    count, _ = stale_completion_markers(fake, settings, "new_digest", require_stored_points=True,
+                                        ancestor="live", rules_v="current")
+    assert count == stale
+
+
 def test_stale_completion_markers_revision_scoped_exclusion():
     """stale_completion_markers excuses only the retired revision,
     not retained sibling revisions of the same document."""
@@ -8192,16 +8220,19 @@ def test_a_rebuild_over_other_rules_publishes_without_a_served_document_only_whe
         assert fake.aliases[ALIAS] == gen_a and repr(fake.collections[gen_a]) == served
 
 
-@pytest.mark.parametrize(("damage", "refusal"), [
-    ("unmarked_point", "unmarked residue"),
-    ("point_without_revision", None),
-    ("point_without_rules_version", "predates extraction-rules versioning"),
+@pytest.mark.parametrize(("damage", "reason", "refusal"), [
+    ("unmarked_point", "unmarked_point", "unmarked residue"),
+    ("unmarked_revision_of_a_marked_document", "unmarked_point", "unmarked residue"),
+    ("unmarked_point_past_the_first_page_read", "unmarked_point", "unmarked residue"),
+    ("point_without_revision", "point_without_revision", None),
+    ("point_without_rules_version", "point_without_rules_version", "predates extraction-rules versioning"),
 ])
 def test_a_rebuild_over_other_rules_copies_a_live_generation_it_cannot_account_for(
-        tmp_path, monkeypatch, capsys, damage, refusal):
+        tmp_path, monkeypatch, capsys, damage, reason, refusal):
     """A live point the rebuild would not replace by itself (no marker for its document and
-    revision, no revision, no rules version) is copied with the rest as before, one line naming
-    why, and the build refuses it as it did: nothing is published."""
+    revision, also when its document has a marker for another revision and wherever in the
+    read of live the point comes; no revision; no rules version) is copied with the rest as
+    before, one line naming why, and the build refuses it as it did: nothing is published."""
     import uuid as uuid_mod
 
     from rosetta.ingest.publish import publish_state_path
@@ -8209,10 +8240,16 @@ def test_a_rebuild_over_other_rules_copies_a_live_generation_it_cannot_account_f
     fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
     points = fake.collections[gen_a]
     first = points[0]
-    if damage == "unmarked_point":
+    if damage.startswith("unmarked_"):
+        if damage == "unmarked_point_past_the_first_page_read":
+            monkeypatch.setenv("INGEST_SCAN_PAGE_SIZE", "100")
+            assert len(points) < 100
+            points.extend(models.PointStruct(id=str(uuid_mod.UUID(int=1000 + n)), vector=first.vector,
+                                             payload=dict(first.payload)) for n in range(100))
+        stray = "SA99-0000-00" if damage != "unmarked_revision_of_a_marked_document" else first.payload["doc_id"]
         points.append(models.PointStruct(
             id=str(uuid_mod.UUID(int=7)), vector=first.vector,
-            payload={**first.payload, "doc_id": "SA99-0000-00", "sha256": "f" * 64,
+            payload={**first.payload, "doc_id": stray, "sha256": "f" * 64,
                      "source_rev": "ibm|zos|9|" + "f" * 64}))
     elif damage == "point_without_revision":
         points.append(models.PointStruct(
@@ -8231,7 +8268,7 @@ def test_a_rebuild_over_other_rules_copies_a_live_generation_it_cannot_account_f
         del refused
         gc.collect()
     [line] = _rebuild_copy_lines(capsys.readouterr().err)
-    assert (line["result"], line["reason"]) == ("copied", damage)
+    assert (line["result"], line["reason"]) == ("copied", reason)
     assert fake.aliases[ALIAS] == gen_a and written[line["staging"]] >= served
     record = json.loads(publish_state_path(progress, ALIAS).read_text())
     # A copied staging is never recorded as uncopied; its version follows the record's other
@@ -8239,13 +8276,16 @@ def test_a_rebuild_over_other_rules_copies_a_live_generation_it_cannot_account_f
     assert "uncopied" not in record and record["version"] == (3 if "deferred_optimizers" in record else 2)
 
 
-def test_a_rebuild_that_copies_nothing_says_so_in_its_record_before_the_staging_exists_until_the_switch(
-        tmp_path, monkeypatch):
+@pytest.mark.parametrize("stopped", ["in_its_first_write", "between_its_seal_and_the_record"])
+def test_a_rebuild_that_copies_nothing_says_so_in_its_record_from_before_the_staging_until_the_seal(
+        tmp_path, monkeypatch, stopped):
     """An earlier release takes every staging for a copy of live, so the record of a staging
     created without one is written in the version that release refuses before the staging
-    exists, and every later rewrite keeps it: after a run that died in its first write, and
-    while the finished candidate is held. The switch removes the record; the ordinary build
-    after it is recorded as before."""
+    exists, and every rewrite keeps it, also in the run after one that died. Sealed, the
+    candidate is complete and no release rewrites it: the record is the ordinary one again
+    while the candidate is held, also when the run that sealed it died before saying so. The
+    ordinary build after the switch is recorded as before."""
+    from rosetta.ingest import run_ingest
     from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
@@ -8264,7 +8304,10 @@ def test_a_rebuild_that_copies_nothing_says_so_in_its_record_before_the_staging_
 
     monkeypatch.setattr(fake, "create_collection", create_collection)
     with monkeypatch.context() as patched:
-        _crash_in_copy(patched, fake, kind="data", keep="none")
+        if stopped == "in_its_first_write":
+            _crash_in_copy(patched, fake, kind="data", keep="none")
+        else:
+            _crash_before(patched, run_ingest, "verify_publication_receipt")
         with pytest.raises(KeyboardInterrupt):
             _run_main(monkeypatch, corpus, progress, "--reingest")
     staging = json.loads(path.read_text())["staging"]
@@ -8272,8 +8315,14 @@ def test_a_rebuild_that_copies_nothing_says_so_in_its_record_before_the_staging_
     assert marks() == (3, True)
 
     monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    if stopped == "in_its_first_write":
+        with monkeypatch.context() as patched:
+            _crash_before(patched, run_ingest, "write_publication_metadata")
+            with pytest.raises(KeyboardInterrupt):
+                _run_main(monkeypatch, corpus, progress, "--reingest")
+        assert marks() == (3, True), "a resumed run keeps the field until it seals"
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
-    assert fake.aliases[ALIAS] == gen_a and marks() == (3, True)
+    assert fake.aliases[ALIAS] == gen_a and marks() == (2, None)
     monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
     assert fake.aliases[ALIAS] == staging and not path.exists()

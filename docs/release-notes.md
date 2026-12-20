@@ -2002,10 +2002,17 @@ rerun of a stopped re-embed is refused with `representation drift on extraction_
 ([ingest](ingest.md#rebuild-copy),
 [upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)).
 
-There is no key: the only way back to the copying build is the earlier release. Finish or
-abandon a stopped re-embed of this release before going back to one: the earlier release
-would resume its staging as a copy of the serving generation and could publish without a
-served document that the corpus lacks.
+There is no key: the only way back to the copying build is the earlier release. An earlier
+release never resumes a re-embed this release started without the copy: until the new
+generation is sealed, the publish state file carries `uncopied` and version 3, which an
+earlier release refuses (`unrecognized publish state`) with or without `INGEST_REINGEST`,
+before it writes anything in Qdrant. Finish the re-embed with this release, or
+abandon it to go on with the earlier one: remove the state file, then delete the unfinished
+generation and its `__completions` companion in Qdrant with the writer credentials (the
+earlier release never writes into that leftover: its forced run refuses it, or builds its own
+generation by copy beside it). Every other build writes the
+state file as before (version 2), so going back after an ordinary publish is unchanged
+([publish state version](ingest.md#publish-state-version)).
 
 Nothing is removed from the extension surface.
 

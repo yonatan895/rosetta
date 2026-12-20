@@ -1790,7 +1790,7 @@ thread pool.
   resume). Because the fingerprint embeds every re-embed-required field,
   a revision-only change derives a **distinct** staging
   generation instead of reconverging live. Staging starts as an exact copy
-  of live made through the points API (`qdrant_io.clone_collection`: every
+  of live (except [a rebuild over other extraction rules](#rebuild-copy)) made through the points API (`qdrant_io.clone_collection`: every
   point's id, named vectors and payload, AND the completion markers, into
   collections created with the selected policy and verified by exact id
   set; no node-local snapshot, so distributed generations copy
@@ -2008,13 +2008,13 @@ thread pool.
 - <a id="publish-state-version"></a>**Publish state version:** the publish state file is
   written as version 2, and as version 3 exactly while it holds a field that an earlier
   release must not ignore. A release from before such a field reads versions 1 and 2 only and
-  refuses a version 3 record (`unrecognized publish state`) before it reads or writes
-  anything else, for a resume, a `--reingest` and a publish alike. Each such field has its
+  refuses a version 3 record (`unrecognized publish state`) before any write and before it
+  looks at the staging, for a resume, a `--reingest` and a publish alike. Each such field has its
   own name and leaves the record when its hazard is over, so the record is version 2 again.
   A version 3 record without such a field, or a version 1 or 2 record with one, is refused.
   The fields: `uncopied` (`true`), a staging created without a copy of the serving
-  generation ([what the build copies](#rebuild-copy)); it stays until the switch removes
-  the record. `deferred_optimizers` (`"auto"` or a positive number), a staging whose
+  generation ([what the build copies](#rebuild-copy)); it is written before the staging is
+  created and leaves the record when the candidate is sealed. `deferred_optimizers` (`"auto"` or a positive number), a staging whose
   optimizers a run turned off and no run has yet seen built again
   ([deferred optimizers](#deferred-optimizers)); it leaves the record at the end of the
   `index_build` stage.
@@ -2281,20 +2281,38 @@ thread pool.
     only by a forced build over a live generation whose committed contract names other
     extraction rules, and only when that run creates the staging. A forced build over a
     live generation of another fingerprint reads live's manifest record before the copy
-    instead of after it; no request is added to any build that copies.
+    instead of after it (with `INGEST_COPY_SERVER_SIDE` on it reads that record again after
+    the copy: two requests more); no other request is added to a build that copies.
   - **A staging that exists is not decided again.** One an earlier release left copied,
     part copied or marked by its server-side copy resumes as before (the marked copy is
     repeated and proven first); its copied points are deleted or rewritten document by
     document, and the commit check above also refuses a part copy that lacks an unwalked
-    document's points. Do not resume a stopped rebuild of this release with a release from
-    before this rule: finish or abandon it first. That release takes the staging for a copy
-    of live, never reads live for a missing point, and publishes without a served document
-    the corpus lacks.
+    document's points.
+  - **A release from before this rule refuses the build until it is sealed.** Such a
+    release takes every staging for a copy of live, never reads live for a missing point,
+    and would publish without a served document the corpus lacks. So the publish state file
+    of a staging created without the copy carries `uncopied` and
+    [version 3](#publish-state-version), from before the staging exists and through every
+    rewrite. On that file the earlier release's ingest stops with `unrecognized publish
+    state`, with or without `--reingest`, before it writes anything or reads the staging (it
+    has read the alias and whether the live collection exists), wherever the rebuild stopped
+    or was refused; its generations listing shows the file as
+    `unreadable`. Finish the build with this release, or abandon it to go on with the
+    earlier one: remove the state file, then delete the staging and its `__completions`
+    companion in Qdrant with the writer credentials. The earlier release never writes into
+    an abandoned staging: its `--reingest` refuses one stopped before its migration commit
+    (`exists from an unrecorded unfinished build`) and builds its own generation by copy,
+    under the next free name, beside one stopped after it; once the staging is gone it
+    builds its own by copy under that name. A sealed candidate is complete
+    and no release rewrites it: at the seal the field leaves the record, and an earlier
+    release with the same inputs holds or switches the candidate like one of its own (a run
+    that died between the seal and that rewrite leaves the file guarded until this release
+    runs again).
   - **The copy keys** (`INGEST_COPY_STREAMS`, `INGEST_COPY_PASSTHROUGH`,
     `INGEST_COPY_SERVER_SIDE`) act on a copy of live's points. On such a build there is
     none: the server-side copy sends no recover call and leaves no mark, copy streams start
     no worker, and the passthrough applies to the control records' copy only.
-  - **An ordinary rerun of a stopped rebuild** is refused as before, now always by the
+  - **An ordinary rerun of a stopped or refused rebuild** is refused as before, now always by the
     contract: `representation drift on extraction_rules` until the build's contract is
     pending, `has an unfinished representation migration` after; both name `--reingest`.
     (A staging holding copied points answered `extraction-rules mismatch` there.)

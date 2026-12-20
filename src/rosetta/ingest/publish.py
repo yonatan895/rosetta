@@ -92,8 +92,9 @@ PUBLISH_STATE_VERSION = 2
 # publish state"). Each field is additive, has its own name and leaves the record as soon as
 # its hazard is over, so the record is again one that every release resumes.
 PUBLISH_STATE_GUARDED_VERSION = 3
-# The staging was created without a copy of live's points (RebuildCopy): a release that takes
-# every staging for a copy of live would commit it without a served document the corpus lacks.
+# The staging was created without a copy of live's points (RebuildCopy) and is not sealed yet:
+# a release that takes every staging for a copy of live would commit it without a served
+# document the corpus lacks.
 UNCOPIED_FIELD = "uncopied"
 # The staging's optimizers are off, or back on and not yet seen built; the value is what
 # restore_optimizers sets back (docs/ingest.md#deferred-optimizers). A release that does not
@@ -155,11 +156,11 @@ def write_publish_state(
     (docs/ingest.md#server-side-copy; the field is omitted otherwise); a caller rewriting
     the record passes the mark on until the copy is proven. `uncopied` writes the guard field
     of a staging created without a copy of live (PUBLISH_STATE_GUARD_FIELDS); a caller
-    rewriting the record passes it on. `deferred_optimizers` writes the guard field that
-    holds what `restore_optimizers` restores (docs/ingest.md#deferred-optimizers; omitted
-    when None); it is in the record from before the request that turns the staging's
-    optimizers off until a run has seen the staging built again, and every rewrite of the
-    record in between passes it on."""
+    rewriting the record passes it on until the candidate is sealed. `deferred_optimizers`
+    writes the guard field that holds what `restore_optimizers` restores
+    (docs/ingest.md#deferred-optimizers; omitted when None); it is in the record from before
+    the request that turns the staging's optimizers off until a run has seen the staging
+    built again, and every rewrite of the record in between passes it on."""
     path = publish_state_path(progress, alias)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")

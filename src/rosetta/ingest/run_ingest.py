@@ -3346,9 +3346,9 @@ def _build_and_cut_over(
     # (docs/ingest.md#server-side-copy): every rewrite of the record keeps the mark.
     copy_marked = state is not None and "server_copy" in state
     # A staging created without a copy of live (docs/ingest.md#rebuild-copy): every rewrite of
-    # the record keeps the field until the switch removes the record, so no earlier release
-    # resumes the build.
-    uncopied = state is not None and UNCOPIED_FIELD in state
+    # the record keeps the field until the candidate is sealed, so no earlier release resumes
+    # the build before then.
+    uncopied = state is not None and UNCOPIED_FIELD in state and not sealed
     recorded_reuse = reuse_state
     # What restores the staging's optimizers once a run turned them off
     # (docs/ingest.md#deferred-optimizers): kept by every rewrite of the record until a run
@@ -3658,6 +3658,10 @@ def _build_and_cut_over(
                 expected_catalog=built,
             ):
                 raise RuntimeError("new publication lacks its content seal")
+        if uncopied:
+            # Sealed: every served document was walked or retired, and nothing rewrites a sealed
+            # candidate, so an earlier release may hold or switch it like one of its own.
+            mark_uncopied(False)
     elif not verify_build_catalog(
         client,
         controls,
