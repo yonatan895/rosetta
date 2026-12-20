@@ -1193,12 +1193,30 @@ def _check_job_status_policy(
     return clean_name, clean_owner, clean_id
 
 
-def _check_jes_spool_policy(config: FTPConfig, job_id: str, spool_id: str) -> tuple[str, str]:
+def _validate_spool_ddname(value: str) -> str:
+    """One of the two DD names a spool read may name instead of its id (ADR-0012 D2): any other
+    name is denied before any command, as a forbidden DD found by id is."""
+    if not isinstance(value, str) or _has_disallowed_chars(value):
+        raise _InvalidParamsError("ddname contains invalid characters")
+    upper = value.strip(" ").upper()
+    if upper not in ALLOWED_JES_DDS:
+        raise _DeniedError("ddname is not JESMSGLG or JESYSMSG")
+    return upper
+
+
+def _check_jes_spool_policy(
+    config: FTPConfig, job_id: str, spool_id: str | None, ddname: str | None = None
+) -> tuple[str, str | None, str | None]:
+    """(job id, spool id, DD name) of a permitted spool read: the job id and exactly one of the
+    spool id and the DD name, each in its own grammar."""
     clean_id = _validate_job_id(job_id)
-    clean_sid = _validate_spool_id(spool_id)
+    if bool(spool_id) == bool(ddname):
+        raise _InvalidParamsError("jes_spool_read takes exactly one of spool_id and ddname")
+    clean_sid = _validate_spool_id(spool_id) if spool_id else None
+    clean_dd = _validate_spool_ddname(ddname) if ddname else None
     if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
         raise _DeniedError("JES prefix allowlist is not configured")
-    return clean_id, clean_sid
+    return clean_id, clean_sid, clean_dd
 
 
 def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> dict[str, Any] | None:
@@ -1220,6 +1238,7 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
                 config,
                 args.get("job_id", ""),
                 args.get("spool_id", ""),
+                args.get("ddname") or None,
             )
         elif name == "member_list":
             _check_member_list_policy(config, args.get("library", ""), args.get("prefix"))
@@ -1561,18 +1580,21 @@ def job_status(
 def jes_spool_read(
     backend: ZosBackend,
     job_id: str,
-    spool_id: str,
+    spool_id: str | None = None,
     *,
+    ddname: str | None = None,
     config: FTPConfig | None = None,
     clock: Callable[[], float] | None = None,
 ) -> dict[str, Any]:
     """Read one ``JESMSGLG``/``JESYSMSG`` spool file through ``ZosBackend``; checks jobname/owner
-    prefixes and the DDNAME from ``backend.describe_job`` before any spool read. Returns a
+    prefixes and the DDNAME from ``backend.describe_job`` before any spool read. Named by its
+    spool id or, instead, by its DD name (``JESMSGLG`` or ``JESYSMSG``), whose id is taken
+    from the same table (the lowest id of that DD). Returns a
     start-and-end window (``_spool_window``) within ``max_bytes``; ``structuredContent``
     carries ``truncated``, ``window`` and byte counts."""
     cfg = _resolve_config(backend, config)
     try:
-        jid, sid = _check_jes_spool_policy(cfg, job_id, spool_id)
+        jid, sid, wanted_dd = _check_jes_spool_policy(cfg, job_id, spool_id, ddname)
     except Exception as exc:  # noqa: BLE001
         code, message = _classify_error(exc)
         return _tool_error(code, message)
@@ -1589,7 +1611,13 @@ def jes_spool_read(
         spool_dds = {
             sf.spool_id: (sf.ddname.upper(), sf.byte_count) for sf in detail.spool_files
         }
-        sid_num = int(sid)
+        if wanted_dd is not None:
+            # The spool id is the site's numbering, read from this job's own table.
+            sid_num = min((num for num, (dd, _) in spool_dds.items() if dd == wanted_dd), default=0)
+            sid = str(sid_num)
+        else:
+            sid_num = int(sid or 0)
+            sid = str(sid_num)
         if sid_num not in spool_dds:
             return _tool_error(NOT_FOUND, "no such dataset, member, path, job, or spool file")
         ddname, byte_count = spool_dds[sid_num]

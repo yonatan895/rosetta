@@ -702,6 +702,24 @@ def test_jes_spool_read_option_4a_list_prefix_dd_scope_and_type_a() -> None:
     assert res_lvl1["content"][0]["text"].startswith("denied:")
     assert not any(c.startswith("RETR") for c in no_table.commands)
 
+    # Named by its DD instead of its id: the id is the job's own, from the same LIST table.
+    for ddname, sid in (("JESMSGLG", "2"), ("jesysmsg", "3")):
+        fake = FakeFTP()
+        fake.jes_list_by_job["JOB00123"] = list(JES_LIST_JOB00123)
+        fake.files[f"JOB00123.{sid}"] = b"IEF142I PAYROLL ENDED RC=0\n"
+        out = bridge.jes_spool_read(bridge.FTPSession(fake, cfg), "JOB00123", ddname=ddname)
+        assert out["isError"] is False
+        assert f"target=JOB00123.{sid}({ddname.upper()})" in out["content"][0]["text"]
+        assert [c for c in fake.commands if c.startswith(("LIST", "RETR"))] == [
+            "LIST JOB00123", f"RETR JOB00123.{sid}"]
+    # Any other DD name, or both or neither of the id and the DD: refused before any command.
+    for args, code in (({"ddname": "JESJCL"}, "denied:"), ({"ddname": "SYSPRINT"}, "denied:"),
+                       ({"spool_id": "2", "ddname": "JESMSGLG"}, "invalid_params:"), ({}, "invalid_params:")):
+        fake = FakeFTP()
+        fake.jes_list_by_job["JOB00123"] = list(JES_LIST_JOB00123)
+        res = bridge.jes_spool_read(bridge.FTPSession(fake, cfg), "JOB00123", **args)
+        assert res["content"][0]["text"].startswith(code) and fake.commands == []
+
     # Invalid args rejected before FTP
     bad_fake = FakeFTP()
     assert bridge.jes_spool_read(bridge.FTPSession(bad_fake, cfg), "JOB00123", "SYSOUT")["isError"] is True
