@@ -1982,3 +1982,46 @@ them with it. Run the tool-research qualification again after changing it; its r
 re-run `airgap:deploy`.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-17 Chunks stay within the size limit; every corpus is re-embedded
+
+A code statement longer than the chunk limit, 3,500 characters (a long DD
+concatenation, an EXEC statement continued over many cards), was stored
+whole as one chunk, which could pass the embedding model's window and fail
+that document's ingest. It is now cut between cards into pieces of at most
+3,500 characters, never inside a card; each piece of a JCL statement after
+the first opens with a copy of the statement's first card, so every piece
+still names its DD or EXEC, and an answer packs whole cards of it
+([ingest](ingest.md#4-chunking-chunkpy)). A single line longer than the
+limit (a long PARM card, a REXX literal, a console or SYSIN line, a line of a
+code entry) and a table row longer than it are cut at a blank, else after a
+delimiter, else at the limit. A paragraph longer than the limit (a page or a
+member stored without blank lines, such as a keyword or data set list) is
+cut at a line end instead of every 3,500 characters, so its statements and
+words are no longer cut in two. The overlap that opens a chunk with the end
+of the one before it now starts at a word, never inside one. A JCL or REXX
+listing is no longer typed `table` because its continuation cards are
+indented: it is `narrative`, as a listing without indents already was; a
+table of bar rows stays `table`. No chunk is now longer than 3,902 characters
+(the limit, the 400-character overlap and a separator), whatever the
+document holds. In a REXX region a quote left open (an apostrophe in a word) now
+ends at its line end, as REXX strings do, instead of gluing the rest of the
+region into one statement. A paragraph of prose is no longer read as REXX
+because its lines start with "Do", "Call" or "Return" and a clause ends with
+";", or because it mentions "/*": it is chunked as prose, while code inside
+prose (two or more lines that read as code) and a `/* REXX` header still
+count. The last piece of a long paragraph, when shorter than 400
+characters, now joins the piece before it instead of standing alone, and a short block
+before a long paragraph is stored with it instead of alone and then again. A chunk of text with more than one byte a character (pointed
+Hebrew, Hebrew presentation forms) under a long title and heading is also
+cut where its whole embedded string would pass 8,191 bytes, so no embedded
+string can pass the embedding model's 8,192-token window, whatever the
+script.
+
+**Re-embed.** The extraction rules version changes: the next ingest
+re-embeds every corpus, as the upgrade across a rules change describes
+([install and ops](install_and_ops.md#upgrade-across-a-rules-change)). In
+this release every chunk is embedded again; `INGEST_DENSE_REUSE=report` only
+measures what keeping stored vectors would save.
+
+Nothing is removed from the extension surface.

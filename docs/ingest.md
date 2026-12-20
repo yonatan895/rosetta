@@ -171,12 +171,18 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   `heading_path` is capped at `chunk.HEADING_PATH_MAX_CHARS = 512` by
   dropping the outermost ancestors whole, keeping the leaf (a 5,000-char
   bookmark used to store a 5,000-char `heading_path`). Both bounds plus the
-  maximal context prefix fit the embed window (`tests/test_embed_budget.py`):
-  a body is not capped at `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS` (an
-  oversize code statement is emitted whole), so the check uses
-  the longest measured real body, 4,594 chars (measured census; the worst
-  real embed input measured 4,678 chars), plus 15%: 200 + 512 + 500 + 5,283
-  plus header is about 6,520 chars, under the 6,809-char budget.
+  maximal context prefix and the body bound bound the embedded string
+  (`tests/test_embed_budget.py`): no body passes
+  `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + 2` = 3,902 chars on any input
+  (§4), so with header labels at the 255-char name bound a dense input is at
+  most 5,885 chars. Under the embedder's byte-level tokenizer (an assumption
+  the test names) that is at most 5,886 tokens for ASCII text, inside an
+  8,192-token window. Whatever the script, the chunker also holds every dense
+  input without the contextual prefix to `EMBED_INPUT_MAX_BYTES` = 8,191
+  bytes once NFC normalized, as the tokenizer reads it (`_cap_input_bytes`,
+  §4), so it takes at most 8,191 tokens and the end token. Not covered: the
+  contextual prefix (off by default) on text outside ASCII, and the local
+  development profile's 4,096-token window.
   A page label is decoded,
   sanitized and collapsed the same way; one longer than
   `PAGE_LABEL_MAX_CHARS = 32` is absent rather than truncated, since a cut
@@ -704,9 +710,12 @@ different revisions do not collide; same-revision writers still need coordinatio
 scheme never changes; the payload `doc_id` stays the printed family key
 for citations and filters.
 
-- Budgets: `SECTION_MAX_CHARS = 3500` with a 400-char overlap. 3500 (not
-  6000) keeps table/code pages inside 4096-token embedders; the worst-case
-  embedded-string budgets are pinned by `tests/test_embed_budget.py`.
+- Budgets: `SECTION_MAX_CHARS = 3500` with a 400-char overlap. No chunk
+  body passes `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + 2` (3,902 chars:
+  an overlap seed, its separator and an item at the cap) on any input; the
+  property test in `tests/test_chunk_ibm_shape.py` holds every emission
+  path to it, and `tests/test_embed_budget.py` bounds the embedded string
+  from it (§2).
 - **Id-stability warning:** the ordinal resets per section and `page_start`
   is a 0-based index, not the printed label. Renaming a heading, reordering
   the TOC, or inserting a section re-IDs every later chunk in that section
@@ -767,7 +776,17 @@ for citations and filters.
   `/* rexx` header, unbalanced `/*` vs `*/`, or a keyword
   fallback — ≥2 line-initial REXX keywords plus an assignment or `;`, so
   balanced samples without headers still detect while "Do not"/"If" prose
-  without code signals stays prose; console via indent;
+  without code signals stays prose. The two headerless triggers (an
+  unbalanced `/*`, the keyword fallback) are vetoed for a paragraph that
+  reads as prose (`_reads_as_prose`): with closed comments, a comment
+  opened at a line start, any other `/*` and same-line literals removed, it
+  has a sentence break, at least 85% letters and blanks, no assignment line
+  and no mid-line statement `;`. The veto is off when two or more lines read
+  as code in any language (braces, a comment delimiter at a line edge, a
+  CLIST `&VAR`, a `//` card, `||`, `==`, `¬=`, or a line of six words or
+  fewer ending in `;`), so code inside prose stays line-atomic; a `/* REXX`
+  header is never vetoed. A vetoed paragraph moves whole, or is cut at line
+  ends when oversize, and takes a word-start overlap. Console via indent;
   precedence JCL > REXX > console; empty input yields no region.
 - JCL splitting: `//`-cards open a statement, deeply-indented `//` lines
   continue it; a bare `//` rejoins the next line when that line contains `=`
@@ -775,8 +794,11 @@ for citations and filters.
   is never glued).
 - REXX splitting: `;` and line splits that skip nested `/* */` (TSO/E-safe),
   honor quoted strings with `''` escapes, and follow `,` continuations;
-  unterminated constructs swallow to end (fail-safe toward larger, never
-  split).
+  an unterminated comment swallows to the end (fail-safe toward larger,
+  never split). A string literal ends at its line end, as REXX literals
+  cannot span lines, so a quote left open (an apostrophe in a word, common
+  in prose a keyword rule reads as REXX) splits at the line end instead of
+  swallowing the rest of the region.
 - Table regions (`detect_table_region`): column blocks per the
   shared `classify.is_table_block` rule (one rule, one helper) that are NOT
   code (JCL continuations carry wide indents that read as columns, so code
@@ -786,9 +808,9 @@ for citations and filters.
   paragraph, except that a code rule never cuts it. Rows are atomic like
   code statements: overflow splits at row boundaries (one line is one row)
   and the overlap backs off to whole rows. A row within `SECTION_MAX_CHARS`
-  is never split; a longer one is cut by size into `SECTION_MAX_CHARS`
-  pieces, in order, as oversize prose is (a whole row over the answer
-  packing cap could never be packed). Known limit: the bar-row rule also
+  is never split; a longer one is cut in order as a long line is (see
+  oversize statements below), since a whole row over the answer packing cap
+  could never be packed. Known limit: the bar-row rule also
   takes bar text that is not a table (long ASCII boxes, in-stream records
   delimited by bars, shell pipelines with a bar at a line's start and
   end), typing it `table` and, for a run of two or more such lines,
@@ -837,7 +859,8 @@ for citations and filters.
   code entry longer than `SECTION_MAX_CHARS` is cut at line boundaries, with
   the code line kept in the first piece: an entry is an explanation, not a
   statement, and emitted whole a dump-listing "entry" overflowed the
-  4096-token embed window. A manual without the label stores no codes, and
+  4096-token embed window. A single line over the cap is cut as any long
+  line is (oversize statements below). A manual without the label stores no codes, and
   those lookups take the NL path. The value is written to
   the point payload on every upsert — indexing the field without writing it
   leaves the index empty and every code query silently falling back.
@@ -852,11 +875,57 @@ for citations and filters.
   first row of a bar-table paragraph keeps two, so two bar tables stay
   parted; offsets tracked; prose-only joins stay byte-identical to the
   legacy path.
-- Overlap: the next chunk restarts from the blind 400-char tail **unless**
-  that cut lands inside an atomic (code/table) item — then it backs off to
-  whole trailing items, possibly empty. Oversize code atomics are emitted
-  whole (no slicing; overlap restarts after them); oversize prose and
-  oversize table rows are char-sliced every 3500.
+- Overlap: the next chunk restarts from the block's last 400 chars, taken
+  from the first word start at or after that tail's start (at most one
+  partial word, and the blanks after it, leave the overlap; a tail holding
+  no word start stays as it is), **unless** the tail's start lands inside an
+  atomic (code/table) item — then it backs off to whole trailing items,
+  possibly empty. A prose paragraph longer than
+  `SECTION_MAX_CHARS` (a page that extracts without blank lines, a member
+  read as prose) is cut after its last line end in the second half of each
+  window, else as a long line is (oversize statements, below), so no line is
+  cut in two where one ends there; its pieces store no unit spans. A last
+  piece shorter than the overlap (400) joins the piece before it (at most
+  3,899 chars) rather than standing alone as a fragment.
+- A block no longer than the overlap (400) before an item that does not fit
+  beside it is not stored alone and then again, whole, as the next block's
+  overlap: it takes the item instead (at most 400 + 2 + 3,500 = 3,902
+  chars), so its text is stored once. The rule applies only when the
+  overlap would in fact repeat the whole block: a small table before prose
+  is not carried into it (the overlap drops other tables' rows), so it keeps
+  its own chunk and type.
+- Oversize statements (`_cut_atomic`): a code statement longer than
+  `SECTION_MAX_CHARS` is cut between its lines, never inside one (a JCL
+  statement at card ends, a REXX statement at line ends), into pieces of at
+  most `SECTION_MAX_CHARS`; the overlap restarts after the last piece. Each
+  piece of a JCL statement after the first opens with a copy of the
+  statement's first card (`//STEPLIB DD`, `//STEP01 EXEC`), which names
+  what the cards continue, when that card is at most a quarter of the cap and
+  fits beside the piece's first line; that copy is the only repeated text.
+  Each piece stores one atomic unit span per line over its stripped text, the
+  carried card first, so packing keeps whole cards (past
+  `_MAX_STORED_SPANS` it redetects). A line longer than the cap (`_cut_line`:
+  a JCL card, a REXX literal, a console line, a SYSIN record, a code entry's
+  line, alone or inside a statement, and a table row) is cut in the second
+  half of each window, after its last run of blanks there, else after the
+  last of `, ; ) ( = |` there, else at the cap; its pieces are the line in
+  order and store no unit spans (a piece of a line is no whole unit).
+- Byte cap (`_cap_input_bytes`): after the blocks of a section are built,
+  a block whose dense embed input (header, title, heading path and body,
+  without the contextual prefix) would pass `EMBED_INPUT_MAX_BYTES` = 8,191
+  UTF-8 bytes once NFC normalized is cut into pieces that fit: in the second
+  half of the longest prefix that fits, after its last line end, else as a
+  long line is, never between a letter and its marks unless a run of marks
+  without a letter fills that half. Pieces keep the
+  block's pages and the parts of its unit spans they hold, and take the
+  next ordinals. It bites only on text of more than one byte a character
+  under long titles and headings (pointed Hebrew, presentation forms); no
+  chunk of the local manuals changes. Labels too long for any body (only
+  command-line labels are unbounded) leave the body whole: the dense input
+  goes to the embedding endpoint whole, as before this rule. The input bound
+  (`EMBED_MAX_INPUT_CHARS`, `embed_max_input_chars`, off by default)
+  refuses such a document before any embed call when it is set below the
+  input's length.
 - Paragraphs split on blank lines; empties dropped with page tracking. Each
   block tracks its page span (min/max over composing items) and stores it as
   physical PDF pages `page_start`/`page_end` (0-based, inclusive),
@@ -939,7 +1008,13 @@ forbidden. Precedence is message > syntax > table > narrative.
   lines, or a `<parm>` token anywhere.
 - `table`: fraction of columnish lines (2+-space-separated columns, or bar
   rows `| a | b |`) ≥ 0.6 via `is_table_block` — the same helper `chunk.detect_table_region` uses
-  for atomic row splitting (one rule per concept).
+  for atomic row splitting (one rule per concept). A JCL or REXX listing
+  (`chunk.detect_code_region` on the chunk's text, which `make_chunks` passes
+  in as `code`) is never typed `table` by the column rule: its column gaps
+  are continuation indents and aligned operands, and splitting already rules
+  that code wins over columns. A block of bar rows is still a table before
+  any code rule, and console-indented text keeps the column rule (an indented
+  table reads as console for splitting, and is a table).
 - Empty text → `narrative`.
 
 Contract tests: `tests/test_classify_messages.py`.
