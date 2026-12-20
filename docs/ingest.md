@@ -2005,6 +2005,16 @@ thread pool.
   read error counts as not ready. It logs one line, `action: swap_index_wait`, with
   `collection`, `ready`, `waited_s` and `bound_s`, and changes no guard, seal or receipt.
   At 0 no status is read and no line is logged.
+- <a id="publish-state-version"></a>**Publish state version:** the publish state file is
+  written as version 2, and as version 3 exactly while it holds a field that an earlier
+  release must not ignore. A release from before such a field reads versions 1 and 2 only and
+  refuses a version 3 record (`unrecognized publish state`) before it reads or writes
+  anything else, for a resume, a `--reingest` and a publish alike. Each such field has its
+  own name and leaves the record when its hazard is over, so the record is version 2 again.
+  A version 3 record without such a field, or a version 1 or 2 record with one, is refused.
+  The field: `uncopied` (`true`), a staging created without a copy of the serving
+  generation ([what the build copies](#rebuild-copy)); it stays until the switch removes
+  the record.
 - **Durable build identity:** new publication sidecars use version 2 and record a
   full canonical UUID plus the observed predecessor under the target lock before
   collection writes. The UUID is independent of representation and chunk UUID5

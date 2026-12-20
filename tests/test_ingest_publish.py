@@ -6564,6 +6564,40 @@ def test_publish_state_refuses_an_unknown_server_copy_mark(tmp_path):
         read_publish_state(progress, ALIAS)
 
 
+def test_the_publish_record_is_one_an_earlier_release_refuses_exactly_while_it_holds_a_guard_field(tmp_path):
+    """The record is written as the guarded version exactly while it holds a field an earlier
+    release must not ignore, and as the current version otherwise. It is read back as the
+    current version with the field; a record whose version and fields disagree, or whose field
+    is not `true`, is refused and left as it is."""
+    from rosetta.ingest.publish import (
+        PUBLISH_STATE_GUARD_FIELDS,
+        PUBLISH_STATE_GUARDED_VERSION,
+        publish_state_path,
+        read_publish_state,
+        write_publish_state,
+    )
+
+    assert PUBLISH_STATE_GUARDED_VERSION == 3 and "uncopied" in PUBLISH_STATE_GUARD_FIELDS
+    progress = tmp_path / "inv.jsonl"
+    path = publish_state_path(progress, ALIAS)
+    write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12)
+    plain = json.loads(path.read_text())
+    assert plain["version"] == 2 and not set(PUBLISH_STATE_GUARD_FIELDS) & set(plain)
+    assert read_publish_state(progress, ALIAS) == plain
+    write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12, uncopied=True)
+    guarded = json.loads(path.read_text())
+    assert guarded == {**plain, "version": 3, "uncopied": True, "build_id": guarded["build_id"]}
+    assert read_publish_state(progress, ALIAS) == {**guarded, "version": 2}
+    for damaged in ({**guarded, "version": 2}, {**guarded, "version": 1}, {**plain, "version": 3},
+                    {**guarded, "uncopied": False}, {**guarded, "uncopied": 1},
+                    {**guarded, "uncopied": "true"}, {**guarded, "version": 4}):
+        raw = json.dumps(damaged)
+        path.write_text(raw)
+        with pytest.raises(RuntimeError, match="publish state"):
+            read_publish_state(progress, ALIAS)
+        assert path.read_text() == raw
+
+
 # ------------------------------------------------ carried markers in chunks (INGEST_CARRY_BATCH)
 
 
@@ -7859,6 +7893,8 @@ def test_a_rebuild_over_other_rules_copies_a_live_generation_it_cannot_account_f
     why, and the build refuses it as it did: nothing is published."""
     import uuid as uuid_mod
 
+    from rosetta.ingest.publish import publish_state_path
+
     fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
     points = fake.collections[gen_a]
     first = points[0]
@@ -7886,6 +7922,53 @@ def test_a_rebuild_over_other_rules_copies_a_live_generation_it_cannot_account_f
     [line] = _rebuild_copy_lines(capsys.readouterr().err)
     assert (line["result"], line["reason"]) == ("copied", damage)
     assert fake.aliases[ALIAS] == gen_a and written[line["staging"]] >= served
+    record = json.loads(publish_state_path(progress, ALIAS).read_text())
+    assert record["version"] == 2 and "uncopied" not in record, "a copied staging is any release's to resume"
+
+
+def test_a_rebuild_that_copies_nothing_says_so_in_its_record_before_the_staging_exists_until_the_switch(
+        tmp_path, monkeypatch):
+    """An earlier release takes every staging for a copy of live, so the record of a staging
+    created without one is written in the version that release refuses before the staging
+    exists, and every later rewrite keeps it: after a run that died in its first write, and
+    while the finished candidate is held. The switch removes the record; the ordinary build
+    after it is recorded as before."""
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    path = publish_state_path(progress, ALIAS)
+
+    def marks() -> tuple[int, object]:
+        record = json.loads(path.read_text())
+        return record["version"], record.get("uncopied")
+
+    at_creation: dict[str, tuple[int, object]] = {}
+    real = fake.create_collection
+
+    def create_collection(name, **kwargs):
+        at_creation[name] = marks()
+        return real(name, **kwargs)
+
+    monkeypatch.setattr(fake, "create_collection", create_collection)
+    with monkeypatch.context() as patched:
+        _crash_in_copy(patched, fake, kind="data", keep="none")
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+    staging = json.loads(path.read_text())["staging"]
+    assert at_creation == {staging: (3, True), f"{staging}__completions": (3, True)}
+    assert marks() == (3, True)
+
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == gen_a and marks() == (3, True)
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == staging and not path.exists()
+
+    at_creation.clear()
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert at_creation and set(at_creation.values()) == {(2, None)}
 
 
 def test_a_rebuild_over_other_rules_publishes_a_revision_live_holds_under_another_document_id(

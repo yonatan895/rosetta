@@ -85,6 +85,17 @@ def staging_name_for(collection: str, gen_fp: str, corpus_fp: str) -> str:
 
 
 PUBLISH_STATE_VERSION = 2
+# One rule for the record's version (docs/ingest.md#publish-state-version): a record is written
+# as PUBLISH_STATE_GUARDED_VERSION exactly while it holds a field of PUBLISH_STATE_GUARD_FIELDS,
+# a field an earlier release must not ignore, and as PUBLISH_STATE_VERSION otherwise. A release
+# from before such a field knows no guarded version and refuses the record ("unrecognized
+# publish state"). Each field is additive, has its own name and leaves the record as soon as
+# its hazard is over, so the record is again one that every release resumes.
+PUBLISH_STATE_GUARDED_VERSION = 3
+# The staging was created without a copy of live's points (RebuildCopy): a release that takes
+# every staging for a copy of live would commit it without a served document the corpus lacks.
+UNCOPIED_FIELD = "uncopied"
+PUBLISH_STATE_GUARD_FIELDS: tuple[str, ...] = (UNCOPIED_FIELD,)
 # The publish state's optional `server_copy` field: a server-side staging copy was started
 # and is not yet proven (rosetta.ingest.server_copy); absent at every other time.
 SERVER_COPY_MARK = "started"
@@ -116,6 +127,7 @@ def write_publish_state(
     forced: bool = True,
     dense_reuse: str | None = None,
     server_copy: bool = False,
+    uncopied: bool = False,
 ) -> None:
     """Record the in-flight build atomically (tmp + rename). `forced` is sticky across
     attempts of one build (a `--reingest` build never carries); absent reads as forced.
@@ -123,7 +135,9 @@ def write_publish_state(
     dense reuse state (docs/ingest.md#dense-reuse); a caller rewriting the record passes it on.
     `server_copy` writes the mark of a server-side staging copy that is not yet proven
     (docs/ingest.md#server-side-copy; the field is omitted otherwise); a caller rewriting
-    the record passes the mark on until the copy is proven."""
+    the record passes the mark on until the copy is proven. `uncopied` writes the guard field
+    of a staging created without a copy of live (PUBLISH_STATE_GUARD_FIELDS); a caller
+    rewriting the record passes it on."""
     path = publish_state_path(progress, alias)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -141,6 +155,10 @@ def write_publish_state(
         payload["dense_reuse"] = dense_reuse
     if server_copy:
         payload["server_copy"] = SERVER_COPY_MARK
+    if uncopied:
+        payload[UNCOPIED_FIELD] = True
+    if any(field in payload for field in PUBLISH_STATE_GUARD_FIELDS):
+        payload["version"] = PUBLISH_STATE_GUARDED_VERSION
     if retire_docs is not None:
         payload["retire_docs"] = list(retire_docs)
     if retire_plan is not None:
@@ -234,7 +252,9 @@ def read_publish_state(progress: Path, alias: str) -> dict | None:
     if (
         not isinstance(state, dict)
         or type(state.get("version")) is not int
-        or state.get("version") not in (1, PUBLISH_STATE_VERSION)
+        or state.get("version") not in (1, PUBLISH_STATE_VERSION, PUBLISH_STATE_GUARDED_VERSION)
+        or (state["version"] == PUBLISH_STATE_GUARDED_VERSION)
+        != any(field in state for field in PUBLISH_STATE_GUARD_FIELDS)
         or state.get("alias") != alias
         or not isinstance(state.get("staging"), str)
         or not state["staging"]
@@ -247,6 +267,8 @@ def read_publish_state(progress: Path, alias: str) -> dict | None:
             f"unrecognized publish state at {path}: refusing to guess the "
             "recorded build — remove it explicitly to abandon it, then rerun."
         )
+    if state["version"] == PUBLISH_STATE_GUARDED_VERSION:
+        state["version"] = PUBLISH_STATE_VERSION  # handed on as the current version, its fields kept
     if state["version"] == PUBLISH_STATE_VERSION:
         try:
             canonical_build_id(state.get("build_id"))
@@ -263,6 +285,11 @@ def read_publish_state(progress: Path, alias: str) -> dict | None:
     if "dense_reuse" in state and state["dense_reuse"] not in ("on", "revoking", "off"):
         raise RuntimeError(
             f"invalid dense reuse state in publish state at {path}: refusing to guess the "
+            "recorded build — remove it explicitly to abandon it, then rerun."
+        )
+    if UNCOPIED_FIELD in state and state[UNCOPIED_FIELD] is not True:
+        raise RuntimeError(
+            f"invalid uncopied mark in publish state at {path}: refusing to guess the "
             "recorded build — remove it explicitly to abandon it, then rerun."
         )
     if "server_copy" in state and state["server_copy"] != SERVER_COPY_MARK:
@@ -854,8 +881,12 @@ class RebuildCopy:
 
     _FIELDS = ("doc_id", "source_rev", "rules_v")
 
-    def __init__(self, client: QdrantPoints, staging_settings: Settings, live: str, rules_v: str) -> None:
+    def __init__(self, client: QdrantPoints, staging_settings: Settings, live: str, rules_v: str,
+                 *, on_skip: Callable[[], None]) -> None:
         self._client, self._settings, self._live, self._rules_v = client, staging_settings, live, rules_v
+        # Called once when the copy is found unneeded, before the staging is created: the caller
+        # records it where an earlier release reads it (PUBLISH_STATE_GUARD_FIELDS).
+        self._on_skip = on_skip
         self._record: Any = None
         self._read = False
         self._needed: bool | None = None
@@ -884,6 +915,8 @@ class RebuildCopy:
         if "extraction_rules" not in fields:
             return True  # a repair on unchanged rules: not this decision, nothing logged
         reason, points = self._unaccounted()
+        if reason is None:
+            self._on_skip()
         line: dict[str, Any] = {"action": "rebuild_copy", "staging": self._settings.qdrant_collection,
                                 "live": self._live, "result": "skipped" if reason is None else "copied"}
         if reason is not None:

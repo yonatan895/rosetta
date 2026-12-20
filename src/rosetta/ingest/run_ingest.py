@@ -145,6 +145,7 @@ from rosetta.ingest.page_workers import seal_readers
 from rosetta.ingest.publish import (
     PUBLISH_STATE_VERSION,
     RETIRE_CATALOG_REQUIRES_RETIRE_DOC,
+    UNCOPIED_FIELD,
     CatalogRetirementRefused,
     RebuildCopy,
     apply_approved_removals,
@@ -3330,8 +3331,15 @@ def _build_and_cut_over(
     # A server-side staging copy that an earlier attempt started and did not prove
     # (docs/ingest.md#server-side-copy): every rewrite of the record keeps the mark.
     copy_marked = state is not None and "server_copy" in state
+    # A staging created without a copy of live (docs/ingest.md#rebuild-copy): every rewrite of
+    # the record keeps the field until the switch removes the record, so no earlier release
+    # resumes the build.
+    uncopied = state is not None and UNCOPIED_FIELD in state
+    recorded_reuse = reuse_state
 
     def record(dense_reuse_state: str | None) -> None:
+        nonlocal recorded_reuse
+        recorded_reuse = dense_reuse_state
         write_publish_state(
             progress,
             alias,
@@ -3345,7 +3353,13 @@ def _build_and_cut_over(
             forced=forced,
             dense_reuse=dense_reuse_state,
             server_copy=copy_marked,
+            uncopied=uncopied,
         )
+
+    def mark_uncopied(marked: bool) -> None:
+        nonlocal uncopied
+        uncopied = marked
+        record(recorded_reuse)
 
     def mark_server_copy(started: bool) -> None:
         nonlocal copy_marked
@@ -3359,7 +3373,7 @@ def _build_and_cut_over(
     # copied is decided once, when this run creates the staging (docs/ingest.md#rebuild-copy).
     rebuild = None
     if forced and not sealed and live is not None and (res.live_binding is None or res.live_binding.gen_fp != gen_fp):
-        rebuild = RebuildCopy(client, staging_settings, live, rules_v)
+        rebuild = RebuildCopy(client, staging_settings, live, rules_v, on_skip=lambda: mark_uncopied(True))
     with stage_timing.stage("copy", collection=staging) as copy_stage:
         server_cloned = server_copied = False
         if copy_marked:
