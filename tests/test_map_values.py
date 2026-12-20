@@ -4976,8 +4976,8 @@ def _research_start_up(needed, stage, overrun) -> str:
 
 # The operator's keys beside RESEARCH_MODE_ENABLED=true; REQUEST_DEADLINE_S (None leaves the
 # chart default 270); the seconds the agent then needs below the deadline (the sum, the stage
-# budget, one search's timeouts: 60 + 30, and the rerank timeout (5 by default) more with rerank
-# on); whether it starts.
+# budget, one search's timeouts: 60 + 30, and with rerank on the rerank timeout (5 by default) per
+# sequential rerank request but one, at least one); whether it starts.
 _RESEARCH_START_UP = [
     # The defaults: 30 + 90 = 120, so 120 is refused and 121 starts; the chart's 270 starts.
     ({}, None, (120, 30, 90), True),
@@ -5021,6 +5021,25 @@ _RESEARCH_START_UP = [
     ({"RERANK_ENABLED": "true", "RERANK_TIMEOUT_S": "30"}, "151", (150, 30, 120), True),
     ({"RERANK_ENABLED": "true", "RERANK_TIMEOUT_S": "30"}, "150", (150, 30, 120), False),
     ({"RERANK_TIMEOUT_S": "30"}, "121", (120, 30, 90), True),
+    # With rerank on, one search sends ceil(RERANK_CANDIDATES / RERANK_BATCH_SIZE) rerank requests
+    # one after another; the rule counts the timeout for each but one (at least one): 100 / 8 is
+    # 13 requests, 12 counted; 50 / 32, 10 / 128 and 100 / 50 count one, as at the defaults.
+    ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "100", "RERANK_BATCH_SIZE": "8", "RERANK_TIMEOUT_S": "1"},
+     "133", (132, 30, 102), True),
+    ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "100", "RERANK_BATCH_SIZE": "8", "RERANK_TIMEOUT_S": "1"},
+     "132", (132, 30, 102), False),
+    ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "100", "RERANK_BATCH_SIZE": "8", "RERANK_TIMEOUT_S": "30"},
+     "299", (480, 30, 450), False),
+    ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "50", "RERANK_BATCH_SIZE": "32", "RERANK_TIMEOUT_S": "5"},
+     "126", (125, 30, 95), True),
+    ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "50", "RERANK_BATCH_SIZE": "32", "RERANK_TIMEOUT_S": "5"},
+     "125", (125, 30, 95), False),
+    ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "10", "RERANK_BATCH_SIZE": "128", "RERANK_TIMEOUT_S": "5"},
+     "125", (125, 30, 95), False),
+    ({"RERANK_ENABLED": "true", "RERANK_CANDIDATES": "100", "RERANK_BATCH_SIZE": "50", "RERANK_TIMEOUT_S": "5"},
+     "126", (125, 30, 95), True),
+    # With rerank off the candidate count and batch size move no verdict.
+    ({"RERANK_CANDIDATES": "100", "RERANK_BATCH_SIZE": "8", "RERANK_TIMEOUT_S": "30"}, "121", (120, 30, 90), True),
 ]
 
 
@@ -5050,7 +5069,8 @@ def test_a_research_mode_selection_is_refused_exactly_when_the_agent_would_not_s
     # neither embed nor Qdrant timeout: the agent uses its defaults for those, whatever
     # EMBED_TIMEOUT_S says.
     assert agent.get("RESEARCH_STAGE_BUDGET_S") == keys.get("RESEARCH_STAGE_BUDGET_S")
-    assert agent.get("RERANK_TIMEOUT_S") == keys.get("RERANK_TIMEOUT_S")
+    for name in ("RERANK_TIMEOUT_S", "RERANK_CANDIDATES", "RERANK_BATCH_SIZE"):
+        assert agent.get(name) == keys.get(name), name
     for name in ("EMBED_TIMEOUT_S", "QDRANT_TIMEOUT_S"):
         assert name not in agent, name
 
@@ -5139,3 +5159,41 @@ def test_the_research_start_up_rule_is_the_agents_over_every_budget_deadline_and
                 accepted += agent_starts
                 mismatches += model_config.research_mode_starts(deadline, budget, rerank) is not agent_starts
     assert (rows, mismatches) == (160, 0) and 0 < accepted < rows
+
+
+# (RERANK_CANDIDATES, RERANK_BATCH_SIZE, RERANK_TIMEOUT_S) -> the seconds one search's rerank adds
+# to the rule with rerank on: the timeout per sequential request but one, at least one.
+_RERANK_COUNTED_S = {
+    (100, 8, 1.0): 12.0, (100, 8, 30.0): 360.0, (50, 32, 5.0): 5.0, (10, 128, 5.0): 5.0,
+    (100, 50, 5.0): 5.0, (100, 32, 5.0): 15.0, (64, 16, 12.5): 37.5, (10, 8, 30.0): 30.0,
+    (33, 32, 5.0): 5.0, (100, 128, 30.0): 30.0,
+}
+
+
+def test_the_research_start_up_rule_is_the_agents_over_rerank_candidates_batch_and_timeout():
+    """The restated rule against the agent's own Settings over candidate count x batch size x
+    timeout, rerank off and on, at deadlines around each bound: one counted value, one verdict."""
+    from pydantic import ValidationError
+    from scripts.airgap import model_config
+
+    from rosetta.config import Settings
+
+    rows = mismatches = 0
+    for (candidates, batch, timeout), counted in _RERANK_COUNTED_S.items():
+        for rerank in (False, True):
+            bound = 30 + 90 + (counted if rerank else 0)
+            numbers = {"rerank_candidates": candidates, "rerank_batch_size": batch, "rerank_timeout_s": timeout}
+            assert Settings(_env_file=None, rerank_enabled=rerank, **numbers).research_search_overrun_s() == \
+                model_config.research_search_overrun_s(rerank, timeout, candidates, batch) == bound - 30
+            for deadline in (bound - 1, bound - 0.5, bound, bound + 0.5, bound + 1):
+                try:
+                    Settings(_env_file=None, research_mode_enabled=True, rerank_enabled=rerank,
+                             request_deadline_s=deadline, **numbers)
+                    agent_starts = True
+                except ValidationError:
+                    agent_starts = False
+                assert agent_starts is (deadline > bound), (candidates, batch, timeout, rerank, deadline)
+                rows += 1
+                mismatches += model_config.research_mode_starts(
+                    deadline, 30, rerank, timeout, candidates, batch) is not agent_starts
+    assert (rows, mismatches) == (100, 0)

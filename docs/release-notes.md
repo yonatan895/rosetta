@@ -1997,8 +1997,10 @@ Setting; the constant stays the depth without settings), `RRF_K` (1..100, 60), t
 `RERANK_BATCH_SIZE` (8..128, 32). They are there to be measured at a deployment, which then
 graduates each value to the default or retires the key (review from 2027-02-01); no gain is
 expected from any of them ([retrieval](retrieval.md#tuning-keys)). With research mode and
-rerank on, validate and deploy count the set `RERANK_TIMEOUT_S` in the start-up bound as the
-agent does. A search's trace names the values it ran with. To back a key out, remove its line
+rerank on, the agent, validate and deploy count `RERANK_TIMEOUT_S` in research mode's start-up
+rule once per sequential rerank request of one search (ceil(`RERANK_CANDIDATES` /
+`RERANK_BATCH_SIZE`)) but one, at least one: one timeout with the keys unset, as before, and every
+request the keys add; one request's timeout stays uncounted. A search's trace names the values it ran with. To back a key out, remove its line
 and re-run `airgap:deploy`.
 
 Nothing is removed from the extension surface.

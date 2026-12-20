@@ -1643,31 +1643,40 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
 # The agent's start-up rule for research mode (config.Settings._research_mode_bounds, ADR-0013
 # D4), restated for the same reason as the tool-research one: the stage budget plus the
 # timeouts of one search must be strictly below the request deadline. The stage budget and the
-# rerank timeout are site tunables, read through `tunables.effective` as the agent pod will hold
-# them. One search's other timeouts are the agent's embed and Qdrant timeouts. Neither has an
+# rerank timeout, candidate count and batch size are site tunables, read through
+# `tunables.effective` as the agent pod will hold them; with rerank on, the rule counts the rerank
+# timeout once per sequential rerank request of one search but one (at least one). One search's other timeouts are the agent's embed and Qdrant timeouts. Neither has an
 # operator key for the agent pod and the chart renders neither into it (EMBED_TIMEOUT_S reaches
 # the ingest Job only), so the pod holds the agent's defaults: they are kept here by Setting
 # name, and tests check each against the agent's Settings and drive this rule and the agent's
 # Settings, built from the rendered pod, with one table.
 RESEARCH_SEARCH_TIMEOUTS_S: dict[str, float] = {"embed_timeout_s": 60.0, "qdrant_timeout_s": 30.0}
 _RERANK_TIMEOUT_DEFAULT_S = float(tunables.BY_NAME["RERANK_TIMEOUT_S"].default)
+_RERANK_CANDIDATES_DEFAULT = int(tunables.BY_NAME["RERANK_CANDIDATES"].default)
+_RERANK_BATCH_SIZE_DEFAULT = int(tunables.BY_NAME["RERANK_BATCH_SIZE"].default)
 
 
-def research_search_overrun_s(rerank_enabled: bool, rerank_timeout_s: float = _RERANK_TIMEOUT_DEFAULT_S) -> float:
-    """Seconds one search in flight may take past the stage budget (the agent's
-    Settings.research_search_overrun_s): embed plus Qdrant, plus rerank while it is on."""
+def research_search_overrun_s(rerank_enabled: bool, rerank_timeout_s: float = _RERANK_TIMEOUT_DEFAULT_S,
+                              rerank_candidates: int = _RERANK_CANDIDATES_DEFAULT,
+                              rerank_batch_size: int = _RERANK_BATCH_SIZE_DEFAULT) -> float:
+    """Seconds of one search in flight the rule counts past the stage budget (the agent's
+    Settings.research_search_overrun_s): embed plus Qdrant, and while rerank is on the rerank
+    timeout for each of the search's sequential rerank requests but one, at least one."""
     overrun = RESEARCH_SEARCH_TIMEOUTS_S["embed_timeout_s"] + RESEARCH_SEARCH_TIMEOUTS_S["qdrant_timeout_s"]
     if rerank_enabled:
-        overrun += rerank_timeout_s
+        requests = math.ceil(rerank_candidates / rerank_batch_size)
+        overrun += rerank_timeout_s * max(1, requests - 1)
     return overrun
 
 
 def research_mode_starts(request_deadline_s: float, stage_budget_s: float, rerank_enabled: bool,
-                         rerank_timeout_s: float = _RERANK_TIMEOUT_DEFAULT_S) -> bool:
+                         rerank_timeout_s: float = _RERANK_TIMEOUT_DEFAULT_S,
+                         rerank_candidates: int = _RERANK_CANDIDATES_DEFAULT,
+                         rerank_batch_size: int = _RERANK_BATCH_SIZE_DEFAULT) -> bool:
     """Whether the agent starts with research mode on: the request deadline is set, and the
-    stage budget plus one search's timeouts is strictly below it."""
-    return request_deadline_s > 0 and (
-        stage_budget_s + research_search_overrun_s(rerank_enabled, rerank_timeout_s) < request_deadline_s)
+    stage budget plus the counted timeouts of one search is strictly below it."""
+    overrun = research_search_overrun_s(rerank_enabled, rerank_timeout_s, rerank_candidates, rerank_batch_size)
+    return request_deadline_s > 0 and stage_budget_s + overrun < request_deadline_s
 
 
 def require_research_mode_starts(values: Mapping[str, str]) -> None:
@@ -1682,10 +1691,10 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
     deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
     held = tunables.effective(values)
     stage = float(held["research_stage_budget_s"])
-    rerank_timeout = float(held["rerank_timeout_s"])
+    rerank_numbers = (float(held["rerank_timeout_s"]), int(held["rerank_candidates"]), int(held["rerank_batch_size"]))
     rerank = lenient_bool(values.get("RERANK_ENABLED", ""))
-    if not research_mode_starts(deadline, stage, rerank, rerank_timeout):
-        overrun = research_search_overrun_s(rerank, rerank_timeout)
+    if not research_mode_starts(deadline, stage, rerank, *rerank_numbers):
+        overrun = research_search_overrun_s(rerank, *rerank_numbers)
         # With ROUTE_TIMEOUT_S set, a sum that no whole-second deadline below the route can
         # clear names the route instead; unset keeps the text below byte for byte.
         lowest = math.floor(stage + overrun) + 1

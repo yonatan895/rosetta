@@ -3075,9 +3075,11 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   message that shows the seconds in effect, so the rollout is never started with it. The
   stage budget is the [site tunable](#site-tunables) `RESEARCH_STAGE_BUDGET_S` as the agent
   pod will hold it (30 s unset). One search's timeouts are the agent's own 60 s embed and
-  30 s Qdrant timeouts, and its rerank timeout with `RERANK_ENABLED` on: the site tunable
-  `RERANK_TIMEOUT_S` as the pod will hold it (5 s unset). Neither of the first two has a key
-  for the agent pod (`EMBED_TIMEOUT_S` is the ingest Job's). So the default budget needs a
+  30 s Qdrant timeouts, and with `RERANK_ENABLED` on the site tunable `RERANK_TIMEOUT_S`
+  (5 s unset) for each of its sequential rerank requests but one, at least one: there are
+  ceil(`RERANK_CANDIDATES` / `RERANK_BATCH_SIZE`) of them as the pod will hold the keys, 2
+  unset, so one timeout is counted unset (one request's timeout is not counted). Neither of
+  the first two has a key for the agent pod (`EMBED_TIMEOUT_S` is the ingest Job's). So the default budget needs a
   `REQUEST_DEADLINE_S` above 120 (125 with rerank), and the 900 s ceiling one above 990
   (995 with rerank), which needs [`ROUTE_TIMEOUT_S`](#route-timeout) raised above that
   deadline. Under the default 300 s route the largest budget that starts is 208 s (203 s

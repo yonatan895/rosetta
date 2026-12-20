@@ -5,6 +5,7 @@ vLLM embeddings, LLM_MODEL_REASONING before /v1/answer. EMBED_MODE=hash is CI/de
 """
 
 import contextlib
+import math
 import os
 import re
 from collections.abc import Mapping
@@ -726,10 +727,15 @@ class Settings(BaseSettings):
         return self
 
     def research_search_overrun_s(self) -> float:
-        """Worst-case timeout overrun of one in-flight search: embed + Qdrant (+ rerank)."""
+        """Timeouts of one in-flight search the research start-up rule counts: embed + Qdrant, and
+        with rerank on rerank_timeout_s for each of the search's sequential rerank requests
+        (ceil(rerank_candidates / rerank_batch_size)) but one, at least one. The one request not
+        counted is the rule's shortfall as it stood at the defaults (2 requests, 1 timeout counted);
+        every request the rerank keys add is counted."""
         overrun = float(self.embed_timeout_s) + float(self.qdrant_timeout_s)
         if self.rerank_enabled:
-            overrun += float(self.rerank_timeout_s)
+            requests = math.ceil(self.rerank_candidates / self.rerank_batch_size)
+            overrun += float(self.rerank_timeout_s) * max(1, requests - 1)
         return overrun
 
     @model_validator(mode="after")

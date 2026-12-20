@@ -979,11 +979,14 @@ pools recorded, rather than replaying a shallower pool.
 Deep reranking stays at most 100 candidates. Pool capture records
 cross-encoder scores to 100 per leg and replay cannot rerank deeper
 ([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local)), so a deeper
-value could not be measured off the deployment. And research mode's start-up
-rule counts one `rerank_timeout_s` per search, while one search sends
+value could not be measured off the deployment. And one search sends
 ceil(candidates / batch size) rerank requests one after another (each may also
-try the second endpoint and one cut retry): 2 at the defaults, 7 at 200 and 32.
-A wider bound needs both settled first.
+try the second endpoint and one cut retry): 2 at the defaults, 13 at 100 and 8.
+Research mode's start-up rule counts `rerank_timeout_s` for each of them but
+one, at least one: one at the defaults, as before these keys, and every request
+the keys add. One request's timeout is not counted, nor the second endpoint or
+the cut retry, so the rule does not bound a search's rerank time. A wider bound
+needs both settled first.
 
 <a id="identifier-patterns"></a>
 ## Appendix A — Identifier patterns
