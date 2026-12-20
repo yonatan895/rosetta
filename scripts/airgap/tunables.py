@@ -757,6 +757,20 @@ TUNABLES: tuple[Tunable, ...] = (
             "waiting, as before (docs/ingest.md#swap-index-wait).",
             minimum=0, maximum=7200,
             lifecycle="capacity"),
+    # A staging's optimizers off while a run writes into it (docs/ingest.md#deferred-optimizers).
+    Tunable("INGEST_DEFER_OPTIMIZERS", "bool", True, ("ingest",), "operational",
+            "While a publish run writes points into the new generation it builds (the staging "
+            "data copy, a full build, new documents), that collection's Qdrant optimizers are "
+            "off; when the writes are over the run sets them back to what the collection was "
+            "created with and waits, before it certifies or seals anything, until every Qdrant "
+            "peer it reads reports the collection green. A run that does not see green within "
+            "two hours stops with the alias unmoved, and running the ingest again waits again. "
+            "The serving generation and the control collections are never changed. false writes "
+            "with the optimizers running, as before (docs/ingest.md#deferred-optimizers).",
+            lifecycle="rollout",
+            exit_evidence="one site publish and one site full build with it on, with the Qdrant "
+                          "peers' memory read during both",
+            review_by="2027-02-01"),
     # Query-side search fixes for Hebrew questions and named data sets (docs/retrieval.md
     # sections 7b and 7c): deterministic, model-free, each off by default.
     Tunable("QUERY_HEBREW_PREFIX_VARIANTS_ENABLED", "bool", False, _AGENT, "measured",
