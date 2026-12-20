@@ -2163,8 +2163,9 @@ thread pool.
   marker bound to live under those other rules, the staging is created with live's
   collection settings and payload indexes, live's control records are copied as before, and
   the build writes only its own points, each once. The run logs `action: rebuild_copy` with
-  `result: skipped` and the `points` it read; the `copy` stage line has `mode: uncopied`
-  and `control_points`, and no `points`.
+  `result: skipped` and the `points` it read; `publish_stage`, the `copy` stage line and
+  the `publish` line's `staging_mode` say `uncopied`, and the stage line has
+  `control_points` and no `points`.
   - **A document live serves that the run neither walked nor retired still refuses.** Its
     copied marker is stale at the migration commit, and live still holds a point of its
     revision under an id the build did not write: the commit refuses with the message a

@@ -2514,7 +2514,7 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   rerunning it embeds nothing.
 - **What the build copies.** The build does not copy A's points into B's generation
   first: every one of them would be replaced. It reads A's point payloads once (no text, no
-  vector), logs `action: rebuild_copy` with `result: skipped`, and its `copy` stage line
+  vector), logs `action: rebuild_copy` with `result: skipped`, and its `publish_stage` line
   says `mode: uncopied`. Each point of B's generation is written once. Qdrant holds A's
   generation whole and B's as it grows: one generation's points at the start of the build,
   two at its end and until A is disposed of, never A's points twice. Before the build,
@@ -2586,8 +2586,10 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
      kept)`. B's `airgap:pipeline` and `airgap:deploy` then stop at the forward refusal
      (`E_RULES_CHANGED`) and build nothing.
   2. In B's workspace set `INGEST_REINGEST=true`, `INGEST_DENSE_REUSE=fresh` (or remove the
-     key) and `INGEST_HOLD_BEFORE_SWITCH=true`, and run `airgap:ingest`. The Job clones into
-     B's name with `_1` added (`publish_stage` `mode: cloned`), re-embeds every document
+     key) and `INGEST_HOLD_BEFORE_SWITCH=true`, and run `airgap:ingest`. The Job builds
+     B's name with `_1` added without copying A's points (`publish_stage` `mode: uncopied`,
+     or `cloned` after `rebuild_copy` `result: copied`: "What the build copies" above),
+     re-embeds every document
      (`done` with every chunk upserted and `carried: 0`), seals it and logs `publish_held`;
      the alias stays on A and the list shows the new generation `SEALED`. The refusal you
      read in step 1 says an ingest with `INGEST_REINGEST` while B is not live re-embeds the
