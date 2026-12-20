@@ -3367,7 +3367,7 @@ release values, the output of validate and deploy, and every answer are unchange
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
 on, comma-separated. The catalogue is the agent's: `dataset_read`, `manuals_search`,
-`splunk_search`, `read_file`, `read_job_log` and `member_list` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
+`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status` and `jes_spool_read` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
 operator scripts and the chart each keep a copy, and tests fail when the three differ). A tool
 with no scenarios in the site qualification command (ADR-0017 D8, D10;
 `config.TOOL_RESEARCH_QUALIFIED_TOOLS`, copied in the operator scripts) cannot be listed:
@@ -3395,7 +3395,7 @@ release value or script output changes, whatever the keys below hold.
   tool-research read. Switching z/OS reads off, or removing `dataset_read` from the tool
   list, does. In keys: changing or deleting the value of `ZOS_READ_PIPE_SECRET` stops the
   ordinary Docs read only; `ZOS_READ_ENABLED=false` (validate accepts it only once
-  `dataset_read` and `member_list` are off `TOOL_RESEARCH_TOOLS`) or `dataset_read` removed from
+  `dataset_read`, `member_list`, `job_status` and `jes_spool_read` are off `TOOL_RESEARCH_TOOLS`) or `dataset_read` removed from
   `TOOL_RESEARCH_TOOLS`, each followed by `airgap:deploy`, stops every z/OS read of the
   mode. Revoking the mode's own secret stops the whole entry, its searches included.
 - **The audit-tag key.** Every tool call's audit line carries one tag. With z/OS reads on the
@@ -3507,7 +3507,8 @@ release value or script output changes, whatever the keys below hold.
   tool-research turn is refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
-  `dataset_read` without `ZOS_READ_ENABLED=true`; `dataset_read` or `member_list` that the
+  a z/OS tool (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`) without
+  `ZOS_READ_ENABLED=true`; a z/OS tool that the
   bridge's `ZOS_READ_ENABLED_TOOLS` (`dataset_read` when unset) does not name, which would leave the
   agent nothing to offer: add the tool to that list or remove it from `TOOL_RESEARCH_TOOLS`; a
   tool without `TOOL_RESEARCH_PIPE_SECRET`;
@@ -3531,13 +3532,35 @@ release value or script output changes, whatever the keys below hold.
   check refuses one, ADR-0018), the agent NetworkPolicy on with no extra namespace,
   the Pipe secret and the audit key.
 - **When the entry is listed.** Only while the agent can run the mode: the mode on, a tool
-  listed, and every listed z/OS tool registered by the bridge (`dataset_read` and
-  `member_list`, when listed, in `ZOS_READ_ENABLED_TOOLS`; `member_list` there also needs
-  `ZOS_READ_LIBRARY_ALLOWLIST`). The bridge may register `member_list` with it unlisted
+  listed, and every listed z/OS tool registered by the bridge (each listed z/OS tool in `ZOS_READ_ENABLED_TOOLS`; `member_list` there also needs
+  `ZOS_READ_LIBRARY_ALLOWLIST`, and `job_status` or `jes_spool_read` there a JES prefix list). The bridge may register `member_list` with it unlisted
   here: the agent starts cleanly and never calls it. `manuals_search` is the agent's own retrieval and needs no
   registration. The mode alone is accepted and lists no entry: the agent then offers nothing
   and refuses every tool-research turn. A list with a z/OS tool the bridge's list does not name
   is refused (above), because the agent offers the whole list or none of it.
+- <a id="tool-research-job-tools"></a>**The job tools** (`job_status`, `jes_spool_read`; ADR-0017
+  and ADR-0012 amendments proposed 2026-12-20, pending the maintainer). Off unless listed; no key of
+  their own. To turn them on: name them in `ZOS_READ_ENABLED_TOOLS` with
+  `ZOS_READ_JES_JOBNAME_PREFIXES` and/or `ZOS_READ_JES_OWNER_PREFIXES` (the jobs the read-only
+  id may look at), run the site probe with `--job-id <JOBnnnnn>` of one such job (below), then
+  add them to `TOOL_RESEARCH_TOOLS`, run `sh scripts/airgap/qualify_tools.sh --tools
+  job_status,jes_spool_read`, and `airgap:deploy`. A status and a log of one job are two z/OS
+  calls, which is the default `TOOL_RESEARCH_MAX_ZOS_CALLS` (2, at most 6), and step 0 counts
+  as one when `dataset_read` is listed: a job question usually needs the key raised, to 4 for
+  example. What they read: one exact job's status line (by id, or by exact name and owner), and
+  one exact job's `JESMSGLG` or `JESYSMSG`, the DD found in the bridge's own listing of the
+  job, a long log cut to its first and last lines. What they never read: `JESJCL`, `SYSPRINT`,
+  `SYSOUT` or any other spool file, a job off the prefix lists, a wildcard or prefix listing of
+  jobs; nothing is submitted, held, released or purged. The agent sends a job only when the
+  question, an excerpt or an earlier read names it; the bridge's prefix lists decide the rest.
+  **Not known for this site:** the site runs JES3, and whether its FTP server answers
+  `SITE FILETYPE=JES` for the read-only id has not been checked. Where it does not, the site
+  probe's `zos.jes_interface_level2` check reads `fail` with reason `jes_refused` and the
+  server's reply code (the other JES checks `inconclusive`), and every job call of a turn reads
+  `unavailable`, stated in the answer's read list as "the z/OS JES interface is unavailable":
+  take the tools off `TOOL_RESEARCH_TOOLS` until the z/OS team enables the JES interface for the
+  id. `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
+  log on this server; when it does not, keep `jes_spool_read` off.
 - **Before turning it on.** Each tool is switched on only after its qualification receipt
   (ADR-0017 D8), and a change of `TOOL_RESEARCH_PLAN_EFFORT` needs a new one
   ([planning effort](#tool-research-plan-effort)): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>` (Task entry:
@@ -3682,7 +3705,7 @@ mapper and the agent's start-up refuse it true without that key
 (`TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`),
 since only that key's wording lets an answer rest on what was read alone. Unset renders no
 variable, and every turn, prompt, call and client text is unchanged. With it on and a source
-tool (`dataset_read`, `member_list`, `splunk_search`, `read_file`, `read_job_log`) in
+tool (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`, `splunk_search`, `read_file`, `read_job_log`) in
 `TOOL_RESEARCH_TOOLS`, a tool-research turn whose first retrieval finds no usable excerpt still
 makes step 0 and plans, a model-written manuals search that adds nothing no longer ends the
 loop while a source can still be called (the search is then not offered again in that turn),
@@ -5241,7 +5264,7 @@ recorded, as with reads off. The order does not matter; keep the gap short.
 adds its `MCP_NODE_IP` variable (the node address the probes print), whether
 `ZOS_BRIDGE_NODES` is set or not; with reads off nothing about the bridge renders.
 
-**Rollback.** With tool research on, first remove `dataset_read` and `member_list` from
+**Rollback.** With tool research on, first remove the z/OS tools (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`) from
 `TOOL_RESEARCH_TOOLS`, or validate refuses; a tool left on the list then needs
 `TOOL_RESEARCH_AUDIT_SECRET` while Open WebUI is on ([tool-directed research](#owui-tool-research)). Then
 `ZOS_READ_ENABLED=false` and `airgap:deploy`: the release

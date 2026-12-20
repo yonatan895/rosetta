@@ -1982,3 +1982,28 @@ them with it. Run the tool-research qualification again after changing it; its r
 re-run `airgap:deploy`.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-20 Tool research can read a job's status and its job log
+
+`TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) accepts `job_status` and `jes_spool_read`, the
+bridge's job status and job log reads, as z/OS tools of tool research. Off unless listed; no new
+key. They need what the bridge's JES tools need: each listed in `ZOS_READ_ENABLED_TOOLS` with a
+JES jobname or owner prefix list, which validate, deploy and the chart render check before any
+change, and the site probe with `--job-id` first. The planner may ask for one exact job's status
+(by id, or by exact name and owner) and for one exact job's `JESMSGLG` or `JESYSMSG` by its DD
+name, and only for a job the question, an excerpt or an earlier read names. Each call is a z/OS
+call of the existing ceiling (default 2, at most 6): a job question usually needs
+`TOOL_RESEARCH_MAX_ZOS_CALLS` raised. Whether the site's JES3 FTP server answers the JES
+interface for the read-only id is not known; when it does not, the probe's
+`zos.jes_interface_level2` reads `fail` (`jes_refused`) and every job call reads `unavailable`
+([deploy](deploy.md#tool-research-job-tools)).
+
+`jes_spool_read` on the bridge also takes `ddname` (`JESMSGLG` or `JESYSMSG`) in place of
+`spool_id`; a call by `spool_id` is unchanged. The z/OS refusal messages of tool research in
+validate, deploy, the chart and the agent's start-up now name all four z/OS tools, and the
+catalogue refusal lists the two new names. With neither tool listed every request is unchanged.
+The tool lines the planner is shown for them, and the ADR-0017 and ADR-0012 amendments, are
+proposed and the maintainer's to approve. To back them out, remove them from
+`TOOL_RESEARCH_TOOLS` and re-run `airgap:deploy`.
+
+Nothing is removed from the extension surface.
