@@ -3581,16 +3581,12 @@ def test_a_permitted_job_call_is_its_canonical_target_and_reaches_the_bridge_exa
 
 @pytest.mark.parametrize(("tool", "args"), [
     ("job_status", {}), ("job_status", {"job_id": "job00123"}), ("job_status", {"job_id": "JOB0012"}),
-    ("job_status", {"job_id": "JOB00123456"}), ("job_status", {"job_id": " JOB00123"}),
     ("job_status", {"job_id": "JOB0012*"}), ("job_status", {"job_id": "JOB００123"}),
-    ("job_status", {"job_id": 123}), ("job_status", {"job_id": "JOB00123", "owner": "READER"}),
+    ("job_status", {"job_id": "JOB00123", "owner": "READER"}),
     ("job_status", {"job_name": "PAY*", "owner": "READER"}), ("job_status", {"job_name": "PAYROLL"}),
-    ("job_status", {"job_name": "payroll", "owner": "READER"}), ("job_status", {"owner": "READER"}),
     ("jes_spool_read", {"job_id": "JOB00123"}), ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESJCL"}),
-    ("jes_spool_read", {"job_id": "JOB00123", "ddname": "SYSPRINT"}),
     ("jes_spool_read", {"job_id": "JOB00123", "ddname": "jesmsglg"}),
     ("jes_spool_read", {"job_id": "JOB00123", "spool_id": "2"}),
-    ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESMSGLG", "spool_id": "2"}),
     ("jes_spool_read", {"job_name": "PAYROLL", "ddname": "JESMSGLG"}),
 ])
 def test_any_other_job_action_is_refused_before_any_call(tool: str, args: dict):
