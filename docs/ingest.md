@@ -1904,8 +1904,13 @@ thread pool.
    preserves sibling revision B across planning, walked-document conflict
    checks, migration commit exclusions, deletion, and residue audits.
    Retired document revisions that reappear in the walk (or whole documents
-   reappearing when retired wholesale), and unknown retirement names or
-   unapproved revisions, fail closed before any mutation.
+   reappearing when retired wholesale) in the run that retires them, and unknown
+   retirement names or unapproved revisions, fail closed before any mutation. In a
+   later ordinary run without the retirement, a returning file is an ordinary
+   addition and is served again. The removal deletes points from a clone of live:
+   Qdrant keeps their payload in that generation's files, and in snapshots of it,
+   until the generation is disposed of
+   ([operator procedure](install_and_ops.md#retire-and-delete)).
    Committed retirements persist into the inventory progress log (`status: retired`)
    upon publication cutover (and recover from the in-flight publish state sidecar
    if interrupted between swap and cleanup), ensuring subsequent ordinary runs
