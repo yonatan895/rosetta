@@ -62,6 +62,7 @@ from rosetta.ingest.chrome import strip_chrome
 from rosetta.ingest.chunk import Chunk, make_chunks
 from rosetta.ingest.completion import (
     CompletionRecord,
+    CompletionSnapshot,
     VerificationSnapshot,
     acquire_publish_lock,
     acquire_run_lock,
@@ -137,6 +138,7 @@ from rosetta.ingest.inventory import (
     InventoryRecord,
     append_record,
     complete_revision_history,
+    ever_retired_doc_ids,
     load_inventory,
     refresh_lineage,
     should_skip,
@@ -3188,6 +3190,39 @@ def _certify_live(
         )
 
 
+def _say_returned(
+    client: QdrantPoints,
+    settings: Settings,
+    progress: Path,
+    prewalked: list[tuple[str, str]],
+    *,
+    published: str,
+    previous: str | None,
+    served: CompletionSnapshot | None = None,
+) -> int:
+    """Once per generation going live: one WARNING line for each document a retirement record
+    names that `published` serves and `previous` (the generation it replaces) did not, read from
+    the progress log and the two generations' completion markers, never from this process's
+    memory. Returns the count. Reads nothing when no document was ever retired."""
+    candidates = ever_retired_doc_ids(progress)
+    if not candidates:
+        return 0
+    if served is None:
+        served = prefetch_completions(client, settings.model_copy(update={"qdrant_collection": published}))
+    returned = candidates & served.markers_by_doc.keys()
+    if returned and previous is not None:
+        before = prefetch_completions(client, settings.model_copy(update={"qdrant_collection": previous}))
+        returned -= before.markers_by_doc.keys()
+    walked = {path for path, _ in prewalked}
+    paths = {rec.doc_id: path for path, rec in load_inventory(progress).items() if path in walked and rec.doc_id}
+    for doc_id in sorted(returned):
+        log.warning(json.dumps({
+            "path": paths.get(doc_id), "doc_id": doc_id, "alias": settings.qdrant_collection,
+            "physical": published, "action": "retired_document_returned",
+        }))
+    return len(returned)
+
+
 def _recertify_live(
     res: _Resolution,
     client: QdrantPoints,
@@ -3209,6 +3244,13 @@ def _recertify_live(
     _certify_live(
         res, client, progress, settings, staging_settings, prewalked=prewalked, rules_v=rules_v
     )
+    returned = 0
+    if state is not None and state.get("staging") == live:
+        # A build whose switch ran in a run that stopped before its cleanup: this run finishes
+        # the publication, so it says what came back (a stop after the lines repeats them).
+        assert live is not None
+        returned = _say_returned(client, settings, progress, prewalked, published=live,
+                                 previous=state.get("previous"))
     if state and state.get("retire_plan"):
         commit_retired_inventory(progress, load_inventory(progress), state["retire_plan"])
     if not force_reingest:
@@ -3236,6 +3278,8 @@ def _recertify_live(
                 "physical": live,
                 "result": "already_live",
                 "docs": len(prewalked),
+                # Only when not zero, so every other publish line is unchanged.
+                **({"retired_returned": returned} if returned else {}),
             }
         )
     )
@@ -3618,6 +3662,12 @@ def _build_and_cut_over(
     summary = swap_alias_to(client, settings, staging, live, build_id=build_id)
     summary["docs"] = str(len(prewalked))
     summary["staging_mode"] = mode
+    # Said after the switch and before the sidecar goes, so a run that stops in between leaves
+    # the saying to the run that finishes this publication (_recertify_live).
+    returned = _say_returned(client, settings, progress, prewalked, published=staging,
+                             previous=live, served=snap.completions)
+    if returned:
+        summary["retired_returned"] = str(returned)
     if retire_plan:
         commit_retired_inventory(progress, load_inventory(progress), retire_plan)
     if forced or res.forced_published:

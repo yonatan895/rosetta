@@ -3114,16 +3114,19 @@ A check right after a switch can still see the old build for up to
 6. **Run the next ordinary ingest** (`airgap:ingest` with no key). Expected: a
    `"action":"publish"` line with `"result":"already_live"`; nothing is written.
 
-**Warning: a file put back comes back.** In this release, when the file of a
-retired document returns to the corpus folder (a restored backup, a folder
-copied again), the next ordinary ingest reads it and serves it again, and no log
-line says that it was retired before. Keep the file out of every copy of the
-corpus, and run Check S for the document after any restore. From the next
-release: the run that ingests such a file logs one `WARNING` line with
-`"action":"retired_document_returned"` (fields `path` and `doc_id`) per document,
-and the run's done line carries `retired_returned` with the count when it is not
-zero. A revision that was retired after a newer one replaced it at the same path
-leaves no retired record, so its return is not logged.
+**Warning: a file put back comes back.** When the file of a retired document
+returns to the corpus folder (a restored backup, a folder copied again), the
+next ordinary ingest reads it and serves it again; nothing is refused. The run
+that makes that generation live logs one `WARNING` line with
+`"action":"retired_document_returned"` (fields `path`, `doc_id`, `alias` and
+`physical`) per such document, and its `"action":"publish"` line carries
+`retired_returned` with the count when it is not zero. A run that stops before
+the switch says nothing, and the done line does not carry the count. Limits
+(the publication rules of the [ingest guide](ingest.md) state them): a retired revision whose document still serves
+another revision is not a return, and without the progress log's retired records
+nothing is reported. Keep the file out of every copy of the corpus, search each
+ingest log for `retired_document_returned`, and run Check S for the document
+after any restore.
 
 **Take-back.** Before the switch: add `INGEST_HOLD_BEFORE_SWITCH=true` in step 3.
 The run builds and verifies the new generation, logs `"action":"publish_held"` and
@@ -3349,8 +3352,8 @@ and the launcher against stub `oc` in `tests/test_airgap_generations_sh.py` and
 cluster.
 
 The steps above were run through the module commands the site Jobs run, on a
-disposable Qdrant with generated documents, at commit `f4069c75`; the log lines
-marked "from the next release" were not. From the next
+disposable Qdrant with generated documents, at commit `f4069c75`; the
+`retired_document_returned` line is proven by its own tests, not by that run. From the next
 release a forced rebuild across a rules change no longer copies the serving
 generation, so the `INGEST_REINGEST` builds of Path 5 and the missing-file
 refusal and its recovery are marked run at `f4069c75` only.

@@ -1768,9 +1768,9 @@ thread pool.
   PDF resolves to (a PDF converted from the same source is the same document,
   and ingesting both would store it twice: keep one, and retire the other's
   id if it was published; a published PDF whose id is the stem is retired
-  with the text file out of the walk, which is placed again in a later run,
-  because a walked id cannot be retired and the PDF's revision would be
-  residue); and `TextSameBytesError` (code `text_same_bytes`)
+  with the text file out of the walk, which is placed again in a later run
+  (its publication logs it as `retired_document_returned`), because a
+  walked id cannot be retired and the PDF's revision would be residue); and `TextSameBytesError` (code `text_same_bytes`)
   when a text document holds the same bytes as a walked file with another
   stem (each stem would be a document id, but equal bytes under equal labels
   are one source revision with one set of chunk ids, so the duplicate rule
@@ -1996,6 +1996,27 @@ thread pool.
    if interrupted between swap and cleanup), ensuring subsequent ordinary runs
    recognize deliberate retirements without demanding missing chunks or allocating
    redundant generations.
+   A retired document whose file is put back in the corpus (wholesale, or its
+   one retired revision; at its old path or another) is ingested again by the
+   next ordinary run, as an ordinary addition, and the run that makes it live
+   says so. Guarantee: the run that switches the alias to a generation (or
+   finishes a switch a stopped run made, or switches a held build) logs, once
+   that generation is live, one WARNING line
+   `{"path", "doc_id", "alias", "physical", "action": "retired_document_returned"}`
+   for each document a `retired` inventory record names that this
+   generation serves and the generation it replaced did not, and carries
+   `retired_returned` (the count) in its `publish` line, present only when
+   not zero. It reads the progress log and the two generations' completion
+   markers, not the run's memory, so a run that fails or is killed before the
+   switch says nothing and its rerun, recovery or forced rerun says it; the
+   `done` line, written before the switch, does not carry it. Once per
+   generation going live: a later generation that still serves the document
+   repeats nothing. Nothing is refused, stored or published differently, and
+   the exit code is unchanged; retire it again to remove it. Limits: the rule
+   is per document id, so a retired revision whose document still serves
+   another revision is no return; a run stopped after these lines but before
+   its publish state is removed has them repeated by the run that finishes
+   it; without the progress log's `retired` records nothing is reported.
    A point without a source revision is never covered by the audit.
    Unexplained residue under walked, unwalked or retired docs refuses and is
    preserved. The prod Job reaches these modes through
