@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
 import time
 import unicodedata
 from collections import defaultdict
@@ -62,7 +63,7 @@ tracer = trace.get_tracer("rosetta.retrieve")
 log = logging.getLogger("retrieve")
 bind_module_tracer(__name__, "tracer", "rosetta.retrieve")
 
-PREFETCH_LIMIT = 40
+PREFETCH_LIMIT = 40  # equals Settings.retrieve_prefetch_limit's default: the depth without settings
 RRF_K = 60  # equals Settings.rrf_k (#860); also the default k of the split merges
 RRF_WEIGHTS_IDENTIFIER = (1.0, 3.0)  # (dense, bm25): identifiers favor exact terms
 RRF_WEIGHTS_NL = (1.0, 1.0)
@@ -758,7 +759,9 @@ def embedded_texts(settings: Settings | None, query: str) -> list[str]:
 
 
 def _prefetch_limit_for(settings: Settings | None, rerank_active: bool) -> int:
-    return settings.rerank_candidates if (settings and rerank_active) else PREFETCH_LIMIT
+    if settings is None:
+        return PREFETCH_LIMIT
+    return settings.rerank_candidates if rerank_active else settings.retrieve_prefetch_limit
 
 
 def _needs_filter_fallback(
@@ -795,6 +798,25 @@ def _retrieve_span_attrs(
     }
     if bypass_reason is not None:
         attrs["rag.rerank_bypass_reason"] = bypass_reason
+    return attrs
+
+
+def _tuning_span_attrs(settings: Settings | None) -> dict[str, bool | int | float]:
+    """The search-time tuning values one search ran with, for the retrieve.search span: bounded
+    numbers and booleans only. The fusion's own values are on retrieve.rrf, the prefetch depth is
+    rag.prefetch_limit; an unset (None) dense parameter is omitted, as it is from the request."""
+    if settings is None:
+        return {}
+    attrs: dict[str, bool | int | float] = {
+        "rag.max_chunks_per_page": settings.retrieve_max_chunks_per_page,
+        "rag.max_chunks_per_doc": settings.retrieve_max_chunks_per_doc,
+    }
+    if settings.dense_hnsw_ef is not None:
+        attrs["rag.dense_hnsw_ef"] = settings.dense_hnsw_ef
+    if settings.dense_quant_rescore is not None:
+        attrs["rag.dense_quant_rescore"] = settings.dense_quant_rescore
+    if settings.dense_quant_oversampling is not None:
+        attrs["rag.dense_quant_oversampling"] = float(settings.dense_quant_oversampling)
     return attrs
 
 
@@ -1153,6 +1175,7 @@ async def async_search(
     span_attrs = _retrieve_span_attrs(
         limit, rerank_active, prefetch_limit, flt, bypass_reason, len(eff_legs), split_mode
     )
+    span_attrs.update(_tuning_span_attrs(settings))
 
     with start_as_current_span(tracer, "retrieve.search", attributes=span_attrs) as span:
         # dense_query is a sync HTTP POST to the embed server and sparse_query
@@ -1268,7 +1291,7 @@ async def async_search(
         ) -> list[SearchHit]:
             """One prefetched pool fused and reranked when active (not yet diversified)."""
             if rerank_active and active_reranker is not None:
-                from rosetta.retrieve.rerank import rerank_candidates
+                from rosetta.retrieve.rerank import RERANK_STOP, rerank_candidates
 
                 rrf_limit = settings.rerank_candidates if settings else 50
                 fused_lists = [
@@ -1294,15 +1317,30 @@ async def async_search(
                     attributes={"rag.candidates": len(fused)},
                 ) as rr_span:
                     fusion_alpha = settings.rerank_fusion_alpha if settings else 1.0
-                    reranked = await asyncio.to_thread(
-                        rerank_candidates, query, fused, active_reranker, alpha=fusion_alpha
-                    )
+                    stop = threading.Event()
+                    stop_token = RERANK_STOP.set(stop)
+                    try:
+                        reranked = await asyncio.to_thread(
+                            rerank_candidates, query, fused, active_reranker, alpha=fusion_alpha
+                        )
+                    except asyncio.CancelledError:
+                        stop.set()  # the thread sends no further batch (RERANK_STOP)
+                        raise
+                    finally:
+                        RERANK_STOP.reset(stop_token)
                     rr_span.set_attributes(
                         {
                             "rag.rerank_scores": ",".join(f"{h.score:.3f}" for h in reranked[:5]),
                             "rag.rerank_alpha": fusion_alpha,
                         }
                     )
+                    if settings:
+                        rr_span.set_attributes(
+                            {
+                                "rag.rerank_batch_size": settings.rerank_batch_size,
+                                "rag.rerank_timeout_s": float(settings.rerank_timeout_s),
+                            }
+                        )
                 timings["rerank_ms"] = timings.get("rerank_ms", 0) + int((time.monotonic() - t_rr) * 1000)
                 fused = reranked
             else:

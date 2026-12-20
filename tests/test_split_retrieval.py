@@ -6,11 +6,12 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from qdrant_client import models
 
 from rosetta.config import Settings
 from rosetta.retrieve.query import max_split_hits, search
-from tests.conftest import _point
+from tests.conftest import MockReranker, _point
 from tests.helpers_eval_local import hit as _shared_hit
 
 
@@ -264,3 +265,19 @@ def test_comparative_search_shows_each_sides_second_manual():
     assert {"JES2-GUIDE", "JES2-CMDS", "JES3-DIAG", "JES3-REF"} <= {h.doc_id for h in hits}
     assert hits[0].doc_id == "JES2-GUIDE"
 
+
+
+@pytest.mark.parametrize("rerank", [False, True], ids=["fused", "reranked"])
+@pytest.mark.parametrize(("query", "scores"), [
+    # One leg, the same two chunks first and second in both lists: weight 1 each, 2 / (k + rank + 1).
+    ("documented JES2 spool concepts for the job", [2 / 6, 2 / 7]),
+    # The comparative merge scores its order 1 / (k + position + 1).
+    (COMPARATIVE_QUERY, [1 / 6, 1 / 7, 1 / 8, 1 / 9]),
+], ids=["single", "split"])
+def test_rrf_k_from_the_environment_is_the_live_fusion_k(monkeypatch, query, scores, rerank):
+    # A k chosen by replay applies live: the fusion and both split merges read RRF_K.
+    monkeypatch.setenv("RRF_K", "5")
+    settings = _split_settings(rerank_enabled=rerank)
+    hits, kind, _ = search(SplitAwareFakeQdrant(), SplitAwareEmbedder(), "coll", query, settings=settings,
+                           reranker=MockReranker() if rerank else None)
+    assert (kind, [h.score for h in hits]) == ("nl", pytest.approx(scores))

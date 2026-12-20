@@ -712,17 +712,14 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "health_qdrant_timeout_s", "health_embed_timeout_s", "health_rerank_timeout_s",
         "health_rerank_ttl_s", "representation_cache_ttl_s", "log_level", "otel_sample_ratio",
         "otel_export_queue_size", "otel_export_timeout_ms", "batch_size", "ingest_upsert_streams",
-        "ingest_scan_page_size", "ingest_copy_request_bytes", "rerank_batch_size",
-        "rerank_timeout_s", "zowe_mcp_max_bytes", "evidence_max_bytes", "evidence_timeout_s",
+        "ingest_scan_page_size", "ingest_copy_request_bytes", "zowe_mcp_max_bytes", "evidence_max_bytes",
+        "evidence_timeout_s",
         "context_llm_timeout_s",
     ),
     ("pending", "measured; gets an entry in a later slice"): (
         "prompt_max_context_chars", "prompt_max_context_chars_complex", "prompt_max_chunk_chars",
-        "prompt_max_chunk_chars_complex", "splunk_context_max_chars", "prompt_order", "rrf_k",
-        "dense_hnsw_ef", "dense_quant_rescore", "dense_quant_oversampling", "rrf_weight_dense_nl",
-        "rrf_weight_sparse_nl", "rrf_weight_dense_identifier", "rrf_weight_sparse_identifier",
-        "rrf_sparse_boost_syntax", "rrf_sparse_boost_table", "retrieve_max_chunks_per_page",
-        "llm_temperature", "llm_max_chunk_tokens_narrative", "rerank_candidates", "rerank_fusion_alpha",
+        "prompt_max_chunk_chars_complex", "splunk_context_max_chars", "prompt_order",
+        "llm_temperature", "llm_max_chunk_tokens_narrative",
     ),
 }
 

@@ -2072,3 +2072,37 @@ revision while its document still serves another revision, and anything when the
 was lost. A run with no returned document logs exactly as before.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-20 Retrieval and rerank tuning values are site keys
+
+Sixteen new site tunables of the agent, each the operator key of the Setting of its own name
+and each defaulting to the value this release was evaluated with, so a deployment that sets
+none of them sends the same Qdrant and rerank requests and returns the same hits. Measured:
+`RETRIEVE_PREFETCH_LIMIT` (24..100, 40: the per-leg depth without the reranker, a new
+Setting; the constant stays the depth without settings), `RRF_K` (1..100, 60), the four
+`RRF_WEIGHT_*` and the two `RRF_SPARSE_BOOST_*` (1..10), `DENSE_HNSW_EF` (64..512, 128),
+`DENSE_QUANT_RESCORE` (true), `DENSE_QUANT_OVERSAMPLING` (1..4, 2),
+`RETRIEVE_MAX_CHUNKS_PER_PAGE` (1..10, 1), `RERANK_CANDIDATES` (10..100, 50) and
+`RERANK_FUSION_ALPHA` (0..1, 1). Operational: `RERANK_TIMEOUT_S` (1..30, 5) and
+`RERANK_BATCH_SIZE` (8..128, 32). They are there to be measured at a deployment, which then
+graduates each value to the default or retires the key (review from 2027-02-01); no gain is
+expected from any of them ([retrieval](retrieval.md#tuning-keys)). What to measure, per group,
+with the capture and replay of [eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local):
+- `RRF_K`, the `RRF_WEIGHT_*` and the `RRF_SPARSE_BOOST_*`: recall and MRR per query kind of
+  the replay rows over one capture, `--grid rrf` or the key exported in the replay's shell.
+- `RETRIEVE_PREFETCH_LIMIT` and `RETRIEVE_MAX_CHUNKS_PER_PAGE`: the same replay over a capture
+  recorded at least as deep as the prefetch value; the deeper prefetch also costs Qdrant reads.
+- `RERANK_CANDIDATES` and `RERANK_FUSION_ALPHA`: the `--grid rerank` rows and the default
+  grid's alpha and `rerank100` rows over cross-encoder-scored pools (the shell's alpha moves no
+  row); live, the rerank endpoint's load grows with the candidates.
+- `DENSE_HNSW_EF`, `DENSE_QUANT_RESCORE` and `DENSE_QUANT_OVERSAMPLING`: one capture per value,
+  the key set in the capture's shell, compared through the production row, and Qdrant latency.
+- `RERANK_TIMEOUT_S` and `RERANK_BATCH_SIZE`: no ranking effect; only timeouts and the rerank
+  time in the trace, live. With research mode and
+rerank on, the agent, validate and deploy count `RERANK_TIMEOUT_S` in research mode's start-up
+rule once per sequential rerank request of one search (ceil(`RERANK_CANDIDATES` /
+`RERANK_BATCH_SIZE`)) but one, at least one: one timeout with the keys unset, as before, and every
+request the keys add; one request's timeout stays uncounted. A search's trace names the values it ran with. To back a key out, remove its line
+and re-run `airgap:deploy`.
+
+Nothing is removed from the extension surface.

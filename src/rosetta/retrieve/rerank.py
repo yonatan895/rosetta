@@ -6,8 +6,10 @@ deterministic in-process scorer for CI/dev and hash mode.
 
 from __future__ import annotations
 
+import contextvars
 import math
 import re
+import threading
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -79,6 +81,17 @@ class HashReranker:
         return scores
 
 
+# Set by an async search for the scoring it hands to a thread (the thread runs in a copy of the
+# caller's context, so it sees this event) and set when that search is cancelled, its deadline
+# included: no further batch is sent for a search no one waits for. Unset (a sync caller) sends
+# every batch; the batches sent are the same either way until the event is set.
+RERANK_STOP: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar("rerank_stop", default=None)
+
+
+class RerankStopped(RuntimeError):
+    """The search that asked for the scores was cancelled before every batch was sent."""
+
+
 def _is_client_error(exc: BaseException) -> bool:
     """True for an HTTP 4xx status failure (not 5xx, transport or shape)."""
     return isinstance(exc, httpx2.HTTPStatusError) and 400 <= exc.response.status_code < 500
@@ -122,7 +135,10 @@ class HttpReranker:
         else:
             legs = (self._score_batch, self._rerank_batch)
 
+        stop = RERANK_STOP.get()
         for i in range(0, len(texts), self._batch_size):
+            if stop is not None and stop.is_set():
+                raise RerankStopped("rerank stopped: the search was cancelled")
             batch_texts = texts[i : i + self._batch_size]
             outcomes: list[bool] = []
             try:

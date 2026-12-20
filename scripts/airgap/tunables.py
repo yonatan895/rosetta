@@ -216,6 +216,10 @@ def shown(value: Value) -> str:
 
 _AGENT = ("agent",)
 _INGEST = ("ingest",)
+# The birth rule of the retrieval and rerank tuning keys: they exist to be measured.
+_PAIRED_MEASUREMENT = ("a paired retrieval measurement at a deployment decides the value: graduate to the "
+                       "default or retire the key")
+_PAIRED_REVIEW_BY = "2027-02-01"
 TUNABLES: tuple[Tunable, ...] = (
     # Answer depth beside ANSWER_HIT_LIMIT (docs/agent.md#candidate-selection and
     # #neighbour-expansion); each switch keeps its own key.
@@ -808,6 +812,86 @@ TUNABLES: tuple[Tunable, ...] = (
             "named question; at most 10000, half the tool-research stage budget. Measured: it can "
             "change what is retrieved.",
             minimum=100, maximum=10000,
+            lifecycle="capacity"),
+    # Retrieval and rerank tuning (docs/retrieval.md#tuning-keys): each default is the value the
+    # release was evaluated with; a paired measurement at a deployment graduates or retires the key.
+    Tunable("RETRIEVE_PREFETCH_LIMIT", "int", 40, _AGENT, "measured",
+            "Points the dense and the BM25 request each read per retrieval path while the reranker does not "
+            "run (off, or bypassed for an identifier or trap question); with it the depth is RERANK_CANDIDATES. "
+            "The fuse then keeps max(3 x hits, 24) of the pool, so at least 24 (docs/retrieval.md section 4).",
+            minimum=24, maximum=100,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RRF_K", "int", 60, _AGENT, "measured",
+            "Rank constant k of the fusion: each leg adds weight / (k + rank + 1); a small k lets one leg's "
+            "top hit decide. The split-path merges use the same k (docs/retrieval.md section 4).",
+            minimum=1, maximum=100,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    # One fused list's order follows the ratio of its two weights, so 1 to 10 reaches every ratio
+    # from 1:10 to 10:1; a boost of 1 is none.
+    Tunable("RRF_WEIGHT_DENSE_NL", "float", 1.0, _AGENT, "measured",
+            "Weight of the dense leg in the fusion of a question that names no identifier.",
+            minimum=1, maximum=10,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RRF_WEIGHT_SPARSE_NL", "float", 1.0, _AGENT, "measured",
+            "Weight of the BM25 leg in the fusion of a question that names no identifier.",
+            minimum=1, maximum=10,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RRF_WEIGHT_DENSE_IDENTIFIER", "float", 1.0, _AGENT, "measured",
+            "Weight of the dense leg in the fusion of a question that names an identifier.",
+            minimum=1, maximum=10,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RRF_WEIGHT_SPARSE_IDENTIFIER", "float", 3.0, _AGENT, "measured",
+            "Weight of the BM25 leg in the fusion of a question that names an identifier.",
+            minimum=1, maximum=10,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RRF_SPARSE_BOOST_SYNTAX", "float", 1.0, _AGENT, "measured",
+            "Factor on the BM25 leg's fusion contribution of a syntax chunk; 1 is none, the dense leg is "
+            "never boosted.",
+            minimum=1, maximum=10,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RRF_SPARSE_BOOST_TABLE", "float", 1.0, _AGENT, "measured",
+            "Factor on the BM25 leg's fusion contribution of a table chunk; 1 is none, the dense leg is "
+            "never boosted.",
+            minimum=1, maximum=10,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("DENSE_HNSW_EF", "int", 128, _AGENT, "measured",
+            "HNSW ef of every dense request; 128 equals the collection's ef_construct. 64 to 512 is the range "
+            "the search-parameter record measured (docs/records/2026-10-22-search-params.md).",
+            minimum=64, maximum=512,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("DENSE_QUANT_RESCORE", "bool", True, _AGENT, "measured",
+            "Every dense request rescores the quantized candidates against the stored full-precision "
+            "vectors; false orders the dense leg by the quantized scores (the server's own default).",
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("DENSE_QUANT_OVERSAMPLING", "float", 2.0, _AGENT, "measured",
+            "Quantized candidates a rescoring dense request reads per point it returns; 1 to 4 is the range "
+            "the search-parameter record measured.",
+            minimum=1, maximum=4,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RETRIEVE_MAX_CHUNKS_PER_PAGE", "int", 1, _AGENT, "measured",
+            "Chunks kept per physical page in every retrieval (/v1/search included) before the backfill "
+            "that fills a short pool (docs/retrieval.md section 8).",
+            minimum=1, maximum=10,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RERANK_CANDIDATES", "int", 50, _AGENT, "measured",
+            "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; at "
+            "most 100, the deepest pool capture and replay can rerank (docs/eval.md).",
+            minimum=10, maximum=100,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RERANK_FUSION_ALPHA", "float", 1.0, _AGENT, "measured",
+            "Weight of the cross-encoder in its blend with the fused order: 1 is the cross-encoder's order, "
+            "0 keeps the fused order while the cross-encoder still scores.",
+            minimum=0, maximum=1,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RERANK_TIMEOUT_S", "float", 5.0, _AGENT, "operational",
+            "Seconds each rerank HTTP request may take; one search sends one request per batch, one after "
+            "another, and a failed one fails the search closed. Research mode's start-up rule counts it once.",
+            minimum=1, maximum=30,
+            lifecycle="capacity"),
+    Tunable("RERANK_BATCH_SIZE", "int", 32, _AGENT, "operational",
+            "Passages per rerank HTTP request: one search sends ceil(RERANK_CANDIDATES / this) requests, one "
+            "after another; at least 8, so a search sends at most 13.",
+            minimum=8, maximum=128,
             lifecycle="capacity"),
     # Where-used by exact name (docs/retrieval.md section 7d): a read-only agent route, no model.
     Tunable("NAME_SWEEP_ENABLED", "bool", False, _AGENT, "operational",
