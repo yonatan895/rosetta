@@ -1612,8 +1612,12 @@ def jes_spool_read(
             sf.spool_id: (sf.ddname.upper(), sf.byte_count) for sf in detail.spool_files
         }
         if wanted_dd is not None:
-            # The spool id is the site's numbering, read from this job's own table.
-            sid_num = min((num for num, (dd, _) in spool_dds.items() if dd == wanted_dd), default=0)
+            # The spool id is the site's numbering, read from this job's own table: the lowest id
+            # of that DD among the ids a spool id may name (1 and up); a job with none: not found.
+            of_dd = [num for num, (dd, _) in spool_dds.items() if dd == wanted_dd and num >= 1]
+            if not of_dd:
+                return _tool_error(NOT_FOUND, "no such dataset, member, path, job, or spool file")
+            sid_num = min(of_dd)
             sid = str(sid_num)
         else:
             assert sid is not None  # exactly one of the two, checked above
