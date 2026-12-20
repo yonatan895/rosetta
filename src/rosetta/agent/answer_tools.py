@@ -676,14 +676,14 @@ _NAME_EDGE: Final = "A-Za-z0-9#$@"
 
 
 def held_text(
-    searched: Sequence[str], earlier: Sequence[str], hits: Sequence[SearchHit],
-    observations: Sequence[Observation],
+    searched: Sequence[str], hits: Sequence[SearchHit], observations: Sequence[Observation],
 ) -> list[str]:
-    """What a planning step holds that names a job: the searched texts, the earlier reads' lines,
-    the excerpts the planning prompt shows (label, heading, text) and the text of the reads made
-    so far, of any source."""
+    """What a planning step holds that names a job: the searched texts, the excerpts the planning
+    prompt shows (label, heading, text) and the text of the reads this turn made so far, of any
+    source. A read's target and the earlier reads' lines are names the model wrote: they name
+    nothing."""
     return [
-        *searched, *earlier,
+        *searched,
         *(f"{hit.cite}\n{hit.heading}\n{hit.text}" for hit in _usable_hits(hits)[:PLAN_MAX_EXCERPTS]),
         *(obs.body for obs in observations),
     ]
@@ -1337,7 +1337,7 @@ async def run_tool_research(
             # never repaired, and holds back no other.
             named = action.reads or (action,)
             # A job is named by what the step holds before any of its reads is made.
-            holding = (held_text(searched, earlier, held, observations)
+            holding = (held_text(searched, held, observations)
                        if any(name in JOB_TOOLS for name in catalogue) else [])
             admitted: list[_Read] = []
             turned_down: list[ToolStopReason] = []

@@ -1173,6 +1173,10 @@ def test_a_job_call_sends_its_own_commands_and_its_log_reaches_each_prompt_frame
         assert turn.retrs == commands, row_id
         # Ids and counts only: no line of a log the turn read is in any log record or its turn record.
         assert "ABEND=S0C4" not in caplog.text + json.dumps(turn.record), row_id
+    # The audit record of a log read names the job and the DD it read.
+    audited = [json.loads(r.getMessage()) for r in caplog.records if '"action": "live_fetch"' in r.getMessage()]
+    assert [(a["tools"], a["targets"]) for a in audited if a["tools"] == ["jes_spool_read"]] == [
+        (["jes_spool_read"], ["JOB04712(JESMSGLG)"])]
     # A job id nothing named: refused before any call.
     turn, _, verdict = _turn(job_agent, "zos_job_not_named", [_status("JOB04799"), DONE],
                                   JOB_PLANNED["zos_job_not_named"][1])

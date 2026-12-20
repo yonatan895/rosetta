@@ -3587,6 +3587,8 @@ def test_a_permitted_job_call_is_its_canonical_target_and_reaches_the_bridge_exa
     ("jes_spool_read", {"job_id": "JOB00123"}), ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESJCL"}),
     ("jes_spool_read", {"job_id": "JOB00123", "ddname": "jesmsglg"}),
     ("jes_spool_read", {"job_id": "JOB00123", "spool_id": "2"}),
+    ("job_status", {"job_id": "TSU00123"}), ("job_status", {"job_id": "STC00123"}),
+    ("jes_spool_read", {"job_id": "TSU00123", "ddname": "JESMSGLG"}),
 ])
 def test_any_other_job_action_is_refused_before_any_call(tool: str, args: dict):
     """Nothing is trimmed, case-folded or repaired; no spool id, other DD, wildcard or extra key."""
@@ -3599,25 +3601,37 @@ def _status_obs(target: str, body: str) -> live_state.ZosJobStatus:
                                    byte_count=len(body))
 
 
-# A job tool sends a job's names only when the query, an excerpt or a read made before the step
-# names each one as a whole word, in any case; else the read is refused before any call.
+# A job tool sends a job's names only when the query, an excerpt or the text of a read made before
+# the step names each one as a whole word, in any case; else the read is refused before any call.
+# A read's target names nothing: the model wrote it.
 @pytest.mark.parametrize(("searched", "replies", "per_step", "calls", "stop"), [
     ("Did job job04711 post?", [_job_ask("job_status", job_id="JOB04711"), '{"done": true}'], 1,
      [("job_status", "JOB04711", 1)], "model_done"),
     ("Did the payroll job post?", [_job_ask("job_status", job_id="JOB04799")], 1, [], "invalid_arguments"),
     ("Did JOB047110 post?", [_job_ask("job_status", job_id="JOB04711")], 1, [], "invalid_arguments"),
+    ("Did XJOB04711 post?", [_job_ask("job_status", job_id="JOB04711")], 1, [], "invalid_arguments"),
+    ("Did the payroll job post?", [_job_ask("jes_spool_read", job_id="JOB04799", ddname="JESMSGLG")], 1, [],
+     "invalid_arguments"),
+    ("Did QBMPAY5 end?", [_job_ask("job_status", job_name="QBMPAY5", owner="QBMOPER")], 1, [], "invalid_arguments"),
+    ("Did the payroll job post?", [_ask("PAY.JOB04788"), _job_ask("job_status", job_id="JOB04788")], 1,
+     [("dataset_read", "PAY.JOB04788", 1)], "invalid_arguments"),
     ("Did QBMPAY5 of QBMOPER end?", [_job_ask("job_status", job_name="QBMPAY5", owner="QBMOPER"),
                                      _job_ask("jes_spool_read", job_id="JOB04711", ddname="JESMSGLG"),
                                      '{"done": true}'], 1,
      [("job_status", "QBMPAY5/QBMOPER", 1), ("jes_spool_read", "JOB04711(JESMSGLG)", 2)], "source_call_limit"),
-], ids=["named-in-query-any-case", "forged", "inside-a-longer-word", "named-by-a-status-to-the-zos-ceiling"])
+], ids=["named-in-query-any-case", "forged", "inside-a-longer-word", "at-the-end-of-a-longer-word",
+        "a-log-of-a-job-named-nowhere", "name-named-owner-not", "named-only-by-a-reads-target",
+        "named-by-a-status-to-the-zos-ceiling"])
 async def test_a_job_is_read_only_when_named_before_the_step_and_within_the_zos_ceiling(
     searched: str, replies: list[str], per_step: int, calls: list, stop: str,
 ):
-    reads = Reads({"QBMPAY5/QBMOPER": _status_obs("QBMPAY5/QBMOPER", "QBMPAY5 JOB04711 OUTPUT RC=0004")})
-    settings = _settings(tool_research_tools="job_status,jes_spool_read", tool_research_reads_per_step=per_step)
+    reads = Reads({"QBMPAY5/QBMOPER": _status_obs("QBMPAY5/QBMOPER", "QBMPAY5 JOB04711 OUTPUT RC=0004"),
+                   "PAY.JOB04788": _obs("PAY.JOB04788", outcome="denied", code="denied")})
+    settings = _settings(tool_research_tools="dataset_read,job_status,jes_spool_read",
+                         tool_research_reads_per_step=per_step)
     model = ScriptedModel(*replies)
-    ledger = await _run(model, reads, settings=settings, catalogue=_JOB_CATALOGUE, searched=(searched,))
+    ledger = await _run(model, reads, settings=settings, catalogue=("dataset_read", *_JOB_CATALOGUE),
+                        searched=(searched,))
     assert (reads.calls, ledger.stop_reason) == (calls, stop)
     tools = model.calls[0]["messages"][1].content  # type: ignore[index]
     assert all(answer_tools._TOOL_LINES[tool] in tools for tool in _JOB_CATALOGUE)

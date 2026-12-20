@@ -420,6 +420,26 @@ async def test_a_target_named_only_in_the_list_is_validated_like_one_the_model_i
         ledger = await _run(ScriptedModel(replies[1]), reads, earlier)
         wildcard.append((ledger.stop_reason, reads.calls))
     assert wildcard == [("invalid_arguments", [])] * 2
+    # A job id the model itself wrote into a Splunk parameter of an earlier turn, listed with
+    # the key on, names no job: a status or a log of that id is refused before any call.
+    smf = SplunkObservation("failed-steps job=JOB04711 days=7", 7, "complete", None, _AT, "", 0, 0, 0)
+    history = [ChatMessage(role="user", content="Did any step fail?"),
+               ChatMessage(role="assistant", content=f"{_ledger(smf)}\n\nNo step failed.")]
+    listed = _lines(*_listed(history, _settings(**_ON)))
+    assert len(listed) == 1 and "job=JOB04711" in listed[0]
+    jobs = ("job_status", "jes_spool_read")
+    for reply in ('{"tool": "job_status", "args": {"job_id": "JOB04711"}}',
+                  '{"tool": "jes_spool_read", "args": {"job_id": "JOB04711", "ddname": "JESMSGLG"}}'):
+        for earlier in ((), listed):
+            reads, model = Reads(), ScriptedModel(reply, '{"done": true}')
+            deps = AnswerCoreDeps(settings=_settings(tool_research_tools=",".join(jobs)), llm=model,
+                                  retrieve=None)  # type: ignore[arg-type]
+            ledger = await answer_tools.run_tool_research(
+                searched=("Did the payroll job post?",), hits=[_hit()], step0=None, catalogue=jobs,
+                read=reads, search=Searches(), deps=deps, earlier=earlier,  # type: ignore[arg-type]
+            )
+            assert (ledger.stop_reason, reads.calls) == ("invalid_arguments", []), (reply, earlier)
+            assert all(line in model.calls[0]["messages"][1].content for line in earlier)  # type: ignore[index]
 
 
 def test_a_list_entry_renders_only_its_names_outcome_and_time():
