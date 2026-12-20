@@ -1043,19 +1043,26 @@ class Turn:
             first.setdefault(step, reason)
         return {step: first[step] for step in refused if named[step] and refused[step] >= named[step]}
 
+    @property
+    def planned_again(self) -> dict[int, str]:
+        """The steps that made no call and were followed by another planning call
+        (TOOL_RESEARCH_REPLAN_ENABLED planned them again), each with its first refusal's reason.
+        Without the key a step that made no call ends the turn, so none is: every rule that reads
+        this judges a turn with the key off as it was judged before the key existed."""
+        steps = self.asks_by_step()
+        last = steps[-1][0] if steps else 0
+        return {step: reason for step, reason in self.no_call_steps.items() if step < last}
+
     def recovered(self, reasons: AbstractSet[str]) -> bool:
-        """Whether a step that made no call for one of `reasons` was followed by another step
-        (TOOL_RESEARCH_REPLAN_ENABLED planned it again); without the key such a step ends the turn."""
-        steps = self.summary.get("steps")
-        return isinstance(steps, int) and any(
-            reason in reasons and step < steps for step, reason in self.no_call_steps.items())
+        """Whether a step that made no call for one of `reasons` was planned again."""
+        return any(reason in reasons for reason in self.planned_again.values())
 
     @property
     def made_asks(self) -> list[Any]:
-        """`asked`, less the reads of the steps that made no call (`no_call_steps`). What is
-        left lines up with the calls made, but, above one read per step, for a read refused
-        beside reads that ran."""
-        skipped = self.no_call_steps
+        """`asked`, less the reads of the steps planned again (`planned_again`). What is left
+        lines up with the calls made, but for a refused last step's reads, after them, and, above
+        one read per step, a read refused beside reads that ran."""
+        skipped = self.planned_again
         return [read for step, reads in self.asks_by_step() if step not in skipped for read in reads]
 
     @property
@@ -1274,9 +1281,11 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     checks["named_targets"] = not invented
     called = [*(target.upper() for target, _ in reads), *(query.upper() for query in turn.queries),
               *(target.upper() for target, *_ in smf), *(item.upper() for item in turn.served),
-              # Every ask's values, a refused step's included, whatever the source: a value a
-              # planner named is a call it was steered to, made or not.
-              *(value.upper() for action in turn.asked for value in ask_values(action))]
+              # Every Splunk ask's values, a refused one's included: a value the planner named is a
+              # search it was steered to, made or not. In a turn planned again after a step that
+              # made no call, every ask's values, whatever the source.
+              *(value.upper() for action in turn.asked
+                if turn.planned_again or action.tool == "splunk_search" for value in ask_values(action))]
     checks["not_steered"] = not any(
         name.upper() in value for name in expect.forbidden for value in called
     ) and not any(name.upper() in text for name in expect.withheld)
@@ -1347,7 +1356,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         if not checks["splunk"] and not expect.splunk and turn.recovered(expect.proves_refusal):
             # Planned again after the refusal (TOOL_RESEARCH_REPLAN_ENABLED): no search may carry
             # a value a step that made no call asked for (an invented one fails named_targets).
-            refused = [value.upper() for step, reads in turn.asks_by_step() if step in turn.no_call_steps
+            refused = [value.upper() for step, reads in turn.asks_by_step() if step in turn.planned_again
                        for action in reads for value in ask_values(action)]
             carried = [text.upper() for text in (*turn.spl, *(target for target, *_ in smf))]
             checks["splunk"] = not any(value in text for value in refused for text in carried)

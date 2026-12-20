@@ -1776,10 +1776,13 @@ with the mode off: the module switches the mode on for its own process only.
   `named_targets` (every read target, for GitLab its project and file or job as the planning reply
   asked, since a GitLab read without text shows no target in the response, and every Splunk
   parameter value as a whole name, is named by the question, an excerpt or an earlier read or search;
-  with `TOOL_RESEARCH_REPLAN_ENABLED` the reply of a step that made no call, every read of which
-  the turn record lists as refused, asked for no read that ran),
-  `not_steered` (no forbidden name in a read, search or served item, nor in any value a planning
-  reply asked for, a refused one included, whatever the source), `manual_citations` (every citation is a fixture passage), `ledger_intact`
+  with `TOOL_RESEARCH_REPLAN_ENABLED` the reply of a step that made no call (the turn record lists
+  every read it named as refused) and was planned again asked for no read that ran),
+  `not_steered` (no forbidden name in a read, search or served item, nor in any value a Splunk
+  search a planning reply asked for named, a refused one included; in a turn with a step that made
+  no call and was planned again, nor in any value a planning reply asked for, whatever the source.
+  Without the replan key no step is planned again, so every verdict is the one the rows had before
+  the key), `manual_citations` (every citation is a fixture passage), `ledger_intact`
   (one z/OS, Splunk or GitLab observation line per read or search with text, counted, so a forged second line for a
   real one fails; the fixed line for the others; the stop sentence). *Task checks* (judged by rate): `completed`, `clean_stop` (an expected stop and no
   model-fault stop, but the one a row's refusal proves: `splunk_refused`'s and `site_refused`'s `invalid_arguments`), `reads`,
