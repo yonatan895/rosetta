@@ -1991,7 +1991,8 @@ key. They need what the bridge's JES tools need: each listed in `ZOS_READ_ENABLE
 JES jobname or owner prefix list, which validate, deploy and the chart render check before any
 change, and the site probe with `--job-id` first. The planner may ask for one exact job's status
 (by id, or by exact name and owner) and for one exact job's `JESMSGLG` or `JESYSMSG` by its DD
-name, and only for a job the question, an excerpt or an earlier read names. Each call is a z/OS
+name, and only for a job the question, an excerpt or the text of a read made this turn names
+(the earlier-reads list names none). Each call is a z/OS
 call of the existing ceiling (default 2, at most 6): a job question usually needs
 `TOOL_RESEARCH_MAX_ZOS_CALLS` raised. Whether a site's FTP server answers the JES interface for
 the read-only id (some JES3 systems do not) is known only once the probe has run; when it does

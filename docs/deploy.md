@@ -3552,7 +3552,8 @@ release value or script output changes, whatever the keys below hold.
   job, a long log cut to its first and last lines. What they never read: `JESJCL`, `SYSPRINT`,
   `SYSOUT` or any other spool file, a job off the prefix lists, a wildcard or prefix listing of
   jobs; nothing is submitted, held, released or purged. The agent sends a job only when the
-  question, an excerpt or an earlier read names it; the bridge's prefix lists decide the rest.
+  question, an excerpt or the text of a read this turn made names it (never the earlier-reads
+  list or a read's target); the bridge's prefix lists decide the rest.
   **Check first:** whether a site's FTP server answers `SITE FILETYPE=JES` for the read-only id
   (some JES3 systems, or an id without the JES interface, do not) is known only once the probe
   has run. Where it does not, the site

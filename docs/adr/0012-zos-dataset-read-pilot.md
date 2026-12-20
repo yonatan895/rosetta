@@ -172,9 +172,10 @@
      *Proposed 2026-12-20, pending the maintainer:* `jes_spool_read` may
      name `ddname` (`JESMSGLG` or `JESYSMSG`) instead of `spool_id`,
      exactly one of the two. The bridge then reads the lowest spool id its
-     `LIST` of the job gives that DD, the same `LIST` and checks first; a
-     job without that DD is `not_found`, and any other DD name is `denied`
-     with no command. The scope is unchanged: the same two DDs, no wildcard,
+     `LIST` of the job gives that DD among the ids `spool_id` may name (1
+     and up), the same `LIST` and checks first; a job without such a row of
+     that DD is `not_found`, and any other DD name is `denied` with no
+     command. The scope is unchanged: the same two DDs, no wildcard,
      no listing by prefix.
 3. **D3, one dedicated READ-only ID (named exception E3 to ADR-0011), role and
    caller guards, and pseudonymous audit attribution.** The bridge logs on with

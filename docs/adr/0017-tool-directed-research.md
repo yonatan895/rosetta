@@ -1811,8 +1811,10 @@ compared with one with it off before any default decision.
   - **Exact-target rule:** a job call is made only when each name it sends
     (the id, or the name and the owner) stands as a whole word, in any case,
     in what the step holds before its reads: the searched texts, the excerpts
-    the planning prompt shows and the text of the reads made so far, of any
-    source. Otherwise `invalid_arguments`, no call. The bridge's job name and
+    the planning prompt shows and the text of the reads this turn made so far,
+    of any source. A read's target and the earlier-reads lines (D1, as
+    proposed) count for nothing: the model wrote them. Otherwise
+    `invalid_arguments`, no call. The bridge's job name and
     owner prefix lists stay the authority (off them: `denied`, no `RETR`).
   - Each call is a z/OS call of D2's ceilings, with no new ceiling and no
     default changed: a status and a log are two calls, the default.
