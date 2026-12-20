@@ -351,6 +351,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "rrf_sparse_boost_syntax": 1.0,
     "rrf_sparse_boost_table": 1.0,
     "retrieve_max_chunks_per_page": 1,
+    "retrieve_prefetch_limit": 40,
     "retrieve_max_chunks_per_doc": 5,
     "answer_hit_limit": 16,
     "llm_reasoning_effort_simple": "medium",

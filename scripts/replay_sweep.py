@@ -40,8 +40,6 @@ from rosetta.eval.retrieval import (
     write_generated_report,
 )
 
-# Production non-rerank prefetch depth (query.PREFETCH_LIMIT); deeper captures must be trimmed.
-PREFETCH_LIMIT = 40
 MUST_NOT_WINDOW = 5
 
 
@@ -190,7 +188,7 @@ def _prefetch_depth(record: dict[str, Any], config: SweepConfig, settings) -> in
     rerank_active = bool(config.rerank) and meta.get("ce_scored") is True
     if config.prefetch_limit is not None:
         return config.prefetch_limit
-    return int(settings.rerank_candidates) if rerank_active else PREFETCH_LIMIT
+    return int(settings.rerank_candidates) if rerank_active else int(settings.retrieve_prefetch_limit)
 
 
 def replay_pool_ids(record: dict[str, Any], config: SweepConfig, settings) -> set[str]:
@@ -318,7 +316,7 @@ def attribute_config(
         "limit": config.limit,
         "max_per_doc": config.max_per_doc,
         "max_per_page": config.max_per_page,
-        "prefetch_limit": config.prefetch_limit or PREFETCH_LIMIT,
+        "prefetch_limit": config.prefetch_limit or int(settings.retrieve_prefetch_limit),
     }
     reason = unsupported_reason(records, config)
     if reason is not None:

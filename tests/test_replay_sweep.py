@@ -67,6 +67,10 @@ def test_replay_limits_truncate_and_refuse_beyond_the_recorded_pool():
     assert len(replay_record(record, replace(base, fuse_limit=2), _settings())) == 2
     hits = replay_record(record, replace(base, prefetch_limit=1), _settings())
     assert [h.chunk_id for h in hits] == ["c0"]
+    # Without a config depth, the replay trims to the production depth the Settings hold.
+    wide = _record([f"c{i}" for i in range(30)])
+    assert len(replay_record(wide, replace(base, fuse_limit=30, limit=30),
+                             _settings(retrieve_prefetch_limit=24))) == 24
 
     deep = replace(SweepConfig(label="deep"), prefetch_limit=100)
     with pytest.raises(ValueError, match="exceeds the recorded pool depth 50"):

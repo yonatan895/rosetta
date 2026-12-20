@@ -1982,3 +1982,23 @@ them with it. Run the tool-research qualification again after changing it; its r
 re-run `airgap:deploy`.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-20 Retrieval and rerank tuning values are site keys
+
+Sixteen new site tunables of the agent, each the operator key of the Setting of its own name
+and each defaulting to the value this release was evaluated with, so a deployment that sets
+none of them sends the same Qdrant and rerank requests and returns the same hits. Measured:
+`RETRIEVE_PREFETCH_LIMIT` (24..100, 40: the per-leg depth without the reranker, a new
+Setting; the constant stays the depth without settings), `RRF_K` (1..100, 60), the four
+`RRF_WEIGHT_*` and the two `RRF_SPARSE_BOOST_*` (1..10), `DENSE_HNSW_EF` (64..512, 128),
+`DENSE_QUANT_RESCORE` (true), `DENSE_QUANT_OVERSAMPLING` (1..4, 2),
+`RETRIEVE_MAX_CHUNKS_PER_PAGE` (1..10, 1), `RERANK_CANDIDATES` (10..100, 50) and
+`RERANK_FUSION_ALPHA` (0..1, 1). Operational: `RERANK_TIMEOUT_S` (1..30, 5) and
+`RERANK_BATCH_SIZE` (8..128, 32). They are there to be measured at a deployment, which then
+graduates each value to the default or retires the key (review from 2027-02-01); no gain is
+expected from any of them ([retrieval](retrieval.md#tuning-keys)). With research mode and
+rerank on, validate and deploy count the set `RERANK_TIMEOUT_S` in the start-up bound as the
+agent does. A search's trace names the values it ran with. To back a key out, remove its line
+and re-run `airgap:deploy`.
+
+Nothing is removed from the extension surface.

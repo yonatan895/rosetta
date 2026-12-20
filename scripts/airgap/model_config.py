@@ -1642,30 +1642,32 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
 
 # The agent's start-up rule for research mode (config.Settings._research_mode_bounds, ADR-0013
 # D4), restated for the same reason as the tool-research one: the stage budget plus the
-# timeouts of one search must be strictly below the request deadline. The stage budget is a
-# site tunable, read through `tunables.effective` as the agent pod will hold it. One search's
-# timeouts are the agent's embed and Qdrant timeouts, and its rerank timeout while rerank is
-# on. None of the three has an operator key for the agent pod and the chart renders none into
-# it (EMBED_TIMEOUT_S reaches the ingest Job only), so the pod holds the agent's defaults:
-# they are kept here by Setting name, and tests check each against the agent's Settings and
-# drive this rule and the agent's Settings, built from the rendered pod, with one table.
-RESEARCH_SEARCH_TIMEOUTS_S: dict[str, float] = {
-    "embed_timeout_s": 60.0, "qdrant_timeout_s": 30.0, "rerank_timeout_s": 5.0}
+# timeouts of one search must be strictly below the request deadline. The stage budget and the
+# rerank timeout are site tunables, read through `tunables.effective` as the agent pod will hold
+# them. One search's other timeouts are the agent's embed and Qdrant timeouts. Neither has an
+# operator key for the agent pod and the chart renders neither into it (EMBED_TIMEOUT_S reaches
+# the ingest Job only), so the pod holds the agent's defaults: they are kept here by Setting
+# name, and tests check each against the agent's Settings and drive this rule and the agent's
+# Settings, built from the rendered pod, with one table.
+RESEARCH_SEARCH_TIMEOUTS_S: dict[str, float] = {"embed_timeout_s": 60.0, "qdrant_timeout_s": 30.0}
+_RERANK_TIMEOUT_DEFAULT_S = float(tunables.BY_NAME["RERANK_TIMEOUT_S"].default)
 
 
-def research_search_overrun_s(rerank_enabled: bool) -> float:
+def research_search_overrun_s(rerank_enabled: bool, rerank_timeout_s: float = _RERANK_TIMEOUT_DEFAULT_S) -> float:
     """Seconds one search in flight may take past the stage budget (the agent's
     Settings.research_search_overrun_s): embed plus Qdrant, plus rerank while it is on."""
     overrun = RESEARCH_SEARCH_TIMEOUTS_S["embed_timeout_s"] + RESEARCH_SEARCH_TIMEOUTS_S["qdrant_timeout_s"]
     if rerank_enabled:
-        overrun += RESEARCH_SEARCH_TIMEOUTS_S["rerank_timeout_s"]
+        overrun += rerank_timeout_s
     return overrun
 
 
-def research_mode_starts(request_deadline_s: float, stage_budget_s: float, rerank_enabled: bool) -> bool:
+def research_mode_starts(request_deadline_s: float, stage_budget_s: float, rerank_enabled: bool,
+                         rerank_timeout_s: float = _RERANK_TIMEOUT_DEFAULT_S) -> bool:
     """Whether the agent starts with research mode on: the request deadline is set, and the
     stage budget plus one search's timeouts is strictly below it."""
-    return request_deadline_s > 0 and stage_budget_s + research_search_overrun_s(rerank_enabled) < request_deadline_s
+    return request_deadline_s > 0 and (
+        stage_budget_s + research_search_overrun_s(rerank_enabled, rerank_timeout_s) < request_deadline_s)
 
 
 def require_research_mode_starts(values: Mapping[str, str]) -> None:
@@ -1678,10 +1680,12 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
     # Each number as the agent pod will get it: the operator's key, else the chart default
     # (the deadline) or the agent's default (the stage budget); rerank as the mapper renders it.
     deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
-    stage = float(tunables.effective(values)["research_stage_budget_s"])
+    held = tunables.effective(values)
+    stage = float(held["research_stage_budget_s"])
+    rerank_timeout = float(held["rerank_timeout_s"])
     rerank = lenient_bool(values.get("RERANK_ENABLED", ""))
-    if not research_mode_starts(deadline, stage, rerank):
-        overrun = research_search_overrun_s(rerank)
+    if not research_mode_starts(deadline, stage, rerank, rerank_timeout):
+        overrun = research_search_overrun_s(rerank, rerank_timeout)
         # With ROUTE_TIMEOUT_S set, a sum that no whole-second deadline below the route can
         # clear names the route instead; unset keeps the text below byte for byte.
         lowest = math.floor(stage + overrun) + 1

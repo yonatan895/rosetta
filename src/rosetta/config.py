@@ -334,10 +334,15 @@ class Settings(BaseSettings):
     rrf_sparse_boost_syntax: float = Field(default=1.0, gt=0.0, le=10.0)
     rrf_sparse_boost_table: float = Field(default=1.0, gt=0.0, le=10.0)
     retrieve_max_chunks_per_page: int = Field(default=1, ge=1, le=10)
+    # Points each dense and BM25 request reads per retrieval path while the reranker does not run
+    # (with it, rerank_candidates); equals retrieve/query.py PREFETCH_LIMIT. At least 24, the
+    # non-rerank fuse's own floor, so two legs always offer the fuse that many.
+    retrieve_prefetch_limit: int = Field(default=40, ge=24, le=100)
     # Chunks kept per manual in every retrieval.
     retrieve_max_chunks_per_doc: int = Field(default=5, ge=1, le=10)
     # Hits per answer retrieval (/v1/search keeps its limit). The ceiling is what one retrieval
-    # can return: 80 without rerank (40 dense, 40 sparse), rerank_candidates (<= 100) with it.
+    # can return: 80 without rerank (40 dense, 40 sparse at the default retrieve_prefetch_limit),
+    # rerank_candidates (<= 100) with it.
     answer_hit_limit: int = Field(default=16, ge=1, le=100)
     # One lowest-effort call picks the answer's hits from a wider retrieval (docs/agent.md).
     answer_select_enabled: bool = True
