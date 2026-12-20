@@ -2006,7 +2006,7 @@ There is no key: the only way back to the copying build is the earlier release. 
 release never resumes a re-embed this release started without the copy: until the new
 generation is sealed, the publish state file carries `uncopied` and version 3, which an
 earlier release refuses (`unrecognized publish state`) with or without `INGEST_REINGEST`,
-before it reads or writes anything in Qdrant. Finish the re-embed with this release, or
+before it writes anything in Qdrant. Finish the re-embed with this release, or
 abandon it to go on with the earlier one: remove the state file, then delete the unfinished
 generation and its `__completions` companion in Qdrant with the writer credentials (the
 earlier release never writes into that leftover: its forced run refuses it, or builds its own

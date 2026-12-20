@@ -2008,8 +2008,8 @@ thread pool.
 - <a id="publish-state-version"></a>**Publish state version:** the publish state file is
   written as version 2, and as version 3 exactly while it holds a field that an earlier
   release must not ignore. A release from before such a field reads versions 1 and 2 only and
-  refuses a version 3 record (`unrecognized publish state`) before it reads or writes
-  anything else, for a resume, a `--reingest` and a publish alike. Each such field has its
+  refuses a version 3 record (`unrecognized publish state`) before any write and before it
+  looks at the staging, for a resume, a `--reingest` and a publish alike. Each such field has its
   own name and leaves the record when its hazard is over, so the record is version 2 again.
   A version 3 record without such a field, or a version 1 or 2 record with one, is refused.
   The field: `uncopied` (`true`), a staging created without a copy of the serving
@@ -2207,8 +2207,9 @@ thread pool.
     of a staging created without the copy carries `uncopied` and
     [version 3](#publish-state-version), from before the staging exists and through every
     rewrite. On that file the earlier release's ingest stops with `unrecognized publish
-    state`, with or without `--reingest`, before it reads or writes anything in Qdrant,
-    wherever the rebuild stopped or was refused; its generations listing shows the file as
+    state`, with or without `--reingest`, before it writes anything or reads the staging (it
+    has read the alias and whether the live collection exists), wherever the rebuild stopped
+    or was refused; its generations listing shows the file as
     `unreadable`. Finish the build with this release, or abandon it to go on with the
     earlier one: remove the state file, then delete the staging and its `__completions`
     companion in Qdrant with the writer credentials. The earlier release never writes into
