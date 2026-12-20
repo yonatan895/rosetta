@@ -2008,3 +2008,37 @@ would resume its staging as a copy of the serving generation and could publish w
 served document that the corpus lacks.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-21 A publish writes its new generation with the Qdrant optimizers off
+
+`INGEST_DEFER_OPTIMIZERS`, a new operational site tunable of the ingest Job, **on by default**
+(a rollout key, reviewed from 2027-02-01). While a Qdrant collection's optimizers run, a peer's
+heap grows with every point written into one shard and is given back only when the writes
+stop; a publish that copies the serving generation into a new one, or builds one from the
+corpus, writes every point in one go. A run now turns the optimizers of the new generation's
+data collection off before its first point write into it, turns them back on when its writes
+are over and waits, in a new `index_build` stage before `gates`, until every peer it reads
+reports the collection green (at most two hours). Nothing is certified, sealed, held or
+switched before that. The serving generation and the control collections are never changed,
+and the published content, configuration, seal and receipt are the same as with the key off
+([what was measured](deploy.md#publish-memory)).
+
+What an operator sees: one more stage line (`index_build`), one `action: optimizers` log
+line when the optimizers go off, one `action: index_build` line a minute while the run waits
+and one at the end of the wait, and the new data collection `yellow` in Qdrant while the run
+writes and until the wait ends. A run stopped in between needs nothing by hand: run
+the ingest again with the publish state file in place; the rerun turns the optimizers back on
+whatever the key says by then. A run that ends with
+`the new generation's indexes were not built in time; nothing was deleted and the alias did
+not move: run the ingest again` changed nothing that serves; the rerun waits again and embeds
+nothing again. While a build's optimizers are off its publish state file is version 3
+([ingest](ingest.md#publish-state-version)): a release from before this key refuses it
+(`unrecognized publish state`) instead of sealing a generation that never indexes, so finish
+a stopped build with this release before going back to one ([ingest](ingest.md#deferred-optimizers),
+[deploy](deploy.md#deferred-optimizers)).
+
+To back it out, set `INGEST_DEFER_OPTIMIZERS=false` and re-run `airgap:deploy`: every Qdrant
+request of a publish is then the one the release before sent. Setting or unsetting the key
+never starts a build.
+
+Nothing is removed from the extension surface.
