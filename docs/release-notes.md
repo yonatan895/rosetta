@@ -2008,8 +2008,9 @@ generation is sealed, the publish state file carries `uncopied` and version 3, w
 earlier release refuses (`unrecognized publish state`) with or without `INGEST_REINGEST`,
 before it reads or writes anything in Qdrant. Finish the re-embed with this release, or
 abandon it to go on with the earlier one: remove the state file, then delete the unfinished
-generation and its `__completions` companion in Qdrant with the writer credentials (until
-then the earlier release's forced run refuses the leftover). Every other build writes the
+generation and its `__completions` companion in Qdrant with the writer credentials (the
+earlier release never writes into that leftover: its forced run refuses it, or builds its own
+generation by copy beside it). Every other build writes the
 state file as before (version 2), so going back after an ordinary publish is unchanged
 ([publish state version](ingest.md#publish-state-version)).
 

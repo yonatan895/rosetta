@@ -2211,9 +2211,11 @@ thread pool.
     wherever the rebuild stopped or was refused; its generations listing shows the file as
     `unreadable`. Finish the build with this release, or abandon it to go on with the
     earlier one: remove the state file, then delete the staging and its `__completions`
-    companion in Qdrant with the writer credentials. While that staging exists the earlier
-    release's `--reingest` refuses it (`exists from an unrecorded unfinished build`); once
-    it is gone that release builds its own staging, by copy. A sealed candidate is complete
+    companion in Qdrant with the writer credentials. The earlier release never writes into
+    an abandoned staging: its `--reingest` refuses one stopped before its migration commit
+    (`exists from an unrecorded unfinished build`) and builds its own generation by copy,
+    under the next free name, beside one stopped after it; once the staging is gone it
+    builds its own by copy under that name. A sealed candidate is complete
     and no release rewrites it: at the seal the field leaves the record, and an earlier
     release with the same inputs holds or switches the candidate like one of its own (a run
     that died between the seal and that rewrite leaves the file guarded until this release
