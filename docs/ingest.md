@@ -2190,7 +2190,9 @@ thread pool.
     repeated and proven first); its copied points are deleted or rewritten document by
     document, and the commit check above also refuses a part copy that lacks an unwalked
     document's points. Do not resume a stopped rebuild of this release with a release from
-    before this rule: finish or abandon it first.
+    before this rule: finish or abandon it first. That release takes the staging for a copy
+    of live, never reads live for a missing point, and publishes without a served document
+    the corpus lacks.
   - **The copy keys** (`INGEST_COPY_STREAMS`, `INGEST_COPY_PASSTHROUGH`,
     `INGEST_COPY_SERVER_SIDE`) act on a copy of live's points. On such a build there is
     none: the server-side copy sends no recover call and leaves no mark, copy streams start
@@ -2741,7 +2743,8 @@ monotonic wall seconds rounded to the millisecond.
 - **Other parts:** `plan` has `identity_seconds` (the identity gate again) and
   `verify_seconds` when it verifies skips and carries in one payload pass; `copy` has `mode`, `points` and `control_points` (points copied into
   the data and the control collection; no `points` when no data point was copied, as in
-  `uncopied`), `readback_seconds` (the id-set check) and the
+  `uncopied`, whose one read of live's point payloads is in the stage's `seconds` and
+  in none of the request counters below), `readback_seconds` (the id-set check) and the
   summed seconds and count of its requests, both collections together: `read_seconds`
   and `read_requests` (reads of live: scrolls and, in a fanned-out copy, each page's
   retrieve), `write_seconds` and `write_requests` (upserts to staging). Summed call

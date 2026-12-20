@@ -2003,6 +2003,8 @@ rerun of a stopped re-embed is refused with `representation drift on extraction_
 [upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)).
 
 There is no key: the only way back to the copying build is the earlier release. Finish or
-abandon a stopped re-embed of this release before going back to one.
+abandon a stopped re-embed of this release before going back to one: the earlier release
+would resume its staging as a copy of the serving generation and could publish without a
+served document that the corpus lacks.
 
 Nothing is removed from the extension surface.
