@@ -2051,8 +2051,8 @@ not, the probe's
 `spool_id`; a call by `spool_id` is unchanged. The z/OS refusal messages of tool research in
 validate, deploy, the chart and the agent's start-up now name all four z/OS tools, and the
 catalogue refusal lists the two new names. With neither tool listed every request is unchanged.
-The tool lines the planner is shown for them, and the ADR-0017 and ADR-0012 amendments, are
-proposed and the maintainer's to approve. To back them out, remove them from
-`TOOL_RESEARCH_TOOLS` and re-run `airgap:deploy`.
+The planner is shown one line per listed tool; ADR-0017 and ADR-0012 record the catalogue
+and the read by DD name. To back them out, remove them from `TOOL_RESEARCH_TOOLS` and re-run
+`airgap:deploy`.
 
 Nothing is removed from the extension surface.
