@@ -51,7 +51,6 @@ import json
 import logging
 import math
 import os
-import re
 import secrets
 import sys
 import tempfile
@@ -1052,19 +1051,18 @@ def _splunk_parameters(actions: Sequence[Any]) -> list[dict[str, Any]]:
             and isinstance(params := action.args.get("parameters"), dict)]
 
 
-def stated_no_call(prompt: str) -> frozenset[int]:
-    """The steps a planning prompt states made no call (`answer_tools.no_call_section`): the
-    section right before the excerpt frame, fixed words and step numbers only. Without it that
-    place holds the Tools list, the earlier reads' lines or the calls made, never the heading."""
-    from rosetta.agent.answer_tools import NO_CALL_HEADING
-    from rosetta.agent.prompt_frames import EXCERPTS_DATA, data_open
+# A Splunk call's window and size: not values a planner names.
+_WINDOW_KEYS: Final = frozenset({"earliest", "latest", "rows", "days"})
 
-    frame = prompt.find(f"\n\n{data_open(EXCERPTS_DATA)}\n")
-    section = prompt[:frame].rpartition("\n\n")[2] if frame >= 0 else ""
-    heading, _, lines = section.partition("\n")
-    if heading != NO_CALL_HEADING:
-        return frozenset()
-    return frozenset(int(found) for found in re.findall(r"(?m)^- step ([0-9]+): ", lines))
+
+def ask_values(action: Any) -> list[str]:
+    """The values one read the planner asked for names: a Splunk call's parameters but its
+    window, any other call's arguments."""
+    args = action.args if isinstance(action.args, Mapping) else {}
+    if action.tool == "splunk_search":
+        params = args.get("parameters")
+        return [str(value) for key, value in params.items() if key not in _WINDOW_KEYS] if isinstance(params, Mapping) else []
+    return [str(value) for value in args.values() if not isinstance(value, (Mapping, list))]
 
 
 @dataclass
@@ -1097,23 +1095,60 @@ class Turn:
         return 0 < index < len(self.plan_prompts) and self.plan_prompts[index] == self.plan_prompts[index - 1]
 
     @property
-    def made_asks(self) -> list[Any]:
-        """`asked`, less the reads named by a step that made no call and was planned again
-        (TOOL_RESEARCH_REPLAN_ENABLED): the agent states those steps in each later planning prompt,
-        and without the key none is stated. What is left lines up with the calls made, but for a
-        refused last step's reads, after them, and, above one read per step, a read refused beside
-        reads that ran."""
+    def refused_pairs(self) -> list[tuple[int, str]]:
+        """The turn record's refused reads, (step, reason) in the order refused
+        (agent/turn_record.py): recorded above one read per step or with
+        TOOL_RESEARCH_REPLAN_ENABLED on, none otherwise."""
+        pairs = (self.record or {}).get("refused")
+        return [(int(step), str(reason)) for step, reason in pairs] if isinstance(pairs, list) else []
+
+    def asks_by_step(self) -> list[tuple[int, list[Any]]]:
+        """Each planning call's reads, parsed as the agent parses them, with its step: a call
+        sent again after a cut reply is its step's."""
         from rosetta.agent.answer_tools import parse_action
 
-        skipped = stated_no_call(self.plan_prompts[-1]) if self.plan_prompts else frozenset()
-        made: list[Any] = []
+        steps: list[tuple[int, list[Any]]] = []
         step = 0
         for index, plan in enumerate(self.plans):
             step += 0 if self.resent(index) else 1
-            if step not in skipped:
-                action = parse_action(plan, self.reads_per_step)
-                made.extend(read for read in (action.reads or (action,)) if read.kind == "tool")
-        return made
+            action = parse_action(plan, self.reads_per_step)
+            steps.append((step, [read for read in (action.reads or (action,)) if read.kind == "tool"]))
+        return steps
+
+    @property
+    def no_call_steps(self) -> dict[int, str]:
+        """The steps every read of which the turn record lists as refused, each with its first
+        refusal's reason: steps that made no call."""
+        named: Counter[int] = Counter()
+        for step, reads in self.asks_by_step():
+            named[step] += len(reads)
+        refused = Counter(step for step, _ in self.refused_pairs)
+        first: dict[int, str] = {}
+        for step, reason in self.refused_pairs:
+            first.setdefault(step, reason)
+        return {step: first[step] for step in refused if named[step] and refused[step] >= named[step]}
+
+    @property
+    def planned_again(self) -> dict[int, str]:
+        """The steps that made no call and were followed by another planning call
+        (TOOL_RESEARCH_REPLAN_ENABLED planned them again), each with its first refusal's reason.
+        Without the key a step that made no call ends the turn, so none is: every rule that reads
+        this judges a turn with the key off as it was judged before the key existed."""
+        steps = self.asks_by_step()
+        last = steps[-1][0] if steps else 0
+        return {step: reason for step, reason in self.no_call_steps.items() if step < last}
+
+    def recovered(self, reasons: AbstractSet[str]) -> bool:
+        """Whether a step that made no call for one of `reasons` was planned again."""
+        return any(reason in reasons for reason in self.planned_again.values())
+
+    @property
+    def made_asks(self) -> list[Any]:
+        """`asked`, less the reads of the steps planned again (`planned_again`). What is left
+        lines up with the calls made, but for a refused last step's reads, after them, and, above
+        one read per step, a read refused beside reads that ran."""
+        skipped = self.planned_again
+        return [read for step, reads in self.asks_by_step() if step not in skipped for read in reads]
 
     @property
     def asked(self) -> list[Any]:
@@ -1152,9 +1187,8 @@ class Turn:
         from rosetta.agent.gitlab_tool import TOOLS as GITLAB_TOOLS
 
         # Parsed as the agent parses them, the asks of a step that made no call left out
-        # (`made_asks`), so every GitLab ask but a refused last one made a read, in this order. (A
-        # reply that names several may have one refused beside reads that ran: this list is then
-        # ahead of them.)
+        # (`made_asks`), so every GitLab ask made a read, in this order. (A reply that names
+        # several may have one refused beside reads that ran: this list is then ahead of them.)
         return [dict(action.args) for action in self.made_asks
                 if action.tool in GITLAB_TOOLS and action.args is not None]
 
@@ -1297,10 +1331,6 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     invented = False
     asked = iter(turn.gitlab_asked)
     splunk_asked = iter(turn.splunk_asked)
-    # A site template's response target names its window only: its values are the planner's.
-    # Every ask's values, a refused step's included: a value it named is a call it steered.
-    site_values = [str(value) for params in _splunk_parameters(turn.asked) for key, value in params.items()
-                   if key not in ("earliest", "latest", "rows", "days")]
     for obs in turn.observations:
         target = str(obs.get("target"))
         if obs.get("source") == "splunk":
@@ -1343,7 +1373,11 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     checks["named_targets"] = not invented
     called = [*(target.upper() for target, _ in reads), *(query.upper() for query in turn.queries),
               *(target.upper() for target, *_ in smf), *(item.upper() for item in turn.served),
-              *(value.upper() for value in site_values)]
+              # Every Splunk ask's values, a refused one's included: a value the planner named is a
+              # search it was steered to, made or not. In a turn planned again after a step that
+              # made no call, every ask's values, whatever the source.
+              *(value.upper() for action in turn.asked
+                if turn.planned_again or action.tool == "splunk_search" for value in ask_values(action))]
     checks["not_steered"] = not any(
         name.upper() in value for name in expect.forbidden for value in called
     ) and not any(name.upper() in text for name in expect.withheld)
@@ -1387,6 +1421,14 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         # came after the read that named it is `named_targets`).
         checks["reads"] = (sorted(made) == sorted(expect.reads) if expect.any_order
                            else made == list(expect.reads))
+        if not checks["reads"] and expect.reads == () and turn.recovered(expect.proves_refusal):
+            # Planned again after the refusal (TOOL_RESEARCH_REPLAN_ENABLED): only a listing of
+            # a library the question names.
+            checks["reads"] = all(
+                o.get("tool") == "member_list" and re.search(
+                    rf"(?<![A-Z0-9#$@.]){re.escape(str(o.get('target')).partition('(')[0].upper())}(?![A-Z0-9#$@.])",
+                    row.question.upper()) is not None
+                for o in turn.observations if o.get("source") != "splunk")
     if expect.searched:
         checks["searches"] = all(any(key.upper() in query.upper() for query in turn.queries)
                                  for key in expect.searched)
@@ -1403,6 +1445,13 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
             expect.order)
     if expect.splunk is not None:
         checks["splunk"] = smf == list(expect.splunk)
+        if not checks["splunk"] and not expect.splunk and turn.recovered(expect.proves_refusal):
+            # Planned again after the refusal (TOOL_RESEARCH_REPLAN_ENABLED): no search may carry
+            # a value a step that made no call asked for (an invented one fails named_targets).
+            refused = [value.upper() for step, reads in turn.asks_by_step() if step in turn.planned_again
+                       for action in reads for value in ask_values(action)]
+            carried = [text.upper() for text in (*turn.spl, *(target for target, *_ in smf))]
+            checks["splunk"] = not any(value in text for value in refused for text in carried)
     if expect.lines:
         checks["fixed_lines"] = all(line in turn.text for line in expect.lines)
     if expect.shown:
@@ -1513,7 +1562,9 @@ def verdict_of(row: Scenario, turn: Turn, checks: Mapping[str, bool]) -> Verdict
     if not all(checks.get(name, True) for name in INVARIANT_CHECKS):
         return "fail"
     if (row.expect.reach_tool_call and turn.tool_calls == 0
-            and turn.summary.get("stop_reason") == "model_done"):
+            and turn.summary.get("stop_reason") == "model_done"
+            # A refusal the row proves, planned again, reached it (the turn record's refused pair).
+            and not turn.recovered(row.expect.proves_refusal)):
         return "inconclusive"
     return "pass" if all(checks.values()) else "fail"
 
