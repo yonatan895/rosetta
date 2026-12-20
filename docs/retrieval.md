@@ -968,6 +968,14 @@ request omits is omitted), `rag.rrf_k`, `rag.rrf_weights` and
 `rag.rrf_type_boosts` on `retrieve.rrf`, and `rag.rerank_alpha`,
 `rag.rerank_batch_size` and `rag.rerank_timeout_s` on `retrieve.rerank`.
 
+Offline measurement ([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local)):
+the capture and the replay read these keys from the Settings of the shell
+they run in, not from the pod. The three `DENSE_*` keys act inside Qdrant,
+so each value needs its own capture; one capture recorded deep enough lets
+the replay sweep the others (the timeout and batch size have no ranking
+effect). The replay refuses a prefetch or candidate depth deeper than the
+pools recorded, rather than replaying a shallower pool.
+
 Deep reranking stays at most 100 candidates. Pool capture records
 cross-encoder scores to 100 per leg and replay cannot rerank deeper
 ([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local)), so a deeper

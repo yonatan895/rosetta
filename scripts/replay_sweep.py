@@ -75,6 +75,11 @@ class HeadingJoinError(ValueError):
     """Captured chunk ids do not resolve to the same chunks locally."""
 
 
+class DepthShortfall(ValueError):
+    """A replay asks for a deeper pool, or deeper cross-encoder scores, than a record holds:
+    trimming to what was recorded would score a shallower pool under the deeper setting's name."""
+
+
 def _ranking_settings(settings, config: SweepConfig):
     update = {
         key: value
@@ -99,7 +104,9 @@ def _recorded_depth(record: dict[str, Any]) -> int:
 
 
 def unsupported_reason(records: list[dict], config: SweepConfig) -> str | None:
-    """Why a config cannot replay these pools (None when it can)."""
+    """Why a row with its own prefetch depth cannot replay these pools (None when it can): the row is
+    reported skipped. A row at the Settings' depth that the pools lack refuses the run instead
+    (``depth_shortfall``), since every such row shares that depth."""
     if config.prefetch_limit is None:
         return None
     for record in records:
@@ -108,6 +115,11 @@ def unsupported_reason(records: list[dict], config: SweepConfig) -> str | None:
         depth = _recorded_depth(record)
         if depth < config.prefetch_limit:
             return f"pool depth {depth} < prefetch {config.prefetch_limit}"
+        meta = record.get("_meta") or {}
+        ce_depth = meta.get("ce_depth")
+        if config.rerank and meta.get("ce_scored") is True and type(ce_depth) is int \
+                and ce_depth < config.prefetch_limit:
+            return f"cross-encoder depth {ce_depth} < prefetch {config.prefetch_limit}"
     return None
 
 
@@ -131,10 +143,13 @@ def replay_record(
     prefetch = _prefetch_depth(record, config, settings)
     depth = _recorded_depth(record)
     if config.prefetch_limit is not None and depth < config.prefetch_limit:
-        raise ValueError(
+        raise DepthShortfall(
             f"record {record.get('query')!r}: prefetch {config.prefetch_limit} exceeds the "
             f"recorded pool depth {depth}"
         )
+    shortfall = depth_shortfall(record, config, settings)
+    if shortfall is not None:
+        raise DepthShortfall(shortfall)
     fuse_limit = config.fuse_limit
     if fuse_limit is None:
         fuse_limit = int(settings.rerank_candidates) if rerank_active else max(config.limit * 3, 24)
@@ -189,6 +204,29 @@ def _prefetch_depth(record: dict[str, Any], config: SweepConfig, settings) -> in
     if config.prefetch_limit is not None:
         return config.prefetch_limit
     return int(settings.rerank_candidates) if rerank_active else int(settings.retrieve_prefetch_limit)
+
+
+def depth_shortfall(record: dict[str, Any], config: SweepConfig, settings) -> str | None:
+    """The fixed refusal when the depth a replay reads (the row's own, else RERANK_CANDIDATES or
+    RETRIEVE_PREFETCH_LIMIT as the replay's Settings hold it) is deeper than the record's pool or,
+    for a reranked row, than its cross-encoder scores; None when the record holds it. Names the
+    key or row, the value and the recorded depth, never query text."""
+    meta = record.get("_meta") or {}
+    rerank_active = bool(config.rerank) and meta.get("ce_scored") is True
+    need = _prefetch_depth(record, config, settings)
+    if config.prefetch_limit is not None:
+        asked = f"config {config.label} (prefetch {need})"
+    else:
+        asked = f"{'RERANK_CANDIDATES' if rerank_active else 'RETRIEVE_PREFETCH_LIMIT'}={need}"
+    depth = _recorded_depth(record)
+    if depth < need:
+        return (f"{asked} needs pools recorded at least {need} deep per leg; a pool records {depth}: "
+                f"capture again with DEPTH={need} or more")
+    ce_depth = meta.get("ce_depth")
+    if rerank_active and type(ce_depth) is int and ce_depth < need:
+        return (f"{asked} needs cross-encoder scores {need} deep per leg; a pool records them "
+                f"{ce_depth} deep (at most 100)")
+    return None
 
 
 def replay_pool_ids(record: dict[str, Any], config: SweepConfig, settings) -> set[str]:
@@ -458,6 +496,12 @@ def warn_if_no_ce_scored(grid: str, records: list[dict]) -> bool:
     return True
 
 
+def _shortfall_text(exc: DepthShortfall) -> str:
+    """The refusal without the record's query text."""
+    text = str(exc)
+    return text.split(": ", 1)[1] if text.startswith("record ") else text
+
+
 def _write_json(path: Path, payload: Any, generated: bool) -> bool:
     """Write the per-query JSON; sets with generated rows go through the private writer."""
     text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
@@ -541,10 +585,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     if args.attribute:
-        attr_results = [
-            attribute_config(records, entries_by_query, cfg, settings, headings)
-            for cfg in attribution_configs(settings)
-        ]
+        try:
+            attr_results = [
+                attribute_config(records, entries_by_query, cfg, settings, headings)
+                for cfg in attribution_configs(settings)
+            ]
+        except DepthShortfall as exc:
+            print(f"FAIL: {_shortfall_text(exc)}", file=sys.stderr)
+            return 2
         print("attribution: (hit / a: sibling in hits / b: in pool below cut / c: absent / unclassifiable)")
         print(
             f"{'cut':<8} {'n':>4} {'hit':>4} {'a':>4} {'b':>4} {'c':>4} {'uncls':>5} "
@@ -564,11 +612,16 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 1 if sum(result.get("failures", 0) for result in attr_results) else 0
 
-    results = [
-        run_config(records, entries_by_query, cfg, settings, headings)
-        for cfg in {"rrf": rrf_grid_configs, "rerank": rerank_grid_configs}.get(
-            args.grid, candidate_configs)(settings)
-    ]
+    try:
+        results = [
+            run_config(records, entries_by_query, cfg, settings, headings)
+            for cfg in {"rrf": rrf_grid_configs, "rerank": rerank_grid_configs}.get(
+                args.grid, candidate_configs)(settings)
+        ]
+    except DepthShortfall as exc:
+        # Refused before anything is printed or written: no row of the run is scored short.
+        print(f"FAIL: {_shortfall_text(exc)}", file=sys.stderr)
+        return 2
     print(f"scoring: {'section-level (headings joined)' if headings is not None else 'doc-level'}")
     header = (
         f"{'config':<12} {'n':>4} {'r@1':>6} {'r@5':>6} {'mrr':>6} {'viol':>4} {'fail':>4}"

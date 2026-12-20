@@ -2514,15 +2514,23 @@ VENUE=rc sh scripts/tools/run-task.sh eval:capture-pool          # records into 
 **Exit status.** `replay_sweep.py` exits 1 when any pool row records a capture
 error (the rows that already made `capture_pool.py` exit 1, shown in the table's
 `fail` column); the table and `--json` are still written. It exits 2 when it
-refuses (frozen holdout outside RC, failed heading join) and 0 otherwise.
-Unmatched queries and skipped configs do not change the exit status.
+refuses (frozen holdout outside RC, failed heading join, a Settings depth the
+pools lack) and 0 otherwise. Unmatched queries and skipped configs do not
+change the exit status.
 
 **Depth.** `DEPTH` (`--depth`, at most 200) records each leg deeper than
 production; the default records exactly the production prefetch, and a
 capture is never shallower. Cross-encoder scores stop at 100 per leg (the
 `rerank_candidates` ceiling, the deepest pool replay can rerank). Records
 carry `_meta.depth`/`_meta.ce_depth`; replay refuses a config deeper than
-the recorded depth, and the sweep reports such configs as skipped. A pool
+the recorded depth, and the sweep reports such configs as skipped (also a
+rerank config deeper than `_meta.ce_depth`). The rows without a depth of their
+own read it from the Settings of the shell the sweep runs in
+(`RETRIEVE_PREFETCH_LIMIT`, or `RERANK_CANDIDATES` for a reranked row): when a
+pool records less than that, or fewer cross-encoder scores for a reranked row,
+the sweep refuses the whole run with exit 2, a fixed message naming the key,
+the value and the recorded depth, and writes no table or `--json`, rather than
+replaying a shallower pool under the deeper value's name. A pool
 without `_meta.depth` predates depth recording and refuses outright: recapture it. `rerank100` in the grid needs
 `DEPTH>=100`.
 
