@@ -146,6 +146,7 @@ from rosetta.ingest.publish import (
     PUBLISH_STATE_VERSION,
     RETIRE_CATALOG_REQUIRES_RETIRE_DOC,
     CatalogRetirementRefused,
+    RebuildCopy,
     apply_approved_removals,
     catalog_retirement_approvals,
     clear_forced_record,
@@ -2460,6 +2461,7 @@ def _run_impl(
                     ),
                     retire_plan=staging.retire_plan if staging is not None else None,
                     include_catalog_fields=verified_out is not None and not has_pending_removals,
+                    ancestor=staging.live if staging is not None else None,
                 )
             if verified_out is not None and not has_pending_removals:
                 verified_out["snapshot"] = snap
@@ -2645,6 +2647,7 @@ def _commit_migration_representation(
     pending_removals: frozenset[str] = frozenset(),
     retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
     include_catalog_fields: bool = False,
+    ancestor: str | None = None,
 ) -> VerificationSnapshot:
     """Success-path commit of a pending migration contract (issue #391 F2):
     prove no marker under another contract remains AND the actual searchable
@@ -2668,6 +2671,8 @@ def _commit_migration_representation(
         retire_plan=retire_plan,
         require_stored_points=True,
         snapshot=snap,
+        ancestor=ancestor,
+        rules_v=rules_v,
     )
     if count:
         raise RuntimeError(
@@ -3350,6 +3355,11 @@ def _build_and_cut_over(
     record(reuse_state)
     if resumed:
         log.info(json.dumps({"action": "publish_resume", "alias": alias, "staging": staging}))
+    # A forced build over a live generation of another fingerprint: whether live's points are
+    # copied is decided once, when this run creates the staging (docs/ingest.md#rebuild-copy).
+    rebuild = None
+    if forced and not sealed and live is not None and (res.live_binding is None or res.live_binding.gen_fp != gen_fp):
+        rebuild = RebuildCopy(client, staging_settings, live, rules_v)
     with stage_timing.stage("copy", collection=staging) as copy_stage:
         server_cloned = server_copied = False
         if copy_marked:
@@ -3359,12 +3369,13 @@ def _build_and_cut_over(
                 raise RuntimeError("candidate build state changed during preparation; refusing mutation")
             server_copied = server_copy.resume(client, settings, staging_settings, live, mark=mark_server_copy)
         elif settings.ingest_copy_server_side and not sealed and live is not None:
-            server_cloned = server_copy.clone(client, settings, staging_settings, live, mark=mark_server_copy)
+            server_cloned = server_copy.clone(client, settings, staging_settings, live, mark=mark_server_copy,
+                                              needed=rebuild.needed if rebuild is not None else None)
         if settings.ingest_finish_interrupted_copy and resumed and not forced and not server_copied:
             # Only an unforced build's own recorded copy is finished in place: a forced build never
             # carries, and its staging may hold re-embedded points under live's ids.
             finish_interrupted_copy(client, settings, staging_settings, live)
-        mode = ensure_staging(client, settings, staging_settings, live)
+        mode = ensure_staging(client, settings, staging_settings, live, rebuild=rebuild)
         if server_cloned:
             mode = "cloned"  # this run created staging and copied live into it; the call above added the controls
         copy_stage.count(mode=mode)

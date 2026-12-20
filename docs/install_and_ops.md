@@ -2512,6 +2512,23 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   log; the pipeline prints `HELD before the switch` and deploys nothing). The
   alias, A's generation and A's answers are untouched, for as long as you like;
   rerunning it embeds nothing.
+- **What the build copies.** The build does not copy A's points into B's generation
+  first: every one of them would be replaced. It reads A's point payloads once (no text, no
+  vector), logs `action: rebuild_copy` with `result: skipped`, and its `copy` stage line
+  says `mode: uncopied`. Each point of B's generation is written once. Qdrant holds A's
+  generation whole and B's as it grows: one generation's points at the start of the build,
+  two at its end and until A is disposed of, never A's points twice. Before the build,
+  dispose of what `generations.sh list` shows as disposable (builds older than A, their
+  snapshots, leftovers of abandoned builds as described below); A itself stays, it serves
+  and the build reads it. `result: copied` with a `reason` means A's generation holds
+  points the build cannot account for without a copy (no rules version, no revision, or
+  no completion marker): the build then copies A first, as earlier releases did, and
+  refuses or proceeds as they did. A document A serves that is missing from the corpus
+  and not retired still stops the build before the switch
+  (`representation migration incomplete: N completion marker(s) remain under another
+  contract`). How long the build takes at site scale is unmeasured. There is no key: the
+  earlier release is the only way back to the copying build
+  ([ingest](ingest.md#rebuild-copy)).
 - **Fewer embeddings (optional, off by default).** With `INGEST_DENSE_REUSE=reuse` in
   airgap.env for the build, a chunk whose dense input string is unchanged keeps A's stored
   dense vector and only the rest are embedded; sparse vectors are always recomputed. The

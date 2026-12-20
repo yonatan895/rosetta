@@ -840,14 +840,104 @@ def resolve_publish_staging(
     return base, False
 
 
+class RebuildCopy:
+    """For a forced build over a live generation of another fingerprint: whether live's points
+    must be copied into the staging this run creates, decided once (docs/ingest.md#rebuild-copy).
+    They need not be when live's committed contract names other extraction rules and one read
+    of live shows that the build accounts for every point without holding it: each names a
+    rules version, a document and a revision, and each stored (document, revision) pair has a
+    completion marker bound to live under those other rules. Such a build deletes or rewrites
+    every copied point of a document it walks or retires, and refuses at its migration commit
+    for any other through the marker, which is copied either way
+    (completion.stale_completion_markers reads live for it). A live generation that fails the
+    read is copied as before, so the refusals that read the copied points stay as they are."""
+
+    _FIELDS = ("doc_id", "source_rev", "rules_v")
+
+    def __init__(self, client: QdrantPoints, staging_settings: Settings, live: str, rules_v: str) -> None:
+        self._client, self._settings, self._live, self._rules_v = client, staging_settings, live, rules_v
+        self._record: Any = None
+        self._read = False
+        self._needed: bool | None = None
+
+    def live_record(self) -> Any:
+        """Live's manifest record, read once: the read the control transfer would make."""
+        from rosetta.ingest.representation import read_manifest_record
+
+        if not self._read:
+            self._record = read_manifest_record(self._client, completion_collection_for(self._live))
+            self._read = True
+        return self._record
+
+    def needed(self) -> bool:
+        if self._needed is None:
+            self._needed = self._decide()
+        return self._needed
+
+    def _decide(self) -> bool:
+        from rosetta.ingest.representation import STATE_COMMITTED, build_manifest, compare_manifests
+
+        record = self.live_record()
+        if record is None or record.state != STATE_COMMITTED:
+            return True
+        _, fields = compare_manifests(record.manifest, build_manifest(self._settings, self._rules_v))
+        if "extraction_rules" not in fields:
+            return True  # a repair on unchanged rules: not this decision, nothing logged
+        reason, points = self._unaccounted()
+        line: dict[str, Any] = {"action": "rebuild_copy", "staging": self._settings.qdrant_collection,
+                                "live": self._live, "result": "skipped" if reason is None else "copied"}
+        if reason is not None:
+            line["reason"] = reason
+        log.info(json.dumps({**line, "points": points}))
+        return reason is not None
+
+    def _unaccounted(self) -> tuple[str | None, int]:
+        """(why live's points must be copied, or None; points read until then)."""
+        from rosetta.ingest.qdrant_io import scroll_all_points
+        from rosetta.ingest.representation import manifest_digest
+
+        page_size = self._settings.ingest_scan_page_size
+        wanted = manifest_digest(self._settings, self._rules_v)
+        marked: set[tuple[str, str]] = set()
+        for record in scroll_all_points(
+            self._client, completion_collection_for(self._live), scroll_filter=None,
+            with_payload=["doc_id", "source_rev", "target_collection", "rules_v", "manifest_digest"],
+            page_size=page_size,
+        ):
+            marker = record.payload or {}
+            if (marker.get("doc_id") and marker.get("source_rev") and marker.get("target_collection") == self._live
+                    and marker.get("rules_v") not in (None, "", self._rules_v)
+                    and marker.get("manifest_digest") != wanted):
+                marked.add((str(marker["doc_id"]), str(marker["source_rev"])))
+        points = 0
+        offset: Any = None
+        while True:
+            page, offset = self._client.scroll(
+                self._live, limit=page_size, with_payload=list(self._FIELDS), offset=offset)
+            for point in page:
+                points += 1
+                payload = point.payload or {}
+                if not payload.get("rules_v"):
+                    return "point_without_rules_version", points
+                if not payload.get("doc_id") or not payload.get("source_rev"):
+                    return "point_without_revision", points
+                if (str(payload["doc_id"]), str(payload["source_rev"])) not in marked:
+                    return "unmarked_point", points
+            if offset is None or not page:
+                return None, points
+
+
 def ensure_staging(
-    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None
+    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None,
+    *, rebuild: RebuildCopy | None = None,
 ) -> str:
-    """Prepare staging; returns sealed | reused | repaired | cloned | fresh. Reuse is safe
-    because converge re-verifies every document; a staging missing its manifest gets live's
+    """Prepare staging; returns sealed | reused | repaired | cloned | uncopied | fresh. Reuse is
+    safe because converge re-verifies every document; a staging missing its manifest gets live's
     control records again when live carries one ("repaired"; finish_interrupted_copy, run
-    before this, may first have completed its data). Live is never modified."""
-    from rosetta.ingest.qdrant_io import clone_collection
+    before this, may first have completed its data). A staging this call creates gets live's
+    points ("cloned") unless `rebuild` finds the copy unneeded ("uncopied": live's collection
+    settings, payload indexes and control records, no point). Live is never modified."""
+    from rosetta.ingest.qdrant_io import clone_collection, create_copy_target
     from rosetta.ingest.representation import read_manifest
 
     staging = staging_settings.qdrant_collection
@@ -864,10 +954,19 @@ def ensure_staging(
         return "reused"
     if live is None:
         return "fresh"  # inner pipeline creates both collections
-    clone_collection(client, settings, live, staging, quantization=settings.dense_quantization,
-                     streams=settings.ingest_copy_streams)
-    _transfer_staging_metadata(client, settings, staging_settings, live)
-    return "cloned"
+    if rebuild is None:
+        clone_collection(client, settings, live, staging, quantization=settings.dense_quantization,
+                         streams=settings.ingest_copy_streams)
+        _transfer_staging_metadata(client, settings, staging_settings, live)
+        return "cloned"
+    # The decision read live's manifest record: the control transfer below takes that read.
+    if rebuild.needed():
+        clone_collection(client, settings, live, staging, quantization=settings.dense_quantization,
+                         streams=settings.ingest_copy_streams)
+    else:
+        create_copy_target(client, settings, live, staging, quantization=settings.dense_quantization)
+    _transfer_controls(client, settings, staging_settings, live, rebuild.live_record())
+    return "cloned" if rebuild.needed() else "uncopied"
 
 
 def _ingest_wrote_into(client: QdrantReader, staging: str, staging_completions: str, page_size: int) -> bool:
@@ -946,12 +1045,21 @@ def _transfer_staging_metadata(
 ) -> None:
     """Copy live's completions into staging and re-key the manifest verbatim, then verify
     it equals live's (a pending live must not become a committed staging); raises otherwise."""
+    from rosetta.ingest.representation import read_manifest_record
+
+    _transfer_controls(client, settings, staging_settings, live,
+                       read_manifest_record(client, completion_collection_for(live)))
+
+
+def _transfer_controls(
+    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str, live_record: Any
+) -> None:
+    """`_transfer_staging_metadata` given live's manifest record as its caller read it."""
     from rosetta.ingest.qdrant_io import clone_collection
     from rosetta.ingest.representation import read_manifest_record, rekey_manifest
 
     live_completions = completion_collection_for(live)
     staging_completions = completion_collection_name(staging_settings)
-    live_record = read_manifest_record(client, live_completions)
     if live_record is None:
         return  # unversioned live: refused by the inner preflight, never repaired here
     if client.collection_exists(staging_completions):
