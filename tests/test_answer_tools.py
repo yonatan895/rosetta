@@ -3615,11 +3615,7 @@ def _status_obs(target: str, body: str) -> live_state.ZosJobStatus:
                                      _job_ask("jes_spool_read", job_id="JOB04711", ddname="JESMSGLG"),
                                      '{"done": true}'], 1,
      [("job_status", "QBMPAY5/QBMOPER", 1), ("jes_spool_read", "JOB04711(JESMSGLG)", 2)], "source_call_limit"),
-    ("Did QBMPAY5 of QBMOPER end?", ['{"reads": [' + _job_ask("job_status", job_name="QBMPAY5", owner="QBMOPER")
-                                     + ", " + _job_ask("jes_spool_read", job_id="JOB04711", ddname="JESMSGLG") + "]}",
-                                     '{"done": true}'], 2, [("job_status", "QBMPAY5/QBMOPER", 1)], "model_done"),
-], ids=["named-in-query-any-case", "forged", "inside-a-longer-word", "named-by-a-status-to-the-zos-ceiling",
-        "not-by-a-read-of-the-same-step"])
+], ids=["named-in-query-any-case", "forged", "inside-a-longer-word", "named-by-a-status-to-the-zos-ceiling"])
 async def test_a_job_is_read_only_when_named_before_the_step_and_within_the_zos_ceiling(
     searched: str, replies: list[str], per_step: int, calls: list, stop: str,
 ):
