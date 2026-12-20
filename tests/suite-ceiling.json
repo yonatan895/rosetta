@@ -8,7 +8,7 @@
     "corpus": {"cases": 2514, "bytes": 1807164},
     "deploy": {"cases": 3073, "bytes": 1211924},
     "devkit": {"cases": 1271, "bytes": 1458207},
-    "eval": {"cases": 1685, "bytes": 1149167},
+    "eval": {"cases": 1690, "bytes": 1151930},
     "gap": {"cases": 448, "bytes": 391235},
     "shared": {"cases": 0, "bytes": 39420},
     "specs": {"cases": 296, "bytes": 434227},
