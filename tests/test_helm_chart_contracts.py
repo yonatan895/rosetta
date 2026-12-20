@@ -5421,7 +5421,7 @@ def test_tool_research_refuses_a_z_os_tool_the_bridge_does_not_register(zos_char
         stderr = _tools_fail(zos_chart, values)
         assert TOOLS_NOT_REGISTERED in stderr, stderr
         shown = stderr.split("execution error")[-1]
-        assert "job_status" not in shown and "USER.JCL" not in shown
+        assert "TEAM" not in shown and "USER.JCL" not in shown
 
 
 @pytest.mark.parametrize("block", [
