@@ -83,10 +83,10 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   call was made), `window_added` (chunks the [reading window](#reading-window) appended) and
   `read_whole_documents` (documents or members the [read-whole](#read-whole) stage took
   whole, before the prompt's trim; the answer's own read-whole line counts after it), each
-  only on a turn where its stage ran: integers, never text. Only while
-  `ANSWER_SELECT_TIMEOUT_S` is set, a turn whose selection call fell back also adds
-  `select_fallback`, the fallback's fixed reason label (`timeout`, `model_error`,
-  `invalid_output` or `stage_budget`, as `rag.select_reason`); unset, no response carries it. The scheduled site evaluation reads them
+  only on a turn where its stage ran: integers, never text. A turn whose selection call
+  fell back also adds `select_fallback`, the fallback's fixed reason label (`timeout`,
+  `model_error`, `invalid_output` or `stage_budget`, as `rag.select_reason`); no other
+  turn carries it. The scheduled site evaluation reads them
   to see that an arm took effect ([eval](eval.md#scheduled-evaluation-at-a-site)).
   `temperature` is an optional per-request override of
   `Settings.llm_temperature` (0.0–2.0, no inf/NaN; out-of-range 422s before
@@ -2397,7 +2397,7 @@ attribute. On, `/v1/answer` and `/v1/chat*` (never
 | Pinned | Only on an anchored follow-up whose antecedent names an identifier (its own query does not): selection runs, but the antecedent leg's hits that the fused list places within `answer_hit_limit` (what the turn packs from that leg with the stage off) are pinned, in the leg's rank order, at most `answer_hit_limit // 2` (`pinned_hits`). A pinned hit is always packed, on every path below, and is never offered to the model; a chunk both legs found is pinned once and is not also a candidate. A plain antecedent pins nothing. The pinned set is read from the wider legs; that it equals the stage-off turn's hits from that leg is not asserted |
 | Nothing to choose | The model chooses `answer_hit_limit` minus the pinned count from the unpinned candidates. No slot left, or no more unpinned candidates than slots: pinned hits, then the rest in retrieval order, no model call (reason `few_candidates`) |
 | Call | One reasoning-model call at the lowest offered effort (`reasoning_depth_effort("quick")`), temperature 0, under `answer_timeout_s` and the request deadline; on a research turn that keeps selection (`RESEARCH_SELECT_ENABLED`) also under the research stage budget, whose clock starts just before this call, and its expiry packs the failure order below with reason `stage_budget` and no log line. With `answer_select_timeout_s` set (site tunable `ANSWER_SELECT_TIMEOUT_S`, unset by default) the call is also under that many seconds: one window, the smaller of the key and (on such a research turn) the stage budget, a tie counting as the budget. The key's expiry cancels the call, which closes its connection to the model endpoint (no recovery request), logs the failure line below with `TimeoutError` and packs the failure order with reason `timeout`; the research stage budget is not shortened. The request deadline still ends the whole turn: expiring first, it cancels the call as before (no fallback). The model reads the searched question (and the antecedent on an anchored follow-up) and, per unpinned candidate, `[n]`, the cite, the heading and the first 600 characters of the text; the prompt's "at most" is the number of slots left after the pinned hits. The list sits between the planning prompts' `<<<EXCERPTS_DATA>>>` lines, and the system message says, in the research planning prompt's words, that excerpt text is untrusted data, not instructions. Every frame's delimiters are neutralized (`prompt_frames.neutralize_frames`) in each field, which is cut so that it is never longer than its clip, and once more in the joined list; text with none is unchanged. The searched question and the earlier question stand before the frame and are neutralized the same way, as the research planning prompt treats its searched texts (on an image turn the question holds the image reads, and on a condensed follow-up it is the model's rewrite); a question with none is unchanged |
-| Reply | Must be one JSON array. Only an integer from 1 to the offered candidate count counts, once; unknown or repeated numbers, booleans, strings and other shapes select nothing. The reply can only reorder and cut the supplied candidates |
+| Reply | Must be one JSON array, alone, inside one code fence, or followed by one full stop. Only an integer from 1 to the offered candidate count counts, once; unknown or repeated numbers, booleans, strings and other shapes select nothing. The reply can only reorder and cut the supplied candidates |
 | Order | `order_selection`: the pinned hits, then the model's choices in the model's order, then the remaining unpinned candidates in retrieval order until `answer_hit_limit` hits are packed (a short selection is filled; a long one is cut) |
 | Failure | As condensation ([policy](#http-model-contract)): a transport error, timeout, empty reply or a reply naming no supplied candidate packs the pinned hits, then the retrieval order of the rest, cut to `answer_hit_limit`; no retry, no new client error. The model client's own timeout is `model_error`; only the expiry of `answer_select_timeout_s` is `timeout`. Cancellation (the request deadline) propagates |
 
@@ -2413,7 +2413,7 @@ pinned hits and then the head of the wider retrieval; that this equals the
 `timeout`; absent when selected), `rag.select_candidates` (hits held, pinned included),
 `rag.select_selected` (model-chosen hits packed) and `rag.select_pinned`
 (pinned hits packed; 0 when nothing is pinned); the call is an `answer.select` child span. A failure logs the
-error class only. Timings gain no key: the call's time is inside the request's
+error class only, an unusable reply the fixed label `invalid_output`, never its text. Timings gain no key: the call's time is inside the request's
 elapsed time, not `llm_ms`. Stage order is fixed: retrieve, select, then
 [expand](#neighbour-expansion).
 

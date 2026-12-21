@@ -2800,6 +2800,8 @@ async def test_selection_packs_the_models_choice_in_its_order_then_fills_from_re
     (" [3]\n", ["C3", "C1", "C2"], 1),
     ('[2, 99, 2, 0, -1, true, "3", 1.0, 6]', ["C2", "C6", "C1"], 2),
     ("[1, 2, 3]", ["C1", "C2", "C3"], 3),
+    ("```json\n[3]\n```\n", ["C3", "C1", "C2"], 1),
+    ("[3].", ["C3", "C1", "C2"], 1),
 ])
 async def test_selection_counts_only_supplied_indices(reply, ids, selected):
     search = _WideSearch({_SELECT_Q: [_cand(n) for n in range(1, 9)]})
@@ -2822,6 +2824,7 @@ async def test_selection_counts_only_supplied_indices(reply, ids, selected):
     ("The best excerpts are [3] and [4].", "invalid_output"),
     ("[3", "invalid_output"),
     ('"DOC-C3"', "invalid_output"),
+    ("```json\n[3]\n```\n```json\n[4]\n```", "invalid_output"),
     ("[" + "9" * 5000 + "]", "invalid_output"),
     (RuntimeError("upstream said: manual text"), "model_error"),
     (TimeoutError("read timed out"), "model_error"),
@@ -2844,6 +2847,9 @@ async def test_selection_failure_falls_back_to_the_retrieval_order(reply, reason
     }
     logged = "\n".join(record.getMessage() for record in caplog.records)
     assert "manual text" not in logged and "timed out" not in logged and "head-C" not in logged
+    label = "invalid_output" if reason == "invalid_output" else type(reply).__name__
+    assert f"candidate selection failed ({label}); packing the retrieval order" in logged
+    assert not isinstance(reply, str) or len(reply) < 5 or reply not in logged
 
 
 @pytest.mark.anyio

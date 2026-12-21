@@ -435,8 +435,7 @@ async def _retrieve_selected(
         found = RetrievalResult(
             hits, found.kind, found.timings,
             select_offered=None if outcome.mode == "bypass" else outcome.candidates - outcome.pinned,
-            select_fallback=outcome.reason
-            if outcome.mode == "fallback" and settings.answer_select_timeout_s else None)
+            select_fallback=outcome.reason if outcome.mode == "fallback" else None)
     if parent_span is not None:
         parent_span.set_attributes(outcome.span_attributes())
     return found, stage_deadline
