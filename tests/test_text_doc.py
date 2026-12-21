@@ -686,7 +686,7 @@ def test_a_heading_the_outline_rules_skip_by_name_is_refused_not_dropped(tmp_pat
         "reader's comments, bibliography, copyright or index, or exactly contents, figures, tables or "
         "summary of changes); rename them; document refused"
     )
-    run_ingest.require_kept_headings(read_text_document(_write(tmp_path, "SITE-OK-1.md", "# T\n\n## Index of jobs\n\nx\n")).parsed)
+    run_ingest.require_kept_headings(read_text_document(_write(tmp_path, "SITE-OK-1.md", "# T\n\n## Index of jobs\n\nx\n\n## Rebuild the index\n\ny\n")).parsed)
 
 
 # ---------------------------------------------------------- the build path ---

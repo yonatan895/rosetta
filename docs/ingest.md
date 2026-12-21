@@ -734,7 +734,7 @@ for citations and filters.
   the input (same pages → same sections and ordinals).
 - Front matter: the limit is `max(2, int(0.15 * page_count))`. Always-skipped
   sections (notices, trademarks, reader comments, bibliography, copyright,
-  index) skip at any position; contents/figures/tables/summary-of-changes
+  index: the whole title, alone or after an appendix or chapter number) skip at any position; contents/figures/tables/summary-of-changes
   skip only at or before the limit — a mid-book same-named section is kept
   by design. A skipped heading drops pages only before the first kept
   entry, where no kept section can absorb them, and only inside the limit.

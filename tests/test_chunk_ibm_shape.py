@@ -1078,13 +1078,13 @@ def test_skipped_child_heading_does_not_cut_parent():
             page_count=page_count,
         )
 
-    # 1. Titles ending in "index" match SKIP_ALWAYS_RE; Ch 6 still covers pages 82-87.
+    # 1. Children named as back matter are skipped; Ch 6 still covers pages 82-87.
     p1 = _parsed(
         [
             [1, "Ch 6 Alternate indexes", 80],
-            [2, "Defining an Alternate Index", 82],
-            [2, "Building an Alternate Index", 85],
-            [2, "Maintaining data", 88],
+            [2, "Appendix B. Notices", 82],
+            [2, "Trademarks", 85],
+            [2, "Defining an Alternate Index", 88],
             [1, "Ch 7", 95],
         ],
         100,
@@ -1093,7 +1093,7 @@ def test_skipped_child_heading_does_not_cut_parent():
     assert [(s.heading_path, s.page_start, s.page_end) for s in s1] == [
         ("Skipped", 0, 79),  # pages before the first bookmark
         ("Ch 6 Alternate indexes", 79, 87),
-        ("Ch 6 Alternate indexes > Maintaining data", 87, 94),
+        ("Ch 6 Alternate indexes > Defining an Alternate Index", 87, 94),  # a topic, not the book's index
         ("Ch 7", 94, 100),
     ]
     assert sorted({i for s in s1 for i in range(s.page_start, s.page_end)}) == list(range(100))
@@ -1224,17 +1224,17 @@ def _pipeline_chunks(path):
 
 
 # 1-based outline page -> (level, title). "Contents" is front matter inside the
-# limit; "Step Index" / "Section Index" match SKIP_ALWAYS_RE; "" is empty.
+# limit; "Index" / "Notices" match SKIP_ALWAYS_RE; "" is empty.
 _DEEP_TOC = [
     (1, "Contents", 1),
     (1, "Chapter 1 Overview", 2),
     (2, "Section 1.1 Setup", 3),
     (3, "Part 1.1.1 Install", 4),
     (4, "Step 1.1.1.1 Unpack", 5),
-    (4, "Step Index", 6),
+    (4, "Index", 6),
     (4, "", 7),
     (3, "Part 1.1.2 Verify", 8),
-    (2, "Section Index", 9),
+    (2, "Notices", 9),
     (2, "Section 1.2 Tuning", 10),
     (1, "Chapter 2 Reference", 11),
     (1, "Chapter 3 Limits", 12),
