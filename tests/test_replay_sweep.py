@@ -104,9 +104,10 @@ def test_replay_comparative_split_interleaves_legs():
     )
     config = SweepConfig(label="t")
     assert [h.chunk_id for h in replay_record(rec, config, _settings())] == ["a", "b", "c"]
-    # Reranked, the scores order each side (b before a, c before b) and the turns stay.
+    # Reranked, the scores order each side and the turns stay. Both searches found b; the second
+    # ranks it higher, so it is the second side's, behind c.
     rec["ce"], rec["_meta"]["ce_scored"] = {"a": 0.1, "b": 0.5, "c": 0.9}, True
-    assert [h.chunk_id for h in replay_record(rec, replace(config, rerank=True), _settings())] == ["b", "c", "a"]
+    assert [h.chunk_id for h in replay_record(rec, replace(config, rerank=True), _settings())] == ["a", "c", "b"]
 
 
 def test_score_hits_doc_level_section_level_and_must_not():

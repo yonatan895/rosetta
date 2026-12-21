@@ -596,7 +596,8 @@ pool replay):
   passage against the whole question, so at `alpha` 1.0 its order alone could put
   one side's manuals behind all of the other's and out of the first 16 hits. It
   orders each side instead, and the sides take turns by distinct document as in
-  §3b. At `alpha` 0.0 the fused order, already that interleave, stands.
+  §3b. A chunk both sides' searches returned belongs to one side: the one whose
+  own fused list ranks it higher, the first side on a tie. At `alpha` 0.0 the fused order, already that interleave, stands.
 
 A search whose reranker ran reports it beside its times as counts:
 `rerank_passes`, `rerank_scored` (candidates scored over those passes) and
