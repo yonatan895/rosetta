@@ -302,8 +302,9 @@ class Settings(BaseSettings):
         pattern=HEBREW_PREFIX_LIST_PATTERN,
     )
     # Hebrew comparison and complexity words (retrieve/split.py, agent/answer.py; docs/retrieval.md
-    # section 3b, docs/agent.md#query-complexity), read with the prefix list above, and the
-    # English-decline line for a Hebrew question (agent/answer.py): off by default.
+    # section 3b, docs/agent.md#query-complexity) and Hebrew coding requests (agent/answer.py), read
+    # with the prefix list above, and the English-decline line for a Hebrew question
+    # (agent/answer.py): off by default.
     query_hebrew_markers_enabled: bool = False
     # Hebrew trap shapes in the injection screen (retrieve/screen.py, docs/retrieval.md section 5):
     # read from the settings each caller of the screen holds (every caller passes its request's).

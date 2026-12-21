@@ -799,8 +799,10 @@ TUNABLES: tuple[Tunable, ...] = (
             "Hebrew comparison words split a question into two retrievals as the English ones do "
             "(לעומת, הבדל בין, השוואה with a paired ו/ל), and Hebrew diagnostic, comparison, tuning "
             "and procedure words give a question the complex class (effort, output and excerpt "
-            "ceilings, the complex prompt addition); words are read with QUERY_HEBREW_PREFIXES "
-            "attached (docs/retrieval.md section 3b, docs/agent.md#query-complexity). A question "
+            "ceilings, the complex prompt addition), and a Hebrew request to write, fix or explain "
+            "JCL, REXX, HLASM or C takes coding mode as the English one does; words are read with "
+            "QUERY_HEBREW_PREFIXES attached (docs/retrieval.md section 3b, "
+            "docs/agent.md#query-complexity and #4-prompt-assembly-and-budgets). A question "
             "holding a Hebrew letter is also told to write the decline line in English.",
             lifecycle="rollout",
             exit_evidence="a Hebrew false-positive evaluation on site documents and the maintainer's approval",

@@ -1922,14 +1922,51 @@ def test_coding_request_classifier_leaves_lookups_and_diagnostics_alone(query):
     "c " * 60000 + "program",
     "show " + " " * 120000,
     "draft " + " \t" * 60000,
+    "מה " * 40000,
 ])
 def test_coding_classifier_is_linear_on_a_maximal_message(message):
     """The classifier reads the whole message (up to the 131072-char body cap)."""
     from rosetta.agent.answer import is_coding_request
+    from rosetta.retrieve.hebrew import DEFAULT_PREFIXES
 
     started = time.process_time()  # CPU time: linear-time is the property, not the runner's load
-    is_coding_request(message)
+    is_coding_request(message, DEFAULT_PREFIXES)
     assert time.process_time() - started < 1.0
+
+
+# Hebrew coding requests (QUERY_HEBREW_MARKERS_ENABLED, docs/agent.md#4-prompt-assembly-and-budgets):
+# one case per way of asking or of naming the language; each is an ordinary turn with the key off.
+@pytest.mark.parametrize("query", [
+    "כתוב לי JCL שמעתיק PDS",
+    "שלום, תוכל לכתוב JCL להעתקת קובץ?",
+    "אני צריך JCL שמריץ IDCAMS",
+    "אפשר לקבל דוגמה של REXX שקורא קובץ?",
+    "תקן את ה-REXX הזה",
+    "למה ה-JCL שלי נכשל?",
+    "איך לכתוב בREXX לולאה על רשימת קבצים?",
+    "תכתוב לי תוכנית ב-C שקוראת VSAM",
+    "תכתוב לי סקריפט שמנקה קבצים ישנים",
+    "//S1 EXEC PGM=IEFBR14\nזה לא עובד",
+], ids=["imperative", "infinitive", "need", "example", "fix", "why-mine", "attached-prefix", "in-c",
+        "script", "pasted"])
+def test_a_hebrew_coding_request_is_coding_only_with_the_key(query):
+    from rosetta.agent.answer import coding_mode_applies
+
+    assert coding_mode_applies(query, Settings(_env_file=None)) is False
+    assert coding_mode_applies(query, Settings(_env_file=None, query_hebrew_markers_enabled=True)) is True
+
+
+@pytest.mark.parametrize("query", [
+    "מה כתוב ב-JCL על DISP?",
+    "כתוב ב-JCL שלי DISP=SHR, מה המשמעות?",
+    "מהו תקן ה-JCL שלנו?",
+    "איך לתקן IEFC452I ב-JCL?",
+    "אני צריך רשימה של פרמטרי JCL",
+], ids=["written-in", "opens-with-written", "a-standard", "message-id", "a-list"])
+def test_a_hebrew_lookup_beside_a_coding_word_stays_a_lookup(query):
+    from rosetta.agent.answer import coding_mode_applies
+
+    assert coding_mode_applies(query, Settings(_env_file=None, query_hebrew_markers_enabled=True)) is False
 
 
 # Hebrew complexity words (QUERY_HEBREW_MARKERS_ENABLED, docs/agent.md#query-complexity): one case

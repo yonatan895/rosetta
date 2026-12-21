@@ -1401,7 +1401,8 @@ unchanged.
 `metrics.coding`: the rows whose question the agent's own classifier
 (`is_coding_request`) marks as a coding request, derived on the evaluator side
 from the question, so the old build, the candidate and the arm below count the
-same rows. It holds counts only: `n`, `judged`, `pass`, `answer_n`,
+same rows (a Hebrew request the agent reads as coding under
+`QUERY_HEBREW_MARKERS_ENABLED` is not counted). It holds counts only: `n`, `judged`, `pass`, `answer_n`,
 `false_refusals` and `false_refusal_rate` (same rule as the top-level false
 refusals; denominator `answer_n`), `zero_hits` and `by_verification_state`.
 The pinned `evals/golden.jsonl` has two such rows (SYN-30, SYN-35), too few to

@@ -889,7 +889,20 @@ block). A marker alone (a message or syntax lookup) or an intent
 alone (fix a reason code) is not a coding request, and a message naming a
 message identifier stays a lookup unless it asks to produce code or pastes
 code-shaped lines ("How do I fix IEFC452I ... JCL ERROR?" keeps the message-id rule;
-"Write a REXX exec that replies to IEA500I" is coding). A coding turn:
+"Write a REXX exec that replies to IEA500I" is coding).
+
+Hebrew requests (default off, `QUERY_HEBREW_MARKERS_ENABLED`): for a message holding a
+Hebrew letter the same rules also read Hebrew intents, beside the English ones. Producing:
+`לכתוב`, `ליצור`, `לבנות`, `להמיר`, `לתרגם`, `לשכתב` and their second-person forms
+(`תכתוב`, `תכין`), with the `QUERY_HEBREW_PREFIXES` attached; the imperatives (`כתוב`,
+`צור`, `המר`), which are ordinary words too ("written", "a standard"), only where a request
+starts or before `לי` / `לנו`; `אני צריך` / `רוצה` followed by the artefact; and a request for
+a `דוגמה`, `תבנית` or `שלד`. Repairing and reading: `לתקן`, `לדבג`, `תבדוק את`,
+`תסביר ... הזה`, `מה עושה ... הזה`, `מה לא בסדר ב...`, `למה ... שלי`. The markers are the
+Latin ones above, also when a Hebrew prefix is written straight onto them (`בJCL`), and
+`מאקרו`, `ב-C`, `שפת C`, `הקוד הזה`, `קטע קוד`, and `סקריפט` as the object of a verb;
+`תוכנית` alone is not one, since it also means a plan. The prompt text is the existing one,
+and `metrics.coding` of the evaluator keeps counting the English rule. A coding turn:
 
 - is `complex` (effort, context, thinking reserve, output cap), overriding the
   injected `classify_query_complexity`, which itself is unchanged;
@@ -1636,7 +1649,7 @@ readers:
 | `rrf_k` / `rrf_weight_*` / `rrf_sparse_boost_syntax` / `rrf_sparse_boost_table` / `retrieve_max_chunks_per_page` / `retrieve_prefetch_limit` | 60 (1..100) / 1.0,1.0 – 1.0,3.0 (operator keys 1..10) / 1.0 / 1.0 (operator keys 1..10) / 1 (1..10) / 40 (24..100) | retrieve fusion, diversification and the per-leg prefetch depth without rerank (`retrieve/query.py` `PREFETCH_LIMIT`, 40, is the depth without settings). Measured [site tunables](deploy.md#site-tunables) of the agent, each with an operator key of its own name ([tuning keys](retrieval.md#tuning-keys)); `retrieve_max_chunks_per_doc` is the row above |
 | `dense_hnsw_ef` / `dense_quant_rescore` / `dense_quant_oversampling` | 128 (operator key 64..512) / `true` / 2.0 (operator key 1..4) (env sets values only; `None`, which omits the field for the server default, is reachable in code, not through env) | dense-leg `SearchParams` on every dense query (`retrieval.md` §2; measured in `records/2026-10-22-search-params.md`). Measured [site tunables](deploy.md#site-tunables) of the agent, each with an operator key of its own name |
 | `query_hebrew_prefix_variants_enabled` / `query_hebrew_prefixes` | `false` / the 20 measured prefixes | Hebrew prefix variants on the sparse query, at most 1024 added terms (`retrieval.md` §7b); the prefix list is also read by the Hebrew comparison and complexity words. Agent only; measured site tunables `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED`, `QUERY_HEBREW_PREFIXES` |
-| `query_hebrew_markers_enabled` / `query_hebrew_trap_screen_enabled` | `false` / `false` | Hebrew comparison words in the split (`retrieval.md` §3b), Hebrew complexity words ([complexity](#query-complexity)) and the English-decline line for a Hebrew question (decline recognition); Hebrew trap shapes in the injection screen (`retrieval.md` §5, read from the settings each screen caller holds). Agent only; measured site tunables `QUERY_HEBREW_MARKERS_ENABLED`, `QUERY_HEBREW_TRAP_SCREEN_ENABLED` |
+| `query_hebrew_markers_enabled` / `query_hebrew_trap_screen_enabled` | `false` / `false` | Hebrew comparison words in the split (`retrieval.md` §3b), Hebrew complexity words ([complexity](#query-complexity)), Hebrew coding requests ([prompt assembly](#4-prompt-assembly-and-budgets)) and the English-decline line for a Hebrew question (decline recognition); Hebrew trap shapes in the injection screen (`retrieval.md` §5, read from the settings each screen caller holds). Agent only; measured site tunables `QUERY_HEBREW_MARKERS_ENABLED`, `QUERY_HEBREW_TRAP_SCREEN_ENABLED` |
 | `name_sweep_enabled` / `name_sweep_max_chunks` / `name_sweep_timeout_s` | `false` / 2000 (1-5000) / 10.0 (1-120 as a site key) | `POST /v1/where-used` and its ceilings, the page bound derived from the chunk ceiling (`retrieval.md` §7d). Agent only; operational site tunables `NAME_SWEEP_ENABLED`, `NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_TIMEOUT_S` |
 | `retrieve_name_phrase_enabled` / `retrieve_name_phrase_timeout_ms` / `ingest_text_phrase_index_enabled` | `false` / 2000 (100-10000) / `false` | dotted data set names as a phrase on stored text, the phrase request's own time limit, and the full-text index ingest builds for it (`retrieval.md` §7c, `ingest.md` §8). Site tunables `RETRIEVE_NAME_PHRASE_ENABLED`, `RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (agent, measured) and `INGEST_TEXT_PHRASE_INDEX_ENABLED` (ingest Job, operational) |
 | `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9) |
