@@ -6851,6 +6851,80 @@ def test_a_peer_that_restarted_during_the_index_build_is_sent_the_request_again(
     assert fake.events.index(("optimizers", new, _AUTO, "auto", False)) < fake.events.index(("alias",))
 
 
+class _PeerReport:
+    """One peer's client for one collection: the status it reports and its optimizer threads,
+    or a status read that fails; it accepts or refuses an optimizer request."""
+
+    def __init__(self, status: str = "green", threads: int | None = None, *, accepts: bool = True):
+        self.status, self.threads, self.accepts = status, threads, accepts
+        self.requests: list[object] = []
+
+    def get_collection(self, name):
+        from types import SimpleNamespace
+
+        if self.status == "unreadable":
+            raise ConnectionError("peer unreachable")
+        return SimpleNamespace(
+            status=models.CollectionStatus(self.status),
+            config=SimpleNamespace(optimizer_config=SimpleNamespace(max_optimization_threads=self.threads)))
+
+    def update_collection(self, name, *, optimizers_config):
+        self.requests.append(optimizers_config.max_optimization_threads)
+        return self.accepts
+
+
+@pytest.mark.parametrize("peers, built", [
+    ([("green", None), ("green", None)], True),
+    ([("green", 0)], False),
+    ([("green", None), ("yellow", None)], False),
+    ([("green", None), ("unreadable", None)], False),
+], ids=["every_peer_green", "green_with_the_optimizers_off", "one_peer_still_building", "one_peer_unreadable"])
+def test_the_index_build_ends_only_when_every_peer_reports_green_with_its_optimizers_on(peers, built):
+    """The wait that precedes the gates and the seal is over only when every peer it reads
+    reports the collection green with its optimizers on. A collection whose optimizers are off
+    reports green whenever nothing is queued for them, one peer's green says nothing of
+    another's, and a peer that cannot be read has not said it is built: each keeps the run
+    waiting to its bound, where it stops."""
+    from rosetta.ingest.publish import INDEX_BUILD_UNFINISHED, restore_optimizers
+
+    now = [0.0]
+    writer = _PeerReport()
+    clients = {f"peer-{n}": _PeerReport(status, threads) for n, (status, threads) in enumerate(peers)}
+
+    def restore() -> None:
+        restore_optimizers(writer, clients, "generation", "auto", bound_s=30.0,
+                           clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+
+    if built:
+        restore()
+        assert now[0] == 0.0
+    else:
+        with pytest.raises(RuntimeError) as refused:
+            restore()
+        assert str(refused.value) == INDEX_BUILD_UNFINISHED and now[0] == 30.0
+    assert writer.requests == [_AUTO]
+
+
+@pytest.mark.parametrize("request_", ["off", "restore"])
+def test_an_optimizer_request_the_server_does_not_accept_stops_the_run(request_):
+    """The server answers an optimizer request with whether it took it. A refused off request
+    stops the run with the value to restore already recorded; a refused restore stops it
+    before any wait, so nothing is certified over optimizers the server left off."""
+    from rosetta.ingest.publish import defer_optimizers, restore_optimizers
+
+    refusing = _PeerReport(accepts=False)
+    recorded: list[object] = []
+    waits: list[float] = []
+    with pytest.raises(RuntimeError, match="optimizer configuration of 'generation' was not accepted"):
+        if request_ == "off":
+            defer_optimizers(refusing, "generation", None, recorded.append)
+        else:
+            restore_optimizers(refusing, {"peer": _PeerReport()}, "generation", 2,
+                               bound_s=30.0, clock=lambda: 0.0, sleep=waits.append)
+    assert refusing.requests == ([0] if request_ == "off" else [2]) and waits == []
+    assert recorded == (["auto"] if request_ == "off" else [])
+
+
 def test_a_held_candidate_found_with_its_optimizers_off_is_restored_before_the_switch(tmp_path, monkeypatch):
     """A candidate is held with its optimizers on. Someone turns them off while it waits: the
     releasing run turns them back on and waits for the indexes before the alias request."""
@@ -6940,12 +7014,15 @@ def test_a_rebuild_without_a_copy_keeps_each_guard_field_for_its_own_time(tmp_pa
         return real_upsert(collection, points=points, wait=wait)
 
     monkeypatch.setattr(fake, "upsert", upsert)
-    for name in ("write_publication_metadata", "verify_publication_receipt"):
-        def spy(*args, _real=getattr(run_ingest, name), _name=name, **kwargs):
-            seen.setdefault(_name, fields())
-            return _real(*args, **kwargs)
+    def reading_the_record_first(name: str, real):
+        def spy(*args, **kwargs):
+            seen.setdefault(name, fields())
+            return real(*args, **kwargs)
 
-        monkeypatch.setattr(run_ingest, name, spy)
+        return spy
+
+    for name in ("write_publication_metadata", "verify_publication_receipt"):
+        monkeypatch.setattr(run_ingest, name, reading_the_record_first(name, getattr(run_ingest, name)))
     monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
     assert seen == {"first_point_write": (3, True, "auto"),
