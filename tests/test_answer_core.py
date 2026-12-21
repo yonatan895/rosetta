@@ -507,6 +507,15 @@ async def test_anchoring_bypasses_like_condensation(messages, reason):
 
 
 @pytest.mark.anyio
+async def test_a_follow_up_naming_a_machine_is_anchored_and_not_read_as_an_abend_code():
+    """Follow-up detection and the search read completion codes with one reader: S390 is none."""
+    active = "and on S390?"
+    deps = _deps(_settings(chat_followup_anchor_enabled=True), CoreFakeLLM(), None)
+    source = AnswerCoreInput(query=active, messages=_follow_up_messages(active), is_chat=True)
+    assert (await plan_search(source, deps)).anchor == _OPENER
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("order", ["retrieval", "stable_cache"])
 @pytest.mark.parametrize("estimated", [False, True])
 async def test_anchored_excerpt_is_supplied_evidence_an_answer_can_cite(order, estimated):
