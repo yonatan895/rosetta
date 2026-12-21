@@ -81,6 +81,14 @@
      (one that failed every time is set aside, so a passage the model can never answer
      cannot keep a comparison open for ever). At 12 per row a 200-row comparison
      completes at a usable-question rate of 0.10 (2,400 passages, 240 expected rows).
+     - *Proposed amendment, 2026-12-22, pending the maintainer.* An operator-started ranking
+       comparison ([rank sweep](../eval.md#rank-sweep)) may read the stored batches of the
+       serving generation, whichever comparison they were written for, for ranking only. It
+       generates no question and no answer, never writes the ledger, a batch or a night's
+       records, and never changes a night's comparison, its arm or its verdict. A setting it
+       ranks best is not evidence that answers improve: that stays a night's comparison, on a
+       batch of its own. The questions stay on the claim (item 12); the sweep's own file
+       there holds digests and numbers.
   8. **What unreviewed generated questions support**. Decided by the maintainer,
      2026-12-08: unreviewed generated questions are asked and scored for ranking only, and
      a result is only a candidate recommendation for a site key he applies by hand. As

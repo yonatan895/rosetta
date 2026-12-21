@@ -1683,6 +1683,63 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   No result of this section is an absolute rate, an acceptance result or evidence for a
   release default.
 
+<a id="rank-sweep"></a>
+### Rank sweep: rerank settings compared without answers
+
+A night compares one arm with generated answers and takes several nights. The rank sweep
+(`scripts/airgap/rank_sweep.sh`, module `rosetta.eval.rank_sweep`) compares many rerank
+settings in one sitting by where the right passage ranks. A person starts it; it applies nothing,
+and no model writes an answer. **It is ranking evidence only, not proof that answers improve**:
+use it to choose which arm a night should test ([arms](#rerank-depth-arms)).
+
+```sh
+sh scripts/airgap/rank_sweep.sh --generated
+sh scripts/airgap/rank_sweep.sh --questions /work/private/q.jsonl --state /work/private/q.state
+```
+
+- **Questions.** `--generated` reads the stored questions written from the serving generation
+  (rehearsal rows excluded); the right passage is the one the question was written from. A
+  question asks about one passage, so these favour shallow depth, and under
+  [ADR-0020](adr/0020-scheduled-site-evaluation.md) (item 7's amendment, proposed) they support
+  ranking only. `--questions` is the operator's own JSONL, one object a line, with exactly
+  `question` and `chunk_id`; or `question`, `doc_id` and `page` (the PDF page, from 1) or
+  `page_label` (the printed page), where any chunk on that page counts as right. A set with one
+  expected passage missing from the serving generation is refused whole, by line number. An
+  evaluation set (rows with `query`), the frozen holdout, a file inside a git work tree and
+  a file others can read are refused.
+- **Settings.** The baseline is rerank off with the serving caps; the serving caps and blend are
+  then taken at each depth of `--depths` (50,100,200,300), and from there one value is moved at a time:
+  chunks per page (`--per-page` 1,2,3), chunks per document (`--per-doc` 3,5,10), blend weight
+  (`--alphas` 1,0.7,0.5), identifier questions reranked. Two values moved together are not
+  tried. An id such as `d100-page1-doc5-a1-ident` names depth, caps, blend and the identifier key.
+- **Configuration.** The serving one, loaded as a night loads it: feedback, metrics, trace export,
+  z/OS reads and tool research are off in the sweep's process, whose pod may not hold their Secrets.
+- **How a setting is ranked.** By the product's own `search()`, with each embedding, store read
+  and rerank score asked for once and kept. Every setting therefore reads each leg to its own
+  depth, splits comparisons and bypasses trap questions as serving does; no ranking rule is
+  written twice. The top 16 and the top 40 are two searches, as the pool of a search without the reranker depends on
+  its limit.
+- **Output.** For all questions and for identifier, comparative and other ones: the share with the
+  right passage in the first 16 and the first 40, the mean reciprocal rank over the 40, the
+  paired difference from the baseline with its 95% interval (not corrected for the number of
+  settings), and rerank requests and seconds per question as serving would send them. The best setting is chosen on one half of the
+  questions (by digest) and reported on the other. When that half cannot tell it from
+  rerank off the page says `NOT SEPARATED`, and the printed `airgap.env` lines are then no reason
+  to change anything.
+- **Load.** One request at a time, a pause before each (`--pause` 1 second), at most
+  `--max-requests` (5000) embed and rerank requests and `--minutes` (120), and a stop after
+  `--stop-after` (3) failures in a row of one endpoint. Pairs are scored once whatever the
+  number of settings, so a question costs about the deepest depth's requests (10 at depth 300 and
+  a batch of 32) plus the few pairs only a shallower pool holds.
+  At most `--max-questions` (200) are taken, the same ones every time. It refuses
+  while an ingest or generations Job is unfinished; if the Jobs cannot be read, `--generated` refuses and `--questions` warns.
+- **Resume.** Run the same command again: finished pairs are not scored again. The state belongs
+  to one release, corpus build, embedder, reranker and retrieval configuration, and is refused under
+  another (use a new `--state` file; on the claim each has its own). An early stop prints no
+  recommendation. A generation that changes during a sweep voids its summary.
+- **Privacy.** The state (on the claim, or the `--state` file, mode 0600) holds digests
+  and numbers. The summary holds counts, setting ids and rates, and may be shared.
+
 <a id="tool-research-qualification"></a>
 ### Tool-research qualification
 

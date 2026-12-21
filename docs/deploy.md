@@ -5768,6 +5768,20 @@ call; after six waiting nights one probe comparison opens, bounded at 20 passage
 of calls until it keeps a row (or the rehearsal is tried again)
 ([eval](eval.md#scheduled-evaluation-at-a-site)).
 
+**Rank sweep (started by a person, never by a schedule or a deploy).**
+`sh scripts/airgap/rank_sweep.sh --generated` compares rerank depths, caps and blends by
+ranking alone, on the questions the claim already holds; `--questions FILE --state FILE` does
+it on the operator's own, in an agent pod, and needs no evaluation key. What it measures, the
+row format, limits and reading its result: [eval](eval.md#rank-sweep). `RERANK_ENABLED` may
+stay off; `RERANK_BASE_URL` and `RERANK_MODEL` must be set. `--generated` creates one Job,
+`rag-site-eval-ranksweep-<UTC time>`, from the CronJob: the same pod without the reasoning
+model's key, one attempt, a deadline of `--minutes` plus 15. It refuses while an evaluation, ingest or
+generations Job is unfinished. A night that starts while it runs waits for the claim where the
+claim cannot be mounted twice, so start it well before `SITE_EVAL_START`; until the next night,
+`site_eval.sh status` shows this Job's pod as the newest, without a page. Disposal waits for it as for a night. With
+`--questions` a second Python process runs inside one serving agent pod, in that container's
+memory limit, for as long as the sweep takes: run it in quiet hours.
+
 **Disposal.** `generations.sh dispose --execute` refuses while the CronJob exists, or a
 Job or pod labelled `app=rag-site-eval` has not ended, or it cannot read them: the
 evaluation is a reader of the corpus that the agent selector does not see. Set `SITE_EVAL_ENABLED=false`, deploy, wait for a running night to
@@ -5778,8 +5792,9 @@ scheduled start.
 `helm.sh/resource-policy: keep` like the chart's other data claims. Turning the key off
 removes the CronJob and keeps the claim; deleting the claim by hand deletes the ledger and
 the generated questions. It holds `ledger.jsonl`, `nights/<job>/calls.jsonl`,
-`nights/<job>/units.jsonl` and the generated-question parts under `gold/` (mode 0600, the
-only files with question text). No answer, excerpt or prompt text is written anywhere.
+`nights/<job>/units.jsonl`, the generated-question parts under `gold/` (mode 0600, the
+only files with question text) and, once a rank sweep ran, `rank-sweep/<identity>.jsonl` (mode
+0600: digests, scores and ranks). No answer, excerpt or prompt text is written anywhere.
 
 <a id="ci-policy"></a>
 ## CI and reviewer maintenance policy

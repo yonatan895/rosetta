@@ -2226,3 +2226,16 @@ To back a key out, remove its line and re-run `airgap:deploy`. A release before 
 before going back.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 A site can compare rerank depths and caps by ranking alone
+
+New operator command `sh scripts/airgap/rank_sweep.sh`, started by a person; no key, default or
+chart object is added, and a deploy never starts it. It ranks the questions the scheduled
+evaluation stored (`--generated`), or the operator's own (`--questions FILE --state FILE`),
+under rerank off and depths 50 to 300 with different caps, blends and the identifier key, and
+prints how often the right passage is found and the `airgap.env` lines of the best setting.
+`RERANK_ENABLED` may stay off; the reranker's URL and model must be set. The result is
+ranking evidence only, not proof that answers improve ([eval](eval.md#rank-sweep),
+[deploy](deploy.md#scheduled-site-evaluation)).
+
+Nothing is removed from the extension surface.
