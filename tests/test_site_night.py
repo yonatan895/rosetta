@@ -1258,7 +1258,7 @@ SERVING_SWITCHES = {
     "tool_research": {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search",
                       "TOOL_RESEARCH_MAX_STEPS": "4"},
 }
-SERVING_BASE = {"ANSWER_HIT_LIMIT": "24", "REQUEST_DEADLINE_S": "270", "RESEARCH_MODE_ENABLED": "true",
+SERVING_BASE = {"ANSWER_HIT_LIMIT": "20", "REQUEST_DEADLINE_S": "270", "RESEARCH_MODE_ENABLED": "true",
                 "SITE_EVAL_ROWS": "200", "PATH": os.environ.get("PATH", "")}
 
 
@@ -1289,7 +1289,7 @@ def test_every_serving_switch_on_leaves_no_trace_in_the_agent_process(
     assert not [k for k in env if k.startswith(sn.CHILD_FAMILIES) and k not in sn.CHILD_SWITCHES]
     expected = sn.expected_settings(pod)
     assert expected == sn.expected_settings(dict(SERVING_BASE))
-    assert "ANSWER_HIT_LIMIT=24" in expected and "RESEARCH_MODE_ENABLED=true" in expected
+    assert "ANSWER_HIT_LIMIT=20" in expected and "RESEARCH_MODE_ENABLED=true" in expected
     assert not [s for s in expected if s.startswith(sn.CHILD_FAMILIES)]
 
 
@@ -3106,6 +3106,7 @@ _RERANK_ON = {"RERANK_ENABLED": "true"}
      (("offered", 1), ("research_limit", -1)), "chat", False),
     ("ANSWER_SELECT_TIMEOUT_S:5", {}, (("select_timeout", 1),), "answer", False),
     ("ANSWER_SELECT_TIMEOUT_S:60", {"ANSWER_SELECT_TIMEOUT_S": "30"}, (("select_timeout", -1),), "answer", False),
+    ("ANSWER_SELECT_EXCERPT_CHARS:4000", {}, (), "answer", False),
     ("RERANK_CANDIDATES:200", _RERANK_ON, (("rerank_depth", 1),), "answer", False),
     ("RERANK_CANDIDATES:20+RERANK_ENABLED:true", {}, (("rerank_depth", -1), ("reranked", 1)), "answer", False),
     ("RERANK_IDENTIFIERS_ENABLED:true", _RERANK_ON, (("reranked_identifiers", 1),), "answer", False),
@@ -3113,7 +3114,7 @@ _RERANK_ON = {"RERANK_ENABLED": "true"}
 ], ids=["more candidates", "fewer candidates", "window on", "window wider", "window opposite ways",
         "window on with its sizes", "whole reading", "research keeps selection",
         "research on keeping selection", "candidates on research turns that keep selection",
-        "a selection bound where none was", "a looser selection bound", "deeper rerank",
+        "a selection bound where none was", "a looser selection bound", "longer candidate excerpts", "deeper rerank",
         "rerank on, shallower", "identifier questions reranked", "more chunks per page"])
 def test_each_new_arm_key_is_shown_by_its_own_kind(
         arms: str, site: dict[str, str], kinds: tuple[tuple[str, int], ...], route: str, positions: bool) -> None:
@@ -3138,6 +3139,7 @@ def test_each_new_arm_key_is_shown_by_its_own_kind(
     ("ANSWER_SELECT_TIMEOUT_S:5", {"ANSWER_SELECT_ENABLED": "false"}),
     ("ANSWER_SELECT_TIMEOUT_S:5", {"ANSWER_SELECT_CANDIDATES": "12"}),   # at or below the hit limit
     ("ANSWER_SELECT_TIMEOUT_S:5+RESEARCH_MAX_ROUNDS:1", _RESEARCH_ON),    # research turns bypass selection
+    ("ANSWER_SELECT_EXCERPT_CHARS:4000", {"ANSWER_SELECT_CANDIDATES": "12"}),   # no selection call to read them
     ("RERANK_CANDIDATES:200", {}),                                        # rerank stays off
     ("RERANK_IDENTIFIERS_ENABLED:true", {}),
     ("RERANK_CANDIDATES:200+RERANK_ENABLED:false", _RERANK_ON),
@@ -3147,7 +3149,7 @@ def test_each_new_arm_key_is_shown_by_its_own_kind(
         "research off", "selection off on research", "research turned off",
         "candidates on research turns", "candidates with research turned on",
         "bound with selection off", "bound with candidates within the hit limit", "bound on research turns",
-        "depth with rerank off", "identifiers with rerank off", "depth with rerank turned off",
+        "excerpts with candidates within the hit limit", "depth with rerank off", "identifiers with rerank off", "depth with rerank turned off",
         "depth past the research start-up rule"])
 def test_an_arm_whose_setting_cannot_act_at_this_site_is_not_applicable(arms: str, site: dict[str, str]) -> None:
     [plan] = _site_plans(arms, **site)

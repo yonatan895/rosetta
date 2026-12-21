@@ -1577,7 +1577,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   selection call show it (follow-up searches alone do not). Beside the window switch the
   window sizes show nothing of their own. An arm whose setting cannot act in the candidate's
   configuration closes `arm_not_applicable` before any question: the candidate count, the
-  call bound or research selection with selection off, a candidate count or call bound with
+  excerpt length, the call bound or research selection with selection off, one of the first three with
   `ANSWER_SELECT_CANDIDATES` at or below `ANSWER_HIT_LIMIT` (selection is bypassed) or on
   research turns without research selection, a window key with neighbour expansion off or a window size with
   the window off, research selection with research mode off, the rerank depth or the identifier
@@ -1591,8 +1591,8 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   numbers. For a kind read as a mean or a median (depth, chunks per manual and per page, effort, the
   research limits, the research packed cap) an arm that changes nothing still moves past
   both baselines by chance in about a third of comparisons, so the gate voids little there:
-  the verdict rule, not this gate, carries the false-recommendation rate. Selection and the
-  thinking reserve have no row field: an arm of only those keys
+  the verdict rule, not this gate, carries the false-recommendation rate. Selection, the
+  selection call's excerpt length and the thinking reserve have no row field: an arm of only those keys
   is recommended on the process read-back alone (its start-up list shows the value took),
   and the page says so.
 - <a id="rerank-depth-arms"></a>**Example: rerank depth with serving unchanged.** Set the reranker's

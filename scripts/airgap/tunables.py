@@ -104,7 +104,7 @@ class Tunable:
     # Set when the Setting's default lies outside the operator range (a 0 that means
     # "none"): what leaving the key unset does. The default is then reachable only by unset.
     unset_means: str = ""
-    # A text ("str"): one to `most` comma-separated names, each matching `pattern` (written so
+    # A text ("str"): one to `most` comma-separated names (0: one sentence, no list), each matching `pattern` (written so
     # Python and the chart schema read it alike); `shape` says it in words, `example` is one.
     # `id_chars` (0: none) bounds each name's part before any "(", checked here and by the
     # agent's Settings only: the chart's pattern engine refuses nested repeats whose maximum
@@ -132,7 +132,9 @@ class Tunable:
 
     @property
     def names_pattern(self) -> str:
-        """The whole value's pattern: one to `most` names joined by commas."""
+        """The whole value's pattern: one to `most` names joined by commas, or one sentence."""
+        if not self.most:
+            return f"(?:{self.pattern})"
         return f"(?:{self.pattern})(?:,(?:{self.pattern})){{0,{self.most - 1}}}"
 
     @property
@@ -228,6 +230,14 @@ TUNABLES: tuple[Tunable, ...] = (
             "makes no call.",
             minimum=2, maximum=100,
             lifecycle="capacity"),
+    Tunable("ANSWER_SELECT_EXCERPT_CHARS", "int", 600, _AGENT, "measured",
+            "Characters of each candidate's text the candidate-selection call reads; 8192 covers any "
+            "whole chunk. Above 600 a prompt past the model window makes no call and the turn packs the "
+            "retrieval order (docs/agent.md#candidate-selection).",
+            minimum=100, maximum=8192,
+            lifecycle="rollout",
+            exit_evidence="the site night's ANSWER_SELECT_EXCERPT_CHARS arm result",
+            review_by="2027-02-01"),
     Tunable("ANSWER_SELECT_TIMEOUT_S", "int", 0, _AGENT, "operational",
             "Seconds an ordinary turn's candidate-selection call may take; then the call is "
             "cancelled and the turn packs the retrieval order, as when selection fails. A research "
@@ -836,6 +846,16 @@ TUNABLES: tuple[Tunable, ...] = (
             "run (off, or bypassed for a trap or identifier question); with it the depth is RERANK_CANDIDATES. "
             "The fuse then keeps max(3 x hits, 24) of the pool, so at least 24 (docs/retrieval.md section 4).",
             minimum=24, maximum=100,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("DENSE_QUERY_INSTRUCTION", "str", "", _AGENT, "measured",
+            "The one-sentence task description an instruction-aware embedding model reads before every "
+            "dense query (Instruct: this, then Query: the question). Query side only: stored vectors do "
+            "not hold it, so a change needs no ingest (docs/retrieval.md#tuning-keys).",
+            unset_means="keeps the release's sentence",
+            pattern=r"[A-Za-z0-9](?:[A-Za-z0-9 ,.-]{0,398}[A-Za-z0-9.])?",
+            shape="one sentence of 1 to 400 letters, digits, blanks, commas, full stops and hyphens, in quotes in "
+                  "the operator file, starting with a letter or digit and ending with one or a full stop",
+            example="Given a web search query, retrieve relevant passages that answer the query",
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RRF_K", "int", 60, _AGENT, "measured",
             "Rank constant k of the fusion: each leg adds weight / (k + rank + 1); a small k lets one leg's "

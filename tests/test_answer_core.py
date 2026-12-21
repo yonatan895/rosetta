@@ -29,12 +29,14 @@ from rosetta.agent.answer_core import (
     AnswerCoreInput,
     LLMChatError,
     RetrievalError,
+    SearchPlan,
     _output_cap,
     _prompt_token_upper_bound,
     execute_answer_core,
     execute_answer_core_stream,
     plan_search,
     resolve_search_query,
+    retrieve_for_answer,
     retrieve_planned,
 )
 from rosetta.agent.answer_tools import ToolLedger
@@ -2795,6 +2797,30 @@ async def test_selection_packs_the_models_choice_in_its_order_then_fills_from_re
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(("window", "calls", "packed"), [(262144, 1, ["C5", "C2", "C1"]), (16384, 0, ["C1", "C2", "C3"])],
+                         ids=["fits", "past-the-window"])
+async def test_the_excerpt_key_shows_whole_chunks_or_names_the_window_it_would_pass(window, calls, packed, caplog):
+    """Six candidates of 2,900 characters are about 5,000 tokens: 16,384 less the reply and thinking
+    reserves holds none of it, so no call is made and the turn says why."""
+    search = _WideSearch({_SELECT_Q: [_cand(n) for n in range(1, 9)]})
+    llm = _SelectLLM("[5, 2]")
+    root = _recording_root()
+    deps = _select_deps(llm, search, answer_select_excerpt_chars=8192, llm_max_model_len=window)
+    with caplog.at_level("WARNING", logger="rosetta.agent.answer_select"):
+        found = await retrieve_for_answer(
+            SearchPlan("literal", _SELECT_Q), AnswerCoreInput(query=_SELECT_Q), deps, root)
+    assert (len(llm.select_calls), _ids(found.hits)) == (calls, packed)
+    if calls:
+        assert "tail-C6" in llm.select_calls[0]["messages"][-1].content
+        assert (found.select_offered, found.select_fallback, caplog.records) == (6, None, [])
+        return
+    assert (found.select_offered, found.select_fallback) == (None, "prompt_budget")
+    assert _select_attributes(root)["rag.select_reason"] == "prompt_budget"
+    assert [record.getMessage() for record in caplog.records] == [
+        "candidate selection prompt exceeds the model window; packing the retrieval order"]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("reply,ids,selected", [
     ("[5, 2, 4, 6]", ["C5", "C2", "C4"], 3),
     (" [3]\n", ["C3", "C1", "C2"], 1),
@@ -4013,7 +4039,8 @@ async def _length_turn(model, mode, *, source=None, deadline=None, **settings_ov
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("mode", "first"), [("json", "Reissue the"), ("stream", "")])
+@pytest.mark.parametrize(("mode", "first"), [("json", "Reissue the"), ("stream", ""), ("stream", "\n \n")],
+                         ids=["json", "stream", "stream-blank"])
 async def test_a_length_finish_with_nothing_shown_is_asked_once_more_at_the_lowest_effort(mode, first):
     model = _LengthModel((first, "length"), (_DONE, "stop"))
     output, shown = await _length_turn(model, mode, llm_length_retry_enabled=True)
@@ -4025,7 +4052,8 @@ async def test_a_length_finish_with_nothing_shown_is_asked_once_more_at_the_lowe
     assert (output.finish_reason, output.verification_state, output.answer) == (
         "stop", "accepted", "Reissue the command.")
     assert (output.length_retry, output.cut_off, output.reasoning_effort) == (True, False, lowest)
-    assert shown == ([] if mode == "json" else [_DONE])
+    # Blank text already sent stays in front: it is not text a reader was shown.
+    assert shown == ([] if mode == "json" else [*([first] if first else []), _DONE])
 
 
 _TOOL_TURN = {"tool_ledger": ToolLedger((), "model_done", 1)}

@@ -2442,17 +2442,18 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
 
 def _can_act(named: set[str], keys: dict[str, str], candidate: Any, research: bool) -> bool:
     """Whether the candidate's configuration lets the arm's settings act at all: selection's
-    candidate count and call bound, and research selection, need selection on, and the count must exceed the
+    candidate count, excerpt length and call bound, and research selection, need selection on, and the count must exceed the
     hit limit (at or below it selection is bypassed) and, on research turns, research selection
     on (research turns bypass selection without it); the reading window lives inside neighbour
     expansion, and its sizes need the window on; research selection needs research mode on in
     the candidate; the rerank depth and the identifier key need the reranker on."""
     calls = {site_arms.OFFERED, site_arms.SELECT_TIMEOUT}   # need a selection call to act
-    if named & {*calls, site_arms.RESEARCH_SELECT} and not candidate.answer_select_enabled:
+    selecting = bool(named & calls) or "ANSWER_SELECT_EXCERPT_CHARS" in keys
+    if (selecting or site_arms.RESEARCH_SELECT in named) and not candidate.answer_select_enabled:
         return False
-    if named & calls and candidate.answer_select_candidates <= candidate.answer_hit_limit:
+    if selecting and candidate.answer_select_candidates <= candidate.answer_hit_limit:
         return False
-    if named & calls and research and not candidate.research_select_enabled:
+    if selecting and research and not candidate.research_select_enabled:
         return False          # the candidate's research turns bypass selection
     if named & {site_arms.RERANK_DEPTH, site_arms.RERANK_IDENTIFIERS} and not candidate.rerank_enabled:
         return False

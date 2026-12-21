@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -94,6 +94,18 @@ def named_identifiers(query: str, anchor: str | None) -> QueryIdentifiers | None
         field: sorted({value for ids in parsed for value in getattr(ids, field)})
         for field in _IDENTIFIER_FIELDS
     })
+
+
+def _named_per_hit(
+    hits: Sequence[SearchHit], query: str, anchor: str | None,
+    followup_queries: Mapping[str, str] | None,
+) -> list[QueryIdentifiers | None]:
+    """The identifiers each hit's neighbours must carry (None: rule off for that hit): those of
+    the search that found it, a research follow-up's own query or the turn's searched texts."""
+    asked = named_identifiers(query, anchor)
+    own = {text: named_identifiers(text, None) for text in set((followup_queries or {}).values())}
+    return [own[followup_queries[hit.chunk_id]]
+            if followup_queries and hit.chunk_id in followup_queries else asked for hit in hits]
 
 
 def _carries(payload: dict[str, Any], named: QueryIdentifiers) -> bool:
@@ -547,19 +559,20 @@ def _nearest_first(forward: list[_Stored], backward: list[_Stored], cap: int) ->
 
 
 def _select(
-    found: list[list[tuple[int, _Stored]]], budget: int, named: QueryIdentifiers | None,
-    held: set[str],
+    found: list[list[tuple[int, _Stored]]], budget: int,
+    named: Sequence[QueryIdentifiers | None] | None, held: set[str],
 ) -> tuple[list[tuple[int, int, _Stored]], int, int]:
     """The budget rule: slots by distance then hit rank; held chunks take none. Returns the
     kept (rank, offset, chunk) entries in slot order, the chunks the budget cut and the ones
-    the identifier rule skipped; 'held' gains every kept chunk."""
+    the identifier rule skipped ('named', per hit); 'held' gains every kept chunk."""
     kept: list[tuple[int, int, _Stored]] = []
     cut = skipped = 0
     for distance in range(max((len(run) for run in found), default=0)):
         for rank, run in enumerate(found):
             if distance >= len(run) or run[distance][1].chunk_id in held:
                 continue
-            if named is not None and not _carries(run[distance][1].payload, named):
+            wanted = None if named is None else named[rank]
+            if wanted is not None and not _carries(run[distance][1].payload, wanted):
                 skipped += 1
                 continue
             if len(kept) >= budget:
@@ -590,7 +603,7 @@ def _as_neighbours(
 
 def _place(
     hits: Sequence[SearchHit], found: list[list[tuple[int, _Stored]]], budget: int,
-    named: QueryIdentifiers | None, *, keep_header: bool = False,
+    named: Sequence[QueryIdentifiers | None], *, keep_header: bool = False,
 ) -> tuple[list[SearchHit], int, int, int]:
     """The walk's neighbours placed after the hits.
 
@@ -616,7 +629,7 @@ def _walk_run(
 
 async def _expand_with_window(
     reader: StoredChunkReader, settings: Settings, hits: list[SearchHit], *,
-    product: str | None, version: str | None, named: QueryIdentifiers | None,
+    product: str | None, version: str | None, named: Sequence[QueryIdentifiers | None],
 ) -> tuple[list[SearchHit], ExpandOutcome]:
     """Window mode: the reading window for each of the first answer_window_hits hits (packing
     order) of a fully positioned document, the walk for every other hit; the window's chunks
@@ -627,8 +640,9 @@ async def _expand_with_window(
             reader, settings.qdrant_collection, hits, sides, settings.answer_window_hits)
     reading: list[list[tuple[int, _Stored]]] = []
     walk: list[list[tuple[int, _Stored]]] = []
-    stopped = walked = 0
-    for hit in hits:
+    stopped = 0
+    ruled = False   # whether the identifier rule is in force for a hit that takes the walk
+    for hit, wanted in zip(hits, named, strict=True):
         if hit.chunk_id in found.positions:
             key = found.positions[hit.chunk_id]
             run, stops = _reading_run(
@@ -643,27 +657,28 @@ async def _expand_with_window(
                 lambda payload: _ScopeCheck(product, version, payload))
             walk.append(run)
             reading.append([])
-            walked += 1
+            ruled = ruled or wanted is not None
         stopped += stops
     held = {hit.chunk_id for hit in hits}
     window_kept, window_cut, _ = _select(reading, settings.answer_window_budget, None, held)
-    walk_named = named if walked else None
-    walk_kept, cut, skipped = _select(walk, settings.answer_expand_budget, walk_named, held)
+    walk_kept, cut, skipped = _select(walk, settings.answer_expand_budget, named, held)
     slots = {chunk.chunk_id: slot for slot, (_, _, chunk) in enumerate(window_kept)}
     neighbours = _as_neighbours(
         hits, [*window_kept, *walk_kept], slots, settings.answer_currency_line_enabled)
     return [*hits, *neighbours], ExpandOutcome(
         "expanded", added=len(neighbours),
         expanded=len({rank for rank, _, _ in (*window_kept, *walk_kept)}), stopped=stopped,
-        budget_cut=cut, identifier_skipped=None if walk_named is None else skipped,
+        budget_cut=cut, identifier_skipped=skipped if ruled else None,
         window_added=len(window_kept), window_cut=window_cut)
 
 
 async def expand_hits(
     reader: StoredChunkReader | None, settings: Settings, hits: list[SearchHit], *,
     product: str | None, version: str | None, query: str, anchor: str | None = None,
+    followup_queries: Mapping[str, str] | None = None,
 ) -> tuple[list[SearchHit], ExpandOutcome]:
-    """The hits with neighbours appended, under 'evidence_timeout_s'.
+    """The hits with neighbours appended, under 'evidence_timeout_s'. 'followup_queries' names
+    the research follow-up query that found a hit, by chunk id.
 
     Any failure returns 'hits' itself; cancellation propagates."""
     if not hits:
@@ -677,7 +692,7 @@ async def expand_hits(
         if window_on:
             return await _expand_with_window(
                 reader, settings, hits, product=product, version=version,
-                named=named_identifiers(query, anchor))
+                named=_named_per_hit(hits, query, anchor, followup_queries))
         async with asyncio.timeout(settings.evidence_timeout_s):
             identities, windows = await _lookup(reader, settings.qdrant_collection, hits)
         cap = settings.answer_expand_per_hit
@@ -695,7 +710,7 @@ async def expand_hits(
             backward, backward_stopped = window.run(stored, -1, cap, in_scope)
             found.append(_nearest_first(forward, backward, cap))
             stopped += forward_stopped + backward_stopped
-        named = named_identifiers(query, anchor)
+        named = _named_per_hit(hits, query, anchor, followup_queries)
         packed, expanded, cut, skipped = _place(
             hits, found, settings.answer_expand_budget, named,
             keep_header=settings.answer_currency_line_enabled)
@@ -708,4 +723,4 @@ async def expand_hits(
         return hits, ExpandOutcome("fallback", reason="lookup_error")
     return packed, ExpandOutcome(
         "expanded", added=len(packed) - len(hits), expanded=expanded, stopped=stopped, budget_cut=cut,
-        identifier_skipped=None if named is None else skipped)
+        identifier_skipped=skipped if any(wanted is not None for wanted in named) else None)

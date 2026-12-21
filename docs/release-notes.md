@@ -2239,3 +2239,36 @@ ranking evidence only, not proof that answers improve ([eval](eval.md#rank-sweep
 [deploy](deploy.md#scheduled-site-evaluation)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 A site can send the answer model more of what retrieval already found
+
+No default changes: a deployment that sets none of these keys sends the same prompts, queries and
+Qdrant requests. [Which key to try first, how they interact and what each costs](deploy.md#evidence-supply).
+- `RETRIEVE_MAX_CHUNKS_PER_DOC` accepts 1 to 100 (it was 1 to 10; default 5), and `/v1/search`
+  accepts a `limit` up to 100 (it was 40).
+- `ANSWER_SELECT_EXCERPT_CHARS` (new, measured, 100 to 8192, default 600): the characters of each
+  candidate the selection call reads. Above 600, a selection prompt that does not fit
+  `LLM_MAX_MODEL_LEN` makes no call: the turn packs the retrieval order and the response says
+  `select_fallback: prompt_budget`. `SITE_EVAL_ARMS` may set it.
+- `DENSE_QUERY_INSTRUCTION` (new, measured, unset keeps the release's sentence): the task sentence an
+  instruction-aware embedding model reads before each dense query. Documents are embedded without
+  it, so **no re-ingest is needed** ([tuning keys](retrieval.md#tuning-keys)).
+
+**A new start-up refusal.** With `RESEARCH_MODE_ENABLED=true` (off by default), `ANSWER_HIT_LIMIT` must be
+below `RESEARCH_MAX_PACKED_EXCERPTS` (24 unset); validate, the mapper and the agent refuse it
+otherwise. Before, research mode ended without its first search. Raise the cap above the hit limit
+before upgrading. Evaluation arms that raise the hit limit to the cap or over it are not
+applicable at such a site until then.
+
+These apply with no key:
+- Research mode with two follow-up rounds keeps places for the second, shows the planner the
+  newest search's excerpts first, and reads the neighbours of a follow-up's hits by that
+  follow-up's own identifiers.
+- With `LLM_LENGTH_RETRY_ENABLED=true`, a streamed answer cut after only blank text is asked
+  again, as a buffered one is.
+
+To back a key out, remove its line and re-run `airgap:deploy`. A release before this one refuses
+`RETRIEVE_MAX_CHUNKS_PER_DOC` above 10 and does not know the two new keys: take them out before
+going back.
+
+Nothing is removed from the extension surface.

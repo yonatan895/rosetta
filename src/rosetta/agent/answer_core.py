@@ -367,7 +367,7 @@ async def retrieve_for_answer(
             hits, expanded = await answer_expand.expand_hits(
                 deps.neighbours, deps.settings, found.hits,
                 product=source.product, version=source.version,
-                query=plan.query, anchor=plan.anchor,
+                query=plan.query, anchor=plan.anchor, followup_queries=found.followup_queries,
             )
         if parent_span is not None:
             parent_span.set_attributes(expanded.span_attributes())
@@ -434,9 +434,13 @@ async def _retrieve_selected(
             )
         found = RetrievalResult(
             hits, found.kind, found.timings,
-            select_offered=None if outcome.mode == "bypass" else outcome.candidates - outcome.pinned,
+            # Offered: only when the call was made. A prompt too large for the window is named
+            # whatever the timeout key says: only the excerpt key can cause it.
+            select_offered=None if outcome.mode == "bypass" or outcome.reason == "prompt_budget"
+            else outcome.candidates - outcome.pinned,
             select_fallback=outcome.reason
-            if outcome.mode == "fallback" and settings.answer_select_timeout_s else None)
+            if outcome.mode == "fallback" and (
+                settings.answer_select_timeout_s or outcome.reason == "prompt_budget") else None)
     if parent_span is not None:
         parent_span.set_attributes(outcome.span_attributes())
     return found, stage_deadline
@@ -1285,8 +1289,9 @@ async def execute_answer_core_stream(
         async for event in first_events:
             yield event
     finish_reason = call.finish_reason
-    # Only a call that ended on length before any of its text reached the client is asked again.
-    lower = None if call.content_parts else _length_retry_effort(
+    # Only a call that ended on length before any of its text reached the client is asked again;
+    # blank deltas are no text, as for the buffered answer.
+    lower = None if "".join(call.content_parts).strip() else _length_retry_effort(
         settings, input_data, effort, finish_reason, deadline_left, deadline_s
     )
     retry = lower is not None

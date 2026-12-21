@@ -292,6 +292,12 @@ class Settings(BaseSettings):
     dense_query_prefix: str = Field(
         default="Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
     )
+    # The operator's own task sentence in that prefix's form (docs/retrieval.md#tuning-keys); empty
+    # keeps the prefix above. The form stays in code: it holds a line end and a closing blank, which
+    # the operator file cannot carry. The pattern is the registry's (scripts/airgap/tunables.py).
+    dense_query_instruction: str = Field(
+        default="", pattern=r"^(?:|[A-Za-z0-9](?:[A-Za-z0-9 ,.-]{0,398}[A-Za-z0-9.])?)$",
+    )
 
     # Hebrew prefix variants on the sparse query (retrieve/hebrew.py, docs/retrieval.md
     # section 7b): off by default; the list is the measured one, and hebrew.VARIANT_MAX_TERMS bounds
@@ -342,7 +348,7 @@ class Settings(BaseSettings):
     # non-rerank fuse's own floor, so two legs always offer the fuse that many.
     retrieve_prefetch_limit: int = Field(default=40, ge=24, le=100)
     # Chunks kept per manual in every retrieval.
-    retrieve_max_chunks_per_doc: int = Field(default=5, ge=1, le=10)
+    retrieve_max_chunks_per_doc: int = Field(default=5, ge=1, le=100)
     # Hits per answer retrieval (/v1/search keeps its limit). The ceiling is about what one retrieval
     # returns at the default depths: 80 without rerank (40 dense, 40 sparse), rounded up; a deeper
     # rerank_candidates changes which hits these are, never how many.
@@ -355,6 +361,10 @@ class Settings(BaseSettings):
     # request deadline, as before). A research turn's call takes the smaller of this and its
     # stage budget (docs/agent.md#candidate-selection).
     answer_select_timeout_s: int = Field(default=0, ge=0, le=299)
+    # Characters of each candidate's text the selection call reads. The ceiling covers a whole
+    # chunk (ingest's EMBED_INPUT_MAX_BYTES, 8191); above the default a prompt past the served
+    # window makes no call and the turn packs the failure order (reason "prompt_budget").
+    answer_select_excerpt_chars: int = Field(default=600, ge=100, le=8192)
     # Append hits' reading-order neighbours within two pages: per-turn budget, per-hit cap.
     answer_expand_enabled: bool = True
     answer_expand_budget: int = Field(default=16, ge=0, le=128)
@@ -745,6 +755,17 @@ class Settings(BaseSettings):
         return overrun
 
     @model_validator(mode="after")
+    def _dense_query_instruction_is_the_prefix(self) -> Settings:
+        """One owner of the text every dense query carries: `dense_query_prefix`."""
+        if not self.dense_query_instruction:
+            return self
+        prefix = f"Instruct: {self.dense_query_instruction}\nQuery: "
+        if "dense_query_prefix" in self.model_fields_set and self.dense_query_prefix != prefix:
+            raise ValueError("DENSE_QUERY_INSTRUCTION and DENSE_QUERY_PREFIX cannot both be set")
+        self.dense_query_prefix = prefix
+        return self
+
+    @model_validator(mode="after")
     def _research_mode_bounds(self) -> Settings:
         if not self.research_mode_enabled:
             return self
@@ -754,6 +775,13 @@ class Settings(BaseSettings):
             raise ValueError(
                 "RESEARCH_STAGE_BUDGET_S plus one search overrun must be strictly below "
                 "REQUEST_DEADLINE_S"
+            )
+        if self.answer_hit_limit >= self.research_max_packed_excerpts:
+            # The first search is never dropped and counts toward the cap, so a full one would end
+            # the loop before its first planning call. Restated by scripts/airgap/model_config.py
+            # (require_research_mode_starts).
+            raise ValueError(
+                "RESEARCH_MODE_ENABLED requires ANSWER_HIT_LIMIT below RESEARCH_MAX_PACKED_EXCERPTS"
             )
         return self
 

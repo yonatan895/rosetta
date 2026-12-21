@@ -217,7 +217,7 @@ def test_request_body_bounds_are_enforced():
 
 
 @pytest.mark.parametrize("field,low,high", [
-    ("answer_hit_limit", 1, 100), ("retrieve_max_chunks_per_doc", 1, 10),
+    ("answer_hit_limit", 1, 100), ("retrieve_max_chunks_per_doc", 1, 100),
     ("answer_expand_budget", 0, 128), ("answer_expand_per_hit", 1, 16),
     ("answer_window_per_side", 1, 32), ("answer_window_budget", 0, 1024),
     ("answer_window_hits", 1, 100),
@@ -333,6 +333,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "dense_query_prefix": (
         "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
     ),
+    "dense_query_instruction": "",
     "query_hebrew_prefix_variants_enabled": False,
     "query_hebrew_prefixes": "ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
     "query_hebrew_markers_enabled": False,
@@ -359,6 +360,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_select_enabled": True,
     "answer_select_candidates": 40,
     "answer_select_timeout_s": 0,
+    "answer_select_excerpt_chars": 600,
     "answer_expand_enabled": True,
     "answer_expand_budget": 16,
     "answer_expand_per_hit": 4,
@@ -826,6 +828,14 @@ def test_identifier_lookup_bounds_are_enforced(field, low, high):
     for bad in (0.0, -1.0, 60.1, float("inf")):
         with pytest.raises(ValidationError):
             Settings(_env_file=None, identifier_lookups_budget_s=bad)
+
+
+def test_the_query_instruction_owns_the_dense_query_prefix():
+    """Set alone it fills the prefix's form; beside a different explicit prefix neither could win."""
+    told = Settings(_env_file=None, dense_query_instruction="Find the manual section")
+    assert told.dense_query_prefix == "Instruct: Find the manual section\nQuery: "
+    with pytest.raises(ValidationError, match="DENSE_QUERY_INSTRUCTION and DENSE_QUERY_PREFIX cannot both be set"):
+        Settings(_env_file=None, dense_query_instruction="Find the manual section", dense_query_prefix="Q: ")
 
 
 @pytest.mark.parametrize("bad_budget", [0.0, -1.0, 900.1])
