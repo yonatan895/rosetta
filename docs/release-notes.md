@@ -2121,8 +2121,9 @@ switch, with the same message. A serving generation the run cannot account for p
 before (`result: copied` with its `reason`). Ordinary runs, a repair on unchanged rules and a
 forced build after another change copy as before. On such a re-embed `INGEST_COPY_STREAMS`,
 `INGEST_COPY_PASSTHROUGH` and `INGEST_COPY_SERVER_SIDE` have no points to copy; an ordinary
-rerun of a stopped re-embed is refused with `representation drift on extraction_rules` or
-`has an unfinished representation migration` where it said `extraction-rules mismatch`
+rerun of a re-embed stopped before its contract is committed is refused with
+`representation drift on extraction_rules` or `has an unfinished representation migration`
+where it said `extraction-rules mismatch` (stopped after that, an ordinary rerun finishes it)
 ([ingest](ingest.md#rebuild-copy),
 [upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)).
 
@@ -2134,9 +2135,10 @@ before it writes anything in Qdrant. Finish the re-embed with this release, or
 abandon it to go on with the earlier one: remove the state file, then delete the unfinished
 generation and its `__completions` companion in Qdrant with the writer credentials (the
 earlier release never writes into that leftover: its forced run refuses it, or builds its own
-generation by copy beside it). Every other build writes the
-state file as before (version 2), so going back after an ordinary publish is unchanged
-([publish state version](ingest.md#publish-state-version)).
+generation by copy beside it). A build that copies never writes `uncopied`. While its
+writes run with the optimizers deferred (the next entry, on by default) its state file is
+version 3 as well, until its index build has ended; a finished publish leaves no state
+file ([publish state version](ingest.md#publish-state-version)).
 
 Nothing is removed from the extension surface.
 

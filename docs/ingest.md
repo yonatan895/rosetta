@@ -2461,7 +2461,9 @@ thread pool.
   - **An ordinary rerun of a stopped or refused rebuild** is refused as before, now always by the
     contract: `representation drift on extraction_rules` until the build's contract is
     pending, `has an unfinished representation migration` after; both name `--reingest`.
-    (A staging holding copied points answered `extraction-rules mismatch` there.)
+    (A staging holding copied points answered `extraction-rules mismatch` there.) A rebuild
+    stopped after its contract is committed is finished by an ordinary rerun, which waits
+    for the index build, seals and switches without embedding again.
 - <a id="interrupted-copy"></a>**A rerun after an interrupted copy** (`finish_interrupted_copy`
   before `ensure_staging`, `qdrant_io.finish_copy`; site tunable
   `INGEST_FINISH_INTERRUPTED_COPY` of the ingest Job, default `true`). A build cloned from

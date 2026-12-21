@@ -3257,7 +3257,13 @@ same time, move its file out and set `INGEST_RETIRE_DOCS` in the same run.
   contract (e.g. <doc id>@<revision>)`, not with `unmarked residue`. Search keeps
   serving the old generation. The refused staging holds only the documents the run
   read. The refusal comes before the index build: the staging is left with its
-  optimizers off and the state file holds `uncopied` and `deferred_optimizers`. Recover as below, then run the rebuild again.
+  optimizers off and the state file holds `uncopied` and `deferred_optimizers`. Recover as below. To put the file
+  back, restore it and run the rebuild again. To retire the document instead, also
+  delete the refused staging and its `__completions` companion by hand first (Path 5
+  step 6), then run the rebuild with the retirement: without that delete the rerun
+  refuses again with `staging '<name>' exists from an unrecorded unfinished build:
+  refusing to reuse or overwrite it` (with the state file left in place: `for
+  different retirements`).
 - **Hold and go on:** with `INGEST_HOLD_BEFORE_SWITCH=true` the rebuild logs
   `"action":"publish_held"`. Run it again without the hold key (keep
   `INGEST_REINGEST` and the retirement): one `"action":"publish"` line with
@@ -3270,7 +3276,9 @@ same time, move its file out and set `INGEST_RETIRE_DOCS` in the same run.
   before its seal: that release refuses the state file with `unrecognized publish
   state`, and its Check G says `sidecar unreadable`. Finish the rebuild with this
   release, or abandon it: remove the state file, then delete the staging by hand
-  (Path 5 step 6). A held rebuild is past its seal and does not block it.
+  (Path 5 step 6). A held rebuild is past its seal, so that refusal is over; the
+  earlier release, whose rules differ, then refuses its state file with `for
+  different inputs` (the table below), and [going back](#going-back) has the rest.
 
 #### Refusals and recovery
 
@@ -3286,7 +3294,7 @@ message. Search keeps serving the same build.
 | `names unapproved revision(s)` | Wrong revision | Use the revision the message lists |
 | `INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS` (before the Job starts) | The catalog key without a retirement | Set both or neither |
 | `the new generation's indexes were not built in time; nothing was deleted and the alias did not move: run the ingest again` (after `"action":"index_build"` with `"ready":false`) | The index build passed its two-hour bound | Run the same ingest again, keys unchanged, state file in place: it waits again and reads or embeds nothing again |
-| `representation migration incomplete: N completion marker(s) remain under another contract (e.g. <doc>@<revision>)` | A [rules-change rebuild](#retire-in-a-rules-change-rebuild) found a served document that is missing from the folder and not retired | Recover (below), then either put the file back or retire it in the same rebuild |
+| `representation migration incomplete: N completion marker(s) remain under another contract (e.g. <doc>@<revision>)` | A [rules-change rebuild](#retire-in-a-rules-change-rebuild) found a served document that is missing from the folder and not retired | Recover (below), then put the file back and run the rebuild again. To retire it in the same rebuild instead, also delete the refused staging and its `__completions` companion by hand (Path 5 step 6) before the rerun, which otherwise refuses with `staging '...' exists from an unrecorded unfinished build` |
 
 The residue, index-build and rebuild refusals write a staging generation and
 record it; the others refuse before anything is written. None changes the
