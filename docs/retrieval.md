@@ -50,8 +50,8 @@ Stage order:
    outscore an entity-focused rank-1 the way an RRF sum lets it; ties keep
    leg order); `rerank_candidates` optionally rescores the merged pool
    against the original question (§6); `diversify_hits` enforces coverage
-   caps (§8). With the reranker on, it orders each side and the sides keep
-   taking turns (§6). The split lands on the trace as `rag.split_paths` (1–2) and
+   caps (§8). With the reranker on, it orders each side and the sides
+   take turns, which does not promise either side a place (§6). The split lands on the trace as `rag.split_paths` (1–2) and
    `rag.split_mode` (`single`/`comparative`), both bounded.
 
 Output is `(hits, query_kind, timings)` where `query_kind` is `identifier`
@@ -585,19 +585,25 @@ fallback, never a partially zero-filled or re-ordered ranking. Batch size
 one search sends ceil(candidates / batch size) requests, one after another.
 Once an async search is cancelled (its deadline included) the scoring thread
 sends no further batch; the request in flight finishes or times out.
-Two rules hold whatever the scores are (`rerank_pool`, shared by live search and
-pool replay):
+How a reranked pool becomes the hit order (`rerank_pool`, shared by live search
+and pool replay):
 - **Scoring fewer candidates never returns fewer hits.** While
   `rerank_candidates` is at least the hits asked for, the pool is the scored
   candidates. Below that, each leg reads at least `retrieve_prefetch_limit`
   points, the fuse keeps `max(limit*3, 24)` as without the reranker, and the
   unscored rest follows the scored hits in fused order (no `rerank_score`).
-- **A comparative question keeps both sides.** The cross-encoder scores every
-  passage against the whole question, so at `alpha` 1.0 its order alone could put
-  one side's manuals behind all of the other's and out of the first 16 hits. It
-  orders each side instead, and the sides take turns by distinct document as in
-  §3b. A chunk both sides' searches returned belongs to one side: the one whose
-  own fused list ranks it higher, the first side on a tie. At `alpha` 0.0 the fused order, already that interleave, stands.
+- **On a comparative question the sides take turns.** The cross-encoder scores
+  every passage against the whole question, so its order alone can put one side's
+  manuals behind all of the other's. It orders each side instead, and the sides
+  take turns by distinct document as in §3b. A chunk both sides' searches returned
+  goes to the side whose own fused list ranks it higher, the first side on a tie.
+  At `alpha` 0.0 the fused order, already that interleave, stands.
+- **That does not guarantee both sides.** When one side has few chunks of its own
+  and the reranker prefers the other side, chunks of the preferred side that both
+  searches returned can take the smaller side's turns: a side can still have few or
+  no places among the first hits, where the search without the reranker shows it.
+  No value of `RERANK_CANDIDATES` is promised to prevent this. Check comparison
+  questions separately before keeping rerank on.
 
 A search whose reranker ran reports it beside its times as counts:
 `rerank_passes`, `rerank_scored` (candidates scored over those passes) and

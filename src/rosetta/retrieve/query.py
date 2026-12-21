@@ -793,11 +793,13 @@ def rerank_pool(
 
     `sides` are a comparative question's per-path lists (None on a single path). The reranker
     scores every hit against the whole question, so its order alone can put one side's documents
-    behind all of the other's; it therefore orders each side, and the sides keep taking turns as
-    in interleave_split_hits. A chunk several sides' searches found is on one side only, the one
+    behind all of the other's; it therefore orders each side, and the sides take turns as in
+    interleave_split_hits. A chunk several sides' searches returned goes to one side only, the one
     whose list ranks it highest (the first on a tie): counted on each, sides that found the same
-    chunks would be one list and the turns the reranker's plain order. At alpha 0 the pool's own
-    order already is that interleave."""
+    chunks would be one list and the turns the reranker's plain order. This does not guarantee
+    every side a place: a side with few chunks of its own can hold chunks the reranker prefers
+    from another side, and those take its turns (docs/retrieval.md section 6). At alpha 0 the
+    pool's own order already is that interleave."""
     from rosetta.retrieve.rerank import rerank_candidates
 
     ranked = rerank_candidates(query, pool[:scored], reranker, alpha=alpha)

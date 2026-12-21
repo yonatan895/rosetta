@@ -293,9 +293,10 @@ class EightManualsPerSideQdrant(SplitAwareFakeQdrant):
 
 @pytest.mark.parametrize("alpha", [1.0, 0.5])
 @pytest.mark.parametrize("depth", [50, 100, 300])
-def test_a_reranked_comparison_keeps_the_sides_taking_turns(depth, alpha):
-    """The reranker orders each side; it cannot move one side out of the hits, also when both
-    sides' searches found the same chunks."""
+def test_equal_sides_that_found_the_same_chunks_take_turns_when_reranked(depth, alpha):
+    """Two sides of equal size, each search listing the other side's chunks behind its own and in
+    that side's order: the reranker orders each side and the sides alternate. Sides of other sizes
+    or orders are not promised a place (docs/retrieval.md section 6)."""
     settings = _split_settings(rerank_enabled=True, rerank_candidates=depth, rerank_fusion_alpha=alpha)
     hits = search(EightManualsPerSideQdrant(), SplitAwareEmbedder(), "coll", COMPARATIVE_QUERY, limit=16,
                   settings=settings, reranker=_PrefersJes2())[0]

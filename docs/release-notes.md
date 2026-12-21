@@ -2208,9 +2208,12 @@ requests, and without `RERANK_ENABLED` returns the same hits (with it, see the t
   ([agent](agent.md#1-endpoints)). Without reranking no response changes.
 
 Two changes apply to any search that reranks (`RERANK_ENABLED=true`), with no key:
-- A comparison question keeps both sides: the reranker orders each side's hits and the sides
-  take turns, as without it; a chunk both sides' searches found counts for the side that ranks
-  it higher. Before, one side could fall out of the hits.
+- On a comparison question the reranker orders each side's hits and the sides take turns; a
+  chunk both sides' searches returned goes to the side that ranks it higher. Before, the
+  reranker's order alone decided. This does not guarantee both sides: when one side has few
+  chunks of its own and the reranker prefers the other, a side can still have few or no places
+  among the first hits, at any depth. Check comparison questions separately before keeping
+  rerank on ([retrieval](retrieval.md#rerank-dispatch)).
 - `RERANK_CANDIDATES` below the number of hits asked for no longer shortens the list: the
   unscored rest follows in fused order ([retrieval](retrieval.md#rerank-dispatch)).
 
