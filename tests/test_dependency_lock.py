@@ -1364,13 +1364,37 @@ def test_the_next_ordinary_run_completes_after_a_failed_preparation(locked, monk
     assert (venv / 'bin/python').is_file()
 
 
-def test_a_failed_preparation_keeps_an_environment_it_did_not_create(locked, monkeypatch):
+@pytest.mark.parametrize('spelling', ['worktree-venv', 'missing/../worktree-venv'])
+def test_a_failed_preparation_keeps_an_environment_it_did_not_create(locked, monkeypatch, spelling):
+    """Staging creates a missing parent, so the second spelling names nothing when the run starts
+    and the existing directory once it is made."""
     root, _, wheels = locked
+    (wheels / EXTRA_WHEEL).write_bytes(b'wheel bytes an older lock selected')
     venv = root / 'worktree-venv'
     venv.mkdir()
     (venv / 'kept').write_text('owner data')
     monkeypatch.setattr(prepare_python.subprocess, 'run', _SetupFailure(2))
-    assert prepare_python.main(['--root', str(root), '--wheelhouse', str(wheels), '--venv', str(venv)]) == 2
+    assert prepare_python.main(['--root', str(root), '--wheelhouse', str(wheels), '--venv', str(root / spelling),
+                                '--allow-extra-wheels']) == 2
+    assert (venv / 'kept').read_text() == 'owner data'
+
+
+def test_a_failed_acquisition_keeps_an_environment_that_appeared_meanwhile(locked, monkeypatch):
+    """Another run may create the directory while this one still downloads: absent at the start is
+    not created by this run."""
+    root, _, wheels = locked
+    (wheels / 'example-1.0-py3-none-any.whl').unlink()
+    venv = root / 'worktree-venv'
+
+    def offline(*args, **kwargs):
+        venv.mkdir(exist_ok=True)
+        (venv / 'kept').write_text('owner data')
+        raise OSError('no route')
+    monkeypatch.setattr(locks.urllib.request, 'urlopen', offline)
+    monkeypatch.setattr(locks.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(prepare_python.subprocess, 'run', lambda *a, **kw: pytest.fail('process started'))
+    assert prepare_python.main(['--root', str(root), '--wheelhouse', str(wheels), '--venv', str(venv),
+                                '--connected']) == 2
     assert (venv / 'kept').read_text() == 'owner data'
 
 

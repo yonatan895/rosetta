@@ -56,7 +56,8 @@ installation. It refuses local symlink environment destinations; use an owned
 venv, or explicitly select an owned CI interpreter with `--python`.
 A `--venv` run (with or without `--kit`) that creates the environment directory
 removes it again on any failure or refusal, so no partial environment is left
-for a later run; a directory that already existed is left in place.
+for a later run; a directory it did not itself create (one that already existed,
+or that another process made while this run was downloading) is left in place.
 The wheelhouse must contain exactly the selected profile's wheels; maintain
 separate runtime and dev directories. Missing/corrupt/incompatible/unselected
 wheels fail verification before installation. The one exception is the

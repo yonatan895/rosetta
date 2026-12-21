@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import importlib.machinery
 import importlib.metadata
@@ -15,6 +16,7 @@ import sys
 import sysconfig
 import tempfile
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -43,6 +45,25 @@ PIP_RUNNER = (
     "import runpy,sys; wheel=sys.argv.pop(1); sys.path.insert(0,wheel); "
     "sys.argv[0]='pip'; runpy.run_module('pip',run_name='__main__')"
 )
+
+
+@contextlib.contextmanager
+def owned_environment(venv: Path) -> Iterator[None]:
+    """Make the environment directory for the block. If the block fails, remove the directory
+    only when the exclusive mkdir here made it: a path that was absent earlier may since hold
+    another run's environment, or name an existing one once its parents are made."""
+    venv.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        venv.mkdir()
+        created = True
+    except FileExistsError:
+        created = False
+    try:
+        yield
+    except BaseException:
+        if created:
+            shutil.rmtree(venv, ignore_errors=True)
+        raise
 
 
 def acquire_internal(root: Path, wheelhouse: Path) -> None:
@@ -126,8 +147,7 @@ def prepare_kit(root: Path, kit: Path, venv: Path) -> None:
     if not layers or any("\n" in str(path) or "\r" in str(path) for path in layers):
         raise locks.LockError("the dev kit image's installed environment is unavailable")
     venv = venv.absolute()
-    created = not os.path.lexists(venv)
-    try:
+    with owned_environment(venv):
         subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
         # site.addsitedir, not a bare path line, so the image's own .pth files still apply.
         purelib = Path(sysconfig.get_path("purelib", scheme="venv", vars={"base": str(venv), "platbase": str(venv)}))
@@ -159,11 +179,6 @@ def prepare_kit(root: Path, kit: Path, venv: Path) -> None:
             if any(locks.canonical(owner) != project for owner in provided.get(name, ())):
                 raise locks.LockError(f"the checkout's src/{name} shadows a locked distribution's "
                                       f"top-level module {name}; rename it")
-    except BaseException:
-        # A run that created this environment owns it until completion (as prepare does).
-        if created:
-            shutil.rmtree(venv, ignore_errors=True)
-        raise
 
 
 def checkout_top_level(root: Path) -> list[str]:
@@ -182,38 +197,40 @@ def checkout_top_level(root: Path) -> list[str]:
     return sorted(names)
 
 
-def stage_selected(root: Path, wheelhouse: Path, venv: Path) -> tuple[Path, list[str]] | None:
+@contextlib.contextmanager
+def stage_selected(root: Path, wheelhouse: Path, venv: Path) -> Iterator[tuple[Path, list[str]] | None]:
     """dev:setup only (#1388): the selected wheels of a wheelhouse that also holds others.
 
-    Returns None when the wheelhouse holds no unselected wheel, so the ordinary strict
+    Yields None when the wheelhouse holds no unselected wheel, so the ordinary strict
     path runs unchanged. Otherwise links (or copies) every selected member present into
-    a new staging directory inside the owned venv directory and returns it with the
-    sorted extra names. The extras are never read, and the mixed wheelhouse is never
-    modified. The caller verifies or acquires into the staging directory with the
-    strict owner, so the install source holds exactly the selected, hash-verified set.
+    a new staging directory inside the owned venv directory, yields it with the sorted
+    extra names and removes it when the block ends. The extras are never read, and the
+    mixed wheelhouse is never modified. The caller verifies or acquires into the staging
+    directory with the strict owner, so the install source holds exactly the selected,
+    hash-verified set.
     """
     _, packages = locks.load(root, "dev")
     selected = {entry["wheel"] for entry in packages.values()}
     extras = sorted({path.name for path in wheelhouse.glob("*.whl")} - selected)
     if not extras:
-        return None
+        yield None
+        return
     if venv.is_symlink():
         raise locks.LockError("refusing to prepare a symlink environment")
-    venv.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".selected-wheels-", dir=venv))
-    try:
-        for name in sorted(selected):
-            source = wheelhouse / name
-            if source.is_symlink() or not source.is_file():
-                continue  # missing: acquired (connected) or refused by verification (offline)
-            try:
-                os.link(source, staging / name)
-            except OSError:
-                shutil.copyfile(source, staging / name)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
-    return staging, extras
+    with owned_environment(venv):
+        staging = Path(tempfile.mkdtemp(prefix=".selected-wheels-", dir=venv))
+        try:
+            for name in sorted(selected):
+                source = wheelhouse / name
+                if source.is_symlink() or not source.is_file():
+                    continue  # missing: acquired (connected) or refused by verification (offline)
+                try:
+                    os.link(source, staging / name)
+                except OSError:
+                    shutil.copyfile(source, staging / name)
+            yield staging, extras
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def prepare(root: Path, wheelhouse: Path, python: Path | None, venv: Path | None,
@@ -224,10 +241,10 @@ def prepare(root: Path, wheelhouse: Path, python: Path | None, venv: Path | None
         raise locks.LockError("parallel acquisition requires explicit connected preparation")
     if allow_extra_wheels and venv is None:
         raise locks.LockError("--allow-extra-wheels prepares an owned environment: use --venv")
-    created = venv is not None and not os.path.lexists(venv)
-    staging = None
-    try:
-        staged = stage_selected(root, wheelhouse, venv) if allow_extra_wheels and venv is not None else None
+    if venv is None or not allow_extra_wheels:
+        _install(root, wheelhouse, python, venv, connected, download_workers)
+        return
+    with stage_selected(root, wheelhouse, venv) as staged:
         if staged is None:
             _install(root, wheelhouse, python, venv, connected, download_workers)
             return
@@ -235,15 +252,6 @@ def prepare(root: Path, wheelhouse: Path, python: Path | None, venv: Path | None
         print(f"prepare-python: ignoring {len(extras)} wheel(s) the dev lock does not select; "
               f"installing only the selected wheels: {', '.join(extras)}", file=sys.stderr, flush=True)
         _install(root, staging, python, venv, connected, download_workers)
-    except BaseException:
-        # A run that created this environment owns it until completion: removing the
-        # whole directory, not an empty one, keeps a partial venv from being reused.
-        if created and venv is not None:
-            shutil.rmtree(venv, ignore_errors=True)
-        raise
-    finally:
-        if staging is not None:
-            shutil.rmtree(staging, ignore_errors=True)
 
 
 def _install(root: Path, wheelhouse: Path, python: Path | None, venv: Path | None,
@@ -258,16 +266,23 @@ def _install(root: Path, wheelhouse: Path, python: Path | None, venv: Path | Non
         locks.verify_wheelhouse(root, "dev", wheelhouse)
     # Reject accidental shared-environment mutation. Prepared CI uses --python
     # explicitly; local setup owns a real venv directory, never an alias.
-    if venv is not None:
-        if venv.is_symlink():
-            raise locks.LockError("refusing to prepare a symlink environment")
+    if venv is None:
+        _populate(root, wheelhouse, packages["pip"]["wheel"], python)
+        return
+    if venv.is_symlink():
+        raise locks.LockError("refusing to prepare a symlink environment")
+    with owned_environment(venv):
         subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
-        python = venv.absolute() / "bin/python"
+        _populate(root, wheelhouse, packages["pip"]["wheel"], venv.absolute() / "bin/python")
+
+
+def _populate(root: Path, wheelhouse: Path, pip_wheel: str, python: Path | None) -> None:
+    """Install the verified dev set and the checkout into the selected interpreter's environment."""
     if python is None or not python.is_file():
         raise locks.LockError("selected interpreter is unavailable")
     python = python.absolute()  # resolving a venv symlink loses its prefix
     subprocess.run([str(python), "-I", str(root / "scripts/dependency_lock.py"), "target"], check=True)
-    wheel = wheelhouse.absolute() / packages["pip"]["wheel"]
+    wheel = wheelhouse.absolute() / pip_wheel
     env = {key: value for key, value in os.environ.items() if not key.startswith("PIP_")}
     env["PIP_CONFIG_FILE"] = os.devnull
     command = [str(python), "-I", "-c", PIP_RUNNER, str(wheel), "--isolated"]
