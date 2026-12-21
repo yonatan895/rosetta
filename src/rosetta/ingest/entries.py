@@ -112,17 +112,24 @@ def _key(text: str) -> str:
 _WRAP_MIN = 20
 
 
-def title_lines(keys: Sequence[str], title: str, start: int = 0) -> tuple[int, int] | None:
+def title_lines(
+    keys: Sequence[str], title: str, start: int = 0, alone: bool = False
+) -> tuple[int, int] | None:
     """The first lines at or after `start` that print `title`, as (first, end): one line that is
-    the title or opens with it, or, on a page with no such line, the one place where consecutive
-    lines are the title and nothing more (a long title wraps; table headings may read alike).
-    Whole words; `keys` are the page's lines, blanks collapsed and case folded."""
+    the title or (unless `alone`) opens with it, or, on a page with no line that does either, the
+    one place where consecutive lines are the title and nothing more (a long title wraps; table
+    headings may read alike). None with `alone` when a wrapped title stands above the whole one,
+    which may be the page's foot. Whole words; `keys` are the page's lines, blanks collapsed and
+    case folded."""
     want = _key(title)
     if not want:
         return None
     printed = [n for n, key in enumerate(keys) if key == want or key.startswith(want + " ")]
     if printed:
-        return next(((n, n + 1) for n in printed if n >= start), None)
+        found = next((n for n in printed if n >= start and (not alone or keys[n] == want)), None)
+        if found is None or (alone and any(_wrapped(keys, want, n) for n in range(start, found))):
+            return None
+        return found, found + 1
     wrapped = [span for first in range(len(keys)) if (span := _wrapped(keys, want, first))]
     return wrapped[0] if len(wrapped) == 1 and wrapped[0][0] >= start else None
 
