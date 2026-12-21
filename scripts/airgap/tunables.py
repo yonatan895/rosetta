@@ -901,7 +901,8 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_TIMEOUT_S", "float", 5.0, _AGENT, "operational",
             "Seconds each rerank HTTP request may take; one search sends one request per batch, one after "
-            "another, and a failed one fails the search closed. Research mode's start-up rule counts it once.",
+            "another, and a failed one fails the search closed. Research mode's start-up rule "
+            "counts it for each of those requests but one, at least once.",
             minimum=1, maximum=30,
             lifecycle="capacity"),
     Tunable("RERANK_BATCH_SIZE", "int", 32, _AGENT, "operational",
