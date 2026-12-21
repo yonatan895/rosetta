@@ -5165,7 +5165,7 @@ def test_the_research_start_up_rule_is_the_agents_over_every_budget_deadline_and
 # (RERANK_CANDIDATES, RERANK_BATCH_SIZE, RERANK_TIMEOUT_S) -> the seconds one search's rerank adds
 # to the rule with rerank on: the timeout per sequential request but one, at least one.
 _RERANK_COUNTED_S = {
-    (100, 8, 1.0): 12.0, (100, 8, 30.0): 360.0, (50, 32, 5.0): 5.0, (10, 128, 5.0): 5.0,
+    (300, 8, 1.0): 37.0, (100, 8, 30.0): 360.0, (50, 32, 5.0): 5.0, (10, 128, 5.0): 5.0,
     (100, 50, 5.0): 5.0, (100, 32, 5.0): 15.0, (64, 16, 12.5): 37.5, (10, 8, 30.0): 30.0,
     (33, 32, 5.0): 5.0, (100, 128, 30.0): 30.0,
 }

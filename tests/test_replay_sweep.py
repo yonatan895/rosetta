@@ -141,14 +141,15 @@ def test_summarize_means_classes_and_violations():
     assert summary["violations"] == 1
 
 
-def test_rerank100_replays_a_deep_scored_pool():
-    ids = [f"c{i:03d}" for i in range(120)]
-    ce = {cid: float(i) / 1000 for i, cid in enumerate(ids[:100])}  # capture stops CE at 100
-    record = _record(ids, ce=ce, meta={"depth": 120, "ce_scored": True, "ce_depth": 100})
-    config = next(c for c in candidate_configs(_settings()) if c.label == "rerank100")
-    assert config.rerank and config.prefetch_limit == 100
+@pytest.mark.parametrize("depth", [100, 300])
+def test_a_deep_rerank_row_replays_a_deep_scored_pool(depth):
+    ids = [f"c{i:03d}" for i in range(depth + 20)]
+    ce = {cid: float(i) / 1000 for i, cid in enumerate(ids[:depth])}  # scored to the row's depth only
+    record = _record(ids, ce=ce, meta={"depth": depth + 20, "ce_scored": True, "ce_depth": depth})
+    config = next(c for c in candidate_configs(_settings()) if c.label == f"rerank{depth}")
+    assert config.rerank and config.prefetch_limit == depth
     hits = replay_record(record, config, _settings())
-    assert hits[0].chunk_id == "c099"  # the deepest scored candidate wins on CE alone (alpha 1.0)
+    assert hits[0].chunk_id == f"c{depth - 1:03d}"  # the deepest scored candidate wins on CE alone (alpha 1.0)
 
 
 def test_replay_headings_change_scoring_not_ranking():
@@ -438,7 +439,7 @@ def test_main_exits_1_over_a_captured_error_row_and_still_reports(tmp_path, monk
                  "records 50: capture again with DEPTH=80 or more", id="candidates-over-pool"),
     pytest.param({"rerank_candidates": 80}, {"depth": 200, "ce_scored": True, "ce_depth": 60}, [],
                  "RERANK_CANDIDATES=80 needs cross-encoder scores 80 deep per leg; a pool records "
-                 "them 60 deep (at most 100)", id="candidates-over-cross-encoder"),
+                 "them 60 deep (at most 300)", id="candidates-over-cross-encoder"),
 ])
 def test_main_refuses_a_settings_depth_the_pools_lack(tmp_path, monkeypatch, capsys, depths, meta,
                                                       extra, refusal):

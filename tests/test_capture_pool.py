@@ -200,6 +200,10 @@ def test_capture_query_ce_scores_stop_at_ce_depth_per_leg():
     assert set(record["ce"]) == expected
     assert len(record["legs"][0]["dense"]) == CE_DEPTH_MAX + 20  # ranks are still recorded deeper
     assert record["_meta"]["ce_depth"] == CE_DEPTH_MAX
+    # The deepest pool replay can rerank is the deepest one a deployment can: the Setting's ceiling.
+    assert _settings(rerank_candidates=CE_DEPTH_MAX).rerank_candidates == MAX_CAPTURE_DEPTH == CE_DEPTH_MAX
+    with pytest.raises(ValueError, match="rerank_candidates"):
+        _settings(rerank_candidates=CE_DEPTH_MAX + 1)
 
 
 def test_record_to_rows_headings_replace_placeholder_and_refuse_gaps():

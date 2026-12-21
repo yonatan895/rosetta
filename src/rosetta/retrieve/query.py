@@ -671,7 +671,7 @@ def _rerank_bypass_reason(
     search() and async_search())."""
     if screen_query(query, settings=settings) == "trap":
         return "trap"
-    if has_identifiers:
+    if has_identifiers and not (settings is not None and settings.rerank_identifiers_enabled):
         return "identifier"
     return None
 
@@ -690,9 +690,10 @@ def _resolve_active_reranker(
     the reranker arrived (flag-built, memoized, or explicitly passed
     by the lifespan client). RRF order stands, so the must_not
     hard-zero holds with RERANK_ENABLED=true. Prefetch also drops to
-    the non-rerank limit: no 50-candidate fetch for a leg that will
-    not run.
-    Issue #117: identifier-kind queries bypass rerank on the same
+    the non-rerank limit: no rerank_candidates fetch for a leg that
+    will not run.
+    Issue #117: identifier-kind queries bypass rerank by default
+    (rerank_identifiers_enabled lets them through) on the same
     structural principle — rerank authority scales with anchor trust.
     The cross-encoder scores shape-compatibility, so on exact-code
     queries it prefers confident definitions of the WRONG message and
@@ -1158,7 +1159,7 @@ async def async_search(
 
     Dense and sparse prefetch queries execute concurrently in a single HTTP
     batch call via query_batch_points.
-    When reranking is enabled, fused candidates (top-50) are scored by the cross-encoder."""
+    When reranking is enabled, fused candidates (`rerank_candidates` of them) are scored by the cross-encoder."""
     identifiers = parse_query(query)
     flt, fallback_flt = _query_filters(identifiers, product, version)
     phrase_flt = name_phrase_filter(settings, query)
@@ -1342,6 +1343,13 @@ async def async_search(
                             }
                         )
                 timings["rerank_ms"] = timings.get("rerank_ms", 0) + int((time.monotonic() - t_rr) * 1000)
+                # Counts beside the times: passes, candidates scored, passes on an identifier
+                # question (the agent's stage counts; the scheduled evaluation's rerank kinds).
+                counts = {"rerank_passes": 1, "rerank_scored": len(reranked)}
+                if identifiers.has_identifiers:
+                    counts["rerank_identifier_passes"] = 1
+                for name, count in counts.items():
+                    timings[name] = timings.get(name, 0) + count
                 fused = reranked
             else:
                 fuse_limit = max(limit * 3, 24)

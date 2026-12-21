@@ -225,7 +225,7 @@ def depth_shortfall(record: dict[str, Any], config: SweepConfig, settings) -> st
     ce_depth = meta.get("ce_depth")
     if rerank_active and type(ce_depth) is int and ce_depth < need:
         return (f"{asked} needs cross-encoder scores {need} deep per leg; a pool records them "
-                f"{ce_depth} deep (at most 100)")
+                f"{ce_depth} deep (at most 300)")
     return None
 
 
@@ -395,8 +395,9 @@ def candidate_configs(settings) -> list[SweepConfig]:
     ]
     for alpha in (1.0, 0.75, 0.5, 0.25, 0.0):
         configs.append(replace(base, label=f"alpha{alpha:g}", rerank=True, alpha=alpha))
-    # The rerank_candidates ceiling: needs pools captured with --depth >= 100.
-    configs.append(replace(base, label="rerank100", rerank=True, prefetch_limit=100, fuse_limit=100))
+    # Deep rows, the last at the rerank_candidates ceiling: each needs pools captured that deep.
+    for depth in (100, 300):
+        configs.append(replace(base, label=f"rerank{depth}", rerank=True, prefetch_limit=depth, fuse_limit=depth))
     return configs
 
 

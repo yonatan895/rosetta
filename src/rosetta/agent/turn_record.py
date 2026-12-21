@@ -467,7 +467,8 @@ class ToolCall:
             timings = getattr(result, "timings", None)
             self.set(outcome="ok" if hits else "empty", items=len(hits), chars=chars,
                      new_items=new_items,
-                     legs=timings if isinstance(timings, Mapping) else None)
+                     legs={name: value for name, value in timings.items() if name.endswith("_ms")}
+                     if isinstance(timings, Mapping) else None)
         except Exception as exc:  # noqa: BLE001
             _fault(self.record, exc)
 
