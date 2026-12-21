@@ -2246,8 +2246,10 @@ same requests and returns the same hits, except for the two corrections below.
 
 Two corrections apply with no key:
 - `X vs. Y` is split into its two sides like `X vs Y`.
-- A reason code (`REASON CODE X'008'`) in a question is no longer read as a completion code, so
-  it no longer filters the search.
+- A reason code written as its own value in a question (`REASON CODE X'008'`, `RSN=X'008'`) no
+  longer filters the search as a completion code. The prompt's resolved-code line still names it as
+  one; changing that line awaits the maintainer's decision
+  ([retrieval](retrieval.md#identifier-patterns)).
 
 To back a key out, remove its line and re-run `airgap:deploy`. A release before this one does not
 know either key: take both out before going back.

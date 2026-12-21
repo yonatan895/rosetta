@@ -826,6 +826,7 @@ call (`agent/user_message.derive_retrieval_query`; the rule is owned by
   derived query carrying every identifier: no lookup and no line, and request, prompt,
   response, logs and metrics are those of a deployment without the feature.
 
+<a id="resolved-system-code"></a>
 Resolved system code: when `find_system_codes` normalizes a query token
 that is written with an `S` prefix or as `X'hhh'` (SAFB -> AFB, S0C4 -> 0C4,
 SB37 -> B37, X'0C4' -> 0C4), the question frame gets one extra line after the
@@ -833,6 +834,9 @@ SB37 -> B37, X'0C4' -> 0C4), the question frame gets one extra line after the
 `Resolved system code: SAFB = AFB` (several pairs join with `; `). It carries
 only the query's own token and the normalized code, never chunk text, and is
 absent when every code is written as looked up. Decline wording is unchanged.
+The line still reads a reason code written `X'008'` as a completion code, which
+retrieval no longer filters on ([retrieval](retrieval.md#identifier-patterns));
+changing it changes prompt bytes and awaits the maintainer's decision.
 
 <a id="query-complexity"></a>
 Complexity (`classify_query_complexity`) drives three things: max context
