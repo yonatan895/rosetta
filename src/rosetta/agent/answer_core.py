@@ -387,6 +387,24 @@ async def retrieve_for_answer(
     return found
 
 
+async def _widen_filled(
+    plan: SearchPlan, source: AnswerCoreInput, deps: AnswerCoreDeps, found: RetrievalResult, wide: int,
+) -> tuple[RetrievalResult, list[SearchHit]]:
+    """(the candidates, the pinned hits) of an identifier question whose free places other hits
+    fill: its ordinary result `found`, then further hits of a search for `wide` of them, so a
+    selection call that fails packs exactly `found`. Pinned are the hits its identifiers found."""
+    more = await retrieve_planned(plan, source, deps, wide)
+    held = {hit.chunk_id for hit in found.hits}
+    hits = (found.hits + [hit for hit in more.hits if hit.chunk_id not in held])[:wide]
+    timings = {
+        key: found.timings.get(key, 0) + more.timings.get(key, 0)
+        for key in found.timings.keys() | more.timings.keys()
+    }
+    if "identifier_filled" in timings:
+        timings["identifier_filled"] = found.timings.get("identifier_filled", 0)
+    return RetrievalResult(hits, found.kind, timings), [h for h in found.hits if not h.fills_free_place()]
+
+
 async def _retrieve_selected(
     plan: SearchPlan, source: AnswerCoreInput, deps: AnswerCoreDeps,
     parent_span: trace.Span | None,
@@ -409,17 +427,28 @@ async def _retrieve_selected(
     if reason is None and settings.answer_select_candidates <= settings.answer_hit_limit:
         reason = "few_candidates"
     stage_deadline: float | None = None
+    wide = settings.answer_select_candidates
+    found: RetrievalResult | None = None
+    pinned: list[SearchHit] = []
     if reason is not None:
         found = await retrieve_planned(plan, source, deps)
+        if (
+            reason == "identifier"
+            and wide > settings.answer_hit_limit
+            and any(hit.fills_free_place() for hit in found.hits)
+        ):
+            # The identifiers left places free and other hits fill them: those are chosen, the
+            # hits the identifiers found are kept (docs/agent.md, candidate selection).
+            found, pinned = await _widen_filled(plan, source, deps, found, wide)
+            reason = None
+    if found is not None and reason is not None:
         outcome = answer_select.SelectOutcome("bypass", len(found.hits), reason=reason)
     else:
-        wide = settings.answer_select_candidates
-        literal, anchored = await _retrieve_legs(plan, source, deps, wide)
-        found = _fuse_legs(literal, anchored, settings, wide)
-        pinned = (
-            answer_select.pinned_hits(found.hits, anchored.hits, settings.answer_hit_limit)
-            if anchored is not None and answer_select.pins_anchor(plan.anchor) else []
-        )
+        if found is None:
+            literal, anchored = await _retrieve_legs(plan, source, deps, wide)
+            found = _fuse_legs(literal, anchored, settings, wide)
+            if anchored is not None and answer_select.pins_anchor(plan.anchor):
+                pinned = answer_select.pinned_hits(found.hits, anchored.hits, settings.answer_hit_limit)
         ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
         budget_s: float | None = None
         if research:

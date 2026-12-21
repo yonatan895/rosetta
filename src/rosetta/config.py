@@ -312,6 +312,10 @@ class Settings(BaseSettings):
     # Dotted data set names as a phrase on stored text (retrieve/name_phrase.py, docs/retrieval.md
     # section 7c), and the full-text index ingest builds for it (ingest/qdrant_io.py).
     retrieve_name_phrase_enabled: bool = False
+    # The places an identifier question's own filter leaves free are filled from the relaxed filter,
+    # and a numbered member (IEASYS00) also finds its documented form (IEASYSxx)
+    # (retrieve/query.py _fill_free_places, docs/retrieval.md section 7e).
+    retrieve_identifier_fill_enabled: bool = False
     # The phrase request's own time limit; on expiry the search is the ordinary one.
     retrieve_name_phrase_timeout_ms: int = Field(default=2000, ge=100, le=10000)
     ingest_text_phrase_index_enabled: bool = False

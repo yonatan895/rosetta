@@ -15,7 +15,7 @@ import threading
 import time
 import unicodedata
 from collections import defaultdict
-from collections.abc import Coroutine, Sequence
+from collections.abc import Collection, Coroutine, Sequence
 from typing import TYPE_CHECKING, Any
 
 from opentelemetry import trace
@@ -39,6 +39,7 @@ from rosetta.retrieve.filters import (
     build_fallback_filter,
     build_filter,
     build_scope_filter,
+    documented_member_forms,
     parse_query,
     query_kind,
 )
@@ -234,6 +235,19 @@ class SearchHit(BaseModel):
     # The chunk's stored currency header fields (CURRENCY_PAYLOAD_FIELDS), when its payload held
     # them. Private: never dumped, so no response, frame or schema changes.
     _header: tuple[tuple[str, str], ...] = PrivateAttr(default=())
+    # True for a hit the question's identifiers did not find as written
+    # (RETRIEVE_IDENTIFIER_FILL_ENABLED): it carries a member's documented form only, or fills a
+    # free place. Private: never dumped; candidate selection pins the hits without it.
+    _fills_free_place: bool = PrivateAttr(default=False)
+
+    def fills_free_place(self) -> bool:
+        return self._fills_free_place
+
+    def as_fill(self) -> SearchHit:
+        """A copy of this hit marked as not found by the identifiers as written."""
+        copy = self.model_copy()
+        copy._fills_free_place = True
+        return copy
 
     def stored_header(self) -> dict[str, str]:
         return dict(self._header)
@@ -583,13 +597,20 @@ def diversify_hits(
     limit: int = 8,
     max_per_page: int = 1,
     max_per_doc: int = 3,
+    kept: Sequence[SearchHit] = (),
 ) -> list[SearchHit]:
     """Ensures search results provide diverse coverage across documents and pages
     so near-duplicate consecutive chunks do not crowd out relevant companion
-    manuals or distinct sections."""
-    selected: list[SearchHit] = []
+    manuals or distinct sections. `kept` hits lead the result as they are, and their
+    pages and documents count toward the caps of the hits placed after them."""
+    selected: list[SearchHit] = list(kept)
+    if kept and len(selected) >= limit:
+        return selected[:limit]
     seen_pages: dict[tuple[str, str], int] = {}
     seen_docs: dict[str, int] = {}
+    for h in kept:
+        seen_pages[_page_key(h)] = seen_pages.get(_page_key(h), 0) + 1
+        seen_docs[h.doc_id] = seen_docs.get(h.doc_id, 0) + 1
     remaining: list[SearchHit] = []
 
     # Phase 1: select candidates respecting both per-page and per-doc caps
@@ -660,6 +681,27 @@ def _phrase_candidates(
             head.append(hit)
     taken = {hit.chunk_id for hit in head}
     return head + [hit for hit in ordinary if hit.chunk_id not in taken]
+
+
+def _identifier_places(
+    hits: list[SearchHit],
+    exact_ids: Collection[str],
+    relaxed: list[SearchHit],
+    limit: int,
+    max_per_page: int,
+    max_per_doc: int,
+) -> list[SearchHit]:
+    """An identifier question's result with RETRIEVE_IDENTIFIER_FILL_ENABLED (docs/retrieval.md
+    section 7e): the `hits` the identifiers found as written (`exact_ids`), then those found by a
+    numbered member's documented form only, each group in its own order; `relaxed` hits then take
+    the places still free and no other."""
+    exact = [hit for hit in hits if hit.chunk_id in exact_ids]
+    kept = exact + [hit for hit in hits if hit.chunk_id not in exact_ids]
+    held = {hit.chunk_id for hit in kept}
+    placed = diversify_hits(
+        [hit for hit in relaxed if hit.chunk_id not in held], limit, max_per_page, max_per_doc, kept=kept
+    )
+    return exact + [hit.as_fill() for hit in placed[len(exact):]]
 
 
 _memoized_reranker: tuple[tuple[object, ...], Reranker | None] | None = None
@@ -1077,6 +1119,19 @@ def _query_filters(
     return flt, fallback_flt
 
 
+def _fills_identifier_places(
+    settings: Settings | None, query: str, identifiers: QueryIdentifiers
+) -> bool:
+    """Whether this search fills the places the question's identifiers leave free (section 7e):
+    the key is on, the question names one, and it is not a trap question."""
+    return (
+        settings is not None
+        and settings.retrieve_identifier_fill_enabled
+        and identifiers.has_identifiers
+        and screen_query(query, settings=settings) != "trap"
+    )
+
+
 async def _gather_fail_fast[T](*coros: Coroutine[Any, Any, T]) -> list[T]:
     """Run coroutines concurrently, preserving input order and cancelling
     still-running siblings if any coroutine fails or is cancelled."""
@@ -1230,7 +1285,12 @@ async def async_search(
     batch call via query_batch_points.
     When reranking is enabled, fused candidates (`rerank_candidates` of them) are scored by the cross-encoder."""
     identifiers = parse_query(query)
-    flt, fallback_flt = _query_filters(identifiers, product, version)
+    fill_identifiers = _fills_identifier_places(settings, query, identifiers)
+    forms = documented_member_forms(identifiers) if fill_identifiers else None
+    flt, fallback_flt = _query_filters(forms or identifiers, product, version)
+    payload_fields = retrieve_payload_fields(settings)
+    if forms is not None:
+        payload_fields = (*payload_fields, "members")  # tells the name itself from its form
     phrase_flt = name_phrase_filter(settings, query)
 
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
@@ -1312,7 +1372,7 @@ async def async_search(
                 fallback_flt,
                 prefetch_limit,
                 _dense_search_params(settings),
-                retrieve_payload_fields(settings),
+                payload_fields,
             )
             phrase_prefetched = None
             if phrase_flt is None:
@@ -1323,7 +1383,7 @@ async def async_search(
                         client, collection, leg_vecs, flt, phrase_flt, prefetch_limit,
                         _dense_search_params(settings),
                         settings.retrieve_name_phrase_timeout_ms / 1000 if settings else None,
-                        retrieve_payload_fields(settings),
+                        payload_fields,
                     )
                 )
                 try:
@@ -1453,6 +1513,34 @@ async def async_search(
         if named_hits:
             fused = _phrase_candidates(named_hits, fused, limit, max_per_page, max_per_doc)
         hits = _diversify_with_span(fused, limit, max_per_page, max_per_doc)
+
+        if fill_identifiers:
+            # Section 7e. What the identifiers found as written: every point of the filtered pools,
+            # or with a numbered member's documented form in the filter those that carry the name
+            # itself; nothing when the relaxed filter answered. A dotted-name hit holds its name.
+            points = [p for legs in (leg_dense_points, leg_sparse_points) for leg in legs for p in leg]
+            named = set(identifiers.members)
+            exact_ids = {hit.chunk_id for hit in named_hits} | {
+                str(p.id) for p in points
+                if not filter_fallback
+                and (forms is None or named.intersection((p.payload or {}).get("members") or ()))
+            }
+            relaxed: list[SearchHit] = []
+            if len(hits) < limit and not filter_fallback:
+                t0 = time.monotonic()
+                filled = await _prefetch_leg_points(
+                    client, collection, leg_vecs, fallback_flt, fallback_flt, prefetch_limit,
+                    _dense_search_params(settings), payload_fields,
+                )
+                timings["qdrant_ms"] += int((time.monotonic() - t0) * 1000)
+                if any(dense or sparse for dense, sparse, _ in filled):
+                    relaxed = await _ranked(
+                        [dense for dense, _, _ in filled], [sparse for _, sparse, _ in filled]
+                    )
+            hits = _identifier_places(hits, exact_ids, relaxed, limit, max_per_page, max_per_doc)
+            if count := sum(hit.fills_free_place() for hit in hits):
+                timings["identifier_filled"] = count
+            span.set_attribute("rag.identifier_filled", count)
         if phrase_flt is not None:
             span.set_attribute(
                 "rag.name_phrase",

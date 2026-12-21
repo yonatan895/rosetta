@@ -155,6 +155,21 @@ def parse_query(query: str) -> QueryIdentifiers:
     )
 
 
+# A member as a system names it: a stem and two digits (IEASYS00). The manuals document it under
+# its general form, the stem and xx (IEASYSxx).
+_NUMBERED_MEMBER_RE = re.compile(r"([A-Z]{3,8})\d{2}")
+
+
+def documented_member_forms(identifiers: QueryIdentifiers) -> QueryIdentifiers | None:
+    """The same identifiers with every numbered member's documented xx form beside its name; None
+    when that adds no form."""
+    members = set(identifiers.members)
+    forms = members | {_NUMBERED_MEMBER_RE.sub(r"\1xx", member) for member in members}
+    if forms == members:
+        return None
+    return identifiers.model_copy(update={"members": sorted(forms)})
+
+
 def query_kind(identifiers: QueryIdentifiers) -> str:
     return "identifier" if identifiers.has_identifiers else "nl"
 

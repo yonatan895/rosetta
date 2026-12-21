@@ -896,6 +896,13 @@ TUNABLES: tuple[Tunable, ...] = (
             "does this: the per-document cap only trims the merged list.",
             choices=("by_document", "by_evidence"),
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RETRIEVE_IDENTIFIER_FILL_ENABLED", "bool", False, _AGENT, "measured",
+            "A question that names an identifier keeps the hits its identifiers find first, and the places they "
+            "leave free are filled by a search that asks for a compatible message id or completion code only; a "
+            "numbered member (IEASYS00) also finds its documented form (IEASYSxx). A filled list goes through "
+            "candidate selection. False: only the hits every named identifier finds. A trap question is never "
+            "filled (docs/retrieval.md section 7e).",
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_CANDIDATES", "int", 50, _AGENT, "measured",
             "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; one "
             "search sends ceil(this / RERANK_BATCH_SIZE) requests, one after another. Below the hits asked for, "

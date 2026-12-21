@@ -1786,7 +1786,8 @@ def test_the_real_agent_counts_selection_the_window_and_whole_reading_in_its_fin
                           read_whole=WholeOutcome("read", found=1, units=(("gold-chunk",),)))
 
     # Two reranked passes, one of them on an identifier question, as retrieval counts them.
-    counts = {"embed_ms": 1, "rerank_ms": 3, "rerank_passes": 2, "rerank_scored": 400, "rerank_identifier_passes": 1}
+    counts = {"embed_ms": 1, "rerank_ms": 3, "rerank_passes": 2, "rerank_scored": 400, "rerank_identifier_passes": 1,
+              "identifier_filled": 5}
     with agent_client(monkeypatch, search=lambda *a, **k: ([gold, other], "nl", dict(counts)),
                       env={"ANSWER_SELECT_ENABLED": "true", "ANSWER_HIT_LIMIT": "1",
                            "ANSWER_SELECT_CANDIDATES": "2", "ANSWER_EXPAND_ENABLED": "false"}) as c:
@@ -1803,7 +1804,7 @@ def test_the_real_agent_counts_selection_the_window_and_whole_reading_in_its_fin
         kept = asker(c, "research").ask(row)
     for got in (plain, staged, bypassed, kept):
         assert got.get("error") is None and CANARY not in json.dumps(got), got
-        assert (got["rerank_depth"], got["reranked_identifiers"]) == (200, 1), got
+        assert (got["rerank_depth"], got["reranked_identifiers"], got["filled"]) == (200, 1, 5), got
     assert (plain["offered"], plain["window"], plain["whole"]) == (2, 0, 0)
     assert (staged["offered"], staged["window"], staged["whole"]) == (2, 3, 1)
     assert (bypassed["research"], bypassed["offered"]) == (1, 0)     # research turns bypass selection
@@ -2566,7 +2567,7 @@ def make_arm(*pairs: tuple[str, str], kinds: tuple[tuple[str, int], ...] = (),
 # The row counts every run of the fakes reports; an arm's effect replaces some of them.
 BASE_COUNTS = {"packed": 16, "docs": 4, "neighbours": 0, "reranked": 0, "research": 0, "offered": 0,
                "window": 0, "whole": 0, "select_timeouts": 0, "rerank_depth": 0, "reranked_identifiers": 0,
-               "page_repeats": 0}
+               "page_repeats": 0, "filled": 0}
 
 
 class ArmAgent(FakeAgent):
@@ -3110,11 +3111,13 @@ _RERANK_ON = {"RERANK_ENABLED": "true"}
     ("RERANK_CANDIDATES:20+RERANK_ENABLED:true", {}, (("rerank_depth", -1), ("reranked", 1)), "answer", False),
     ("RERANK_IDENTIFIERS_ENABLED:true", _RERANK_ON, (("reranked_identifiers", 1),), "answer", False),
     ("RETRIEVE_MAX_CHUNKS_PER_PAGE:3", {}, (("page_repeats", 1),), "answer", False),
+    ("RETRIEVE_IDENTIFIER_FILL_ENABLED:true", {}, (("filled", 1),), "answer", False),
 ], ids=["more candidates", "fewer candidates", "window on", "window wider", "window opposite ways",
         "window on with its sizes", "whole reading", "research keeps selection",
         "research on keeping selection", "candidates on research turns that keep selection",
         "a selection bound where none was", "a looser selection bound", "deeper rerank",
-        "rerank on, shallower", "identifier questions reranked", "more chunks per page"])
+        "rerank on, shallower", "identifier questions reranked", "more chunks per page",
+        "identifier places filled"])
 def test_each_new_arm_key_is_shown_by_its_own_kind(
         arms: str, site: dict[str, str], kinds: tuple[tuple[str, int], ...], route: str, positions: bool) -> None:
     """The kind that shows each key, in the arm's direction; a window size beside the window
@@ -3176,9 +3179,10 @@ def _shown(arms: str, site: dict[str, str], base: dict[str, int], cand: dict[str
      {"reranked": 16, "rerank_depth": 200}),
     ("RERANK_IDENTIFIERS_ENABLED:true", _RERANK_ON, {"reranked_identifiers": 0}, {"reranked_identifiers": 1}),
     ("RETRIEVE_MAX_CHUNKS_PER_PAGE:3", {}, {"page_repeats": 0}, {"page_repeats": 4}),
+    ("RETRIEVE_IDENTIFIER_FILL_ENABLED:true", {}, {"filled": 0}, {"filled": 9}),
 ], ids=["candidates", "window", "window hits", "whole", "research selection", "research on with selection",
         "selection bound", "rerank depth", "rerank depth with rerank turned on", "identifiers reranked",
-        "chunks per page"])
+        "chunks per page", "identifier places filled"])
 def test_a_new_arm_is_shown_when_its_count_moves_and_void_when_it_does_not(
         arms: str, site: dict[str, str], base: dict[str, int], moved: dict[str, int]) -> None:
     assert _shown(arms, site, base, moved) is True

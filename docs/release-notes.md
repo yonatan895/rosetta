@@ -2224,10 +2224,21 @@ before going back.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-22 A site can choose how the two sides of a comparison are merged
+## 2026-12-22 Naming more in a question can no longer leave the answer with less evidence, by key
 
-The key is at today's behaviour by default: a deployment that does not set it returns the same hits,
-except for the two corrections below.
+Both keys are off or at today's behaviour by default: a deployment that sets neither sends the
+same requests and returns the same hits, except for the two corrections below.
+- `RETRIEVE_IDENTIFIER_FILL_ENABLED` (measured, default false): a question that names an
+  identifier keeps the hits its identifiers find first, and the places they leave free are filled
+  by the relaxed filter that already answers an empty exact search. A chunk annotated only with
+  other codes is never admitted, and a trap question is never filled. A numbered member
+  (`IEASYS00`) also finds the chunks of its documented form (`IEASYSxx`), after those that carry the
+  name. A filled list goes through candidate selection with the identifiers' own hits kept, which
+  adds one search and one selection call to such a turn
+  ([retrieval](retrieval.md#identifier-fill), [agent](agent.md#candidate-selection)). To try it,
+  set it in a development deployment and ask a question naming a message and its completion code,
+  or list `RETRIEVE_IDENTIFIER_FILL_ENABLED:true` in `SITE_EVAL_ARMS`: the terminal response of a
+  filled turn carries `identifier_filled`, and a unit gains the count `filled`.
 - `RETRIEVE_SPLIT_MERGE` (measured, `by_document` or `by_evidence`, default `by_document`): with
   `by_evidence` the two sides of a comparison take turns for two manuals each and the rest ranks by
   evidence ([retrieval](retrieval.md#multi-path)). To try it, set it and ask for the difference
@@ -2238,7 +2249,7 @@ Two corrections apply with no key:
 - A reason code (`REASON CODE X'008'`) in a question is no longer read as a completion code, so
   it no longer filters the search.
 
-To back the key out, remove its line and re-run `airgap:deploy`. A release before this one does not
-know the key: take it out before going back.
+To back a key out, remove its line and re-run `airgap:deploy`. A release before this one does not
+know either key: take both out before going back.
 
 Nothing is removed from the extension surface.

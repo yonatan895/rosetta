@@ -158,7 +158,7 @@ UNIT_FIELDS = (
     "refused", "finish", "state", "prompt_tokens", "completion_tokens", "reasoning_tokens",
     "seconds", "error", "calls", "packed", "docs", "neighbours", "reranked", "research",
     "offered", "window", "whole", "select_timeouts", "rerank_depth", "reranked_identifiers",
-    "page_repeats",
+    "page_repeats", "filled",
 )
 
 # PROPOSED, PENDING THE MAINTAINER (what evidence makes a recommendation; ADR-0020 decision 8,
@@ -1221,6 +1221,8 @@ class Night:
             rerank_depth=_count(answer.get("rerank_depth")) if answered else None,
             reranked_identifiers=_count(answer.get("reranked_identifiers")) if answered else None,
             page_repeats=_count(answer.get("page_repeats")) if answered else None,
+            # Hits an identifier question's identifiers did not find as written.
+            filled=_count(answer.get("filled")) if answered else None,
         )
         assert tuple(sorted(unit)) == tuple(sorted(UNIT_FIELDS))
         return unit
@@ -1489,7 +1491,8 @@ _SHOW_FIELD = {site_arms.PACKED: ("packed", "mean"), site_arms.SPREAD: ("docs", 
                # Only a reranked answer has a depth: a bypassed question's 0 is not one.
                site_arms.RERANK_DEPTH: ("rerank_depth", "median_present"),
                site_arms.RERANK_IDENTIFIERS: ("reranked_identifiers", "rows"),
-               site_arms.PAGE_REPEATS: ("page_repeats", "mean")}
+               site_arms.PAGE_REPEATS: ("page_repeats", "mean"),
+               site_arms.FILLED: ("filled", "rows")}
 
 
 def _run_stat(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
@@ -2121,6 +2124,7 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         "rerank_depth": scored // passes if passes and scored is not None else passes,
         "reranked_identifiers": stage("rerank_identifier_passes"),
         "page_repeats": None if pages is None else len(pages) - len(set(pages)),
+        "filled": stage("identifier_filled"),
         "verdict": row.get("verdict"), "gold_packed": packed, "gold_cited": cited,
         "refused": bool(isinstance(answer, str) and is_abstention(
             answer, supplied=supplied, doc_ids=doc_ids)),
@@ -2371,7 +2375,8 @@ def _direction(kind: str, serving: Any, value: str) -> int | None:
     """Which way an arm's value moves its kind's row number from the serving value: +1 or -1;
     None when it does not move it (equal)."""
     if kind in (site_arms.NEIGHBOURS, site_arms.RERANKED, site_arms.RESEARCH, site_arms.WINDOW,
-                site_arms.WHOLE, site_arms.RESEARCH_SELECT, site_arms.RERANK_IDENTIFIERS):
+                site_arms.WHOLE, site_arms.RESEARCH_SELECT, site_arms.RERANK_IDENTIFIERS,
+                site_arms.FILLED):
         return 1 if value == "true" else -1
     if kind == site_arms.SELECT_TIMEOUT:
         # A lower bound cuts more calls; unset (0) is no bound, so any value cuts more.
