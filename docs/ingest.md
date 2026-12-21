@@ -975,18 +975,43 @@ for citations and filters.
   not ingested at all: ingest's file-name rule refuses a one-part name, which
   cannot be a document id. When both exist, the chunk's
   own outline leaf applies, else the file-name title. A file name is never cut
-  (a longer one is refused). Nothing else counts, as its owner stored it: a
+  (a longer one is refused). No other name counts, as its owner stored it: a
   parent heading, a PDF's title, a Markdown title taken from its first
   heading, and a page's lead line that stands in for a heading in a PDF
   without an outline add nothing, and neither does a title cut at the
   200-character title bound (`ParsedDoc.toc_cut`, set where the title is
-  bounded), so a cut never stores half a range or a truncated identifier. Every
-  identifier a chunk stores is therefore in its text or is the one identifier
-  its own outline leaf, or else its text document's file name, names. The patterns are the shared ones
+  bounded), so a cut never stores half a range or a truncated identifier. A
+  chunk whose text continues an entry also carries that entry's identifier
+  (next bullet). Every identifier a chunk stores is therefore in its text, or
+  is the one identifier its own outline leaf, or else its text document's file
+  name, names, or is that of the entry its text continues. The patterns are the shared ones
   ([retrieval Appendix A](retrieval.md#appendix-a--identifier-patterns)), with
   a Hebrew letter also ending a word, so an identifier written straight after a Hebrew
-  letter (`בIEASYS00`) is read. Text, chunk ids, ordinals and `chunk_type` do
-  not depend on the lists; `system_codes` are read from the text alone.
+  letter (`בIEASYS00`) is read. Text, chunk ids, ordinals, embedding inputs
+  and `chunk_type` do not depend on the lists.
+- Running entries (`entries.py`): a manual prints an entry's identifier once,
+  on its first line, and the parts that say what to do may start in a later
+  chunk, on another page or under the next page's heading. Such a chunk stores
+  the message id (`message_ids`) or completion code (`system_codes`) of the
+  entry running where its own new text starts; an overlap with the chunk before
+  continues nothing. A message entry starts at a line that begins with a message
+  id and is followed within 20 lines by the entry's opening label (`Explanation:`,
+  or `Reason:` in a document that uses that one more), in a section that lists at least
+  two of them and says what to do for one (a command's examples do not), or at
+  an outline title that names exactly one message id. A
+  completion-code entry starts at a code line directly followed by
+  `Explanation:` in a code section whose heading names abends, wait states or
+  completion, system or user codes; the members of a family (`0C4` in `0Cx`)
+  start at their own line and end at the family's next label. An entry ends where the next begins, at any outline title, and wherever the
+  text may no longer be its own: another message named by its book's title
+  (`ABC123I (Messages and Codes)`), a second opening label under a first line the
+  patterns do not read, an unlabelled identifier at a line start that no
+  wording shows to be a cross-reference, a page whose outline title is not
+  found on it, a skipped page, and, without an outline, a page led by a
+  heading. There no identifier is stored: a missing one costs a filter match, a wrong
+  one answers about another message. Entries whose labels carry no colon run
+  only under an outline title that names them, and of two identifiers that head
+  one entry on separate lines the last one runs.
 
 Contract tests: `tests/test_chunk_ibm_shape.py` (outline, detectors,
 splitters, section max), `tests/test_embed_budget.py`.
