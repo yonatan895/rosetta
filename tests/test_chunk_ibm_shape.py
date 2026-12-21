@@ -783,6 +783,13 @@ def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(sh
     table or a JCL card."""
     import random
 
+    from rosetta.ingest.chunk import (
+        _BLANK_SPLIT_RE,
+        _build_blocks,
+        _cap_input_bytes,
+        _fresh_after_cap,
+        _is_code_section,
+    )
     from rosetta.ingest.classify import is_bar_row, is_heading_row
     from rosetta.ingest.ibm_pdf import ParsedDoc
 
@@ -806,6 +813,17 @@ def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(sh
     for line in carried:
         original = source_lines[line]
         assert is_bar_row(original) or is_heading_row(original) or original.lstrip().startswith("//")
+    # What each block says it holds first is the next stretch of the source, to its last character:
+    # the entry a chunk continues is looked up by these offsets.
+    paragraphs = [(0, p.strip()) for page in pages for p in _BLANK_SPLIT_RE.split(page) if p.strip()]
+    fresh: list[int] = []
+    blocks = _build_blocks(paragraphs, _is_code_section(paragraphs), fresh)
+    capped = _cap_input_bytes(blocks, 5000 if long_labels else 200)
+    stream, held = _WS_RE.sub("", "".join(p for _, p in paragraphs)), 0
+    for (_, _, text, _), new in zip(capped, _fresh_after_cap(blocks, capped, fresh), strict=True):
+        assert _WS_RE.sub("", text).endswith(stream[held : held + new])
+        held += new
+    assert held == len(stream)
 
 
 def test_a_rexx_string_literal_ends_at_its_line_end():
@@ -2062,6 +2080,103 @@ def test_same_page_bookmarks_keep_outline_order_for_heading_paths():
     assert [s.heading_path for s in outline_sections(_parsed_doc(toc, 3)) if s.page_start == 1] == [
         "DD statement > DISP parameter"
     ]
+
+
+# --- The entry a chunk's text continues -------------------------------------------------------
+_ENTRY_TEXT = "\n".join(f"The invented widget checks step {i} of the start and records what it found." for i in range(70))
+_ENTRY_ACTION = "Operator response: vary the spare widget online, then reply U."
+# The first is told from an entry by the entry's next label after it, the second by its words.
+_ENTRY_CITATIONS = (
+    f"The console also shows\nWID300I when it ends.\nSystem action: {_ENTRY_TEXT}\n"
+    f"The console shows message\nWID301I again.\n{_ENTRY_TEXT}"
+)
+_NEXT_ENTRIES = (
+    f"WID200I WIDGET READY\nExplanation: {_ENTRY_TEXT}\nUser response: none for the ready widget.\n"
+    "WID201I WIDGET GONE\nExplanation: Gone."
+)
+
+
+def _ids_beside(toc, pages, text: str) -> list[list[str]]:
+    """The message ids of every chunk whose text holds `text`, through make_chunks."""
+    found = [c.message_ids for c in make_chunks(_parsed_doc(toc, len(pages)), pages) if text in c.text]
+    assert found
+    return found
+
+
+@pytest.mark.parametrize(
+    "toc, pages",
+    [
+        # One heading over a range of entries: only the text tells them apart.
+        (
+            [[1, "Widget messages (WID100I - WID300I)", 1]],
+            [f"Widget messages (WID100I - WID300I)\nWID100I WIDGET FULL\nExplanation: {_ENTRY_TEXT}", f"{_ENTRY_ACTION}\n{_NEXT_ENTRIES}"],
+        ),
+        # The entry runs over the page where the next heading starts.
+        (
+            [[1, "Widget messages, part 1", 1], [1, "Widget messages, part 2", 2]],
+            [
+                f"Widget messages, part 1\nWID99I WIDGET SLOW\nExplanation: Slow.\nWID100I WIDGET FULL\nExplanation: {_ENTRY_TEXT}",
+                f"{_ENTRY_ACTION}\nWidget messages, part 2\n{_NEXT_ENTRIES}",
+            ],
+        ),
+        # A cross-reference that wraps to a line start is not the next entry.
+        (
+            [[1, "Widget messages", 1]],
+            [
+                f"Widget messages\nWID100I WIDGET FULL\nExplanation: {_ENTRY_TEXT}\n{_ENTRY_CITATIONS}",
+                f"{_ENTRY_ACTION}\n{_NEXT_ENTRIES}",
+            ],
+        ),
+        # Reason codes explained inside the entry are not the next entry.
+        (
+            [[1, "Widget messages", 1]],
+            [
+                f"Widget messages\nWID100I WIDGET FULL\nExplanation: {_ENTRY_TEXT}\n102\nExplanation: Full.\n12\nExplanation: {_ENTRY_TEXT}",
+                f"{_ENTRY_ACTION}\n{_NEXT_ENTRIES}",
+            ],
+        ),
+    ],
+    ids=["range heading", "next heading's page", "cross-reference", "reason code"],
+)
+def test_the_part_that_says_what_to_do_carries_its_own_message_id(toc, pages):
+    assert all("WID100I" in ids for ids in _ids_beside(toc, pages, _ENTRY_ACTION))
+    beside_next = _ids_beside(toc, pages, "none for the ready widget")
+    assert all("WID200I" in ids and "WID100I" not in ids for ids in beside_next)
+
+
+@pytest.mark.parametrize(
+    "between, last",
+    [
+        # Another entry, whose own first line is of a family the patterns do not read.
+        (f"WIDGET7 UNREAD\nExplanation: {_ENTRY_TEXT}", _ENTRY_ACTION),
+        # Another identifier at a line start, with no label after it: it may open an entry.
+        (f"WID300I WIDGET GONE\n{_ENTRY_TEXT}", _ENTRY_ACTION),
+        (f"0985\nExplanation: {_ENTRY_TEXT}", _ENTRY_ACTION),
+        # The same after a message this entry refers to by the title of another book.
+        (f"Related information:\nWID300I (Messages and Codes)\n0986\nExplanation: {_ENTRY_TEXT}", _ENTRY_ACTION),
+        # The next heading is on the page, but no line of the page prints its title.
+        (_ENTRY_TEXT, f"WIDGET CODE LIST\n{_ENTRY_ACTION}"),
+    ],
+    ids=["unread family", "unlabelled identifier", "numbered entry", "related reading", "unplaced heading"],
+)
+def test_text_that_may_belong_to_another_entry_carries_no_message_id(between, last):
+    toc = [[1, "Widget messages", 1]] + ([[1, "Widget codes", 2]] if "CODE LIST" in last else [])
+    first = f"Widget messages\nWID100I WIDGET FULL\nExplanation: Full.\nWID200I WIDGET READY\nExplanation: {_ENTRY_TEXT}"
+    assert all(ids == [] for ids in _ids_beside(toc, [f"{first}\n{between}", last], _ENTRY_ACTION))
+
+
+@pytest.mark.parametrize(
+    "before, last",
+    [
+        ("", _ENTRY_ACTION),
+        # Several, each explained, but none says what to do: the examples of a command.
+        ("WID100I WIDGET FULL\nExplanation: Full.\n", "Example 3: display the spare widget again."),
+    ],
+    ids=["one", "explained only"],
+)
+def test_an_example_message_under_a_heading_runs_no_further_than_its_own_text(before, last):
+    pages = [f"Widget display\n{before}WID200I WIDGET READY\nExplanation: {_ENTRY_TEXT}", last]
+    assert all(ids == [] for ids in _ids_beside([[1, "Widget display", 1]], pages, last))
 
 
 # --- Identifiers of a chunk's own heading leaf ------------------------------------------------

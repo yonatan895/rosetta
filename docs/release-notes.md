@@ -2184,3 +2184,20 @@ request of a publish is then the same as before this key existed. Setting or uns
 never starts a build.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 The later parts of a message or code entry carry its identifier
+
+What an operator does:
+
+- **Re-ingest.** The extraction rules version changes: run the first ingest of this release
+  with `INGEST_REINGEST=true`. No chunk text, chunk id, ordinal, `chunk_type` or embedding
+  input changes, so with `INGEST_DENSE_REUSE=reuse` every stored dense vector whose digest the
+  serving generation holds is taken over ([ADR-0023](adr/0023-dense-reuse-across-rules-change.md)).
+- **What changes.** A chunk whose text continues a message or completion-code entry begun in
+  an earlier chunk also stores that entry's identifier, in `message_ids` or `system_codes`. A
+  question that names the identifier then finds the operator, programmer and system responses
+  that a long entry prints after a chunk boundary or on the next page; before, the
+  identifier filter left them out. Where the text may belong to another entry the chunk
+  stores nothing ([ingest §4](ingest.md#4-chunking-chunkpy)).
+
+Nothing is removed from the extension surface.

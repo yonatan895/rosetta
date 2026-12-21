@@ -262,6 +262,7 @@ src/rosetta/
     chrome.py         # Running header/footer stripping
     chunk.py          # Outline-based chunking, code-atomic regions & UUID5 generation
     classify.py       # Message, syntax, table, narrative classification
+    entries.py        # The message or code entry each chunk's text continues (an extraction-rules module)
     context.py        # Contextual retrieval prefixes (versioned cache)
     identity.py       # Source-revision identity and collision/dedup planning
     representation.py # Stored contract, migration state, reader compatibility

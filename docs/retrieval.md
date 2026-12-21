@@ -115,7 +115,9 @@ so lexical and semantic candidates are scoped identically before any fusion.
   `members`, `system_codes`). Empty input yields no filter rather than a
   match-nothing. Ingest reads `message_ids` and `members` from a chunk's
   text and from its own outline leaf (in a text document without one, its
-  file name) when that names exactly one identifier ([ingest §4](ingest.md#4-chunking-chunkpy)), so a member
+  file name) when that names exactly one identifier, and gives a chunk that continues a message or
+  completion-code entry that entry's identifier ([ingest §4](ingest.md#4-chunking-chunkpy)), so the part of
+  an entry that says what to do passes the filter on the entry's identifier, and a member
   library's chunk passes the filter on its own name although its text does not
   repeat it, also when a manual chunk that names the member keeps the filter
   non-empty; a range heading (`ID - ID`) marks none of its chunks.
