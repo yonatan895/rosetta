@@ -3163,8 +3163,10 @@ key (keep the retirement) and run again: the log then has one
 line (the removal ran in the held run); continue at step 4. To abandon, remove `publish-<alias>.json` (see recovery below), put the
 file back and run an ordinary ingest: nothing changes. The held build stays,
 listed as `SEALED` by Check G, and no command of this release removes it. It
-holds the text of every document that was served when it was built, so Path 5
-cannot finish for any of those documents while it exists. After the switch: put
+holds the text of every document it was built with (a copy of the serving
+generation; for a [rules-change rebuild](#retire-in-a-rules-change-rebuild), every
+document that run read), so Path 5 cannot finish for any of those documents
+while it exists. After the switch: put
 the file back and run an ordinary ingest with no key; the document is read and
 embedded again and served as before. Do not go back by re-pointing the alias
 with `retire_legacy.sh --rollback`: the document is served again, but every
@@ -3214,6 +3216,44 @@ new form number, needs no key: run an ordinary ingest. The old revision (or the
 old document id) is removed in the same run. Check S shows only the new one.
 What is not removed: as in Path 1.
 
+<a id="retire-in-a-rules-change-rebuild"></a>
+#### Retire in a rules-change rebuild
+
+After an upgrade across a rules change
+([upgrade across a rules change](#upgrade-across-a-rules-change)), every document is
+read and embedded again in one forced rebuild (`INGEST_REINGEST=true`). That
+rebuild copies no point of the serving generation
+([what the rebuild copies](ingest.md#rebuild-copy)). To retire a document at the
+same time, move its file out and set `INGEST_RETIRE_DOCS` in the same run.
+
+- **Before the upgrade**, run Check S and Check Q with the release still running:
+  after the upgrade the agent does not start until the rebuild has switched (it
+  refuses the old generation with `agent refuses a reembed_required collection`).
+- **Expected in the Job log:** `"action":"rebuild_copy"` with `"result":"skipped"`,
+  `"action":"publish_stage"` with `"mode":"uncopied"`, `"action":"publish_retire"`
+  with `"removed":{"<doc id>":1}`, and the `"action":"publish"` line with
+  `"staging_mode":"uncopied"`. Then do Path 1 steps 4 to 6.
+- **The new generation never holds the retired text.** Path 5 needs one more
+  generation after it, not two.
+- **A file missing and not retired** refuses at the end of the rebuild with
+  `representation migration incomplete: 1 completion marker(s) remain under another
+  contract (e.g. <doc id>@<revision>)`, not with `unmarked residue`. Search keeps
+  serving the old generation. The refused staging holds only the documents the run
+  read. Recover as below, then run the rebuild again.
+- **Hold and go on:** with `INGEST_HOLD_BEFORE_SWITCH=true` the rebuild logs
+  `"action":"publish_held"`. Run it again without the hold key (keep
+  `INGEST_REINGEST` and the retirement): one `"action":"publish"` line with
+  `"staging_mode":"sealed"`.
+- **Hold and abandon:** remove `publish-<alias>.json`, put the file back and run the
+  rebuild again with `INGEST_REINGEST=true` and no retirement. An ordinary run
+  refuses with `extraction-rules mismatch`. The held build stays `SEALED`; its data
+  holds the documents that run read, not the retired one.
+- **Going back to the earlier release** over a rebuild that stopped or was refused
+  before its seal: that release refuses the state file with `unrecognized publish
+  state`, and its Check G says `sidecar unreadable`. Finish the rebuild with this
+  release, or abandon it: remove the state file, then delete the staging by hand
+  (Path 5 step 6). A held rebuild is past its seal and does not block it.
+
 #### Refusals and recovery
 
 Each refusal fails the ingest Job. The last line of the Job log is the fixed
@@ -3227,9 +3267,10 @@ message. Search keeps serving the same build.
 | `retired document(s) [...] still present in the walked corpus` | The file is still in the folder | Move the file out |
 | `names unapproved revision(s)` | Wrong revision | Use the revision the message lists |
 | `INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS` (before the Job starts) | The catalog key without a retirement | Set both or neither |
+| `representation migration incomplete: N completion marker(s) remain under another contract (e.g. <doc>@<revision>)` | A [rules-change rebuild](#retire-in-a-rules-change-rebuild) found a served document that is missing from the folder and not retired | Recover (below), then either put the file back or retire it in the same rebuild |
 
-All but the first refuse before anything is written. The first writes a
-staging generation and records it; it does not change the serving build.
+All but the first and the last refuse before anything is written. Those two
+write a staging generation and record it; they do not change the serving build.
 
 **Recover after a refused run.** Remove the recorded build: delete
 `job/ingest`, start a pod that mounts the `ingest-work` claim, delete
@@ -3237,7 +3278,8 @@ staging generation and records it; it does not change the serving build.
 ([adding documents](#adding-documents) has the same steps), then run again with
 the files and keys you want. The refused staging stays: Check G lists it as
 `NOT_MANAGED` with `NO_RECEIPT`. It holds a full copy of the corpus, the
-missing document included, and Path 5 removes it.
+missing document included (after a rules-change rebuild: only the documents
+that run read), and Path 5 removes it.
 
 #### Path 4: free the storage of old generations
 
@@ -3289,7 +3331,10 @@ snapshot taken of it, although no search reaches it. Every older generation
 still holds the document as points. So the text is gone from storage only when
 the retiring generation and every generation built before it are disposed of.
 With keep 1 the newest retained build cannot be disposed of, so two more
-generations must be built after the retirement.
+generations must be built after the retirement. A retirement in a
+[rules-change rebuild](#retire-in-a-rules-change-rebuild) is the exception: that
+rebuild copies no point of the serving generation, so its new generation never
+holds the retired text and one more generation is enough.
 
 The generations built in this path must be copied through the points API, which
 copies only the points that exist. A server-side copy (`INGEST_COPY_SERVER_SIDE=true`)
@@ -3302,8 +3347,9 @@ into the new generation.
 2. Remove `INGEST_COPY_SERVER_SIDE` from `airgap.env` (or set it to `false`) for
    every run of this path. Put it back afterwards if the site uses it.
 3. Build a generation: an ordinary ingest with any other corpus change, or a run
-   with `INGEST_REINGEST=true` (a full re-embed). An unchanged corpus builds
-   nothing.
+   with `INGEST_REINGEST=true` (a full re-embed; on unchanged rules it starts from
+   a copy of the serving generation like an ordinary run, `"staging_mode":"cloned"`).
+   An unchanged corpus builds nothing.
 4. If step 3 used `INGEST_REINGEST`, run one ordinary ingest without it
    (`--reingest` builds again only after that). Then build one more generation as
    in step 3. Remove the key afterwards.
@@ -3339,11 +3385,16 @@ sys.exit(1 if hits else 0)' "$NAME" &&
    prints a line with `"result":true`. **Stop:** it prints `STOP aliased by:` and
    the alias names, and nothing is deleted. An alias means the collection is a
    live, retained or held build: never delete it by hand. Report it instead.
+   Anything other than `SAFE` (a traceback after a wrong key or an unreachable
+   Qdrant, or no output at all) also means stop: nothing was deleted; fix the
+   cause and run the block again.
    Repeat for each `NOT_MANAGED ... NO_RECEIPT` line. Then run the next
    ordinary ingest: `already_live`.
 7. **Finish condition.** Check G must show the retiring build (step 1) and every
    build that finished before it as `RETIRED`, and no `SEALED` and no
-   `NOT_MANAGED` line. Anything else means the text is still stored: "not
+   `NOT_MANAGED` line. A retiring build whose `"action":"publish"` line said
+   `"staging_mode":"uncopied"` (a rules-change rebuild) may stay; every build that
+   finished before it must be `RETIRED`. Anything else means the text is still stored: "not
    stored" is not reached. A `SEALED` line cannot be cleared: no command of this
    release removes a held build that was abandoned (Path 1 take-back).
 
@@ -3378,9 +3429,15 @@ and the launcher against stub `oc` in `tests/test_airgap_generations_sh.py` and
 `tests/test_airgap_ingest_sh.py`. No CI lane runs the site launchers on a
 cluster.
 
-The steps above were run through the module commands the site Jobs run, on a
-disposable Qdrant with generated documents, at commit `f4069c75`; the
-`retired_document_returned` line is proven by its own tests, not by that run. From the next
-release a forced rebuild across a rules change no longer copies the serving
-generation, so the `INGEST_REINGEST` builds of Path 5 and the missing-file
-refusal and its recovery are marked run at `f4069c75` only.
+The steps above were first run through the module commands the site Jobs run,
+on a disposable Qdrant with generated documents, at commit `f4069c75`. At commit
+`67215718` (the forced rebuild across a rules change copies no point of the
+serving generation) these were run again, from a generation built by
+`f4069c75`: the rules-change rebuild with a retirement, with a file missing and
+not retired, with hold then go on and with hold then abandon; the refusals and
+recovery of a refused rebuild, the earlier release over its state file, the hand
+delete of its staging (`SAFE`, `STOP`, an unreachable Qdrant); a forced rebuild
+on unchanged rules; Path 5 after a rebuild retirement; a retired file put back
+(`retired_document_returned`); Check S and Check Q; and the next ordinary run
+after each. Path 1 outside a rebuild and its refusals, Paths 2 to 4, and Path 5
+after an ordinary retirement rest on the `f4069c75` runs.
