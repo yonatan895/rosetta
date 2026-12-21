@@ -4256,7 +4256,8 @@ def test_the_operator_packed_cap_bounds_the_excerpts_either_mode_puts_in_the_ans
         first_query, *([_FOLLOWUP] if added else [])]
     if mode == "research_mode":
         assert final["research_searches"] == (2 if added else 1)
-        assert len(research_plans) == (1 if added else 0) and not searching.plans
+        # The first follow-up leaves places for a second, so the planner is asked again.
+        assert len(research_plans) == (2 if added else 0) and not searching.plans
     else:
         assert final["tool_research"]["searches"] == (1 if added else 0)
         assert final["tool_research"]["stop_reason"] == ("model_done" if added else "packed_cap")
