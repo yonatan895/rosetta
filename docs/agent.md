@@ -1816,13 +1816,16 @@ with no variable of its own logs an empty list.
 effective values of the Settings that shape an answer, and `digest_settings`, the listed
 entries that enter it. [`answer_settings.py`](../src/rosetta/answer_settings.py) owns which
 Settings count: the models, retrieval, rerank, selection, expansion, window, research,
-packing, effort and output keys, including the answer model's name. Secrets, addresses, time
-limits, capacity and ingest keys never enter it, and a new Setting fails
-`tests/test_config.py` until it is classed there. Defaults are hashed too, so a release that
-changes a default or adds a counted Setting gives a new digest. Two digests can therefore show
-one `digest_settings` list: a text Setting is named without its value, and a release can move a
-default. Settings are fixed at start, so one pod has one digest for its life; there is no
-per-user or per-request configuration.
+packing, effort and output keys, including the answer model's name, and every limit that
+decides what evidence or steps an answered turn gets: the cut of the searched text
+(`EMBED_MAX_INPUT_CHARS`), stage budgets, the request deadline, and the timeout of a call or
+read the turn goes on without. A limit whose expiry only refuses or fails the request
+(`RERANK_TIMEOUT_S`) stays out, as do secrets, addresses, admission and ingest keys. Every
+Setting is classed there by name, so a new one fails `tests/test_config.py` until it is.
+Defaults are hashed too, so a release that changes a default or adds a counted Setting gives a
+new digest. Two digests can therefore show one `digest_settings` list: a text Setting is named
+without its value, and a release can move a default. Settings are fixed at start, so one pod has
+one digest for its life; there is no per-user or per-request configuration.
 
 Every `answer` and `chat` line of a finalized answer, zero-evidence declines included, and its
 [feedback record](#answer-feedback) carry `settings_digest` and `corpus_build`, the build id of

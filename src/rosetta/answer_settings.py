@@ -17,7 +17,8 @@ from typing import Final
 from rosetta.config import Settings
 
 # The Settings whose value can change what an answer rests on or says: the models, retrieval,
-# rerank, selection, expansion, window, research and tool stages, packing, effort and output.
+# rerank, selection, expansion, window, research and tool stages with their limits, packing,
+# effort and output.
 ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     # Models and the vectors they make.
     "embed_mode", "embed_model", "embed_model_revision", "dense_dim", "dense_query_prefix",
@@ -66,43 +67,71 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     # Chat history and images.
     "chat_max_turns", "chat_max_prior_turn_chars", "chat_images_enabled",
     "chat_image_read_max_tokens", "chat_image_read_max_chars", "llm_image_token_reserve",
+    # Limits an answered turn runs into: the text searched is cut to them (the first two), or a
+    # stage or read that reaches one ends and the turn is answered from what it holds by then.
+    "embed_max_input_chars", "chat_max_body_chars", "qdrant_timeout_s", "answer_timeout_s",
+    "request_deadline_s", "retrieve_name_phrase_timeout_ms", "answer_select_timeout_s",
+    "identifier_lookups_budget_s", "identifier_lookups_concurrency", "evidence_timeout_s",
+    "read_whole_budget_s", "read_whole_page_size", "research_stage_budget_s",
+    "tool_research_stage_budget_s", "tool_research_answer_reserve_s", "tool_research_deadline_s",
+    "tool_research_zos_in_flight", "tool_research_splunk_in_flight",
+    "tool_research_gitlab_in_flight", "tool_research_searches_in_flight", "zowe_mcp_timeout_s",
+    "tool_research_splunk_timeout_s", "tool_research_gitlab_timeout_s",
+    "chat_image_read_timeout_s", "llm_tokenize_timeout_s",
 })
 
-# The Settings that do not enter the digest and that no rule below covers: capacity, request
-# limits that refuse instead of shaping, how a stored corpus is built (an answer names its
-# corpus build apart), and operations.
+# The Settings that do not enter the digest, each by name. The question for a limit is what an
+# ANSWERED turn that reaches it gets: less evidence or fewer steps counts above; a refused or
+# failed request does not.
 OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
-    "qdrant_collection", "qdrant_shard_number", "qdrant_replication_factor",
-    "qdrant_write_consistency_factor", "qdrant_peer_urls", "embed_request_max_chars",
-    "embed_request_max_inputs", "embed_request_streams", "embed_max_input_chars",
-    "identifier_lookups_concurrency", "read_whole_page_size", "rerank_batch_size",
-    "tool_research_zos_in_flight", "tool_research_splunk_in_flight",
-    "tool_research_gitlab_in_flight", "tool_research_searches_in_flight",
-    "tool_research_splunk_paced_check", "chat_stream_progress_enabled", "llm_stream",
-    "chat_max_body_chars", "chat_image_max_bytes", "chat_image_max_count",
-    "chat_image_max_pixels", "chat_image_types", "evidence_max_bytes",
-    "request_max_concurrent", "request_queue_max",
-    "request_max_body_bytes", "request_body_budget_bytes",
-    "allow_hash_mode", "log_level", "metrics_enabled", "batch_size", "dense_quantization",
-    "bm25_cache_dir", "contextual_embed_enabled", "context_llm_model", "context_max_chars",
-    "context_cache_path",
+    # Secrets, addresses and paths.
+    "qdrant_url", "qdrant_api_key", "qdrant_peer_urls", "embed_base_url", "embed_api_key",
+    "llm_base_url", "llm_api_key", "rerank_base_url", "rerank_api_key", "zowe_mcp_base_url",
+    "zowe_mcp_auth_token", "zowe_mcp_pipe_secret", "tool_research_entry_secret",
+    "tool_research_splunk_url", "tool_research_splunk_secret", "tool_research_gitlab_url",
+    "tool_research_gitlab_secret", "feedback_url", "feedback_api_key", "feedback_service_token",
+    "feedback_store_path", "context_llm_base_url", "context_llm_api_key", "context_cache_path",
+    "otel_exporter_otlp_endpoint", "bm25_cache_dir", "ingest_parse_tmp_dir",
+    # Expiry or excess refuses or fails the request, so no answer rests on less: the embedding and
+    # rerank calls (a failed one fails the search), admission, body and image limits.
+    "embed_timeout_s", "rerank_timeout_s", "rerank_batch_size", "request_max_concurrent",
+    "request_queue_max", "request_queue_wait_s", "request_max_body_bytes",
+    "request_body_budget_bytes", "chat_image_max_bytes", "chat_image_max_count",
+    "chat_image_max_pixels", "chat_image_types",
+    # How a reply or a connection is carried, and a record that only start-up checks.
+    "llm_stream", "chat_stream_progress_enabled", "http_connect_retries", "http_max_connections",
+    "http_max_keepalive_connections", "representation_cache_ttl_s",
+    "tool_research_splunk_paced_check",
+    # Other routes: evidence reads, where-used, state of play (a draft, not an answer), health.
+    "evidence_max_bytes", "name_sweep_enabled", "name_sweep_max_chunks", "name_sweep_timeout_s",
+    "state_of_play_enabled", "state_of_play_max_tokens", "state_of_play_zos_strip_enabled",
+    "health_qdrant_timeout_s", "health_embed_timeout_s", "health_rerank_timeout_s",
+    "health_rerank_ttl_s",
+    # Feedback, telemetry and operations.
+    "feedback_enabled", "feedback_queue_size", "feedback_timeout_s", "feedback_drain_timeout_s",
+    "feedback_retention_days", "feedback_purge_first_delay_s", "feedback_purge_interval_s",
+    "allow_hash_mode", "log_level", "metrics_enabled", "otel_sample_ratio",
+    "otel_export_queue_size", "otel_export_timeout_ms",
+    # How the stored corpus is built and named: an answer names its corpus build apart.
+    "qdrant_collection", "qdrant_ingest_timeout_s", "qdrant_shard_number",
+    "qdrant_replication_factor", "qdrant_write_consistency_factor", "embed_request_max_chars",
+    "embed_request_max_inputs", "embed_request_streams", "ingest_text_phrase_index_enabled",
+    "ingest_max_pdf_bytes", "ingest_max_doc_pages", "ingest_max_doc_chunks",
+    "ingest_text_md_enabled", "ingest_text_txt_enabled", "ingest_max_text_bytes",
+    "ingest_max_text_line_chars", "ingest_hold_before_switch", "ingest_workers", "batch_size",
+    "ingest_upsert_streams", "ingest_scan_page_size", "ingest_copy_request_bytes",
+    "ingest_seal_readers", "ingest_seal_schema", "ingest_copy_streams",
+    "ingest_finish_interrupted_copy", "ingest_copy_passthrough", "ingest_direct_writes",
+    "ingest_uncompressed_reads", "ingest_carry_batch", "ingest_swap_index_wait_s",
+    "ingest_copy_server_side", "ingest_defer_optimizers", "dense_quantization",
+    "ingest_dense_reuse", "contextual_embed_enabled", "context_llm_model",
+    "context_llm_timeout_s", "context_max_chars",
 })
-# Whole families that never enter it, so a new one needs no entry: another process or route by
-# prefix; secrets, addresses and time limits by suffix (a time limit that expires can change one
-# answer, but the operator reads that from the answer's own times and counts).
-_OTHER_PREFIXES: Final = ("ingest_", "feedback_", "otel_", "health_", "http_", "name_sweep_",
-                          "state_of_play_")
-_OTHER_SUFFIXES: Final = ("_api_key", "_secret", "_token", "_url", "_endpoint", "_timeout_s",
-                          "_timeout_ms", "_budget_s", "_deadline_s", "_reserve_s", "_ttl_s", "_wait_s")
 
 
 def unclassed_settings(names: Iterable[str]) -> list[str]:
-    """The names neither listed above nor covered by a family rule: each needs a decision."""
-    return sorted(
-        name for name in names
-        if name not in ANSWER_SETTINGS and name not in OTHER_SETTINGS
-        and not name.startswith(_OTHER_PREFIXES) and not name.endswith(_OTHER_SUFFIXES)
-    )
+    """The names in neither set: each needs a decision. No name is classed by its form."""
+    return sorted(set(names) - ANSWER_SETTINGS - OTHER_SETTINGS)
 
 
 def answer_settings_digest(settings: Settings) -> str:
