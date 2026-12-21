@@ -78,17 +78,19 @@ def _key(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def title_lines(keys: Sequence[str], title: str, start: int = 0) -> tuple[int, int] | None:
+def title_lines(
+    keys: Sequence[str], title: str, start: int = 0, alone: bool = False
+) -> tuple[int, int] | None:
     """The first lines at or after `start` that print `title`, as (first, end): one line that is
-    the title or opens with it, or consecutive lines a long title wraps over. Whole words;
-    `keys` are the page's lines, blanks collapsed and case folded."""
+    the title or (unless `alone`) opens with it, or consecutive lines a long title wraps over.
+    Whole words; `keys` are the page's lines, blanks collapsed and case folded."""
     want = _key(title)
     if not want:
         return None
     for first in range(start, len(keys)):
         rest, at = want, first
         while at < len(keys) and (have := keys[at]):
-            if have == rest or have.startswith(rest + " "):
+            if have == rest or (not alone and have.startswith(rest + " ")):
                 return first, at + 1
             if not rest.startswith(have + " "):
                 break

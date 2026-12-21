@@ -12,7 +12,7 @@ import unicodedata
 import uuid
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import pairwise
 from typing import TYPE_CHECKING
@@ -368,9 +368,9 @@ class Section:
     heading_path: str
     page_start: int
     page_end: int
-    # Sub-page bounds for bookmarks that share a start page: char offsets
-    # into page_texts[page_start]. end_char is set only on a section that
-    # ends on its own start page (page_end == page_start + 1).
+    # Sub-page bounds, where a section starts or ends inside a page: char
+    # offsets into the text of its first page (start_char) and of its last
+    # page (end_char; None is the page's end).
     start_char: int = 0
     end_char: int | None = None
     # The title of the outline entry (a PDF bookmark or a Markdown heading) that heads this
@@ -461,10 +461,13 @@ def _title_key(title: str) -> str:
     return _WHITESPACE_RE.sub(" ", title).strip().casefold()
 
 
-def _title_span(text: str, title: str, start: int = 0) -> tuple[int, int] | None:
+_IDENTIFIER_TITLE_RE = re.compile(r"(?=\S*\d)\S+$")  # one word that holds a digit
+
+
+def _title_span(text: str, title: str, start: int = 0, alone: bool = False) -> tuple[int, int] | None:
     """Offsets (first, end) of the first lines at or after `start` that print the bookmark title:
-    one line that is the title or opens with it, or the consecutive lines it wraps over
-    (entries.title_lines: whitespace-collapsed, case-insensitive, whole words)."""
+    one line that is the title or (unless `alone`) opens with it, or the consecutive lines it
+    wraps over (entries.title_lines: whitespace-collapsed, case-insensitive, whole words)."""
     lines: list[tuple[int, int]] = []
     keys: list[str] = []
     offset = 0
@@ -473,57 +476,58 @@ def _title_span(text: str, title: str, start: int = 0) -> tuple[int, int] | None
             lines.append((offset, offset + len(line)))
             keys.append(key)
         offset += len(line)
-    found = title_lines(keys, title)
+    found = title_lines(keys, title, alone=alone)
     return (lines[found[0]][0], lines[found[1] - 1][1]) if found else None
 
 
-def _shared_page_pieces(
+def _page_pieces(
     group: list[tuple[int, str, str]], page_text: str, unique_titles: frozenset[str]
-) -> list[tuple[str, int]] | None:
-    """Split one page among the kept bookmarks that start on it.
+) -> list[tuple[str, int]]:
+    """The pieces of a page the kept bookmarks of `group` start on: (heading_path, start_char),
+    the first one starting at its bookmark's own title line (0 when the page prints none).
 
-    Only a bookmark whose title occurs once in the outline opens a piece:
+    Only a bookmark whose title occurs once in the outline opens a further piece:
     a message, command or macro name is an addressable entry, while a
     recurring title ("Restrictions", "Syntax", "Examples") is a generic
     subsection label whose text stays with the entry before it. Splitting
     on those produced hundreds of tiny, byte-identical, context-free
     chunks per reference manual.
 
-    `group` holds (level, title, heading_path) in outline order. Returns
-    (heading_path, start_char) per piece, or None to keep the page whole
-    under the last bookmark (the pre-split behavior). Each later bookmark
-    must be found as its own title line, in order, or nothing is split.
+    `group` holds (level, title, heading_path) in outline order. Each later
+    bookmark must be found as its own title line, in order, or the page stays
+    one piece under the last bookmark (the pre-split behavior).
     A piece folds into the next one when the next bookmark is deeper (a
     same-page parent's intro stays with its first child, issue #577) or
     when it holds nothing but its own title line. Nothing is split when two
     pieces would share a heading path (the chunk key would collide).
     """
+    # A line of running text may open with a title such as "Trace"; only an identifier's own line
+    # goes on after it ("WID101E WIDGET FULL").
+    first = _title_span(page_text, group[0][1], alone=_IDENTIFIER_TITLE_RE.match(group[0][1]) is None)
+    whole = [(group[-1][2], first[0] if first else 0)]
     group = [group[0], *(e for e in group[1:] if _title_key(e[1]) in unique_titles)]
-    spans = [_title_span(page_text, group[0][1]) or (0, 0)]
+    spans = [first or (0, 0)]
     for _, title, _ in group[1:]:
         found = _title_span(page_text, title, spans[-1][1] if len(spans) > 1 else 0)
         if found is None:
-            return None
+            return whole
         spans.append(found)
     if len(spans) > 1 and spans[0][1] > spans[1][0]:
         spans[0] = (0, 0)  # the line belongs to a later bookmark: the page top prints no title
-    starts = [0, *(first for first, _ in spans[1:])]
+        whole = [(whole[0][0], 0)]
     pieces: list[tuple[str, int]] = []
     for idx, (level, title, path) in enumerate(group):
-        start = pieces.pop()[1] if pieces and pieces[-1][0] == "" else starts[idx]
+        start = pieces.pop()[1] if pieces and pieces[-1][0] == "" else spans[idx][0]
         if idx + 1 < len(group):
-            above = page_text[starts[idx] : spans[idx][0]]
-            rest = [
-                ln for ln in (above + page_text[spans[idx][1] : starts[idx + 1]]).splitlines()
-                if ln.strip() and _title_key(ln) != _title_key(title)
-            ]
+            body = page_text[spans[idx][1] : spans[idx + 1][0]]
+            rest = [ln for ln in body.splitlines() if ln.strip() and _title_key(ln) != _title_key(title)]
             if group[idx + 1][0] > level or not rest:
                 pieces.append(("", start))
                 continue
         if any(p == path for p, _ in pieces):
-            return None
+            return whole
         pieces.append((path, start))
-    return pieces
+    return pieces if len(pieces) > 1 else whole
 
 
 def _join_heading_path(titles: list[str]) -> str:
@@ -636,19 +640,28 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
             break
 
         if end > start:
-            pieces = None
-            if len(group) > 1 and page_texts is not None and start < len(page_texts):
-                pieces = _shared_page_pieces(group, page_texts[start], unique_titles)
-            if pieces and len(pieces) > 1:
-                for (path, first), (_, nxt) in pairwise(pieces):
-                    sections.append(Section(path, start, start + 1, first, nxt, leaf=leaf_of[path]))
-                path, first = pieces[-1]
-                sections.append(Section(path, start, end, first, leaf=leaf_of[path]))
-            else:
-                sections.append(Section(
-                    heading_path=heading_path, page_start=start, page_end=end,
-                    leaf=leaf_of[heading_path],
-                ))
+            pieces = [(heading_path, 0)]
+            if page_texts is not None and start < len(page_texts):
+                pieces = _page_pieces(group, page_texts[start], unique_titles)
+                top = pieces[0][1]
+                if top:
+                    # The text above the first title is the end of the section before it. It stays
+                    # with this page's first piece when no section reaches the page, or when that
+                    # section's heading path heads a piece here (the chunk key would collide).
+                    before = sections[-1] if sections else None
+                    if (
+                        before is not None
+                        and before.page_end == start
+                        and page_texts[start][:top].strip()
+                        and all(path != before.heading_path for path, _ in pieces)
+                    ):
+                        sections[-1] = replace(before, page_end=start + 1, end_char=top)
+                    else:
+                        pieces[0] = (pieces[0][0], 0)
+            for (path, first), (_, nxt) in pairwise(pieces):
+                sections.append(Section(path, start, start + 1, first, nxt, leaf=leaf_of[path]))
+            path, first = pieces[-1]
+            sections.append(Section(path, start, end, first, leaf=leaf_of[path]))
             group = []
             leaf_of = {}
 
@@ -1558,8 +1571,9 @@ def make_chunks(
     filled: list[tuple[Section, list[tuple[int, str]], bool]] = []
     for section in sections:
         body_pages = list(page_texts[section.page_start : section.page_end])
-        if body_pages and (section.start_char or section.end_char is not None):
-            body_pages[0] = body_pages[0][section.start_char : section.end_char]
+        if body_pages:  # the end first: both bounds may lie on one page
+            body_pages[-1] = body_pages[-1][: section.end_char]
+            body_pages[0] = body_pages[0][section.start_char :]
         paras: list[tuple[int, str]] = []
         for offset, page_text in enumerate(body_pages):
             for para in _BLANK_SPLIT_RE.split(page_text):
