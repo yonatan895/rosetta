@@ -1266,8 +1266,9 @@ cannot schedule on one node — proven).
     the writes stayed within about 0.4 GiB of the built generation's own resident size
     (1.37 GiB against 0.99 GiB at 200,000 points in one shard, and as close with six
     shards built side by side on one peer). Size a peer's memory limit for
-    both generations by the formulas above plus that margin; the lab figures and what was
-    not measured are in [ingest](ingest.md#deferred-optimizers-measured).
+    both generations by the formulas above. That margin is a lab figure and was not measured
+    at a production size, so it is not a sizing rule; the lab figures and what was not
+    measured are in [ingest](ingest.md#deferred-optimizers-measured).
 
 <a id="dense-quantization"></a>
 - Dense quantization (site tunable `DENSE_QUANTIZATION`, ingest Job, class measured).
@@ -1486,7 +1487,7 @@ cannot schedule on one node — proven).
   earlier release over a stopped build of this one: that release refuses its publish state
   file (`unrecognized publish state`); finish the build first. To take the key back, set
   `INGEST_DEFER_OPTIMIZERS=false` and re-run `airgap:deploy`: every Qdrant request of a
-  publish is then the one the earlier release sent. Setting or unsetting it never starts a
+  publish is then the same as before this key existed. Setting or unsetting it never starts a
   build ([ingest](ingest.md#deferred-optimizers)).
 - <a id="interrupted-copy"></a>A rerun after an interrupted copy (site tunable
   `INGEST_FINISH_INTERRUPTED_COPY`, ingest Job, class operational, `true`/`false`, default

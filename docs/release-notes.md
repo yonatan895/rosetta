@@ -2178,7 +2178,7 @@ a stopped build with this release before going back to one ([ingest](ingest.md#d
 [deploy](deploy.md#deferred-optimizers)).
 
 To back it out, set `INGEST_DEFER_OPTIMIZERS=false` and re-run `airgap:deploy`: every Qdrant
-request of a publish is then the one the release before sent. Setting or unsetting the key
+request of a publish is then the same as before this key existed. Setting or unsetting the key
 never starts a build.
 
 Nothing is removed from the extension surface.
