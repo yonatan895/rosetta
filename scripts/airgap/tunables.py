@@ -765,8 +765,10 @@ TUNABLES: tuple[Tunable, ...] = (
             "created with and waits, before it certifies or seals anything, until every Qdrant "
             "peer it reads reports the collection green. A run that does not see green within "
             "two hours stops with the alias unmoved, and running the ingest again waits again. "
-            "The serving generation and the control collections are never changed. false writes "
-            "with the optimizers running, as before (docs/ingest.md#deferred-optimizers).",
+            "The serving generation and the control collections are never changed. Leaving the "
+            "line out means true; to take it back set INGEST_DEFER_OPTIMIZERS=false, and a run "
+            "then writes with the optimizers running, as before "
+            "(docs/ingest.md#deferred-optimizers).",
             lifecycle="rollout",
             exit_evidence="one site publish and one site full build with it on, with the Qdrant "
                           "peers' memory read during both",
