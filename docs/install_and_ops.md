@@ -3120,6 +3120,19 @@ build with its phase (`LIVE`, `RETAINED`, `RETIRED`, `SEALED`,
 A check right after a switch can still see the old build for up to
 `REPRESENTATION_CACHE_TTL_S` (5 s by default). Wait that long first.
 
+<a id="retire-index-build"></a>
+**The index build in every run that writes.** With `INGEST_DEFER_OPTIMIZERS` on
+(the default; [deferred optimizers](deploy.md#deferred-optimizers)), a run that
+writes a new generation turns that generation's Qdrant optimizers off before its
+first write and logs `"action":"optimizers"` with `"result":"deferred"`. After
+its writes it turns them back on and waits, in the stage `index_build`, until the
+indexes are built; nothing is held or switched before that. The wait ends with a
+line `"action":"index_build"` with `"ready":true` and `waited_s`. On a large corpus
+it can take up to two hours, with an `"action":"index_build"` line with
+`"result":"waiting"` once a minute: the run is not hung. A run that only finds its
+build already live (`already_live`) and the run that goes on after a hold write
+nothing and log neither line.
+
 #### Path 1: stop serving a whole document
 
 1. **Record the state before.** Run Check S with no id and keep the output.
@@ -3131,7 +3144,9 @@ A check right after a switch can still see the old build for up to
    Run `sh scripts/tools/run-task.sh airgap:ingest`. Expected in
    `oc -n "$NAMESPACE" logs job/ingest`: a line with `"action":"publish_retire"`
    and `"removed":{"<doc id>":1}`, then a line with `"action":"publish"` naming the
-   new `physical`, the `previous` one and a `safety_snapshot`. The Job
+   new `physical`, the `previous` one and a `safety_snapshot`. Before the
+   `publish` line come the `optimizers` and `index_build` lines
+   ([index build](#retire-index-build)). The Job
    completes. When nothing else changed, no document is read or embedded again.
 4. **Remove `INGEST_RETIRE_DOCS` from `airgap.env`.** Left set, the next run
    refuses with `has no approved history`.
@@ -3232,14 +3247,17 @@ same time, move its file out and set `INGEST_RETIRE_DOCS` in the same run.
 - **Expected in the Job log:** `"action":"rebuild_copy"` with `"result":"skipped"`,
   `"action":"publish_stage"` with `"mode":"uncopied"`, `"action":"publish_retire"`
   with `"removed":{"<doc id>":1}`, and the `"action":"publish"` line with
-  `"staging_mode":"uncopied"`. Then do Path 1 steps 4 to 6.
+  `"staging_mode":"uncopied"`, with the `optimizers` line after `publish_stage` and
+  the `index_build` lines before `publish` ([index build](#retire-index-build)).
+  Then do Path 1 steps 4 to 6.
 - **The new generation never holds the retired text.** Path 5 needs one more
   generation after it, not two.
 - **A file missing and not retired** refuses at the end of the rebuild with
   `representation migration incomplete: 1 completion marker(s) remain under another
   contract (e.g. <doc id>@<revision>)`, not with `unmarked residue`. Search keeps
   serving the old generation. The refused staging holds only the documents the run
-  read. Recover as below, then run the rebuild again.
+  read. The refusal comes before the index build: the staging is left with its
+  optimizers off and the state file holds `uncopied` and `deferred_optimizers`. Recover as below, then run the rebuild again.
 - **Hold and go on:** with `INGEST_HOLD_BEFORE_SWITCH=true` the rebuild logs
   `"action":"publish_held"`. Run it again without the hold key (keep
   `INGEST_REINGEST` and the retirement): one `"action":"publish"` line with
@@ -3267,10 +3285,21 @@ message. Search keeps serving the same build.
 | `retired document(s) [...] still present in the walked corpus` | The file is still in the folder | Move the file out |
 | `names unapproved revision(s)` | Wrong revision | Use the revision the message lists |
 | `INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS` (before the Job starts) | The catalog key without a retirement | Set both or neither |
+| `the new generation's indexes were not built in time; nothing was deleted and the alias did not move: run the ingest again` (after `"action":"index_build"` with `"ready":false`) | The index build passed its two-hour bound | Run the same ingest again, keys unchanged, state file in place: it waits again and reads or embeds nothing again |
 | `representation migration incomplete: N completion marker(s) remain under another contract (e.g. <doc>@<revision>)` | A [rules-change rebuild](#retire-in-a-rules-change-rebuild) found a served document that is missing from the folder and not retired | Recover (below), then either put the file back or retire it in the same rebuild |
 
-All but the first and the last refuse before anything is written. Those two
-write a staging generation and record it; they do not change the serving build.
+The residue, index-build and rebuild refusals write a staging generation and
+record it; the others refuse before anything is written. None changes the
+serving build.
+
+**A run that stopped while it wrote** (killed, or refused before its index build,
+such as the rebuild refusal above) leaves the staging with its optimizers off and
+the state file holding `deferred_optimizers` (the file is then version 3). Run
+the same ingest again with the state file in place: it logs
+`"action":"publish_resume"`, turns the optimizers back on in `index_build` and
+goes on; the value leaves the state file at the end of `index_build`. Until then an
+earlier release refuses the state file with `unrecognized publish state`; a held
+candidate is past its index build and does not block it.
 
 **Recover after a refused run.** Remove the recorded build: delete
 `job/ingest`, start a pod that mounts the `ingest-work` claim, delete
@@ -3385,6 +3414,10 @@ sys.exit(1 if hits else 0)' "$NAME" &&
    prints a line with `"result":true`. **Stop:** it prints `STOP aliased by:` and
    the alias names, and nothing is deleted. An alias means the collection is a
    live, retained or held build: never delete it by hand. Report it instead.
+   A staging left with its optimizers off is listed and checked the same way (a
+   plain `NOT_MANAGED <name> NO_RECEIPT` line; nothing shows the optimizers). The
+   recorded staging of a stopped run also prints `SAFE`, because it has no alias
+   yet: the rule `sidecar absent` is what keeps it from being deleted.
    Anything other than `SAFE` (a traceback after a wrong key or an unreachable
    Qdrant, or no output at all) also means stop: nothing was deleted; fix the
    cause and run the block again.
@@ -3439,5 +3472,14 @@ recovery of a refused rebuild, the earlier release over its state file, the hand
 delete of its staging (`SAFE`, `STOP`, an unreachable Qdrant); a forced rebuild
 on unchanged rules; Path 5 after a rebuild retirement; a retired file put back
 (`retired_document_returned`); Check S and Check Q; and the next ordinary run
-after each. Path 1 outside a rebuild and its refusals, Paths 2 to 4, and Path 5
-after an ordinary retirement rest on the `f4069c75` runs.
+after each. At commit `5fc9e2cc` (a writing run defers the new generation's
+optimizers and waits in `index_build`) these were run again: a first publish;
+Path 1 and its next ordinary run; hold then go on; the residue refusal and its
+recovery; a run killed with the optimizers off, resumed with its state file, and
+with the state file removed, its staging deleted by hand (`SAFE`; the serving
+build `STOP`); the index-build refusal, with a lab harness that shortened the
+two-hour bound and reported the collection never built, and its rerun, which
+embedded nothing; the earlier release over each state file; and the
+rules-change rebuild with a retirement and with a file missing. Path 1's other
+refusals, Paths 2 to 4, and Path 5 after an ordinary retirement rest on the
+`f4069c75` runs.
