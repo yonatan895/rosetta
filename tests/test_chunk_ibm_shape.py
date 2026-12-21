@@ -1976,6 +1976,45 @@ def test_same_page_bookmarks_fall_back_to_the_whole_page(page, why):
     assert [(s.heading_path, s.start_char, s.end_char) for s in sections] == [("WID103E", 0, None)], why
 
 
+_TAIL = "Operator response: vary the spare widget online, then reply U."
+
+
+@pytest.mark.parametrize(
+    "toc, page, expected",
+    [
+        # One bookmark, or several, start on the page.
+        ([[1, "WID200E", 2]], f"{_TAIL}\nWID200E\nB.\n", [("WID100E", _TAIL), ("WID200E", "WID200E\nB.")]),
+        (
+            [[1, "WID200E", 2], [1, "WID201E", 2]],
+            f"{_TAIL}\nWID200E\nB.\nWID201E\nC.\n",
+            [("WID100E", _TAIL), ("WID200E", "WID200E\nB."), ("WID201E", "WID201E\nC.")],
+        ),
+        # A parent's title and its intro still stay with the first child.
+        (
+            [[1, "Part 2", 2], [2, "WID200E", 2]],
+            f"{_TAIL}\nPart 2\nIntro.\nWID200E\nB.\n",
+            [("WID100E", _TAIL), ("Part 2 > WID200E", "Part 2\nIntro.\nWID200E\nB.")],
+        ),
+        # An identifier's line may go on after it; a line of text that opens with a title is no title.
+        ([[1, "WID200E", 2]], f"{_TAIL}\nWID200E WIDGET OFF\nB.\n", [("WID100E", _TAIL), ("WID200E", "WID200E WIDGET OFF\nB.")]),
+        ([[1, "Trace", 2]], f"{_TAIL}\ntrace entries help.\nB.\n", [("Trace", f"{_TAIL}\ntrace entries help.\nB.")]),
+        # A title the page does not print: where the section before it ends is not known.
+        ([[1, "WID200E", 2]], f"{_TAIL}\nWIDGET LIST\nB.\n", [("WID200E", f"{_TAIL}\nWIDGET LIST\nB.")]),
+        # The same heading again: one chunk key, so the page is not shared between the two.
+        ([[1, "WID100E", 2]], f"{_TAIL}\nWID100E\nB.\n", [("WID100E", f"{_TAIL}\nWID100E\nB.")]),
+    ],
+    ids=["one bookmark", "two bookmarks", "parent and child", "identifier line", "running text", "title not printed",
+         "same heading"],
+)
+def test_text_above_a_title_stays_with_the_section_before_it(toc, page, expected):
+    pages = ["WID100E\nWIDGET FULL\nExplanation: Full.", page]
+    chunks = make_chunks(_parsed_doc([[1, "WID100E", 1], *toc], 2), pages, ["1", "2"])
+    on_page = [(c.heading_path, c.text.removeprefix(pages[0]).strip()) for c in chunks if c.page_end == 1]
+    assert on_page == expected
+    assert len({c.chunk_id for c in chunks}) == len(chunks)
+    assert [c.page_label for c in chunks if _TAIL in c.text] == ["1–2" if expected[0][0] == "WID100E" and len(expected) > 1 else "2"]
+
+
 def test_a_bookmark_title_wrapped_over_lines_still_cuts_its_page():
     long = "Restarting the widget server after a planned stop"
     toc = [[1, "WID101E", 1], [1, long, 1], [1, "WID103E", 1]]

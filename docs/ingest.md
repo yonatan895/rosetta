@@ -765,15 +765,21 @@ for citations and filters.
   path and citation. Only a bookmark whose title occurs once in the outline
   cuts: message, command and macro names are entries, while recurring
   subsection titles ("Restrictions", "Syntax", "Examples") stay with the
-  entry before them (cutting on them made tiny, byte-identical chunks). The
-  first piece starts at the page top. A piece folds
+  entry before them (cutting on them made tiny, byte-identical chunks). A piece folds
   into the next entry when that entry is deeper (the parent-intro
   rule above), when it holds only its own title line, or never splits at
   all when any later title line is missing or out of order, or when two
   pieces would share a heading path (one chunk key). Without page text
   (`outline_sections(parsed)`), sections stay page-granular. Every byte of
-  the shared page lands in exactly one piece. Measured on all 452 corpus
-  PDFs: message chunks titled by the single message they define
+  the shared page lands in exactly one piece. The text above the first title
+  is the end of the section before it and stays in that section, which then
+  ends on this page, so a message's last lines are not stored and cited
+  under the next message. That title must stand alone on its line or lines
+  (an identifier's line may go on after it). The page keeps its text whole
+  from the top when the title is not found, when the pages before it are
+  skipped, or when the section before it has the heading path of a piece of
+  this page (one chunk key). The cut between entries, measured on all 452 corpus
+  PDFs when it was introduced: message chunks titled by the single message they define
   10/976 → 3,919/5,027, duplicate-text excess 276 → 274, chunks +19%, no
   content lines lost, no chunk-key collisions.
 - Code regions (`detect_code_region`): JCL-dominant at 0.6 on left-stripped
