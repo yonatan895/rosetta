@@ -829,8 +829,8 @@ _GATE_CASES = {
     "trap-prefetch-key": _GateCase(TRAP_QUERY, False, "nl", depths={"retrieve_prefetch_limit": 64,
                                                                     "rerank_candidates": 80}),
     # The key lets an identifier question reach the reranker, at the reranked depth.
-    "identifier-key-on": _GateCase(IDENTIFIER_QUERY, True, "identifier", "flag",
-                                   {"retrieve_prefetch_limit": 40, "rerank_candidates": 300}, identifiers_on=True),
+    "identifier-key-on": _GateCase(IDENTIFIER_QUERY, True, "identifier", identifiers_on=True,
+                                   depths={"retrieve_prefetch_limit": 40, "rerank_candidates": 300}),
     # A question that is both stays a trap whatever the key says.
     "trap-naming-an-identifier-key-on": _GateCase(TRAP_IDENTIFIER_QUERY, False, "identifier", identifiers_on=True),
 }
@@ -871,15 +871,16 @@ def test_rerank_gate_bypasses_traps_and_identifiers_but_not_answers(case):
 
 
 def test_a_depth_below_the_hits_asked_for_keeps_the_rest_in_fused_order():
-    """Ten scored of forty asked: the ten in the reranker's order, then the other thirty."""
+    """Ten scored of forty asked: the ten in the reranker's order, then the other thirty, also in
+    the backfill (one page holds every chunk) and with scores below any fused score."""
 
     class LastFirst:
         def score(self, _query: str, passages: list[str]) -> list[float]:
             self.passages = len(passages)
-            return [float(i) for i in range(len(passages))]
+            return [i - 100.0 for i in range(len(passages))]
 
     ids = [f"c{i:02d}" for i in range(60)]
-    client = FakeQdrantPoints([_spoint(pid, f"DOC-{pid}", title="M", heading="H", text=pid) for pid in ids])
+    client = FakeQdrantPoints([_spoint(pid, "DOC1", title="M", heading="H", text=pid) for pid in ids])
     scorer = LastFirst()
     hits, _, timings = search(client, FakeEmbedder(), "test-coll", "certificate key management", limit=40,
                               settings=_trap_settings(rerank_candidates=10), reranker=scorer)
