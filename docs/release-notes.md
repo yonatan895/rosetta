@@ -2188,7 +2188,7 @@ Nothing is removed from the extension surface.
 ## 2026-12-22 A site can measure its own reranker at any depth and on identifier questions
 
 No default changes: a deployment that sets none of these keys sends the same Qdrant and rerank
-requests and returns the same hits.
+requests, and without `RERANK_ENABLED` returns the same hits (with it, see the two changes below).
 - `RERANK_CANDIDATES` accepts 10 to 300 (it was 10 to 100; default 50). One search sends
   ceil(`RERANK_CANDIDATES` / `RERANK_BATCH_SIZE`) rerank requests one after another, and each
   leg reads that many points. Research mode's start-up rule counts the added requests as before

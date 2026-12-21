@@ -419,7 +419,8 @@ def test_main_exits_1_over_a_captured_error_row_and_still_reports(tmp_path, monk
     monkeypatch.delenv("VENUE", raising=False)
     monkeypatch.setattr("rosetta.config.load_settings", lambda: _settings())
     pools = tmp_path / "pools.jsonl"
-    records = [_record(["P1"], docs={"P1": "D1"}), {"query": "broken", "error": "timeout"}]
+    # Deep enough for every row, the deepest rerank row included: none is skipped.
+    records = [_record(["P1"], docs={"P1": "D1"}, meta={"depth": 300}), {"query": "broken", "error": "timeout"}]
     pools.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
     golden = tmp_path / "golden.jsonl"
     golden.write_text(json.dumps({"id": "q1", "query": "q", "expected_doc_ids": ["D1"],
