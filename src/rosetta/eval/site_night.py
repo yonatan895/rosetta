@@ -569,6 +569,21 @@ def read_lines(path: Path) -> tuple[list[dict[str, Any]], int]:
     return records, torn
 
 
+def part_manifest(path: Path) -> dict[str, Any] | None:
+    """A generated-question part's manifest when its digest matches the part's bytes; else None
+    (orphan)."""
+    try:
+        manifest = json.loads(path.with_name(path.name + ".manifest.json").read_bytes())
+        data = path.read_bytes()
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    if manifest.get("rows_sha256") != hashlib.sha256(data).hexdigest():
+        return None
+    return manifest
+
+
 @contextlib.contextmanager
 def ledger_lock(root: Path) -> Iterator[bool]:
     """An exclusive advisory lock on the ledger for the life of the process (the kernel drops
@@ -688,18 +703,7 @@ class Night:
         return self.root / "gold" / f"c{comparison}-p{part}.jsonl"
 
     def _part_manifest(self, comparison: Any, part: Any) -> dict[str, Any] | None:
-        """A part's manifest when its digest matches the part's bytes; else None (orphan)."""
-        path = self._part_path(comparison, part)
-        try:
-            manifest = json.loads(path.with_name(path.name + ".manifest.json").read_bytes())
-            data = path.read_bytes()
-        except (OSError, ValueError):
-            return None
-        if not isinstance(manifest, dict):
-            return None
-        if manifest.get("rows_sha256") != hashlib.sha256(data).hexdigest():
-            return None
-        return manifest
+        return part_manifest(self._part_path(comparison, part))
 
     def _parts(self, comparison: int) -> tuple[list[int], int, int]:
         """(complete part numbers, next fresh part number, orphan files) of a comparison."""
