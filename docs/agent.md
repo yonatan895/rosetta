@@ -265,6 +265,34 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   A follow-up's chat root span carries
   `rag.followup_mode` = `literal` | `anchored` (never text). Follow-up retrieval
   A/B lives in `docs/eval.md` (`sh scripts/tools/run-task.sh eval:chat`).
+  <a id="follow-up-topic"></a>
+  **Follow-up topic** (`CHAT_FOLLOWUP_TOPIC_ENABLED`, default off, read only
+  while anchoring is on; `agent/chat_topic.py`, no model call). The previous
+  message is the wrong anchor when it was itself a bare follow-up ("how do I
+  size the JES2 checkpoint?", "why?", "and what are the risks?": neither
+  search names JES2). With the key on, the anchor is the latest earlier user
+  message that has a subject: it names an identifier or a name-shaped word
+  (the split's rule, `JES2`, `RACF`), or holds a content word, two when it
+  also points back ("how do I activate it"). Question words, pointing words
+  and words that need an "of what" (default, example, risk, value, step) are
+  not content; Hebrew words are read with their attached prefixes. It reads at
+  most five earlier user messages, none older than the last `chat_max_turns`
+  messages the prompt keeps; when none has a subject the previous message
+  stays the anchor, and a trap met on the way means no anchor. Two more rules:
+  - a message naming an identifier is still searched alone, unless it leaves
+    its subject out: only pointing words stand beside the name ("and what
+    about IEA501I?"), or a pronoun has nothing before it in its own message to
+    point at ("does SMF26 record it?", not "what is IEA500I and how do I stop
+    it?"). It then gets the same anchor, and its own identifier filter stays;
+  - a message naming no identifier loses the anchor when it opens another
+    topic: a complete question (a name-shaped word and two content words, four
+    content words, or a lookup such as "what is RACF?") that does not point
+    back and shares no content word or name with the anchor.
+
+  The rules read words, not meaning: a new topic asked in fewer words keeps
+  the old search beside its own, as with the key off, and a complete follow-up
+  that repeats no word of its topic loses it. The query, the question in the
+  prompt and the chat history are unchanged.
 - No UI routes: the agent serves no front end, and `/ui` and every path under
   it answer the stable `404 not_found` envelope like any unknown path. Open
   WebUI is the only front end ([ADR-0018](adr/0018-retire-operator-console.md));
@@ -866,7 +894,7 @@ operator input `ANSWER_CODING_MODE_ENABLED`). Both
 executors decide it once per turn, next to the complexity call:
 `coding_mode_applies(message, settings)` is true when the setting is on and
 `is_coding_request` holds for the user's own message (the active chat message).
-The searched text is not read: an anchored follow-up also searches the previous
+The searched text is not read: an anchored follow-up also searches an earlier
 message, which would carry an earlier coding turn into a plain lookup, and a
 follow-up without its own marker ("now add error handling") is not a coding
 turn. The classifier is deterministic, word-bounded and needs both a coding
@@ -1589,6 +1617,7 @@ readers:
 | `prompt_max_chunk_chars` / `prompt_max_chunk_chars_complex` | 4000 (500..10000) / 4000 (300..5000) | per-type packing caps |
 | `query_max_chars` / `splunk_context_max_chars` | 2000 (200..20000) / 4000 (500..200000; truncate+suffix) | `/v1/search` query and `product`/`version` length guard (422); on answer and chat the longest message searched as written ([long messages](#long-messages)) / prompt packing |
 | `chat_followup_anchor_enabled` | `true` | antecedent-anchored follow-up retrieval (`plan_search`); operator input `CHAT_FOLLOWUP_ANCHOR_ENABLED` (`CHAT_CONDENSE_ENABLED` is retired) |
+| `chat_followup_topic_enabled` | `false` | [follow-up topic](#follow-up-topic): the anchor is the latest earlier message with a subject, not simply the previous one. Operator key `CHAT_FOLLOWUP_TOPIC_ENABLED` |
 | `chat_max_body_chars` | 131072 (422, message states the limit) | request-size guard for `/v1/answer` and `/v1/chat` (abuse protection; shared `chat_body_chars` helper); the Pipe valve `MAX_BODY_CHARS` must match |
 | `chat_max_turns` / `chat_max_prior_turn_chars` | 10 (1..200) / 4000 (200..200000) | chat history packing caps; operator inputs `CHAT_MAX_TURNS` / `CHAT_MAX_PRIOR_TURN_CHARS` (unset renders no variable) |
 | `answer_hit_limit` | 16 (1..100) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*` and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 40). Operator input `ANSWER_HIT_LIMIT` (unset renders no variable). The pool (`retrieve_prefetch_limit` per leg, 40 by default, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)` (with neighbour expansion, research mode or tool-directed research on, the hits offered when more), so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-excerpts)) |

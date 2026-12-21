@@ -24,6 +24,7 @@ from rosetta.agent import (
     answer_research,
     answer_select,
     answer_whole,
+    chat_topic,
     identifier_lookups,
     turn_record,
 )
@@ -208,7 +209,7 @@ type FollowUpMode = Literal["literal", "anchored"]
 
 @dataclass(frozen=True)
 class SearchPlan:
-    """What one turn searches: `query` always, `anchor` (previous user message) in
+    """What one turn searches: `query` always, `anchor` (an earlier user message) in
     `anchored` mode; `mode` is the text-free span label."""
 
     mode: FollowUpMode
@@ -221,13 +222,16 @@ class SearchPlan:
 
 
 def _anchor_query(input_data: AnswerCoreInput, settings: Settings) -> str | None:
-    """The previous user message's retrieval query to anchor a follow-up, else None.
+    """An earlier user message's retrieval query to anchor a follow-up, else None: the previous
+    message's, or with CHAT_FOLLOWUP_TOPIC_ENABLED the topic's (`_topic_anchor`).
 
     Never for identifier or trap messages, an unsearchable antecedent, or the same text."""
     messages = input_data.messages or []
     if not (input_data.is_chat and settings.chat_followup_anchor_enabled and len(messages) > 1):
         return None
     literal = derive_retrieval_query(input_data.query, settings)
+    if settings.chat_followup_topic_enabled:
+        return _topic_anchor(literal, messages[:-1], settings)
     if names_identifier(literal) or screen_query(literal, settings=settings) == "trap":
         return None
     earlier = next((m.content for m in reversed(messages[:-1]) if m.role == "user"), "")
@@ -238,6 +242,39 @@ def _anchor_query(input_data: AnswerCoreInput, settings: Settings) -> str | None
     if anchor == literal or screen_query(anchor, settings=settings) == "trap":
         return None
     return anchor
+
+
+def _topic_anchor(literal: str, history: list[ChatMessage], settings: Settings) -> str | None:
+    """The latest earlier user message that says what it is about (docs/agent.md#follow-up-topic).
+
+    Looks back over at most chat_topic.LOOKBACK_MESSAGES user messages, none older than the
+    history the prompt keeps; when none has a subject, the previous message, as without the key.
+    A trap met on the way ends the search, as a trap antecedent does without the key."""
+    if screen_query(literal, settings=settings) == "trap":
+        return None
+    identifier = names_identifier(literal)
+    if identifier and not chat_topic.asks_about_an_earlier_topic(literal):
+        return None
+    earlier = [m.content for m in reversed(history[-settings.chat_max_turns:]) if m.role == "user"]
+    previous: str | None = None
+    topic: str | None = None
+    for text in earlier[:chat_topic.LOOKBACK_MESSAGES]:
+        if is_unsearchable_query(text):
+            continue
+        candidate = derive_retrieval_query(text.strip(), settings)
+        if screen_query(candidate, settings=settings) == "trap":
+            return None
+        previous = previous or candidate
+        if chat_topic.carries_subject(candidate):
+            topic = candidate
+            break
+    if topic is None and not identifier:
+        topic = previous
+    if topic is None or topic == literal:
+        return None
+    if not identifier and chat_topic.opens_another_topic(literal, topic):
+        return None
+    return topic
 
 
 async def plan_search(

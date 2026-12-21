@@ -437,6 +437,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_token_count_source": "auto",
     "llm_stream": False,
     "chat_followup_anchor_enabled": True,
+    "chat_followup_topic_enabled": False,
     "chat_max_body_chars": 131072,
     "chat_max_turns": 10,
     "chat_max_prior_turn_chars": 4000,

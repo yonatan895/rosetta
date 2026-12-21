@@ -2184,3 +2184,15 @@ request of a publish is then the same as before this key existed. Setting or uns
 never starts a build.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 A chat keeps its topic past two short follow-ups, off by default
+
+Site tunable `CHAT_FOLLOWUP_TOPIC_ENABLED` (off by default). With it on, a follow-up is also
+searched as the latest earlier message that says what it is about, instead of the previous
+one whatever it was; a follow-up that names an identifier and leaves its subject out gets that
+search too; a complete question sharing no word with the earlier one gets none
+([agent](agent.md#follow-up-topic)). Unset, every search is as before. To try it, set the key,
+re-run `airgap:deploy`, ask a question, then "why?", then "can you show an example?", and
+check that the sources of the last answer are about the first question.
+
+Nothing is removed from the extension surface.

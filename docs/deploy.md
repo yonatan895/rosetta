@@ -5922,7 +5922,12 @@ condensation). The chat history caps `CHAT_MAX_TURNS` and
 `chatMaxPriorTurnChars`; unset renders neither variable, so the pod keeps the
 application defaults (10 and 4000; 1000 before the [default changes](#default-changes-1274)). `CHAT_FOLLOWUP_ANCHOR_ENABLED` maps to
 `models.reasoning.followupAnchorEnabled` and renders only when set; unset keeps
-the application default, on since the [default changes](#default-changes-1274). Site ablation
+the application default, on since the [default changes](#default-changes-1274). The
+[site tunable](#site-tunables) `CHAT_FOLLOWUP_TOPIC_ENABLED` (`true`/`false`, unset: off)
+makes that anchor the latest earlier message that says what it is about, so a chat keeps its
+topic past two short follow-ups in a row ([rules](agent.md#follow-up-topic)); going back:
+remove the line and re-run `airgap:deploy`. Its effect on answers is not measured, and the
+site night asks single questions, so no arm of it can show the key. Site ablation
 arms: [docs/eval.md](eval.md#at-a-site). The retrieval depth
 inputs `ANSWER_HIT_LIMIT` (hits per answer and chat
 retrieval; `/v1/search` keeps its caller's limit) and

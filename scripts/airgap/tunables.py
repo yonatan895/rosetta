@@ -335,6 +335,18 @@ TUNABLES: tuple[Tunable, ...] = (
             exit_evidence="the site night's arm result and its ADR amendment accepted",
             review_by="2027-02-01"),
     # The currency line of an answer citing a site document (docs/agent.md#the-currency-line).
+    Tunable("CHAT_FOLLOWUP_TOPIC_ENABLED", "bool", False, _AGENT, "measured",
+            "A follow-up is also searched as the latest earlier message that says what it is about, not "
+            "simply the previous one (so the third turn after two short ones keeps its topic); one that "
+            "names an identifier and leaves its subject out ('does SMF26 record it?') gets that search "
+            "too, and a complete question sharing no word with the earlier one gets none. At most five "
+            "earlier user messages within CHAT_MAX_TURNS are read, with no model call. Read only while "
+            "CHAT_FOLLOWUP_ANCHOR_ENABLED is on (docs/agent.md#follow-up-topic). No existing key does "
+            "this: the anchor key only switches the previous-message search on or off.",
+            lifecycle="rollout",
+            exit_evidence="a paired comparison on conversations of three or more turns, topic changes "
+                          "included, and the maintainer's approval as the default",
+            review_by="2027-02-01"),
     Tunable("ANSWER_CURRENCY_LINE_ENABLED", "bool", False, _AGENT, "measured",
             "A chat answer citing a document with a stored header ends with one code-written line per "
             "such document: its version, owner and status (docs/deploy.md#currency-line).",
