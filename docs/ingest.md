@@ -737,7 +737,13 @@ for citations and filters.
   index: the whole title, alone or after an appendix or chapter number) skip at any position; contents/figures/tables/summary-of-changes
   skip only at or before the limit — a mid-book same-named section is kept
   by design. A skipped heading drops pages only before the first kept
-  entry, where no kept section can absorb them, and only inside the limit.
+  entry, where no kept section can absorb them, and only inside the limit;
+  after it the section before absorbs them. A book's index is the exception:
+  under an `Index` heading whose first child is a letter heading (one letter,
+  `Numerics`, `Symbols`, `Special characters`), the letter headings are skipped with it, and the
+  text from its title line to the next kept heading is not stored. When the
+  page does not print the title, how much of it is the index is not known,
+  so the section before absorbs the pages.
 - Pages before the first kept entry: every page there that is
   not under a named skip heading inside the front-matter limit is chunked
   under the document title. That covers un-bookmarked covers, a partial or
