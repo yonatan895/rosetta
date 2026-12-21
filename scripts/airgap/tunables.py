@@ -334,6 +334,18 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="the site night's arm result and its ADR amendment accepted",
             review_by="2027-02-01"),
+    # Where the question stands in the answer prompt (docs/agent.md#4-prompt-assembly-and-budgets).
+    Tunable("PROMPT_ORDER", "enum", "retrieval", _AGENT, "measured",
+            "Order of the answer prompt's blocks. retrieval: the question before the excerpts, as before. "
+            "stable_cache: an instruction line first, then context and excerpts, and the question after "
+            "them, just before the closing instructions. Blocks are moved, not dropped, and the prompt is "
+            "a little longer by that line; no other key moves the question "
+            "(docs/agent.md#4-prompt-assembly-and-budgets).",
+            choices=("retrieval", "stable_cache"),
+            lifecycle="rollout",
+            exit_evidence="a paired answer evaluation of the two orders, two passes each, and the maintainer's "
+                          "choice of the order that stays",
+            review_by="2027-02-01"),
     # The currency line of an answer citing a site document (docs/agent.md#the-currency-line).
     Tunable("CHAT_FOLLOWUP_TOPIC_ENABLED", "bool", False, _AGENT, "measured",
             "A follow-up is also searched as the latest earlier message that says what it is about, not "

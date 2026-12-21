@@ -5927,7 +5927,11 @@ the application default, on since the [default changes](#default-changes-1274). 
 makes that anchor the latest earlier message that says what it is about, so a chat keeps its
 topic past two short follow-ups in a row ([rules](agent.md#follow-up-topic)); going back:
 remove the line and re-run `airgap:deploy`. Its effect on answers is not measured, and the
-site night asks single questions, so no arm of it can show the key. Site ablation
+site night asks single questions, so no arm of it can show the key. The
+[site tunable](#site-tunables) `PROMPT_ORDER` (`retrieval` or `stable_cache`, unset:
+`retrieval`) places the question after the excerpts when set to `stable_cache`
+([prompt assembly](agent.md#4-prompt-assembly-and-budgets)); no row field of the site night
+shows it either, so compare two paired answer evaluations before keeping it. Site ablation
 arms: [docs/eval.md](eval.md#at-a-site). The retrieval depth
 inputs `ANSWER_HIT_LIMIT` (hits per answer and chat
 retrieval; `/v1/search` keeps its caller's limit) and

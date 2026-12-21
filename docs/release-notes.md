@@ -2196,3 +2196,13 @@ re-run `airgap:deploy`, ask a question, then "why?", then "can you show an examp
 check that the sources of the last answer are about the first question.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 The answer prompt's block order is a site key
+
+Site tunable `PROMPT_ORDER` (`retrieval`, the default, or `stable_cache`) sets the existing
+`prompt_order` setting. `stable_cache` puts an instruction line first and the question after
+the excerpts, just before the closing instructions ([agent](agent.md#4-prompt-assembly-and-budgets)).
+Unset, every prompt keeps its bytes. Which order gives better answers is not measured:
+compare two passes of the same questions per order before keeping a change.
+
+Nothing is removed from the extension surface.
