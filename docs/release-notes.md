@@ -2027,8 +2027,16 @@ data collection off before its first point write into it, turns them back on whe
 are over and waits, in a new `index_build` stage before `gates`, until every peer it reads
 reports the collection green (at most two hours). Nothing is certified, sealed, held or
 switched before that. The serving generation and the control collections are never changed,
-and the published content, configuration, seal and receipt are the same as with the key off
-([what was measured](deploy.md#publish-memory)).
+and the published points, payloads, vectors, payload indexes and configuration are the same
+as with the key off ([what was measured](ingest.md#deferred-optimizers-measured),
+[sizing](deploy.md#publish-memory)).
+
+**This changes every publish.** Until now a run certified, sealed and switched while the new
+generation could still report `yellow`, and its indexes were finished after the switch
+(unless `INGEST_SWAP_INDEX_WAIT_S` was set). Now every building run waits for built indexes
+before the gates: it is longer by the index build, 25 s to 55 s at 51,000 to 102,000 points
+in a lab and not measured at a site's size, and it switches to a generation that is already
+`green`. The wait ends by itself after two hours with the alias unmoved.
 
 What an operator sees: one more stage line (`index_build`), one `action: optimizers` log
 line when the optimizers go off, one `action: index_build` line a minute while the run waits

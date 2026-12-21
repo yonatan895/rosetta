@@ -2059,7 +2059,10 @@ thread pool.
     only bounds how long the launcher watches the Job.
   - **Reruns.** A run killed while the optimizers are off leaves the staging off and the
     value recorded. Any rerun of that build restores it at `index_build`, forced or not and
-    whatever the key says by then; with the key off the rerun sends no off request. A
+    whatever the key says by then; with the key off the rerun sends no off request. With
+    the key on, a rerun of an unsealed build sends the off request again before the
+    restore, also when the optimizers were already back on, so index work that was running
+    starts again at `index_build`. A
     recorded build whose record holds no value while the staging is off gets the
     configuration of a collection that set no number. Before a candidate is held or the
     alias switches, the run reads the candidate once more (the read that already names its
@@ -2079,8 +2082,16 @@ thread pool.
     `index_build` stage: every Qdrant request of a build, a publish, a held build, its
     release and a forced rebuild is the one the release before this key sent (recorded on
     generated documents against the pinned Qdrant).
-  - The published points, payloads, vectors, payload indexes, collection configuration,
-    seal and receipt are the same with the key on or off; the rules version does not move.
+  - The published points, payloads, vectors, payload indexes and collection configuration
+    are the same with the key on or off, and so is everything a seal and a receipt are
+    computed from except the build's own id; the rules version does not move.
+  - **What changes for every publish.** Without the key a run certifies, seals and switches
+    while the new generation may still report `yellow`: its indexes are finished after
+    the switch, unless the [index wait](#swap-index-wait) is set. With the key every
+    building run waits for built indexes before the gates, so the run is longer by the
+    index build ([measured](#deferred-optimizers-measured): 25 s to 55 s at 51,000 to
+    102,000 points in a lab) and the generation it switches to is already `green`. With
+    the index wait also set, both waits run; the second finds the collection green.
   - <a id="deferred-optimizers-measured"></a>**Measured** in a lab on the pinned Qdrant
     (1.19.2), 4096 dimensions, INT8 quantization, generated documents and generated
     vectors, one peer under a 3000 MiB memory limit with no swap unless said otherwise. The
@@ -2103,9 +2114,9 @@ thread pool.
       content on both afterwards;
     - optimizers off for every write, then the restore: 200,000 points in one shard held
       0.92 GiB at the end of the writes, peaked at 1.37 GiB while the indexes were built
-      and held 0.99 GiB built, green 78 s after the restore; 540,000 points in six shards
-      on one peer (6000 MiB limit) held 1.52 GiB, peaked at 2.95 GiB and held 2.60 GiB
-      built, green after 153 s, the shards built side by side;
+      and held 0.99 GiB built, green 78 s after the restore; with six shards on one peer
+      the shards were built side by side and the peak stayed within 0.4 GiB of what the
+      built collection held;
     - searches against the serving generation while the 102,000-point publish ran (one
       dense query every 0.2 s): none failed; the median was 7 ms
       before the run and during the copy and 9 ms during `index_build`, the 95th
@@ -2115,11 +2126,15 @@ thread pool.
     - a build and an ordinary publish ended equal with the key on and off (51,000 and
       51,500 points): every point's id, payload, dense and sparse vector bytes, the
       collection configuration and payload indexes, and the exact search results of 200
-      fixed queries.
+      fixed queries;
+    - an observed difference, cause not established: on those generated vectors, with
+      identical stored content and identical exact results, the server's default
+      approximate search found 0.75 of the exact top 10 in each of two builds with the key
+      on and 0.68 and 0.69 in two builds with it off. Real embeddings and the serving
+      search parameters were not measured.
 
-    Not measured: real embeddings, a production-size generation, more than two peers, a
-    one-replica collection read through a peer that does not hold it, and the time
-    `index_build` takes on a site's storage and CPU.
+    Not measured: real embeddings, a production-size generation, memory on more than two
+    peers, and the time `index_build` takes on a site's storage and CPU.
 - **Durable build identity:** new publication sidecars use version 2 and record a
   full canonical UUID plus the observed predecessor under the target lock before
   collection writes. The UUID is independent of representation and chunk UUID5
