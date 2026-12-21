@@ -342,7 +342,7 @@ class Settings(BaseSettings):
     # non-rerank fuse's own floor, so two legs always offer the fuse that many.
     retrieve_prefetch_limit: int = Field(default=40, ge=24, le=100)
     # Chunks kept per manual in every retrieval.
-    retrieve_max_chunks_per_doc: int = Field(default=5, ge=1, le=10)
+    retrieve_max_chunks_per_doc: int = Field(default=5, ge=1, le=100)
     # Hits per answer retrieval (/v1/search keeps its limit). The ceiling is about what one retrieval
     # returns at the default depths: 80 without rerank (40 dense, 40 sparse), rounded up; a deeper
     # rerank_candidates changes which hits these are, never how many.

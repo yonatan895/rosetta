@@ -34,7 +34,7 @@ REASONING_INTEGER_FIELDS = {
     "CHAT_MAX_PRIOR_TURN_CHARS": ("chatMaxPriorTurnChars", 200, 200000),
     # Retrieval depth: hits per answer, chunks kept per manual.
     "ANSWER_HIT_LIMIT": ("answerHitLimit", 1, 100),
-    "RETRIEVE_MAX_CHUNKS_PER_DOC": ("retrieveMaxChunksPerDoc", 1, 10),
+    "RETRIEVE_MAX_CHUNKS_PER_DOC": ("retrieveMaxChunksPerDoc", 1, 100),
     # Tokens priced per pasted image, then pasted-image limits (only the agent
     # hop reads them): config.Settings bounds.
     "LLM_IMAGE_TOKEN_RESERVE": ("imageTokenReserve", 256, 65536),

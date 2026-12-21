@@ -1586,7 +1586,8 @@ class SearchRequest(BoundedRequestText):
     query: str = Field(min_length=1)
     product: str | None = None
     version: str | None = None
-    limit: int = Field(default=8, ge=1, le=40)
+    # answer_hit_limit's ceiling, so the evaluation's sibling pool can be as deep as an answer's.
+    limit: int = Field(default=8, ge=1, le=100)
 
 
 class EvidenceSearchHit(SearchHit):

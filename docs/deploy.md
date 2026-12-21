@@ -322,7 +322,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
   (`LLM_REASONING_EFFORT_SIMPLE` / `COMPLEX`), `LLM_STREAM` and the chat history
   caps (`CHAT_MAX_TURNS` 1..200, `CHAT_MAX_PRIOR_TURN_CHARS` 200..200000)
   and the retrieval depth (`ANSWER_HIT_LIMIT` 1..100, `RETRIEVE_MAX_CHUNKS_PER_DOC`
-  1..10), and the agent's pasted-image limits (`CHAT_IMAGE_MAX_BYTES`
+  1..100), and the agent's pasted-image limits (`CHAT_IMAGE_MAX_BYTES`
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
   4096..33554432) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.

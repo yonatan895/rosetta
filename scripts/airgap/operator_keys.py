@@ -663,9 +663,9 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "RETRIEVE_MAX_CHUNKS_PER_DOC", _SEC_CHAT, "int", 5,
-        "Maximum chunks kept per manual across all retrieval endpoints (1..10).",
+        "Maximum chunks kept per manual across all retrieval endpoints (1..100).",
         _EX_CHART, helm_path="models.reasoning.retrieveMaxChunksPerDoc",
-        chart_env=("RETRIEVE_MAX_CHUNKS_PER_DOC",), min_value=1, max_value=10,
+        chart_env=("RETRIEVE_MAX_CHUNKS_PER_DOC",), min_value=1, max_value=100,
         lifecycle="capacity",
     ),
     OperatorKey(

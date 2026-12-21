@@ -948,7 +948,7 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
     ("CHAT_MAX_PRIOR_TURN_CHARS", "199"), ("CHAT_MAX_PRIOR_TURN_CHARS", "200001"),
     ("CHAT_MAX_PRIOR_TURN_CHARS", "4000.0"), ("CHAT_MAX_TURNS", "0"), ("CHAT_MAX_TURNS", "201"),
     ("ANSWER_HIT_LIMIT", "0"), ("ANSWER_HIT_LIMIT", "101"), ("ANSWER_HIT_LIMIT", "16.0"),
-    ("RETRIEVE_MAX_CHUNKS_PER_DOC", "0"), ("RETRIEVE_MAX_CHUNKS_PER_DOC", "11"),
+    ("RETRIEVE_MAX_CHUNKS_PER_DOC", "0"), ("RETRIEVE_MAX_CHUNKS_PER_DOC", "101"),
     ("LLM_IMAGE_TOKEN_RESERVE", "255"), ("LLM_IMAGE_TOKEN_RESERVE", "65537"),
     ("LLM_IMAGE_TOKEN_RESERVE", "6144.0"),
     ("CHAT_FOLLOWUP_ANCHOR_ENABLED", "unsupported-private-value"),

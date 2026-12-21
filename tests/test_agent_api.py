@@ -132,7 +132,7 @@ def test_answer_validates_citations_and_script(client):
 
 
 @pytest.mark.parametrize("env,depth", [({}, 16), ({"ANSWER_HIT_LIMIT": "8"}, 8),
-                                       ({"ANSWER_HIT_LIMIT": "16"}, 16)])
+                                       ({"ANSWER_HIT_LIMIT": "100"}, 100)])
 def test_answer_hit_limit_sets_every_answer_retrieval_and_never_search(
     monkeypatch, synthetic_pdf, servable_representation_gate, env, depth
 ):
@@ -150,7 +150,8 @@ def test_answer_hit_limit_sets_every_answer_retrieval_and_never_search(
     ) as c:
         for path, payload in (
             ("/v1/search", {"query": "s1"}),
-            ("/v1/search", {"query": "s2", "limit": 20}),
+            # As deep as the deepest answer: the evaluation's sibling pool asks for its hit limit.
+            ("/v1/search", {"query": "s2", "limit": 100}),
             ("/v1/answer", {"query": "a1"}),
             ("/v1/chat", {"messages": [{"role": "user", "content": "c1"}]}),
             ("/v1/chat/completions", {"messages": [{"role": "user", "content": "c2"}]}),
@@ -160,7 +161,7 @@ def test_answer_hit_limit_sets_every_answer_retrieval_and_never_search(
         ):
             assert c.post(path, json=payload).status_code == 200, path
     assert limits == [
-        ("s1", 8), ("s2", 20), ("a1", depth), ("c1", depth), ("c2", depth),
+        ("s1", 8), ("s2", 100), ("a1", depth), ("c1", depth), ("c2", depth),
         (follow_up, depth), (opener, depth),
     ]
 

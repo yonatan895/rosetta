@@ -118,7 +118,7 @@
             "chatMaxTurns": { "type": "integer", "minimum": 1, "maximum": 200 },
             "chatMaxPriorTurnChars": { "type": "integer", "minimum": 200, "maximum": 200000 },
             "answerHitLimit": { "type": "integer", "minimum": 1, "maximum": 100 },
-            "retrieveMaxChunksPerDoc": { "type": "integer", "minimum": 1, "maximum": 10 },
+            "retrieveMaxChunksPerDoc": { "type": "integer", "minimum": 1, "maximum": 100 },
             "answerSelectEnabled": { "type": "boolean" },
             "answerExpandEnabled": { "type": "boolean" },
             "followupAnchorEnabled": { "type": "boolean" },
