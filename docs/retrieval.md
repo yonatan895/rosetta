@@ -60,8 +60,13 @@ the rerank leg ran. Nothing in retrieval catches: embed, Qdrant, and rerank
 faults propagate, and the agent maps any retrieval fault to the same
 `502 upstream_error` on both endpoints.
 
-Each `SearchHit` carries `chunk_id` (the Qdrant point id), `score` (the RRF
-value, or the rerank order key after rescoring), `cite` (built by
+The order of the list is the ranking. `score` is not: it is the fusion value
+(§4; for a comparative question the merged position's `1/(k + position + 1)`), and
+reranking leaves it as it was, so a client that sorts reranked hits by `score` undoes
+the rerank. A reranked hit carries the raw cross-encoder score in `rerank_score`; the
+blend that ordered it (§6) is not a field.
+
+Each `SearchHit` carries `chunk_id` (the Qdrant point id), `score` (above), `cite` (built by
 `format_citation` as `"{doc_id} {title}, {heading}, p. {page}"`, skipping
 empties), `heading`, `text`, `doc_id`, `title`, `page_label`, `chunk_type`
 (defaulting to `"narrative"` when the payload lacks it), `message_ids`,
