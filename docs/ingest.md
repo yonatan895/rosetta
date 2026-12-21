@@ -190,7 +190,8 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   written: ingest does not judge a `, p.` or doc number inside a title or
   label; the citation builder owns that refusal ([retrieval](retrieval.md)).
 - `sanitize_page_text` drops CSI sequences, C0 controls, bidi marks, and
-  zero-width chars **in that order**, preserving `\t` and `\n`, then spells
+  zero-width chars **in that order**, preserving `\t` and `\n` (a form feed or
+  vertical tab between two words becomes a space, so they stay two words), then spells
   the typographic ligatures U+FB00–FB06 out as letters (`ﬁ` → `fi`) so
   typed queries match, then drops the tag block U+E0000-E007F (invisible, and
   able to spell text no reader sees); all other printable bytes (including JCL padding,
@@ -228,7 +229,8 @@ What is stored is the file's text in the order it was written (logical order,
 in any script). The reader changes five things and nothing else:
 
 1. **Extract-time sanitising, the PDF path's own** (`sanitize_page_text`):
-   terminal escape sequences, C0 controls except tab and line ends, DEL, the
+   terminal escape sequences, C0 controls except tab and line ends (a form feed
+   or vertical tab between two words becomes a space), DEL, the
    bidirectional embedding, override and isolate controls (U+202A-202E,
    U+2066-2069), zero-width characters (U+200B-200D) and every U+FEFF
    (a leading byte-order mark and the same character anywhere else in the
