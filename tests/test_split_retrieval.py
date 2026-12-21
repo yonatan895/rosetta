@@ -275,23 +275,33 @@ class _PrefersJes2:
 
 
 class EightManualsPerSideQdrant(SplitAwareFakeQdrant):
-    """Eight manuals per side, four pages each: one side alone could fill sixteen hits."""
+    """Eight manuals per side, four pages each: one side alone could fill sixteen hits. Each
+    side's search finds its own chunks first, then every chunk of the other side."""
 
     def _docs_for(self, key: float) -> list[models.ScoredPoint]:
-        side = "JES2" if key == 1.0 else "JES3"
         out = []
-        for page in range(4):
-            for manual in range(1, 9):
-                p = _doc_point(f"{side}-{manual}-{page}", f"{side}-M{manual}")
-                out.append(p.model_copy(update={"payload": {**(p.payload or {}), "page_start": page}}))
+        for side in ("JES2", "JES3") if key == 1.0 else ("JES3", "JES2"):
+            for page in range(4):
+                for manual in range(1, 9):
+                    p = _doc_point(f"{side}-{manual}-{page}", f"{side}-M{manual}")
+                    out.append(p.model_copy(update={"payload": {**(p.payload or {}), "page_start": page}}))
         return out
 
+    def query_batch_points(self, collection: str, requests: list[Any], **_: Any) -> Any:
+        return [SimpleNamespace(points=self._docs_for(self._key(r))[:r.limit]) for r in requests]
 
-def test_a_reranked_comparison_keeps_the_sides_taking_turns():
-    """The reranker orders each side; it cannot move one side out of the hits."""
+
+@pytest.mark.parametrize("alpha", [1.0, 0.5])
+@pytest.mark.parametrize("depth", [50, 100, 300])
+def test_a_reranked_comparison_keeps_the_sides_taking_turns(depth, alpha):
+    """The reranker orders each side; it cannot move one side out of the hits, also when both
+    sides' searches found the same chunks."""
+    settings = _split_settings(rerank_enabled=True, rerank_candidates=depth, rerank_fusion_alpha=alpha)
     hits = search(EightManualsPerSideQdrant(), SplitAwareEmbedder(), "coll", COMPARATIVE_QUERY, limit=16,
-                  settings=_split_settings(rerank_enabled=True), reranker=_PrefersJes2())[0]
-    assert [h.doc_id for h in hits] == [f"{side}-M{n}" for n in range(8, 0, -1) for side in ("JES2", "JES3")]
+                  settings=settings, reranker=_PrefersJes2())[0]
+    assert [h.doc_id.split("-")[0] for h in hits] == ["JES2", "JES3"] * 8
+    if alpha == 1.0:
+        assert [h.doc_id for h in hits] == [f"{side}-M{n}" for n in range(8, 0, -1) for side in ("JES2", "JES3")]
     assert all(h.rerank_score is not None for h in hits)
 
 

@@ -794,15 +794,22 @@ def rerank_pool(
     `sides` are a comparative question's per-path lists (None on a single path). The reranker
     scores every hit against the whole question, so its order alone can put one side's documents
     behind all of the other's; it therefore orders each side, and the sides keep taking turns as
-    in interleave_split_hits. At alpha 0 the pool's own order already is that interleave."""
+    in interleave_split_hits. A chunk several sides' searches found is on one side only, the one
+    whose list ranks it highest (the first on a tie): counted on each, sides that found the same
+    chunks would be one list and the turns the reranker's plain order. At alpha 0 the pool's own
+    order already is that interleave."""
     from rosetta.retrieve.rerank import rerank_candidates
 
     ranked = rerank_candidates(query, pool[:scored], reranker, alpha=alpha)
     if sides is not None and alpha > 0.0:
-        side_ids = [{hit.chunk_id for hit in side} for side in sides]
+        best: dict[str, tuple[int, int]] = {}     # chunk -> (its highest rank, the side that gave it)
+        for side, hits in enumerate(sides):
+            for rank, hit in enumerate(hits):
+                best[hit.chunk_id] = min(best.get(hit.chunk_id, (rank, side)), (rank, side))
         by_id = {hit.chunk_id: hit for hit in ranked}
         turns = interleave_split_hits(
-            [[hit for hit in ranked if hit.chunk_id in ids] for ids in side_ids], k, len(ranked)
+            [[hit for hit in ranked if best[hit.chunk_id][1] == side] for side in range(len(sides))],
+            k, len(ranked),
         )
         ranked = [by_id[hit.chunk_id] for hit in turns]     # each keeps its own score
     return ranked + pool[scored:]
