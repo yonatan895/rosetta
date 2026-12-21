@@ -3,7 +3,7 @@
 Used only while CHAT_FOLLOWUP_TOPIC_ENABLED is on (docs/agent.md#follow-up-topic). The rules
 lean on what the turn searched before the key existed: a message naming no identifier keeps its
 anchor unless it plainly opens another topic, and one naming an identifier gets an anchor only
-when it plainly leaves its subject out. Nothing here logs any part of a message."""
+when nothing but pointing words stands beside it. Nothing here logs any part of a message."""
 
 from __future__ import annotations
 
@@ -63,11 +63,6 @@ _BACK_REFERENCES = _words(
     "it its this that these those they them their there "
     "זה זאת זו אלה אלו הוא היא הם הן אותו אותה אותם אותן בו בה לו לה שלו שלה להם בהם"
 )
-# The ones that are never the determiner of a name after them ("this message IEA500I").
-_BARE_PRONOUNS = _words("it them they אותו אותה אותם אותן")
-# These may be ("this message IEA500I", "what is this IEA500I?"), so they count only in a message
-# with no content word, and not straight before a name ("how do I do that in IEASYS00?").
-_DEMONSTRATIVES = _words("this that these those זה זאת אלה")
 # "is it possible to ...", "how long does it take to ...": the pronoun points at nothing.
 _AFTER_EMPTY_IT = _words(
     "possible necessary required needed safe normal better best recommended allowed worth take takes "
@@ -78,12 +73,16 @@ _CLAUSE_WORDS = _words(
     "and or but if when while because so since until unless before after then which who "
     "או אם כאשר אבל אז כי לפני אחרי"
 )
-# What is left of a question that leaves its subject out ("and what about IEA501I?", "in JES3?").
+# All that a follow-up leaving its subject out holds beside a name ("and what about IEA501I?",
+# "in JES3?"): words that point, a question word asking "about", and the kind of thing named.
 _POINTERS = _words(
     "and but also or about same too instead for in on with under "
-    "ו וב ול ב ל גם אבל או לגבי בנוגע עם ועם על ועל ומה"
+    "ו וב ול ב ל גם אבל או לגבי בנוגע עם ועם על ועל"
 )
-_ELLIPSIS_WORDS = _POINTERS | _words("what how the then so ok okay as well message abend code member מה אז הודעה ההודעה")
+_ASKING = _words("what how מה ומה")
+_ABOUT = _words("about לגבי בנוגע עם על")
+_NAME_KINDS = _words("message abend code member הודעה ההודעה")
+_ELLIPSIS_WORDS = _POINTERS | _ASKING | _NAME_KINDS | _words("the then so ok okay as well אז")
 # A question about the name alone is complete ("what is RACF?", "מה זה RACF?").
 _LOOKUP_WORDS = _words(
     "what is are does do a an mean means explain describe define "
@@ -175,28 +174,24 @@ def carries_subject(text: str) -> bool:
 
 
 def _leaves_subject_out(read: _Words) -> bool:
-    """Only pointing words around a name: "and what about IEA501I?", "in JES3?"."""
+    """Only pointing words around a name: "and what about IEA501I?", "in JES3?"; not "and what
+    message is IEA501I?" nor "the abend code in IEA995I?", which say what they ask."""
     if not read.names or not set(read.plain) <= _ELLIPSIS_WORDS:
         return False
-    return any(w in _POINTERS for w in read.words[: min(read.names)])
+    if any(w in _ASKING and not set(read.words[i + 1:i + 2]) & _ABOUT
+           for i, w in enumerate(read.words)):
+        return False
+    before = list(read.words[: min(read.names)])
+    while before and before[-1] in _NAME_KINDS:
+        before.pop()
+    return bool(_POINTERS & set(before)) and not _NAME_KINDS & set(before)
 
 
 def asks_about_an_earlier_topic(text: str) -> bool:
-    """Whether a message naming an identifier leaves its subject to an earlier one: only pointing
-    words beside the name, or a pronoun nothing earlier in the message can explain ("does SMF26
-    record it?", never "what is IEA500I and how do I stop it?")."""
-    read = _read(text)
-    if _leaves_subject_out(read):
-        return True
-    content = _content(read)
-    for i, word in enumerate(read.words):
-        # The words that open the message ("and", "when") begin its one clause.
-        if (i > 1 and word in _CLAUSE_WORDS) or _relative(read, i, content):
-            return False
-        bare = word in _BARE_PRONOUNS and not _empty_it(read, i)
-        if bare or (word in _DEMONSTRATIVES and i + 1 not in read.names and not content):
-            return not any(at < i for at in read.breaks)
-    return False
+    """Whether a message naming an identifier leaves its subject to an earlier one: it holds only
+    pointing words beside the name. A question or verb of its own is enough to leave it alone, a
+    pronoun in it included: "what does it mean when I get IEA500I?" points at nothing earlier."""
+    return _leaves_subject_out(_read(text))
 
 
 def _subject_forms(read: _Words) -> set[str]:

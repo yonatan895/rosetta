@@ -539,7 +539,6 @@ async def _topic_anchor(turns: list[str], **overrides) -> str | None:
                  id="latest-subject-wins"),
     pytest.param(["why?", "show an example", "and then?"], "show an example", id="no-subject-anywhere"),
     pytest.param([_TOPIC, "why?", "and what about IEA501I?"], _TOPIC, id="identifier-alone"),
-    pytest.param([_TOPIC, "does SMF26 record it?"], _TOPIC, id="identifier-and-pronoun"),
     pytest.param([_TOPIC, "How do I move the checkpoint to a RACF protected volume?"], _TOPIC,
                  id="complete-on-the-same-topic"),
     pytest.param([_TOPIC, "Repeat the exact command, message or name from your last answer."], _TOPIC,
@@ -555,14 +554,19 @@ async def test_with_the_topic_key_a_follow_up_is_anchored_to_the_latest_subject(
 @pytest.mark.parametrize("question", [
     "What does IEA500I mean?",
     "What is IEA500I and how do I stop it?",
-    "Is it possible to set LFAREA in IEASYS00?",
-    "Which fields of SMF26 hold the time that follows it?",
+    "Is it possible to encrypt a RACF database backup?",
+    "What does it mean when I get IEA500I?",
+    "מה זה אומר IEA500I?",
+    "ומה ב-IEASYS00?",
+    "The abend code in IEA995I?",
+    "Which RACF command lists the group that owns a user?",
     "How do I define a RACF group with an OMVS segment?",
     "How do I allocate a new page dataset on another volume?",
     "What is RACF?",
     "איך מגדירים קבוצה חדשה ב-RACF?",
-], ids=["identifier-lookup", "pronoun-explained-by-the-message", "empty-it", "relative-that", "name",
-        "plain-words", "name-lookup", "hebrew"])
+], ids=["identifier-lookup", "pronoun-explained-by-the-message", "empty-it", "pronoun-pointing-forward",
+        "hebrew-pronoun", "hebrew-without-a-verb", "noun-first", "relative-that", "name", "plain-words", "name-lookup",
+        "hebrew"])
 async def test_with_the_topic_key_a_new_question_is_not_tied_to_the_old_topic(question):
     assert await _topic_anchor([_TOPIC, "why?", question]) is None
 

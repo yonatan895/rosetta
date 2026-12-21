@@ -2189,9 +2189,11 @@ Nothing is removed from the extension surface.
 
 Site tunable `CHAT_FOLLOWUP_TOPIC_ENABLED` (off by default). With it on, a follow-up is also
 searched as the latest earlier message that says what it is about, instead of the previous
-one whatever it was; a follow-up that names an identifier and leaves its subject out gets that
-search too; a complete question sharing no word with the earlier one gets none
-([agent](agent.md#follow-up-topic)). Unset, every search is as before. To try it, set the key,
+one whatever it was; a follow-up holding only an identifier and pointing words ("and what about
+IEA501I?") gets that search too. A question that names an identifier and asks something of its
+own is searched alone, and so is a complete question that points at nothing earlier and shares
+no word with the earlier one; the rule reads words, so a short new question can still be tied to
+the old topic, as without the key ([agent](agent.md#follow-up-topic)). Unset, every search is as before. To try it, set the key,
 re-run `airgap:deploy`, ask a question, then "why?", then "can you show an example?", and
 check that the sources of the last answer are about the first question.
 

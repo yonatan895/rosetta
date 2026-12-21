@@ -350,8 +350,9 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("CHAT_FOLLOWUP_TOPIC_ENABLED", "bool", False, _AGENT, "measured",
             "A follow-up is also searched as the latest earlier message that says what it is about, not "
             "simply the previous one (so the third turn after two short ones keeps its topic); one that "
-            "names an identifier and leaves its subject out ('does SMF26 record it?') gets that search "
-            "too, and a complete question sharing no word with the earlier one gets none. At most five "
+            "holds only an identifier and pointing words ('and what about IEA501I?') gets that search "
+            "too, and a complete question sharing no word with the earlier one is meant to get none (a "
+            "word rule: a short new question can still be tied to the old topic). At most five "
             "earlier user messages within CHAT_MAX_TURNS are read, with no model call. Read only while "
             "CHAT_FOLLOWUP_ANCHOR_ENABLED is on (docs/agent.md#follow-up-topic). No existing key does "
             "this: the anchor key only switches the previous-message search on or off.",

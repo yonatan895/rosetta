@@ -279,19 +279,21 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   most five earlier user messages, none older than the last `chat_max_turns`
   messages the prompt keeps; when none has a subject the previous message
   stays the anchor, and a trap met on the way means no anchor. Two more rules:
-  - a message naming an identifier is still searched alone, unless it leaves
-    its subject out: only pointing words stand beside the name ("and what
-    about IEA501I?"), or a pronoun has nothing before it in its own message to
-    point at ("does SMF26 record it?", not "what is IEA500I and how do I stop
-    it?"). It then gets the same anchor, and its own identifier filter stays;
+  - a message naming an identifier is still searched alone, unless only
+    pointing words stand beside the name ("and what about IEA501I?", "in
+    IEASYS00?"). It then gets the same anchor, and its own identifier filter
+    stays. A question or verb of its own keeps it alone, also when it holds a
+    pronoun: "what does it mean when I get IEA500I?" is complete, and "does
+    SMF26 record it?" cannot be told from it by its words;
   - a message naming no identifier loses the anchor when it opens another
     topic: a complete question (a name-shaped word and two content words, four
     content words, or a lookup such as "what is RACF?") that does not point
     back and shares no content word or name with the anchor.
 
-  The rules read words, not meaning: a new topic asked in fewer words keeps
-  the old search beside its own, as with the key off, and a complete follow-up
-  that repeats no word of its topic loses it. The query, the question in the
+  The rules read words, not meaning, so both mistakes remain possible: a new
+  topic asked in fewer words, with a pronoun, or sharing a word with the old
+  one keeps the old search beside its own, as with the key off, and a complete
+  follow-up that repeats no word of its topic loses it. The query, the question in the
   prompt and the chat history are unchanged.
 - No UI routes: the agent serves no front end, and `/ui` and every path under
   it answer the stable `404 not_found` envelope like any unknown path. Open
