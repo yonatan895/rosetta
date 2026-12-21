@@ -2263,7 +2263,7 @@ applicable at such a site until then.
 These apply with no key:
 - Research mode with two follow-up rounds keeps places for the second, shows the planner the
   newest search's excerpts first, and reads the neighbours of a follow-up's hits by that
-  follow-up's own identifiers.
+  follow-up's own identifiers. It can therefore make one more planning call per turn.
 - With `LLM_LENGTH_RETRY_ENABLED=true`, a streamed answer cut after only blank text is asked
   again, as a buffered one is.
 

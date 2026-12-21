@@ -1220,7 +1220,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_FTP_PASSIVE_PORTS", _SEC_ZOS, "str", "",
-        "FIRST-LAST, the server's FTP.DATA PASSIVEPORTRANGE for the bridge egress (required when enabled).",
+        "FIRST-LAST, the server's FTP.DATA PASSIVEDATAPORTS for the bridge egress (required when enabled).",
         _EX_MAP, helm_path="zosRead.ftp.passivePorts",
         lifecycle="site-fact",
     ),

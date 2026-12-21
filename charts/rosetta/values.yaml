@@ -367,7 +367,7 @@ zosRead:
     host: ""
     port: 21
     hostIp: ""
-    # The server's FTP.DATA PASSIVEPORTRANGE (inclusive); required.
+    # The server's FTP.DATA PASSIVEDATAPORTS (inclusive); required.
     passivePorts:
       first: 0
       last: 0

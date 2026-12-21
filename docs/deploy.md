@@ -5032,7 +5032,7 @@ it is not in effect until the maintainer accepts it.
 | Platform prerequisite | Cluster-admin creates the `EgressIP` | None |
 | What the site permits | That one address | The address of every worker the bridge may run on: every schedulable worker, or only the nodes in `ZOS_BRIDGE_NODES` |
 | Where a captured password can be used from | Only the bridge's one address | Any workload, in any namespace, on a permitted worker node |
-| What reaches the z/OS FTP ports (TCP 21, `PASSIVEPORTRANGE`) | Only the bridge | Every workload on a permitted node, for a logon with any user ID; the chart's NetworkPolicy limits only this release's pods |
+| What reaches the z/OS FTP ports (TCP 21, `PASSIVEDATAPORTS`) | Only the bridge | Every workload on a permitted node, for a logon with any user ID; the chart's NetworkPolicy limits only this release's pods |
 | A node added later | Not admitted: it has another address | Admitted without any record in this repository when its address falls in a permitted range; the acceptance names the range and who reviews additions |
 | Transport | Plain FTP sends the password and the read text in clear text in both topologies. Plain transport is its own recorded acceptance (`ZOS_FTP_PLAIN_ACCEPTED`, D5), independent of the topology; verified FTPS (`ZOS_FTP_TRANSPORT_MODE=ftps`, pinned, no fallback) protects both in transit | Same as A |
 | Who accepts it | The security owner (D4, D5) | The security owner, in writing, with the permitted addresses, range or pinned nodes, recorded at the site before the first live read; the platform owner re-records them when a node is added, replaced or re-addressed |
@@ -5184,7 +5184,7 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    written acceptance names the permitted node addresses; set
    `ZOS_BRIDGE_NODES` to pin the bridge to those nodes, or permit every
    schedulable worker. Either way the site opens the firewall from the
-   permitted addresses to the LPAR on TCP 21 and `PASSIVEPORTRANGE`.
+   permitted addresses to the LPAR on TCP 21 and `PASSIVEDATAPORTS`.
 2. Create the Secrets (never in `airgap.env` or git):
    `oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-literal=ftp-password=...`;
    the bridge bearer in its own Secret:
@@ -5402,7 +5402,7 @@ Hebrew take more; a chunk is at most about 3,500 characters, so count about 1,00
 | 2 | `RETRIEVE_MAX_CHUNKS_PER_DOC` (to 100) | more of one manual among the same number of hits | none: it changes which hits hold the places |
 | 3 | `RETRIEVE_PREFETCH_LIMIT`, or `RERANK_CANDIDATES` while the reranker runs | a deeper pool to fill those places from | none in a model prompt; the reranker scores more texts |
 | 4 | `ANSWER_SELECT_CANDIDATES` (to 100) | more candidates the selection call chooses from | about 250 tokens per extra candidate in the selection call, at 600 characters each |
-| 5 | `ANSWER_SELECT_EXCERPT_CHARS` (to 8192) | how much of each candidate that call reads | candidates x extra characters / 4 tokens in the selection call |
+| 5 | `ANSWER_SELECT_EXCERPT_CHARS` (to 8192) | how much of each candidate that call reads | candidates x extra characters / 4 tokens in the selection call; the check that decides whether the prompt fits counts more, about half a token per character of prose and up to one for dumps |
 | 6 | `ANSWER_WINDOW_ENABLED` and its sizes | the text around the best hits ([reading window](#reading-window)) | at most `ANSWER_WINDOW_HITS` x 2 x `ANSWER_WINDOW_PER_SIDE` chunks, and at most `ANSWER_WINDOW_BUDGET`, about 1,000 tokens each |
 
 - **Selection turns itself off** when `ANSWER_HIT_LIMIT` reaches `ANSWER_SELECT_CANDIDATES` (40
@@ -5418,7 +5418,9 @@ Hebrew take more; a chunk is at most about 3,500 characters, so count about 1,00
   `ANSWER_HIT_LIMIT`, or the agent does not start; raise both together.
 - **The window is the last bound.** What does not fit `LLM_MAX_MODEL_LEN` is dropped from the tail
   (`evidence_omitted` in the response), window chunks first. A selection prompt that does not fit makes no
-  call: the response says `select_fallback: prompt_budget` and the turn packs the retrieval order.
+  call: the response says `select_fallback: prompt_budget` and the turn packs the retrieval order. For
+  example, 100 candidates at 3,500 characters do not fit a 131,072-token window by that check, so every
+  such turn runs without selection; look for the label before judging a longer excerpt.
 - **`DENSE_QUERY_INSTRUCTION`** changes what is found, not how much of it is sent, and costs the
   answer model nothing ([tuning keys](retrieval.md#tuning-keys)). Measure it apart from the steps above.
 

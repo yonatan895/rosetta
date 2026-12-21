@@ -1044,7 +1044,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         match = re.fullmatch(r"([0-9]{1,5})-([0-9]{1,5})", raw_passive)
         if match is None or not 1 <= int(match.group(1)) <= int(match.group(2)) <= 65535:
             raise ValueError("ZOS_FTP_PASSIVE_PORTS must be FIRST-LAST, two TCP ports with FIRST not above LAST "
-                             "(the server's FTP.DATA PASSIVEPORTRANGE)")
+                             "(the server's FTP.DATA PASSIVEDATAPORTS)")
         passive = {"first": int(match.group(1)), "last": int(match.group(2))}
     mode_message = ("ZOS_FTP_TRANSPORT_MODE must be ftps or plain: the operator pins the transport, with no "
                     "fallback (ADR-0012 D5)")

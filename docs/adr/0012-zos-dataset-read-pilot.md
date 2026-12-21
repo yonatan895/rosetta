@@ -319,7 +319,7 @@
      explicit passive mode (`ftp.set_pasv(True)`), mandatory behind `EgressIP`
      SNAT. The bridge egress `NetworkPolicy` and site firewall allow egress
      only to cluster DNS and the single z/OS LPAR IP on TCP 21 and the site's
-     known `FTP.DATA` `PASSIVEPORTRANGE`.
+     known `FTP.DATA` `PASSIVEDATAPORTS`.
    - **Bridge caller authentication (point 2):** callers authenticate to the
      bridge with a bearer secret (matching the feedback service pattern,
      ADR-0005), in addition to an ingress `NetworkPolicy` admitting
@@ -336,7 +336,7 @@
      that `EgressIP` and reaches only data every team member can already read;
      job submission and writes are blocked by site controls (the security
      product and the FTP command exit; RACF example: `JESJOBS`, `FTCHKCMD`);
-     egress goes only to one LPAR IP on TCP 21 and `PASSIVEPORTRANGE`; the
+     egress goes only to one LPAR IP on TCP 21 and `PASSIVEDATAPORTS`; the
      password is rotated by the site and held only in a Secret. Team members already use plain FTP with their own, broader IDs;
      that is context, not justification.
    - **FTPS, when the site enables TLS:** the bridge verifies the server
@@ -445,7 +445,7 @@
      `EgressIP` scoped to `app: rag-mcp-ftp`, registers that address in the
      site's security product and binds the dedicated READ-only ID to it (RACF
      example: its Rosetta terminal alias), and opens the firewall to the LPAR
-     IP on TCP 21 and `FTP.DATA` `PASSIVEPORTRANGE`;
+     IP on TCP 21 and `FTP.DATA` `PASSIVEDATAPORTS`;
    - (c) **Phased validation:** first the logon-free transport probe
      (`--probe`), then the read-only site probe (below) in the bridge pod,
      then a `dry_run` plan without FTP calls, then one live `dataset_read` of
@@ -488,7 +488,7 @@
      - `zos.tls` (verified `AUTH TLS` with `MCP_FTP_CA_FILE`, `PROT P`;
        `inconclusive` in owner-accepted plain mode), `zos.logon`,
        `zos.passive_data` (the first data connection, through
-       `PASSIVEPORTRANGE`);
+       `PASSIVEDATAPORTS`);
      - `zos.site_notrailingblanks` and `zos.site_sbsendeol`: the reply code and
        whether the bridge's rule (200 without "unrecognized") confirms the pin;
        `zos.jes_site_*` the same after `SITE FILETYPE=JES`. The strip covers
@@ -531,7 +531,7 @@
 | G2. No sign-in holder or unapproved caller reads data they could not read themselves | The premise (D3), the approved-roles guard (`OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES`), render refusals (`AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false`, extra `allowedNamespaces`), the docs Pipe's read secret on every read (D3(e)) (*The build's wording (2026-12-08; confirmed by the maintainer 2026-12-19):* on every ordinary read (D3(e)) and the mode's own on a read made in tool research (ADR-0017 D4)), bridge bearer auth + `app: rag-agent`-only ingress NetworkPolicy (D4), and the ID's scope in the site's security product + its binding to the `EgressIP` (D4) | The identity team (who holds a role); the operator (role lists, chart values, Secrets); cluster-admin (`EgressIP`); the site (security-product scope, address binding, team membership) | Until a role list, group, allowlist or binding changes. A person removed from the group keeps an open session up to its expiry (8 hours) and their API keys keep the old role until the account is demoted or deleted in Open WebUI ("Revocation window" in [deploy](../deploy.md#docs-front-end)) | **Required of the build:** render refusal tests for roles, `AGENT_ROUTE`, `AGENT_NETWORK_POLICY`, extra `allowedNamespaces`, and missing bridge auth/NetworkPolicy; bridge 401/403 tests without bearer token; the site premise and security-product binding record. Group membership in the IdP is not checked by this repository. **D3(e):** a request without the Pipe's secret and a tag is byte-identical to reads off on every Docs route (`tests/test_chat_api.py`), the gate's unit tests (`tests/test_mcp_agent.py`), the Pipe's header tests (`tests/test_openwebui_docs_pipe.py`), render and preflight refusals, and the Kind lane's bypass turns |
 | G3. Nothing is written or submitted | Site controls on the ID (D4: dataset READ-only, plus `STOR`/`PUT` under `FILETYPE=JES` hard-blocked by the security product and the FTP command exit before JES opt-in; RACF example: `JESJOBS`/`FTCHKCMD`); the bridge's pinned verbs and `MCP_ENABLED_TOOLS` default | The site security owner; bridge code and config, through a release | Standing | Pinned verb test (`tests/test_mcp_ftp_bridge.py`); `MCP_ENABLED_TOOLS` refusal tests; the site's security-product/`FTCHKCMD` verification record. The verb pin alone is not the control |
 | G4. Content stays out of logs, telemetry, Qdrant, feedback DB and agent-VM exports, as far as product code writes them (amended 2026-12-10, D6: a person may commit a draft that quotes an earlier answer) | D6: the bridge and agent log ids, HMAC audit tag, counts and codes only; `_record_feedback` in `src/mainframe_rag/agent/app.py` is suppressed and `Answer reference:` is omitted when the turn called `fetch_live` or any prior message in `messages` carries the fixed z/OS observation citation marker (Option 7A) | Product code, through a release | Standing | **Required of the build:** tests proving logs/telemetry carry no observation text, `_record_feedback` and `Answer reference:` are suppressed on both live-fetch turns and observation-history follow-ups (never reaching `rag-feedback` SQLite or `src/mainframe_rag/feedback/exchange.py`), while manual-only turns still record feedback normally when `FEEDBACK_ENABLED=true` |
-| G5. Bridge egress uses one stable IP and explicit passive mode | Cluster-admin `EgressIP` (`k8s.ovn.org/v1`) scoped via `podSelector` to `app: rag-mcp-ftp` only; `ftp.set_pasv(True)` in bridge `connect()`; bridge egress `NetworkPolicy` and site firewall restricted to DNS + LPAR IP on TCP 21 and `PASSIVEPORTRANGE`; the ID's binding to that address in the security product (D4) | Cluster-admin (`EgressIP`); namespace admin (Deployment label, `NetworkPolicy`); site network/security owners (firewall, address binding) | Standing, until `EgressIP`, label or firewall changes | **Required of the build:** unit test pinning `set_pasv(True)` in `mcp/bridge.py`; chart render test proving no `EgressIP` CR is emitted and egress `NetworkPolicy` targets `app: rag-mcp-ftp` on TCP 21 + `PASSIVEPORTRANGE` only; site test-LPAR verification of the address binding (RACF example: the Rosetta terminal alias) |
+| G5. Bridge egress uses one stable IP and explicit passive mode | Cluster-admin `EgressIP` (`k8s.ovn.org/v1`) scoped via `podSelector` to `app: rag-mcp-ftp` only; `ftp.set_pasv(True)` in bridge `connect()`; bridge egress `NetworkPolicy` and site firewall restricted to DNS + LPAR IP on TCP 21 and `PASSIVEDATAPORTS`; the ID's binding to that address in the security product (D4) | Cluster-admin (`EgressIP`); namespace admin (Deployment label, `NetworkPolicy`); site network/security owners (firewall, address binding) | Standing, until `EgressIP`, label or firewall changes | **Required of the build:** unit test pinning `set_pasv(True)` in `mcp/bridge.py`; chart render test proving no `EgressIP` CR is emitted and egress `NetworkPolicy` targets `app: rag-mcp-ftp` on TCP 21 + `PASSIVEDATAPORTS` only; site test-LPAR verification of the address binding (RACF example: the Rosetta terminal alias) |
 
 ## Amendments and unchanged clauses
 
@@ -562,7 +562,7 @@ above with no open point remaining. The maintainer accepted this record on
 
 | Point | Decision (2026-11-21, maintainer) | Alternative considered | Where it lives |
 |---|---|---|---|
-| Egress / terminal alias | **Option A:** standalone in-cluster bridge (`ClusterIP`-only, `restricted-v2`, `app: rag-mcp-ftp`), 1 cluster-admin `EgressIP` (`k8s.ovn.org/v1`) scoped via `podSelector` strictly to the bridge (chart does not render the CR), RACF ID bound to that `EgressIP`'s Rosetta terminal alias, explicit `ftp.set_pasv(True)`, egress `NetworkPolicy` + firewall limited to DNS + LPAR IP TCP 21 and `FTP.DATA` `PASSIVEPORTRANGE` | Outside-cluster bridge or namespace-wide `EgressIP` | D4, D5, D8, E3, G5 |
+| Egress / terminal alias | **Option A:** standalone in-cluster bridge (`ClusterIP`-only, `restricted-v2`, `app: rag-mcp-ftp`), 1 cluster-admin `EgressIP` (`k8s.ovn.org/v1`) scoped via `podSelector` strictly to the bridge (chart does not render the CR), RACF ID bound to that `EgressIP`'s Rosetta terminal alias, explicit `ftp.set_pasv(True)`, egress `NetworkPolicy` + firewall limited to DNS + LPAR IP TCP 21 and `FTP.DATA` `PASSIVEDATAPORTS` | Outside-cluster bridge or namespace-wide `EgressIP` | D4, D5, D8, E3, G5 |
 | 1. Audit attribution | **As recommended:** docs Pipe sends a keyed HMAC of the Open WebUI user ID as a non-authorizing audit field (amends ADR-0003 audit clause, ADR-0007 V2 and R3) — essential because shared RACF ID + single `EgressIP` cannot distinguish users in SMF | Forward verified user token (amends ADR-0010); or request-id only | D3(d), Amendments |
 | 2. Bridge caller auth | **As recommended:** bearer secret (matching ADR-0005 feedback service) + ingress `NetworkPolicy` admitting `app: rag-agent` pods only | NetworkPolicy only | D4, G2 |
 | 3. PDS member listing | **As recommended:** excluded from pilot (refuse PDS name without explicit member; no `NLST` fallback); revisit after dry run | Allow `NLST` member listing of allowlisted PDS | D2, G1, Follow-up |
@@ -613,7 +613,7 @@ above with no open point remaining. The maintainer accepted this record on
   terminal alias), the z/OS ID Secret, the bridge bearer Secret, the Pipe HMAC Secret, the Pipe read-secret
   Secret (D3(e)), the dataset allowlist
   (and optional JES jobname/owner prefix allowlist + `MCP_ENABLED_TOOLS`), the
-  approved roles, the z/OS LPAR IP and `FTP.DATA` `PASSIVEPORTRANGE`, the code
+  approved roles, the z/OS LPAR IP and `FTP.DATA` `PASSIVEDATAPORTS`, the code
   page, the pinned transport mode and its owner acceptance, and the CA bundle
   when FTPS is used.
 - Verification: the prose row of
@@ -648,7 +648,7 @@ above with no open point remaining. The maintainer accepted this record on
   - **B, worker-node addresses:** the site permits the read-only ID's logon
     from the addresses of the worker nodes the bridge may run on, and the
     site firewall admits those addresses to the LPAR on TCP 21 and
-    `PASSIVEPORTRANGE`. By default the bridge may run on any schedulable
+    `PASSIVEDATAPORTS`. By default the bridge may run on any schedulable
     worker, so every worker's address is permitted. The optional operator key
     `ZOS_BRIDGE_NODES` (`zosRead.nodeNames`, a comma list of node names)
     pins the bridge to the named nodes with a required node affinity on
@@ -662,7 +662,7 @@ above with no open point remaining. The maintainer accepted this record on
   captured password can be used from any workload on the permitted worker
   nodes, not only from the bridge's one address; (b) the site's network
   permit lets every workload on the permitted nodes reach the z/OS FTP ports
-  (TCP 21 and `PASSIVEPORTRANGE`) and attempt a logon with any user ID, not
+  (TCP 21 and `PASSIVEDATAPORTS`) and attempt a logon with any user ID, not
   only the bridge with its ID, because this repository's NetworkPolicy limits
   only this release's pods; (c) when the permit names an address range, a
   node added to that range later is admitted with no record in this
