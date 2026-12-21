@@ -966,14 +966,16 @@ def test_reference_docs_manifest_refuses_a_set_without_a_licence(tmp_path, kwarg
     assert not out.exists()
 
 
-def test_reference_docs_manifest_refuses_a_trailing_newline_in_id_or_pin(tmp_path):
+@pytest.mark.parametrize("kwargs,needle", [
+    ({"set_id": "doc-set\n"}, "a reference docs set id is invalid or duplicated"),
+    ({"pin": "0" * 64 + "\n"}, "sha256 must be 64 lowercase hex digits"),
+], ids=["id", "pin"])
+def test_reference_docs_manifest_refuses_a_trailing_newline_in_id_or_pin(tmp_path, kwargs, needle):
     """The set id names a shipped directory and the pin names a cache file; neither
     may carry a final newline that a `$`-anchored pattern would accept."""
-    for kwargs, needle in (({"set_id": "doc-set\n"}, "a reference docs set id is invalid or duplicated"),
-                           ({"pin": "0" * 64 + "\n"}, "sha256 must be 64 lowercase hex digits")):
-        result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
-        assert result.returncode == 1 and needle in result.stderr
-        assert not out.exists()
+    result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
+    assert result.returncode == 1 and needle in result.stderr
+    assert not out.exists()
 
 
 def test_pack_refuses_a_tampered_reference_docs_archive_before_pulling_images(pack_tree):

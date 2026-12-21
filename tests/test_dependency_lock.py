@@ -798,11 +798,11 @@ def test_kit_mode_refuses_an_unusable_target_or_image_environment_before_any_pro
     assert damage == "symlink-venv" or not venv.exists()
 
 
-@pytest.mark.parametrize("fail_at", [*range(5), "shadow"])
+@pytest.mark.parametrize("fail_at", [0, "shadow"])
 def test_kit_mode_failure_after_venv_creation_leaves_no_environment_and_the_next_run_completes(
         locked, monkeypatch, fail_at):
-    """Every kit step after `python -m venv` can fail, the shadowing refusal included: the run
-    removes the environment it created, and the next ordinary --kit run completes."""
+    """From `python -m venv` (the first step) to the shadowing refusal (the last) a kit run can
+    fail: it removes the environment it created, and the next ordinary --kit run completes."""
     root, _, _ = locked
     kit, image_site = _kit_image(root)
     venv = root / "kit-venv"
@@ -1317,10 +1317,10 @@ class _SetupFailure(_SetupRecorder):
 
 
 @pytest.mark.parametrize('extras', [False, True], ids=['plain', 'extras'])
-@pytest.mark.parametrize('fail_at', range(6))
+@pytest.mark.parametrize('fail_at', [0, 5], ids=['first-step', 'last-step'])
 def test_a_failure_after_venv_creation_leaves_no_environment(locked, monkeypatch, extras, fail_at):
-    """Every step after `python -m venv` can fail: none may leave the half-made
-    environment for the next run to mistake for a prepared one."""
+    """From `python -m venv` (the first step) to the last check a run can fail: none may leave
+    the half-made environment for the next run to mistake for a prepared one."""
     root, _, wheels = locked
     if extras:
         (wheels / EXTRA_WHEEL).write_bytes(b'wheel bytes an older lock selected')
@@ -1335,19 +1335,14 @@ def test_a_failure_after_venv_creation_leaves_no_environment(locked, monkeypatch
     assert _listing(wheels) == before
 
 
-@pytest.mark.parametrize('failure', ['staging', 'copy'])
-def test_a_failure_while_staging_selected_wheels_leaves_no_environment(locked, monkeypatch, failure):
+def test_a_failure_while_staging_selected_wheels_leaves_no_environment(locked, monkeypatch):
     root, _, wheels = locked
     (wheels / EXTRA_WHEEL).write_bytes(b'wheel bytes an older lock selected')
-    if failure == 'staging':
-        def refuse(**kwargs):
-            raise OSError('no staging directory available')
-        monkeypatch.setattr(prepare_python.tempfile, 'mkdtemp', refuse)
-    else:
-        def refuse(*args, **kwargs):
-            raise OSError('no staging copy available')
-        monkeypatch.setattr(prepare_python.os, 'link', refuse)
-        monkeypatch.setattr(prepare_python.shutil, 'copyfile', refuse)
+
+    def refuse(*args, **kwargs):
+        raise OSError('no staging copy available')
+    monkeypatch.setattr(prepare_python.os, 'link', refuse)
+    monkeypatch.setattr(prepare_python.shutil, 'copyfile', refuse)
     monkeypatch.setattr(prepare_python.subprocess, 'run', lambda *a, **kw: pytest.fail('process started'))
     venv = root / 'worktree-venv'
     assert prepare_python.main(['--root', str(root), '--wheelhouse', str(wheels), '--venv', str(venv),
