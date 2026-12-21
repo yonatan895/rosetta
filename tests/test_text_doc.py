@@ -377,12 +377,13 @@ def test_hebrew_lines_are_stored_codepoint_for_codepoint_under_their_headings(tm
 
 # Every character the reader does not store as written, and what it stores instead.
 REMOVED = (
-    {chr(c) for c in range(0x09)} | {"\x0b", "\x0c"} | {chr(c) for c in range(0x0E, 0x20)} | {"\x7f"}
+    {chr(c) for c in range(0x09)} | {chr(c) for c in range(0x0E, 0x20)} | {"\x7f"}
     | {chr(c) for c in range(0x202A, 0x202F)} | {chr(c) for c in range(0x2066, 0x206A)}
     | {chr(c) for c in range(0x200B, 0x200E)} | {"\N{ZERO WIDTH NO-BREAK SPACE}"}
     | {chr(c) for c in range(0xE0000, 0xE0080)}
 )
 SPELLED_OUT = dict(zip((chr(c) for c in range(0xFB00, 0xFB07)), ("ff", "fi", "fl", "ffi", "ffl", "st", "st"), strict=True))
+SPELLED_OUT |= {"\x0b": " ", "\x0c": " "}  # between two words; beside a blank they go
 LINE_ENDS = {"\n", "\r", "\x85", "\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}"}
 
 
