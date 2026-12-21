@@ -1193,5 +1193,6 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   Ingest records the canonical form per entry of a code section (`docs/ingest.md`) in `system_codes`; a bare entry
   takes the `W`-prefix only inside a wait-state section, so both sides agree.
 - **Front/back-matter titles** `SKIP_ALWAYS_RE`: notices, trademarks,
-  reader comments, bibliography, copyright, index — matched at title end
-  because IBM titles carry prefixes ("Appendix A. Notices").
+  reader comments, bibliography, copyright, index — the whole title, alone or
+  after an appendix or chapter number ("Appendix A. Notices"). A longer title
+  that ends with one of the words ("Defining an alternate index") is a topic.
