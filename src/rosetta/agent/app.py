@@ -919,6 +919,8 @@ def _output_log_fields(
         fields["ttft_ms"] = output.ttft_ms
     if output.length_retry:
         fields["length_retry"] = True
+    if output.parsed.cites_repaired:
+        fields["cites_repaired"] = output.parsed.cites_repaired
     return fields
 
 

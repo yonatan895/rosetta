@@ -1520,6 +1520,32 @@ def test_parse_answer_shape_and_rejected_attempt_telemetry():
     assert parsed.cites_rejected_unmapped == 1
 
 
+_LISTED = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1–6"
+_LISTED_OTHER = "SA22-0000-00 Synthetic Reference, Chapter 3 > IEA501I, p. 7"
+
+
+@pytest.mark.parametrize("section, supplied, validated, repaired, unmapped", [
+    pytest.param("Citations:\n- " + _LISTED.replace("–", "-"), [_LISTED], [_LISTED], 1, 0, id="dash"),
+    pytest.param(f"Citations:\n- `{_LISTED}`.\n- {_LISTED_OTHER} ;", [_LISTED, _LISTED_OTHER],
+                 [_LISTED, _LISTED_OTHER], 2, 0, id="closing-punctuation-and-blank"),
+    pytest.param(f"**Citations:** {_LISTED}\n- {_LISTED_OTHER}", [_LISTED, _LISTED_OTHER],
+                 [_LISTED, _LISTED_OTHER], 0, 0, id="on-the-header-line"),
+    pytest.param("Citations:\n- " + _LISTED.replace("–", "—"),
+                 [_LISTED, _LISTED.replace("–", "-")], [], 0, 1, id="two-candidates"),
+    pytest.param("Citations:\n- " + _LISTED.replace("IEA500I", "iea500i"), [_LISTED], [], 0, 1,
+                 id="any-other-difference"),
+])
+def test_a_listed_citation_counts_as_the_only_supplied_one_it_can_mean(
+        section, supplied, validated, repaired, unmapped):
+    parsed = parse_answer(f"Reissue the command.\n\n{section}", make_evidence(supplied))
+    # Only a section of its own leaves the shown text; a header line holding its entry stays.
+    shown = section.partition("\n")[0] if section.startswith("**") else ""
+    assert parsed.answer == f"Reissue the command.\n\n{shown}".strip()
+    assert (parsed.citations, parsed.citations_inferred) == (validated, False)
+    assert (parsed.cites_repaired, parsed.cites_rejected_unmapped) == (repaired, unmapped)
+    assert parsed.citations_header_present is True
+
+
 def test_parse_answer_bracketed_fallback():
     cite1 = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     cite2 = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"

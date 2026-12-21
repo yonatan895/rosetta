@@ -90,6 +90,8 @@ class AnswerCapture(logging.Handler):
                 "cites_rejected_fragment",
             )
         }
+        if payload.get("cites_repaired"):  # logged only by an answer that has one
+            self.signals[rid]["cites_repaired"] = payload["cites_repaired"]
         if kept is not None:
             self.signals[rid]["turn_calls"] = kept
 
@@ -1394,6 +1396,8 @@ def _judge_response(
         supplied_n=supplied_n,
         supplied_doc_n=supplied_doc_n,
     )
+    if signals.get("cites_repaired"):
+        row["cites_repaired"] = signals["cites_repaired"]
     # The turn's record (in-process agent only): its calls and where its time went.
     if isinstance(record := signals.get("turn_calls"), dict):
         from rosetta.agent.turn_record import split

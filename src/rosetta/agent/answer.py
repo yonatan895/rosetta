@@ -133,6 +133,9 @@ class ParsedAnswer(BaseModel):
     cites_rejected_shape_bad: int = 0
     cites_rejected_unmapped: int = 0
     cites_rejected_fragment: int = 0
+    # Listed citations counted as the one supplied citation they equal but for dash form,
+    # surrounding white space or closing punctuation (cites.supplied_matcher).
+    cites_repaired: int = 0
 
 
 # Fixed labels only: upstream error text never becomes a label or log text.
@@ -2858,8 +2861,10 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
         CITATIONS_HEADER_RE,
         extract_body_and_citations,
         extract_trailing_citations,
+        header_line_citation,
         is_citation_shaped,
         split_unauthorized_citations,
+        supplied_matcher,
     )
 
     allowed_citations = evidence.allowed_citations
@@ -2890,14 +2895,19 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
     body, raw_cite_lines = extract_body_and_citations(prefix, doc_ids, allowed_citations)
     raw_cite_lines.extend(trailing_cites)
 
+    match_supplied = supplied_matcher(allowed_citations)
     citations: list[str] = []
+    repaired: set[str] = set()
     rejected_seen: set[str] = set()
     cites_rejected_shape_bad = 0
     cites_rejected_unmapped = 0
     for c in raw_cite_lines:
-        if c in allowed_citations:
-            if c not in citations:
-                citations.append(c)
+        supplied_cite = match_supplied(c)
+        if supplied_cite is not None:
+            if supplied_cite != c:
+                repaired.add(c)
+            if supplied_cite not in citations:
+                citations.append(supplied_cite)
         elif c not in rejected_seen:
             rejected_seen.add(c)
             if is_citation_shaped(c, doc_ids):
@@ -2909,7 +2919,9 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
     inferred_indices: list[int] = []
 
     inline_bracket_present = bool(_INLINE_INDEX_RE.search(text_processed))
-    citations_header_present = bool(CITATIONS_HEADER_RE.search(text_processed))
+    citations_header_present = bool(CITATIONS_HEADER_RE.search(text_processed)) or any(
+        header_line_citation(line, match_supplied) is not None
+        for line in text_processed.splitlines())
 
     if not citations and evidence.entries:
         # Only bracketed [n] labels of supplied excerpts; parentheses ("z/OS (3.1)") are
@@ -2961,6 +2973,7 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
         cites_rejected_shape_bad=cites_rejected_shape_bad,
         cites_rejected_unmapped=cites_rejected_unmapped,
         cites_rejected_fragment=cites_rejected_fragment,
+        cites_repaired=len(repaired),
     )
 
 

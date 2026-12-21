@@ -1158,7 +1158,9 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
    lines; headers followed by prose and instruction bullets stay in the answer.
    The first non-citation line or blank past seen cites ends the block — later
    prose is preserved as body. `citations_header_present` remains specific to
-   the canonical `Citations:` header, not its aliases.
+   the canonical `Citations:` header, not its aliases. A supplied citation on
+   the header's own line (`Citations: <cite>`) counts too; that line opens no
+   section and stays in the shown text.
 2. Trailing bibliography: before header parsing, a blank-tolerant tail scan
    collects exact supplied cites and citation-shaped attempts, with or without
    a header. Each attempt is validated separately: an altered final heading/page
@@ -1198,7 +1200,14 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   citations and doc ids, so an answer can be `generation_incomplete` or a
   decline while it shows lines the shape test took for citations. Only the
   validated channel is checked.
-- Validation is exact-match + dedupe against the supplied set; standalone
+- A listed citation that differs from exactly one supplied citation only in
+  dash form, surrounding white space or closing punctuation (`. , ; :`) counts
+  as that one, and the supplied string is what is returned
+  (`cites.supplied_matcher`). Two such candidates, or any other difference
+  (case, heading, page, spacing inside), are rejected and counted as below.
+  `cites_repaired` counts the listed lines matched this way; the answer log
+  carries it only when it is not 0.
+- Validation is otherwise exact-match + dedupe against the supplied set; standalone
   lines only — inline mentions (`refer to SA22-… for details`), dimensions
   (`3.5 inches`), and table pipes are never counted.
 - Fenced code blocks in `SCRIPT_LANGS` (`jcl, rexx, sh, bash, shell,
@@ -1803,8 +1812,8 @@ timings, citation counts, script presence, finish reason, the finalized
 `chat_answer`, `chat_stream`, and the answer log also carries the citation
 WHY telemetry (`inline_bracket_present`, `citations_header_present`,
 `cites_rejected_shape_bad`, `cites_rejected_unmapped`,
-`cites_rejected_fragment`; the answer evaluation's rows carry the same
-fields) and the supplied
+`cites_rejected_fragment`, and `cites_repaired` when not 0; the answer
+evaluation's rows carry the same fields) and the supplied
 `evidence` count (counts only; the gap to `hits` is packing
 omission). Errors log error types server-side only. **Never query text,
 prompts, evidence, responses, headers, exception bodies, or secrets, and no
@@ -2190,7 +2199,7 @@ tokens are provisional; terminal events and error states determine completion.
 | Guarantee | What establishes it / what it does not establish |
 |---|---|
 | Supplied evidence | Manifest records excerpts surviving packing and trim; retrieval membership alone is insufficient |
-| Citation eligibility | Exact allowed cite or mapped bracket index from supplied evidence; not entailment of a claim |
+| Citation eligibility | Allowed cite (exact, or alike but for dash form, surrounding white space and closing punctuation) or mapped bracket index from supplied evidence; not entailment of a claim |
 | Claim support | Requires the claim to follow from retained source content; valid citation shape/allowlist membership does not prove it |
 | Provisional output | Token deltas may precede validation or failure; never present them as a completed verified answer |
 | Completed answer | Endpoint-specific successful terminal state, not EOF or `[DONE]` alone: an explicit non-null terminal finish and no upstream error/malformed frame are required; chat error frames followed by `[DONE]` still fail |

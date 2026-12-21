@@ -34,19 +34,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from rosetta.agent.cites import DASH_FORMS
+
 SCHEMA = "eval_answers_citations/1"
 CLASSES = ("formatting", "location", "unsupplied", "other")
 COUNTERS = ("shape_bad", "unmapped", "fragment")
 REFUSAL = "refused: the file is not a citation capture"
 
-_DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"), "-")
 _SEPARATOR_RE = re.compile(r"\s*(?:>>|>|\u203a|\u00bb|\u2192)\s*")
 _PAGE_WORD_RE = re.compile(r",\s*(?:pp\.|pages?|pg\.)\s*(?=\S)", re.IGNORECASE)
 _EMPHASIS_RE = re.compile(r"[*_`]+")
 # The formatting rules, in the order they apply; casefold last so no rule can undo it.
 _FORMATTING: tuple[tuple[str, Callable[[str], str]], ...] = (
     ("unicode form (NFKC)", lambda s: unicodedata.normalize("NFKC", s)),
-    ("dash variants", lambda s: s.translate(_DASHES)),
+    ("dash variants", lambda s: s.translate(DASH_FORMS)),
     ("emphasis marks", lambda s: _EMPHASIS_RE.sub("", s)),
     ("heading separator", lambda s: _SEPARATOR_RE.sub(" > ", s)),
     ("page-word form", lambda s: _PAGE_WORD_RE.sub(", p. ", s)),
@@ -104,10 +105,12 @@ def rejected_lines(raw: str, supplied: Sequence[dict[str, Any]]) -> list[tuple[s
         extract_trailing_citations,
         is_citation_shaped,
         split_unauthorized_citations,
+        supplied_matcher,
     )
 
     evidence = prompt_evidence(supplied)
     allowed = evidence.allowed_citations
+    match = supplied_matcher(allowed)
     doc_ids = frozenset(e.doc_id for e in evidence.entries if e.doc_id)
     parts: list[str] = []
     cursor = 0
@@ -123,7 +126,7 @@ def rejected_lines(raw: str, supplied: Sequence[dict[str, Any]]) -> list[tuple[s
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
     for line in [*lines, *trailing]:
-        if line in allowed or line in seen:
+        if match(line) is not None or line in seen:
             continue
         seen.add(line)
         out.append((line, "unmapped" if is_citation_shaped(line, doc_ids) else "shape_bad"))
