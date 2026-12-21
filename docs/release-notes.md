@@ -2189,10 +2189,11 @@ Nothing is removed from the extension surface.
 
 Responses change without a key ([agent §5](agent.md#5-citation-validation)):
 
-- **State.** An answer clause that cites an excerpt (`[n]`) is no longer read as a refusal
-  because its sentence also says what the excerpts do not cover, so such an answer keeps its
-  citations. A plain refusal in other words ("the excerpts do not mention ...") is now
-  `insufficient_evidence` with no citations, where it could be `accepted`.
+- **State.** A sentence that makes a cited statement (`[n]`) is no longer read as a refusal
+  because it also says what the excerpts do not cover, so such an answer keeps its citations.
+  A reply that is only a plain refusal in other words ("the excerpts do not mention ..."),
+  with no script or other code, is now `insufficient_evidence` with no citations, where it
+  could be `accepted`.
 - **Citations.** A listed citation that differs from exactly one supplied citation only in dash
   form, surrounding white space or closing punctuation validates as that one, and so does a
   supplied citation on the `Citations:` line itself. The answer log gains `cites_repaired`

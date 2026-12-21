@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator, Awaitable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Any, Literal
 
 import anyio
@@ -239,56 +240,17 @@ _SECURITY_REFUSAL_RE = re.compile(
 )
 
 
-# A plain refusal: one clause that says only that the excerpts do not cover something.
-_EXCERPTS_NAMED = (
-    r"(?:(?:the|these|those|your|any of the) )?(?:(?:supplied|provided|retrieved|available) )?"
-    r"(?:manual )?excerpts?(?: (?:supplied|provided|retrieved|above|here))?"
-)
-_NOT = r"(?: not|n't|n’t) (?:\w+ly )?"
-_COVERS = (
-    r"(?:contain|cover|mention|include|describe|document|discuss|address|provide|specify|state"
-    r"|give|list|define|explain|answer|show|identify)"
-)
-_COVERED = (
-    r"(?:contained|covered|mentioned|included|described|documented|discussed|addressed|provided"
-    r"|specified|stated|given|listed|defined|explained|answered|shown|identified)"
-)
-_PLAIN_REFUSAL_RE = re.compile(
-    rf"(?:\w+ly, )?(?:{_EXCERPTS_NAMED} (?:do|does|did){_NOT}{_COVERS}\b(?P<object>.*)"
-    rf"|none of {_EXCERPTS_NAMED} {_COVERS}s?\b(?P<none_object>.*)"
-    rf"|(?P<subject>.+?) (?:is|are|was|were){_NOT}{_COVERED} (?:in|by) {_EXCERPTS_NAMED}[.!]?)",
-    re.IGNORECASE,
-)
-# Anything that may carry the sentence on into an answer. It errs one way: a refusal that holds
-# one of these is read as an answer, never the reverse.
-_CARRIES_ON_RE = re.compile(
-    r"[,:;()—–]|\s-\s|\b(?:and|so|as|because|since|although|though|while|whereas|which|who"
-    r"|except|besides|beyond|than|only|instead|rather|therefore|thus|hence|yet)\b",
-    re.IGNORECASE,
-)
-
-
-def _is_plain_refusal(clause: str) -> bool:
-    match = _PLAIN_REFUSAL_RE.fullmatch(" ".join(_EMPHASIS_RE.sub("", clause).split()))
-    return match is not None and not any(
-        part and _CARRIES_ON_RE.search(part) for part in match.groups())
-
-
 def is_refusal(answer_body: str) -> bool:
-    """True when the body explicitly declines from the excerpts in some clause, or is a complete
-    one-sentence security refusal. Shared with the answer-tier eval."""
+    """True when the body explicitly declines from the excerpts, or is a complete one-sentence
+    security refusal. Shared with the answer-tier eval."""
     low = answer_body.lower()
     return (any(m in low for m in REFUSAL_MARKERS)
-            or _SECURITY_REFUSAL_RE.fullmatch(answer_body.strip()) is not None
-            or ("excerpt" in low and any(
-                _is_plain_refusal(clause) for line in _prose_lines(answer_body, ())
-                for clause in _clauses(line))))
+            or _SECURITY_REFUSAL_RE.fullmatch(answer_body.strip()) is not None)
 
 
 # Whole-response refusal: every substantive clause is a refusal. A partial answer plus a caveat
-# is not an abstention, with no length threshold, so verbosity cannot flip it. A clause that
-# cites an excerpt ([n]) answers, whatever caveat shares its sentence. A refusal marker inside
-# quotes is quoted text.
+# is not an abstention, with no length threshold, so verbosity cannot flip it. A refusal marker
+# inside quotes is quoted text.
 _QUOTED_SPAN_RE = re.compile(r'"[^"\n]*"|“[^”\n]*”|`[^`\n]*`')
 _CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+|;\s*|,?\s+(?:but|however),?\s+", re.IGNORECASE)
 # A bare pointer to the excerpts ("See [1].") carries no claim of its own.
@@ -297,13 +259,9 @@ _POINTER_CLAUSE_RE = re.compile(
 )
 
 
-def _clauses(line: str) -> list[str]:
-    return [c for c in _CLAUSE_SPLIT_RE.split(" ".join(line.split())) if c and c.strip()]
-
-
 def _is_refusal_clause(clause: str) -> bool:
     unquoted = _QUOTED_SPAN_RE.sub(" ", clause)
-    return _INLINE_INDEX_RE.search(unquoted) is None and is_refusal(unquoted.strip())
+    return is_refusal(_INLINE_INDEX_RE.sub("", unquoted).strip())
 
 
 # Markdown emphasis only: backticks quote (see _QUOTED_SPAN_RE).
@@ -327,6 +285,108 @@ def _lead_sentence(line: str) -> str:
 
 def _names_something(subject: str) -> bool:
     return _LETTER_RE.search(_INLINE_INDEX_RE.sub("", subject)) is not None
+
+
+# A plain refusal: one clause that says only that the excerpts do not cover something. Read by
+# is_abstention alone, for a reply that is nothing else.
+_EXCERPTS_NAMED = (
+    r"(?:(?:the|these|those|your|any of the) )?(?:(?:supplied|provided|retrieved|available) )?"
+    r"(?:manual )?excerpts?(?: (?:supplied|provided|retrieved|above|here))?"
+)
+_NOT = r"(?: not|n't|n’t) (?:\w+ly )?"
+_COVERS = (
+    r"(?:contain|cover|mention|include|describe|document|discuss|address|provide|specify|state"
+    r"|give|list|define|explain|answer|show|identify)"
+)
+_COVERED = (
+    r"(?:contained|covered|mentioned|included|described|documented|discussed|addressed|provided"
+    r"|specified|stated|given|listed|defined|explained|answered|shown|identified)"
+)
+_PLAIN_REFUSAL_RE = re.compile(
+    rf"(?:\w+ly, )?(?:{_EXCERPTS_NAMED} (?:do|does|did){_NOT}{_COVERS}\b(?P<object>.*)"
+    rf"|none of {_EXCERPTS_NAMED} {_COVERS}s?\b(?P<none_object>.*)"
+    rf"|(?P<subject>.+?) (?:is|are|was|were){_NOT}{_COVERED} (?:in|by) {_EXCERPTS_NAMED}[.!]?)",
+    re.IGNORECASE,
+)
+# Anything that may carry the sentence on into a statement or a condition. It errs one way: a
+# clause that holds one of these is no plain refusal.
+_CARRIES_ON_RE = re.compile(
+    r"[,:;()—–=]|\s-\s|\b(?:and|or|nor|but|however|so|as|because|since|although|though|while"
+    r"|whereas|which|who|that\s+\w+|except|apart|aside|besides|beyond|than|only|instead|rather"
+    r"|therefore|thus|hence|yet|unless|until|till|if|when|whenever|where|wherever|once|after"
+    r"|before|given|provided|assuming|with|without|in case)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_plain_refusal(clause: str) -> bool:
+    unquoted = _INLINE_INDEX_RE.sub(" ", _QUOTED_SPAN_RE.sub(" ", clause))
+    match = _PLAIN_REFUSAL_RE.fullmatch(
+        re.sub(r" (?=[.!]$)", "", " ".join(_EMPHASIS_RE.sub("", unquoted).split())))
+    return match is not None and not any(
+        part and _CARRIES_ON_RE.search(part) for part in match.groups())
+
+
+# A refusal clause that also states something an excerpt is cited for: "Although the excerpts do
+# not cover JES3, the JES2 command is ... [2]". The [n] must stand in that other part of the
+# sentence, and the part must read as a statement; in doubt the clause stays a refusal.
+_CITED = "\x00"
+_MAX_STATEMENT_CLAUSE_CHARS = 1000
+_MAX_JOINS = 12
+_CONCEDES_RE = re.compile(
+    r"\W*(?:\w+, )?(?:(?:even )?though|although|while|whereas|since|because|as) ", re.IGNORECASE)
+_JOIN_RE = re.compile(
+    r"(?P<so>, (?:and )?(?:so|therefore|thus|hence),? )"
+    r"|(?P<joined>, (?:and|yet|while|whereas) |,? (?:even )?(?:though|although|whereas) |: | [-–—] |—)"
+    r"|, ",
+    re.IGNORECASE,
+)
+_RELATIVE_RE = re.compile(
+    r"\b(?:how|what|which|who|whose|why|when|where|whether|that|if)\b", re.IGNORECASE)
+_AUXILIARY_RE = re.compile(
+    r"\w.* (?:is|are|was|were|has|have|had|can|must|should|will|would|may|might)\b", re.IGNORECASE)
+# Not a statement about the subject: the start of a list item, a further refusal or a referral.
+_NO_STATEMENT_RE = re.compile(
+    rf"\W*(?:and|or|nor|no|none|nothing|neither|they|i|we|please|see)\b"
+    rf"|.*(?:\b(?:excerpts|cannot|can not|could not|unable|unknown|unclear|unanswered|unavailable"
+    rf"|missing|question|answers?|answered|information|details?|documentation|scope|consult"
+    rf"|contact|refer)\b|(?:can|could)(?:n't|n’t|’t|'t)\b|{_NOT}{_COVERS}\b"
+    rf"|\b(?:is|are|was|were|be|been)(?: not|n't|n’t)?(?: \w+ly)? {_COVERED}\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_cited_statement(part: str, *, main_clause: bool, line_cited: bool) -> bool:
+    if not (line_cited or _CITED in part) or _NO_STATEMENT_RE.match(part):
+        return False
+    relative = _RELATIVE_RE.match(part.lstrip()) if main_clause else _RELATIVE_RE.search(part)
+    if relative is not None:
+        return False
+    return _AUXILIARY_RE.match(part) is not None or (
+        main_clause and len(re.findall(r"\w+", part)) >= 3
+        and re.search(r"\b(?:or|nor)\b", part, re.IGNORECASE) is None)
+
+
+def _states_beside_refusal(clause: str, *, line_cited: bool) -> bool:
+    """True when a clause refused by a REFUSAL_MARKERS phrase also makes a cited statement."""
+    text = " ".join(_INLINE_INDEX_RE.sub(_CITED, _QUOTED_SPAN_RE.sub(" value ", clause)).split())
+    low = text.lower()
+    found = [(at, at + len(m)) for m in REFUSAL_MARKERS if (at := low.find(m)) >= 0]
+    if (not found or len(text) > _MAX_STATEMENT_CLAUSE_CHARS
+            or _sentence_key(text).startswith(_DECLINE_KEY)):
+        return False
+    before, after = text[:min(found)[0]], text[max(end for _start, end in found):]
+    concedes = _CONCEDES_RE.match(text) is not None
+    for join in islice(_JOIN_RE.finditer(after), _MAX_JOINS):
+        main_clause = concedes or join["so"] is not None
+        if not main_clause and (join["joined"] is None
+                                or _RELATIVE_RE.search(after[:join.start()])):
+            break
+        if _is_cited_statement(after[join.end():], main_clause=main_clause, line_cited=line_cited):
+            return True
+    return not concedes and any(
+        _is_cited_statement(before[:join.start()], main_clause=False, line_cited=line_cited)
+        for join in islice(_JOIN_RE.finditer(before), _MAX_JOINS) if join["joined"] is not None)
 
 
 def _judged_text(
@@ -387,29 +447,36 @@ def is_abstention(
     script_present: bool = False,
 ) -> bool:
     """True for a structured decline, or when every substantive clause (after citation/label
-    scaffolding and bare "See [n]" pointers) is a refusal. A clause or line that cites an excerpt
-    is an answer clause, and so is one that carries on past its refusal beside code taken out of
-    the body (`script_present`: "..., so the JCL below ..."). `citations` are the validated
-    citation lines, as in has_answer_body; `supplied` and `doc_ids` as in _judged_text."""
+    scaffolding and bare "See [n]" pointers) is a refusal. A clause that also makes a cited
+    statement is an answer; an [n] on the refusal itself changes nothing. Plain wording outside
+    REFUSAL_MARKERS counts only without code taken out of the body (`script_present`).
+    `citations` are the validated citation lines, as in has_answer_body; `supplied` and
+    `doc_ids` as in _judged_text."""
     answer_body = _judged_text(answer_body, supplied, doc_ids)
     if _structured_decline(answer_body, citations):
         return True
-    if not is_refusal(answer_body):
-        return False
-    pairs = list(_prose_line_pairs(answer_body, citations))
-    if any(_LEADING_INDEX_RE.match(raw) for raw, _candidate in pairs):
+    marked = is_refusal(answer_body)
+    if not marked and "excerpt" not in answer_body.lower():
         return False
     clauses = [
-        clause
-        for _raw, line in pairs
-        for clause in _clauses(line)
+        (clause, _LEADING_INDEX_RE.match(raw) is not None)
+        for raw, line in _prose_line_pairs(answer_body, citations)
+        # Single blanks: the split is quadratic in a run of white space.
+        for clause in _CLAUSE_SPLIT_RE.split(" ".join(line.split()))
+        if clause and clause.strip()
     ]
-    if not clauses or (script_present and any(_CARRIES_ON_RE.search(c) for c in clauses)):
-        return False
-    return all(
-        _is_refusal_clause(c) or _POINTER_CLAUSE_RE.fullmatch(c.strip()) is not None
-        for c in clauses
-    )
+    refused = marked
+    for clause, line_cited in clauses:
+        if _POINTER_CLAUSE_RE.fullmatch(clause.strip()) is not None:
+            continue
+        if marked and _is_refusal_clause(clause):
+            if _states_beside_refusal(clause, line_cited=line_cited):
+                return False
+        elif script_present or not _is_plain_refusal(clause):
+            return False
+        else:
+            refused = True
+    return refused and bool(clauses)
 
 
 # What was established about an answer. Allowlist membership is eligibility, never semantic

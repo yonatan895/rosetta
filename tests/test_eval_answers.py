@@ -537,8 +537,8 @@ def test_decline_edge_cases_are_scored_by_the_shared_predicate() -> None:
         assert judge(_entry(expected_behavior="abstain"), quoted, [])[:2] == ("pass", [])
         verdict, fails, _ = judge(_entry(), quoted, ["SA23-1380-70 ref, p. 1"])
         assert verdict == "fail" and any("explicit refusal" in f for f in fails)
-    # A caveat that carries on to the script is part of an answer.
-    caveat = "The excerpts do not contain a verbatim example, so the JCL below applies the syntax."
+    # A plain caveat beside a script is part of an answer.
+    caveat = "The excerpts do not show a complete example."
     for script, refused in ((None, True), ("//A JOB", False)):
         fails = judge(_entry(), caveat, ["SA23-1380-70 ref, p. 1"], script=script)[1]
         assert any("explicit refusal" in f for f in fails) is refused, script

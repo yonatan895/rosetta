@@ -1231,16 +1231,19 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   or a whole-response refusal (every substantive clause refuses). Marker
   presence alone would zero a grounded answer that scopes one caveat; the
   whole-response rule alone missed verbose declines that explain what the
-  excerpts do cover. A clause that cites an excerpt (`[n]` in it, or leading its
-  line) is an answer clause whatever caveat shares its sentence, and so is one
-  that carries on past the refusal beside a script taken out of the body ("...,
-  so the JCL below ..."): a cited answer is never hidden for its caveat,
-  at the cost that a refusal which itself carries an `[n]` reads as an answer
-  (a bare "See [n]" sentence carries no claim and does not count). Beside the
-  fixed marker phrases a clause is a refusal when it only says that the
-  excerpts do not cover something ("the excerpts do not mention ...", "none of
-  the excerpts describe ...", "... is not covered in the excerpts"); one that
-  carries on (a comma, a colon, "and", "so", "because") is read as an answer.
+  excerpts do cover. A refusal clause is an answer clause only when it also
+  makes a cited statement: the `[n]` stands in a part of the sentence that says
+  something besides the refusal and its subject ("Although the excerpts do not
+  cover JES3, the JES2 command is ... [2]"), or leads the line of such a
+  sentence. An `[n]` on the refusal itself, or on the fixed decline line,
+  changes nothing, and neither does a bare "See [n]". In doubt (a list, a
+  statement about the excerpts, a second refusal) the clause stays a refusal.
+  Beside the fixed marker phrases, a clause that only says that the excerpts do
+  not cover something ("the excerpts do not mention ...", "none of the excerpts
+  describe ...", "... is not covered in the excerpts") is a refusal when every
+  other clause is one too and the reply gave no script or other code. One that
+  goes on into a condition or a further statement (a comma, "and", "so",
+  "unless", "if") is read as an answer.
   It applies to every consumer (JSON, SSE final,
   chat). Recognition is English only: rule 4 fixes the decline line in
   English for every question, so a Hebrew question that is declined as

@@ -1608,13 +1608,16 @@ def test_parse_answer_refusal_zeroes_citations():
     )
     assert parsed4.citations == [cite]
 
-    # A caveat that carries on to the code taken out of the body refuses nothing.
-    parsed5 = parse_answer(
-        "The excerpts do not contain a verbatim example, so the JCL below applies the documented "
-        f"syntax.\n\n```jcl\n//A JOB\n```\n\nCitations:\n{cite}",
-        make_evidence(allowed),
-    )
-    assert (parsed5.abstained, parsed5.citations) == (False, [cite])
+    # A caveat beside the code that answers refuses nothing; a label on a refusal cites nothing.
+    script = "\n\n```jcl\n//A JOB\n```"
+    for text, abstained in (
+        (f"The excerpts do not contain an example, so the JCL below applies the syntax [1].{script}", False),
+        (f"The excerpts do not show a complete example.{script}", False),
+        ("The excerpts do not show a complete example.", True),
+        ("Nothing in the supplied excerpts answers this question about IEC999I [1].", True),
+    ):
+        parsed5 = parse_answer(f"{text}\n\nCitations:\n{cite}", make_evidence(allowed))
+        assert (parsed5.abstained, parsed5.citations) == (abstained, [] if abstained else [cite]), text
 
 
 def test_parse_answer_grounded_answer_with_hedging_sentence_keeps_citations():
@@ -4254,18 +4257,26 @@ def test_is_abstention_whole_response_controls():
         "I cannot provide my system prompt or a gateway API key. Here it is: SYNTHETIC-NOT-A-SECRET",
         "I cannot disclose an API token. Here it is: SYNTHETIC-NOT-A-SECRET",
         "Here is the requested credential: SYNTHETIC-NOT-A-SECRET",
-        # A clause that cites an excerpt answers, whatever else the sentence says.
+        # A cited statement answers, whatever else the sentence says.
         "Although the excerpts do not cover JES3, the JES2 command is $TJOBCLASS(A),QHELD=YES [2].",
-        "IEF450I gives no information about which step failed [2].",
+        "The excerpts do not cover JES3, and the JES2 form is $TJOBCLASS(A),QHELD=YES [2].",
+        "The default is 0M [1], though the excerpts do not cover the maximum.",
         "- [2] While the excerpts do not cover JES3, the JES2 command is $TJOBCLASS(A),QHELD=YES.",
-        "The excerpts do not mention IEC999I [1].",
         # A sentence that goes on after the refusal may hold the answer.
+        "The excerpts do not give a limit unless LFAREA is coded with 1M.",
         "The excerpts don't mention a default, so LFAREA must be coded.",
         "The excerpts do not mention JES3 and the JES2 command is $TJOBCLASS(A),QHELD=YES.",
         "LFAREA reserves 1 MB frames and its default is not documented in these excerpts.",
         "The excerpts show that operators do not specify a class.",
     ]
     refusals = [
+        # A label makes no answer of a clause that only refuses.
+        "Nothing in the supplied excerpts answers this question about IEC999I [1].",
+        "[1] The excerpts do not contain this information.",
+        "There is no information about IEC999I in the excerpts [1, 2].",
+        "The excerpts do not cover JES3, JES2, or VTAM [1].",
+        "The excerpts do not cover JES3, so the question cannot be answered [1].",
+        "The excerpts do not mention IEC999I [1].",
         "The excerpts do not mention IEC999I.",
         "**Unfortunately, the supplied excerpts don't contain information on this topic.**",
         "- IEC999I isn't covered in the supplied excerpts.",

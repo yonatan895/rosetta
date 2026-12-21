@@ -240,8 +240,8 @@ def judge(
     failures: list[str] = []
     warns: list[str] = []
     body = answer.strip()
-    refuses = is_refusal(body)
     abstained = is_abstention(body, supplied=supplied, doc_ids=doc_ids, script_present=bool(script))
+    refuses = abstained or is_refusal(body)
     grounded = bool(citations)
 
     if entry["expected_behavior"] == "answer":
