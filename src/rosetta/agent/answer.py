@@ -82,12 +82,14 @@ from rosetta.retrieve.query import SearchHit, window_slot
 # A site-source read the answer prompt frames (ADR-0017 D5): z/OS, Splunk or GitLab.
 type SourceObservation = ZosObservation | SplunkObservation | GitLabObservation
 
-FENCE_RE = re.compile(r"```([a-zA-Z0-9_-]*)\n(.*?)```", re.DOTALL)
+FENCE_RE = re.compile(r"```([a-zA-Z0-9_-]*)[^\S\n]*\n(.*?)```", re.DOTALL)
 # Fence tags kept as `script` instead of unwrapped; `spl` regardless of ANSWER_SPL_MODE_ENABLED.
 SCRIPT_LANGS = frozenset({
     "jcl", "rexx", "sh", "bash", "shell", "python", "py", "yaml", "yml", "json", "ops", "rule",
     "parmlib", "c", "metalc", "asm", "hlasm", "assembler", "clist", "spl",
 })
+# Code that is no script but reads as code only in its fence: the block stays in the body as written.
+KEPT_FENCE_LANGS = frozenset({"cobol", "sql"})
 
 # Bare [1], [1, 2] markers: one regex for inference and the inline-present signal, so they agree.
 _INLINE_INDEX_RE = re.compile(r"\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]")
@@ -2853,6 +2855,44 @@ class HttpxLLMClient:
         return _chat_result_from_response(resp.json())
 
 
+def _without_blank_edges(code: str) -> str:
+    """`code` without its blank first and last lines; the first line keeps its indentation, which
+    is column-bound in assembler, JCL and COBOL."""
+    code = code.rstrip()
+    first = len(code) - len(code.lstrip())
+    return code[code.rfind("\n", 0, first) + 1:]
+
+
+def split_fences(content: str) -> tuple[str, list[tuple[str, str]]]:
+    """(text without its script fences, the scripts as (tag, code)). Thinking is dropped, a
+    KEPT_FENCE_LANGS block stays as written and any other fence is unwrapped. One left-to-right
+    pass (per-fence replacement would be O(n^2))."""
+    scripts: list[tuple[str, str]] = []
+    parts: list[str] = []
+    cursor = 0
+    for match in FENCE_RE.finditer(content):
+        parts.append(content[cursor:match.start()])
+        cursor = match.end()
+        lang = match.group(1).lower()
+        # The indentation of the fence itself (a list item's block), which its code repeats.
+        head, newline, indent = parts[-1].rpartition("\n")
+        if indent.strip(" "):
+            head, newline, indent = parts[-1], "", ""
+        if lang in KEPT_FENCE_LANGS:
+            parts.append(match.group(0))
+        elif lang in SCRIPT_LANGS:
+            # As Markdown shows it: JCL in a list item is back in column 1.
+            code = "\n".join(
+                line[min(len(indent), len(line) - len(line.lstrip(" "))):]
+                for line in match.group(2).split("\n"))
+            scripts.append((lang, _without_blank_edges(code)))
+        elif lang not in ("thought", "thinking"):
+            parts[-1] = head + newline
+            parts.append(_without_blank_edges(match.group(2)))
+    parts.append(content[cursor:])
+    return "".join(parts), scripts
+
+
 def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
     """Split model output into answer, validated citations and optional script. The allowlist
     and [n] map come only from `evidence`; scripts pass unvalidated. Marker scans read
@@ -2870,23 +2910,8 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
     allowed_citations = evidence.allowed_citations
     doc_ids = evidence.doc_ids
 
-    # One left-to-right pass over fences (per-fence replacement would be O(n^2)).
-    scripts: list[tuple[str, str]] = []
-    processed_parts: list[str] = []
-    cursor = 0
-    for match in FENCE_RE.finditer(content):
-        processed_parts.append(content[cursor:match.start()])
-        cursor = match.end()
-        lang = match.group(1).strip().lower()
-        code = match.group(2).strip()
-        if lang in SCRIPT_LANGS:
-            scripts.append((lang, code))
-        elif lang not in ("thought", "thinking"):
-            processed_parts.append(code)
-    processed_parts.append(content[cursor:])
-    text_processed = "".join(processed_parts)
-
-    script = "\n\n".join(code for _, code in scripts).strip() if scripts else None
+    text_processed, scripts = split_fences(content)
+    script = "\n\n".join(code for _, code in scripts if code) if scripts else None
     script_lang = scripts[0][0] if scripts else None
 
     # Scan the tail before headers: a blank-separated list stays one bibliography and an
@@ -2961,7 +2986,8 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
         inferred_indices = []
 
     return ParsedAnswer(
-        answer=body.strip(),
+        # An answer that opens with a block keeps that block's first indentation.
+        answer=_without_blank_edges(body) if content.lstrip().startswith("```") else body.strip(),
         citations=citations,
         script=script,
         script_lang=script_lang,

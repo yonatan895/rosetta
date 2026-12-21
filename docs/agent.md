@@ -1214,8 +1214,11 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   python, py, yaml, yml, json, ops, rule, parmlib, c, metalc, asm, hlasm,
   assembler, clist`) become `script` (joined,
   removed from body) and pass through **unvalidated** — cite-like lines
-  inside code are kept; `thought`/`thinking` fences are dropped; other
-  fences unwrap to body. Validating scripts would corrupt JCL/REXX;
+  inside code are kept; `thought`/`thinking` fences are dropped; a `cobol` or
+  `sql` block stays in the body in its fence, as written; other
+  fences unwrap to body. A block's first line keeps its indentation (column 1
+  is a label in assembler); a script loses only the indentation of its own
+  fence, as Markdown shows it. Blanks after the tag are allowed. Validating scripts would corrupt JCL/REXX;
   treating them as cited provenance would hallucinate it.
 - Abstention zero-cite: `parse_answer` clears
   citations and inferred indices when `is_abstention` holds. That is either

@@ -99,7 +99,7 @@ def rejected_lines(raw: str, supplied: Sequence[dict[str, Any]]) -> list[tuple[s
     """(line, counter) for every line `parse_answer` counts, in its order, through the agent's
     own fence handling and citation functions. `capture_row` checks the counts against
     `parse_answer`'s, so a parser change that this order misses shows as not reconciled."""
-    from rosetta.agent.answer import FENCE_RE, SCRIPT_LANGS
+    from rosetta.agent.answer import split_fences
     from rosetta.agent.cites import (
         extract_body_and_citations,
         extract_trailing_citations,
@@ -112,16 +112,7 @@ def rejected_lines(raw: str, supplied: Sequence[dict[str, Any]]) -> list[tuple[s
     allowed = evidence.allowed_citations
     match = supplied_matcher(allowed)
     doc_ids = frozenset(e.doc_id for e in evidence.entries if e.doc_id)
-    parts: list[str] = []
-    cursor = 0
-    for match in FENCE_RE.finditer(raw):
-        parts.append(raw[cursor:match.start()])
-        cursor = match.end()
-        lang = match.group(1).strip().lower()
-        if lang not in SCRIPT_LANGS and lang not in ("thought", "thinking"):
-            parts.append(match.group(2).strip())
-    parts.append(raw[cursor:])
-    prefix, trailing = extract_trailing_citations("".join(parts), allowed, doc_ids)
+    prefix, trailing = extract_trailing_citations(split_fences(raw)[0], allowed, doc_ids)
     body, lines = extract_body_and_citations(prefix, doc_ids, allowed)
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
