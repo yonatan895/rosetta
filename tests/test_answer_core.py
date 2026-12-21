@@ -2239,7 +2239,7 @@ def test_derived_query_keeps_the_question_when_pasted_lines_read_as_prose():
 
 @pytest.mark.parametrize("question", [
     "למה העבודה הזאת נכשלה עם IEC141I אחרי השינוי?",
-    "איך מגדירים אזור ב־RACF אחרי השינוי?",
+    "איך מחברים ב־RACF קבוצה ל־OMVS?",
 ], ids=["latin-capitals", "maqaf"])
 def test_a_hebrew_question_beside_a_console_paste_is_what_is_searched(question):
     """Hebrew letters have no case, so the Latin capitals of a name never make the line console
@@ -2254,6 +2254,26 @@ def test_a_hebrew_question_beside_a_console_paste_is_what_is_searched(question):
     assert query.startswith(question)
     assert "PAYROLL" not in query and "STEP1" not in query
     assert query.split()[len(question.split())] == "IEF400I"
+
+
+@pytest.mark.parametrize("line", [
+    "//* האם הקובץ PROD מועתק לגיבוי יומי?",
+    "/* מה קורא את הקובץ של PAYROLL */",
+    "say 'למה הקובץ PAYROLL לא נמצא בספרייה?'",
+    "+PAY001I האם העבודה PAYROLL הסתיימה בהצלחה?",
+    "12.34.56 JOB01234 האם העבודה PAYROLL הסתיימה בהצלחה?",
+    "העבודה PAYROLL הסתיימה בהצלחה אתמול בלילה",
+], ids=["jcl-comment", "rexx-comment", "rexx-instruction", "message", "time-stamp", "asks-nothing"])
+def test_a_hebrew_line_of_a_paste_holding_a_latin_name_is_not_prose(line):
+    """Only a line that asks something, and does not open as code or output does, is excused its
+    Latin capitals; the question after the paste is searched, not the paste's comments."""
+    from rosetta.agent.user_message import derive_retrieval_query
+
+    question = "למה העבודה הזאת נכשלה אחרי השינוי"
+    settings = _settings()
+    message = "\n".join([*[line] * 60, question, "תודה רבה על העזרה"])
+    assert len(message) > settings.query_max_chars
+    assert derive_retrieval_query(message, settings).startswith(question)
 
 
 # --- Coding mode ---
