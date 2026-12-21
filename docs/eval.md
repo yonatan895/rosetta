@@ -1471,9 +1471,9 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   (`SITE_EVAL_ROWS`). A change of any of them closes the open comparison void. Numbers
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
-  operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual,
+  operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual and per page,
   selection, its candidate count and its call bound, neighbour expansion, the reading window and its sizes,
-  whole reading, reasoning effort, thinking reserve, rerank, research mode, its limits and its
+  whole reading, reasoning effort, thinking reserve, rerank, its depth and its identifier key, research mode, its limits and its
   selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
   (complete, or void because the rows did not show it, its candidate read back wrong, it
@@ -1559,7 +1559,15 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   rows with a document read whole (whole reading), research turns with a selection call
   (research selection), rows whose selection call the bound cut (the call bound: a lower
   bound, or one where none was, shows by such rows appearing; a looser one by their going).
-  The last five are read from the agent's terminal frame, each only when its stage ran
+  Three more have kinds that must show whatever else the arm sets: candidates scored per rerank
+  pass, the median over reranked answers (`RERANK_CANDIDATES`), rows with a rerank pass on an
+  identifier question (`RERANK_IDENTIFIERS_ENABLED`), and retrieved hits past the first on their
+  page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`). An arm that also turns the reranker on has no
+  reranked baseline row, so its depth is compared with the serving `RERANK_CANDIDATES` instead.
+  The two rerank counts come from `rerank_passes`, `rerank_scored` and
+  `rerank_identifier_passes` in the terminal frame. Questions that name no identifier cannot
+  show the identifier key: a sample without one closes void.
+  The candidate count, the window, whole-reading, research-selection and call-bound kinds are read from the agent's terminal frame, each only when its stage ran
   (`select_offered`, `window_added`, `read_whole_documents` and `select_fallback`
   `timeout`, [agent](agent.md#1-endpoints)); a frame without one reads 0. The candidate count beside a
   research key needs research selection on in the candidate (research turns bypass
@@ -1573,20 +1581,33 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   call bound or research selection with selection off, a candidate count or call bound with
   `ANSWER_SELECT_CANDIDATES` at or below `ANSWER_HIT_LIMIT` (selection is bypassed) or on
   research turns without research selection, a window key with neighbour expansion off or a window size with
-  the window off, research selection with research mode off, and a window key when no point
+  the window off, research selection with research mode off, the rerank depth or the identifier
+  key with rerank off in the candidate, and a window key when no point
   of the serving generation stores a reading position (one read of one point; unreadable,
   the arm runs and its rows decide). Whole reading reads text documents with no library
   listed, so an empty `READ_WHOLE_LIBRARIES` does not make it not applicable; a site with
   nothing to read whole closes it void. The candidate's value must move past both baseline runs in the
   arm's direction (for counts of rows: appear where both baselines had none, or vanish
   where one had some), or the comparison closes void `arm_not_shown` whatever its
-  numbers. For a kind read as a mean or a median (depth, chunks per manual, effort, the
+  numbers. For a kind read as a mean or a median (depth, chunks per manual and per page, effort, the
   research limits, the research packed cap) an arm that changes nothing still moves past
   both baselines by chance in about a third of comparisons, so the gate voids little there:
   the verdict rule, not this gate, carries the false-recommendation rate. Selection and the
   thinking reserve have no row field: an arm of only those keys
   is recommended on the process read-back alone (its start-up list shows the value took),
   and the page says so.
+- <a id="rerank-depth-arms"></a>**Example: rerank depth with serving unchanged.** Set the reranker's
+  endpoint and leave `RERANK_ENABLED` unset, so users' answers are not reranked:
+  `RERANK_BASE_URL`, `RERANK_MODEL`, the rerank key in the gateway Secret, then
+  `SITE_EVAL_ARMS=RERANK_ENABLED:true,RERANK_CANDIDATES:200+RERANK_ENABLED:true,RERANK_CANDIDATES:300+RERANK_ENABLED:true`.
+  Each arm is its own comparison against the serving configuration: reranking 50, 200 and 300
+  candidates, each against none. The page's lines are read beside each other; no line compares
+  two depths directly. To compare depths directly, serve with `RERANK_ENABLED=true` and list
+  `RERANK_CANDIDATES:200,RERANK_CANDIDATES:300`. Adding `RERANK_IDENTIFIERS_ENABLED:true` to an
+  arm lets identifier questions in. A candidate search sends ceil(depth / `RERANK_BATCH_SIZE`)
+  rerank requests, one after another (2, 7 and 10 at the default batch of 32); they are not
+  counted by `SITE_EVAL_MAX_CALLS`. With `REQUEST_DEADLINE_S` set, a candidate answer whose
+  reranking runs past the deadline fails and counts against the arm.
 - **Verdict** (*proposed, pending the maintainer*; `VERDICT_*` and `GUARDS` in
   `eval/site_night.py`). Computed once, when every planned unit exists; nothing before that
   prints or stores one. A recommendation needs, against each baseline run, the paired
@@ -1646,7 +1667,8 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   only: night, comparison, row id, run, settings digest, structural verdict, gold passage
   packed, gold passage cited, refused, finish reason, verification state, token counts,
   seconds, error code, calls counted, and the counts that show an arm (excerpts packed,
-  manuals among them, neighbour hits, reranked hits, research searches). An arm's
+  manuals among them, neighbour hits, reranked hits, research searches, the stage counts, rerank
+  depth, identifier rerank passes, repeated pages). An arm's
   comparison record adds the arm's keys and values, the paired numbers per baseline run,
   the guards, what showed the arm, cost percentiles per run, calls charged per answer, the
   splits by overlap band and question class, and `recommendation` (`candidate` or
@@ -2530,9 +2552,9 @@ refuses (frozen holdout outside RC, failed heading join, a Settings depth the
 pools lack) and 0 otherwise. Unmatched queries and skipped configs do not
 change the exit status.
 
-**Depth.** `DEPTH` (`--depth`, at most 200) records each leg deeper than
+**Depth.** `DEPTH` (`--depth`, at most 300) records each leg deeper than
 production; the default records exactly the production prefetch, and a
-capture is never shallower. Cross-encoder scores stop at 100 per leg (the
+capture is never shallower. Cross-encoder scores stop at 300 per leg (the
 `rerank_candidates` ceiling, the deepest pool replay can rerank). Records
 carry `_meta.depth`/`_meta.ce_depth`; replay refuses a config deeper than
 the recorded depth, and the sweep reports such configs as skipped (also a
@@ -2546,10 +2568,10 @@ replaying a shallower pool under the deeper value's name. `RERANK_FUSION_ALPHA`
 in that shell moves no row, since each row carries its own alpha, and
 `RERANK_CANDIDATES` moves only the default grid's alpha rows (the production
 row never reranks): measure both through the rows that set them, `--grid
-rerank` (candidate depth x alpha) and the default grid's alpha and `rerank100`
-rows. A pool
-without `_meta.depth` predates depth recording and refuses outright: recapture it. `rerank100` in the grid needs
-`DEPTH>=100`.
+rerank` (candidate depth x alpha) and the default grid's alpha, `rerank100` and
+`rerank300` rows. A pool
+without `_meta.depth` predates depth recording and refuses outright: recapture it. `rerank100` and
+`rerank300` in the grid need `DEPTH` at least 100 and 300.
 
 **Page bucket.** Pools record each chunk's physical first page
 (`page_start`) and replay diversifies on it exactly like live search

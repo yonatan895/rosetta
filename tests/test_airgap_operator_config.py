@@ -936,6 +936,7 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
         ("ANSWER_HIT_LIMIT:32,ANSWER_HIT_LIMIT:032", {}, "SITE_EVAL_ARMS arm 2 repeats an earlier arm"),
         ("RERANK_ENABLED:true", {},
          "SITE_EVAL_ARMS arm 1 turns RERANK_ENABLED on, but RERANK_BASE_URL is not set at the site"),
+        ("RERANK_CANDIDATES:301", {}, "SITE_EVAL_ARMS arm 1: RERANK_CANDIDATES must be an integer from 10 to 300"),
         ("RESEARCH_MAX_ROUNDS:1", {},
          "SITE_EVAL_ARMS arm 1 sets a research-mode key while RESEARCH_MODE_ENABLED stays off"),
         ("RESEARCH_MODE_ENABLED:true", {},
@@ -959,7 +960,11 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
         "arms": "ANSWER_HIT_LIMIT:032+ANSWER_EXPAND_ENABLED:false"}
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "none"}) == {"arms": "none"}
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "default"}) == {"arms": "default"}
-    assert site_errors({"SITE_EVAL_ARMS": "RERANK_ENABLED:true", "RERANK_BASE_URL": "http://rerank.invalid"}) == []
+    # The reranker's endpoint set and serving off: an arm turns it on, at any depth of the key's range.
+    assert site_errors({"SITE_EVAL_ARMS": "RERANK_ENABLED:true,RERANK_CANDIDATES:300+RERANK_ENABLED:true,"
+                                          "RERANK_ENABLED:true+RERANK_IDENTIFIERS_ENABLED:true,"
+                                          "RETRIEVE_MAX_CHUNKS_PER_PAGE:3",
+                        "RERANK_ENABLED": "false", "RERANK_BASE_URL": "http://rerank.invalid"}) == []
     assert site_errors({"SITE_EVAL_ARMS": "RESEARCH_MAX_ROUNDS:1", "RESEARCH_MODE_ENABLED": "TRUE",
                         "REQUEST_DEADLINE_S": "270"}) == []
 
