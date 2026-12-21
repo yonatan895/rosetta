@@ -333,6 +333,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "dense_query_prefix": (
         "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
     ),
+    "dense_query_instruction": "",
     "query_hebrew_prefix_variants_enabled": False,
     "query_hebrew_prefixes": "ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
     "query_hebrew_markers_enabled": False,
@@ -827,6 +828,14 @@ def test_identifier_lookup_bounds_are_enforced(field, low, high):
     for bad in (0.0, -1.0, 60.1, float("inf")):
         with pytest.raises(ValidationError):
             Settings(_env_file=None, identifier_lookups_budget_s=bad)
+
+
+def test_the_query_instruction_owns_the_dense_query_prefix():
+    """Set alone it fills the prefix's form; beside a different explicit prefix neither could win."""
+    told = Settings(_env_file=None, dense_query_instruction="Find the manual section")
+    assert told.dense_query_prefix == "Instruct: Find the manual section\nQuery: "
+    with pytest.raises(ValidationError, match="DENSE_QUERY_INSTRUCTION and DENSE_QUERY_PREFIX cannot both be set"):
+        Settings(_env_file=None, dense_query_instruction="Find the manual section", dense_query_prefix="Q: ")
 
 
 @pytest.mark.parametrize("bad_budget", [0.0, -1.0, 900.1])

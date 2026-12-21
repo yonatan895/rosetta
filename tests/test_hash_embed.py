@@ -154,11 +154,21 @@ def _counting_vllm_embedder(**overrides):
         embed_base_url="http://mock:8000/v1",
         embed_model="mock-model",
         dense_dim=8,
-        dense_query_prefix="Q: ",
         _env_file=None,
-        **overrides,
+        **{"dense_query_prefix": "Q: ", **overrides},
     )
     return VllmEmbedder(settings, client=FakeHttp()), posts
+
+
+def test_the_operators_query_instruction_reaches_queries_and_never_a_document():
+    """DENSE_QUERY_INSTRUCTION fills the release prefix's own form in the request the endpoint
+    gets; a document's request holds its text alone, so stored vectors do not depend on it."""
+    prefix = "Instruct: Find the manual section that answers it\nQuery: "
+    embedder, posts = _counting_vllm_embedder(
+        dense_query_instruction="Find the manual section that answers it", dense_query_prefix=prefix)
+    embedder.dense_query(["What is LFAREA?"])
+    embedder.dense(["LFAREA is an original synthetic chunk."])
+    assert posts == [[f"{prefix}What is LFAREA?"], ["LFAREA is an original synthetic chunk."]]
 
 
 def test_embed_bound_refuses_before_the_post_and_never_truncates():

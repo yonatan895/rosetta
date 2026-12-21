@@ -292,6 +292,12 @@ class Settings(BaseSettings):
     dense_query_prefix: str = Field(
         default="Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
     )
+    # The operator's own task sentence in that prefix's form (docs/retrieval.md#tuning-keys); empty
+    # keeps the prefix above. The form stays in code: it holds a line end and a closing blank, which
+    # the operator file cannot carry. The pattern is the registry's (scripts/airgap/tunables.py).
+    dense_query_instruction: str = Field(
+        default="", pattern=r"^(?:|[A-Za-z0-9](?:[A-Za-z0-9 ,.-]{0,398}[A-Za-z0-9.])?)$",
+    )
 
     # Hebrew prefix variants on the sparse query (retrieve/hebrew.py, docs/retrieval.md
     # section 7b): off by default; the list is the measured one, and hebrew.VARIANT_MAX_TERMS bounds
@@ -747,6 +753,17 @@ class Settings(BaseSettings):
             requests = math.ceil(self.rerank_candidates / self.rerank_batch_size)
             overrun += float(self.rerank_timeout_s) * max(1, requests - 1)
         return overrun
+
+    @model_validator(mode="after")
+    def _dense_query_instruction_is_the_prefix(self) -> Settings:
+        """One owner of the text every dense query carries: `dense_query_prefix`."""
+        if not self.dense_query_instruction:
+            return self
+        prefix = f"Instruct: {self.dense_query_instruction}\nQuery: "
+        if "dense_query_prefix" in self.model_fields_set and self.dense_query_prefix != prefix:
+            raise ValueError("DENSE_QUERY_INSTRUCTION and DENSE_QUERY_PREFIX cannot both be set")
+        self.dense_query_prefix = prefix
+        return self
 
     @model_validator(mode="after")
     def _research_mode_bounds(self) -> Settings:

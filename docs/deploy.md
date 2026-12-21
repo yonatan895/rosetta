@@ -352,7 +352,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `airgap:deploy` and then `airgap:ingest`: an ingest run alone leaves the
   deployed agent on its previous value.
   The agent checks the dense query text, which is the default 92-character
-  `dense_query_prefix` plus the query. At 1000, a query of 909 to 2000
+  `dense_query_prefix` plus the query (18 characters plus the sentence's own with
+  `DENSE_QUERY_INSTRUCTION` set). At 1000 and the default prefix, a query of 909 to 2000
   characters (`query_max_chars`) therefore gets the explicit embed-bound
   refusal instead of being embedded.
   `model_config.reasoning_overrides` enforces the existing Settings integer bounds,
