@@ -833,7 +833,7 @@ TUNABLES: tuple[Tunable, ...] = (
     # release was evaluated with; a paired measurement at a deployment graduates or retires the key.
     Tunable("RETRIEVE_PREFETCH_LIMIT", "int", 40, _AGENT, "measured",
             "Points the dense and the BM25 request each read per retrieval path while the reranker does not "
-            "run (off, or bypassed for an identifier or trap question); with it the depth is RERANK_CANDIDATES. "
+            "run (off, or bypassed for a trap or identifier question); with it the depth is RERANK_CANDIDATES. "
             "The fuse then keeps max(3 x hits, 24) of the pool, so at least 24 (docs/retrieval.md section 4).",
             minimum=24, maximum=100,
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
@@ -890,9 +890,16 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=10,
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_CANDIDATES", "int", 50, _AGENT, "measured",
-            "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; at "
-            "most 100, the deepest pool capture and replay can rerank (docs/eval.md).",
-            minimum=10, maximum=100,
+            "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; one "
+            "search sends ceil(this / RERANK_BATCH_SIZE) requests, one after another. Below the hits asked for, "
+            "the unscored rest follows in fused order. At most 300, the deepest pool capture and replay can "
+            "rerank (docs/eval.md).",
+            minimum=10, maximum=300,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RERANK_IDENTIFIERS_ENABLED", "bool", False, _AGENT, "measured",
+            "With RERANK_ENABLED=true, a question that names an identifier (a message id, a member, a "
+            "document number) is reranked too, at the same requests per search as any other; false keeps its fused "
+            "order. A trap question is never reranked, and the identifier filter is the same either way.",
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_FUSION_ALPHA", "float", 1.0, _AGENT, "measured",
             "Weight of the cross-encoder in its blend with the fused order: 1 is the cross-encoder's order, "
@@ -901,13 +908,13 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_TIMEOUT_S", "float", 5.0, _AGENT, "operational",
             "Seconds each rerank HTTP request may take; one search sends one request per batch, one after "
-            "another, and a failed one fails the search closed. Research mode's start-up rule "
-            "counts it for each of those requests but one, at least once.",
+            "another, and a failed one fails the search closed. Research mode's start-up rule counts it "
+            "for every request of one search but one, at least one.",
             minimum=1, maximum=30,
             lifecycle="capacity"),
     Tunable("RERANK_BATCH_SIZE", "int", 32, _AGENT, "operational",
             "Passages per rerank HTTP request: one search sends ceil(RERANK_CANDIDATES / this) requests, one "
-            "after another; at least 8, so a search sends at most 13.",
+            "after another; at least 8, so a search sends at most 38.",
             minimum=8, maximum=128,
             lifecycle="capacity"),
     # Where-used by exact name (docs/retrieval.md section 7d): a read-only agent route, no model.

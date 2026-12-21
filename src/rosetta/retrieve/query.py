@@ -602,6 +602,8 @@ def diversify_hits(
     still_remaining.sort(
         key=lambda h: (
             seen_pages.get(_page_key(h), 0),
+            # An unscored hit of a reranked list has only its fused score, on another scale.
+            h.rerank_score is None,
             -(h.rerank_score if h.rerank_score is not None else h.score),
         )
     )
@@ -671,7 +673,7 @@ def _rerank_bypass_reason(
     search() and async_search())."""
     if screen_query(query, settings=settings) == "trap":
         return "trap"
-    if has_identifiers:
+    if has_identifiers and not (settings is not None and settings.rerank_identifiers_enabled):
         return "identifier"
     return None
 
@@ -690,9 +692,10 @@ def _resolve_active_reranker(
     the reranker arrived (flag-built, memoized, or explicitly passed
     by the lifespan client). RRF order stands, so the must_not
     hard-zero holds with RERANK_ENABLED=true. Prefetch also drops to
-    the non-rerank limit: no 50-candidate fetch for a leg that will
-    not run.
-    Issue #117: identifier-kind queries bypass rerank on the same
+    the non-rerank limit: no rerank_candidates fetch for a leg that
+    will not run.
+    Issue #117: identifier-kind queries bypass rerank by default
+    (rerank_identifiers_enabled lets them through) on the same
     structural principle — rerank authority scales with anchor trust.
     The cross-encoder scores shape-compatibility, so on exact-code
     queries it prefers confident definitions of the WRONG message and
@@ -758,10 +761,60 @@ def embedded_texts(settings: Settings | None, query: str) -> list[str]:
     return [query] if split_mode == "single" else list(sub_queries)
 
 
-def _prefetch_limit_for(settings: Settings | None, rerank_active: bool) -> int:
+def rerank_depths(candidates: int, prefetch_limit: int, limit: int) -> tuple[int, int]:
+    """(points each leg reads, fused candidates kept) of a reranked search that scores
+    `candidates` and was asked for `limit` hits. Both are `candidates` while that covers the hits
+    asked for; below it the pool is at least the one the search without the reranker ranks, so
+    scoring fewer never returns fewer (rerank_pool keeps the rest in fused order)."""
+    if candidates >= limit:
+        return candidates, candidates
+    return max(candidates, prefetch_limit), max(limit * 3, 24)
+
+
+def _prefetch_limit_for(settings: Settings | None, rerank_active: bool, limit: int = 0) -> int:
     if settings is None:
         return PREFETCH_LIMIT
-    return settings.rerank_candidates if rerank_active else settings.retrieve_prefetch_limit
+    if not rerank_active:
+        return settings.retrieve_prefetch_limit
+    return rerank_depths(settings.rerank_candidates, settings.retrieve_prefetch_limit, limit)[0]
+
+
+def rerank_pool(
+    query: str,
+    pool: list[SearchHit],
+    sides: list[list[SearchHit]] | None,
+    reranker: Reranker,
+    scored: int,
+    alpha: float,
+    k: int,
+) -> list[SearchHit]:
+    """The fused pool after reranking (live search and pool replay share it): the first `scored`
+    hits in the reranker's order, then the rest in fused order, unscored.
+
+    `sides` are a comparative question's per-path lists (None on a single path). The reranker
+    scores every hit against the whole question, so its order alone can put one side's documents
+    behind all of the other's; it therefore orders each side, and the sides take turns as in
+    interleave_split_hits. A chunk several sides' searches returned goes to one side only, the one
+    whose list ranks it highest (the first on a tie): counted on each, sides that found the same
+    chunks would be one list and the turns the reranker's plain order. This does not guarantee
+    every side a place: a side with few chunks of its own can hold chunks the reranker prefers
+    from another side, and those take its turns (docs/retrieval.md section 6). At alpha 0 the
+    pool's own order already is that interleave."""
+    from rosetta.retrieve.rerank import rerank_candidates
+
+    ranked = rerank_candidates(query, pool[:scored], reranker, alpha=alpha)
+    if sides is not None and alpha > 0.0:
+        best: dict[str, tuple[int, int]] = {}     # chunk -> (its highest rank, the side that gave it)
+        for side, hits in enumerate(sides):
+            for rank, hit in enumerate(hits):
+                best[hit.chunk_id] = min(best.get(hit.chunk_id, (rank, side)), (rank, side))
+        by_id = {hit.chunk_id: hit for hit in ranked}
+        turns = interleave_split_hits(
+            [[hit for hit in ranked if best[hit.chunk_id][1] == side] for side in range(len(sides))],
+            k, len(ranked),
+        )
+        ranked = [by_id[hit.chunk_id] for hit in turns]     # each keeps its own score
+    return ranked + pool[scored:]
 
 
 def _needs_filter_fallback(
@@ -1158,7 +1211,7 @@ async def async_search(
 
     Dense and sparse prefetch queries execute concurrently in a single HTTP
     batch call via query_batch_points.
-    When reranking is enabled, fused candidates (top-50) are scored by the cross-encoder."""
+    When reranking is enabled, fused candidates (`rerank_candidates` of them) are scored by the cross-encoder."""
     identifiers = parse_query(query)
     flt, fallback_flt = _query_filters(identifiers, product, version)
     phrase_flt = name_phrase_filter(settings, query)
@@ -1169,7 +1222,7 @@ async def async_search(
     sub_queries, split_mode = _split_paths_for(settings, query)
     eff_legs = list(sub_queries) if split_mode != "single" else [query]
 
-    prefetch_limit = _prefetch_limit_for(settings, rerank_active)
+    prefetch_limit = _prefetch_limit_for(settings, rerank_active, limit)
 
     timings: dict[str, int] = {}
     span_attrs = _retrieve_span_attrs(
@@ -1291,9 +1344,10 @@ async def async_search(
         ) -> list[SearchHit]:
             """One prefetched pool fused and reranked when active (not yet diversified)."""
             if rerank_active and active_reranker is not None:
-                from rosetta.retrieve.rerank import RERANK_STOP, rerank_candidates
+                from rosetta.retrieve.rerank import RERANK_STOP
 
-                rrf_limit = settings.rerank_candidates if settings else 50
+                scored = settings.rerank_candidates if settings else 50
+                rrf_limit = rerank_depths(scored, prefetch_limit, limit)[1]
                 fused_lists = [
                     _fuse_with_span(dp, sp, w, k, rrf_limit, type_boosts=boosts, entry_ids=eids)
                     for (dp, sp), w, eids in zip(
@@ -1314,14 +1368,15 @@ async def async_search(
                     tracer,
                     "retrieve.rerank",
                     kind=SpanKind.CLIENT,
-                    attributes={"rag.candidates": len(fused)},
+                    attributes={"rag.candidates": min(scored, len(fused))},
                 ) as rr_span:
                     fusion_alpha = settings.rerank_fusion_alpha if settings else 1.0
                     stop = threading.Event()
                     stop_token = RERANK_STOP.set(stop)
                     try:
                         reranked = await asyncio.to_thread(
-                            rerank_candidates, query, fused, active_reranker, alpha=fusion_alpha
+                            rerank_pool, query, fused, None if split_mode == "single" else fused_lists,
+                            active_reranker, scored, fusion_alpha, k,
                         )
                     except asyncio.CancelledError:
                         stop.set()  # the thread sends no further batch (RERANK_STOP)
@@ -1342,6 +1397,13 @@ async def async_search(
                             }
                         )
                 timings["rerank_ms"] = timings.get("rerank_ms", 0) + int((time.monotonic() - t_rr) * 1000)
+                # Counts beside the times: passes, candidates scored, passes on an identifier
+                # question (the agent's stage counts; the scheduled evaluation's rerank kinds).
+                counts = {"rerank_passes": 1, "rerank_scored": min(scored, len(reranked))}
+                if identifiers.has_identifiers:
+                    counts["rerank_identifier_passes"] = 1
+                for name, count in counts.items():
+                    timings[name] = timings.get(name, 0) + count
                 fused = reranked
             else:
                 fuse_limit = max(limit * 3, 24)

@@ -267,6 +267,45 @@ def test_comparative_search_shows_each_sides_second_manual():
 
 
 
+class _PrefersJes2:
+    """Scores every JES2 passage above every JES3 one, and within a side the later manual higher."""
+
+    def score(self, _query: str, passages: list[str]) -> list[float]:
+        return [100.0 * ("JES2-M" in p) + int(p.split("-M")[1].split()[0]) for p in passages]
+
+
+class EightManualsPerSideQdrant(SplitAwareFakeQdrant):
+    """Eight manuals per side, four pages each: one side alone could fill sixteen hits. Each
+    side's search finds its own chunks first, then every chunk of the other side."""
+
+    def _docs_for(self, key: float) -> list[models.ScoredPoint]:
+        out = []
+        for side in ("JES2", "JES3") if key == 1.0 else ("JES3", "JES2"):
+            for page in range(4):
+                for manual in range(1, 9):
+                    p = _doc_point(f"{side}-{manual}-{page}", f"{side}-M{manual}")
+                    out.append(p.model_copy(update={"payload": {**(p.payload or {}), "page_start": page}}))
+        return out
+
+    def query_batch_points(self, collection: str, requests: list[Any], **_: Any) -> Any:
+        return [SimpleNamespace(points=self._docs_for(self._key(r))[:r.limit]) for r in requests]
+
+
+@pytest.mark.parametrize("alpha", [1.0, 0.5])
+@pytest.mark.parametrize("depth", [50, 100, 300])
+def test_equal_sides_that_found_the_same_chunks_take_turns_when_reranked(depth, alpha):
+    """Two sides of equal size, each search listing the other side's chunks behind its own and in
+    that side's order: the reranker orders each side and the sides alternate. Sides of other sizes
+    or orders are not promised a place (docs/retrieval.md section 6)."""
+    settings = _split_settings(rerank_enabled=True, rerank_candidates=depth, rerank_fusion_alpha=alpha)
+    hits = search(EightManualsPerSideQdrant(), SplitAwareEmbedder(), "coll", COMPARATIVE_QUERY, limit=16,
+                  settings=settings, reranker=_PrefersJes2())[0]
+    assert [h.doc_id.split("-")[0] for h in hits] == ["JES2", "JES3"] * 8
+    if alpha == 1.0:
+        assert [h.doc_id for h in hits] == [f"{side}-M{n}" for n in range(8, 0, -1) for side in ("JES2", "JES3")]
+    assert all(h.rerank_score is not None for h in hits)
+
+
 @pytest.mark.parametrize("rerank", [False, True], ids=["fused", "reranked"])
 @pytest.mark.parametrize(("query", "scores"), [
     # One leg, the same two chunks first and second in both lists: weight 1 each, 2 / (k + rank + 1).

@@ -2184,3 +2184,45 @@ request of a publish is then the same as before this key existed. Setting or uns
 never starts a build.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 A site can measure its own reranker at any depth and on identifier questions
+
+No default changes: a deployment that sets none of these keys sends the same Qdrant and rerank
+requests, and without `RERANK_ENABLED` returns the same hits (with it, see the two changes below).
+- `RERANK_CANDIDATES` accepts 10 to 300 (it was 10 to 100; default 50). One search sends
+  ceil(`RERANK_CANDIDATES` / `RERANK_BATCH_SIZE`) rerank requests one after another, and each
+  leg reads that many points. Research mode's start-up rule counts the added requests as before
+  and refuses a combination that does not fit `REQUEST_DEADLINE_S`. Pool capture (`DEPTH`)
+  and replay reach 300 as well, with a `rerank300` row.
+- `RERANK_IDENTIFIERS_ENABLED` (measured, default false): with `RERANK_ENABLED=true`, a question
+  that names an identifier is reranked too. A trap question never is, and the identifier filter
+  is unchanged.
+- `SITE_EVAL_ARMS` may set `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED` and
+  `RETRIEVE_MAX_CHUNKS_PER_PAGE`. Each must show in the night's rows or its comparison closes void,
+  and the two rerank keys close not applicable while the candidate does not rerank. The
+  reranker's URL, model and key can be set with `RERANK_ENABLED` off, so such an arm runs with
+  serving unchanged ([example](eval.md#rerank-depth-arms)). A unit gains the counts
+  `rerank_depth`, `reranked_identifiers` and `page_repeats`.
+- The terminal response of a turn that reranked adds the counts `rerank_passes`,
+  `rerank_scored` and, for an identifier question, `rerank_identifier_passes`
+  ([agent](agent.md#1-endpoints)). Without reranking no response changes.
+
+Two changes apply to any search that reranks (`RERANK_ENABLED=true`), with no key:
+- On a comparison question the reranker orders each side's hits and the sides take turns; a
+  chunk both sides' searches returned goes to the side that ranks it higher. Before, the
+  reranker's order alone decided. This does not guarantee both sides: when one side has few
+  chunks of its own and the reranker prefers the other, a side can still have few or no places
+  among the first hits, at any depth. Check comparison questions separately before keeping
+  rerank on ([retrieval](retrieval.md#rerank-dispatch)).
+- `RERANK_CANDIDATES` below the number of hits asked for no longer shortens the list: the
+  unscored rest follows in fused order ([retrieval](retrieval.md#rerank-dispatch)).
+
+Pool replay follows both, and its reranked rows now diversify over every scored hit, as live
+search does, instead of the first ones returned: their numbers are not comparable with earlier
+replays.
+
+To back a key out, remove its line and re-run `airgap:deploy`. A release before this one refuses
+`RERANK_CANDIDATES` above 100 and does not know `RERANK_IDENTIFIERS_ENABLED`: take both out
+before going back.
+
+Nothing is removed from the extension surface.

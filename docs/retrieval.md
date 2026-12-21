@@ -50,7 +50,8 @@ Stage order:
    outscore an entity-focused rank-1 the way an RRF sum lets it; ties keep
    leg order); `rerank_candidates` optionally rescores the merged pool
    against the original question (§6); `diversify_hits` enforces coverage
-   caps (§8). The split lands on the trace as `rag.split_paths` (1–2) and
+   caps (§8). With the reranker on, it orders each side and the sides
+   take turns, which does not promise either side a place (§6). The split lands on the trace as `rag.split_paths` (1–2) and
    `rag.split_mode` (`single`/`comparative`), both bounded.
 
 Output is `(hits, query_kind, timings)` where `query_kind` is `identifier`
@@ -406,7 +407,8 @@ rank 0 is worth `1/3` and rank 1 `1/4`, so one leg's top hit dominates.
   diversification. This truncation is the real recall knob: it has no
   setting, so changing `limit` is what moves it; the per-leg depth
   `retrieve_prefetch_limit` decides which points the fuse ranks. The rerank path instead
-  fuses the top `rerank_candidates` (default 50). Measured verdict
+  fuses the top `rerank_candidates` (default 50; more only when that is below the hits
+  asked for, §6). Measured verdict
   (dev-golden record-replay over `real_manuals`, production
   chain): widening 24→32→40 is **byte-identical on the top-8** (the 24
    survivors already fill the diverse head; backfill past rank 24 never
@@ -551,7 +553,10 @@ else the flag-built memoized one. Then the bypass applies — and it
 **nullifies even an explicitly passed reranker**:
 - `trap` queries bypass (injection must never be re-ranked; RRF order
   stands so the trap hard-zero holds with reranking on).
-- `identifier` queries bypass (the cross-encoder scores shape-compatibility,
+- `identifier` queries bypass unless `RERANK_IDENTIFIERS_ENABLED=true` (default
+  false; [tuning keys](#tuning-keys)). A question that is both stays a `trap` and
+  bypasses either way, and the identifier filter is the same either way. Why the
+  default bypasses (the cross-encoder scores shape-compatibility,
   so on exact-code queries it prefers confident definitions of the *wrong*
   message and buries the right context — observed live with rank 13+
   over RRF rank 1, a gap no rank-fusion constant bridges; the lexical anchor
@@ -580,6 +585,30 @@ fallback, never a partially zero-filled or re-ordered ranking. Batch size
 one search sends ceil(candidates / batch size) requests, one after another.
 Once an async search is cancelled (its deadline included) the scoring thread
 sends no further batch; the request in flight finishes or times out.
+How a reranked pool becomes the hit order (`rerank_pool`, shared by live search
+and pool replay):
+- **Scoring fewer candidates never returns fewer hits.** While
+  `rerank_candidates` is at least the hits asked for, the pool is the scored
+  candidates. Below that, each leg reads at least `retrieve_prefetch_limit`
+  points, the fuse keeps `max(limit*3, 24)` as without the reranker, and the
+  unscored rest follows the scored hits in fused order (no `rerank_score`).
+- **On a comparative question the sides take turns.** The cross-encoder scores
+  every passage against the whole question, so its order alone can put one side's
+  manuals behind all of the other's. It orders each side instead, and the sides
+  take turns by distinct document as in §3b. A chunk both sides' searches returned
+  goes to the side whose own fused list ranks it higher, the first side on a tie.
+  At `alpha` 0.0 the fused order, already that interleave, stands.
+- **That does not guarantee both sides.** When one side has few chunks of its own
+  and the reranker prefers the other side, chunks of the preferred side that both
+  searches returned can take the smaller side's turns: a side can still have few or
+  no places among the first hits, where the search without the reranker shows it.
+  No value of `RERANK_CANDIDATES` is promised to prevent this. Check comparison
+  questions separately before keeping rerank on.
+
+A search whose reranker ran reports it beside its times as counts:
+`rerank_passes`, `rerank_scored` (candidates scored over those passes) and
+`rerank_identifier_passes` (passes on an identifier question); a bypassed search
+has none.
 Anything else raises fail-closed. Rerank input passages are `product/version/doc_id` plus a
 `[chunk_type]` tag and bare `message_ids` header, then title/heading, then
 a type-distinct body template (`Table:`/`Syntax:` label line for table/syntax
@@ -947,8 +976,10 @@ nothing, so a deployment without the keys sends the same Qdrant and rerank
 requests and returns the same hits. They exist so a deployment can measure a
 value without a release: lifecycle `rollout` (timeout and batch size:
 `capacity`), review from 2027-02-01, when a paired retrieval measurement
-graduates the value to the default or retires the key. No gain is expected
-from any of them; the measured verdicts above (sections 2, 4 and 6) stand.
+graduates the value to the default or retires the key. No gain is claimed for
+any of them: the verdicts above (sections 2, 4 and 6) are measurements with the
+models and pools they name, and what a deployment's own reranker contributes is
+measured there.
 
 | Key (operator range) | What it moves |
 | --- | --- |
@@ -958,9 +989,10 @@ from any of them; the measured verdicts above (sections 2, 4 and 6) stand.
 | `RRF_SPARSE_BOOST_SYNTAX` / `_TABLE` (1..10) | the BM25 contribution of a syntax or table chunk; 1 is none |
 | `DENSE_HNSW_EF` (64..512), `DENSE_QUANT_RESCORE` (true/false), `DENSE_QUANT_OVERSAMPLING` (1..4) | the dense request's `SearchParams` (section 2); the ranges are the ones the search-parameter record measured |
 | `RETRIEVE_MAX_CHUNKS_PER_PAGE` (1..10) | the per-page cap of section 8 |
-| `RERANK_CANDIDATES` (10..100) | fused candidates the cross-encoder scores, and the per-leg depth while it runs |
+| `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests, one after another: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300. Below the hits asked for, the unscored rest follows in fused order (section 6) |
+| `RERANK_IDENTIFIERS_ENABLED` (true/false, default false) | with `RERANK_ENABLED=true`, an identifier question is reranked too (section 6): the requests and per-leg depth of the row above, on questions that otherwise send no rerank request |
 | `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |
-| `RERANK_TIMEOUT_S` (1..30), `RERANK_BATCH_SIZE` (8..128) | each rerank request's timeout, and passages per request; no ranking effect. At least 8 per batch, so a search sends at most 13 requests |
+| `RERANK_TIMEOUT_S` (1..30), `RERANK_BATCH_SIZE` (8..128) | each rerank request's timeout, and passages per request; no ranking effect. At least 8 per batch, so a search sends at most 38 requests |
 
 A search's trace states what it ran with, never text from the query or the
 corpus. As bounded numbers and booleans: `rag.prefetch_limit`,
@@ -982,21 +1014,26 @@ row (and every row that does not set its own). `RERANK_FUSION_ALPHA` moves
 no row, since each row carries its own alpha, and `RERANK_CANDIDATES` moves
 only the default grid's alpha rows; the production row never reranks, so
 measure both through the `--grid rerank` rows (candidate depth x alpha) and
-the default grid's alpha and `rerank100` rows. The timeout and batch size
+the default grid's alpha, `rerank100` and `rerank300` rows. The timeout and batch size
 have no ranking effect. The replay refuses a prefetch or candidate depth
 deeper than the pools recorded, rather than replaying a shallower pool.
 
-Deep reranking stays at most 100 candidates. Pool capture records
-cross-encoder scores to 100 per leg and replay cannot rerank deeper
-([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local)), so a deeper
-value could not be measured off the deployment. And one search sends
-ceil(candidates / batch size) rerank requests one after another (each may also
-try the second endpoint and one cut retry): 2 at the defaults, 13 at 100 and 8.
+**Deep reranking.** At most 300 candidates, the depth pool capture scores and
+replay can rerank ([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local)).
+At a deployment, the scheduled evaluation compares depths on the site's own
+reranker with serving unchanged ([worked example](eval.md#rerank-depth-arms)).
+One search sends ceil(candidates / batch size) rerank requests one after another
+(each may also try the second endpoint and one cut retry): 2 at the defaults, 10
+at 300 and 32, 38 at 300 and 8. A comparative question's paths are merged into
+one pool before scoring; a name-phrase search (section 7c) that runs scores a
+second pool, so up to twice that.
 Research mode's start-up rule counts `rerank_timeout_s` for each of them but
 one, at least one: one at the defaults, as before these keys, and every request
 the keys add. One request's timeout is not counted, nor the second endpoint or
-the cut retry, so the rule does not bound a search's rerank time. A wider bound
-needs both settled first.
+the cut retry, so the rule does not bound a search's rerank time. Without research
+mode no start-up rule applies: the request deadline, when set, ends a turn whose
+reranking runs past it. A pool is no larger than what the two legs return, so a
+narrow filter scores fewer candidates than the key asks for.
 
 <a id="identifier-patterns"></a>
 ## Appendix A — Identifier patterns

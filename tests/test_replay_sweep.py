@@ -104,6 +104,10 @@ def test_replay_comparative_split_interleaves_legs():
     )
     config = SweepConfig(label="t")
     assert [h.chunk_id for h in replay_record(rec, config, _settings())] == ["a", "b", "c"]
+    # Reranked, the scores order each side and the turns stay. Both searches found b; the second
+    # ranks it higher, so it is the second side's, behind c.
+    rec["ce"], rec["_meta"]["ce_scored"] = {"a": 0.1, "b": 0.5, "c": 0.9}, True
+    assert [h.chunk_id for h in replay_record(rec, replace(config, rerank=True), _settings())] == ["a", "c", "b"]
 
 
 def test_score_hits_doc_level_section_level_and_must_not():
@@ -141,14 +145,15 @@ def test_summarize_means_classes_and_violations():
     assert summary["violations"] == 1
 
 
-def test_rerank100_replays_a_deep_scored_pool():
-    ids = [f"c{i:03d}" for i in range(120)]
-    ce = {cid: float(i) / 1000 for i, cid in enumerate(ids[:100])}  # capture stops CE at 100
-    record = _record(ids, ce=ce, meta={"depth": 120, "ce_scored": True, "ce_depth": 100})
-    config = next(c for c in candidate_configs(_settings()) if c.label == "rerank100")
-    assert config.rerank and config.prefetch_limit == 100
+@pytest.mark.parametrize("depth", [100, 300])
+def test_a_deep_rerank_row_replays_a_deep_scored_pool(depth):
+    ids = [f"c{i:03d}" for i in range(depth + 20)]
+    ce = {cid: float(i) / 1000 for i, cid in enumerate(ids[:depth])}  # scored to the row's depth only
+    record = _record(ids, ce=ce, meta={"depth": depth + 20, "ce_scored": True, "ce_depth": depth})
+    config = next(c for c in candidate_configs(_settings()) if c.label == f"rerank{depth}")
+    assert config.rerank and config.prefetch_limit == depth
     hits = replay_record(record, config, _settings())
-    assert hits[0].chunk_id == "c099"  # the deepest scored candidate wins on CE alone (alpha 1.0)
+    assert hits[0].chunk_id == f"c{depth - 1:03d}"  # the deepest scored candidate wins on CE alone (alpha 1.0)
 
 
 def test_replay_headings_change_scoring_not_ranking():
@@ -198,6 +203,9 @@ def test_replay_page_cap_buckets_by_physical_page_like_live():
     config = SweepConfig(label="p", max_per_page=1, max_per_doc=3)
     # The same-page "c" is deferred behind the next page, not ranked second.
     assert [h.chunk_id for h in replay_record(record, config, _settings())] == ["a", "b", "c"]
+    # Reranked too: the caps choose from every scored hit, not from the first `limit` of them.
+    scored = {**record, "ce": {"a": 0.9, "c": 0.8, "b": 0.1}, "_meta": {**record["_meta"], "ce_scored": True}}
+    assert [h.chunk_id for h in replay_record(scored, replace(config, rerank=True, limit=2), _settings())] == ["a", "b"]
     unpaged_pts = [_cp(p, "D", "", page_start=None) for p in "acb"]
     unpaged = legs_to_record("q", "nl", [{"effective_text": "q", "dense": unpaged_pts, "sparse": []}], {}, {"depth": 200})
     # Without a physical page every unlabelled chunk shares one bucket: RRF order stands.
@@ -412,7 +420,8 @@ def test_main_exits_1_over_a_captured_error_row_and_still_reports(tmp_path, monk
     monkeypatch.delenv("VENUE", raising=False)
     monkeypatch.setattr("rosetta.config.load_settings", lambda: _settings())
     pools = tmp_path / "pools.jsonl"
-    records = [_record(["P1"], docs={"P1": "D1"}), {"query": "broken", "error": "timeout"}]
+    # Deep enough for every row, the deepest rerank row included: none is skipped.
+    records = [_record(["P1"], docs={"P1": "D1"}, meta={"depth": 300}), {"query": "broken", "error": "timeout"}]
     pools.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
     golden = tmp_path / "golden.jsonl"
     golden.write_text(json.dumps({"id": "q1", "query": "q", "expected_doc_ids": ["D1"],
@@ -438,7 +447,7 @@ def test_main_exits_1_over_a_captured_error_row_and_still_reports(tmp_path, monk
                  "records 50: capture again with DEPTH=80 or more", id="candidates-over-pool"),
     pytest.param({"rerank_candidates": 80}, {"depth": 200, "ce_scored": True, "ce_depth": 60}, [],
                  "RERANK_CANDIDATES=80 needs cross-encoder scores 80 deep per leg; a pool records "
-                 "them 60 deep (at most 100)", id="candidates-over-cross-encoder"),
+                 "them 60 deep (at most 300)", id="candidates-over-cross-encoder"),
 ])
 def test_main_refuses_a_settings_depth_the_pools_lack(tmp_path, monkeypatch, capsys, depths, meta,
                                                       extra, refusal):

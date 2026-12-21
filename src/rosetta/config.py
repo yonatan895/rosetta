@@ -343,9 +343,9 @@ class Settings(BaseSettings):
     retrieve_prefetch_limit: int = Field(default=40, ge=24, le=100)
     # Chunks kept per manual in every retrieval.
     retrieve_max_chunks_per_doc: int = Field(default=5, ge=1, le=10)
-    # Hits per answer retrieval (/v1/search keeps its limit). The ceiling is what one retrieval
-    # can return: 80 without rerank (40 dense, 40 sparse at the default retrieve_prefetch_limit),
-    # rerank_candidates (<= 100) with it.
+    # Hits per answer retrieval (/v1/search keeps its limit). The ceiling is about what one retrieval
+    # returns at the default depths: 80 without rerank (40 dense, 40 sparse), rounded up; a deeper
+    # rerank_candidates changes which hits these are, never how many.
     answer_hit_limit: int = Field(default=16, ge=1, le=100)
     # One lowest-effort call picks the answer's hits from a wider retrieval (docs/agent.md).
     answer_select_enabled: bool = True
@@ -934,7 +934,10 @@ class Settings(BaseSettings):
     rerank_api_key: str | None = None
     # Scoring leg tried first (/v1/score or /v1/rerank); the other is the fallback.
     rerank_endpoint_order: Literal["score_first", "rerank_first"] = "score_first"
-    rerank_candidates: int = Field(default=50, ge=10, le=100)
+    # At most what pool capture and replay can score (scripts/capture_pool.py CE_DEPTH_MAX).
+    rerank_candidates: int = Field(default=50, ge=10, le=300)
+    # A question that names an identifier reaches the reranker too; a trap question never does.
+    rerank_identifiers_enabled: bool = False
     rerank_batch_size: int = Field(default=32, ge=1, le=128)
     rerank_timeout_s: float = Field(default=5.0, ge=0.5, le=30.0)
     # Blend of min-max-normalized CE and RRF scores: 1.0 = CE order, 0.0 = RRF order

@@ -1616,6 +1616,11 @@ def test_the_answer_fields_join_packed_excerpts_to_gold_chunks_by_index() -> Non
     timeouts = [sn.answer_fields(row, entry, final)["select_timeouts"] for final in (
         {"select_fallback": "timeout"}, {"select_fallback": "model_error"}, {})]
     assert timeouts == [1, 0, 0]
+    # Retrieved hits past the first on their page; a neighbour is no retrieved hit, and another
+    # document's page of the same number is another page.
+    hits = [{"doc_id": "D", "page_start": 4}, {"doc_id": "D", "page_start": 4}, {"doc_id": "E", "page_start": 4},
+            {"doc_id": "D", "page_start": 4, "neighbour_of": "o1"}, {"doc_id": "D", "page_label": "9"}]
+    assert sn.answer_fields(row, entry, {"hits": hits})["page_repeats"] == 1
     error = sn.answer_fields({"verdict": "error", "failures": ["HTTP 503 (overloaded)"],
                               "elapsed_ms": 10}, entry)
     assert error["error"] == "overloaded"
@@ -1728,6 +1733,7 @@ def test_the_real_agent_shows_each_arm_kind_in_its_final_frame_within_its_charge
             got = asker(c, route).ask(row)
             assert got.get("error") is None and got["gold_packed"] is True, (route, got)
             assert (got["packed"], got["docs"], got["neighbours"]) == (2, 1, 1), (route, got)
+            assert (got["rerank_depth"], got["reranked_identifiers"]) == (0, 0), (route, got)
             assert got["research"] == (2 if research else 0), (route, got)
             assert CANARY not in json.dumps(got)
             assert llm.calls <= sn.call_bounds(app_mod.settings, research=research)[0], (route, llm.calls)
@@ -1779,7 +1785,9 @@ def test_the_real_agent_counts_selection_the_window_and_whole_reading_in_its_fin
         return dc.replace(found, window_added=3,
                           read_whole=WholeOutcome("read", found=1, units=(("gold-chunk",),)))
 
-    with agent_client(monkeypatch, search=lambda *a, **k: ([gold, other], "nl", {}),
+    # Two reranked passes, one of them on an identifier question, as retrieval counts them.
+    counts = {"embed_ms": 1, "rerank_ms": 3, "rerank_passes": 2, "rerank_scored": 400, "rerank_identifier_passes": 1}
+    with agent_client(monkeypatch, search=lambda *a, **k: ([gold, other], "nl", dict(counts)),
                       env={"ANSWER_SELECT_ENABLED": "true", "ANSWER_HIT_LIMIT": "1",
                            "ANSWER_SELECT_CANDIDATES": "2", "ANSWER_EXPAND_ENABLED": "false"}) as c:
         llm = StagedLLM()
@@ -1795,6 +1803,7 @@ def test_the_real_agent_counts_selection_the_window_and_whole_reading_in_its_fin
         kept = asker(c, "research").ask(row)
     for got in (plain, staged, bypassed, kept):
         assert got.get("error") is None and CANARY not in json.dumps(got), got
+        assert (got["rerank_depth"], got["reranked_identifiers"]) == (200, 1), got
     assert (plain["offered"], plain["window"], plain["whole"]) == (2, 0, 0)
     assert (staged["offered"], staged["window"], staged["whole"]) == (2, 3, 1)
     assert (bypassed["research"], bypassed["offered"]) == (1, 0)     # research turns bypass selection
@@ -2556,7 +2565,8 @@ def make_arm(*pairs: tuple[str, str], kinds: tuple[tuple[str, int], ...] = (),
 
 # The row counts every run of the fakes reports; an arm's effect replaces some of them.
 BASE_COUNTS = {"packed": 16, "docs": 4, "neighbours": 0, "reranked": 0, "research": 0, "offered": 0,
-               "window": 0, "whole": 0, "select_timeouts": 0}
+               "window": 0, "whole": 0, "select_timeouts": 0, "rerank_depth": 0, "reranked_identifiers": 0,
+               "page_repeats": 0}
 
 
 class ArmAgent(FakeAgent):
@@ -3077,6 +3087,7 @@ def _site_plans(arms: str, **site: str) -> tuple[Any, ...]:
 
 
 _RESEARCH_ON = {"RESEARCH_MODE_ENABLED": "true"}
+_RERANK_ON = {"RERANK_ENABLED": "true"}
 
 
 @pytest.mark.parametrize(("arms", "site", "kinds", "route", "positions"), [
@@ -3095,10 +3106,15 @@ _RESEARCH_ON = {"RESEARCH_MODE_ENABLED": "true"}
      (("offered", 1), ("research_limit", -1)), "chat", False),
     ("ANSWER_SELECT_TIMEOUT_S:5", {}, (("select_timeout", 1),), "answer", False),
     ("ANSWER_SELECT_TIMEOUT_S:60", {"ANSWER_SELECT_TIMEOUT_S": "30"}, (("select_timeout", -1),), "answer", False),
+    ("RERANK_CANDIDATES:200", _RERANK_ON, (("rerank_depth", 1),), "answer", False),
+    ("RERANK_CANDIDATES:20+RERANK_ENABLED:true", {}, (("rerank_depth", -1), ("reranked", 1)), "answer", False),
+    ("RERANK_IDENTIFIERS_ENABLED:true", _RERANK_ON, (("reranked_identifiers", 1),), "answer", False),
+    ("RETRIEVE_MAX_CHUNKS_PER_PAGE:3", {}, (("page_repeats", 1),), "answer", False),
 ], ids=["more candidates", "fewer candidates", "window on", "window wider", "window opposite ways",
         "window on with its sizes", "whole reading", "research keeps selection",
         "research on keeping selection", "candidates on research turns that keep selection",
-        "a selection bound where none was", "a looser selection bound"])
+        "a selection bound where none was", "a looser selection bound", "deeper rerank",
+        "rerank on, shallower", "identifier questions reranked", "more chunks per page"])
 def test_each_new_arm_key_is_shown_by_its_own_kind(
         arms: str, site: dict[str, str], kinds: tuple[tuple[str, int], ...], route: str, positions: bool) -> None:
     """The kind that shows each key, in the arm's direction; a window size beside the window
@@ -3122,10 +3138,17 @@ def test_each_new_arm_key_is_shown_by_its_own_kind(
     ("ANSWER_SELECT_TIMEOUT_S:5", {"ANSWER_SELECT_ENABLED": "false"}),
     ("ANSWER_SELECT_TIMEOUT_S:5", {"ANSWER_SELECT_CANDIDATES": "12"}),   # at or below the hit limit
     ("ANSWER_SELECT_TIMEOUT_S:5+RESEARCH_MAX_ROUNDS:1", _RESEARCH_ON),    # research turns bypass selection
+    ("RERANK_CANDIDATES:200", {}),                                        # rerank stays off
+    ("RERANK_IDENTIFIERS_ENABLED:true", {}),
+    ("RERANK_CANDIDATES:200+RERANK_ENABLED:false", _RERANK_ON),
+    # 38 requests of one search, 37 timeouts counted: the agent's own start-up rule refuses it.
+    ("RERANK_CANDIDATES:300", {**_RERANK_ON, **_RESEARCH_ON, "RERANK_BATCH_SIZE": "8"}),
 ], ids=["selection off", "candidates within the hit limit", "expansion off", "window off",
         "research off", "selection off on research", "research turned off",
         "candidates on research turns", "candidates with research turned on",
-        "bound with selection off", "bound with candidates within the hit limit", "bound on research turns"])
+        "bound with selection off", "bound with candidates within the hit limit", "bound on research turns",
+        "depth with rerank off", "identifiers with rerank off", "depth with rerank turned off",
+        "depth past the research start-up rule"])
 def test_an_arm_whose_setting_cannot_act_at_this_site_is_not_applicable(arms: str, site: dict[str, str]) -> None:
     [plan] = _site_plans(arms, **site)
     assert plan.expected is None and not plan.applicable(())
@@ -3148,8 +3171,14 @@ def _shown(arms: str, site: dict[str, str], base: dict[str, int], cand: dict[str
     ("RESEARCH_MODE_ENABLED:true+RESEARCH_SELECT_ENABLED:true", {},
      {"research": 0, "offered": 40}, {"research": 2, "offered": 40}),
     ("ANSWER_SELECT_TIMEOUT_S:5", {}, {"select_timeouts": 0}, {"select_timeouts": 1}),
+    ("RERANK_CANDIDATES:200", _RERANK_ON, {"rerank_depth": 50}, {"rerank_depth": 200}),
+    ("RERANK_CANDIDATES:200+RERANK_ENABLED:true", {}, {"reranked": 0, "rerank_depth": 0},
+     {"reranked": 16, "rerank_depth": 200}),
+    ("RERANK_IDENTIFIERS_ENABLED:true", _RERANK_ON, {"reranked_identifiers": 0}, {"reranked_identifiers": 1}),
+    ("RETRIEVE_MAX_CHUNKS_PER_PAGE:3", {}, {"page_repeats": 0}, {"page_repeats": 4}),
 ], ids=["candidates", "window", "window hits", "whole", "research selection", "research on with selection",
-        "selection bound"])
+        "selection bound", "rerank depth", "rerank depth with rerank turned on", "identifiers reranked",
+        "chunks per page"])
 def test_a_new_arm_is_shown_when_its_count_moves_and_void_when_it_does_not(
         arms: str, site: dict[str, str], base: dict[str, int], moved: dict[str, int]) -> None:
     assert _shown(arms, site, base, moved) is True
@@ -3161,6 +3190,17 @@ def test_research_on_with_selection_is_not_shown_by_follow_up_searches_alone() -
     research turns searched again, but selection never ran on them."""
     assert _shown("RESEARCH_MODE_ENABLED:true+RESEARCH_SELECT_ENABLED:true", {},
                   {"research": 0, "offered": 40}, {"research": 3, "offered": 0}) is False
+
+
+@pytest.mark.parametrize(("arms", "site", "base", "cand"), [
+    ("RERANK_CANDIDATES:200+RERANK_ENABLED:true", {}, {"reranked": 0, "rerank_depth": 0},
+     {"reranked": 16, "rerank_depth": 50}),
+    ("ANSWER_HIT_LIMIT:32+RERANK_IDENTIFIERS_ENABLED:true", _RERANK_ON, {"packed": 16}, {"packed": 32}),
+], ids=["reranked at the serving depth", "no identifier question reranked"])
+def test_a_rerank_depth_or_identifier_key_is_never_shown_by_the_arms_other_key(
+        arms: str, site: dict[str, str], base: dict[str, int], cand: dict[str, int]) -> None:
+    """The arm's other key acted; the depth, or the identifier key, did not: the arm is void."""
+    assert _shown(arms, site, {"reranked_identifiers": 0, **base}, {"reranked_identifiers": 0, **cand}) is False
 
 
 @pytest.mark.parametrize(("effect", "reason"), [

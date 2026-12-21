@@ -517,6 +517,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "rerank_api_key": None,
     "rerank_endpoint_order": "score_first",
     "rerank_candidates": 50,
+    "rerank_identifiers_enabled": False,
     "rerank_batch_size": 32,
     "rerank_timeout_s": 5.0,
     "rerank_fusion_alpha": 1.0,
