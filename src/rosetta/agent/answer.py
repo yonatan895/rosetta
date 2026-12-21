@@ -2989,6 +2989,13 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
     )
 
 
+# Wider than the codes retrieval filters on: "abend 4038" names a code to the person asking. A
+# machine or emulator name (S390, S370, S3270) has the shape of a code and is none.
+_ABEND_RE = re.compile(
+    r"\b(?:abend(?:\s*=)?\s*(?=[0-9a-f]*\d)[su]?[0-9a-f]{3,4}"
+    r"|(?!s(?:390|370|3270)\b)[su](?=[0-9a-f]{0,3}\d)[0-9a-f]{3,4})\b",
+    re.IGNORECASE,
+)
 def _max_prior_turn_chars(settings: Settings | None) -> int:
     """Prior-turn cut, the Settings default without Settings. Read per call: the reference
     build imports this module with pydantic mocked."""
@@ -2999,11 +3006,10 @@ def _max_prior_turn_chars(settings: Settings | None) -> int:
 
 
 def names_identifier(text: str) -> bool:
-    """True when a turn names a message, member, document or completion-code identifier, as
-    retrieval reads one (parse_query): a machine or emulator name such as S390 is none."""
+    """True when a turn names a message, member, document or abend identifier."""
     from rosetta.retrieve.filters import parse_query
 
-    return parse_query(text).has_identifiers
+    return parse_query(text).has_identifiers or bool(_ABEND_RE.search(text))
 
 
 def build_chat_messages(
