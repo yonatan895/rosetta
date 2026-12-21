@@ -12,7 +12,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal, cast
 
@@ -210,11 +210,16 @@ def build_plan_messages(
     prior_followups: Sequence[str],
     hits: Sequence[SearchHit],
     settings: Settings,
+    newest: Collection[str] = (),
 ) -> list[ChatMessage]:
     """Planning prompt from searched texts (image reads included) and excerpt heads only (no
     history, image bytes or Splunk context); excerpts are delimited as untrusted data, and no
-    text shown can open or close any prompt frame (`prompt_frames.neutralize_frames`)."""
-    shown = _usable_hits(hits)[: settings.research_plan_max_excerpts]
+    text shown can open or close any prompt frame (`prompt_frames.neutralize_frames`).
+    `newest` names the chunks the last follow-up search added: they take the excerpt places
+    first, and what is shown stays in evidence order."""
+    usable = _usable_hits(hits)
+    ranked = sorted(range(len(usable)), key=lambda at: usable[at].chunk_id not in newest)
+    shown = [usable[at] for at in sorted(ranked[: settings.research_plan_max_excerpts])]
     excerpt_blocks = "\n\n".join(
         f"[{index}] {_clip(hit.cite, PLAN_LABEL_CHARS)} | {_clip(hit.heading, PLAN_LABEL_CHARS)}\n"
         f"{_clip(hit.text, settings.research_plan_excerpt_chars)}"
@@ -318,6 +323,13 @@ def packed_room(cap: int, retrieved: int, added: int) -> int:
     return max(0, max(retrieved, cap) - retrieved - added)
 
 
+def followup_share(room: int, another_may_follow: bool) -> int:
+    """How many of the free places one follow-up search may take: all of them when it is the
+    last the bounds allow, else at most half, rounded up, so the search after it has a place.
+    Places still free when the loop ends go to the hits left out (`run_research`)."""
+    return room - room // 2 if another_may_follow else room
+
+
 def _mode_for(rounds: int, searches: int) -> ResearchMode:
     if searches > 1:
         return "searched"
@@ -401,10 +413,34 @@ async def run_research(
     searches = 1
     rounds = 0
     notes = StepNotes(on_step)
+    # Per follow-up search: its query, the new hits it was given a place for, and those left out.
+    found_by: list[tuple[str, list[SearchHit], list[SearchHit]]] = []
+
+    def _fill_free_places() -> dict[str, str]:
+        """Give the places the loop left free to the hits its share kept out, each behind its
+        own search's hits, so the evidence stays in round order. Returns the follow-up query
+        that found each added chunk."""
+        if not found_by:
+            return {}
+        room = _room()
+        filled = hits[:first_round]
+        origin: dict[str, str] = {}
+        for query, kept, left_out in found_by:
+            placed = list(kept)
+            for hit in left_out:
+                if room > 0 and hit.chunk_id not in seen_ids:
+                    seen_ids.add(hit.chunk_id)
+                    placed.append(hit)
+                    room -= 1
+            origin.update({hit.chunk_id: query for hit in placed})
+            filled.extend(placed)
+        hits[:] = filled
+        return origin
 
     def _finish(stop_reason: ResearchStopReason) -> tuple[RetrievalResult, ResearchOutcome]:
         notes.ended()
         turn_record.note_stop(stop_reason)
+        origin = _fill_free_places()
         outcome = ResearchOutcome(
             mode=_mode_for(rounds, searches),
             rounds=rounds,
@@ -413,7 +449,7 @@ async def run_research(
         )
         if parent_span is not None:
             parent_span.set_attributes(outcome.span_attributes())
-        return RetrievalResult(hits, first.kind, timings), outcome
+        return RetrievalResult(hits, first.kind, timings, followup_queries=origin or None), outcome
 
     if any(
         screen_query(text, settings=settings) == "trap"
@@ -460,6 +496,7 @@ async def run_research(
             prior_followups=prior_followups,
             hits=hits,
             settings=settings,
+            newest={hit.chunk_id for hit in found_by[-1][1]} if found_by else (),
         )
         fits = await asyncio.to_thread(
             _planning_prompt_fits_sync, plan_messages, settings, deps.tokenizer, plan_effort
@@ -541,13 +578,22 @@ async def run_research(
             for key, value in followup.timings.items():
                 timings[key] = timings.get(key, 0) + value
 
-            room = _room()
+            share = followup_share(
+                _room(),
+                rounds < settings.research_max_rounds and searches < settings.research_max_searches,
+            )
             new_hits: list[SearchHit] = []
+            left_out: list[SearchHit] = []
             for hit in followup.hits:
-                if hit.chunk_id not in seen_ids and len(new_hits) < room:
+                if hit.chunk_id in seen_ids:
+                    continue
+                if len(new_hits) < share:
                     seen_ids.add(hit.chunk_id)
                     new_hits.append(hit)
+                else:
+                    left_out.append(hit)
             hits.extend(new_hits)
+            found_by.append((followup_query, new_hits, left_out))
             round_span.set_attributes(
                 {
                     "rag.research_hits": len(followup.hits),

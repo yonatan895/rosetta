@@ -37,6 +37,9 @@ class RetrievalResult:
     # Why the selection call fell back (a SelectReason label), kept only while
     # answer_select_timeout_s is set; None otherwise, so a turn without the key keeps its keys.
     select_fallback: str | None = None
+    # The follow-up query that found each chunk research mode added, by chunk id; None when none
+    # did. For neighbour expansion's identifier rule only: never logged, traced or returned.
+    followup_queries: dict[str, str] | None = None
     # Chunks the reading window appended; None when the window did not run.
     window_added: int | None = None
 

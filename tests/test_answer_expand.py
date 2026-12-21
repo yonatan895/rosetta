@@ -331,6 +331,45 @@ async def test_an_identifier_turn_packs_only_neighbours_carrying_a_named_identif
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("window", [False, True], ids=["window-off", "window-on"])
+@pytest.mark.parametrize("followup,neighbours,skipped", [
+    ("IEA501I explanation", ["M#2", "F#4"], 4),
+    ("Which restart options exist?", ["M#2", "F#0", "F#2", "F#3", "F#4"], 1),
+], ids=["its-own-identifier", "naming-none-the-rule-is-off-for-its-hits"])
+async def test_a_research_followups_hits_take_neighbours_by_the_followups_own_identifiers(
+        window, followup, neighbours, skipped):
+    """The question names IEA500I; the follow-up found F#1. The question's hit keeps the
+    question's rule."""
+    corpus = Corpus().add([("M", [(3, 3)] * 3)], scope={
+        label: ids for label, ids in _ENTRIES.items() if label in ("M#0", "M#1", "M#2")})
+    corpus.add([("F", [(3, 3)] * 5)], rev="rev-f", scope=_carrying(**{
+        "F#0": ["IEA500I"], "F#1": ["IEA501I"], "F#4": ["IEA501I"]}))
+    first, second = corpus.hit("M#1"), corpus.hit("F#1")
+
+    class _Searches:
+        async def __call__(self, query, *, product, version, settings, limit=None):
+            return RetrievalResult([second if query == followup else first], "nl", dict(TIMINGS))
+
+    class _Planner(_AnswerLLM):
+        def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            self.calls.append(messages)
+            reply = f'{{"query": "{followup}"}}' if len(self.calls) == 1 else '{"done": true}'
+            return ChatResult(content=reply, finish_reason="stop", usage=TokenUsage())
+
+    deps = AnswerCoreDeps(
+        settings=_settings(research_mode_enabled=True, request_deadline_s=270.0,
+                           answer_window_enabled=window),
+        llm=ModelAdapter(_Planner()), retrieve=_Searches(),
+        neighbours=StoredChunksFake(corpus.payloads))
+    root = _root()
+    found = await retrieve_for_answer(
+        SearchPlan("literal", IDENTIFIER_Q), AnswerCoreInput(query=IDENTIFIER_Q, research_mode=True),
+        deps, root)
+    assert _texts(found.hits) == ["M#1", "F#1", *neighbours]
+    assert _expand_attributes(root)["rag.expand_identifier_skipped"] == skipped
+
+
+@pytest.mark.anyio
 async def test_a_skipped_neighbour_takes_no_budget_slot_but_counts_toward_the_per_hit_cap():
     corpus = Corpus().add([("M", [(3, 3)] * 5)], scope=_ENTRIES)
     _, found, attributes, _ = await _expand(

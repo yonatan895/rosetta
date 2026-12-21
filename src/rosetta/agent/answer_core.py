@@ -367,7 +367,7 @@ async def retrieve_for_answer(
             hits, expanded = await answer_expand.expand_hits(
                 deps.neighbours, deps.settings, found.hits,
                 product=source.product, version=source.version,
-                query=plan.query, anchor=plan.anchor,
+                query=plan.query, anchor=plan.anchor, followup_queries=found.followup_queries,
             )
         if parent_span is not None:
             parent_span.set_attributes(expanded.span_attributes())

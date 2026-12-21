@@ -288,6 +288,14 @@ def test_build_plan_messages_reads_only_searched_texts_and_excerpt_heads():
     assert "Fourth Heading" not in user_text
     assert "C" * 50 not in user_text
 
+    # The last search's new excerpts take the places first; what is shown stays in evidence order.
+    newest = answer_research.build_plan_messages(
+        query="Why did DFHSM fail?", anchor=None, prior_followups=["ARC0100I diagnostic"],
+        hits=hits, settings=settings, newest={"c4"},
+    )[1].content
+    assert "Third Heading" not in newest
+    assert 0 < newest.index("First Heading") < newest.index("Fourth Heading")
+
 
 @pytest.mark.anyio
 async def test_off_or_unrequested_is_byte_identical_with_no_planning_calls(trace_capture):
@@ -895,12 +903,13 @@ async def test_failed_followup_search_raises_retrieval_error_and_cancellation_pr
 
 @pytest.mark.anyio
 async def test_first_round_hits_never_dropped_and_packed_cap_enforced():
-    # First-round hits over the packed cap are all kept.
+    # First-round hits over the packed cap are all kept (a first round can exceed the hit limit:
+    # the agent refuses to start only when the limit itself reaches the cap).
     first_hits = [_hit(f"f{i}", f"First {i}") for i in range(4)]
     llm = FakeLLM([f"Answered. [1]\n\nCitations:\n- {first_hits[0].cite}"])
     ret = FakeRetriever([RetrievalResult(first_hits, "nl", {})])
     deps = AnswerCoreDeps(
-        settings=_research_settings(answer_hit_limit=4, research_max_packed_excerpts=3),
+        settings=_research_settings(answer_hit_limit=2, research_max_packed_excerpts=3),
         llm=llm, retrieve=ret, tokenizer=FallbackTokenizer(),
     )
     out = await execute_answer_core(
@@ -925,6 +934,31 @@ async def test_first_round_hits_never_dropped_and_packed_cap_enforced():
     )
     assert [h.chunk_id for h in out2.hits] == ["f0", "f1", "n0"]
     assert len(llm2.calls) == 2  # packed cap reached -> no round 2 planning call
+
+
+@pytest.mark.anyio
+async def test_a_first_followup_leaves_the_second_places_and_is_what_the_planner_reads_next():
+    """Four free places, two rounds: the first search takes two, the second still finds room,
+    and the place it leaves goes back to the first search's third hit, in round order."""
+    first = [_hit(f"f{i}", f"First {i}.", page_label=f"1{i}") for i in range(4)]
+    wide = [_hit(f"n{i}", f"Wide {i}.", page_label=f"2{i}") for i in range(5)]
+    late = _hit("m0", "Late 0.", page_label="30")
+    llm = FakeLLM(['{"query": "wide search"}', '{"query": "late search"}',
+                   f"Answered. [1]\n\nCitations:\n- {first[0].cite}"])
+    ret = FakeRetriever([RetrievalResult(first, "nl", {}), RetrievalResult(wide, "nl", {}),
+                         RetrievalResult([wide[0], late], "nl", {})])
+    deps = AnswerCoreDeps(
+        settings=_research_settings(research_max_packed_excerpts=8, research_plan_max_excerpts=3),
+        llm=llm, retrieve=ret, tokenizer=FallbackTokenizer(),
+    )
+    out = await execute_answer_core(
+        AnswerCoreInput(query="Question", messages=[ChatMessage(role="user", content="Question")], is_chat=True, research_mode=True),
+        deps,
+    )
+    shown = [[n for n in ("First 0", "First 1", "First 2", "Wide 0", "Wide 1", "Wide 2")
+              if n in call["messages"][-1].content] for call in llm.calls[:2]]
+    assert shown == [["First 0", "First 1", "First 2"], ["First 0", "Wide 0", "Wide 1"]]
+    assert [h.chunk_id for h in out.hits] == ["f0", "f1", "f2", "f3", "n0", "n1", "n2", "m0"]
 
 
 @settings(max_examples=500, derandomize=True, database=None, deadline=None)
@@ -1034,7 +1068,8 @@ async def test_research_turn_keeps_candidate_selection_with_research_select_enab
     hits append after it and the packed cap still holds."""
     tracer, exporter = trace_capture
     settings = _research_settings(answer_select_enabled=True, answer_select_candidates=8,
-                                  answer_hit_limit=4, research_select_enabled=True)
+                                  answer_hit_limit=4, research_select_enabled=True,
+                                  research_max_packed_excerpts=5)
     llm = FakeLLM([_replies] * 3)
     ret = _PoolRetriever(4)
     deps = AnswerCoreDeps(settings=settings, llm=llm, retrieve=ret, tokenizer=FallbackTokenizer())
@@ -1048,8 +1083,8 @@ async def test_research_turn_keeps_candidate_selection_with_research_select_enab
     planned = llm.calls[1]["messages"][1].content
     shown = [planned.index(f"Text {cid}.") for cid in ("c5", "c2", "c1", "c3")]
     assert shown == sorted(shown) and "Text c4." not in planned
-    # First round [c5, c2, c1, c3] untouched; the cap (6) leaves room for two follow-up hits.
-    assert [h.chunk_id for h in found.hits] == ["c5", "c2", "c1", "c3", "f1", "f2"]
+    # First round [c5, c2, c1, c3] untouched; the cap (5) leaves room for one follow-up hit.
+    assert [h.chunk_id for h in found.hits] == ["c5", "c2", "c1", "c3", "f1"]
     root_span = next(s for s in exporter.get_finished_spans() if s.name == "v1.chat")
     assert root_span.attributes["rag.select_mode"] == "selected"
     assert "rag.select_reason" not in root_span.attributes
