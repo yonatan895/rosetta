@@ -3825,7 +3825,7 @@ def test_pasted_identifiers_are_distinct_ascii_in_paste_order_and_skip_dump_line
     lines = [
         "Why did the nightly job end this way?",
         "ZQX104E ALLOCATION FAILED FOR ZSTEP1, RC=12",
-        "ZQXPRM07 READ; ZQX377I MEMBER WAS READ; SYSTEM COMPLETION CODE 0C4",
+        "ZQXPRM07 READ; ZQX377I MEMBER WAS READ; SYSTEM COMPLETION CODE 0C4 REASON CODE X'008'",
         "00001000  FFFF001A EEEE002B 0000ABCD 12345678",
         "ZQX104E ALLOCATION FAILED FOR ZSTEP1, RC=12",
         # Arabic-Indic digits and a ligature that upper-casing folds: never an identifier.

@@ -9,6 +9,8 @@ import random
 import re
 import time
 
+import pytest
+
 from rosetta.regexes import find_members, find_message_ids, find_system_codes
 from rosetta.retrieve.filters import parse_query, query_kind
 from tests.fakes import iter_golden_queries
@@ -131,6 +133,17 @@ def test_all_letter_codes_need_uppercase_and_adjacency() -> None:
         "reason code AFB",
     ):
         assert find_system_codes(query) == [], query
+
+
+@pytest.mark.parametrize(("query", "codes"), [
+    ("reason code X'008' from RACROUTE", []),
+    ("reason code 008 abend S0C4", ["0C4"]),            # the phrase after it would license a bare code
+    ("abend 878 with reason codes X'010', X'014' and X'018'", ["878"]),
+    ("system completion code X'0C4', reason code 010", ["0C4"]),
+], ids=["hex literal", "before an abend", "a list", "the completion code beside it"])
+def test_a_question_never_reads_a_reason_code_as_a_completion_code(query, codes) -> None:
+    """Query side only: the shared pattern, which ingest reads too, is unchanged."""
+    assert parse_query(query).system_codes == codes
 
 
 # How codes were read before the look back at a code became linear: the context before a code was

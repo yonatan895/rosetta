@@ -32,6 +32,24 @@ from rosetta.regexes import (
 MEMBER_QUERY_RE = re.compile(WORD_START + r"([A-Za-z]{3,8}(?:[xX]{2}|\d{2}))" + WORD_END)
 
 
+# A reason code is its own family (Appendix A of docs/retrieval.md), but the shared pattern reads
+# any X'hhh' as a completion code, and a bare one that an abend phrase follows. The question side
+# leaves out the code named right after "reason code" (after "reason codes", also the X'hhh' list
+# that follows). Here and not in regexes.py: ingest extraction and extraction_rules_version stay.
+_REASON_CODE_RE = re.compile(
+    WORD_START
+    + r"reason\s+code(?P<many>s)?\s*(?:(?:is|was|of|value|hex)\s+|[:=]\s*)?"
+    + r"(?:X'[0-9A-F]{3}'|[0-9A-F]{3}(?!'))" + WORD_END
+    + r"(?(many)(?:\s*(?:[,/]\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)X'[0-9A-F]{3}')*)",
+    re.IGNORECASE,
+)
+
+
+def find_query_system_codes(text: str) -> list[str]:
+    """Completion codes a question or a pasted message names, its reason codes left out."""
+    return find_system_codes(_REASON_CODE_RE.sub(" ", text))
+
+
 class QueryIdentifiers(BaseModel):
     doc_ids: list[str] = Field(default_factory=list)
     message_ids: list[str] = Field(default_factory=list)
@@ -133,7 +151,7 @@ def parse_query(query: str) -> QueryIdentifiers:
         doc_ids=sorted(_find_doc_filter_ids(query) | _find_doc_filter_ids(upper)),
         message_ids=sorted(set(find_message_ids(query)) | set(find_message_ids(upper))),
         members=find_members_folded(query),
-        system_codes=find_system_codes(query),
+        system_codes=find_query_system_codes(query),
     )
 
 

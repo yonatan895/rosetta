@@ -1088,7 +1088,12 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   between them — mere presence of a phrase is not enough, and neither is three
   words of slack. `reason code` is deliberately **not** a phrase here: reason
   codes are a different family, and admitting it routed DYNALLOC's into the
-  system-codes filter. Model numbers sharing the S+3-hex shape (`S370`, `S390`)
+  system-codes filter. On the question side (`filters.find_query_system_codes`, used by
+  `parse_query` and by the derived query of a long message) the code written right after
+  `reason code` is left out before the pattern reads, however it is written:
+  `reason code X'008'` and `reason code 008 abend S0C4` name no completion code `008`; after
+  `reason codes` the `X'hhh'` list that follows is left out too. The shared pattern is
+  unchanged, so ingest and `rules_version` are too. Model numbers sharing the S+3-hex shape (`S370`, `S390`)
   are excluded by name; form numbers by a lookahead for the `-dddd` tail, since
   admitting letter-prefixed codes (`SB37`) otherwise lets `SC23-6862` through.
   Ingest records the canonical form per entry of a code section (`docs/ingest.md`) in `system_codes`; a bare entry
