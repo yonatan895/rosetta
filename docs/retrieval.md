@@ -251,7 +251,7 @@ overall MRR 0.700→0.712, r@5 unchanged, identifier classes unchanged,
 0.387→0.544; CMP-09 MRR 0.333→0.5). Diagnostic dual-path measured negative
 (class MRR 0.655→0.643, overall r@5 0.873→0.857) and was retired.
 
-- Comparative (`versus`/`vs`/`difference(s) between` + paired `and`/
+- Comparative (`versus`/`vs`/`vs.`/`difference(s) between` + paired `and`/
   `between`-`and`/narrow `X and/or Y`): blocked only by exact anchors
   (doc numbers / message ids) — the exact-code path stays exact. A lone
   member mention (IEASYSxx) is shared filter context, not the anchor:
