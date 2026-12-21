@@ -1654,6 +1654,10 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
 # name, and tests check each against the agent's Settings and drive this rule and the agent's
 # Settings, built from the rendered pod, with one table.
 RESEARCH_SEARCH_TIMEOUTS_S: dict[str, float] = {"embed_timeout_s": 60.0, "qdrant_timeout_s": 30.0}
+# The agent's default hit limit, for the second half of the rule: the first search counts toward the
+# packed cap and is never dropped, so a hit limit at or above the cap would end the mode before its
+# first planning call.
+ANSWER_HIT_LIMIT_DEFAULT = 16
 _RERANK_TIMEOUT_DEFAULT_S = float(tunables.BY_NAME["RERANK_TIMEOUT_S"].default)
 _RERANK_CANDIDATES_DEFAULT = int(tunables.BY_NAME["RERANK_CANDIDATES"].default)
 _RERANK_BATCH_SIZE_DEFAULT = int(tunables.BY_NAME["RERANK_BATCH_SIZE"].default)
@@ -1714,6 +1718,16 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
             f"start unless its research stage budget ({stage:g} s) plus the timeouts of one search ({overrun:g} s) "
             "is strictly below the request deadline (ADR-0013 D4), and REQUEST_DEADLINE_S stays below "
             f"{route_timeout(values)}. Set REQUEST_DEADLINE_S, or set {RESEARCH_MODE_KEY}=false")
+    hit_limit = _bounded_integers(
+        values, {"ANSWER_HIT_LIMIT": REASONING_INTEGER_FIELDS["ANSWER_HIT_LIMIT"]}
+    ).get("answerHitLimit", ANSWER_HIT_LIMIT_DEFAULT)
+    cap = held["research_max_packed_excerpts"]
+    if int(str(hit_limit)) >= int(cap):
+        raise ValueError(
+            f"{RESEARCH_MODE_KEY}=true needs RESEARCH_MAX_PACKED_EXCERPTS above ANSWER_HIT_LIMIT: the agent refuses "
+            f"to start with a packed cap ({cap}) at or below the hit limit ({hit_limit}), because a full first "
+            "search would leave no follow-up search a place (ADR-0013 D4). Raise RESEARCH_MAX_PACKED_EXCERPTS, "
+            f"lower ANSWER_HIT_LIMIT, or set {RESEARCH_MODE_KEY}=false")
 
 
 def validate_operator_booleans(values: Mapping[str, str]) -> None:

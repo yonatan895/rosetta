@@ -755,6 +755,13 @@ class Settings(BaseSettings):
                 "RESEARCH_STAGE_BUDGET_S plus one search overrun must be strictly below "
                 "REQUEST_DEADLINE_S"
             )
+        if self.answer_hit_limit >= self.research_max_packed_excerpts:
+            # The first search is never dropped and counts toward the cap, so a full one would end
+            # the loop before its first planning call. Restated by scripts/airgap/model_config.py
+            # (require_research_mode_starts).
+            raise ValueError(
+                "RESEARCH_MODE_ENABLED requires ANSWER_HIT_LIMIT below RESEARCH_MAX_PACKED_EXCERPTS"
+            )
         return self
 
     @field_validator("tool_research_deadline_s", mode="wrap")

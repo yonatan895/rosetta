@@ -1258,7 +1258,7 @@ SERVING_SWITCHES = {
     "tool_research": {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search",
                       "TOOL_RESEARCH_MAX_STEPS": "4"},
 }
-SERVING_BASE = {"ANSWER_HIT_LIMIT": "24", "REQUEST_DEADLINE_S": "270", "RESEARCH_MODE_ENABLED": "true",
+SERVING_BASE = {"ANSWER_HIT_LIMIT": "20", "REQUEST_DEADLINE_S": "270", "RESEARCH_MODE_ENABLED": "true",
                 "SITE_EVAL_ROWS": "200", "PATH": os.environ.get("PATH", "")}
 
 
@@ -1289,7 +1289,7 @@ def test_every_serving_switch_on_leaves_no_trace_in_the_agent_process(
     assert not [k for k in env if k.startswith(sn.CHILD_FAMILIES) and k not in sn.CHILD_SWITCHES]
     expected = sn.expected_settings(pod)
     assert expected == sn.expected_settings(dict(SERVING_BASE))
-    assert "ANSWER_HIT_LIMIT=24" in expected and "RESEARCH_MODE_ENABLED=true" in expected
+    assert "ANSWER_HIT_LIMIT=20" in expected and "RESEARCH_MODE_ENABLED=true" in expected
     assert not [s for s in expected if s.startswith(sn.CHILD_FAMILIES)]
 
 

@@ -3109,7 +3109,8 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   The agent refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget plus
   one search's per-leg timeouts stays below it; the chart's 270 s passes with the defaults.
   Validate, and deploy before any change, refuse a selection outside that bound with a fixed
-  message that shows the seconds in effect, so the rollout is never started with it. The
+  message that shows the seconds in effect, so the rollout is never started with it. They refuse
+  an `ANSWER_HIT_LIMIT` at or above [the packed cap](#research-packed-cap) the same way. The
   stage budget is the [site tunable](#site-tunables) `RESEARCH_STAGE_BUDGET_S` as the agent
   pod will hold it (30 s unset). One search's timeouts are the agent's own 60 s embed and
   30 s Qdrant timeouts, and with `RERANK_ENABLED` on the site tunable `RERANK_TIMEOUT_S`
@@ -3188,11 +3189,12 @@ deploy are unchanged.
 - **What the number does.** The first search's excerpts are never dropped or reordered, so a
   turn holds at most the larger of the cap and the first search's own count. A value at or
   below that count adds nothing. With `ANSWER_HIT_LIMIT` (16 by default) at or above the cap,
-  a first search that returns its full count leaves a follow-up search, and a listed
-  `manuals_search`, nothing to add: research mode then makes no planning call and the turn
-  answers from the first search alone. Keep
-  the cap above `ANSWER_HIT_LIMIT` for the follow-up searches to matter (24 beside 16 leaves
-  them 8). Neighbour-expansion excerpts are not counted, and the prompt budget still trims
+  a first search that returns its full count would leave a follow-up search nothing to add, so
+  with research mode on validate, deploy and the agent's start-up refuse the pair:
+  `RESEARCH_MODE_ENABLED=true needs RESEARCH_MAX_PACKED_EXCERPTS above ANSWER_HIT_LIMIT`
+  and the two numbers in effect (24 beside 16 leaves the follow-up searches 8). A nightly
+  evaluation arm that would make the pair closes `arm_not_applicable`. With research mode off
+  nothing is refused: a listed `manuals_search` then has no place after a full first search. Neighbour-expansion excerpts are not counted, and the prompt budget still trims
   from the tail.
 - **Trying a value at a site.** With research mode on, set for example
   `RESEARCH_MAX_PACKED_EXCERPTS=32` in `airgap.env`, run `airgap:validate` (the summary names
@@ -5410,8 +5412,9 @@ else follows from the entry.
   and a value with a blank or a line end are refused. The scripts are stricter than the
   application's own parser and never looser: every value they accept is the value the pod
   starts with, and every value the application would refuse for that key alone they refuse
-  first. Two start-up rules of the application compare a tunable with other keys: research
+  first. Three start-up rules of the application compare a tunable with other keys: research
   mode's stage budget and rerank timeout against the request deadline ([research mode](#owui-research-mode)),
+  its packed cap against `ANSWER_HIT_LIMIT` ([packed cap](#research-packed-cap)),
   and tool research's stage budget and answer reserve against its deadline
   ([tool research](#owui-tool-research)). Validate and the mapper refuse those combinations
   too, before any change. One switch needs another (`needs` in its entry):

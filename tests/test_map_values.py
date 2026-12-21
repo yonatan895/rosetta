@@ -5107,6 +5107,36 @@ def test_a_research_mode_selection_is_refused_exactly_when_the_agent_would_not_s
         assert r.stderr == f"FAIL: {_research_start_up(*sums)}\n"
 
 
+@pytest.mark.parametrize("keys,hit_limit,cap,starts", [
+    ({"ANSWER_HIT_LIMIT": "23"}, 23, 24, True),
+    ({"ANSWER_HIT_LIMIT": "24"}, 24, 24, False),
+    ({"RESEARCH_MAX_PACKED_EXCERPTS": "17"}, 16, 17, True),
+    ({"RESEARCH_MAX_PACKED_EXCERPTS": "16"}, 16, 16, False),
+])
+def test_a_hit_limit_that_leaves_research_mode_no_follow_up_place_is_refused_as_the_agent_refuses_it(
+        monkeypatch, keys, hit_limit, cap, starts):
+    from pydantic import ValidationError
+    from scripts.airgap import model_config
+
+    values = {"RESEARCH_MODE_ENABLED": "true", **keys}
+    if starts:
+        model_config.require_research_mode_starts(values)
+        _agent_settings(monkeypatch, values, REQUEST_DEADLINE_S="270")
+        return
+    with pytest.raises(ValueError) as refused:
+        model_config.require_research_mode_starts(values)
+    assert str(refused.value) == (
+        "RESEARCH_MODE_ENABLED=true needs RESEARCH_MAX_PACKED_EXCERPTS above ANSWER_HIT_LIMIT: the agent refuses to "
+        f"start with a packed cap ({cap}) at or below the hit limit ({hit_limit}), because a full first search would "
+        "leave no follow-up search a place (ADR-0013 D4). Raise RESEARCH_MAX_PACKED_EXCERPTS, lower "
+        "ANSWER_HIT_LIMIT, or set RESEARCH_MODE_ENABLED=false")
+    with pytest.raises(ValidationError, match="ANSWER_HIT_LIMIT below RESEARCH_MAX_PACKED_EXCERPTS"):
+        _agent_settings(monkeypatch, values, REQUEST_DEADLINE_S="270")
+    # With the mode off the pair is only the packed cap's own business.
+    model_config.require_research_mode_starts({**values, "RESEARCH_MODE_ENABLED": "false"})
+    _agent_settings(monkeypatch, {**values, "RESEARCH_MODE_ENABLED": "false"})
+
+
 @pytest.mark.parametrize("mode", [None, "", "false", "0", "no"])
 def test_research_mode_off_checks_no_start_up_bound(monkeypatch, mapper_env, mode):
     """With the mode off the agent starts whatever the stage budget and the deadline are, so
