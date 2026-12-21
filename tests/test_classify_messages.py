@@ -99,24 +99,24 @@ def test_strip_page_drops_copyright_notices_at_page_edges():
 
 
 def test_strip_page_keeps_roman_letter_words():
-    chrome: set[str] = set()
-    page = "XML samples\nxml\ncivil\ndim\nmid\nlid\nxiv\nXII\n12\n12-34"
-    out = strip_page(page, chrome)
-    for kept in ("XML samples", "xml", "civil", "dim", "mid", "lid"):
-        assert kept in out, kept
-    for dropped in ("xiv", "XII", "12", "12-34"):
-        assert dropped not in out, dropped
+    page = "XML samples\nxml\ncivil\ndim\nmid\nlid"
+    assert strip_page(page, set()) == page
+    for folio in ("xiv", "XII", "12", "12-34", "1234", "iv.", "xii.", "XIV-"):
+        assert strip_page(f"{page}\n{folio}", set()) == page, folio
 
 
 def test_strip_page_drops_bare_page_numbers_at_page_edges():
     """A page has one folio, so a header-edge number beside a footer folio is content."""
-    page = "body\n1234\niv.\nxii.\nXIV-"
-    assert strip_page(page, set()) == "body"
     interior = "intro\n7\ntext a\ntext b\ntext c\ntext d\ntext e"
     assert strip_page(interior + "\nxii.", set()) == interior
     body = "body a\nbody b\nbody c\nbody d"
     assert strip_page(f"7\n{body}", set()) == body
     assert strip_page(f"7\n{body}\n8", set()) == f"7\n{body}"
+    # Only the number nearest the page's edge is its folio: the others are a table's values.
+    table = f"{body}\n4\nQueue is full\n8\nD\nNot authorized"
+    assert strip_page(f"{table}\n123", set()) == table
+    assert strip_page(f"{table}\n123\nWidget Messages", {"widget messages"}) == table
+    assert strip_page(f"7\n0\n{body}", set()) == f"0\n{body}"
 
 
 def test_strip_page_drops_entry_range_headers_above_a_footer_folio():
