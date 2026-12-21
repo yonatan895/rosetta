@@ -269,6 +269,24 @@ def test_status_marks_a_job_started_by_hand_and_withholds_a_termination_message_
     _assert_read_only(tree)
 
 
+def test_status_withholds_every_value_that_ends_in_a_newline(tree):
+    """Such a value would break its report line in two, so each check takes the whole string."""
+    cronjob, claim = _cronjob(), _claim()
+    cronjob["spec"].update(schedule="30 1 * * *\n", timeZone="Etc/UTC\n")
+    cronjob["status"]["lastScheduleTime"] += "\n"
+    claim["status"] = {"phase": "Bound\n", "capacity": {"storage": "1Gi\n"}}
+    _state(tree, cronjob=[cronjob], pvc=[claim],
+           pods=[_pod(f"{NIGHT}-p\n", f"{NIGHT}\n", "2026-12-09T01:30:05Z", "Running")],
+           events=[_event("Job", f"{NIGHT}\n", "FailedCreate", 1, "2026-12-09T01:31:00Z")], logs={})
+    result = _run(tree, "status")
+    assert result.returncode == 0, result.stderr
+    assert ("schedule: - (the cluster's CronJob clock); suspended: false; last scheduled: -; "
+            "last successful: 2026-12-09T03:02:11Z\n") in result.stdout
+    assert f"claim: {APP}; phase: -; capacity: -; access: ReadWriteOnce\n" in result.stdout
+    assert "pod: -; job: -; phase: Running; running\n" in result.stdout
+    assert "(Warning events of the CronJob and its Jobs)\nnone\n" in result.stdout
+
+
 @pytest.mark.parametrize("unreadable", ["cronjob", "pods", "events"])
 def test_status_refuses_with_a_fixed_message_when_a_read_fails(tree, unreadable):
     _state(tree, cronjob=[_cronjob()], fail=[unreadable])
