@@ -2054,7 +2054,9 @@ thread pool.
     sealed, held or switched before that. A run that sees no green in time stops with
     `the new generation's indexes were not built in time; nothing was deleted and the alias
     did not move: run the ingest again`, the optimizers on and the value still recorded; the
-    rerun sends the same request again, waits again and embeds nothing again.
+    rerun sends the same request again, waits again and embeds nothing again. The wait
+    runs inside the ingest Job and counts against the Job's own deadline; `INGEST_TIMEOUT`
+    only bounds how long the launcher watches the Job.
   - **Reruns.** A run killed while the optimizers are off leaves the staging off and the
     value recorded. Any rerun of that build restores it at `index_build`, forced or not and
     whatever the key says by then; with the key off the rerun sends no off request. A
@@ -2080,28 +2082,44 @@ thread pool.
   - The published points, payloads, vectors, payload indexes, collection configuration,
     seal and receipt are the same with the key on or off; the rules version does not move.
   - <a id="deferred-optimizers-measured"></a>**Measured** in a lab on the pinned Qdrant
-    (1.19.2), 4096 dimensions, INT8 quantization, one peer under a 3000 MiB memory limit
-    with no swap, generated documents and generated vectors; the figures are the peer's
-    anonymous memory (its cgroup's `anon`), which is what a memory limit kills on:
+    (1.19.2), 4096 dimensions, INT8 quantization, generated documents and generated
+    vectors, one peer under a 3000 MiB memory limit with no swap unless said otherwise. The
+    figures are the peer's anonymous memory (its cgroup's `anon`), which is what a memory
+    limit kills on:
     - an ordinary publish over a 102,000-point serving generation in one shard: with the
       key off the peer was killed during the copy at 2.81 GiB; with the key on the run
-      published, peak 1.67 GiB during the copy and 1.43 GiB in `index_build` (45 s), with
-      0.57 GiB held before the run and 1.08 GiB after it (two generations);
-    - a copy of 60,000 points: peak 2.39 and 2.19 GiB with the optimizers running (two
-      runs), 1.54 and 1.51 GiB with them off, the restore back to green in 37 s;
+      published in both of two runs, peak 1.67 and 1.75 GiB during the copy and 1.43 and
+      1.44 GiB in `index_build` (45 s and 40 s), with 0.57 GiB held before the run and
+      1.08 GiB after it (two generations);
+    - the same over 51,000 points: peak 1.91 GiB with the key off, 1.27 GiB with it on
+      (`index_build` 25 s);
     - a full build of 51,000 points: peak 1.27 GiB with the key off, 0.80 GiB with it on
       (`index_build` 35 s), and the same 0.4 GiB afterwards;
-    - 540,000 points in six shards on one peer (6000 MiB limit), optimizers off for every
-      write: 1.52 GiB at the end of the writes, peak 2.95 GiB while the indexes were built,
-      2.60 GiB built; green 153 s after the restore, the shards built side by side;
+    - two peers holding one shard each as replicas, 1500 MiB each, 51,000 points: a full
+      build peaked at 1.14 and 0.88 GiB with the key off, 0.80 and 0.63 GiB with it on; an
+      ordinary publish with the key off lost one peer to its limit during the copy, and
+      with the key on published at the same limits, peaks 1.30 and 0.98 GiB, `index_build`
+      55 s, each peer reporting `yellow` until its own indexes were built and equal
+      content on both afterwards;
+    - optimizers off for every write, then the restore: 200,000 points in one shard held
+      0.92 GiB at the end of the writes, peaked at 1.37 GiB while the indexes were built
+      and held 0.99 GiB built, green 78 s after the restore; 540,000 points in six shards
+      on one peer (6000 MiB limit) held 1.52 GiB, peaked at 2.95 GiB and held 2.60 GiB
+      built, green after 153 s, the shards built side by side;
+    - searches against the serving generation while the 102,000-point publish ran (one
+      dense query every 0.2 s): none failed; the median was 7 ms
+      before the run and during the copy and 9 ms during `index_build`, the 95th
+      percentile 12 ms before and 28 ms during `index_build`;
     - with the optimizers back on the collection reported `yellow` from the first read
-      until every index was built, never `green` with work owed;
-    - the two 51,000-point builds ended equal: every point's id, payload, dense and sparse
-      vector bytes, the collection configuration and payload indexes, and the exact search
-      results of 200 fixed queries.
+      until every index was built, never `green` with indexing owed;
+    - a build and an ordinary publish ended equal with the key on and off (51,000 and
+      51,500 points): every point's id, payload, dense and sparse vector bytes, the
+      collection configuration and payload indexes, and the exact search results of 200
+      fixed queries.
 
-    Not measured: real embeddings, a production-size generation, more than two peers, and
-    the time `index_build` takes on a site's storage and CPU.
+    Not measured: real embeddings, a production-size generation, more than two peers, a
+    one-replica collection read through a peer that does not hold it, and the time
+    `index_build` takes on a site's storage and CPU.
 - **Durable build identity:** new publication sidecars use version 2 and record a
   full canonical UUID plus the observed predecessor under the target lock before
   collection writes. The UUID is independent of representation and chunk UUID5

@@ -1262,7 +1262,7 @@ cannot schedule on one node — proven).
     growth, not the two generations, is what a memory limit met first in a lab (a publish
     over 102,000 points in one shard was killed at 2.81 GiB under a 3000 MiB limit). With
     [`INGEST_DEFER_OPTIMIZERS`](#deferred-optimizers) on (the default) the same publish
-    peaked at 1.67 GiB, and the peak of the index build that follows the writes stayed
+    peaked at 1.67 and 1.75 GiB in two runs, and the peak of the index build that follows the writes stayed
     within about 0.4 GiB of the built generation's own resident size (2.95 GiB against
     2.60 GiB at 540,000 points in six shards on one peer). Size a peer's memory limit for
     both generations by the formulas above plus that margin; the lab figures and what was
