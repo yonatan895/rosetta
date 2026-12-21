@@ -148,16 +148,16 @@ def load(name):
 
 def name_of(obj):
     value = obj.get("metadata", {}).get("name")
-    return value if isinstance(value, str) and NAME.match(value) else "-"
+    return value if isinstance(value, str) and NAME.fullmatch(value) else "-"
 
 
 def word(value):
     """A closed word from the cluster (a phase, a reason, a condition type), else '-'."""
-    return value if isinstance(value, str) and WORD.match(value) else "-"
+    return value if isinstance(value, str) and WORD.fullmatch(value) else "-"
 
 
 def stamp(value):
-    return value if isinstance(value, str) and STAMP.match(value) else "-"
+    return value if isinstance(value, str) and STAMP.fullmatch(value) else "-"
 
 
 def number(value):
@@ -178,9 +178,9 @@ if mode == "newest":
 cronjob = load("cronjob.json")
 spec, status = cronjob.get("spec", {}), cronjob.get("status", {})
 schedule = spec.get("schedule")
-schedule = schedule if isinstance(schedule, str) and re.match(r"^[0-9*/, -]+$", schedule) else "-"
+schedule = schedule if isinstance(schedule, str) and re.fullmatch(r"^[0-9*/, -]+$", schedule) else "-"
 zone = spec.get("timeZone")
-zone = zone if isinstance(zone, str) and re.match(r"^[A-Za-z0-9_+/-]+$", zone) else "the cluster's CronJob clock"
+zone = zone if isinstance(zone, str) and re.fullmatch(r"^[A-Za-z0-9_+/-]+$", zone) else "the cluster's CronJob clock"
 print(f"site evaluation: on (cronjob/{APP})")
 print("== schedule")
 print(f"schedule: {schedule} ({zone}); suspended: {'true' if spec.get('suspend') is True else 'false'}; "
@@ -192,7 +192,7 @@ pvc = load("pvc.json")
 if pvc:
     modes = ",".join(word(m) for m in pvc.get("spec", {}).get("accessModes", []) or []) or "-"
     capacity = pvc.get("status", {}).get("capacity", {}).get("storage")
-    capacity = capacity if isinstance(capacity, str) and re.match(r"^[0-9.]+[A-Za-z]*$", capacity) else "-"
+    capacity = capacity if isinstance(capacity, str) and re.fullmatch(r"^[0-9.]+[A-Za-z]*$", capacity) else "-"
     print(f"claim: {name_of(pvc)}; phase: {word(pvc.get('status', {}).get('phase'))}; "
           f"capacity: {capacity}; access: {modes}")
 else:
@@ -204,7 +204,7 @@ if not jobs:
     print("none")
 for job in jobs:
     name = name_of(job)
-    match = SCHEDULED.match(name)
+    match = SCHEDULED.fullmatch(name)
     if match:
         try:
             minute = datetime.fromtimestamp(int(match.group(1)) * 60, tz=timezone.utc)
@@ -230,7 +230,7 @@ if not pods:
 for pod in pods:
     st = pod.get("status", {})
     job = pod.get("metadata", {}).get("labels", {}).get("job-name")
-    job = job if isinstance(job, str) and NAME.match(job) else "-"
+    job = job if isinstance(job, str) and NAME.fullmatch(job) else "-"
     line = f"pod: {name_of(pod)}; job: {job}; phase: {word(st.get('phase'))}"
     if st.get("reason"):
         line += f"; pod reason: {word(st.get('reason'))}"
@@ -265,7 +265,7 @@ events.sort(key=lambda e: stamp(e.get("lastTimestamp") or e.get("eventTime")))
 for event in events:
     involved = event.get("involvedObject", {})
     kind, name = involved.get("kind"), involved.get("name")
-    if kind not in ("Job", "CronJob") or not isinstance(name, str) or not NAME.match(name):
+    if kind not in ("Job", "CronJob") or not isinstance(name, str) or not NAME.fullmatch(name):
         continue
     if name != APP and not name.startswith(APP + "-"):
         continue

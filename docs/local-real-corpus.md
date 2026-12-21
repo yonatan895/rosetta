@@ -209,15 +209,11 @@ that process after repairing the route; inspect `budget_verified` on real
 requests. Do not overlap probes with single-sequence interactive reasoning.
 
 For pronoun-only follow-ups such as "What is the purpose of that parameter?",
-explicitly set `CHAT_CONDENSE_ENABLED=true` in this local profile's protected
-operator inputs and redeploy. Helm maps it to
-`models.reasoning.condenseEnabled`. The application/chart default remains false.
-With it off, a follow-up is searched as written and, by default,
+there is nothing to set: a follow-up is searched as written and, by default,
 also as the previous user message (`CHAT_FOLLOWUP_ANCHOR_ENABLED`, no model
-call). Setting condensation true with the anchor unset turns anchoring off;
-setting both true is refused. Enabling condensation adds a
-reasoning call and needs its own latency/quality acceptance; a fallback to the
-raw question can still produce insufficient evidence.
+call). It can still end in insufficient evidence. `CHAT_CONDENSE_ENABLED` is
+retired: validate and deploy refuse any non-empty value, so remove it from the
+operator inputs.
 
 Verify search, grounded answer and follow-up, streaming completion, long-input
 refusal and liveness/readiness. Keep manual answers/browser

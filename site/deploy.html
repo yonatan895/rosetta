@@ -77,7 +77,7 @@
 <path class="edge off" d="M30 225 H20 V445 H655 V400 H673" marker-end="url(#dp-arrow)"/>
 <path class="edge" d="M775 120 V148" marker-end="url(#dp-arrow)"/>
 </svg>
-<figcaption>A deployment with its defaults. Dashed parts are off by default. Ingest also calls the embedding model through the gateway; the feedback service and metrics, both off by default, are left out. Drawn for this page from the chart&rsquo;s values and templates.</figcaption>
+<figcaption>A deployment with its defaults. Dashed parts are off by default. Ingest also calls the embedding model through the gateway; the feedback service and metrics, both off by default, are left out, and so are the agent&rsquo;s own calls to the team gateways, made only when tool-directed research lists a Splunk or GitLab tool. Drawn for this page from the chart&rsquo;s values and templates.</figcaption>
 </figure>
 
 <h2 id="what-runs">What runs</h2>
@@ -92,7 +92,7 @@
 <tr><th scope="row">Agent NetworkPolicy</th><td>on</td><td>Limits who can reach the agent.</td></tr>
 <tr><th scope="row">Splunk gateway</th><td>off</td><td>Team tool: runs approved search templates through the site&rsquo;s Splunk MCP Server, never free-form searches (<a href="https://github.com/yonatan895/rosetta/blob/main/docs/adr/0015-splunk-gateway-over-splunk-mcp.md">ADR-0015</a>).</td></tr>
 <tr><th scope="row">GitLab gateway</th><td>off</td><td>Team tool: read-only access to allowlisted projects with one team token (<a href="https://github.com/yonatan895/rosetta/blob/main/docs/adr/0014-gitlab-team-token-gateway.md">ADR-0014</a>).</td></tr>
-<tr><th scope="row">z/OS data set reads</th><td>off</td><td>A read-only bridge that reads named data sets over FTP for the docs chat. A pilot whose record is still proposed (<a href="https://github.com/yonatan895/rosetta/blob/main/docs/adr/0012-zos-dataset-read-pilot.md">ADR-0012</a>).</td></tr>
+<tr><th scope="row">z/OS data set reads</th><td>off</td><td>A read-only bridge that reads allowlisted data sets over FTP for the docs chat, and, where the operator also turns them on, lists a library&rsquo;s members and reads a job&rsquo;s status and output. A pilot (<a href="https://github.com/yonatan895/rosetta/blob/main/docs/adr/0012-zos-dataset-read-pilot.md">ADR-0012</a>).</td></tr>
 <tr><th scope="row">Research mode, tool-directed research</th><td>off</td><td>Optional answer modes (<a href="architecture.html#modes">How it works</a>).</td></tr>
 <tr><th scope="row">Answer feedback service</th><td>off</td><td>Stores ratings with question and answer text in its own store, never in telemetry (<a href="https://github.com/yonatan895/rosetta/blob/main/docs/adr/0005-answer-feedback-data-boundary.md">ADR-0005</a>).</td></tr>
 <tr><th scope="row">Metrics</th><td>off</td><td>A Prometheus endpoint and collector.</td></tr>
