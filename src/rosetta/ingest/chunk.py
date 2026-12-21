@@ -25,7 +25,14 @@ from rosetta.ingest.classify import (
     is_table_block,
 )
 from rosetta.ingest.entries import CODE_LINE_RE as _CODE_ENTRY_RE
-from rosetta.ingest.entries import Entry, RunningEntries, SectionText, nonblank, running_entries
+from rosetta.ingest.entries import (
+    Entry,
+    RunningEntries,
+    SectionText,
+    nonblank,
+    running_entries,
+    title_lines,
+)
 from rosetta.ingest.identity import parsed_source_rev
 from rosetta.regexes import (
     FRONT_MATTER_RE,
@@ -454,18 +461,20 @@ def _title_key(title: str) -> str:
     return _WHITESPACE_RE.sub(" ", title).strip().casefold()
 
 
-def _title_line_offset(text: str, title: str, start: int) -> int | None:
-    """Offset of the first line at or after `start` that opens with the
-    bookmark title (whitespace-collapsed, case-insensitive, whole words)."""
-    want = _title_key(title)
+def _title_span(text: str, title: str, start: int = 0) -> tuple[int, int] | None:
+    """Offsets (first, end) of the first lines at or after `start` that print the bookmark title:
+    one line that is the title or opens with it, or the consecutive lines it wraps over
+    (entries.title_lines: whitespace-collapsed, case-insensitive, whole words)."""
+    lines: list[tuple[int, int]] = []
+    keys: list[str] = []
     offset = 0
     for line in text.splitlines(keepends=True):
-        if offset >= start:
-            have = _title_key(line)
-            if have and (have == want or have.startswith(want + " ")):
-                return offset
+        if offset >= start and (key := _title_key(line)):
+            lines.append((offset, offset + len(line)))
+            keys.append(key)
         offset += len(line)
-    return None
+    found = title_lines(keys, title)
+    return (lines[found[0]][0], lines[found[1] - 1][1]) if found else None
 
 
 def _shared_page_pieces(
@@ -490,18 +499,24 @@ def _shared_page_pieces(
     pieces would share a heading path (the chunk key would collide).
     """
     group = [group[0], *(e for e in group[1:] if _title_key(e[1]) in unique_titles)]
-    starts = [0]
+    spans = [_title_span(page_text, group[0][1]) or (0, 0)]
     for _, title, _ in group[1:]:
-        found = _title_line_offset(page_text, title, starts[-1] + (len(starts) > 1))
+        found = _title_span(page_text, title, spans[-1][1] if len(spans) > 1 else 0)
         if found is None:
             return None
-        starts.append(found)
+        spans.append(found)
+    if len(spans) > 1 and spans[0][1] > spans[1][0]:
+        spans[0] = (0, 0)  # the line belongs to a later bookmark: the page top prints no title
+    starts = [0, *(first for first, _ in spans[1:])]
     pieces: list[tuple[str, int]] = []
     for idx, (level, title, path) in enumerate(group):
         start = pieces.pop()[1] if pieces and pieces[-1][0] == "" else starts[idx]
         if idx + 1 < len(group):
-            body = page_text[starts[idx] : starts[idx + 1]]
-            rest = [ln for ln in body.splitlines() if ln.strip() and _title_key(ln) != _title_key(title)]
+            above = page_text[starts[idx] : spans[idx][0]]
+            rest = [
+                ln for ln in (above + page_text[spans[idx][1] : starts[idx + 1]]).splitlines()
+                if ln.strip() and _title_key(ln) != _title_key(title)
+            ]
             if group[idx + 1][0] > level or not rest:
                 pieces.append(("", start))
                 continue

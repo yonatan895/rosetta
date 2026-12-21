@@ -1976,6 +1976,24 @@ def test_same_page_bookmarks_fall_back_to_the_whole_page(page, why):
     assert [(s.heading_path, s.start_char, s.end_char) for s in sections] == [("WID103E", 0, None)], why
 
 
+def test_a_bookmark_title_wrapped_over_lines_still_cuts_its_page():
+    long = "Restarting the widget server after a planned stop"
+    toc = [[1, "WID101E", 1], [1, long, 1], [1, "WID103E", 1]]
+    page = (
+        "WID101E\nA.\nRestarting the widget\nis safe.\nRestarting the widget\n \nserver after a planned stop\nB.\n"
+        "WID103E\nC.\n"
+    )
+    sections = outline_sections(_parsed_doc(toc, 1), [page])
+    assert [(s.heading_path, page[s.start_char : s.end_char]) for s in sections] == [
+        ("WID101E", "WID101E\nA.\nRestarting the widget\nis safe.\n"),
+        (long, "Restarting the widget\n \nserver after a planned stop\nB.\n"),
+        ("WID103E", "WID103E\nC.\n"),
+    ]
+    # A wrapped title with no text of its own folds into the next bookmark, as a one-line title does.
+    bare = outline_sections(_parsed_doc(toc, 1), [page.replace("B.\n", "")])
+    assert [s.heading_path for s in bare] == ["WID101E", "WID103E"]
+
+
 def test_same_page_split_needs_page_text_and_distinct_headings():
     toc = [[1, "WID101E", 1], [1, "WID102E", 1]]
     page = "WID101E\nA.\nWID102E\nB.\n"
