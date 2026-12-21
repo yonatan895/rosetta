@@ -923,11 +923,17 @@ def stale_completion_markers(
     retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
     require_stored_points: bool = False,
     snapshot: VerificationSnapshot | None = None,
+    ancestor: str | None = None,
+    rules_v: str | None = None,
 ) -> tuple[int, list[str]]:
     """(count, sample labels) of markers not certified under `wanted_digest`: a migration's
     commit-time proof. Plan-excluded markers are skipped; with `require_stored_points` a marker
     with a revision counts only while it still has points (zero-point markers certify nothing);
-    a sourceless marker always counts."""
+    a sourceless marker always counts. `ancestor` is the live generation a staging was started
+    from, `rules_v` this run's extraction rules: a staging started without live's points
+    (publish.RebuildCopy) holds none for a document the run neither walked nor retired, so a
+    marker bound to `ancestor` under other rules also counts while `ancestor` holds a point of
+    its revision that the build did not write here (`_ancestor_holds_unwritten`)."""
     if snapshot is not None:
         if not snapshot.completions.control_exists:
             return 0, []
@@ -940,7 +946,8 @@ def stale_completion_markers(
             client,
             name,
             scroll_filter=None,
-            with_payload=["doc_id", "source_rev", "manifest_digest"],
+            with_payload=["doc_id", "source_rev", "manifest_digest",
+                          *(["target_collection", "rules_v"] if ancestor is not None else [])],
             page_size=settings.ingest_scan_page_size,
         )
     count = 0
@@ -961,7 +968,12 @@ def stale_completion_markers(
                 if snapshot is not None
                 else _revision_has_points(client, settings, str(doc_id), str(source_rev))
             )
-            if not has_points:
+            if not has_points and not (
+                ancestor is not None
+                and payload.get("target_collection") == ancestor
+                and payload.get("rules_v") != rules_v
+                and _ancestor_holds_unwritten(client, settings, ancestor, str(doc_id), str(source_rev))
+            ):
                 continue
         count += 1
         if len(labels) < sample:
@@ -979,6 +991,30 @@ def _revision_has_points(
         with_payload=False,
     )
     return bool(points)
+
+
+def _ancestor_holds_unwritten(
+    client: QdrantReader, settings: Settings, ancestor: str, doc_id: str, source_rev: str
+) -> bool:
+    """Whether `ancestor` holds a point of the revision under an id this collection does not
+    hold. A copy of `ancestor` would still hold that point: a build removes a copied point only
+    with its marker (a revision delete) or by writing the same id again. Reads ids only."""
+    offset: Any = None
+    while True:
+        page, offset = client.scroll(
+            ancestor,
+            scroll_filter=_rev_filter(doc_id, source_rev),
+            limit=settings.ingest_scan_page_size,
+            with_payload=False,
+            offset=offset,
+        )
+        ids = [str(p.id) for p in page]
+        if ids:
+            held = {str(p.id) for p in client.retrieve(settings.qdrant_collection, ids=ids, with_payload=False)}
+            if any(point_id not in held for point_id in ids):
+                return True
+        if offset is None or not page:
+            return False
 
 
 def _revision_stored(client: QdrantReader, settings: Settings, source_rev: str) -> bool:

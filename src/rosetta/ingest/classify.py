@@ -94,7 +94,11 @@ def is_table_block(text: str, *, bar_rows: bool = True) -> bool:
     return columnish / len(lines) >= 0.6
 
 
-def classify(text: str) -> ChunkType:
+def classify(text: str, *, code: bool = False) -> ChunkType:
+    """The chunk's type. `code`: the text is a JCL or REXX listing (`chunk.detect_code_region`,
+    which the chunker owns and passes in). A listing's column gaps are continuation indents and
+    aligned operands, so the column rule never types it `table`, as splitting already rules (code
+    wins over columns); a block of bar rows is a table before any code rule."""
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if not lines:
         return "narrative"
@@ -108,7 +112,7 @@ def classify(text: str) -> ChunkType:
     if "::=" in text or box_lines >= 2 or syntax_lines >= 2 or _PARM_RE.search(text):
         return "syntax"
 
-    if is_table_block(text):
+    if is_table_block(text) and (not code or is_bar_block(text)):
         return "table"
 
     return "narrative"

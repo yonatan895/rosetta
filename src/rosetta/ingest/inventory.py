@@ -107,6 +107,13 @@ def refresh_lineage(
     return lineage
 
 
+def ever_retired_doc_ids(progress_path: Path) -> frozenset[str]:
+    """Every doc_id a `retired` record names. The record stays in the progress log whatever later
+    runs append, so a publication reads from it which documents it may serve again after a
+    retirement (docs/ingest.md, `retired_document_returned`)."""
+    return frozenset(rec.doc_id for rec in _read_records(progress_path) if rec.status == "retired" and rec.doc_id)
+
+
 def should_skip(
     record: InventoryRecord | None,
     sha256: str,

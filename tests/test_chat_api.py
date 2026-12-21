@@ -3622,7 +3622,7 @@ def test_tool_research_entry_and_read_matrix(searching, monkeypatch, caplog, cel
     status, step0, named, searched = _matrix_rule(*cell)
     if not zos_on and "dataset_read" in listed:
         # Not a deployment that starts: the agent refuses the z/OS tool without z/OS reads.
-        with pytest.raises(ValueError, match="dataset_read and member_list tools require ZOWE_MCP_ENABLED"):
+        with pytest.raises(ValueError, match="dataset_read, member_list, job_status and jes_spool_read tools require ZOWE_MCP_ENABLED"):
             Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(listed),
                      zowe_mcp_enabled=False, request_deadline_s=270.0)
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", mode != "off")

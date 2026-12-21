@@ -8,6 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+from qdrant_client import models
+
 from rosetta.config import Settings
 from rosetta.ingest.chunk import Chunk, make_chunk_id
 from rosetta.ingest.ibm_pdf import ParsedDoc
@@ -87,6 +89,11 @@ class PointStore:
         # Per-collection dense vector parameters (size, distance) where one differs from the
         # store's dim under cosine distance, as the server reports a collection's own.
         self.dense_params: dict[str, tuple[int, str]] = {}
+        # Per-collection max_optimization_threads where an update set one (0 = optimizers off),
+        # every update of it in order, and the status reported while indexes are owed.
+        self.optimization_threads: dict[str, int] = {}
+        self.optimizer_updates: list[tuple[str, object]] = []
+        self.unbuilt: set[str] = set()
 
     @property
     def _points(self) -> dict[str, list]:
@@ -129,8 +136,12 @@ class PointStore:
                     vectors={"dense": SimpleNamespace(size=size, distance=distance)},
                     shard_number=1,
                     replication_factor=1,
-                )
+                ),
+                optimizer_config=SimpleNamespace(
+                    max_optimization_threads=self.optimization_threads.get(self._physical(name))),
             ),
+            status=(models.CollectionStatus.YELLOW if self._physical(name) in self.unbuilt
+                    else models.CollectionStatus.GREEN),
             points_count=len(self.collections.get(self._physical(name), [])),
         )
 
@@ -146,7 +157,14 @@ class PointStore:
     def create_payload_index(self, *a, **k):
         return SimpleNamespace()
 
-    def update_collection(self, *a, **k):
+    def update_collection(self, name, *, optimizers_config):
+        """As the server: 0 turns the optimizers off, "auto" clears the number."""
+        threads = optimizers_config.max_optimization_threads
+        self.optimizer_updates.append((name, threads))
+        if threads == models.MaxOptimizationThreadsSetting.AUTO:
+            self.optimization_threads.pop(name, None)
+        else:
+            self.optimization_threads[name] = threads
         return True
 
     def scroll(self, collection, *, scroll_filter=None, limit=10, with_payload=None,

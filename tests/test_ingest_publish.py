@@ -2633,6 +2633,34 @@ def test_lineage_never_takes_a_revision_another_path_serves(tmp_path, monkeypatc
     assert fake.aliases[ALIAS] == live
 
 
+@pytest.mark.parametrize(("ancestor_points", "written", "stale"), [
+    (3, {0, 1, 2}, 0),
+    (3, {0, 2}, 1),
+    (150, set(range(150)), 0),
+    (150, set(range(100)), 1),
+], ids=["every_id_written", "one_id_after_the_first_missing", "every_id_of_two_pages_written",
+        "an_id_of_the_second_page_missing"])
+def test_a_marker_of_the_ancestor_counts_while_the_ancestor_holds_a_point_the_staging_lacks(
+        ancestor_points, written, stale):
+    """A staging started without the ancestor's points: a marker bound to the ancestor under
+    other rules, whose revision has no point under its document id here, counts as long as the
+    ancestor holds any point of that revision under an id the staging does not hold, wherever
+    in the read of the ancestor that point comes."""
+    from rosetta.ingest.completion import stale_completion_markers
+
+    fake = PublishFake()
+    settings = _settings(qdrant_collection="staging", ingest_scan_page_size=100)
+    earlier = {"doc_id": "DOC_EARLIER", "source_rev": "rev1"}
+    fake.collections["live"] = [SimpleNamespace(id=f"id-{n}", payload=dict(earlier)) for n in range(ancestor_points)]
+    fake.collections["staging"] = [SimpleNamespace(id=f"id-{n}", payload={"doc_id": "DOC_NOW", "source_rev": "rev1"})
+                                   for n in sorted(written)]
+    fake.collections["staging__completions"] = [SimpleNamespace(id="marker", payload={
+        **earlier, "manifest_digest": "old", "target_collection": "live", "rules_v": "earlier"})]
+    count, _ = stale_completion_markers(fake, settings, "new_digest", require_stored_points=True,
+                                        ancestor="live", rules_v="current")
+    assert count == stale
+
+
 def test_stale_completion_markers_revision_scoped_exclusion():
     """stale_completion_markers excuses only the retired revision,
     not retained sibling revisions of the same document."""
@@ -3399,7 +3427,8 @@ def _exercise_build_uuid_recovery(tmp_path, monkeypatch, fake, alias):
 
     def require_allocation(*args, **kwargs):
         state = json.loads(sidecar.read_text())
-        assert state["version"] == 2
+        # Version 3 exactly while the record holds an optimizer value to restore.
+        assert state["version"] == (3 if "deferred_optimizers" in state else 2)
         assert str(uuid.UUID(state["build_id"])) == state["build_id"]
         allocated.append(state["build_id"])
         return create(*args, **kwargs)
@@ -3949,7 +3978,8 @@ def test_swap_index_wait_is_bounded_and_never_refuses_the_switch(
 ):
     """INGEST_SWAP_INDEX_WAIT_S: at 0 the switch reads no collection status and logs no wait;
     with a bound it reads the new data collection's status every 5 s until green or the bound,
-    then switches either way and says which."""
+    then switches either way and says which. The build's own index wait (deferred optimizers)
+    is off here: it would refuse this never-green staging before the switch is reached."""
     import functools
 
     from rosetta.ingest import publish, run_ingest
@@ -3982,6 +4012,7 @@ def test_swap_index_wait_is_bounded_and_never_refuses_the_switch(
     monkeypatch.setattr(run_ingest, "wait_for_index_green", functools.partial(
         publish.wait_for_index_green, clock=lambda: now[0], sleep=sleep))
     monkeypatch.setattr(run_ingest, "swap_alias_to", swap)
+    monkeypatch.setenv("INGEST_DEFER_OPTIMIZERS", "false")
     monkeypatch.setenv("INGEST_SWAP_INDEX_WAIT_S", str(bound))
     fake, _, _ = _published_one(tmp_path, monkeypatch, store=_Indexing())
     published = fake.aliases[ALIAS]
@@ -6564,6 +6595,462 @@ def test_publish_state_refuses_an_unknown_server_copy_mark(tmp_path):
         read_publish_state(progress, ALIAS)
 
 
+def test_the_publish_record_is_one_an_earlier_release_refuses_exactly_while_it_holds_a_guard_field(tmp_path):
+    """The record is written as the guarded version exactly while it holds a field an earlier
+    release must not ignore, and as the current version otherwise. It is read back as the
+    current version with the field; a record whose version and fields disagree, or whose field
+    is not `true`, is refused and left as it is."""
+    from rosetta.ingest.publish import (
+        PUBLISH_STATE_GUARD_FIELDS,
+        PUBLISH_STATE_GUARDED_VERSION,
+        publish_state_path,
+        read_publish_state,
+        write_publish_state,
+    )
+
+    assert PUBLISH_STATE_GUARDED_VERSION == 3 and "uncopied" in PUBLISH_STATE_GUARD_FIELDS
+    progress = tmp_path / "inv.jsonl"
+    path = publish_state_path(progress, ALIAS)
+    write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12)
+    plain = json.loads(path.read_text())
+    assert plain["version"] == 2 and not set(PUBLISH_STATE_GUARD_FIELDS) & set(plain)
+    assert read_publish_state(progress, ALIAS) == plain
+    write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12, uncopied=True)
+    guarded = json.loads(path.read_text())
+    assert guarded == {**plain, "version": 3, "uncopied": True, "build_id": guarded["build_id"]}
+    assert read_publish_state(progress, ALIAS) == {**guarded, "version": 2}
+    for damaged in ({**guarded, "version": 2}, {**guarded, "version": 1}, {**plain, "version": 3},
+                    {**guarded, "uncopied": False}, {**guarded, "uncopied": 1},
+                    {**guarded, "uncopied": "true"}, {**guarded, "version": 4}):
+        raw = json.dumps(damaged)
+        path.write_text(raw)
+        with pytest.raises(RuntimeError, match="publish state"):
+            read_publish_state(progress, ALIAS)
+        assert path.read_text() == raw
+
+
+# ------------------------------------------------ deferred optimizers (INGEST_DEFER_OPTIMIZERS)
+
+class _OptimizerLog(PublishFake):
+    """In order: each point write into a collection, each optimizer request (with what the
+    publish state file records for the restore at that moment, and whether the collection is
+    sealed by then) and each alias request. `created_with` is the optimizer thread number every
+    new collection carries, as on a server whose own configuration sets one."""
+
+    def __init__(self, created_with=None):
+        super().__init__()
+        self.events: list[tuple] = []
+        self.state_path: Path | None = None
+        self.created_with = created_with
+
+    def create_collection(self, name, **kwargs):
+        made = super().create_collection(name, **kwargs)
+        if self.created_with is not None:
+            self.optimization_threads[name] = self.created_with
+        return made
+
+    def upsert(self, collection, *, points, wait=True):
+        self.events.append(("write", self._physical(collection)))
+        return super().upsert(collection, points=points, wait=wait)
+
+    def update_collection(self, name, *, optimizers_config):
+        from rosetta.ingest.publish import read_build_binding
+
+        assert self.state_path is not None
+        recorded = (json.loads(self.state_path.read_text()).get("deferred_optimizers")
+                    if self.state_path.exists() else None)
+        sealed = read_build_binding(self, name + "__completions") is not None
+        self.events.append(("optimizers", name, optimizers_config.max_optimization_threads, recorded, sealed))
+        return super().update_collection(name, optimizers_config=optimizers_config)
+
+    def update_collection_aliases(self, ops):
+        self.events.append(("alias",))
+        return super().update_collection_aliases(ops)
+
+
+def _optimizer_log(tmp_path, monkeypatch, created_with=None):
+    """A published generation of one document under an _OptimizerLog, its events cleared."""
+    from rosetta.ingest.publish import publish_state_path
+
+    fake = _OptimizerLog(created_with)
+    fake.state_path = publish_state_path(tmp_path / "inv.jsonl", ALIAS)
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch, store=fake)
+    fake.events.clear()
+    return fake, corpus, progress
+
+
+_AUTO = models.MaxOptimizationThreadsSetting.AUTO
+
+
+@pytest.mark.parametrize("over_live, created_with", [(False, None), (True, None), (True, 2)])
+def test_a_run_writes_into_a_staging_whose_optimizers_are_off_and_restores_what_it_was_created_with(
+        tmp_path, monkeypatch, over_live, created_with):
+    """A first build, and a publish that copies the serving generation first: the new data
+    collection's optimizers are turned off before the first point is written into it, with the
+    value to restore already in the publish state file, and set back to exactly that value
+    (the number the collection was created with, or none) after its last point and before any
+    alias request and before it is sealed. No other collection gets an optimizer request: not
+    the serving generation and not a control collection."""
+    from rosetta.ingest.publish import publish_state_path
+
+    if over_live:
+        fake, corpus, progress = _optimizer_log(tmp_path, monkeypatch, created_with)
+        served = fake.aliases[ALIAS]
+        _build_doc_with_id(corpus, "doc_b", DOC_B)
+    else:
+        fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_OptimizerLog(created_with))
+        fake.state_path, served = publish_state_path(progress, ALIAS), None
+        _build_doc_with_id(corpus, "doc_a", DOC_A)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    new = fake.aliases[ALIAS]
+    assert new != served
+    restores = "auto" if created_with is None else created_with
+    requests = [event for event in fake.events if event[0] == "optimizers"]
+    assert requests == [("optimizers", new, 0, restores, False),
+                        ("optimizers", new, _AUTO if created_with is None else created_with, restores, False)]
+    off, on = (fake.events.index(request) for request in requests)
+    writes = [at for at, event in enumerate(fake.events) if event == ("write", new)]
+    assert writes and off < writes[0] and writes[-1] < on < fake.events.index(("alias",))
+    assert fake.optimization_threads.get(new) == created_with
+    assert not publish_state_path(progress, ALIAS).exists()
+
+
+def test_a_generation_whose_indexes_are_not_built_in_time_is_not_sealed_or_served(
+        tmp_path, monkeypatch, capsys):
+    """After the restore the new generation never reports green: the run waits the two hours,
+    saying so once a minute, and stops with the fixed message, the optimizers back on,
+    nothing sealed, the alias where it was and the restore value still recorded. Once the indexes are built the rerun waits
+    again and publishes without parsing a document again, and the next ordinary run publishes
+    over it."""
+    import functools
+
+    from rosetta.ingest import publish, run_ingest
+    from rosetta.ingest.publish import (
+        INDEX_BUILD_UNFINISHED,
+        read_build_binding,
+        read_publish_state,
+    )
+
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    served = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    now, building = [0.0], [True]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    real_update = fake.update_collection
+
+    def update(name, *, optimizers_config):
+        if building[0] and optimizers_config.max_optimization_threads != 0:
+            fake.unbuilt.add(name)  # the indexes are owed from the moment the optimizers are back
+        return real_update(name, optimizers_config=optimizers_config)
+
+    monkeypatch.setattr(fake, "update_collection", update)
+    monkeypatch.setattr(run_ingest, "restore_optimizers", functools.partial(
+        publish.restore_optimizers, clock=lambda: now[0], sleep=sleep))
+    capsys.readouterr()
+    with pytest.raises(RuntimeError) as stopped:
+        _run_main(monkeypatch, corpus, progress)
+    assert str(stopped.value) == INDEX_BUILD_UNFINISHED and now[0] == 7200.0
+    [staging] = [name for name in _gen_collections(fake) if name != served]
+    waits = [json.loads(line) for line in capsys.readouterr().err.splitlines()
+             if '"action":"index_build"' in line.replace(" ", "")]
+    assert [w.get("waited_s") for w in waits if w.get("result") == "waiting"] == [60.0 * n for n in range(1, 121)]
+    assert [(w["collection"], w["ready"], w["waited_s"]) for w in waits if "ready" in w] == [(staging, False, 7200.0)]
+    assert fake.aliases[ALIAS] == served and staging not in fake.aliases.values()
+    assert read_build_binding(fake, staging + "__completions") is None
+    assert staging not in fake.optimization_threads
+    assert read_publish_state(progress, ALIAS)["deferred_optimizers"] == "auto"
+
+    building[0] = False
+    fake.unbuilt.clear()
+    parsed = _capture_parses(monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == staging and parsed == []
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] not in (served, staging) and 0 not in fake.optimization_threads.values()
+
+
+@pytest.mark.parametrize("rerun", ["key_off", "value_lost", "state_file_lost"])
+def test_a_rerun_restores_the_optimizers_a_killed_run_left_off(tmp_path, monkeypatch, rerun):
+    """A run dies after its staging copy, the new generation's optimizers off and the restore
+    value recorded. The rerun turns them back on before it seals anything and sends no second
+    off request, whether the key is off by then or the record no longer holds the value (the
+    staging then gets what a collection that set no number has), and publishes that staging.
+    With the whole state file gone the staging is not continued: it stays off and unserved,
+    and the rerun builds and publishes another generation."""
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path, read_publish_state
+
+    fake, corpus, progress = _optimizer_log(tmp_path, monkeypatch)
+    served = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    with monkeypatch.context() as patched:
+        _crash_before(patched, run_ingest, "_carry_ancestor")
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress)
+    [staging] = [name for name in _gen_collections(fake) if name != served]
+    assert fake.optimization_threads == {staging: 0} and fake.aliases[ALIAS] == served
+    assert read_publish_state(progress, ALIAS)["deferred_optimizers"] == "auto"
+    fake.events.clear()
+    path = publish_state_path(progress, ALIAS)
+    if rerun == "state_file_lost":
+        path.unlink()
+        assert _run_main(monkeypatch, corpus, progress) == 0
+        new = fake.aliases[ALIAS]
+        assert new not in (served, staging) and staging not in fake.aliases.values()
+        assert fake.optimization_threads == {staging: 0}
+        assert {event[1] for event in fake.events if event[0] == "optimizers"} == {new}
+        return
+    if rerun == "key_off":
+        monkeypatch.setenv("INGEST_DEFER_OPTIMIZERS", "false")
+    else:
+        state = json.loads(path.read_text())
+        del state["deferred_optimizers"]
+        path.write_text(json.dumps({**state, "version": 2}))
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == staging and fake.optimization_threads == {}
+    assert [event for event in fake.events if event[0] == "optimizers"] == [
+        ("optimizers", staging, _AUTO, "auto", False)]
+
+
+def test_a_peer_that_restarted_during_the_index_build_is_sent_the_request_again(tmp_path, monkeypatch):
+    """A Qdrant peer that restarts while the indexes are built reports grey and builds nothing
+    until a request reaches it: the wait sends the restore request again and the run publishes."""
+    import functools
+
+    from rosetta.ingest import publish, run_ingest
+
+    fake, corpus, progress = _optimizer_log(tmp_path, monkeypatch)
+    served = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    now, idle, restores = [0.0], set(), []
+    real_update, real_get = fake.update_collection, fake.get_collection
+
+    def update(name, *, optimizers_config):
+        if optimizers_config.max_optimization_threads != 0:
+            restores.append(name)
+            (idle.add if len(restores) == 1 else idle.discard)(name)  # restarted after the first
+        return real_update(name, optimizers_config=optimizers_config)
+
+    def get_collection(name):
+        info = real_get(name)
+        if fake._physical(name) in idle:
+            info.status = models.CollectionStatus.GREY
+        return info
+
+    monkeypatch.setattr(fake, "update_collection", update)
+    monkeypatch.setattr(fake, "get_collection", get_collection)
+    monkeypatch.setattr(run_ingest, "restore_optimizers", functools.partial(
+        publish.restore_optimizers, clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    new = fake.aliases[ALIAS]
+    assert new != served and restores == [new, new] and now[0] == 5.0
+    assert fake.events.index(("optimizers", new, _AUTO, "auto", False)) < fake.events.index(("alias",))
+
+
+class _PeerReport:
+    """One peer's client for one collection: the status it reports and its optimizer threads,
+    or a status read that fails; it accepts or refuses an optimizer request."""
+
+    def __init__(self, status: str = "green", threads: int | None = None, *, accepts: bool = True):
+        self.status, self.threads, self.accepts = status, threads, accepts
+        self.requests: list[object] = []
+
+    def get_collection(self, name):
+        from types import SimpleNamespace
+
+        if self.status == "unreadable":
+            raise ConnectionError("peer unreachable")
+        return SimpleNamespace(
+            status=models.CollectionStatus(self.status),
+            config=SimpleNamespace(optimizer_config=SimpleNamespace(max_optimization_threads=self.threads)))
+
+    def update_collection(self, name, *, optimizers_config):
+        self.requests.append(optimizers_config.max_optimization_threads)
+        return self.accepts
+
+
+@pytest.mark.parametrize("peers, built", [
+    ([("green", None), ("green", None)], True),
+    ([("green", 0)], False),
+    ([("green", None), ("yellow", None)], False),
+    ([("green", None), ("unreadable", None)], False),
+], ids=["every_peer_green", "green_with_the_optimizers_off", "one_peer_still_building", "one_peer_unreadable"])
+def test_the_index_build_ends_only_when_every_peer_reports_green_with_its_optimizers_on(peers, built):
+    """The wait that precedes the gates and the seal is over only when every peer it reads
+    reports the collection green with its optimizers on. A collection whose optimizers are off
+    reports green whenever nothing is queued for them, one peer's green says nothing of
+    another's, and a peer that cannot be read has not said it is built: each keeps the run
+    waiting to its bound, where it stops."""
+    from rosetta.ingest.publish import INDEX_BUILD_UNFINISHED, restore_optimizers
+
+    now = [0.0]
+    writer = _PeerReport()
+    clients = {f"peer-{n}": _PeerReport(status, threads) for n, (status, threads) in enumerate(peers)}
+
+    def restore() -> None:
+        restore_optimizers(writer, clients, "generation", "auto", bound_s=30.0,
+                           clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+
+    if built:
+        restore()
+        assert now[0] == 0.0
+    else:
+        with pytest.raises(RuntimeError) as refused:
+            restore()
+        assert str(refused.value) == INDEX_BUILD_UNFINISHED and now[0] == 30.0
+    assert writer.requests == [_AUTO]
+
+
+@pytest.mark.parametrize("request_", ["off", "restore"])
+def test_an_optimizer_request_the_server_does_not_accept_stops_the_run(request_):
+    """The server answers an optimizer request with whether it took it. A refused off request
+    stops the run with the value to restore already recorded; a refused restore stops it
+    before any wait, so nothing is certified over optimizers the server left off."""
+    from rosetta.ingest.publish import defer_optimizers, restore_optimizers
+
+    refusing = _PeerReport(accepts=False)
+    recorded: list[object] = []
+    waits: list[float] = []
+    with pytest.raises(RuntimeError, match="optimizer configuration of 'generation' was not accepted"):
+        if request_ == "off":
+            defer_optimizers(refusing, "generation", None, recorded.append)
+        else:
+            restore_optimizers(refusing, {"peer": _PeerReport()}, "generation", 2,
+                               bound_s=30.0, clock=lambda: 0.0, sleep=waits.append)
+    assert refusing.requests == ([0] if request_ == "off" else [2]) and waits == []
+    assert recorded == (["auto"] if request_ == "off" else [])
+
+
+def test_a_held_candidate_found_with_its_optimizers_off_is_restored_before_the_switch(tmp_path, monkeypatch):
+    """A candidate is held with its optimizers on. Someone turns them off while it waits: the
+    releasing run turns them back on and waits for the indexes before the alias request."""
+    fake, corpus, progress = _optimizer_log(tmp_path, monkeypatch)
+    served = fake.aliases[ALIAS]
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    [held] = [name for name in _gen_collections(fake) if name != served]
+    assert fake.aliases[ALIAS] == served and fake.optimization_threads == {}
+    fake.optimization_threads[held] = 0
+    fake.events.clear()
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == held and fake.optimization_threads == {}
+    assert fake.events.index(("optimizers", held, _AUTO, None, True)) < fake.events.index(("alias",))
+
+
+def test_with_the_key_off_a_run_sends_no_optimizer_request_and_has_no_index_build_stage(
+        tmp_path, monkeypatch, capsys):
+    """INGEST_DEFER_OPTIMIZERS=false: a first build and a publish over it send no optimizer
+    request and time no index_build stage."""
+    monkeypatch.setenv("INGEST_DEFER_OPTIMIZERS", "false")
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    stages = [json.loads(line).get("stage") for line in capsys.readouterr().err.splitlines()
+              if line.startswith("{") and '"stage"' in line]
+    assert fake.optimizer_updates == [] and "gates" in stages and "index_build" not in stages
+
+
+def test_publish_state_refuses_a_restore_value_that_would_leave_the_optimizers_off(tmp_path):
+    """The recorded restore value is "auto" or a positive thread number, or absent; zero and
+    anything else is refused, never read as a value to restore. The value is a guard field:
+    a record that holds it is written as the version an earlier release refuses."""
+    from rosetta.ingest.publish import (
+        PUBLISH_STATE_GUARD_FIELDS,
+        PUBLISH_STATE_VERSION,
+        publish_state_path,
+        read_publish_state,
+        write_publish_state,
+    )
+
+    progress = tmp_path / "inv.jsonl"
+    write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12)
+    path = publish_state_path(progress, ALIAS)
+    state = json.loads(path.read_text())
+    assert "deferred_optimizers" not in state and state["version"] == 2
+    assert "deferred_optimizers" in PUBLISH_STATE_GUARD_FIELDS
+    for kept in ("auto", 3):
+        write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12, deferred_optimizers=kept)
+        assert json.loads(path.read_text())["version"] == 3
+        read = read_publish_state(progress, ALIAS)
+        assert read["deferred_optimizers"] == kept and read["version"] == PUBLISH_STATE_VERSION
+    marked = json.loads(path.read_text())
+    for refused in (0, -1, True, "on", 1.5, None):
+        path.write_text(json.dumps({**marked, "deferred_optimizers": refused}))
+        with pytest.raises(RuntimeError, match="invalid deferred optimizers record"):
+            read_publish_state(progress, ALIAS)
+    path.write_text(json.dumps({k: v for k, v in marked.items() if k != "deferred_optimizers"}))
+    with pytest.raises(RuntimeError, match="unrecognized publish state"):
+        read_publish_state(progress, ALIAS)
+
+
+def test_a_rebuild_without_a_copy_keeps_each_guard_field_for_its_own_time(tmp_path, monkeypatch):
+    """A rebuild over other extraction rules with its optimizers deferred has two reasons an
+    earlier release must not resume it. Its record holds both from before the first point
+    write; the optimizer value leaves it once the staging is seen built, before anything is
+    sealed, and the uncopied field once the candidate is sealed: the held candidate's record
+    is the ordinary one."""
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    path = publish_state_path(progress, ALIAS)
+
+    def fields() -> tuple[int, object, object]:
+        record = json.loads(path.read_text())
+        return record["version"], record.get("uncopied"), record.get("deferred_optimizers")
+
+    seen: dict[str, tuple[int, object, object]] = {}
+    real_upsert = fake.upsert
+
+    def upsert(collection, *, points, wait=True):
+        if not fake._physical(collection).endswith("__completions"):
+            seen.setdefault("first_point_write", fields())
+        return real_upsert(collection, points=points, wait=wait)
+
+    monkeypatch.setattr(fake, "upsert", upsert)
+    def reading_the_record_first(name: str, real):
+        def spy(*args, **kwargs):
+            seen.setdefault(name, fields())
+            return real(*args, **kwargs)
+
+        return spy
+
+    for name in ("write_publication_metadata", "verify_publication_receipt"):
+        monkeypatch.setattr(run_ingest, name, reading_the_record_first(name, getattr(run_ingest, name)))
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert seen == {"first_point_write": (3, True, "auto"),
+                    "write_publication_metadata": (3, True, None),
+                    "verify_publication_receipt": (3, True, None)}
+    assert fake.aliases[ALIAS] == gen_a and fields() == (2, None, None)
+
+
+def test_the_server_side_copy_runs_with_the_staging_optimizers_as_created(tmp_path, monkeypatch):
+    """The server-side copy creates the staging, compares its configuration with the serving
+    generation's and has every peer recover its shards before any optimizer request: at each
+    recover call no collection has its optimizers off. The off request comes with the build's
+    own writes, and the run publishes what a points copy publishes."""
+    fake, corpus, progress, reference, cluster = _copy_world(tmp_path, monkeypatch)
+    seen: list[dict] = []
+
+    def at_recover(peer, shard):
+        seen.append(dict(fake.optimization_threads))
+
+    cluster.fault = at_recover
+    sent = len(fake.optimizer_updates)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    new = fake.aliases[ALIAS]
+    assert sorted(cluster.pairs()) == sorted(cluster.every_pair()) and seen == [{}] * len(cluster.calls)
+    assert fake.optimizer_updates[sent:] == [(new, 0), (new, _AUTO)]
+    assert _published_content(fake) == reference["content"]
+
+
 # ------------------------------------------------ carried markers in chunks (INGEST_CARRY_BATCH)
 
 
@@ -6715,7 +7202,7 @@ def test_the_carry_step_makes_todays_calls_unset_and_three_per_chunk_above_one(
         if name == "upsert":
             return name, collection, [str(p.id) for p in kw["points"]], kw["wait"]
         if name == "delete":
-            return name, collection, [str(i) for i in kw["points_selector"].points], kw["wait"]
+            return name, collection, {str(i) for i in kw["points_selector"].points}, kw["wait"]
         if name == "scroll":
             return name, collection, kw["scroll_filter"], kw["with_payload"], kw["limit"], kw["offset"]
         return name, collection
@@ -6728,7 +7215,7 @@ def test_the_carry_step_makes_todays_calls_unset_and_three_per_chunk_above_one(
     chunks = [ancestors[i:i + per_chunk] for i in range(0, len(ancestors), per_chunk)]
     for chunk in chunks:
         written = [completion_point_id(gen2, d, r, g) for d, r, g in chunk]
-        swept = [completion_point_id(gen1, d, r, g) for d, r, g in chunk]
+        swept = {completion_point_id(gen1, d, r, g) for d, r, g in chunk}
         if batch is None:
             (doc, *_), = chunk
             expected += [("upsert", control, written, True), ("collection_exists", control),
@@ -7040,7 +7527,23 @@ def test_a_changed_text_document_replaces_its_revision_in_an_ordinary_run(tmp_pa
     assert set(_TEXT_LINES_2) <= stored and not set(_TEXT_LINES_1) & stored
 
 
-def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_alone(tmp_path, monkeypatch):
+def _returned_lines(capsys) -> tuple[list[dict], dict]:
+    """The `retired_document_returned` lines (field names, values and level) and the publish
+    line of the run since the last call ({} when it published nothing)."""
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    publish = [line for line in lines if line["action"] == "publish"]
+    returned = [line for line in lines if line["action"] == "retired_document_returned"]
+    return [{k: v for k, v in line.items() if k not in ("ts", "logger")} for line in returned], (publish or [{}])[-1]
+
+
+@pytest.mark.parametrize("retired, lines, back", [
+    ("whole", _TEXT_LINES_2, "."),  # new bytes at the same path
+    ("revision", _TEXT_LINES_1, "restored"),  # the retired revision itself, at another path
+])
+def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_alone(
+    tmp_path, monkeypatch, capsys, retired, lines, back,
+):
+    from rosetta.ingest.inventory import load_inventory
     from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
@@ -7048,9 +7551,11 @@ def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_al
     _build_doc_with_id(corpus, "doc_a", DOC_A)
     path = _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
     assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _returned_lines(capsys)[0] == [], "a document never retired is no return"
     gen1 = fake.aliases[ALIAS]
     assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
     pdf_points = _doc_points(fake, gen1, DOC_A)
+    rev_1 = load_inventory(progress)[str(path)].source_rev
 
     path.unlink()
     with pytest.raises(RuntimeError, match="unmarked residue"):
@@ -7059,19 +7564,74 @@ def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_al
 
     # Documented path through: abandon the refused build, retire explicitly.
     publish_state_path(progress, ALIAS).unlink()
-    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", TEXT_DOC) == 0
+    capsys.readouterr()
+    flag = TEXT_DOC if retired == "whole" else f"{TEXT_DOC}@{rev_1}"
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", flag) == 0
     gen2 = fake.aliases[ALIAS]
     assert gen2 != gen1 and _live_doc_ids(fake) == {DOC_A}
     assert _doc_points(fake, gen2, DOC_A) == pdf_points
     assert _doc_markers(fake, gen2, TEXT_DOC) == []
+    assert _returned_lines(capsys)[0] == [], "the retiring run returns nothing"
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert fake.aliases[ALIAS] == gen2, "the next ordinary run after the retirement is steady state"
+    capsys.readouterr()
 
-    _text_doc(corpus, TEXT_DOC, _TEXT_LINES_2)
+    (corpus / back).mkdir(exist_ok=True)
+    back_path = _text_doc(corpus / back, TEXT_DOC, lines)
+    assert _run_main(monkeypatch, corpus, progress, "--dry-run") == 0
+    assert _returned_lines(capsys) == ([], {}), "a dry run makes nothing live"
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert _live_doc_ids(fake) == {DOC_A, TEXT_DOC}, "a retired text document may return"
-    assert set(_TEXT_LINES_2) <= _stored_lines(fake, TEXT_DOC)
+    assert set(lines) <= _stored_lines(fake, TEXT_DOC)
     assert _doc_points(fake, fake.aliases[ALIAS], DOC_A) == pdf_points
+    returned, publish = _returned_lines(capsys)
+    assert returned == [{"path": str(back_path), "doc_id": TEXT_DOC, "alias": ALIAS,
+                         "physical": fake.aliases[ALIAS], "action": "retired_document_returned",
+                         "level": "WARNING"}]
+    assert publish["physical"] == fake.aliases[ALIAS] and publish["retired_returned"] == "1"
+
+    # The next generation still serves it: not a return. The refresh builds and switches one.
+    _text_doc(corpus / back, TEXT_DOC, _TEXT_LINES_1 if lines == _TEXT_LINES_2 else _TEXT_LINES_2)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    returned, publish = _returned_lines(capsys)
+    assert returned == [] and publish["staging_mode"] and "retired_returned" not in publish, (
+        "said once, by the generation that serves it again")
+
+
+@pytest.mark.parametrize("after", [False, True], ids=["switch_fails", "stops_after_switch"])
+def test_the_run_that_makes_returned_documents_live_says_so(tmp_path, monkeypatch, capsys, after):
+    """A run that ingests returned documents and stops before its publication ends says nothing;
+    the run that switches the alias, or finishes a switch made before a stop, names each one."""
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    _pdf_library_sees_only_pdfs(monkeypatch)
+    _build_doc_with_id(corpus, "doc_a", DOC_A)
+    docs = {TEXT_DOC: _TEXT_LINES_1, TEXT_DOC + "-B": _TEXT_LINES_2}
+    for stem, lines in docs.items():
+        _text_doc(corpus, stem, lines)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    for stem in docs:
+        (corpus / f"{stem}.md").unlink()
+    assert _run_main(monkeypatch, corpus, progress, *(f for stem in docs for f in ("--retire-doc", stem))) == 0
+    retired_gen = fake.aliases[ALIAS]
+    for stem, lines in docs.items():
+        _text_doc(corpus, stem, lines)
+    _build_doc_with_id(corpus, "doc_b", DOC_B)  # added in the same run, never retired: no return
+    capsys.readouterr()
+
+    _crash_at_cutover(monkeypatch, run_ingest, after=after)
+    with pytest.raises(RuntimeError, match="interrupted cutover"):
+        _run_main(monkeypatch, corpus, progress)
+    assert (fake.aliases[ALIAS] != retired_gen) is after
+    assert _returned_lines(capsys)[0] == [], "the stopped run's publication did not end"
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    returned, publish = _returned_lines(capsys)
+    assert [(line["doc_id"], line["physical"], line["level"]) for line in returned] == [
+        (doc_id, fake.aliases[ALIAS], "WARNING") for doc_id in sorted(docs)]
+    assert str(publish["retired_returned"]) == "2"
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _returned_lines(capsys)[0] == [], "once per generation going live"
 
 
 @pytest.mark.parametrize("where", ["beside", "elsewhere"])
@@ -7407,9 +7967,9 @@ class _QuantizationFake(PublishFake):
         info.config.params.vectors["dense"].quantization_config = self.quantization.get(self._physical(name))
         return info
 
-    def update_collection(self, *a, **k):
-        self.updates.append(k)
-        return super().update_collection(*a, **k)
+    def update_collection(self, name, **k):
+        self.updates.append({"collection": name, **k})
+        return super().update_collection(name, **k)
 
 
 def _quantization_lines(capsys) -> list[dict]:
@@ -7702,13 +8262,15 @@ def test_over_a_live_of_other_extraction_rules_the_key_starts_no_build_and_carri
         "re-run with --reingest to re-extract every doc (never serve mixed-rule payloads).")
 
     builds = _counting_builds(monkeypatch)
+    updated = len(fake.updates)
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
     gen_b = fake.aliases[ALIAS]
     assert gen_b != gen_a and builds == [gen_b]
     assert fake.quantization[gen_b] == (_BITS4 if key == "turboquant_bits4" else _INT8)
     assert sorted(parsed) == ["doc_a", "doc_b"]
     assert [m.get("carried_from") for m in _all_markers(fake, gen_b)] == [None, None]
-    assert fake.quantization[gen_a] == _INT8 and not fake.updates
+    # Live is never changed in place: the only collection updates are the new build's own.
+    assert fake.quantization[gen_a] == _INT8 and {u["collection"] for u in fake.updates[updated:]} == {gen_b}
     names = sorted(fake.collections)
     for extra in (("--reingest",), ()):
         assert _run_main(monkeypatch, corpus, progress, *extra) == 0
@@ -7765,6 +8327,253 @@ def test_a_copy_left_by_an_earlier_refused_run_becomes_the_upgrades_generation(t
     assert fake.aliases[ALIAS] == left and sorted(parsed) == ["doc_a", "doc_b"]
     assert _gen_collections(fake) == sorted([gen_a, left])
     assert not publish_state_path(progress, ALIAS).exists()
+
+
+def _points_written(monkeypatch, fake) -> dict[str, int]:
+    """Points each collection receives through upsert from now on, by physical name."""
+    written: dict[str, int] = {}
+    real = fake.upsert
+
+    def upsert(collection, *, points, wait=True):
+        name = fake._physical(collection)
+        written[name] = written.get(name, 0) + len(points)
+        return real(collection, points=points, wait=wait)
+
+    monkeypatch.setattr(fake, "upsert", upsert)
+    return written
+
+
+def _rebuild_copy_lines(err: str) -> list[dict]:
+    records = [json.loads(line) for line in err.splitlines() if line.startswith("{")]
+    return [{k: v for k, v in r.items() if k not in ("ts", "level", "logger")}
+            for r in records if r.get("action") == "rebuild_copy"]
+
+
+def test_a_rebuild_over_other_extraction_rules_writes_only_its_own_points(tmp_path, monkeypatch, capsys):
+    """A --reingest over a generation built under other extraction rules re-embeds every
+    document, so it copies none of live's points: the staging receives each of its points once,
+    the copy stage and one line say so, live stays as it was, and the next ordinary run writes
+    nothing."""
+    from rosetta.ingest.rules_version import extraction_rules_version
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    served = repr(fake.collections[gen_a])
+    written = _points_written(monkeypatch, fake)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    err = capsys.readouterr().err
+    gen_b = fake.aliases[ALIAS]
+    assert gen_b != gen_a and repr(fake.collections[gen_a]) == served
+    assert written[gen_b] == len(fake.collections[gen_b]) == len(fake.collections[gen_a])
+    assert {p.payload["rules_v"] for p in fake.collections[gen_b]} == {extraction_rules_version()}
+    [copy] = [stage for stage in _stage_lines(err)[0] if stage["stage"] == "copy"]
+    assert copy["mode"] == "uncopied"
+    assert _rebuild_copy_lines(err) == [
+        {"action": "rebuild_copy", "staging": gen_b, "live": gen_a, "result": "skipped",
+         "points": len(fake.collections[gen_a])}]
+
+    calls = _counting_writes(monkeypatch, fake)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert calls == [] and fake.aliases[ALIAS] == gen_b
+
+
+@pytest.mark.parametrize("case", ["in_one_run", "after_a_run_stopped_with_the_staging_empty",
+                                  "its_marker_bound_to_another_generation", "retired"])
+def test_a_rebuild_over_other_rules_publishes_without_a_served_document_only_when_it_is_retired(
+        tmp_path, monkeypatch, case):
+    """Live serves two documents and the corpus holds one: the rebuild refuses, run after run,
+    also when an earlier attempt died with its staging still empty and when live's marker of
+    the missing document names another generation, and live keeps serving both. With the
+    missing document retired the rebuild publishes without it."""
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    if case == "its_marker_bound_to_another_generation":
+        for marker in fake.collections[f"{gen_a}__completions"]:
+            if (marker.payload or {}).get("doc_id") == DOC_B:
+                marker.payload["target_collection"] = f"{ALIAS}__gen_earlier"
+    served = repr(fake.collections[gen_a])
+    (corpus / "doc_b.pdf").unlink()
+    if case == "retired":
+        assert _run_main(monkeypatch, corpus, progress, "--reingest", "--retire-doc", DOC_B) == 0
+        assert fake.aliases[ALIAS] != gen_a and _live_doc_ids(fake) == {DOC_A}
+        return
+    if case == "after_a_run_stopped_with_the_staging_empty":
+        with monkeypatch.context() as patched:
+            _crash_in_copy(patched, fake, kind="data", keep="none")
+            with pytest.raises(KeyboardInterrupt):
+                _run_main(monkeypatch, corpus, progress, "--reingest")
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match=r"1 completion marker\(s\) remain under another contract") as refused:
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+        del refused
+        gc.collect()
+        assert fake.aliases[ALIAS] == gen_a and repr(fake.collections[gen_a]) == served
+
+
+@pytest.mark.parametrize(("damage", "reason", "refusal"), [
+    ("unmarked_point", "unmarked_point", "unmarked residue"),
+    ("unmarked_revision_of_a_marked_document", "unmarked_point", "unmarked residue"),
+    ("unmarked_point_past_the_first_page_read", "unmarked_point", "unmarked residue"),
+    ("point_without_revision", "point_without_revision", None),
+    ("point_without_rules_version", "point_without_rules_version", "predates extraction-rules versioning"),
+])
+def test_a_rebuild_over_other_rules_copies_a_live_generation_it_cannot_account_for(
+        tmp_path, monkeypatch, capsys, damage, reason, refusal):
+    """A live point the rebuild would not replace by itself (no marker for its document and
+    revision, also when its document has a marker for another revision and wherever in the
+    read of live the point comes; no revision; no rules version) is copied with the rest as
+    before, one line naming why, and the build refuses it as it did: nothing is published."""
+    import uuid as uuid_mod
+
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    points = fake.collections[gen_a]
+    first = points[0]
+    if damage.startswith("unmarked_"):
+        if damage == "unmarked_point_past_the_first_page_read":
+            monkeypatch.setenv("INGEST_SCAN_PAGE_SIZE", "100")
+            assert len(points) < 100
+            points.extend(models.PointStruct(id=str(uuid_mod.UUID(int=1000 + n)), vector=first.vector,
+                                             payload=dict(first.payload)) for n in range(100))
+        stray = "SA99-0000-00" if damage != "unmarked_revision_of_a_marked_document" else first.payload["doc_id"]
+        points.append(models.PointStruct(
+            id=str(uuid_mod.UUID(int=7)), vector=first.vector,
+            payload={**first.payload, "doc_id": stray, "sha256": "f" * 64,
+                     "source_rev": "ibm|zos|9|" + "f" * 64}))
+    elif damage == "point_without_revision":
+        points.append(models.PointStruct(
+            id=str(uuid_mod.UUID(int=8)), vector=first.vector,
+            payload={k: v for k, v in first.payload.items() if k != "source_rev"}))
+    else:
+        del first.payload["rules_v"]
+    served = len(points)
+    written = _points_written(monkeypatch, fake)
+    capsys.readouterr()
+    if refusal is None:
+        assert _run_main(monkeypatch, corpus, progress, "--reingest") == 1
+    else:
+        with pytest.raises(RuntimeError, match=refusal) as refused:
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+        del refused
+        gc.collect()
+    [line] = _rebuild_copy_lines(capsys.readouterr().err)
+    assert (line["result"], line["reason"]) == ("copied", reason)
+    assert fake.aliases[ALIAS] == gen_a and written[line["staging"]] >= served
+    record = json.loads(publish_state_path(progress, ALIAS).read_text())
+    # A copied staging is never recorded as uncopied; its version follows the record's other
+    # guard field alone (the optimizer value, while the staging's optimizers are off).
+    assert "uncopied" not in record and record["version"] == (3 if "deferred_optimizers" in record else 2)
+
+
+@pytest.mark.parametrize("stopped", ["in_its_first_write", "between_its_seal_and_the_record"])
+def test_a_rebuild_that_copies_nothing_says_so_in_its_record_from_before_the_staging_until_the_seal(
+        tmp_path, monkeypatch, stopped):
+    """An earlier release takes every staging for a copy of live, so the record of a staging
+    created without one is written in the version that release refuses before the staging
+    exists, and every rewrite keeps it, also in the run after one that died. Sealed, the
+    candidate is complete and no release rewrites it: the record is the ordinary one again
+    while the candidate is held, also when the run that sealed it died before saying so. The
+    ordinary build after the switch is recorded as before."""
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    path = publish_state_path(progress, ALIAS)
+
+    def marks() -> tuple[int, object]:
+        record = json.loads(path.read_text())
+        return record["version"], record.get("uncopied")
+
+    at_creation: dict[str, tuple[int, object]] = {}
+    real = fake.create_collection
+
+    def create_collection(name, **kwargs):
+        at_creation[name] = marks()
+        return real(name, **kwargs)
+
+    monkeypatch.setattr(fake, "create_collection", create_collection)
+    with monkeypatch.context() as patched:
+        if stopped == "in_its_first_write":
+            _crash_in_copy(patched, fake, kind="data", keep="none")
+        else:
+            _crash_before(patched, run_ingest, "verify_publication_receipt")
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+    staging = json.loads(path.read_text())["staging"]
+    assert at_creation == {staging: (3, True), f"{staging}__completions": (3, True)}
+    assert marks() == (3, True)
+
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    if stopped == "in_its_first_write":
+        with monkeypatch.context() as patched:
+            _crash_before(patched, run_ingest, "write_publication_metadata")
+            with pytest.raises(KeyboardInterrupt):
+                _run_main(monkeypatch, corpus, progress, "--reingest")
+        assert marks() == (3, True), "a resumed run keeps the field until it seals"
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == gen_a and marks() == (2, None)
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == staging and not path.exists()
+
+    at_creation.clear()
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    # Never `uncopied` again; the version is 3 only while the record holds the optimizer value.
+    assert at_creation and {uncopied for _, uncopied in at_creation.values()} == {None}
+    assert at_creation[fake.aliases[ALIAS]] == (2, None)
+
+
+def test_a_rebuild_over_other_rules_publishes_a_revision_live_holds_under_another_document_id(
+        tmp_path, monkeypatch):
+    """The earlier rules read another document id from the same bytes: the rebuild rewrites
+    every point of that revision under its own id, so the marker left under the earlier id
+    certifies no vector and does not hold the rebuild back."""
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    for record in [*fake.collections[gen_a], *fake.collections[f"{gen_a}__completions"]]:
+        if (record.payload or {}).get("doc_id") == DOC_B:
+            record.payload["doc_id"] = "SA22-9999-01"
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] != gen_a and _live_doc_ids(fake) == {DOC_A, DOC_B}
+
+
+def test_with_the_server_side_copy_key_a_rebuild_over_other_rules_asks_no_peer_for_a_copy(tmp_path, monkeypatch):
+    """The server-side copy replaces the copy of live's points; a rebuild that copies none
+    sends no recover call and leaves no mark."""
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    cluster = _copy_cluster(monkeypatch, fake, progress)
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert cluster.calls == [] and fake.aliases[ALIAS] != gen_a
+    assert not publish_state_path(progress, ALIAS).exists()
+
+
+def test_a_marked_server_side_copy_an_earlier_release_left_is_proven_then_rebuilt_like_a_clean_rebuild(
+        tmp_path, monkeypatch):
+    """An earlier release copied live's points before it re-embedded, here by the server-side
+    copy, and died in a recover call. This release's --reingest repeats and proves the marked
+    copy before it touches the staging, then publishes the content a rebuild that copied
+    nothing publishes."""
+    from rosetta.ingest import publish
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    reference = _run_on_a_copy(tmp_path, monkeypatch, fake, corpus, progress, "--reingest")
+    assert reference["outcome"] == 0
+    cluster = _copy_cluster(monkeypatch, fake, progress)
+    cluster.fault = lambda peer, shard: "kill" if (peer, shard) == (2, 1) else None
+    with monkeypatch.context() as patched:
+        patched.setattr(publish.RebuildCopy, "needed", lambda self: True)  # the earlier release always copied
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+    staging = json.loads(cluster.state_path.read_text())["staging"]
+    assert cluster.mark() == "started" and len(fake.collections[staging]) == len(fake.collections[gen_a])
+    cluster.fault = lambda peer, shard: None
+    cluster.calls.clear()
+
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert sorted(cluster.pairs()) == cluster.every_pair()
+    assert fake.aliases[ALIAS] == staging and _published_content(fake) == reference["content"]
 
 
 def test_going_back_a_refused_run_then_forward_leaves_no_dead_end(tmp_path, monkeypatch):
@@ -8268,7 +9077,7 @@ def test_every_publish_logs_each_stage_and_a_summary_that_adds_up(tmp_path, monk
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _two_doc_corpus(corpus)
     build = ["scan", "identity", "resolve", "copy", "carry_seal", "preflight", "plan"]
-    publish = ["gates", "verify", "catalog", "seal"]
+    publish = ["index_build", "gates", "verify", "catalog", "seal"]
     expected = {
         "full_ingest": [*build, "documents", "migration", *publish, "swap"],
         "publish_add_one": [*build, "carry_markers", "documents", *publish, "snapshot", "swap"],

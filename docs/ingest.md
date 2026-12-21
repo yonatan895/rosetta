@@ -171,12 +171,18 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   `heading_path` is capped at `chunk.HEADING_PATH_MAX_CHARS = 512` by
   dropping the outermost ancestors whole, keeping the leaf (a 5,000-char
   bookmark used to store a 5,000-char `heading_path`). Both bounds plus the
-  maximal context prefix fit the embed window (`tests/test_embed_budget.py`):
-  a body is not capped at `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS` (an
-  oversize code statement is emitted whole), so the check uses
-  the longest measured real body, 4,594 chars (measured census; the worst
-  real embed input measured 4,678 chars), plus 15%: 200 + 512 + 500 + 5,283
-  plus header is about 6,520 chars, under the 6,809-char budget.
+  maximal context prefix and the body bound bound the embedded string
+  (`tests/test_embed_budget.py`): no body passes
+  `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + 2` = 3,902 chars on any input
+  (§4), so with header labels at the 255-char name bound a dense input is at
+  most 5,885 chars. Under the embedder's byte-level tokenizer (an assumption
+  the test names) that is at most 5,886 tokens for ASCII text, inside an
+  8,192-token window. Whatever the script, the chunker also holds every dense
+  input without the contextual prefix to `EMBED_INPUT_MAX_BYTES` = 8,191
+  bytes once NFC normalized, as the tokenizer reads it (`_cap_input_bytes`,
+  §4), so it takes at most 8,191 tokens and the end token. Not covered: the
+  contextual prefix (off by default) on text outside ASCII, and the local
+  development profile's 4,096-token window.
   A page label is decoded,
   sanitized and collapsed the same way; one longer than
   `PAGE_LABEL_MAX_CHARS = 32` is absent rather than truncated, since a cut
@@ -704,9 +710,12 @@ different revisions do not collide; same-revision writers still need coordinatio
 scheme never changes; the payload `doc_id` stays the printed family key
 for citations and filters.
 
-- Budgets: `SECTION_MAX_CHARS = 3500` with a 400-char overlap. 3500 (not
-  6000) keeps table/code pages inside 4096-token embedders; the worst-case
-  embedded-string budgets are pinned by `tests/test_embed_budget.py`.
+- Budgets: `SECTION_MAX_CHARS = 3500` with a 400-char overlap. No chunk
+  body passes `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + 2` (3,902 chars:
+  an overlap seed, its separator and an item at the cap) on any input; the
+  property test in `tests/test_chunk_ibm_shape.py` holds every emission
+  path to it, and `tests/test_embed_budget.py` bounds the embedded string
+  from it (§2).
 - **Id-stability warning:** the ordinal resets per section and `page_start`
   is a 0-based index, not the printed label. Renaming a heading, reordering
   the TOC, or inserting a section re-IDs every later chunk in that section
@@ -767,7 +776,17 @@ for citations and filters.
   `/* rexx` header, unbalanced `/*` vs `*/`, or a keyword
   fallback — ≥2 line-initial REXX keywords plus an assignment or `;`, so
   balanced samples without headers still detect while "Do not"/"If" prose
-  without code signals stays prose; console via indent;
+  without code signals stays prose. The two headerless triggers (an
+  unbalanced `/*`, the keyword fallback) are vetoed for a paragraph that
+  reads as prose (`_reads_as_prose`): with closed comments, a comment
+  opened at a line start, any other `/*` and same-line literals removed, it
+  has a sentence break, at least 85% letters and blanks, no assignment line
+  and no mid-line statement `;`. The veto is off when two or more lines read
+  as code in any language (braces, a comment delimiter at a line edge, a
+  CLIST `&VAR`, a `//` card, `||`, `==`, `¬=`, or a line of six words or
+  fewer ending in `;`), so code inside prose stays line-atomic; a `/* REXX`
+  header is never vetoed. A vetoed paragraph moves whole, or is cut at line
+  ends when oversize, and takes a word-start overlap. Console via indent;
   precedence JCL > REXX > console; empty input yields no region.
 - JCL splitting: `//`-cards open a statement, deeply-indented `//` lines
   continue it; a bare `//` rejoins the next line when that line contains `=`
@@ -775,8 +794,11 @@ for citations and filters.
   is never glued).
 - REXX splitting: `;` and line splits that skip nested `/* */` (TSO/E-safe),
   honor quoted strings with `''` escapes, and follow `,` continuations;
-  unterminated constructs swallow to end (fail-safe toward larger, never
-  split).
+  an unterminated comment swallows to the end (fail-safe toward larger,
+  never split). A string literal ends at its line end, as REXX literals
+  cannot span lines, so a quote left open (an apostrophe in a word, common
+  in prose a keyword rule reads as REXX) splits at the line end instead of
+  swallowing the rest of the region.
 - Table regions (`detect_table_region`): column blocks per the
   shared `classify.is_table_block` rule (one rule, one helper) that are NOT
   code (JCL continuations carry wide indents that read as columns, so code
@@ -786,9 +808,9 @@ for citations and filters.
   paragraph, except that a code rule never cuts it. Rows are atomic like
   code statements: overflow splits at row boundaries (one line is one row)
   and the overlap backs off to whole rows. A row within `SECTION_MAX_CHARS`
-  is never split; a longer one is cut by size into `SECTION_MAX_CHARS`
-  pieces, in order, as oversize prose is (a whole row over the answer
-  packing cap could never be packed). Known limit: the bar-row rule also
+  is never split; a longer one is cut in order as a long line is (see
+  oversize statements below), since a whole row over the answer packing cap
+  could never be packed. Known limit: the bar-row rule also
   takes bar text that is not a table (long ASCII boxes, in-stream records
   delimited by bars, shell pipelines with a bar at a line's start and
   end), typing it `table` and, for a run of two or more such lines,
@@ -837,7 +859,8 @@ for citations and filters.
   code entry longer than `SECTION_MAX_CHARS` is cut at line boundaries, with
   the code line kept in the first piece: an entry is an explanation, not a
   statement, and emitted whole a dump-listing "entry" overflowed the
-  4096-token embed window. A manual without the label stores no codes, and
+  4096-token embed window. A single line over the cap is cut as any long
+  line is (oversize statements below). A manual without the label stores no codes, and
   those lookups take the NL path. The value is written to
   the point payload on every upsert — indexing the field without writing it
   leaves the index empty and every code query silently falling back.
@@ -852,11 +875,57 @@ for citations and filters.
   first row of a bar-table paragraph keeps two, so two bar tables stay
   parted; offsets tracked; prose-only joins stay byte-identical to the
   legacy path.
-- Overlap: the next chunk restarts from the blind 400-char tail **unless**
-  that cut lands inside an atomic (code/table) item — then it backs off to
-  whole trailing items, possibly empty. Oversize code atomics are emitted
-  whole (no slicing; overlap restarts after them); oversize prose and
-  oversize table rows are char-sliced every 3500.
+- Overlap: the next chunk restarts from the block's last 400 chars, taken
+  from the first word start at or after that tail's start (at most one
+  partial word, and the blanks after it, leave the overlap; a tail holding
+  no word start stays as it is), **unless** the tail's start lands inside an
+  atomic (code/table) item — then it backs off to whole trailing items,
+  possibly empty. A prose paragraph longer than
+  `SECTION_MAX_CHARS` (a page that extracts without blank lines, a member
+  read as prose) is cut after its last line end in the second half of each
+  window, else as a long line is (oversize statements, below), so no line is
+  cut in two where one ends there; its pieces store no unit spans. A last
+  piece shorter than the overlap (400) joins the piece before it (at most
+  3,899 chars) rather than standing alone as a fragment.
+- A block no longer than the overlap (400) before an item that does not fit
+  beside it is not stored alone and then again, whole, as the next block's
+  overlap: it takes the item instead (at most 400 + 2 + 3,500 = 3,902
+  chars), so its text is stored once. The rule applies only when the
+  overlap would in fact repeat the whole block: a small table before prose
+  is not carried into it (the overlap drops other tables' rows), so it keeps
+  its own chunk and type.
+- Oversize statements (`_cut_atomic`): a code statement longer than
+  `SECTION_MAX_CHARS` is cut between its lines, never inside one (a JCL
+  statement at card ends, a REXX statement at line ends), into pieces of at
+  most `SECTION_MAX_CHARS`; the overlap restarts after the last piece. Each
+  piece of a JCL statement after the first opens with a copy of the
+  statement's first card (`//STEPLIB DD`, `//STEP01 EXEC`), which names
+  what the cards continue, when that card is at most a quarter of the cap and
+  fits beside the piece's first line; that copy is the only repeated text.
+  Each piece stores one atomic unit span per line over its stripped text, the
+  carried card first, so packing keeps whole cards (past
+  `_MAX_STORED_SPANS` it redetects). A line longer than the cap (`_cut_line`:
+  a JCL card, a REXX literal, a console line, a SYSIN record, a code entry's
+  line, alone or inside a statement, and a table row) is cut in the second
+  half of each window, after its last run of blanks there, else after the
+  last of `, ; ) ( = |` there, else at the cap; its pieces are the line in
+  order and store no unit spans (a piece of a line is no whole unit).
+- Byte cap (`_cap_input_bytes`): after the blocks of a section are built,
+  a block whose dense embed input (header, title, heading path and body,
+  without the contextual prefix) would pass `EMBED_INPUT_MAX_BYTES` = 8,191
+  UTF-8 bytes once NFC normalized is cut into pieces that fit: in the second
+  half of the longest prefix that fits, after its last line end, else as a
+  long line is, never between a letter and its marks unless a run of marks
+  without a letter fills that half. Pieces keep the
+  block's pages and the parts of its unit spans they hold, and take the
+  next ordinals. It bites only on text of more than one byte a character
+  under long titles and headings (pointed Hebrew, presentation forms); no
+  chunk of the local manuals changes. Labels too long for any body (only
+  command-line labels are unbounded) leave the body whole: the dense input
+  goes to the embedding endpoint whole, as before this rule. The input bound
+  (`EMBED_MAX_INPUT_CHARS`, `embed_max_input_chars`, off by default)
+  refuses such a document before any embed call when it is set below the
+  input's length.
 - Paragraphs split on blank lines; empties dropped with page tracking. Each
   block tracks its page span (min/max over composing items) and stores it as
   physical PDF pages `page_start`/`page_end` (0-based, inclusive),
@@ -939,7 +1008,13 @@ forbidden. Precedence is message > syntax > table > narrative.
   lines, or a `<parm>` token anywhere.
 - `table`: fraction of columnish lines (2+-space-separated columns, or bar
   rows `| a | b |`) ≥ 0.6 via `is_table_block` — the same helper `chunk.detect_table_region` uses
-  for atomic row splitting (one rule per concept).
+  for atomic row splitting (one rule per concept). A JCL or REXX listing
+  (`chunk.detect_code_region` on the chunk's text, which `make_chunks` passes
+  in as `code`) is never typed `table` by the column rule: its column gaps
+  are continuation indents and aligned operands, and splitting already rules
+  that code wins over columns. A block of bar rows is still a table before
+  any code rule, and console-indented text keeps the column rule (an indented
+  table reads as console for splitting, and is a table).
 - Empty text → `narrative`.
 
 Contract tests: `tests/test_classify_messages.py`.
@@ -1405,6 +1480,10 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
     after any copy (control copy, the carry guard with its seal, the gates). Each peer's
     staging replica is a copy of that peer's own replica of live, so a difference between
     live's replicas with equal ids is carried over, not evened out as by the points copy.
+    The stream also carries the payload Qdrant still keeps for points deleted from live
+    (a retirement's removals) into the staging's files; the points copy carries only
+    the points that exist. A build that must not keep retired text is made with the key
+    off ([operator procedure](install_and_ops.md#retire-and-delete), Path 5).
   - **Only the layout it was proven on.** Two or more endpoints in `QDRANT_PEER_URLS`, all
     plain `http://`; a healthy cluster of exactly those peers; every peer holding an Active
     replica of every shard of live (replication factor equal to the peer count); and a
@@ -1606,7 +1685,9 @@ thread pool.
   delete/upsert and flips it `committed` only on the success path: zero
   document failures AND a read-only scope proof that (a) no completion
   marker under another `manifest_digest` remains whose revision still holds
-  a point (a zero-point marker certifies no searchable vector; one left by
+  a point (in the staging, or, for a staging started without live's points, in
+  live under an id the build did not write: [a rebuild without the copy](#rebuild-copy);
+  a zero-point marker certifies no searchable vector; one left by
   the former sibling sweep therefore needs no control-collection edit —
   the next complete `--reingest` commits over it) and (b) every searchable
   point is attributable to a verified walked document of this run (a new
@@ -1689,9 +1770,9 @@ thread pool.
   PDF resolves to (a PDF converted from the same source is the same document,
   and ingesting both would store it twice: keep one, and retire the other's
   id if it was published; a published PDF whose id is the stem is retired
-  with the text file out of the walk, which is placed again in a later run,
-  because a walked id cannot be retired and the PDF's revision would be
-  residue); and `TextSameBytesError` (code `text_same_bytes`)
+  with the text file out of the walk, which is placed again in a later run
+  (its publication logs it as `retired_document_returned`), because a
+  walked id cannot be retired and the PDF's revision would be residue); and `TextSameBytesError` (code `text_same_bytes`)
   when a text document holds the same bytes as a walked file with another
   stem (each stem would be a document id, but equal bytes under equal labels
   are one source revision with one set of chunk ids, so the duplicate rule
@@ -1788,7 +1869,7 @@ thread pool.
   resume). Because the fingerprint embeds every re-embed-required field,
   a revision-only change derives a **distinct** staging
   generation instead of reconverging live. Staging starts as an exact copy
-  of live made through the points API (`qdrant_io.clone_collection`: every
+  of live (except [a rebuild over other extraction rules](#rebuild-copy)) made through the points API (`qdrant_io.clone_collection`: every
   point's id, named vectors and payload, AND the completion markers, into
   collections created with the selected policy and verified by exact id
   set; no node-local snapshot, so distributed generations copy
@@ -1904,13 +1985,40 @@ thread pool.
    preserves sibling revision B across planning, walked-document conflict
    checks, migration commit exclusions, deletion, and residue audits.
    Retired document revisions that reappear in the walk (or whole documents
-   reappearing when retired wholesale), and unknown retirement names or
-   unapproved revisions, fail closed before any mutation.
+   reappearing when retired wholesale) in the run that retires them, and unknown
+   retirement names or unapproved revisions, fail closed before any mutation. In a
+   later ordinary run without the retirement, a returning file is an ordinary
+   addition and is served again. The removal deletes points from a clone of live:
+   Qdrant keeps their payload in that generation's files, and in snapshots of it,
+   until the generation is disposed of, and a server-side copy of that generation
+   carries it into the next one
+   ([operator procedure](install_and_ops.md#retire-and-delete)).
    Committed retirements persist into the inventory progress log (`status: retired`)
    upon publication cutover (and recover from the in-flight publish state sidecar
    if interrupted between swap and cleanup), ensuring subsequent ordinary runs
    recognize deliberate retirements without demanding missing chunks or allocating
    redundant generations.
+   A retired document whose file is put back in the corpus (wholesale, or its
+   one retired revision; at its old path or another) is ingested again by the
+   next ordinary run, as an ordinary addition, and the run that makes it live
+   says so. Guarantee: the run that switches the alias to a generation (or
+   finishes a switch a stopped run made, or switches a held build) logs, once
+   that generation is live, one WARNING line
+   `{"path", "doc_id", "alias", "physical", "action": "retired_document_returned"}`
+   for each document a `retired` inventory record names that this
+   generation serves and the generation it replaced did not, and carries
+   `retired_returned` (the count) in its `publish` line, present only when
+   not zero. It reads the progress log and the two generations' completion
+   markers, not the run's memory, so a run that fails or is killed before the
+   switch says nothing and its rerun, recovery or forced rerun says it; the
+   `done` line, written before the switch, does not carry it. Once per
+   generation going live: a later generation that still serves the document
+   repeats nothing. Nothing is refused, stored or published differently, and
+   the exit code is unchanged; retire it again to remove it. Limits: the rule
+   is per document id, so a retired revision whose document still serves
+   another revision is no return; a run stopped after these lines but before
+   its publish state is removed has them repeated by the run that finishes
+   it; without the progress log's `retired` records nothing is reported.
    A point without a source revision is never covered by the audit.
    Unexplained residue under walked, unwalked or retired docs refuses and is
    preserved. The prod Job reaches these modes through
@@ -2003,6 +2111,143 @@ thread pool.
   read error counts as not ready. It logs one line, `action: swap_index_wait`, with
   `collection`, `ready`, `waited_s` and `bound_s`, and changes no guard, seal or receipt.
   At 0 no status is read and no line is logged.
+- <a id="publish-state-version"></a>**Publish state version:** the publish state file is
+  written as version 2, and as version 3 exactly while it holds a field that an earlier
+  release must not ignore. A release from before such a field reads versions 1 and 2 only and
+  refuses a version 3 record (`unrecognized publish state`) before any write and before it
+  looks at the staging, for a resume, a `--reingest` and a publish alike. Each such field has its
+  own name and leaves the record when its hazard is over, so the record is version 2 again.
+  A version 3 record without such a field, or a version 1 or 2 record with one, is refused.
+  The fields: `uncopied` (`true`), a staging created without a copy of the serving
+  generation ([what the build copies](#rebuild-copy)); it is written before the staging is
+  created and leaves the record when the candidate is sealed. `deferred_optimizers` (`"auto"` or a positive number), a staging whose
+  optimizers a run turned off and no run has yet seen built again
+  ([deferred optimizers](#deferred-optimizers)); it leaves the record at the end of the
+  `index_build` stage.
+- <a id="deferred-optimizers"></a>**Optimizers off while a run writes a new generation**
+  (site key `INGEST_DEFER_OPTIMIZERS`, `true`/`false`, default `true`): while its
+  optimizers run, a Qdrant peer's heap grows with every point a publish run writes into one
+  shard of the new data collection and is given back only after the writes stop
+  ([measured](#deferred-optimizers-measured)). With the key on, a run turns that
+  collection's optimizers off (`max_optimization_threads: 0`) before it writes its first
+  point into it, and turns them back on when its writes are over.
+  - **What is turned off, and when.** Only the new generation's data collection, and only
+    while it is unsealed: never the serving generation, never a control collection
+    (`…__completions`; a control copy is small and keeps its optimizers). The request
+    goes out immediately before the first point write of the run: the points copy of the
+    serving generation (`cloned`, its fallbacks, and the finishing of an
+    [interrupted copy](#interrupted-copy)), or, when nothing is copied (a first build, a
+    reused staging), after `preflight` has made the collections. The
+    [server-side copy](#server-side-copy) creates the staging, compares its configuration
+    with the serving generation's and has the peers recover it with the staging as created;
+    the optimizers go off afterwards, before the build's own writes.
+  - **The record.** Before the off request the run reads the collection's own
+    `max_optimization_threads` (none on a server without an override; a number where the
+    server's configuration or an operator set one) and writes it into the publish state file
+    as `deferred_optimizers` (`"auto"` or the number), one of the fields that make the
+    record [version 3](#publish-state-version). A run finds a staging with its optimizers
+    off only together with this record.
+  - **Stage `index_build`.** After `documents`, `migration` and `retire`, before
+    `gates`, the run sets the recorded value back and reads the collection every 5 s,
+    through every peer endpoint of `QDRANT_PEER_URLS` when set and through the one client
+    otherwise, until each reports `green` with its optimizers on, at most 7,200 s. A
+    status read error counts as not built. A peer that restarts during the wait reports
+    `grey` and builds nothing until a request reaches it (read on the pinned Qdrant); the
+    wait then sends the same request again (`result: resent`). It logs `action: optimizers`
+    (`result: deferred`) at the off request, `action: index_build` with
+    `result: waiting` and `waited_s` once a minute while it waits, and `action: index_build`
+    with `ready` and `waited_s` at the end, then removes the value from the record. Nothing is certified,
+    sealed, held or switched before that. A run that sees no green in time stops with
+    `the new generation's indexes were not built in time; nothing was deleted and the alias
+    did not move: run the ingest again`, the optimizers on and the value still recorded; the
+    rerun sends the same request again, waits again and embeds nothing again. The wait
+    runs inside the ingest Job and counts against the Job's own deadline; `INGEST_TIMEOUT`
+    only bounds how long the launcher watches the Job.
+  - **Reruns.** A run killed while the optimizers are off leaves the staging off and the
+    value recorded. Any rerun of that build restores it at `index_build`, forced or not and
+    whatever the key says by then; with the key off the rerun sends no off request. With
+    the key on, a rerun of an unsealed build sends the off request again before the
+    restore, also when the optimizers were already back on, so index work that was running
+    starts again at `index_build`. A
+    recorded build whose record holds no value while the staging is off gets the
+    configuration of a collection that set no number. Before a candidate is held or the
+    alias switches, the run reads the candidate once more (the read that already names its
+    dense quantization) and, if its optimizers are off, restores and waits the same way.
+  - **Without the state file** a staging is never continued (an unrecorded
+    unfinished staging is refused, or bypassed under a new name once it holds the serving
+    generation's control records; [interrupted copy](#interrupted-copy)), so one left with its optimizers off stays unserved
+    until it is removed by hand; `generations.sh list` shows it under `not_managed`.
+  - **An earlier release** has no restore step: resuming a staging whose optimizers are off,
+    it would seal and serve a generation that never indexes. It stops at the version 3
+    record instead (`unrecognized publish state`). Finish a stopped build with this release,
+    or rerun it with `INGEST_DEFER_OPTIMIZERS=false` (the rerun restores and publishes),
+    before going back to one. The value leaves the record at the end of `index_build`, so a
+    held candidate and a build stopped later are resumable by an earlier release as far as
+    this field goes.
+  - **With the key `false`** a run sends no optimizer request, records nothing and has no
+    `index_build` stage: every Qdrant request of a build, a publish, a held build, its
+    release and a forced rebuild is the one the release before this key sent (recorded on
+    generated documents against the pinned Qdrant).
+  - The published points, payloads, vectors, payload indexes and collection configuration
+    are the same with the key on or off, and so is everything a seal and a receipt are
+    computed from except the build's own id; the rules version does not move.
+  - **What changes for every publish.** Without the key a run certifies, seals and switches
+    while the new generation may still report `yellow`: its indexes are finished after
+    the switch, unless the [index wait](#swap-index-wait) is set. With the key every
+    building run waits for built indexes before the gates: it has one more stage
+    ([measured](#deferred-optimizers-measured): 25 s to 75 s at 51,000 to 102,000 points
+    in a lab, the whole run 1 s to 26 s longer in four paired runs at 51,000 points) and
+    the generation it switches to is already `green`.
+  - <a id="deferred-optimizers-measured"></a>**Measured** in a lab on the pinned Qdrant
+    (1.19.2), 4096 dimensions, INT8 quantization, generated documents and generated
+    vectors, one peer under a 3000 MiB memory limit with no swap unless said otherwise. The
+    figures are the peer's anonymous memory (its cgroup's `anon`), which is what a memory
+    limit kills on:
+    - an ordinary publish over a 102,000-point serving generation in one shard: with the
+      key off the peer was killed during the copy at 2.81 GiB; with the key on the run
+      published in both of two runs, peak 1.67 and 1.75 GiB during the copy and 1.43 and
+      1.44 GiB in `index_build` (45 s and 40 s), with 0.57 GiB held before the run and
+      1.08 GiB after it (two generations);
+    - the same over 51,000 points: peak 1.91 GiB with the key off, 1.27 GiB with it on
+      (`index_build` 25 s);
+    - a full build of 51,000 points: peak 1.27 GiB with the key off, 0.80 GiB with it on
+      (`index_build` 35 s), and the same 0.4 GiB afterwards;
+    - two peers holding one shard each as replicas, 1500 MiB each, 51,000 points: a full
+      build peaked at 1.14 and 0.88 GiB with the key off, 0.80 and 0.63 GiB with it on; an
+      ordinary publish with the key off lost one peer to its limit during the copy, and
+      with the key on published at the same limits, peaks 1.30 and 0.98 GiB, `index_build`
+      55 s, each peer reporting `yellow` until its own indexes were built and equal
+      content on both afterwards; the same publish with the
+      [server-side copy](#server-side-copy) on, one run each: the copy succeeded either
+      way, then with the key off one peer was lost to its limit in the `documents` stage,
+      and with the key on the run published, peaks 1.22 and 0.96 GiB, `index_build` 75 s;
+    - the whole run, key off against key on, at 51,000 points: 456 s against 458 s (the
+      publish), 201 s against 227 s and 162 s against 179 s (two full builds each), 220 s
+      against 221 s (the two-peer full build); the stages that write were shorter with
+      the key on and `index_build` was added;
+    - optimizers off for every write, then the restore: 200,000 points in one shard held
+      0.92 GiB at the end of the writes, peaked at 1.37 GiB while the indexes were built
+      and held 0.99 GiB built, green 78 s after the restore; with six shards on one peer
+      the shards were built side by side and the peak stayed within 0.4 GiB of what the
+      built collection held;
+    - searches against the serving generation while the 102,000-point publish ran (one
+      dense query every 0.2 s): none failed; the median was 7 ms
+      before the run and during the copy and 9 ms during `index_build`, the 95th
+      percentile 12 ms before and 28 ms during `index_build`;
+    - with the optimizers back on the collection reported `yellow` from the first read
+      until every index was built, never `green` with indexing owed;
+    - a build and an ordinary publish ended equal with the key on and off (51,000 and
+      51,500 points): every point's id, payload, dense and sparse vector bytes, the
+      collection configuration and payload indexes, and the exact search results of 200
+      fixed queries;
+    - an observed difference, cause not established: on those generated vectors, with
+      identical stored content and identical exact results, the server's default
+      approximate search found 0.75 of the exact top 10 in each of two builds with the key
+      on and 0.68 and 0.69 in two builds with it off. Real embeddings and the serving
+      search parameters were not measured.
+
+    Not measured: real embeddings, a production-size generation, memory on more than two
+    peers, and the time `index_build` takes on a site's storage and CPU.
 - **Durable build identity:** new publication sidecars use version 2 and record a
   full canonical UUID plus the observed predecessor under the target lock before
   collection writes. The UUID is independent of representation and chunk UUID5
@@ -2132,7 +2377,9 @@ thread pool.
      earlier release's own ingest still runs afterwards; only a build recorded for these
      inputs (step 1) resumes. This refusal comes before step 1's refusal of a record for
      other inputs. A live generation whose points carry no `rules_v` (before rules
-     versioning) is not read here and is refused by the build's gate, after the copy. `--reingest` re-processes every document and carries nothing:
+     versioning) is not read here and is refused by the build's gate, after the copy. `--reingest` re-processes every document and carries nothing, so over a generation of
+     other extraction rules its staging starts without live's points
+     ([a rebuild without the copy](#rebuild-copy)):
      nothing is carried across a rules change, whatever the key; with `INGEST_DENSE_REUSE=reuse`
      an unchanged chunk's dense vector is taken from live instead of embedded
      ([dense reuse](#dense-reuse-take)). `dense_quantization` decides only the form that staging
@@ -2149,6 +2396,74 @@ thread pool.
   in its own form: before the switch the run logs `action: dense_quantization` with
   `candidate`, its form and the selected one (a held candidate always logs it), and the next
   run builds the selected form by clone and carry, a third generation.
+- <a id="rebuild-copy"></a>**A `--reingest` over other extraction rules copies no point of
+  live** (`publish.RebuildCopy`, `ensure_staging` mode `uncopied`; no key). Such a build
+  re-embeds every document it walks and deletes every point of a document it retires, so a
+  copy of live's points was written only to be replaced. When the run creates the staging it
+  reads live once: the payload fields `doc_id`, `source_rev` and `rules_v` of every point
+  (no text, no vector) and live's control records. When every point names a rules version,
+  a document and a revision, and every stored (document, revision) pair has a completion
+  marker bound to live under those other rules, the staging is created with live's
+  collection settings and payload indexes, live's control records are copied as before, and
+  the build writes only its own points, each once. The run logs `action: rebuild_copy` with
+  `result: skipped` and the `points` it read; `publish_stage`, the `copy` stage line and
+  the `publish` line's `staging_mode` say `uncopied`, and the stage line has
+  `control_points` and no `points`.
+  - **A document live serves that the run neither walked nor retired still refuses.** Its
+    copied marker is stale at the migration commit, and live still holds a point of its
+    revision under an id the build did not write: the commit refuses with the message a
+    copied point gave (`representation migration incomplete: N completion marker(s) remain
+    under another contract`), the contract stays pending and the alias does not move
+    (`completion.stale_completion_markers` with `ancestor`: for a marker bound to live
+    under other rules that has no point in the staging it reads ids of live, nothing else).
+    A revision whose every id the build wrote again, for example under another document
+    id, does not count, as its copy would have been overwritten in place.
+  - **A live generation the read cannot account for is copied as before** (`result: copied`
+    with `reason` `point_without_rules_version`, `point_without_revision` or
+    `unmarked_point`; the read stops at the first such point; `copy` stage `mode: cloned`),
+    and the gates that read the copied points refuse as before.
+  - **Every other build copies as before:** an ordinary run, a repair on unchanged rules, a
+    forced build after another change (embedding revision, labels). The decision is made
+    only by a forced build over a live generation whose committed contract names other
+    extraction rules, and only when that run creates the staging. A forced build over a
+    live generation of another fingerprint reads live's manifest record before the copy
+    instead of after it (with `INGEST_COPY_SERVER_SIDE` on it reads that record again after
+    the copy: two requests more); no other request is added to a build that copies.
+  - **A staging that exists is not decided again.** One an earlier release left copied,
+    part copied or marked by its server-side copy resumes as before (the marked copy is
+    repeated and proven first); its copied points are deleted or rewritten document by
+    document, and the commit check above also refuses a part copy that lacks an unwalked
+    document's points.
+  - **A release from before this rule refuses the build until it is sealed.** Such a
+    release takes every staging for a copy of live, never reads live for a missing point,
+    and would publish without a served document the corpus lacks. So the publish state file
+    of a staging created without the copy carries `uncopied` and
+    [version 3](#publish-state-version), from before the staging exists and through every
+    rewrite. On that file the earlier release's ingest stops with `unrecognized publish
+    state`, with or without `--reingest`, before it writes anything or reads the staging (it
+    has read the alias and whether the live collection exists), wherever the rebuild stopped
+    or was refused; its generations listing shows the file as
+    `unreadable`. Finish the build with this release, or abandon it to go on with the
+    earlier one: remove the state file, then delete the staging and its `__completions`
+    companion in Qdrant with the writer credentials. The earlier release never writes into
+    an abandoned staging: its `--reingest` refuses one stopped before its migration commit
+    (`exists from an unrecorded unfinished build`) and builds its own generation by copy,
+    under the next free name, beside one stopped after it; once the staging is gone it
+    builds its own by copy under that name. A sealed candidate is complete
+    and no release rewrites it: at the seal the field leaves the record, and an earlier
+    release with the same inputs holds or switches the candidate like one of its own (a run
+    that died between the seal and that rewrite leaves the file guarded until this release
+    runs again).
+  - **The copy keys** (`INGEST_COPY_STREAMS`, `INGEST_COPY_PASSTHROUGH`,
+    `INGEST_COPY_SERVER_SIDE`) act on a copy of live's points. On such a build there is
+    none: the server-side copy sends no recover call and leaves no mark, copy streams start
+    no worker, and the passthrough applies to the control records' copy only.
+  - **An ordinary rerun of a stopped or refused rebuild** is refused as before, now always by the
+    contract: `representation drift on extraction_rules` until the build's contract is
+    pending, `has an unfinished representation migration` after; both name `--reingest`.
+    (A staging holding copied points answered `extraction-rules mismatch` there.) A rebuild
+    stopped after its contract is committed is finished by an ordinary rerun, which waits
+    for the index build, seals and switches without embedding again.
 - <a id="interrupted-copy"></a>**A rerun after an interrupted copy** (`finish_interrupted_copy`
   before `ensure_staging`, `qdrant_io.finish_copy`; site tunable
   `INGEST_FINISH_INTERRUPTED_COPY` of the ingest Job, default `true`). A build cloned from
@@ -2690,7 +3005,9 @@ monotonic wall seconds rounded to the millisecond.
     vectors), `marker` (completion marker write).
 - **Other parts:** `plan` has `identity_seconds` (the identity gate again) and
   `verify_seconds` when it verifies skips and carries in one payload pass; `copy` has `mode`, `points` and `control_points` (points copied into
-  the data and the control collection), `readback_seconds` (the id-set check) and the
+  the data and the control collection; no `points` when no data point was copied, as in
+  `uncopied`, whose one read of live's point payloads is in the stage's `seconds` and
+  in none of the request counters below), `readback_seconds` (the id-set check) and the
   summed seconds and count of its requests, both collections together: `read_seconds`
   and `read_requests` (reads of live: scrolls and, in a fanned-out copy, each page's
   retrieve), `write_seconds` and `write_requests` (upserts to staging). Summed call
@@ -2719,7 +3036,7 @@ monotonic wall seconds rounded to the millisecond.
 | `identity` | Opens every document to resolve its id; collapses byte-identical copies and refuses colliding ids (publish; `plan` repeats the gate, its `identity_seconds`) | Documents opened | — |
 | `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
 | `dense_reuse` | Only a new `--reingest` build with `INGEST_DENSE_REUSE=reuse`: the eligibility check and the endpoint's sample check against live, before the copy (the sample's embedding requests are not in `dense_requests`) | Endpoint speed, sample size | `INGEST_DENSE_REUSE` |
-| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH`, `INGEST_DIRECT_WRITES`, `INGEST_UNCOMPRESSED_READS`, `INGEST_COPY_SERVER_SIDE` |
+| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); a `--reingest` over other extraction rules reads live's point payloads once and copies the controls only (`uncopied`, [a rebuild without the copy](#rebuild-copy)); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH`, `INGEST_DIRECT_WRITES`, `INGEST_UNCOMPRESSED_READS`, `INGEST_COPY_SERVER_SIDE` |
 | `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; a resumed dense reuse build repeats its eligibility and sample check, or drops its markers when it stops reusing; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal, in the schema of that seal | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_DENSE_REUSE`, `INGEST_UNCOMPRESSED_READS`; `INGEST_SEAL_SCHEMA` of the run that published live |
 | `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
 | `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |
@@ -2727,6 +3044,7 @@ monotonic wall seconds rounded to the millisecond.
 | `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE`, `INGEST_DIRECT_WRITES` |
 | `migration` | A new representation contract: proves every point belongs to a verified document, then commits | Points (payload, no vectors) | — |
 | `retire` | Applies approved removals | Points removed | `INGEST_RETIRE_DOCS` |
+| `index_build` | Turns the new data collection's optimizers back on and waits until every peer reports it green ([deferred optimizers](#deferred-optimizers)); absent when no run turned them off | Points per shard: the server builds every index at once | `INGEST_DEFER_OPTIMIZERS` |
 | `gates` | Distribution and placement checks (cluster state, no point data) | Peers asked | — |
 | `verify` | Payload pass (or the migration's, reused) and every walked document verified | Points (payload, no vectors) | — |
 | `catalog` | Builds, writes and reads back the source catalog | Documents | — |

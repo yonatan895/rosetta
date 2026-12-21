@@ -1217,12 +1217,13 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
 # keeps a copy; tests fail when they differ. The guards below are per source, so a tool of a
 # source that has them is covered by them.
 TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-                              "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos"}
+                              "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
+                              "job_status": "zos", "jes_spool_read": "zos"}
 TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
 TOOL_RESEARCH_QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
-                                 "member_list")
+                                 "member_list", "job_status", "jes_spool_read")
 # Whether listing a tool of each source closes the agent's caller paths in the deploy decision
 # (map_values.observability: no agent ServiceMonitor; ADR-0017 D4). The Splunk and GitLab tools
 # read through a gateway as its second caller. A z/OS tool needs ZOS_READ_ENABLED=true, whose own
@@ -1516,17 +1517,19 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     sources = {TOOL_RESEARCH_TOOL_SOURCES[tool] for tool in tools}
     if "zos" in sources and not parse_strict_bool(
             "ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
-        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read or member_list without ZOS_READ_ENABLED=true: the "
-                         "tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Set "
-                         "ZOS_READ_ENABLED=true, or remove dataset_read and member_list from TOOL_RESEARCH_TOOLS")
+        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read without "
+                         "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
+                         "ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove dataset_read, member_list, job_status "
+                         "and jes_spool_read from TOOL_RESEARCH_TOOLS")
     # The agent offers the whole list only when the bridge registers every z/OS tool on it, else
     # nothing (ADR-0017 D3, answer_tools.start_catalogue): both lists are known here, so a list
     # the bridge's would leave empty is refused instead of deployed as a mode that refuses
     # every turn. The bridge's list is the effective one, its default set when the key is unset.
     registered = zos_bridge_tools(values)
-    if any(TOOL_RESEARCH_TOOL_SOURCES[tool] == "zos" and tool not in registered for tool in tools):
-        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read or member_list that ZOS_READ_ENABLED_TOOLS does not "
-                         "name (dataset_read when unset): the agent offers the whole list only when the bridge "
+    unregistered = {tool for tool in tools if TOOL_RESEARCH_TOOL_SOURCES[tool] == "zos" and tool not in registered}
+    if unregistered:
+        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read that "
+                         "ZOS_READ_ENABLED_TOOLS does not name (dataset_read when unset): the agent offers the whole list only when the bridge "
                          "registers every z/OS tool on it, else no tool, and refuses every tool-research turn "
                          "(ADR-0017 D3); tool names are not shown. Add the tool to ZOS_READ_ENABLED_TOOLS, or "
                          "remove it from TOOL_RESEARCH_TOOLS")
@@ -1642,30 +1645,41 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
 
 # The agent's start-up rule for research mode (config.Settings._research_mode_bounds, ADR-0013
 # D4), restated for the same reason as the tool-research one: the stage budget plus the
-# timeouts of one search must be strictly below the request deadline. The stage budget is a
-# site tunable, read through `tunables.effective` as the agent pod will hold it. One search's
-# timeouts are the agent's embed and Qdrant timeouts, and its rerank timeout while rerank is
-# on. None of the three has an operator key for the agent pod and the chart renders none into
-# it (EMBED_TIMEOUT_S reaches the ingest Job only), so the pod holds the agent's defaults:
-# they are kept here by Setting name, and tests check each against the agent's Settings and
-# drive this rule and the agent's Settings, built from the rendered pod, with one table.
-RESEARCH_SEARCH_TIMEOUTS_S: dict[str, float] = {
-    "embed_timeout_s": 60.0, "qdrant_timeout_s": 30.0, "rerank_timeout_s": 5.0}
+# timeouts of one search must be strictly below the request deadline. The stage budget and the
+# rerank timeout, candidate count and batch size are site tunables, read through
+# `tunables.effective` as the agent pod will hold them; with rerank on, the rule counts the rerank
+# timeout once per sequential rerank request of one search but one (at least one). One search's other timeouts are the agent's embed and Qdrant timeouts. Neither has an
+# operator key for the agent pod and the chart renders neither into it (EMBED_TIMEOUT_S reaches
+# the ingest Job only), so the pod holds the agent's defaults: they are kept here by Setting
+# name, and tests check each against the agent's Settings and drive this rule and the agent's
+# Settings, built from the rendered pod, with one table.
+RESEARCH_SEARCH_TIMEOUTS_S: dict[str, float] = {"embed_timeout_s": 60.0, "qdrant_timeout_s": 30.0}
+_RERANK_TIMEOUT_DEFAULT_S = float(tunables.BY_NAME["RERANK_TIMEOUT_S"].default)
+_RERANK_CANDIDATES_DEFAULT = int(tunables.BY_NAME["RERANK_CANDIDATES"].default)
+_RERANK_BATCH_SIZE_DEFAULT = int(tunables.BY_NAME["RERANK_BATCH_SIZE"].default)
 
 
-def research_search_overrun_s(rerank_enabled: bool) -> float:
-    """Seconds one search in flight may take past the stage budget (the agent's
-    Settings.research_search_overrun_s): embed plus Qdrant, plus rerank while it is on."""
+def research_search_overrun_s(rerank_enabled: bool, rerank_timeout_s: float = _RERANK_TIMEOUT_DEFAULT_S,
+                              rerank_candidates: int = _RERANK_CANDIDATES_DEFAULT,
+                              rerank_batch_size: int = _RERANK_BATCH_SIZE_DEFAULT) -> float:
+    """Seconds of one search in flight the rule counts past the stage budget (the agent's
+    Settings.research_search_overrun_s): embed plus Qdrant, and while rerank is on the rerank
+    timeout for each of the search's sequential rerank requests but one, at least one."""
     overrun = RESEARCH_SEARCH_TIMEOUTS_S["embed_timeout_s"] + RESEARCH_SEARCH_TIMEOUTS_S["qdrant_timeout_s"]
     if rerank_enabled:
-        overrun += RESEARCH_SEARCH_TIMEOUTS_S["rerank_timeout_s"]
+        requests = math.ceil(rerank_candidates / rerank_batch_size)
+        overrun += rerank_timeout_s * max(1, requests - 1)
     return overrun
 
 
-def research_mode_starts(request_deadline_s: float, stage_budget_s: float, rerank_enabled: bool) -> bool:
+def research_mode_starts(request_deadline_s: float, stage_budget_s: float, rerank_enabled: bool,
+                         rerank_timeout_s: float = _RERANK_TIMEOUT_DEFAULT_S,
+                         rerank_candidates: int = _RERANK_CANDIDATES_DEFAULT,
+                         rerank_batch_size: int = _RERANK_BATCH_SIZE_DEFAULT) -> bool:
     """Whether the agent starts with research mode on: the request deadline is set, and the
-    stage budget plus one search's timeouts is strictly below it."""
-    return request_deadline_s > 0 and stage_budget_s + research_search_overrun_s(rerank_enabled) < request_deadline_s
+    stage budget plus the counted timeouts of one search is strictly below it."""
+    overrun = research_search_overrun_s(rerank_enabled, rerank_timeout_s, rerank_candidates, rerank_batch_size)
+    return request_deadline_s > 0 and stage_budget_s + overrun < request_deadline_s
 
 
 def require_research_mode_starts(values: Mapping[str, str]) -> None:
@@ -1678,10 +1692,12 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
     # Each number as the agent pod will get it: the operator's key, else the chart default
     # (the deadline) or the agent's default (the stage budget); rerank as the mapper renders it.
     deadline = request_overrides(values).get("requestDeadlineSeconds", REQUEST_DEADLINE_DEFAULT_S)
-    stage = float(tunables.effective(values)["research_stage_budget_s"])
+    held = tunables.effective(values)
+    stage = float(held["research_stage_budget_s"])
+    rerank_numbers = (float(held["rerank_timeout_s"]), int(held["rerank_candidates"]), int(held["rerank_batch_size"]))
     rerank = lenient_bool(values.get("RERANK_ENABLED", ""))
-    if not research_mode_starts(deadline, stage, rerank):
-        overrun = research_search_overrun_s(rerank)
+    if not research_mode_starts(deadline, stage, rerank, *rerank_numbers):
+        overrun = research_search_overrun_s(rerank, *rerank_numbers)
         # With ROUTE_TIMEOUT_S set, a sum that no whole-second deadline below the route can
         # clear names the route instead; unset keeps the text below byte for byte.
         lowest = math.floor(stage + overrun) + 1

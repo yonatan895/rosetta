@@ -1104,8 +1104,12 @@ def test_search_stage_tree_split_reports_paths_and_mode():
 
 
 def test_search_stage_tree_rerank_reports_bounded_alpha():
-    """Emitted, not just allowed, on both twins: the Settings knob as a float."""
+    """Emitted, not just allowed, on both twins: the Settings knob as a float, and the other
+    search-time tuning values a measurement attributes a result to (bounded, never text)."""
 
+    tuning = {"retrieve_max_chunks_per_page": 2, "retrieve_max_chunks_per_doc": 4, "dense_hnsw_ef": 256,
+              "dense_quant_rescore": False, "dense_quant_oversampling": 3.0, "rerank_batch_size": 8,
+              "rerank_timeout_s": 12.5}
     for fusion_alpha in (0.0, 0.25, 1.0):
         settings = Settings(
             rerank_enabled=True,
@@ -1113,6 +1117,7 @@ def test_search_stage_tree_rerank_reports_bounded_alpha():
             allow_hash_mode=True,
             rerank_fusion_alpha=fusion_alpha,
             _env_file=None,
+            **tuning,
         )
         (_hits, kind, _timings), exporter = _run_and_collect(
             search, _qdrant(),
@@ -1124,6 +1129,13 @@ def test_search_stage_tree_rerank_reports_bounded_alpha():
         assert rr.attributes["rag.rerank_alpha"] == fusion_alpha
         assert isinstance(rr.attributes["rag.rerank_alpha"], float)
         assert 0.0 <= rr.attributes["rag.rerank_alpha"] <= 1.0
+        assert (rr.attributes["rag.rerank_batch_size"], rr.attributes["rag.rerank_timeout_s"]) == (8, 12.5)
+        root = _spans(exporter)["retrieve.search"][0]
+        assert {name: root.attributes[name] for name in (
+            "rag.max_chunks_per_page", "rag.max_chunks_per_doc", "rag.dense_hnsw_ef", "rag.dense_quant_rescore",
+            "rag.dense_quant_oversampling")} == {
+            "rag.max_chunks_per_page": 2, "rag.max_chunks_per_doc": 4, "rag.dense_hnsw_ef": 256,
+            "rag.dense_quant_rescore": False, "rag.dense_quant_oversampling": 3.0}
 
         (_a_hits, a_kind, _a_timings), a_exporter = _run_and_collect(
             _async_search,
@@ -1187,6 +1199,8 @@ def test_span_attributes_bounded():
         "rag.hits", "rag.filter_fallback", "rag.rrf_k", "rag.rrf_weights", "rag.candidates_in",
         "rag.candidates_out", "rag.batch", "rag.embedder",
         "rag.rerank_scores", "rag.rerank_alpha", "rag.split_paths", "rag.split_mode",
+        "rag.max_chunks_per_page", "rag.max_chunks_per_doc", "rag.dense_hnsw_ef", "rag.dense_quant_rescore",
+        "rag.dense_quant_oversampling", "rag.rerank_batch_size", "rag.rerank_timeout_s",
     }
     for span in exporter.get_finished_spans():
         for key in span.attributes:

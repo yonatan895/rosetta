@@ -1256,6 +1256,19 @@ cannot schedule on one node — proven).
   - Add about 50% for point metadata and the optimizer's temporary segments, and leave page cache
     for the rescore reads. These are estimates; the real figures come from
     `GET /collections/{name}/memory`.
+  - <a id="publish-memory"></a>During a publish a peer holds the serving generation and
+    the new one. While a collection's optimizers run, the peer's heap also grows with every
+    point written into one shard and is given back only after the writes stop; that
+    growth, not the two generations, is what a memory limit met first in a lab (a publish
+    over 102,000 points in one shard was killed at 2.81 GiB under a 3000 MiB limit). With
+    [`INGEST_DEFER_OPTIMIZERS`](#deferred-optimizers) on (the default) the same publish
+    peaked at 1.67 and 1.75 GiB in two runs, and the peak of the index build that follows
+    the writes stayed within about 0.4 GiB of the built generation's own resident size
+    (1.37 GiB against 0.99 GiB at 200,000 points in one shard, and as close with six
+    shards built side by side on one peer). Size a peer's memory limit for
+    both generations by the formulas above. That margin is a lab figure and was not measured
+    at a production size, so it is not a sizing rule; the lab figures and what was not
+    measured are in [ingest](ingest.md#deferred-optimizers-measured).
 
 <a id="dense-quantization"></a>
 - Dense quantization (site tunable `DENSE_QUANTIZATION`, ingest Job, class measured).
@@ -1347,7 +1360,9 @@ cannot schedule on one node — proven).
   a publish run reads each content seal and copies the staging data in the ingest process,
   as before. Above 1 that many worker processes read the seal's pages and copy the staging
   data's pages; the seal, its checks, the receipts and the copy's exact id-set check are
-  unchanged ([ingest](ingest.md#page-workers)). The Qdrant server sees up to that many
+  unchanged ([ingest](ingest.md#page-workers)). A `--reingest` across an extraction-rules
+  change copies no point of the serving generation ([ingest](ingest.md#rebuild-copy)), so
+  on that run `INGEST_COPY_STREAMS` starts no copy worker. The Qdrant server sees up to that many
   reads or writes at once, and each worker holds up to a page of points: size the ingest
   pod's CPU and memory for it and try a value in a test namespace first. Setting or
   unsetting them never starts a build.
@@ -1374,6 +1389,8 @@ cannot schedule on one node — proven).
   client and credentials, instead of building a client object per point; what it was not proven
   on is copied the decoded way, with one `action: copy_passthrough` line naming the reason.
   The copy, its id-set check and the carry seal are unchanged ([ingest](ingest.md#copy-passthrough)).
+  A `--reingest` across an extraction-rules change copies no point of the serving generation
+  ([ingest](ingest.md#rebuild-copy)): on that run the key applies to the control records only.
   Try it in a test namespace first; to go back, remove the line and re-run `airgap:deploy`;
   setting or unsetting it never starts a build.
 - <a id="direct-writes"></a>Direct writes (site tunable `INGEST_DIRECT_WRITES`, ingest Job, class
@@ -1429,7 +1446,9 @@ cannot schedule on one node — proven).
   `INGEST_COPY_SERVER_SIDE` and re-run `airgap:deploy` FIRST, then follow the procedure;
   only then does that run's copy go through the points API. Do not go back to a release from before
   this key while a stopped copy is on record: that release does not know the mark
-  ([ingest](ingest.md#server-side-copy)). To go back on the key, remove the line and re-run
+  ([ingest](ingest.md#server-side-copy)). A `--reingest` across an extraction-rules change
+  copies no point of the serving generation ([ingest](ingest.md#rebuild-copy)): with the key
+  on, that run sends no recover call and leaves no mark. To go back on the key, remove the line and re-run
   `airgap:deploy`; setting or unsetting it never starts a build.
 - <a id="carry-batch"></a>Carry batch (site tunable `INGEST_CARRY_BATCH`, ingest Job,
   class operational, integers 1–256, default 1). An incremental publish gives every
@@ -1452,6 +1471,24 @@ cannot schedule on one node — proven).
   data collection reports green on every peer it reads, at most that long, then switches
   either way and logs `action: swap_index_wait` with `ready` true or false
   ([ingest](ingest.md#swap-index-wait)).
+- <a id="deferred-optimizers"></a>Optimizers off while a run writes a new generation (site
+  tunable `INGEST_DEFER_OPTIMIZERS`, ingest Job, class operational, `true`/`false`,
+  default `true`; a rollout key, reviewed from 2027-02-01). A publish run turns the Qdrant
+  optimizers of the new generation's data collection off before it writes its first point
+  into it (the copy of the serving generation, a full build, new documents), turns them
+  back on when its writes are over and waits in its `index_build` stage, at most two hours,
+  until every peer it reads reports the collection green; only then does it certify, seal,
+  hold or switch. The serving generation and the control collections are never changed.
+  What it is for, measured in a lab: [the peer's memory during a publish](#publish-memory).
+  A run stopped in between needs nothing by hand: run the ingest again with the publish
+  state file in place, and the rerun restores the optimizers whatever the key says by then.
+  A run that reports `the new generation's indexes were not built in time` changed nothing
+  that serves: run it again, it waits again and embeds nothing again. Do not go back to an
+  earlier release over a stopped build of this one: that release refuses its publish state
+  file (`unrecognized publish state`); finish the build first. To take the key back, set
+  `INGEST_DEFER_OPTIMIZERS=false` and re-run `airgap:deploy`: every Qdrant request of a
+  publish is then the same as before this key existed. Setting or unsetting it never starts a
+  build ([ingest](ingest.md#deferred-optimizers)).
 - <a id="interrupted-copy"></a>A rerun after an interrupted copy (site tunable
   `INGEST_FINISH_INTERRUPTED_COPY`, ingest Job, class operational, `true`/`false`, default
   `true`). A publish run that died while it copied the serving generation into the new one
@@ -3075,8 +3112,11 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   message that shows the seconds in effect, so the rollout is never started with it. The
   stage budget is the [site tunable](#site-tunables) `RESEARCH_STAGE_BUDGET_S` as the agent
   pod will hold it (30 s unset). One search's timeouts are the agent's own 60 s embed and
-  30 s Qdrant timeouts, and its 5 s rerank timeout with `RERANK_ENABLED` on; none has a key
-  for the agent pod (`EMBED_TIMEOUT_S` is the ingest Job's). So the default budget needs a
+  30 s Qdrant timeouts, and with `RERANK_ENABLED` on the site tunable `RERANK_TIMEOUT_S`
+  (5 s unset) for each of its sequential rerank requests but one, at least one: there are
+  ceil(`RERANK_CANDIDATES` / `RERANK_BATCH_SIZE`) of them as the pod will hold the keys, 2
+  unset, so one timeout is counted unset (one request's timeout is not counted). Neither of
+  the first two has a key for the agent pod (`EMBED_TIMEOUT_S` is the ingest Job's). So the default budget needs a
   `REQUEST_DEADLINE_S` above 120 (125 with rerank), and the 900 s ceiling one above 990
   (995 with rerank), which needs [`ROUTE_TIMEOUT_S`](#route-timeout) raised above that
   deadline. Under the default 300 s route the largest budget that starts is 208 s (203 s
@@ -3367,7 +3407,7 @@ release values, the output of validate and deploy, and every answer are unchange
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
 on, comma-separated. The catalogue is the agent's: `dataset_read`, `manuals_search`,
-`splunk_search`, `read_file`, `read_job_log` and `member_list` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
+`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status` and `jes_spool_read` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
 operator scripts and the chart each keep a copy, and tests fail when the three differ). A tool
 with no scenarios in the site qualification command (ADR-0017 D8, D10;
 `config.TOOL_RESEARCH_QUALIFIED_TOOLS`, copied in the operator scripts) cannot be listed:
@@ -3395,7 +3435,7 @@ release value or script output changes, whatever the keys below hold.
   tool-research read. Switching z/OS reads off, or removing `dataset_read` from the tool
   list, does. In keys: changing or deleting the value of `ZOS_READ_PIPE_SECRET` stops the
   ordinary Docs read only; `ZOS_READ_ENABLED=false` (validate accepts it only once
-  `dataset_read` and `member_list` are off `TOOL_RESEARCH_TOOLS`) or `dataset_read` removed from
+  `dataset_read`, `member_list`, `job_status` and `jes_spool_read` are off `TOOL_RESEARCH_TOOLS`) or `dataset_read` removed from
   `TOOL_RESEARCH_TOOLS`, each followed by `airgap:deploy`, stops every z/OS read of the
   mode. Revoking the mode's own secret stops the whole entry, its searches included.
 - **The audit-tag key.** Every tool call's audit line carries one tag. With z/OS reads on the
@@ -3507,7 +3547,8 @@ release value or script output changes, whatever the keys below hold.
   tool-research turn is refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
-  `dataset_read` without `ZOS_READ_ENABLED=true`; `dataset_read` or `member_list` that the
+  a z/OS tool (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`) without
+  `ZOS_READ_ENABLED=true`; a z/OS tool that the
   bridge's `ZOS_READ_ENABLED_TOOLS` (`dataset_read` when unset) does not name, which would leave the
   agent nothing to offer: add the tool to that list or remove it from `TOOL_RESEARCH_TOOLS`; a
   tool without `TOOL_RESEARCH_PIPE_SECRET`;
@@ -3531,13 +3572,37 @@ release value or script output changes, whatever the keys below hold.
   check refuses one, ADR-0018), the agent NetworkPolicy on with no extra namespace,
   the Pipe secret and the audit key.
 - **When the entry is listed.** Only while the agent can run the mode: the mode on, a tool
-  listed, and every listed z/OS tool registered by the bridge (`dataset_read` and
-  `member_list`, when listed, in `ZOS_READ_ENABLED_TOOLS`; `member_list` there also needs
-  `ZOS_READ_LIBRARY_ALLOWLIST`). The bridge may register `member_list` with it unlisted
+  listed, and every listed z/OS tool registered by the bridge (each listed z/OS tool in `ZOS_READ_ENABLED_TOOLS`; `member_list` there also needs
+  `ZOS_READ_LIBRARY_ALLOWLIST`, and `job_status` or `jes_spool_read` there a JES prefix list). The bridge may register `member_list` with it unlisted
   here: the agent starts cleanly and never calls it. `manuals_search` is the agent's own retrieval and needs no
   registration. The mode alone is accepted and lists no entry: the agent then offers nothing
   and refuses every tool-research turn. A list with a z/OS tool the bridge's list does not name
   is refused (above), because the agent offers the whole list or none of it.
+- <a id="tool-research-job-tools"></a>**The job tools** (`job_status`, `jes_spool_read`; ADR-0017
+  and ADR-0012 amendments proposed 2026-12-20, pending the maintainer). Off unless listed; no key of
+  their own. To turn them on: name them in `ZOS_READ_ENABLED_TOOLS` with
+  `ZOS_READ_JES_JOBNAME_PREFIXES` and/or `ZOS_READ_JES_OWNER_PREFIXES` (the jobs the read-only
+  id may look at), run the site probe with `--job-id <JOBnnnnn>` of one such job (below), then
+  add them to `TOOL_RESEARCH_TOOLS`, run `sh scripts/airgap/qualify_tools.sh --tools
+  job_status,jes_spool_read`, and `airgap:deploy`. A status and a log of one job are two z/OS
+  calls, which is the default `TOOL_RESEARCH_MAX_ZOS_CALLS` (2, at most 6), and step 0 counts
+  as one when `dataset_read` is listed: a job question usually needs the key raised, to 4 for
+  example. What they read: one exact job's status line (by id, or by exact name and owner), and
+  one exact job's `JESMSGLG` or `JESYSMSG`, the DD found in the bridge's own listing of the
+  job, a long log cut to its first and last lines. What they never read: `JESJCL`, `SYSPRINT`,
+  `SYSOUT` or any other spool file, a job off the prefix lists, a wildcard or prefix listing of
+  jobs; nothing is submitted, held, released or purged. The agent sends a job only when the
+  question, an excerpt or the text of a read this turn made names it (never the earlier-reads
+  list or a read's target); the bridge's prefix lists decide the rest.
+  **Check first:** whether a site's FTP server answers `SITE FILETYPE=JES` for the read-only id
+  (some JES3 systems, or an id without the JES interface, do not) is known only once the probe
+  has run. Where it does not, the site
+  probe's `zos.jes_interface_level2` check reads `fail` with reason `jes_refused` and the
+  server's reply code (the other JES checks `inconclusive`), and every job call of a turn reads
+  `unavailable`, stated in the answer's read list as "the z/OS JES interface is unavailable":
+  take the tools off `TOOL_RESEARCH_TOOLS` until the z/OS team enables the JES interface for the
+  id. `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
+  log on this server; when it does not, keep `jes_spool_read` off.
 - **Before turning it on.** Each tool is switched on only after its qualification receipt
   (ADR-0017 D8), and a change of `TOOL_RESEARCH_PLAN_EFFORT` needs a new one
   ([planning effort](#tool-research-plan-effort)): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>` (Task entry:
@@ -3682,7 +3747,7 @@ mapper and the agent's start-up refuse it true without that key
 (`TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`),
 since only that key's wording lets an answer rest on what was read alone. Unset renders no
 variable, and every turn, prompt, call and client text is unchanged. With it on and a source
-tool (`dataset_read`, `member_list`, `splunk_search`, `read_file`, `read_job_log`) in
+tool (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`, `splunk_search`, `read_file`, `read_job_log`) in
 `TOOL_RESEARCH_TOOLS`, a tool-research turn whose first retrieval finds no usable excerpt still
 makes step 0 and plans, a model-written manuals search that adds nothing no longer ends the
 loop while a source can still be called (the search is then not offered again in that turn),
@@ -5241,7 +5306,7 @@ recorded, as with reads off. The order does not matter; keep the gap short.
 adds its `MCP_NODE_IP` variable (the node address the probes print), whether
 `ZOS_BRIDGE_NODES` is set or not; with reads off nothing about the bridge renders.
 
-**Rollback.** With tool research on, first remove `dataset_read` and `member_list` from
+**Rollback.** With tool research on, first remove the z/OS tools (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`) from
 `TOOL_RESEARCH_TOOLS`, or validate refuses; a tool left on the list then needs
 `TOOL_RESEARCH_AUDIT_SECRET` while Open WebUI is on ([tool-directed research](#owui-tool-research)). Then
 `ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
@@ -5346,7 +5411,7 @@ else follows from the entry.
   application's own parser and never looser: every value they accept is the value the pod
   starts with, and every value the application would refuse for that key alone they refuse
   first. Two start-up rules of the application compare a tunable with other keys: research
-  mode's stage budget against the request deadline ([research mode](#owui-research-mode)),
+  mode's stage budget and rerank timeout against the request deadline ([research mode](#owui-research-mode)),
   and tool research's stage budget and answer reserve against its deadline
   ([tool research](#owui-tool-research)). Validate and the mapper refuse those combinations
   too, before any change. One switch needs another (`needs` in its entry):

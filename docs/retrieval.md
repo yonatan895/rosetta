@@ -154,6 +154,7 @@ so lexical and semantic candidates are scoped identically before any fusion.
   (`DENSE_*=none` is refused), so restoring the server default is a
   default change. The BM25 leg never carries params. Changing a value
   needs a new measurement against exact search, not a reasoning argument.
+  The three are site tunables for that measurement ([tuning keys](#tuning-keys)).
 - The legs are named `dense` and `bm25`, dense first. Each leg passes
   `requests=[QueryRequest(filter=flt, ...)]` into one `query_batch_points`
   call (builders in `_build_prefetch_requests`).
@@ -318,8 +319,8 @@ rank 0 is worth `1/3` and rank 1 `1/4`, so one leg's top hit dominates.
   queries use `(1.0, 1.0)`. The 3× sparse boost is what decides exact-code
   recall; with `k=60` a document both legs rank well outranks one leg's
   lone rank-1 hit. Both are
-  `Settings`-overridable (`rrf_weight_*`, `rrf_k`); without settings the
-  module constants apply.
+  `Settings`-overridable (`rrf_weight_*`, `rrf_k`; site tunables, see
+  [tuning keys](#tuning-keys)); without settings the module constants apply.
   First sweep on the current-rules production-profile corpus
   (2026-10-19, offline replay of dev pools; `eval.md` record): `rrf_k` 60
   with these weights beats `k=2` on dev and the section probes, and a
@@ -357,7 +358,8 @@ rank 0 is worth `1/3` and rank 1 `1/4`, so one leg's top hit dominates.
   with other text, so it never counts. No candidate headed by the id leaves
   the order unchanged; queries without a message id are untouched. Split
   legs use their own ranking text's ids. The entry must be in the prefetch
-  pool (40 per leg): this ranks within the pool, it does not widen it.
+  pool (`retrieve_prefetch_limit` per leg, 40 by default): this ranks within
+  the pool, it does not widen it.
   Replay records hold no chunk text, so `replay_sweep` does not apply it.
 - A document's *leading* title section does not win an exact cross-document
   tie (ranking only: no setting, no payload field, no ingest or
@@ -402,7 +404,8 @@ rank 0 is worth `1/3` and rank 1 `1/4`, so one leg's top hit dominates.
 - The non-rerank fuse keeps only `max(limit*3, 24)` candidates — with the
   default limit of 8, 24 of up to 80 prefetched points survive to
   diversification. This truncation is the real recall knob: it has no
-  setting, so changing `limit` is what moves it. The rerank path instead
+  setting, so changing `limit` is what moves it; the per-leg depth
+  `retrieve_prefetch_limit` decides which points the fuse ranks. The rerank path instead
   fuses the top `rerank_candidates` (default 50). Measured verdict
   (dev-golden record-replay over `real_manuals`, production
   chain): widening 24→32→40 is **byte-identical on the top-8** (the 24
@@ -554,8 +557,9 @@ else the flag-built memoized one. Then the bypass applies — and it
   over RRF rank 1, a gap no rank-fusion constant bridges; the lexical anchor
   is the trustworthy signal here).
 
-Bypassed queries also prefetch at the non-rerank depth — no 50-candidate
-fetch for a leg that will not run. The bypass reason lands on the trace.
+Bypassed queries also prefetch at the non-rerank depth
+(`retrieve_prefetch_limit`) — no `rerank_candidates` fetch for a leg that
+will not run. The bypass reason lands on the trace.
 
 Reranker construction (`build_reranker`, the single dispatch point): off →
 `None`; hash mode → lexical `HashReranker` (token overlap over query length
@@ -572,7 +576,11 @@ accept a response only when its indexes are exactly `0..n-1`, each once
 is a finite number; anything else (including NaN/Infinity, which would
 otherwise break strict JSON output) is a spent leg and follows the same
 fallback, never a partially zero-filled or re-ordered ranking. Batch size
-32 and a 5s timeout. Anything else raises fail-closed. Rerank input passages are `product/version/doc_id` plus a
+32 (`rerank_batch_size`) and a 5 s timeout per request (`rerank_timeout_s`):
+one search sends ceil(candidates / batch size) requests, one after another.
+Once an async search is cancelled (its deadline included) the scoring thread
+sends no further batch; the request in flight finishes or times out.
+Anything else raises fail-closed. Rerank input passages are `product/version/doc_id` plus a
 `[chunk_type]` tag and bare `message_ids` header, then title/heading, then
 a type-distinct body template (`Table:`/`Syntax:` label line for table/syntax
 bodies; message/narrative keep the bare prose shape), then text
@@ -911,8 +919,9 @@ fails it. It has not run (no containers on the build host). The index's memory a
 <a id="diversification"></a>
 ## 8. Diversification
 
-`diversify_hits` caps coverage at 1 chunk per page and 3 per document
-(`Settings`-overridable), because near-duplicate consecutive chunks would
+`diversify_hits` caps coverage at 1 chunk per page and 5 per document
+(`retrieve_max_chunks_per_page`, `retrieve_max_chunks_per_doc`; 1 and 3
+without settings), because near-duplicate consecutive chunks would
 otherwise monopolize the prompt slots. "Page" is the physical first page
 `(doc_id, page_start)`: printed labels collapsed every
 unlabeled page (and repeated folios) of a document into one bucket, so the
@@ -926,6 +935,68 @@ per-page cap silently became per-document. Hits without a projected
 
 So "max 1 per page" holds until the pool runs dry, then completeness wins.
 Callers must not assume page-diversity in short pools.
+
+<a id="tuning-keys"></a>
+## 9. Site tuning keys (defaults unchanged)
+
+The retrieval and rerank values below are site tunables of the agent pod
+([deploy](deploy.md#site-tunables)), each declared once in
+`scripts/airgap/tunables.py` with an operator key of the Setting's own name.
+Each default is the value the release was evaluated with, and unset renders
+nothing, so a deployment without the keys sends the same Qdrant and rerank
+requests and returns the same hits. They exist so a deployment can measure a
+value without a release: lifecycle `rollout` (timeout and batch size:
+`capacity`), review from 2027-02-01, when a paired retrieval measurement
+graduates the value to the default or retires the key. No gain is expected
+from any of them; the measured verdicts above (sections 2, 4 and 6) stand.
+
+| Key (operator range) | What it moves |
+| --- | --- |
+| `RETRIEVE_PREFETCH_LIMIT` (24..100, default 40) | points each dense and BM25 request reads per path while the reranker does not run (off, or bypassed); with it the depth is `RERANK_CANDIDATES`. At least 24, the non-rerank fuse's own floor (section 4) |
+| `RRF_K` (1..100) | the fusion's rank constant, and the k of the split-path merges |
+| `RRF_WEIGHT_DENSE_NL` / `_SPARSE_NL` / `_DENSE_IDENTIFIER` / `_SPARSE_IDENTIFIER` (1..10) | the two legs' weights per query kind; one fused list's order follows the ratio of its two weights, so 1..10 reaches every ratio from 1:10 to 10:1 |
+| `RRF_SPARSE_BOOST_SYNTAX` / `_TABLE` (1..10) | the BM25 contribution of a syntax or table chunk; 1 is none |
+| `DENSE_HNSW_EF` (64..512), `DENSE_QUANT_RESCORE` (true/false), `DENSE_QUANT_OVERSAMPLING` (1..4) | the dense request's `SearchParams` (section 2); the ranges are the ones the search-parameter record measured |
+| `RETRIEVE_MAX_CHUNKS_PER_PAGE` (1..10) | the per-page cap of section 8 |
+| `RERANK_CANDIDATES` (10..100) | fused candidates the cross-encoder scores, and the per-leg depth while it runs |
+| `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |
+| `RERANK_TIMEOUT_S` (1..30), `RERANK_BATCH_SIZE` (8..128) | each rerank request's timeout, and passages per request; no ranking effect. At least 8 per batch, so a search sends at most 13 requests |
+
+A search's trace states what it ran with, never text from the query or the
+corpus. As bounded numbers and booleans: `rag.prefetch_limit`,
+`rag.max_chunks_per_page`, `rag.max_chunks_per_doc`, `rag.dense_hnsw_ef`,
+`rag.dense_quant_rescore` and `rag.dense_quant_oversampling` on
+`retrieve.search` (a parameter the request omits is omitted), `rag.rrf_k` on
+`retrieve.rrf`, and `rag.rerank_alpha`, `rag.rerank_batch_size` and
+`rag.rerank_timeout_s` on `retrieve.rerank`. As short strings:
+`rag.rrf_weights` (`dense,sparse`) and `rag.rrf_type_boosts`
+(`type=boost` pairs) on `retrieve.rrf`.
+
+Offline measurement ([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local)):
+the capture and the replay read these keys from the Settings of the shell
+they run in, not from the pod. The three `DENSE_*` keys act inside Qdrant,
+so each value needs its own capture. Over one capture recorded deep enough,
+`RRF_K`, the weights and boosts, `RETRIEVE_MAX_CHUNKS_PER_PAGE` and
+`RETRIEVE_PREFETCH_LIMIT` exported in the replay's shell move the production
+row (and every row that does not set its own). `RERANK_FUSION_ALPHA` moves
+no row, since each row carries its own alpha, and `RERANK_CANDIDATES` moves
+only the default grid's alpha rows; the production row never reranks, so
+measure both through the `--grid rerank` rows (candidate depth x alpha) and
+the default grid's alpha and `rerank100` rows. The timeout and batch size
+have no ranking effect. The replay refuses a prefetch or candidate depth
+deeper than the pools recorded, rather than replaying a shallower pool.
+
+Deep reranking stays at most 100 candidates. Pool capture records
+cross-encoder scores to 100 per leg and replay cannot rerank deeper
+([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local)), so a deeper
+value could not be measured off the deployment. And one search sends
+ceil(candidates / batch size) rerank requests one after another (each may also
+try the second endpoint and one cut retry): 2 at the defaults, 13 at 100 and 8.
+Research mode's start-up rule counts `rerank_timeout_s` for each of them but
+one, at least one: one at the defaults, as before these keys, and every request
+the keys add. One request's timeout is not counted, nor the second endpoint or
+the cut retry, so the rule does not bound a search's rerank time. A wider bound
+needs both settled first.
 
 <a id="identifier-patterns"></a>
 ## Appendix A — Identifier patterns

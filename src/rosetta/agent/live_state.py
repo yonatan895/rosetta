@@ -364,10 +364,18 @@ def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _plan_target(args: dict[str, str]) -> str:
+    """The target a planned call is audited by: a job read named by its DD, or a job status asked
+    by name and owner, by its canonical target (`job_target`'s form); every other call as before."""
+    if args.get("ddname"):
+        return f"{args.get('job_id', '')}({args['ddname']})"
+    if args.get("job_name") and args.get("owner"):
+        return f"{args['job_name']}/{args['owner']}"
+    return args.get("dataset") or args.get("path") or args.get("job_id") or ""
+
+
 def _plan_targets(plan: list[tuple[str, dict[str, str]]]) -> tuple[str, ...]:
-    return tuple(
-        args.get("dataset") or args.get("path") or args.get("job_id") or "" for _, args in plan
-    )
+    return tuple(_plan_target(args) for _, args in plan)
 
 
 def fetch_live(
@@ -680,10 +688,13 @@ class ZosListing(ZosObservation):
         return {**ZosObservation.fields(self, omitted_chars), "rows": self.shown_rows(omitted_chars)}
 
 
-def _observation(target: str, result: LiveResult) -> ZosObservation:
+def _observation(
+    target: str, result: LiveResult, kind: type[ZosObservation] | None = None
+) -> ZosObservation:
+    kind = kind or ZosObservation
     if result.degraded is not None:
         code = result.degraded if result.degraded in _OUTCOMES else "upstream_error"
-        return ZosObservation(
+        return kind(
             target=target, outcome=_OUTCOMES[code][0], code=code, acquired_at=result.acquired_at
         )
     unframed, bridge_cut = _unframe("\n".join(result.texts))
@@ -694,7 +705,7 @@ def _observation(target: str, result: LiveResult) -> ZosObservation:
         if ch in ("\n", "\t") or unicodedata.category(ch) not in ("Cc", "Cf")
     )
     cut = result.truncated or bridge_cut
-    return ZosObservation(
+    return kind(
         target=target,
         outcome="truncated" if cut else "complete",
         code="byte_cap" if cut else None,
@@ -967,3 +978,119 @@ def observe_docs_question(
         step=step, source="zos" if step is not None else None, timeout_s=timeout_s,
     )
     return _observation(target, result)
+
+# The job tools of tool research (ADR-0017 D3; proposed amendment of 2026-12-20): a job's status
+# by its exact id, or by its exact name and owner, and one of the job's two log files by the job's
+# id and the file's DD name. The bridge's grammars (mcp/bridge.py) are applied unchanged, with no
+# trimming or case-folding; the bridge checks the job against its jobname and owner prefix lists
+# again, and the DD of a job log against its own two.
+JOB_TOOLS: tuple[str, ...] = ("job_status", "jes_spool_read")
+JOB_LOG_DDS: tuple[str, ...] = ("JESMSGLG", "JESYSMSG")
+_EXACT_JOB_ID_RE = re.compile(r"JOB[0-9]{5,7}")
+_JES_NAME_RE = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
+_JOB_LOG_TARGET_RE = re.compile(r"(JOB[0-9]{5,7})\((JESMSGLG|JESYSMSG)\)")
+
+
+def _exact(pattern: re.Pattern[str], value: object) -> str | None:
+    return value if isinstance(value, str) and value.isascii() and pattern.fullmatch(value) else None
+
+
+def job_target(tool: str, args: object) -> str | None:
+    """The canonical target of a permitted job tool call, else None: `job_status` with exactly a
+    job id (`JOBnnnnn`) or exactly a job name and owner (`NAME/OWNER`); `jes_spool_read` with
+    exactly a job id and a DD name of the two (`JOBnnnnn(JESMSGLG)`). Nothing is trimmed,
+    unquoted or case-folded."""
+    if not isinstance(args, dict):
+        return None
+    keys = set(args)
+    if tool == "job_status" and keys == {"job_id"}:
+        return _exact(_EXACT_JOB_ID_RE, args["job_id"])
+    if tool == "job_status" and keys == {"job_name", "owner"}:
+        name, owner = _exact(_JES_NAME_RE, args["job_name"]), _exact(_JES_NAME_RE, args["owner"])
+        return f"{name}/{owner}" if name and owner else None
+    if tool == "jes_spool_read" and keys == {"job_id", "ddname"}:
+        job_id = _exact(_EXACT_JOB_ID_RE, args["job_id"])
+        ddname = args["ddname"] if args["ddname"] in JOB_LOG_DDS else None
+        return f"{job_id}({ddname})" if job_id and ddname else None
+    return None
+
+
+def job_arguments(tool: str, target: str) -> dict[str, str] | None:
+    """The bridge arguments of a canonical job target (`job_target`'s inverse), else None."""
+    if tool == "jes_spool_read":
+        match = _JOB_LOG_TARGET_RE.fullmatch(target)
+        return None if match is None else {"job_id": match.group(1), "ddname": match.group(2)}
+    if tool != "job_status":
+        return None
+    name, slash, owner = target.partition("/")
+    args = {"job_name": name, "owner": owner} if slash else {"job_id": target}
+    return args if job_target(tool, args) == target else None
+
+
+def job_names(tool: str, target: str) -> tuple[str, ...]:
+    """The identifiers a job target sends to the bridge: the job id, or the job name and owner.
+    Each must be named in what the planner holds before it is sent (answer_tools)."""
+    args = job_arguments(tool, target) or {}
+    return tuple(args[key] for key in ("job_id", "job_name", "owner") if key in args)
+
+
+@dataclass(frozen=True, slots=True)
+class ZosJobStatus(ZosObservation):
+    """One job_status call of tool research: the bridge's job lines (name, id, status and
+    completion), framed and screened as a read is."""
+
+    tool: ClassVar[str] = "job_status"
+    _READ_WORDS: ClassVar[str] = "job status read from z/OS"
+
+    def ledger_line(self, omitted_chars: int = 0) -> str:
+        """A read's fixed line, naming what was read: a job status, not a data set."""
+        if not self.has_content:
+            return ZosObservation.ledger_line(self, omitted_chars)
+        outcome = self.final_outcome(omitted_chars)
+        when = f", acquired_at {self.acquired_at}" if self.acquired_at else ""
+        cut = " Only part of the text was used." if outcome == "truncated" else ""
+        return f"{ZOS_OBSERVATION_MARKER} {self.target}: {self._READ_WORDS}{when}, outcome: {outcome}.{cut}"
+
+
+@dataclass(frozen=True, slots=True)
+class ZosJobLog(ZosJobStatus):
+    """One jes_spool_read call of tool research: the JESMSGLG or JESYSMSG file of one job, in the
+    bridge's head-and-tail window, framed and screened as a read is."""
+
+    tool: ClassVar[str] = "jes_spool_read"
+    _READ_WORDS: ClassVar[str] = "job log read from z/OS"
+
+
+def cut_short_job(tool: str, target: str) -> ZosObservation:
+    """The observation of a job tool call the caller stopped waiting for: `unavailable`
+    (`timeout`), no text."""
+    kind = ZosJobLog if tool == "jes_spool_read" else ZosJobStatus
+    return kind(target=target, outcome="unavailable", code="timeout")
+
+
+def read_named_job(
+    settings: Settings,
+    zowe_mcp: ZoweMCP | None,
+    request_id: str,
+    tool: str,
+    target: str,
+    audit_tag: str,
+    *,
+    step: int,
+    timeout_s: float | None = None,
+) -> ZosObservation:
+    """One audited job_status or jes_spool_read call of a model-named job (ADR-0017 D3 as
+    proposed): one z/OS call of the turn, through the read's own path (`fetch_live`: the
+    client's allowlist, the byte cap, the audit line of ids and counts). A target outside the
+    grammar is refused here too, with no call and no name in the record."""
+    kind = ZosJobLog if tool == "jes_spool_read" else ZosJobStatus
+    args = job_arguments(tool, target)
+    if args is None:
+        _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
+               step=step, source="zos")
+        return kind(target="the named target", outcome="denied", code="invalid_request")
+    result = fetch_live(
+        settings, zowe_mcp, request_id, "", "live", plan=[(tool, args)], audit_tag=audit_tag,
+        step=step, source="zos", timeout_s=timeout_s,
+    )
+    return _observation(target, result, kind)

@@ -1982,3 +1982,205 @@ them with it. Run the tool-research qualification again after changing it; its r
 re-run `airgap:deploy`.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-17 Chunks stay within the size limit; every corpus is re-embedded
+
+A code statement longer than the chunk limit, 3,500 characters (a long DD
+concatenation, an EXEC statement continued over many cards), was stored
+whole as one chunk, which could pass the embedding model's window and fail
+that document's ingest. It is now cut between cards into pieces of at most
+3,500 characters, never inside a card; each piece of a JCL statement after
+the first opens with a copy of the statement's first card, so every piece
+still names its DD or EXEC, and an answer packs whole cards of it
+([ingest](ingest.md#4-chunking-chunkpy)). A single line longer than the
+limit (a long PARM card, a REXX literal, a console or SYSIN line, a line of a
+code entry) and a table row longer than it are cut at a blank, else after a
+delimiter, else at the limit. A paragraph longer than the limit (a page or a
+member stored without blank lines, such as a keyword or data set list) is
+cut at a line end instead of every 3,500 characters, so its statements and
+words are no longer cut in two. The overlap that opens a chunk with the end
+of the one before it now starts at a word, never inside one. A JCL or REXX
+listing is no longer typed `table` because its continuation cards are
+indented: it is `narrative`, as a listing without indents already was; a
+table of bar rows stays `table`. No chunk is now longer than 3,902 characters
+(the limit, the 400-character overlap and a separator), whatever the
+document holds. In a REXX region a quote left open (an apostrophe in a word) now
+ends at its line end, as REXX strings do, instead of gluing the rest of the
+region into one statement. A paragraph of prose is no longer read as REXX
+because its lines start with "Do", "Call" or "Return" and a clause ends with
+";", or because it mentions "/*": it is chunked as prose, while code inside
+prose (two or more lines that read as code) and a `/* REXX` header still
+count. The last piece of a long paragraph, when shorter than 400
+characters, now joins the piece before it instead of standing alone, and a short block
+before a long paragraph is stored with it instead of alone and then again. A chunk of text with more than one byte a character (pointed
+Hebrew, Hebrew presentation forms) under a long title and heading is also
+cut where its whole embedded string would pass 8,191 bytes, so no embedded
+string can pass the embedding model's 8,192-token window, whatever the
+script.
+
+**Re-embed.** The extraction rules version changes: the next ingest
+re-embeds every corpus, as the upgrade across a rules change describes
+([install and ops](install_and_ops.md#upgrade-across-a-rules-change)).
+Every chunk is embedded again unless the build sets `INGEST_DENSE_REUSE=reuse`
+([ingest](ingest.md#dense-reuse)): then a chunk whose embedded string is
+byte-identical under both rule sets keeps its stored vector, and every other
+chunk, each piece of a cut statement included, is embedded. Reuse needs a live
+generation whose points store the dense-input digest and a passing sample check;
+otherwise the build embeds everything.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-20 Tool research can read a job's status and its job log
+
+`TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) accepts `job_status` and `jes_spool_read`, the
+bridge's job status and job log reads, as z/OS tools of tool research. Off unless listed; no new
+key. They need what the bridge's JES tools need: each listed in `ZOS_READ_ENABLED_TOOLS` with a
+JES jobname or owner prefix list, which validate, deploy and the chart render check before any
+change, and the site probe with `--job-id` first. The planner may ask for one exact job's status
+(by id, or by exact name and owner) and for one exact job's `JESMSGLG` or `JESYSMSG` by its DD
+name, and only for a job the question, an excerpt or the text of a read made this turn names
+(the earlier-reads list names none). Each call is a z/OS
+call of the existing ceiling (default 2, at most 6): a job question usually needs
+`TOOL_RESEARCH_MAX_ZOS_CALLS` raised. Whether a site's FTP server answers the JES interface for
+the read-only id (some JES3 systems do not) is known only once the probe has run; when it does
+not, the probe's
+`zos.jes_interface_level2` reads `fail` (`jes_refused`) and every job call reads `unavailable`
+([deploy](deploy.md#tool-research-job-tools)).
+
+`jes_spool_read` on the bridge also takes `ddname` (`JESMSGLG` or `JESYSMSG`) in place of
+`spool_id`; a call by `spool_id` is unchanged. The z/OS refusal messages of tool research in
+validate, deploy, the chart and the agent's start-up now name all four z/OS tools, and the
+catalogue refusal lists the two new names. With neither tool listed every request is unchanged.
+The planner is shown one line per listed tool; ADR-0017 and ADR-0012 record the catalogue
+and the read by DD name. To back them out, remove them from `TOOL_RESEARCH_TOOLS` and re-run
+`airgap:deploy`.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-20 Ingest says when a retired document comes back
+
+A document retired with `--retire-doc` (`INGEST_RETIRE_DOCS`) whose file is put back in the
+corpus is still ingested and served again by the next ordinary run, as before. Now the run that
+makes its generation live (the switch, the run that finishes a stopped switch, or the release of
+a held build) logs one WARNING line per such document, `action: retired_document_returned` with
+its `path`, `doc_id`, `alias` and `physical`, and its `publish` line carries
+`retired_returned` (only when not zero). A run that fails before the switch says nothing; the
+run that then publishes says it, once per generation going live. Nothing is refused and the exit
+code is unchanged: to keep the document out, remove its file and retire it again
+([ingest §9](ingest.md#9-orchestration-run_ingestpy-inventorypy)). Not reported: a retired
+revision while its document still serves another revision, and anything when the progress log
+was lost. A run with no returned document logs exactly as before.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-20 Retrieval and rerank tuning values are site keys
+
+Sixteen new site tunables of the agent, each the operator key of the Setting of its own name
+and each defaulting to the value this release was evaluated with, so a deployment that sets
+none of them sends the same Qdrant and rerank requests and returns the same hits. Measured:
+`RETRIEVE_PREFETCH_LIMIT` (24..100, 40: the per-leg depth without the reranker, a new
+Setting; the constant stays the depth without settings), `RRF_K` (1..100, 60), the four
+`RRF_WEIGHT_*` and the two `RRF_SPARSE_BOOST_*` (1..10), `DENSE_HNSW_EF` (64..512, 128),
+`DENSE_QUANT_RESCORE` (true), `DENSE_QUANT_OVERSAMPLING` (1..4, 2),
+`RETRIEVE_MAX_CHUNKS_PER_PAGE` (1..10, 1), `RERANK_CANDIDATES` (10..100, 50) and
+`RERANK_FUSION_ALPHA` (0..1, 1). Operational: `RERANK_TIMEOUT_S` (1..30, 5) and
+`RERANK_BATCH_SIZE` (8..128, 32). They are there to be measured at a deployment, which then
+graduates each value to the default or retires the key (review from 2027-02-01); no gain is
+expected from any of them ([retrieval](retrieval.md#tuning-keys)). What to measure, per group,
+with the capture and replay of [eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local):
+- `RRF_K`, the `RRF_WEIGHT_*` and the `RRF_SPARSE_BOOST_*`: recall and MRR per query kind of
+  the replay rows over one capture, `--grid rrf` or the key exported in the replay's shell.
+- `RETRIEVE_PREFETCH_LIMIT` and `RETRIEVE_MAX_CHUNKS_PER_PAGE`: the same replay over a capture
+  recorded at least as deep as the prefetch value; the deeper prefetch also costs Qdrant reads.
+- `RERANK_CANDIDATES` and `RERANK_FUSION_ALPHA`: the `--grid rerank` rows and the default
+  grid's alpha and `rerank100` rows over cross-encoder-scored pools (the shell's alpha moves no
+  row); live, the rerank endpoint's load grows with the candidates.
+- `DENSE_HNSW_EF`, `DENSE_QUANT_RESCORE` and `DENSE_QUANT_OVERSAMPLING`: one capture per value,
+  the key set in the capture's shell, compared through the production row, and Qdrant latency.
+- `RERANK_TIMEOUT_S` and `RERANK_BATCH_SIZE`: no ranking effect; only timeouts and the rerank
+  time in the trace, live. With research mode and
+rerank on, the agent, validate and deploy count `RERANK_TIMEOUT_S` in research mode's start-up
+rule once per sequential rerank request of one search (ceil(`RERANK_CANDIDATES` /
+`RERANK_BATCH_SIZE`)) but one, at least one: one timeout with the keys unset, as before, and every
+request the keys add; one request's timeout stays uncounted. A search's trace names the values it ran with. To back a key out, remove its line
+and re-run `airgap:deploy`.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-20 A re-embed across an extraction-rules change copies no point of the serving generation
+
+A `--reingest` (`INGEST_REINGEST=true`) over a generation built under other extraction rules
+re-embeds every document, so it no longer copies the serving generation's points into the new
+generation before replacing them. The run reads the serving generation's point payloads once
+(no text, no vector), logs `action: rebuild_copy` with `result: skipped`, and its `copy`
+stage line says `mode: uncopied`; each point of the new generation is written once, and the
+published generation holds what the copying build published. A document the serving
+generation holds that is neither in the corpus nor retired still stops the build before the
+switch, with the same message. A serving generation the run cannot account for point by point
+(a point without a rules version or a revision, or without a completion marker) is copied as
+before (`result: copied` with its `reason`). Ordinary runs, a repair on unchanged rules and a
+forced build after another change copy as before. On such a re-embed `INGEST_COPY_STREAMS`,
+`INGEST_COPY_PASSTHROUGH` and `INGEST_COPY_SERVER_SIDE` have no points to copy; an ordinary
+rerun of a re-embed stopped before its contract is committed is refused with
+`representation drift on extraction_rules` or `has an unfinished representation migration`
+where it said `extraction-rules mismatch` (stopped after that, an ordinary rerun finishes it)
+([ingest](ingest.md#rebuild-copy),
+[upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)).
+
+There is no key: the only way back to the copying build is the earlier release. An earlier
+release never resumes a re-embed this release started without the copy: until the new
+generation is sealed, the publish state file carries `uncopied` and version 3, which an
+earlier release refuses (`unrecognized publish state`) with or without `INGEST_REINGEST`,
+before it writes anything in Qdrant. Finish the re-embed with this release, or
+abandon it to go on with the earlier one: remove the state file, then delete the unfinished
+generation and its `__completions` companion in Qdrant with the writer credentials (the
+earlier release never writes into that leftover: its forced run refuses it, or builds its own
+generation by copy beside it). A build that copies never writes `uncopied`. While its
+writes run with the optimizers deferred (the next entry, on by default) its state file is
+version 3 as well, until its index build has ended; a finished publish leaves no state
+file ([publish state version](ingest.md#publish-state-version)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-21 A publish writes its new generation with the Qdrant optimizers off
+
+`INGEST_DEFER_OPTIMIZERS`, a new operational site tunable of the ingest Job, **on by default**
+(a rollout key, reviewed from 2027-02-01). While a Qdrant collection's optimizers run, a peer's
+heap grows with every point written into one shard and is given back only when the writes
+stop; a publish that copies the serving generation into a new one, or builds one from the
+corpus, writes every point in one go. A run now turns the optimizers of the new generation's
+data collection off before its first point write into it, turns them back on when its writes
+are over and waits, in a new `index_build` stage before `gates`, until every peer it reads
+reports the collection green (at most two hours). Nothing is certified, sealed, held or
+switched before that. The serving generation and the control collections are never changed,
+and the published points, payloads, vectors, payload indexes and configuration are the same
+as with the key off ([what was measured](ingest.md#deferred-optimizers-measured),
+[sizing](deploy.md#publish-memory)).
+
+**This changes every publish.** Until now a run certified, sealed and switched while the new
+generation could still report `yellow`, and its indexes were finished after the switch
+(unless `INGEST_SWAP_INDEX_WAIT_S` was set). Now every building run waits for built indexes
+before the gates: it has one more stage, which took 25 s to 75 s at 51,000 to 102,000 points
+in a lab (the whole run was 1 s to 26 s longer in four paired runs at 51,000 points) and is
+not measured at a site's size, and it switches to a generation that is already `green`. The
+wait ends by itself after two hours with the alias unmoved.
+
+What an operator sees: one more stage line (`index_build`), one `action: optimizers` log
+line when the optimizers go off, one `action: index_build` line a minute while the run waits
+and one at the end of the wait, and the new data collection `yellow` in Qdrant while the run
+writes and until the wait ends. A run stopped in between needs nothing by hand: run
+the ingest again with the publish state file in place; the rerun turns the optimizers back on
+whatever the key says by then. A run that ends with
+`the new generation's indexes were not built in time; nothing was deleted and the alias did
+not move: run the ingest again` changed nothing that serves; the rerun waits again and embeds
+nothing again. While a build's optimizers are off its publish state file is version 3
+([ingest](ingest.md#publish-state-version)): a release from before this key refuses it
+(`unrecognized publish state`) instead of sealing a generation that never indexes, so finish
+a stopped build with this release before going back to one ([ingest](ingest.md#deferred-optimizers),
+[deploy](deploy.md#deferred-optimizers)).
+
+To back it out, set `INGEST_DEFER_OPTIMIZERS=false` and re-run `airgap:deploy`: every Qdrant
+request of a publish is then the same as before this key existed. Setting or unsetting the key
+never starts a build.
+
+Nothing is removed from the extension surface.

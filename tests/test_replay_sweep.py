@@ -67,6 +67,10 @@ def test_replay_limits_truncate_and_refuse_beyond_the_recorded_pool():
     assert len(replay_record(record, replace(base, fuse_limit=2), _settings())) == 2
     hits = replay_record(record, replace(base, prefetch_limit=1), _settings())
     assert [h.chunk_id for h in hits] == ["c0"]
+    # Without a config depth, the replay trims to the production depth the Settings hold.
+    wide = _record([f"c{i}" for i in range(30)])
+    assert len(replay_record(wide, replace(base, fuse_limit=30, limit=30),
+                             _settings(retrieve_prefetch_limit=24))) == 24
 
     deep = replace(SweepConfig(label="deep"), prefetch_limit=100)
     with pytest.raises(ValueError, match="exceeds the recorded pool depth 50"):
@@ -420,6 +424,47 @@ def test_main_exits_1_over_a_captured_error_row_and_still_reports(tmp_path, monk
     assert [r["label"] for r in results] == [c.label for c in candidate_configs(_settings())]
     assert {(r["failures"], r["n"]) for r in results} == {(1, 1)}
     assert len(capsys.readouterr().out.splitlines()) == 2 + len(results)
+
+
+@pytest.mark.parametrize(("depths", "meta", "extra", "refusal"), [
+    pytest.param({"retrieve_prefetch_limit": 64}, {"depth": 40}, [],
+                 "RETRIEVE_PREFETCH_LIMIT=64 needs pools recorded at least 64 deep per leg; a pool "
+                 "records 40: capture again with DEPTH=64 or more", id="prefetch-over-pool"),
+    pytest.param({"retrieve_prefetch_limit": 64}, {"depth": 40}, ["--attribute"],
+                 "RETRIEVE_PREFETCH_LIMIT=64 needs pools recorded at least 64 deep per leg; a pool "
+                 "records 40: capture again with DEPTH=64 or more", id="prefetch-over-pool-attribute"),
+    pytest.param({"rerank_candidates": 80}, {"depth": 50, "ce_scored": True, "ce_depth": 50}, [],
+                 "RERANK_CANDIDATES=80 needs pools recorded at least 80 deep per leg; a pool "
+                 "records 50: capture again with DEPTH=80 or more", id="candidates-over-pool"),
+    pytest.param({"rerank_candidates": 80}, {"depth": 200, "ce_scored": True, "ce_depth": 60}, [],
+                 "RERANK_CANDIDATES=80 needs cross-encoder scores 80 deep per leg; a pool records "
+                 "them 60 deep (at most 100)", id="candidates-over-cross-encoder"),
+])
+def test_main_refuses_a_settings_depth_the_pools_lack(tmp_path, monkeypatch, capsys, depths, meta,
+                                                      extra, refusal):
+    # Trimming to the recorded depth would score a shallower pool under the deeper value's name.
+    monkeypatch.delenv("VENUE", raising=False)
+    monkeypatch.setattr("rosetta.config.load_settings", lambda: _settings(**depths))
+    ids = [f"P{i}" for i in range(5)]
+    pools = tmp_path / "pools.jsonl"
+    record = _record(ids, ce={pid: 0.5 for pid in ids}, meta=meta, docs={pid: "D1" for pid in ids})
+    pools.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    golden = tmp_path / "golden.jsonl"
+    golden.write_text(json.dumps({"id": "q1", "query": "q", "expected_doc_ids": ["D1"],
+                                  "query_class": "syntax"}) + "\n", encoding="utf-8")
+    out = tmp_path / "sweep.json"
+
+    rc = replay_sweep.main(["--pools", str(pools), "--golden", str(golden), "--json", str(out), *extra])
+    assert (rc, out.exists(), capsys.readouterr()) == (2, False, ("", f"FAIL: {refusal}\n"))
+
+
+def test_a_rerank_row_deeper_than_the_cross_encoder_scores_is_skipped_not_trimmed():
+    record = _record(["c0", "c1"], ce={"c0": 0.5, "c1": 0.4},
+                     meta={"depth": 200, "ce_scored": True, "ce_depth": 60})
+    deep = SweepConfig(label="rerank100", rerank=True, prefetch_limit=100, fuse_limit=100)
+    assert run_config([record], {}, deep, _settings()) == {
+        "label": "rerank100", "scoring": "doc", "skipped": "cross-encoder depth 60 < prefetch 100"
+    }
 
 
 # ------------------------------------- passage gold & hit/a/b/c attribution

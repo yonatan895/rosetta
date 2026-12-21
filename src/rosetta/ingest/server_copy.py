@@ -312,18 +312,22 @@ def _copy(
 
 def clone(
     client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str,
-    *, mark: Callable[[bool], None],
+    *, mark: Callable[[bool], None], needed: Callable[[], bool] | None = None,
 ) -> bool:
     """With the key on, the data copy `publish.ensure_staging` would make for a staging that
     does not exist yet: staging created by `qdrant_io.create_copy_target`, then filled by the
     peers and proven, or by the points API when a precondition read before the first recover
     call fails (one `fallback` line, `server_copy_fallbacks` in the open stage). False,
-    after one existence read, when staging already exists: the caller's ordinary path decides.
+    after one existence read, when staging already exists: the caller's ordinary path decides;
+    also False, with nothing created, when `needed` (publish.RebuildCopy.needed, asked after
+    that read) says this build copies no point of live.
     `mark(True)` precedes the first recover call and `mark(False)` follows the proof."""
     from rosetta.ingest.qdrant_io import clone_collection, create_copy_target, fill_copy_target
 
     staging = staging_settings.qdrant_collection
     if client.collection_exists(staging):
+        return False
+    if needed is not None and not needed():
         return False
     stage_timing.count(server_copy_fallbacks=0)
     with peer_clients(settings) as peers:

@@ -85,9 +85,38 @@ def staging_name_for(collection: str, gen_fp: str, corpus_fp: str) -> str:
 
 
 PUBLISH_STATE_VERSION = 2
+# One rule for the record's version (docs/ingest.md#publish-state-version): a record is written
+# as PUBLISH_STATE_GUARDED_VERSION exactly while it holds a field of PUBLISH_STATE_GUARD_FIELDS,
+# a field an earlier release must not ignore, and as PUBLISH_STATE_VERSION otherwise. A release
+# from before such a field knows no guarded version and refuses the record ("unrecognized
+# publish state"). Each field is additive, has its own name and leaves the record as soon as
+# its hazard is over, so the record is again one that every release resumes.
+PUBLISH_STATE_GUARDED_VERSION = 3
+# The staging was created without a copy of live's points (RebuildCopy) and is not sealed yet:
+# a release that takes every staging for a copy of live would commit it without a served
+# document the corpus lacks.
+UNCOPIED_FIELD = "uncopied"
+# The staging's optimizers are off, or back on and not yet seen built; the value is what
+# restore_optimizers sets back (docs/ingest.md#deferred-optimizers). A release that does not
+# know it has no restore step and would seal a generation that never indexes.
+DEFERRED_OPTIMIZERS_FIELD = "deferred_optimizers"
+PUBLISH_STATE_GUARD_FIELDS: tuple[str, ...] = (UNCOPIED_FIELD, DEFERRED_OPTIMIZERS_FIELD)
 # The publish state's optional `server_copy` field: a server-side staging copy was started
 # and is not yet proven (rosetta.ingest.server_copy); absent at every other time.
 SERVER_COPY_MARK = "started"
+# The record of a staging that set no optimization thread number before a run turned its
+# optimizers off (docs/ingest.md#deferred-optimizers); a staging that set one records it.
+OPTIMIZERS_UNSET = "auto"
+# Seconds a run waits, after it restored a staging's optimizers, for every peer it reads to
+# report the collection green; the run then fails with INDEX_BUILD_UNFINISHED and the rerun,
+# which finds the build going on in the server, waits again.
+INDEX_BUILD_WAIT_S = 7200.0
+INDEX_BUILD_LOG_S = 60.0  # one "waiting" line per this many seconds of the wait
+# Fixed text, no upstream detail.
+INDEX_BUILD_UNFINISHED = (
+    "the new generation's indexes were not built in time; nothing was deleted and the alias "
+    "did not move: run the ingest again"
+)
 
 # Suffix cap on collisions with a retained generation: allocation must terminate.
 _MAX_STAGING_SUFFIX_ATTEMPTS = 64
@@ -116,6 +145,8 @@ def write_publish_state(
     forced: bool = True,
     dense_reuse: str | None = None,
     server_copy: bool = False,
+    uncopied: bool = False,
+    deferred_optimizers: int | str | None = None,
 ) -> None:
     """Record the in-flight build atomically (tmp + rename). `forced` is sticky across
     attempts of one build (a `--reingest` build never carries); absent reads as forced.
@@ -123,7 +154,13 @@ def write_publish_state(
     dense reuse state (docs/ingest.md#dense-reuse); a caller rewriting the record passes it on.
     `server_copy` writes the mark of a server-side staging copy that is not yet proven
     (docs/ingest.md#server-side-copy; the field is omitted otherwise); a caller rewriting
-    the record passes the mark on until the copy is proven."""
+    the record passes the mark on until the copy is proven. `uncopied` writes the guard field
+    of a staging created without a copy of live (PUBLISH_STATE_GUARD_FIELDS); a caller
+    rewriting the record passes it on until the candidate is sealed. `deferred_optimizers`
+    writes the guard field that holds what `restore_optimizers` restores
+    (docs/ingest.md#deferred-optimizers; omitted when None); it is in the record from before
+    the request that turns the staging's optimizers off until a run has seen the staging
+    built again, and every rewrite of the record in between passes it on."""
     path = publish_state_path(progress, alias)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -141,6 +178,12 @@ def write_publish_state(
         payload["dense_reuse"] = dense_reuse
     if server_copy:
         payload["server_copy"] = SERVER_COPY_MARK
+    if uncopied:
+        payload[UNCOPIED_FIELD] = True
+    if deferred_optimizers is not None:
+        payload[DEFERRED_OPTIMIZERS_FIELD] = deferred_optimizers
+    if any(field in payload for field in PUBLISH_STATE_GUARD_FIELDS):
+        payload["version"] = PUBLISH_STATE_GUARDED_VERSION
     if retire_docs is not None:
         payload["retire_docs"] = list(retire_docs)
     if retire_plan is not None:
@@ -157,6 +200,11 @@ def write_publish_state(
         encoding="utf-8",
     )
     tmp.replace(path)
+
+
+def _is_restorable_threads(value: object) -> bool:
+    """A recorded `deferred_optimizers` value: OPTIMIZERS_UNSET or a positive thread number."""
+    return value == OPTIMIZERS_UNSET or (type(value) is int and value > 0)
 
 
 def _publish_state_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -234,7 +282,9 @@ def read_publish_state(progress: Path, alias: str) -> dict | None:
     if (
         not isinstance(state, dict)
         or type(state.get("version")) is not int
-        or state.get("version") not in (1, PUBLISH_STATE_VERSION)
+        or state.get("version") not in (1, PUBLISH_STATE_VERSION, PUBLISH_STATE_GUARDED_VERSION)
+        or (state["version"] == PUBLISH_STATE_GUARDED_VERSION)
+        != any(field in state for field in PUBLISH_STATE_GUARD_FIELDS)
         or state.get("alias") != alias
         or not isinstance(state.get("staging"), str)
         or not state["staging"]
@@ -247,6 +297,8 @@ def read_publish_state(progress: Path, alias: str) -> dict | None:
             f"unrecognized publish state at {path}: refusing to guess the "
             "recorded build — remove it explicitly to abandon it, then rerun."
         )
+    if state["version"] == PUBLISH_STATE_GUARDED_VERSION:
+        state["version"] = PUBLISH_STATE_VERSION  # handed on as the current version, its fields kept
     if state["version"] == PUBLISH_STATE_VERSION:
         try:
             canonical_build_id(state.get("build_id"))
@@ -265,9 +317,19 @@ def read_publish_state(progress: Path, alias: str) -> dict | None:
             f"invalid dense reuse state in publish state at {path}: refusing to guess the "
             "recorded build — remove it explicitly to abandon it, then rerun."
         )
+    if UNCOPIED_FIELD in state and state[UNCOPIED_FIELD] is not True:
+        raise RuntimeError(
+            f"invalid uncopied mark in publish state at {path}: refusing to guess the "
+            "recorded build — remove it explicitly to abandon it, then rerun."
+        )
     if "server_copy" in state and state["server_copy"] != SERVER_COPY_MARK:
         raise RuntimeError(
             f"invalid server copy mark in publish state at {path}: refusing to guess the "
+            "recorded build — remove it explicitly to abandon it, then rerun."
+        )
+    if DEFERRED_OPTIMIZERS_FIELD in state and not _is_restorable_threads(state[DEFERRED_OPTIMIZERS_FIELD]):
+        raise RuntimeError(
+            f"invalid deferred optimizers record in publish state at {path}: refusing to guess the "
             "recorded build — remove it explicitly to abandon it, then rerun."
         )
     try:
@@ -606,24 +668,115 @@ def _reports_green(client: QdrantReader, collection: str) -> bool:
         return False
 
 
+def _status_and_off(client: QdrantReader, collection: str) -> tuple[str | None, bool]:
+    """(the collection's status as this client's peer reports it, whether its optimizers are
+    off); (None, False) when it cannot be read. Built is green with the optimizers on: a
+    collection whose optimizers are off reports green whenever nothing is queued for them."""
+    try:
+        info = client.get_collection(collection)
+        status = getattr(info.status, "value", info.status)
+        return str(status), info.config.optimizer_config.max_optimization_threads == 0
+    except Exception:  # noqa: BLE001 - a read error counts as not built; the wait goes on
+        return None, False
+
+
 def wait_for_index_green(
     clients: Mapping[str, QdrantReader],
     collection: str,
     bound_s: float,
     *,
+    reports: Callable[[QdrantReader, str], bool] = _reports_green,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[bool, float]:
-    """Read `collection`'s status through every client until all report green, at most
-    `bound_s` seconds, every INDEX_WAIT_POLL_S. Returns (ready, seconds waited). Never raises
-    for a status read and never refuses: the caller switches either way."""
+    """Read `collection`'s status through every client until all report green (`reports`),
+    at most `bound_s` seconds, every INDEX_WAIT_POLL_S. Returns (ready, seconds waited). Never
+    raises for a status read and never refuses: the caller decides what an unready result means."""
     started = clock()
     while True:
-        ready = all(_reports_green(client, collection) for client in clients.values())
+        ready = all(reports(client, collection) for client in clients.values())
         waited = clock() - started
         if ready or waited >= bound_s:
             return ready, waited
         sleep(min(INDEX_WAIT_POLL_S, bound_s - waited))
+
+
+def defer_optimizers(
+    client: QdrantPoints, staging: str, recorded: int | str | None, mark: Callable[[int | str], None]
+) -> int | str:
+    """Before a run's first point write into the unsealed `staging`: turn its optimizers off
+    (docs/ingest.md#deferred-optimizers) and return what `restore_optimizers` restores.
+    `mark` records that value in the publish state BEFORE the request that turns them off,
+    so no run can find them off without its record. A staging found off already keeps
+    `recorded`; one found off with no record is restored as a staging that set no number."""
+    from rosetta.ingest.qdrant_io import optimization_threads, set_optimization_threads
+
+    threads = optimization_threads(client, staging)
+    if threads == 0:
+        if recorded is None:
+            recorded = OPTIMIZERS_UNSET
+            mark(recorded)
+        return recorded
+    restores: int | str = OPTIMIZERS_UNSET if threads is None else threads
+    mark(restores)
+    set_optimization_threads(client, staging, 0)
+    log.info(json.dumps({"action": "optimizers", "collection": staging, "result": "deferred"}))
+    return restores
+
+
+def restore_optimizers(
+    client: QdrantPoints,
+    clients: Mapping[str, QdrantReader],
+    staging: str,
+    recorded: int | str,
+    *,
+    bound_s: float = INDEX_BUILD_WAIT_S,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """After a run's last point write into `staging` and before anything certifies it: set
+    its optimizers to what `recorded` names, then wait until every client's peer reports the
+    collection green with its optimizers on, one "waiting" line per INDEX_BUILD_LOG_S. The
+    request is sent whatever the server reports now, so a repeat after any interruption
+    converges. Raises INDEX_BUILD_UNFINISHED after `bound_s`: an unbuilt staging is never
+    sealed, held or switched to."""
+    from rosetta.ingest.qdrant_io import set_optimization_threads
+
+    threads = None if recorded == OPTIMIZERS_UNSET else int(recorded)
+    set_optimization_threads(client, staging, threads)
+    started, said, idle = clock(), 0.0, False
+
+    def built(reader: QdrantReader, collection: str) -> bool:
+        nonlocal idle
+        status, off = _status_and_off(reader, collection)
+        idle = idle or status == "grey"
+        return status == "green" and not off
+
+    def paced(seconds: float) -> None:
+        nonlocal said, idle
+        sleep(seconds)
+        waited = clock() - started
+        if idle:
+            # A peer that restarted reports grey and builds nothing until a request reaches
+            # it: the same request again starts its optimizers.
+            idle = False
+            try:
+                set_optimization_threads(client, staging, threads)
+            except Exception:  # noqa: BLE001 - the peer may still be starting; the next round repeats it
+                log.info(json.dumps({"action": "index_build", "collection": staging, "result": "resend_failed"}))
+            else:
+                log.info(json.dumps({"action": "index_build", "collection": staging, "result": "resent"}))
+        if waited - said >= INDEX_BUILD_LOG_S:
+            said = waited
+            log.info(json.dumps({"action": "index_build", "collection": staging, "result": "waiting",
+                                 "waited_s": round(waited, 1)}))
+
+    ready, waited = wait_for_index_green(
+        clients, staging, bound_s, reports=built, clock=clock, sleep=paced)
+    log.info(json.dumps({"action": "index_build", "collection": staging, "ready": ready,
+                         "waited_s": round(waited, 1)}))
+    if not ready:
+        raise RuntimeError(INDEX_BUILD_UNFINISHED)
 
 
 def verify_build_catalog(
@@ -840,14 +993,110 @@ def resolve_publish_staging(
     return base, False
 
 
+class RebuildCopy:
+    """For a forced build over a live generation of another fingerprint: whether live's points
+    must be copied into the staging this run creates, decided once (docs/ingest.md#rebuild-copy).
+    They need not be when live's committed contract names other extraction rules and one read
+    of live shows that the build accounts for every point without holding it: each names a
+    rules version, a document and a revision, and each stored (document, revision) pair has a
+    completion marker bound to live under those other rules. Such a build deletes or rewrites
+    every copied point of a document it walks or retires, and refuses at its migration commit
+    for any other through the marker, which is copied either way
+    (completion.stale_completion_markers reads live for it). A live generation that fails the
+    read is copied as before, so the refusals that read the copied points stay as they are."""
+
+    _FIELDS = ("doc_id", "source_rev", "rules_v")
+
+    def __init__(self, client: QdrantPoints, staging_settings: Settings, live: str, rules_v: str,
+                 *, on_skip: Callable[[], None]) -> None:
+        self._client, self._settings, self._live, self._rules_v = client, staging_settings, live, rules_v
+        # Called once when the copy is found unneeded, before the staging is created: the caller
+        # records it where an earlier release reads it (PUBLISH_STATE_GUARD_FIELDS).
+        self._on_skip = on_skip
+        self._record: Any = None
+        self._read = False
+        self._needed: bool | None = None
+
+    def live_record(self) -> Any:
+        """Live's manifest record, read once: the read the control transfer would make."""
+        from rosetta.ingest.representation import read_manifest_record
+
+        if not self._read:
+            self._record = read_manifest_record(self._client, completion_collection_for(self._live))
+            self._read = True
+        return self._record
+
+    def needed(self) -> bool:
+        if self._needed is None:
+            self._needed = self._decide()
+        return self._needed
+
+    def _decide(self) -> bool:
+        from rosetta.ingest.representation import STATE_COMMITTED, build_manifest, compare_manifests
+
+        record = self.live_record()
+        if record is None or record.state != STATE_COMMITTED:
+            return True
+        _, fields = compare_manifests(record.manifest, build_manifest(self._settings, self._rules_v))
+        if "extraction_rules" not in fields:
+            return True  # a repair on unchanged rules: not this decision, nothing logged
+        reason, points = self._unaccounted()
+        if reason is None:
+            self._on_skip()
+        line: dict[str, Any] = {"action": "rebuild_copy", "staging": self._settings.qdrant_collection,
+                                "live": self._live, "result": "skipped" if reason is None else "copied"}
+        if reason is not None:
+            line["reason"] = reason
+        log.info(json.dumps({**line, "points": points}))
+        return reason is not None
+
+    def _unaccounted(self) -> tuple[str | None, int]:
+        """(why live's points must be copied, or None; points read until then)."""
+        from rosetta.ingest.qdrant_io import scroll_all_points
+        from rosetta.ingest.representation import manifest_digest
+
+        page_size = self._settings.ingest_scan_page_size
+        wanted = manifest_digest(self._settings, self._rules_v)
+        marked: set[tuple[str, str]] = set()
+        for record in scroll_all_points(
+            self._client, completion_collection_for(self._live), scroll_filter=None,
+            with_payload=["doc_id", "source_rev", "target_collection", "rules_v", "manifest_digest"],
+            page_size=page_size,
+        ):
+            marker = record.payload or {}
+            if (marker.get("doc_id") and marker.get("source_rev") and marker.get("target_collection") == self._live
+                    and marker.get("rules_v") not in (None, "", self._rules_v)
+                    and marker.get("manifest_digest") != wanted):
+                marked.add((str(marker["doc_id"]), str(marker["source_rev"])))
+        points = 0
+        offset: Any = None
+        while True:
+            page, offset = self._client.scroll(
+                self._live, limit=page_size, with_payload=list(self._FIELDS), offset=offset)
+            for point in page:
+                points += 1
+                payload = point.payload or {}
+                if not payload.get("rules_v"):
+                    return "point_without_rules_version", points
+                if not payload.get("doc_id") or not payload.get("source_rev"):
+                    return "point_without_revision", points
+                if (str(payload["doc_id"]), str(payload["source_rev"])) not in marked:
+                    return "unmarked_point", points
+            if offset is None or not page:
+                return None, points
+
+
 def ensure_staging(
-    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None
+    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None,
+    *, rebuild: RebuildCopy | None = None,
 ) -> str:
-    """Prepare staging; returns sealed | reused | repaired | cloned | fresh. Reuse is safe
-    because converge re-verifies every document; a staging missing its manifest gets live's
+    """Prepare staging; returns sealed | reused | repaired | cloned | uncopied | fresh. Reuse is
+    safe because converge re-verifies every document; a staging missing its manifest gets live's
     control records again when live carries one ("repaired"; finish_interrupted_copy, run
-    before this, may first have completed its data). Live is never modified."""
-    from rosetta.ingest.qdrant_io import clone_collection
+    before this, may first have completed its data). A staging this call creates gets live's
+    points ("cloned") unless `rebuild` finds the copy unneeded ("uncopied": live's collection
+    settings, payload indexes and control records, no point). Live is never modified."""
+    from rosetta.ingest.qdrant_io import clone_collection, create_copy_target
     from rosetta.ingest.representation import read_manifest
 
     staging = staging_settings.qdrant_collection
@@ -864,10 +1113,19 @@ def ensure_staging(
         return "reused"
     if live is None:
         return "fresh"  # inner pipeline creates both collections
-    clone_collection(client, settings, live, staging, quantization=settings.dense_quantization,
-                     streams=settings.ingest_copy_streams)
-    _transfer_staging_metadata(client, settings, staging_settings, live)
-    return "cloned"
+    if rebuild is None:
+        clone_collection(client, settings, live, staging, quantization=settings.dense_quantization,
+                         streams=settings.ingest_copy_streams)
+        _transfer_staging_metadata(client, settings, staging_settings, live)
+        return "cloned"
+    # The decision read live's manifest record: the control transfer below takes that read.
+    if rebuild.needed():
+        clone_collection(client, settings, live, staging, quantization=settings.dense_quantization,
+                         streams=settings.ingest_copy_streams)
+    else:
+        create_copy_target(client, settings, live, staging, quantization=settings.dense_quantization)
+    _transfer_controls(client, settings, staging_settings, live, rebuild.live_record())
+    return "cloned" if rebuild.needed() else "uncopied"
 
 
 def _ingest_wrote_into(client: QdrantReader, staging: str, staging_completions: str, page_size: int) -> bool:
@@ -946,12 +1204,21 @@ def _transfer_staging_metadata(
 ) -> None:
     """Copy live's completions into staging and re-key the manifest verbatim, then verify
     it equals live's (a pending live must not become a committed staging); raises otherwise."""
+    from rosetta.ingest.representation import read_manifest_record
+
+    _transfer_controls(client, settings, staging_settings, live,
+                       read_manifest_record(client, completion_collection_for(live)))
+
+
+def _transfer_controls(
+    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str, live_record: Any
+) -> None:
+    """`_transfer_staging_metadata` given live's manifest record as its caller read it."""
     from rosetta.ingest.qdrant_io import clone_collection
     from rosetta.ingest.representation import read_manifest_record, rekey_manifest
 
     live_completions = completion_collection_for(live)
     staging_completions = completion_collection_name(staging_settings)
-    live_record = read_manifest_record(client, live_completions)
     if live_record is None:
         return  # unversioned live: refused by the inner preflight, never repaired here
     if client.collection_exists(staging_completions):

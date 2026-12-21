@@ -62,6 +62,7 @@ from rosetta.ingest.chrome import strip_chrome
 from rosetta.ingest.chunk import Chunk, make_chunks
 from rosetta.ingest.completion import (
     CompletionRecord,
+    CompletionSnapshot,
     VerificationSnapshot,
     acquire_publish_lock,
     acquire_run_lock,
@@ -137,15 +138,19 @@ from rosetta.ingest.inventory import (
     InventoryRecord,
     append_record,
     complete_revision_history,
+    ever_retired_doc_ids,
     load_inventory,
     refresh_lineage,
     should_skip,
 )
 from rosetta.ingest.page_workers import seal_readers
 from rosetta.ingest.publish import (
+    OPTIMIZERS_UNSET,
     PUBLISH_STATE_VERSION,
     RETIRE_CATALOG_REQUIRES_RETIRE_DOC,
+    UNCOPIED_FIELD,
     CatalogRetirementRefused,
+    RebuildCopy,
     apply_approved_removals,
     catalog_retirement_approvals,
     clear_forced_record,
@@ -153,6 +158,7 @@ from rosetta.ingest.publish import (
     clone_matches_live_seal,
     commit_retired_inventory,
     corpus_fingerprint,
+    defer_optimizers,
     delete_publication_metadata,
     dense_reuse_counts_path,
     ensure_staging,
@@ -166,6 +172,7 @@ from rosetta.ingest.publish import (
     read_publication_record,
     read_publish_state,
     resolve_publish_staging,
+    restore_optimizers,
     verify_all_complete,
     verify_build_catalog,
     verify_publication_receipt,
@@ -179,10 +186,14 @@ from rosetta.ingest.publish import (
     write_publish_state,
 )
 from rosetta.ingest.qdrant_io import (
+    before_fill,
+    before_fill_scope,
     byte_bounded_batches,
     delete_by_revision,
     dense_quantization_form,
+    dense_quantization_form_of,
     ensure_collection,
+    optimizers_off_in,
     resolve_live_collection,
     stored_rules_version,
     swap_alias_to,
@@ -353,7 +364,10 @@ class _StagingBuild:
     an approved removal plan or a checkpoint-resume grant. `staging`/`live` are the resolved physical
     names; `resume_verified` is granted only for reused staging.
     `carry_from` is the live ancestor walked documents may be carried from
-    (issue #1372), None unless every run-level carry condition held."""
+    (issue #1372), None unless every run-level carry condition held.
+    `before_writes` is the publisher's step that turns the staging's optimizers off
+    (docs/ingest.md#deferred-optimizers); the build runs it once its collections exist and
+    before it writes a point. None leaves them as they are."""
 
     staging: str
     live: str | None
@@ -362,6 +376,7 @@ class _StagingBuild:
     retire_plan: dict[str, dict[str, set[str] | bool]]
     resume_verified: bool
     carry_from: str | None = None
+    before_writes: Callable[[], None] | None = None
 
 
 EMPTY_DOCUMENT_MESSAGE = "document produced zero chunks; nothing published"
@@ -1845,6 +1860,8 @@ def _preflight(
     run_lock = acquire_run_lock(progress)
     ensure_collection(client, settings)
     ensure_completion_collection(client, settings)
+    if staging.before_writes is not None:
+        staging.before_writes()
     # Extraction-rules gate (issue #124): a non-empty collection whose
     # payloads were extracted under different rules must never be
     # appended to or skipped against — identifier regexes, chunking, or
@@ -2460,6 +2477,7 @@ def _run_impl(
                     ),
                     retire_plan=staging.retire_plan if staging is not None else None,
                     include_catalog_fields=verified_out is not None and not has_pending_removals,
+                    ancestor=staging.live if staging is not None else None,
                 )
             if verified_out is not None and not has_pending_removals:
                 verified_out["snapshot"] = snap
@@ -2645,6 +2663,7 @@ def _commit_migration_representation(
     pending_removals: frozenset[str] = frozenset(),
     retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
     include_catalog_fields: bool = False,
+    ancestor: str | None = None,
 ) -> VerificationSnapshot:
     """Success-path commit of a pending migration contract (issue #391 F2):
     prove no marker under another contract remains AND the actual searchable
@@ -2668,6 +2687,8 @@ def _commit_migration_representation(
         retire_plan=retire_plan,
         require_stored_points=True,
         snapshot=snap,
+        ancestor=ancestor,
+        rules_v=rules_v,
     )
     if count:
         raise RuntimeError(
@@ -2836,23 +2857,24 @@ def _run_publish_locked(
         log.info(json.dumps({"action": "reingest_spent", "alias": settings.qdrant_collection,
                              "live": res.live, "build": res.staging}))
         force_reingest = False
-    return _build_and_cut_over(
-        res,
-        client,
-        src,
-        progress,
-        workers,
-        settings,
-        tracer,
-        root,
-        vendor=vendor,
-        product=product,
-        version=version,
-        force_reingest=force_reingest,
-        prewalked=prewalked,
-        retire_docs=retire_docs,
-        rules_v=rules_v,
-    )
+    with before_fill_scope():
+        return _build_and_cut_over(
+            res,
+            client,
+            src,
+            progress,
+            workers,
+            settings,
+            tracer,
+            root,
+            vendor=vendor,
+            product=product,
+            version=version,
+            force_reingest=force_reingest,
+            prewalked=prewalked,
+            retire_docs=retire_docs,
+            rules_v=rules_v,
+        )
 
 
 @dataclass(frozen=True)
@@ -3188,6 +3210,39 @@ def _certify_live(
         )
 
 
+def _say_returned(
+    client: QdrantPoints,
+    settings: Settings,
+    progress: Path,
+    prewalked: list[tuple[str, str]],
+    *,
+    published: str,
+    previous: str | None,
+    served: CompletionSnapshot | None = None,
+) -> int:
+    """Once per generation going live: one WARNING line for each document a retirement record
+    names that `published` serves and `previous` (the generation it replaces) did not, read from
+    the progress log and the two generations' completion markers, never from this process's
+    memory. Returns the count. Reads nothing when no document was ever retired."""
+    candidates = ever_retired_doc_ids(progress)
+    if not candidates:
+        return 0
+    if served is None:
+        served = prefetch_completions(client, settings.model_copy(update={"qdrant_collection": published}))
+    returned = candidates & served.markers_by_doc.keys()
+    if returned and previous is not None:
+        before = prefetch_completions(client, settings.model_copy(update={"qdrant_collection": previous}))
+        returned -= before.markers_by_doc.keys()
+    walked = {path for path, _ in prewalked}
+    paths = {rec.doc_id: path for path, rec in load_inventory(progress).items() if path in walked and rec.doc_id}
+    for doc_id in sorted(returned):
+        log.warning(json.dumps({
+            "path": paths.get(doc_id), "doc_id": doc_id, "alias": settings.qdrant_collection,
+            "physical": published, "action": "retired_document_returned",
+        }))
+    return len(returned)
+
+
 def _recertify_live(
     res: _Resolution,
     client: QdrantPoints,
@@ -3209,6 +3264,13 @@ def _recertify_live(
     _certify_live(
         res, client, progress, settings, staging_settings, prewalked=prewalked, rules_v=rules_v
     )
+    returned = 0
+    if state is not None and state.get("staging") == live:
+        # A build whose switch ran in a run that stopped before its cleanup: this run finishes
+        # the publication, so it says what came back (a stop after the lines repeats them).
+        assert live is not None
+        returned = _say_returned(client, settings, progress, prewalked, published=live,
+                                 previous=state.get("previous"))
     if state and state.get("retire_plan"):
         commit_retired_inventory(progress, load_inventory(progress), state["retire_plan"])
     if not force_reingest:
@@ -3236,6 +3298,8 @@ def _recertify_live(
                 "physical": live,
                 "result": "already_live",
                 "docs": len(prewalked),
+                # Only when not zero, so every other publish line is unchanged.
+                **({"retired_returned": returned} if returned else {}),
             }
         )
     )
@@ -3325,8 +3389,20 @@ def _build_and_cut_over(
     # A server-side staging copy that an earlier attempt started and did not prove
     # (docs/ingest.md#server-side-copy): every rewrite of the record keeps the mark.
     copy_marked = state is not None and "server_copy" in state
+    # A staging created without a copy of live (docs/ingest.md#rebuild-copy): every rewrite of
+    # the record keeps the field until the candidate is sealed, so no earlier release resumes
+    # the build before then.
+    uncopied = state is not None and UNCOPIED_FIELD in state and not sealed
+    recorded_reuse = reuse_state
+    # What restores the staging's optimizers once a run turned them off
+    # (docs/ingest.md#deferred-optimizers): kept by every rewrite of the record until a run
+    # has seen the staging built again, so a rerun restores them whatever the key says by then.
+    deferred_mark: int | str | None = state.get("deferred_optimizers") if state is not None else None
+    deferred_now = False
 
     def record(dense_reuse_state: str | None) -> None:
+        nonlocal recorded_reuse
+        recorded_reuse = dense_reuse_state
         write_publish_state(
             progress,
             alias,
@@ -3340,16 +3416,61 @@ def _build_and_cut_over(
             forced=forced,
             dense_reuse=dense_reuse_state,
             server_copy=copy_marked,
+            uncopied=uncopied,
+            deferred_optimizers=deferred_mark,
         )
+
+    def mark_uncopied(marked: bool) -> None:
+        nonlocal uncopied
+        uncopied = marked
+        record(recorded_reuse)
 
     def mark_server_copy(started: bool) -> None:
         nonlocal copy_marked
         copy_marked = started
         record(reuse_state)
 
+    def mark_deferred(restores: int | str) -> None:
+        nonlocal deferred_mark
+        deferred_mark = restores
+        record(recorded_reuse)
+
+    def defer() -> None:
+        """Once per run, when staging exists and before the run writes a point into it."""
+        nonlocal deferred_mark, deferred_now
+        if not deferred_now:
+            deferred_mark = defer_optimizers(client, staging, deferred_mark, mark_deferred)
+            deferred_now = True
+
+    def build_indexes() -> None:
+        """Optimizers back on and every peer green; the record then drops the restore value."""
+        nonlocal deferred_mark
+        with (
+            stage_timing.stage("index_build", collection=staging),
+            _placement_clients(settings, client) as placement_map,
+        ):
+            restore_optimizers(
+                client, placement_map or {settings.qdrant_url: client}, staging,
+                deferred_mark if deferred_mark is not None else OPTIMIZERS_UNSET,
+            )
+        if deferred_mark is not None:
+            deferred_mark = None
+            record(recorded_reuse)
+
+    # Every bulk copy into this staging (the staging copy, its points-API fallbacks, the
+    # finishing of an interrupted copy) runs the step before its first write; the build
+    # itself runs it once its collections exist (_preflight). The server-side copy's recover
+    # calls come before either, with the staging configured as it was created.
+    before_writes = defer if settings.ingest_defer_optimizers and not sealed else None
+    before_fill(staging, before_writes)
     record(reuse_state)
     if resumed:
         log.info(json.dumps({"action": "publish_resume", "alias": alias, "staging": staging}))
+    # A forced build over a live generation of another fingerprint: whether live's points are
+    # copied is decided once, when this run creates the staging (docs/ingest.md#rebuild-copy).
+    rebuild = None
+    if forced and not sealed and live is not None and (res.live_binding is None or res.live_binding.gen_fp != gen_fp):
+        rebuild = RebuildCopy(client, staging_settings, live, rules_v, on_skip=lambda: mark_uncopied(True))
     with stage_timing.stage("copy", collection=staging) as copy_stage:
         server_cloned = server_copied = False
         if copy_marked:
@@ -3359,12 +3480,13 @@ def _build_and_cut_over(
                 raise RuntimeError("candidate build state changed during preparation; refusing mutation")
             server_copied = server_copy.resume(client, settings, staging_settings, live, mark=mark_server_copy)
         elif settings.ingest_copy_server_side and not sealed and live is not None:
-            server_cloned = server_copy.clone(client, settings, staging_settings, live, mark=mark_server_copy)
+            server_cloned = server_copy.clone(client, settings, staging_settings, live, mark=mark_server_copy,
+                                              needed=rebuild.needed if rebuild is not None else None)
         if settings.ingest_finish_interrupted_copy and resumed and not forced and not server_copied:
             # Only an unforced build's own recorded copy is finished in place: a forced build never
             # carries, and its staging may hold re-embedded points under live's ids.
             finish_interrupted_copy(client, settings, staging_settings, live)
-        mode = ensure_staging(client, settings, staging_settings, live)
+        mode = ensure_staging(client, settings, staging_settings, live, rebuild=rebuild)
         if server_cloned:
             mode = "cloned"  # this run created staging and copied live into it; the call above added the controls
         copy_stage.count(mode=mode)
@@ -3427,6 +3549,7 @@ def _build_and_cut_over(
                 retire_plan=retire_plan,
                 resume_verified=resumed and mode == "reused",
                 carry_from=carry_from,
+                before_writes=before_writes,
             ),
             verified_out=verified_state,
             reuse=reuse,
@@ -3450,6 +3573,10 @@ def _build_and_cut_over(
                     }
                 )
             )
+        if deferred_mark is not None:
+            # The build's writes are over. Whatever the key says now, a staging a run ever
+            # turned off is restored and fully built on every peer before anything certifies it.
+            build_indexes()
     with stage_timing.stage("gates", collection=staging):
         dist_problems = verify_staging_distribution(client, staging_settings)
         if dist_problems:
@@ -3575,6 +3702,10 @@ def _build_and_cut_over(
                 expected_catalog=built,
             ):
                 raise RuntimeError("new publication lacks its content seal")
+        if uncopied:
+            # Sealed: every served document was walked or retired, and nothing rewrites a sealed
+            # candidate, so an earlier release may hold or switch it like one of its own.
+            mark_uncopied(False)
     elif not verify_build_catalog(
         client,
         controls,
@@ -3582,7 +3713,16 @@ def _build_and_cut_over(
         control_records=snap.completions.raw_records,
     ):
         raise RuntimeError("new publication lacks its source catalog")
-    candidate_form = dense_quantization_form(client, staging)
+    try:
+        candidate_info = client.get_collection(staging)
+    except Exception:  # noqa: BLE001 - an unreadable description names no form and decides nothing here
+        candidate_info = None
+    candidate_form = dense_quantization_form_of(candidate_info)
+    if optimizers_off_in(candidate_info):
+        # No path of this release leaves a sealed candidate like this (the build above
+        # restores before its gates); one found so is restored and built before it is held
+        # or switched to, never refused and never served as it is.
+        build_indexes()
     if settings.ingest_hold_before_switch or (
         candidate_form is not None and candidate_form != settings.dense_quantization
     ):
@@ -3618,6 +3758,12 @@ def _build_and_cut_over(
     summary = swap_alias_to(client, settings, staging, live, build_id=build_id)
     summary["docs"] = str(len(prewalked))
     summary["staging_mode"] = mode
+    # Said after the switch and before the sidecar goes, so a run that stops in between leaves
+    # the saying to the run that finishes this publication (_recertify_live).
+    returned = _say_returned(client, settings, progress, prewalked, published=staging,
+                             previous=live, served=snap.completions)
+    if returned:
+        summary["retired_returned"] = str(returned)
     if retire_plan:
         commit_retired_inventory(progress, load_inventory(progress), retire_plan)
     if forced or res.forced_published:

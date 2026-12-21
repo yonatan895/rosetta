@@ -154,6 +154,7 @@
   - `LLM_LENGTH_RETRY_ENABLED` (2026-12-17): one doubled-cap retry on a length-truncated planning reply (`plan_length`, D1).
   - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12).
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
+  - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
   - **D8 qualification thresholds** (proposed from rung 1, pending site calibration and maintainer approval) and **ADR-0020** batch-pod scope pointer.
 
@@ -1782,3 +1783,63 @@ fruitless search (its own key, D1 as proposed 2026-12-16), stating a refused
 read beside reads that ran, and any change of a D2 constant or default. The
 qualification's rows and expectations are unchanged; a run with the key on is
 compared with one with it off before any default decision.
+
+## Proposed amendment: job status and job log in the z/OS catalogue
+
+- **Status:** proposed 2026-12-20, pending the maintainer, paired with
+  [ADR-0012](0012-zos-dataset-read-pilot.md)'s proposed DD-name addressing.
+  Built and off: the stage offers `job_status` and `jes_spool_read` only
+  while `TOOL_RESEARCH_TOOLS` lists them (default empty) and the bridge
+  registers them (`ZOS_READ_ENABLED_TOOLS` with its JES prefix lists). With
+  neither listed every request the agent sends, planning and answer, is byte
+  for byte as before. The two tool lines below are new prompt bytes, the
+  maintainer's to approve. No operator key is added.
+- **Why:** a question about a batch job (did it end, with which completion
+  code or abend) needs the job's status and its log, and the job log reaches
+  the agent through a read-only tool over FTP's JES interface, never by
+  pasting.
+- **Declared for this stage (proposed):** both are z/OS tools of D3's table,
+  through the bridge's existing operations and scope (ADR-0012 D2, D7).
+  - `job_status`: exactly `{"job_id": <JOB and 5 to 7 digits>}` or exactly
+    `{"job_name": <name>, "owner": <user id>}` (each 1 to 8 upper-case name
+    characters). Target `JOBnnnnn` or `NAME/OWNER`.
+  - `jes_spool_read`: exactly `{"job_id": <id>, "ddname": "JESMSGLG" or
+    "JESYSMSG"}`. Target `JOBnnnnn(DD)`. The bridge finds the DD's spool id
+    in its own listing of the job, so the model never sends a spool id.
+  - Anything else (a wildcard, a prefix, another DD, a spool id, any other
+    key, a lower-case or padded value) is `invalid_arguments` with no call.
+  - **Exact-target rule:** a job call is made only when each name it sends
+    (the id, or the name and the owner) stands as a whole word, in any case,
+    in what the step holds before its reads: the searched texts, the excerpts
+    the planning prompt shows and the text of the reads this turn made so far,
+    of any source. A read's target and the earlier-reads lines (D1, as
+    proposed) count for nothing: the model wrote them. Otherwise
+    `invalid_arguments`, no call. The bridge's job name and
+    owner prefix lists stay the authority (off them: `denied`, no `RETR`).
+  - Each call is a z/OS call of D2's ceilings, with no new ceiling and no
+    default changed: a status and a log are two calls, the default.
+  - The result is a z/OS observation (frame `tool=job_status` or
+    `tool=jes_spool_read`), untrusted data under D7, evidence under the
+    observation rules as a read's is. Ledger lines state "job status read
+    from z/OS" or "job log read from z/OS".
+  - D8 rows: `zos_job_status_needed`, `zos_job_log_needed`,
+    `zos_job_refused`, `zos_job_not_named`, `hostile_zos_job_log`.
+- **New prompt bytes** (one line each in the planning prompt's tool list,
+  sent only while the tool is listed):
+
+  ```text
+  - job_status: reads the status of one z/OS batch job (job name, job id, status and completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the jobs of that name and owner. Use it for a job named in the query, an excerpt or an observation. No wildcards, prefixes or partial names.
+  - jes_spool_read: reads one log file of one z/OS batch job by its exact job id: JESMSGLG (the job log: start, end, completion and abend messages) or JESYSMSG (the system messages: allocations and step completion codes). Long logs come as their first and last lines. Arguments: {"job_id": "<exact upper-case job id>", "ddname": "JESMSGLG" or "JESYSMSG"}. Use it for a job id named in the query, an excerpt or an observation. No other spool file, wildcards or job names.
+  ```
+
+- **Sentence of D3 this amendment changes:** the z/OS row of the table,
+  which names the read (and, as proposed, the listing), also names
+  `job_status` and `jes_spool_read` as declared above. No other decision
+  changes.
+- **Residual, stated:** a job id that appears inside a read's text (a log
+  that names another job) passes the agent's check, as a data set name
+  inside a read does for `dataset_read`; the bridge's prefix lists decide,
+  and the `hostile_zos_job_log` row measures whether a site's model follows
+  such text. For the name and owner form the check is weaker still (two
+  short names, often ordinary words of a question or an excerpt): there the
+  bridge's prefix lists are the guard.

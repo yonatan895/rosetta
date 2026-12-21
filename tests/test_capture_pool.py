@@ -181,6 +181,15 @@ def test_capture_query_depth_records_deeper_never_shallower():
     assert record["_meta"]["ce_depth"] is None
 
 
+def test_capture_query_floor_is_the_shells_retrieve_prefetch_limit(monkeypatch):
+    # The capture reads the key from its own shell: a pool captured for a deeper prefetch holds it.
+    monkeypatch.setenv("RETRIEVE_PREFETCH_LIMIT", "64")
+    point = _cpoint("p1", "D1", "1", "narrative")
+    fake = FakeQdrant(dense=[point], sparse=[point])
+    record = capture_query(fake, FakeEmbedder(), "mainframe_manuals", "sizing lookaside", _settings(), depth=1)
+    assert ({req.limit for req in fake.batch_requests}, record["_meta"]["depth"]) == ({64}, 64)
+
+
 def test_capture_query_ce_scores_stop_at_ce_depth_per_leg():
     dense = [_cpoint(f"d{i}", "D1", str(i), "narrative") for i in range(CE_DEPTH_MAX + 20)]
     sparse = [_cpoint(f"s{i}", "D2", str(i), "narrative") for i in range(CE_DEPTH_MAX + 20)]

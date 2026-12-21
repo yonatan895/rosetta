@@ -8,6 +8,7 @@ One Qdrant point = one chunk. Point id is UUID5 of
 from __future__ import annotations
 
 import re
+import unicodedata
 import uuid
 from collections import Counter
 from collections.abc import Callable
@@ -38,6 +39,9 @@ if TYPE_CHECKING:
 
 SECTION_MAX_CHARS = 3500
 SPLIT_OVERLAP_CHARS = 400
+# The whole dense embed input, NFC normalized, in UTF-8 bytes: a byte-level tokenizer takes at most
+# one token a byte, so the input and the end token fit an 8,192-token window (_cap_input_bytes).
+EMBED_INPUT_MAX_BYTES = 8191
 FRONT_MATTER_FRACTION = 0.15
 FRONT_MATTER_MIN_PAGES = 2
 # Issue #998: total heading_path bound. Elements are already bounded at
@@ -80,6 +84,23 @@ _REXX_KEYWORD_RE = re.compile(
     re.IGNORECASE,
 )
 _REXX_ASSIGN_RE = re.compile(r"^\s*[A-Za-z_][\w.]*\s*=[^=]")
+# The prose veto on the two headerless REXX triggers (_reads_as_prose). Manual prose opens lines
+# with "Do not", "Call", "Return" and ends clauses with ";", and mentions "/*" in sentences.
+_REXX_VETO_KEYWORDS = (
+    r"(?:say|do|end|parse|pull|push|queue|exit|return|address|trace|signal|call|select|when"
+    r"|otherwise|nop|drop|interpret|if|then|else|iterate|leave|arg)"
+)
+# A ";" mid-line before a keyword or an assignment is a statement break, not a clause break.
+_REXX_MID_SEMICOLON_RE = re.compile(r";[ \t]*(?:" + _REXX_VETO_KEYWORDS + r"\b|[A-Za-z_][\w.]*[ \t]*=[^=])", re.IGNORECASE)
+_SAME_LINE_LITERAL_RE = re.compile(r"'(?:[^'\n]|'')*'|\"(?:[^\"\n]|\"\")*\"")
+# A comment opened at a line start and never closed runs to the end of the paragraph.
+_OPEN_COMMENT_LINE_RE = re.compile(r"^[ \t]*/\*.*\Z", re.DOTALL | re.MULTILINE)
+# Two lower-case letters suffice: a longer run before the stop matches exactly when its last two
+# do, and a fixed count cannot backtrack over a long lower-case run.
+_SENTENCE_BREAK_RE = re.compile(r"[a-z]{2}[.?!:]\s+[A-Z][a-z]")
+# A line that reads as code in any language: braces, a comment delimiter at a line edge, a CLIST
+# variable, a JCL card, concatenation or a comparison operator (or a short line ending in ";").
+_CODE_LINE_RE = re.compile(r"[{}]|^\s*/\*|\*/\s*$|&[A-Za-z]|^\s*//|\|\||¬=|==")
 # A SYSIN-adjacency chain breaks at sentence punctuation (issue #216):
 # data records do not end lines with `.`/`?`/`!`/`:`; prose explanations
 # do. A missed break only makes prose line-atomic (text preserved); a
@@ -132,8 +153,10 @@ def detect_code_region(text: str) -> str | None:
     "console", or None (prose path). Precedence is JCL, then REXX, then
     console: a `//*` JCL comment line also carries `/*`, so JCL must win.
     REXX needs its header or a line-unbalanced `/*` (a real block comment);
-    prose merely mentioning a complete `/*...*/` pair stays prose. Console
-    is sustained indentation without stronger markers."""
+    prose merely mentioning a complete `/*...*/` pair stays prose, and the
+    two headerless triggers are vetoed for a paragraph that reads as prose
+    (`_reads_as_prose`). Console is sustained indentation without stronger
+    markers."""
     lines = _nonblank_lines(text)
     if not lines:
         return None
@@ -147,18 +170,57 @@ def detect_code_region(text: str) -> str | None:
     # only consequence is line-wise (never mid-word) overflow splits.
     if any(_JCL_DD_DATA_RE.match(line) for line in stripped):
         return "jcl"
-    if _REXX_HEADER_RE.search(text) or any(
-        line.count("/*") > line.count("*/") for line in lines
-    ):
+    if _REXX_HEADER_RE.search(text):
+        return "rexx"
+    if any(line.count("/*") > line.count("*/") for line in lines) and not _reads_as_prose(text):
         return "rexx"
     keyword_lines = sum(1 for line in lines if _REXX_KEYWORD_RE.match(line))
-    if keyword_lines >= 2 and (
-        any(_REXX_ASSIGN_RE.match(line) for line in lines) or ";" in text
+    if (
+        keyword_lines >= 2
+        and (any(_REXX_ASSIGN_RE.match(line) for line in lines) or ";" in text)
+        and not _reads_as_prose(text)
     ):
         return "rexx"
     if sum(1 for line in lines if line[:1].isspace()) / len(lines) >= 0.6:
         return "console"
     return None
+
+
+def _without_closed_comments(text: str) -> str:
+    """`text` with each closed `/* ... */` comment replaced by a blank, in one pass: an opener is
+    closed by the nearest `*/` after it, and once an opener has no `*/` after it, no later one
+    has. (A lazy comment regex rescans to the end for every unclosed opener.)"""
+    parts: list[str] = []
+    done = 0
+    while (start := text.find("/*", done)) >= 0 and (end := text.find("*/", start + 2)) >= 0:
+        parts += (text[done:start], " ")
+        done = end + 2
+    parts.append(text[done:])
+    return "".join(parts)
+
+
+def _reads_as_prose(text: str) -> bool:
+    """The veto on the two headerless REXX triggers (an unbalanced `/*`, two keyword-led lines
+    with an assignment or a `;`): with closed comments, a comment opened at a line start, any
+    other `/*` and same-line literals removed, the paragraph has a sentence break, at least 85%
+    letters and blanks, no assignment line and no mid-line statement `;`. Off when two or more
+    lines read as code in any language (`_CODE_LINE_RE`), so code inside prose keeps its
+    line-atomic packing. A `/* REXX` header is never vetoed."""
+    lines = _nonblank_lines(_SAME_LINE_LITERAL_RE.sub(" ", text))
+    code_lines = sum(
+        1 for line in lines if _CODE_LINE_RE.search(line) or (line.rstrip().endswith(";") and len(line.split()) <= 6)
+    )
+    if code_lines >= 2:
+        return False
+    rest = _OPEN_COMMENT_LINE_RE.sub(" ", _without_closed_comments(text)).replace("/*", " ")
+    rest = _SAME_LINE_LITERAL_RE.sub(" ", rest)
+    flat = rest.replace("\n", " ")
+    if not flat.strip():
+        return False
+    letters = sum(1 for ch in flat if ch.isalpha() or ch == " ") / len(flat)
+    if any(_REXX_ASSIGN_RE.match(line) for line in _nonblank_lines(rest)) or _REXX_MID_SEMICOLON_RE.search(rest):
+        return False
+    return bool(_SENTENCE_BREAK_RE.search(flat)) and letters >= 0.85
 
 
 def _is_dd_data_para(text: str) -> bool:
@@ -232,7 +294,8 @@ def _cap_entry(entry: str) -> list[str]:
     it. Emitted whole, a dump-listing "entry" reached 5,813 chars / 4,081
     tokens and overflowed the 4096-token embed window. The first piece
     keeps the code line with the lines after it, so the entry is still
-    detected there; a single line over the cap stays whole.
+    detected there; a single line over the cap stays one piece here and is cut by `_cut_line`
+    when blocks are built.
     """
     if len(entry) <= SECTION_MAX_CHARS:
         return [entry]
@@ -627,10 +690,11 @@ def _split_jcl_statements(text: str) -> list[str]:
 def _split_rexx_statements(text: str) -> list[str]:
     """Split a REXX region on `;` and line ends, but never inside `/* */`
     comments (which nest per TSO/E), string literals (with `''` escape
-    handling), or before a `,` line-continuation. Comment/string state
-    tracks across lines; an unterminated comment or string swallows to the
-    end — fail-safe toward fewer, larger statements, never a split inside
-    an ambiguous construct."""
+    handling), or before a `,` line-continuation. Comment state tracks
+    across lines, and an unterminated comment swallows to the end: fail-safe
+    toward fewer, larger statements. A string literal ends at its line end,
+    as REXX literals cannot span lines, so a quote left open (an apostrophe
+    in a word) never swallows the rest of the region."""
     statements: list[str] = []
     cur: list[str] = []
     in_comment = 0
@@ -678,7 +742,8 @@ def _split_rexx_statements(text: str) -> list[str]:
             else:
                 cur.append(line[i])
                 i += 1
-        if not in_comment and quote is None:
+        quote = None  # a REXX literal never continues past its line end
+        if not in_comment:
             joined = "".join(cur)
             if joined.strip().endswith(","):
                 cur.append("\n")
@@ -742,16 +807,21 @@ def _code_statements(text: str) -> list[str] | None:
     Console blocks split between lines; JCL/REXX split at statement
     boundaries. Empty results fall back to prose (never an empty expansion).
     """
+    return _region_statements(text)[1]
+
+
+def _region_statements(text: str) -> tuple[str | None, list[str] | None]:
+    """`_code_statements` with the region's kind (`detect_code_region`) beside it."""
     kind = detect_code_region(text)
     if kind is None:
-        return None
+        return None, None
     if kind == "jcl":
         statements = _split_jcl_statements(text)
     elif kind == "rexx":
         statements = _split_rexx_statements(text)
     else:
         statements = [line for line in text.splitlines() if line.strip()]
-    return statements or None
+    return kind, statements or None
 
 
 def _join_items(
@@ -781,17 +851,25 @@ def _join_items(
 def _overlap_seed(
     items: list[tuple[int, str, bool]], joined: str, offsets: list[int]
 ) -> list[tuple[int, str, bool]]:
-    """Overlap seed for the next accumulation. Identical to today's blind
-    SPLIT_OVERLAP_CHARS tail unless that tail would cut inside an atomic
-    (code) statement — then back off to whole trailing items, possibly
-    empty. Non-code blocks always take the blind tail, byte for byte."""
+    """Overlap seed for the next accumulation: the last SPLIT_OVERLAP_CHARS of the block, from
+    the first word start at or after that tail's start (at most one partial word, and the blanks
+    after it, leave it; a tail holding no word start stays as it is), unless that tail would cut
+    inside an atomic (code) statement — then back off to whole trailing items, possibly empty."""
     tail_start = len(joined) - SPLIT_OVERLAP_CHARS
     if tail_start <= 0:
         return [(items[-1][0], joined, False)]
     for idx, (page_idx, text, atomic) in enumerate(items):
         if offsets[idx] <= tail_start < offsets[idx] + len(text) and atomic and tail_start > offsets[idx]:
             return [(p, t, a) for (p, t, a) in items[idx + 1 :]]
-    return [(items[-1][0], joined[tail_start:], False)]
+    start = tail_start
+    if not joined[start - 1].isspace():
+        while start < len(joined) and not joined[start].isspace():
+            start += 1
+    while start < len(joined) and joined[start].isspace():
+        start += 1
+    if start == len(joined):
+        start = tail_start
+    return [(items[-1][0], joined[start:], False)]
 
 
 def _item_spans(
@@ -851,6 +929,164 @@ def units_for_text(text: str) -> tuple[UnitSpan, ...]:
     return ()
 
 
+def _line_spans(piece: str) -> tuple[UnitSpan, ...]:
+    """One atomic span per line of a cut piece, over the piece's stripped text (the form the
+    packer reads), so packing keeps or drops whole lines (cards), never part of one."""
+    lead = len(piece) - len(piece.lstrip())
+    limit = len(piece.strip())
+    spans: list[UnitSpan] = []
+    offset = 0
+    for line in piece.split("\n"):
+        start, end = max(0, offset - lead), min(limit, offset + len(line) - lead)
+        if end > start:
+            spans.append(UnitSpan(start, end, UNIT_ATOMIC))
+        offset += len(line) + 1
+    return tuple(spans)
+
+
+# Where a line longer than the cap may be cut when no blank is near: after one of these.
+_LINE_CUT_DELIMITERS = ",;)(=|"
+
+
+def _cut_index(text: str, low: int, high: int, line_ends: bool) -> int:
+    """Where to cut `text` within the window [low, high): with `line_ends`, after its last line
+    end; else at the end of its last run of blanks; else after the last of
+    `_LINE_CUT_DELIMITERS` (a JCL operand, a REXX clause, a bar cell); else at `high` (a run with
+    none of them, such as a hex string)."""
+    window = text[low:high]
+    line_end = window.rfind("\n") if line_ends else -1
+    if line_end >= 0:
+        return low + line_end + 1
+    blank = None
+    for blank in _WHITESPACE_RE.finditer(window):
+        pass
+    if blank is not None:
+        return low + blank.end()
+    delimiter = max(window.rfind(d) for d in _LINE_CUT_DELIMITERS)
+    return low + delimiter + 1 if delimiter >= 0 else high
+
+
+def _cut_line(line: str, line_ends: bool = False) -> list[str]:
+    """A line (with `line_ends`, a prose paragraph) longer than SECTION_MAX_CHARS in pieces of at
+    most SECTION_MAX_CHARS, in order and together the text, each cut by `_cut_index` in the second
+    half of the window: with `line_ends` (an oversize prose paragraph) at a line end first, so no
+    line is cut in two when one ends there."""
+    pieces: list[str] = []
+    start = 0
+    while len(line) - start > SECTION_MAX_CHARS:
+        cut = _cut_index(line, start + SECTION_MAX_CHARS // 2, start + SECTION_MAX_CHARS, line_ends)
+        pieces.append(line[start:cut])
+        start = cut
+    pieces.append(line[start:])
+    return pieces
+
+
+def _nfc_bytes(text: str) -> int:
+    return len(unicodedata.normalize("NFC", text).encode("utf-8"))
+
+
+def _cap_input_bytes(
+    blocks: list[tuple[int, int, str, tuple[UnitSpan, ...]]], prefix_bytes: int
+) -> list[tuple[int, int, str, tuple[UnitSpan, ...]]]:
+    """Blocks whose dense embed input (`prefix_bytes` of header, title and heading path, then the
+    body) is at most EMBED_INPUT_MAX_BYTES once NFC normalized, as the embedder's tokenizer reads
+    it. A body that would pass it (pointed Hebrew, presentation forms, long titles and headings)
+    is cut at a character boundary by `_cut_index` in the second half of the longest prefix that
+    fits, line end first, and never between a letter and its marks unless a run of marks fills
+    that half; the pieces keep the block's
+    pages and the parts of its spans they hold. Text a byte-level tokenizer reads takes at most
+    one token a byte, so such an input fits an 8,192-token window with its end token. Labels too
+    long for any body leave the body whole: the input goes to the endpoint whole, unless the
+    ingest's input bound (`embed_max_input_chars`, off by default) refuses it first."""
+    budget = EMBED_INPUT_MAX_BYTES - prefix_bytes
+    capped: list[tuple[int, int, str, tuple[UnitSpan, ...]]] = []
+    for page_start, page_end, text, spans in blocks:
+        if _nfc_bytes(text) <= budget:
+            capped.append((page_start, page_end, text, spans))
+            continue
+        cuts: list[tuple[int, int]] = []
+        start = 0
+        while _nfc_bytes(text[start:]) > budget:
+            # The longest prefix that fits, measured on the substring itself: the NFC form of a
+            # run is not the sum of its characters' (marks compose with and reorder around their
+            # neighbours), so every size here is of the text as it is cut. text[start:end] fits;
+            # text[start:over] does not.
+            end, over = start, len(text)
+            while over - end > 1:
+                mid = (end + over) // 2
+                end, over = (mid, over) if _nfc_bytes(text[start:mid]) <= budget else (end, mid)
+            if end == start:
+                # Not one character fits beside the labels (only labels given on the command line
+                # are unbounded): the rest stays whole.
+                break
+            low = start + (end - start) // 2
+            cut = _cut_index(text, low, end, line_ends=True)
+            # A mark stays with its letter: the cut backs off over marks within the window's
+            # second half; a run of marks that fills it is cut where the window put the cut. A
+            # shorter prefix never takes more bytes, so the cut fits.
+            back = cut
+            while back - 1 > low and unicodedata.combining(text[back]):
+                back -= 1
+            if not unicodedata.combining(text[back]):
+                cut = back
+            cuts.append((start, cut))
+            start = cut
+        cuts.append((start, len(text)))
+        for a, b in cuts:
+            piece = text[a:b]
+            lead = len(piece) - len(piece.lstrip())
+            body = piece.strip()
+            if not body:
+                continue
+            offset = a + lead
+            kept = tuple(
+                UnitSpan(max(s.start, offset) - offset, min(s.end, offset + len(body)) - offset, s.kind)
+                for s in spans
+                if min(s.end, offset + len(body)) > max(s.start, offset)
+            )
+            capped.append((page_start, page_end, body, kept))
+    return capped
+
+
+def _cut_atomic(text: str, carry_first: bool) -> list[tuple[str, tuple[UnitSpan, ...]]]:
+    """Pieces of an atomic item longer than SECTION_MAX_CHARS, each at most SECTION_MAX_CHARS,
+    cut between lines and never inside one: a JCL statement at card ends, a REXX statement at
+    line ends. With `carry_first` (a JCL statement) each piece after the first opens with a copy
+    of the statement's first card, which names the statement (`//STEPLIB DD`, `//STEP01
+    EXEC`), when that card is at most a quarter of the cap and fits beside the piece's first
+    line; the copy is the only text a piece repeats. Every piece stores one atomic span per line,
+    the carried card first; past _MAX_STORED_SPANS packing redetects instead (`_stored_spans`).
+    A line longer than the cap is cut by `_cut_line` into pieces of its own, which store no spans:
+    like an oversize prose slice, a piece of a line is no whole unit."""
+    lines = text.split("\n")
+    head = lines[0]
+    carry = carry_first and len(head) <= SECTION_MAX_CHARS // 4
+    pieces: list[tuple[str, tuple[UnitSpan, ...]]] = []
+    current: list[str] = []
+    size = 0
+
+    def flush() -> None:
+        nonlocal current, size
+        if current:
+            piece = "\n".join(current)
+            pieces.append((piece, _line_spans(piece)))
+        current, size = [], 0
+
+    for n, line in enumerate(lines):
+        if len(line) > SECTION_MAX_CHARS:
+            flush()
+            pieces.extend((piece, ()) for piece in _cut_line(line))
+            continue
+        if current and size + 1 + len(line) > SECTION_MAX_CHARS:
+            flush()
+        if not current and n and pieces and carry and len(head) + 1 + len(line) <= SECTION_MAX_CHARS:
+            current, size = [head], len(head)
+        size += len(line) + (1 if current else 0)
+        current.append(line)
+    flush()
+    return pieces
+
+
 def _build_blocks(
     paras: list[tuple[int, str]],
     code_section: bool = True,
@@ -875,6 +1111,8 @@ def _build_blocks(
     para_start: set[int] = set()
     # Items that are table rows: a row within SECTION_MAX_CHARS is never cut; a longer one is.
     row_items: set[int] = set()
+    # Items that are JCL statements: a piece after the first of a cut one carries its first card.
+    jcl_items: set[int] = set()
     dd_data_open = False
     for page_idx, para in paras:
         # A paragraph of bar rows is a table before any code rule; a bar row standing alone in its
@@ -886,11 +1124,13 @@ def _build_blocks(
             table_region = detect_code_region(para) is None and is_table_block(para, bar_rows=False)
         else:
             table_region = detect_table_region(para)
-        statements = None if bar_table else _code_statements(para)
+        region, statements = (None, None) if bar_table else _region_statements(para)
         if lone_bar and statements:
             statements = [para.strip()]
             row_items.add(len(items))
         if statements:
+            if region == "jcl":
+                jcl_items.update(range(len(items), len(items) + len(statements)))
             items.extend((page_idx, statement, True) for statement in statements)
             dd_data_open = _is_dd_data_para(para)
         elif not bar_table and code_section and (code_items := _code_entries(para)) is not None:
@@ -921,7 +1161,10 @@ def _build_blocks(
                 # even across page/paragraph boundaries.
                 items.extend((page_idx, line, True) for line in data_lines)
         else:
-            items.extend((page_idx, t, a) for (t, a) in _mixed_jcl_items(para))
+            for t, a in _mixed_jcl_items(para):
+                if a:
+                    jcl_items.add(len(items))
+                items.append((page_idx, t, a))
             dd_data_open = False
     current: list[tuple[int, str, bool]] = []
     # The item index of each entry of `current`; None for an overlap fragment or a carried header.
@@ -939,28 +1182,31 @@ def _build_blocks(
                 blocks.append((span[0], span[1], joined, _item_spans(current, offsets)))
                 current, current_ix, current_len = [], [], 0
             if atomic and index not in row_items:
-                # A single statement longer than the section cap is emitted
-                # whole: slicing it would be exactly the bug this module
-                # fixes, and the 4096-token embed window still covers roughly
-                # twice the cap. The overlap chain restarts after it rather
-                # than seeding from a sliced statement.
-                blocks.append((page_idx, page_idx, text, (UnitSpan(0, len(text), UNIT_ATOMIC),)))
+                # A statement longer than the section cap is cut between its lines, a line longer
+                # than the cap at a blank or a delimiter (_cut_atomic); the overlap chain restarts
+                # after it rather than seeding from a piece.
+                for piece, spans in _cut_atomic(text, index in jcl_items):
+                    blocks.append((page_idx, page_idx, piece, spans))
             else:
-                # Prose and a table row over the cap are cut by size, as prose always was: a whole
-                # row over the packing cap could never reach an answer. Each piece of a data row
-                # opens with its table's header when the two fit the overlap-seeded bound.
+                # Prose over the cap is cut at its last line end in each window, else as a line is,
+                # a remainder under the overlap joining the piece before it;
+                # a table row over the cap is cut as a line is (_cut_line): a whole row over the
+                # packing cap could never reach an answer. Each piece of a data row opens with its
+                # table's header when the two fit the overlap-seeded bound.
                 table = table_of.get(index)
                 header = header_of[table] if table is not None and table != index else None
-                for i in range(0, len(text), SECTION_MAX_CHARS):
-                    piece = text[i : i + SECTION_MAX_CHARS]
+                parts = _cut_line(text, line_ends=index not in row_items)
+                if index not in row_items and header is None and len(parts) > 1 and len(parts[-1]) < SPLIT_OVERLAP_CHARS:
+                    # A remainder shorter than the overlap joins the piece before it (at most
+                    # SECTION_MAX_CHARS + 399) rather than standing alone as a fragment.
+                    parts[-2:] = [parts[-2] + parts[-1]]
+                for piece in parts:
                     if header is not None and len(header) + 1 + len(piece) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS:
                         piece = f"{header}\n{piece}"
                     blocks.append((page_idx, page_idx, piece, ()))
             continue
         if current_len + len(text) > SECTION_MAX_CHARS and current:
             joined, offsets = _join_items(current, breaks(current_ix))
-            span = _block_span(current)
-            blocks.append((span[0], span[1], joined, _item_spans(current, offsets)))
             seed = _overlap_seed(current, joined, offsets)
             # A backoff seed is whole trailing items; a blind tail is a fragment of none, unless it
             # starts on (or in the separator before) a row of a table with a header: then it is
@@ -975,6 +1221,17 @@ def _build_blocks(
             # The overlap never opens a block with rows of a table this item is not part of.
             while seed and (lead := seed_ix[0]) is not None and lead in table_of and table_of[lead] != table_of.get(index):
                 seed, seed_ix = seed[1:], seed_ix[1:]
+            if seed and (seed == current or (len(seed) == 1 and seed[0][1] == joined)):
+                # The seed is the whole block (a block no longer than the overlap): stored alone it
+                # would be stored again, whole, as the next block's opening. It takes the item
+                # instead (at most 400 + 2 + 3,500 chars). A table whose rows the seed drops keeps
+                # its own block.
+                current.append((page_idx, text, atomic))
+                current_ix.append(index)
+                current_len += len(text) + 2
+                continue
+            span = _block_span(current)
+            blocks.append((span[0], span[1], joined, _item_spans(current, offsets)))
             if len(seed) == 1 and not seed[0][2]:
                 # Historical blind-tail seed: exact legacy accounting.
                 current = [seed[0], (page_idx, text, atomic)]
@@ -1221,6 +1478,11 @@ def make_chunks(
         code_section = _is_code_section(paras)
 
         blocks = _build_blocks(paras, code_section)
+        # The recipe is the embedder's own; imported here because embed_text imports Chunk.
+        from rosetta.ingest.embed_text import build_embed_text
+
+        prefix = build_embed_text(parsed.product, parsed.version, doc_id, parsed.title, section.heading_path, "-")
+        blocks = _cap_input_bytes(blocks, _nfc_bytes(prefix) - 1)
         leaf_message_ids, leaf_members = _leaf_identifiers(
             section.leaf if section.leaf is not None
             else parsed.title if parsed.title_from_name
@@ -1250,7 +1512,7 @@ def make_chunks(
                     heading_path=section.heading_path,
                     page_start=page_start,
                     page_label=label,
-                    chunk_type=classify(text),
+                    chunk_type=classify(text, code=detect_code_region(text) in ("jcl", "rexx")),
                     text=text,
                     message_ids=sorted({*find_message_ids(text), *leaf_message_ids}),
                     members=sorted({*find_members(text), *leaf_members}),

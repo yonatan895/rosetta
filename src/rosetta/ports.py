@@ -158,7 +158,7 @@ class QdrantPoints(QdrantReader, Protocol):
         self,
         collection_name: str,
         *,
-        optimizer_config: models.OptimizersConfigDiff,
+        optimizers_config: models.OptimizersConfigDiff,
     ) -> bool: ...
 
     def delete(

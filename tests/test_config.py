@@ -351,6 +351,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "rrf_sparse_boost_syntax": 1.0,
     "rrf_sparse_boost_table": 1.0,
     "retrieve_max_chunks_per_page": 1,
+    "retrieve_prefetch_limit": 40,
     "retrieve_max_chunks_per_doc": 5,
     "answer_hit_limit": 16,
     "llm_reasoning_effort_simple": "medium",
@@ -504,6 +505,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "ingest_copy_server_side": False,
     "ingest_carry_batch": 1,
     "ingest_swap_index_wait_s": 0,
+    "ingest_defer_optimizers": True,
     "dense_quantization": "scalar_int8",
     "ingest_dense_reuse": "fresh",
     "bm25_model": "Qdrant/bm25",
@@ -638,6 +640,10 @@ def test_every_setting_default_is_pinned(tmp_path, monkeypatch):
     for name, want in PINNED_SETTING_DEFAULTS.items():
         got = fields[name].get_default()
         assert got == want, f"{name} default changed: {got!r} != pinned {want!r}"
+    # A search without settings uses the retrieval module's constants: each is its Setting's default.
+    from rosetta.retrieve import query
+
+    assert (fields["rrf_k"].default, fields["retrieve_prefetch_limit"].default) == (query.RRF_K, query.PREFETCH_LIMIT)
     # Without a cgroup quota the default stays CPU-1.
     monkeypatch.setattr(config, "_CGROUP_ROOT", tmp_path)
     monkeypatch.setattr(config, "_PROC_CGROUP", tmp_path / "absent")

@@ -1,12 +1,21 @@
 """Chunk contract tests: outline sections, chunk_id stability, classification."""
 
 import re
+import unicodedata
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from rosetta.ingest.chrome import strip_chrome
-from rosetta.ingest.chunk import make_chunks, outline_sections
+from rosetta.ingest.chunk import (
+    SECTION_MAX_CHARS,
+    SPLIT_OVERLAP_CHARS,
+    make_chunks,
+    outline_sections,
+)
+from rosetta.ingest.embed_text import build_embed_text
 from rosetta.ingest.ibm_pdf import parse_pdf
 
 
@@ -71,10 +80,32 @@ def test_long_section_split_with_overlap():
     long_text = "\n\n".join(f"Paragraph {i} " + "x" * 120 for i in range(120))
     chunks = make_chunks(parsed, [long_text], ["1-1"])
     assert len(chunks) > 1
-    # 400-char overlap: the head of chunk N-1's tail appears in chunk N.
+    # The overlap: chunk N opens with the last (at most 400) chars of chunk N-1, from a word start.
     body0, body1 = chunks[0].text, chunks[1].text
-    assert body1[:50] == body0[-450:-400] or body1[:400] in body0
+    seed = next(body0[k:] for k in range(len(body0) - 400, len(body0)) if body1.startswith(body0[k:] + "\n\n"))
+    assert len(seed) > 200 and body0[-len(seed) - 1].isspace() and not seed[0].isspace()
     assert [c.ordinal for c in chunks] == list(range(len(chunks)))
+
+
+_NEXT = "Second paragraph keeps the restart window for the archive pool. " * 16
+
+
+@pytest.mark.parametrize(
+    ("first", "seed_start"),
+    [
+        # 3,009 chars of 7-char words: the 400-char tail starts at 2,609, inside a word; the next
+        # word starts at 2,611.
+        pytest.param(("abcdef " * 430).strip(), 2611, id="next-word-start"),
+        # A 600-char run with no blank ends the block: the tail holds no word start and stays.
+        pytest.param("w " * 1000 + "X" * 600, 2200, id="no-word-start-in-the-tail"),
+    ],
+)
+def test_an_overlap_opens_at_the_next_word_start_of_the_tail(first, seed_start):
+    """The 400-character overlap that opens the next chunk starts at the first word start at or
+    after the tail's start: at most one partial word, and the blanks after it, leave it."""
+    block, nxt = _chunked_pages(first + "\n\n" + _NEXT.strip())
+    assert block.text == first
+    assert nxt.text == first[seed_start:] + "\n\n" + _NEXT.strip()
 
 
 # Code-atomic chunking: JCL, REXX and console blocks split only at statement boundaries.
@@ -250,8 +281,8 @@ def test_oversize_atomic_regions_split_between_whole_units():
     for statement in statements:
         assert statement in joined
     giant = "//LONG EXEC PGM=X,PARM='" + "Y" * (SECTION_MAX_CHARS + 500) + "'"
-    [whole] = _chunked_pages(giant)
-    assert whole.text == giant, "an oversize single statement is never sliced"
+    # No blank or delimiter in the second half of the window: cut at the cap.
+    assert [c.text for c in _chunked_pages(giant)] == [giant[:SECTION_MAX_CHARS], giant[SECTION_MAX_CHARS:]]
 
     from rosetta.ingest.chunk import _split_blocks
 
@@ -285,6 +316,562 @@ def test_oversize_atomic_regions_split_between_whole_units():
     assert detect_table_region(jcl) is False
     assert detect_table_region("Plain narrative prose about system parameters.") is False
     assert detect_table_region("") is False
+
+
+_PROSE_LINES = [f"Line {i:02d} keeps the archive pool count for the restart window ".ljust(100, "x") for i in range(60)]
+
+
+@pytest.mark.parametrize(
+    ("para", "cut"),
+    [
+        pytest.param("\n".join(_PROSE_LINES), 34 * 101, id="last-line-end"),
+        pytest.param("a" * 1000 + "\n" + "b" * 2000 + " " + "c" * 3000, 3002, id="no-line-end-in-the-second-half"),
+    ],
+)
+def test_an_oversize_paragraph_is_cut_at_its_last_line_end_else_as_a_long_line(para, cut):
+    """A paragraph longer than SECTION_MAX_CHARS (a page that extracts without a blank line, a
+    member read as prose) is cut after its last line end in the second half of each window, so
+    no line is cut in two; with none there it is cut as a long line is. Lines of 100 characters:
+    the 34th ends at character 3,433, the last line end before the cap."""
+    assert len(para) > SECTION_MAX_CHARS
+    assert [c.text for c in _chunked_pages(para)] == [para[:cut], para[cut:]]
+
+
+def test_a_slice_remainder_under_the_overlap_joins_the_slice_before_it():
+    """The last piece of an oversize paragraph, when shorter than the overlap (400), joins the
+    piece before it (at most SECTION_MAX_CHARS + 399 characters) instead of standing alone as a
+    fragment: 70 lines of 100 characters leave 200 after cuts at lines 34 and 68."""
+    para = "\n".join(_PROSE_LINES[i % len(_PROSE_LINES)] for i in range(70))
+    assert [c.text for c in _chunked_pages(para)] == [para[: 34 * 101], para[34 * 101 :]]
+
+
+_NOTE = "A short note on the restart window."
+_TABLE = "Parameter   Default   Meaning\nLIMIT       10        queue limit\nPOOL        20        pool size"
+
+
+@pytest.mark.parametrize(
+    ("small", "expected"),
+    [
+        pytest.param(_NOTE, [(_NOTE + "\n\n" + "{body}", "narrative")], id="repeated-block-takes-the-item"),
+        pytest.param(_TABLE, [(_TABLE, "table"), ("{body}", "narrative")], id="table-keeps-its-chunk"),
+    ],
+)
+def test_a_block_the_overlap_would_repeat_whole_takes_the_next_item(small, expected):
+    """A block of at most SPLIT_OVERLAP_CHARS before an item that does not fit beside it would be
+    stored alone and then again, whole, as the next block's overlap: it takes the item instead
+    (at most 400 + 2 + 3,500 characters), so its text is stored once. A small table is not
+    repeated (the overlap never carries a table's rows into prose), so it keeps its own chunk
+    and type."""
+    body = " ".join(f"word{i:04d}" for i in range(386))
+    assert len(small) + 2 + len(body) > SECTION_MAX_CHARS >= len(body)
+    chunks = _chunked_pages(small + "\n\n" + body)
+    assert [(c.text, c.chunk_type) for c in chunks] == [(t.format(body=body), k) for t, k in expected]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "//STEP01   EXEC PGM=INVPGM03\n//INFILE   DD DSN=TEST.A,DISP=SHR\n"
+            "//OUTFILE  DD DSN=TEST.B,DISP=(NEW,CATLG),\n//            SPACE=(CYL,(5,1)),UNIT=SYSDA\n"
+            "//SYSPRINT DD SYSOUT=*",
+            "narrative", id="jcl-with-column-gaps",
+        ),
+        pytest.param(
+            "/* REXX */\nparse arg  dsn   vol\nsay  'dataset'   dsn\nsay  'volume'    vol\nexit  0",
+            "narrative", id="rexx-with-column-gaps",
+        ),
+        pytest.param("| Card | Meaning |\n| //S1 EXEC | step one |\n| //S2 EXEC | step two |", "table", id="bar-rows-of-jcl"),
+        pytest.param("Parameter   Default   Meaning\n   PARM1   10   queue limit\n   PARM2   20   pool limit", "table", id="indented-column-table"),
+    ],
+)
+def test_a_code_listing_is_never_typed_table_by_its_column_gaps(text, expected):
+    """A JCL or REXX listing's column gaps are continuation indents and aligned operands, not
+    columns: as splitting already rules (code wins over columns), it is never typed `table` by
+    the column rule. A block of bar rows is a table before any code rule, and an indented table
+    (read as console for splitting) keeps the column rule."""
+    [chunk] = _chunked_pages(text)
+    assert chunk.chunk_type == expected
+
+
+_POINTS = "".join(chr(c) for c in range(0x05B0, 0x05BC))
+# Presentation forms: NFC maps each to a letter and its mark, so the input grows from 3 to 4 bytes.
+_PRESENTATION = "".join(chr(c) for c in (0xFB2A, 0xFB2B, 0xFB31, 0xFB3B, 0xFB44, 0xFB4A))
+
+
+def _pointed_words(rnd, n: int) -> str:
+    return " ".join(
+        "".join(rnd.choice(_HEBREW) + rnd.choice(_POINTS) for _ in range(rnd.randint(2, 5))) for _ in range(n)
+    )
+
+
+def _dense_bytes(parsed, chunk) -> int:
+    text = build_embed_text(parsed.product, parsed.version, chunk.doc_id, parsed.title, chunk.heading_path, chunk.text)
+    return len(unicodedata.normalize("NFC", text).encode("utf-8"))
+
+
+def test_a_dense_input_never_passes_8191_nfc_bytes_and_its_body_is_cut_at_a_line_end():
+    """Pointed Hebrew is up to two UTF-8 bytes a character (other scripts more once NFC
+    normalized, as the embedder's tokenizer reads them), so a body inside the character bound
+    can still put the dense input over 8,191 bytes, past what a byte-level tokenizer is proved to
+    fit in 8,192 tokens. Such a body is cut so that each chunk's whole NFC-normalized dense input
+    is at most 8,191 bytes: at its last line end in the second half of the byte window, never
+    between a letter and its marks; the chunks give the text back."""
+    import random
+
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+
+    rnd = random.Random(7)
+    headings = [_pointed_words(rnd, 30)[:160] for _ in range(3)]
+    title = _pointed_words(rnd, 40)[:199]
+
+    paras = ["\n".join(_pointed_words(rnd, 12)[:60] for _ in range(n)) for n in (49, 57)]
+    page = "\n\n".join(paras)
+    parsed = ParsedDoc(
+        path=Path("SA22-0000-00.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title=title,
+        product="z/OS", version="9.9", vendor="IBM", page_count=1,
+        toc=[[1, headings[0], 1], [2, headings[1], 1], [3, headings[2], 1]],
+    )
+    chunks = make_chunks(parsed, [page], [None])
+    seeded = build_embed_text(
+        parsed.product, parsed.version, chunks[0].doc_id, title, chunks[0].heading_path,
+        chunks[0].text[-SPLIT_OVERLAP_CHARS:] + "\n\n" + paras[1],
+    )
+    assert len(unicodedata.normalize("NFC", seeded).encode("utf-8")) > 8191, "the case must bite"
+    assert len(chunks) > 2
+    assert max(_dense_bytes(parsed, c) for c in chunks) <= 8191
+    assert _aligned(page, [c.text for c in chunks]) == []
+    source_lines = set(page.split("\n"))
+    assert all(c.text.split("\n")[-1] in source_lines for c in chunks)
+    assert all(not unicodedata.combining(c.text[0]) for c in chunks)
+
+
+def test_the_byte_cap_keeps_marks_with_their_letters_unless_a_run_of_marks_fills_the_window():
+    """With no line end, blank or delimiter in the window, the byte cap backs its cut off over
+    marks to the letter they follow; a run of marks that fills the window's second half is cut
+    where the window ends rather than one mark a chunk."""
+    import random
+
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+
+    rnd = random.Random(7)
+    parsed = ParsedDoc(
+        path=Path("SA22-0000-00.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title=_pointed_words(rnd, 40)[:199],
+        product="z/OS", version="9.9", vendor="IBM", page_count=1,
+        toc=[[k + 1, _pointed_words(rnd, 30)[:160], 1] for k in range(3)],
+    )
+    letters = "".join(rnd.choice(_HEBREW) + "".join(rnd.sample(_POINTS, rnd.randint(0, 2))) for _ in range(1900))
+    chunks = make_chunks(parsed, [letters], [None])
+    assert len(chunks) > 1 and not any(unicodedata.combining(c.text[0]) for c in chunks)
+    marks = make_chunks(parsed, [chr(0x301) * 3900], [None])
+    assert max(_dense_bytes(parsed, c) for c in marks) <= 8191 and len(marks) == 3
+
+
+def test_labels_too_long_for_any_body_leave_the_body_whole():
+    """Product, version and doc id given on the ingest command line have no bound in code: when
+    they alone pass the byte bound, no cut can help, so the body stays whole (and goes to the
+    endpoint whole, unless `embed_max_input_chars` is set) instead of being cut forever."""
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+
+    parsed = ParsedDoc(
+        path=Path("SA22-0000-00.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title="Labels",
+        product="p" * 9000, version="9.9", vendor="IBM", toc=[[1, "Labels", 1]], page_count=1,
+    )
+    assert [c.text for c in make_chunks(parsed, ["one short paragraph"], [None])] == ["one short paragraph"]
+
+
+_CARD = "//S1 EXEC PGM=X,PARM='"
+
+
+@pytest.mark.parametrize(
+    ("line", "cut"),
+    [
+        pytest.param(_CARD + "A" * (3000 - len(_CARD)) + " " + "B" * 1000 + "'", 3001, id="last-blank"),
+        pytest.param(_CARD + "A" * (3000 - len(_CARD)) + "," + "B" * 1000 + "'", 3001, id="last-delimiter"),
+        pytest.param(_CARD + "A" * (2000 - len(_CARD)) + " " + "B" * 999 + "," + "C" * 1000 + "'", 2001, id="blank-before-delimiter"),
+        pytest.param(_CARD + "A" * (1000 - len(_CARD)) + " " + "B" * 3000 + "'", SECTION_MAX_CHARS, id="blank-in-first-half-only"),
+    ],
+)
+def test_a_line_over_the_size_limit_is_cut_at_its_last_blank_else_delimiter_else_the_limit(line, cut):
+    """A card longer than SECTION_MAX_CHARS is cut in the second half of each window: after its
+    last run of blanks there, else after its last delimiter there, else at the limit; the pieces
+    are the line, in order."""
+    assert len(line) > SECTION_MAX_CHARS
+    assert [c.text for c in _chunked_pages(line)] == [line[:cut], line[cut:]]
+
+
+def _dd_concatenation(cards: int, pad: str = "") -> list[str]:
+    """A generated procedure step whose STEPLIB is one DD concatenation of `cards` cards."""
+    return [
+        "//INVPROC  PROC MBR=X",
+        "//STEP01   EXEC PGM=INVPGM03,REGION=0M",
+        f"{pad}//STEPLIB  DD DISP=SHR,DSN=INVT.LOADLIB.L0000",
+        *(f"{pad}//         DD DISP=SHR,DSN=INVT.LOADLIB.L{i:04d}" for i in range(1, cards)),
+        f"{pad}//SYSPRINT DD SYSOUT=*",
+    ]
+
+
+def test_an_oversize_jcl_statement_is_cut_between_cards_and_each_piece_opens_with_its_first_card():
+    """A JCL statement longer than SECTION_MAX_CHARS is stored in pieces of at most
+    SECTION_MAX_CHARS, each cut at a card end; every piece after the first opens with the
+    statement's first card, and the pieces without that copy give the statement back."""
+    from rosetta.ingest.chunk import SECTION_MAX_CHARS
+
+    member = _dd_concatenation(400)
+    cards = member[2:402]
+    assert len("\n".join(cards)) > 4 * SECTION_MAX_CHARS
+    chunks = _chunked_pages("\n".join(member))
+    pieces = [c.text for c in chunks if any(card in c.text.split("\n") for card in cards[1:])]
+    assert len(pieces) > 4
+    assert all(len(piece) <= SECTION_MAX_CHARS for piece in pieces)
+    assert pieces[0].split("\n")[0] == cards[0]
+    assert all(piece.startswith(cards[0] + "\n") for piece in pieces[1:])
+    own = [piece.split("\n") for piece in pieces[:1]] + [piece.split("\n")[1:] for piece in pieces[1:]]
+    assert [card for lines in own for card in lines] == cards
+
+
+def test_a_piece_of_a_cut_statement_packs_whole_cards_under_a_smaller_cap():
+    """Each piece stores one atomic span per card over its stripped text, even when the PDF
+    left-pads the cards: a packing cap below the piece keeps whole cards, the first card first."""
+    from rosetta.agent.answer import _select_range
+
+    member = _dd_concatenation(400, pad="   ")
+    cards = [card.strip() for card in member[2:402]]
+    chunks = _chunked_pages("\n".join(member))
+    piece = next(c for c in chunks[1:] if cards[200] in c.text)
+    stripped = piece.text.strip()
+    assert [stripped[s.start : s.end].strip() for s in piece.units] == [ln.strip() for ln in stripped.split("\n")]
+    start, end, _ = _select_range(stripped, tuple(piece.units), 2000, None)
+    kept = [line.strip() for line in stripped[start:end].split("\n")]
+    assert start == 0 and kept[0] == cards[0] and 20 < len(kept) < len(piece.units)
+    assert set(kept) <= set(cards)
+
+
+# The body bound: an overlap seed (at most SPLIT_OVERLAP_CHARS), its separator and an item at the
+# cap. No emission path passes it (the property below), so the embed input is bounded by
+# construction (tests/test_embed_budget.py).
+_BODY_BOUND = SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + 2
+
+_WS_RE = re.compile(r"\s+")
+_HEBREW = "אבגדהוזחטיכלמנסעפצקרשת"
+
+
+class _Section:
+    """Generated section text, every word unique, so the stream can be aligned unambiguously."""
+
+    def __init__(self, rnd) -> None:
+        self.rnd = rnd
+        self.n = 0
+
+    def word(self) -> str:
+        self.n += 1
+        k = self.rnd.random()
+        if k < 0.1:
+            return "".join(self.rnd.choice(_HEBREW) for _ in range(3)) + str(self.n)
+        return "".join(self.rnd.choice("abcdefghij") for _ in range(self.rnd.randint(1, 6))) + str(self.n)
+
+    def words(self, k: int) -> str:
+        return " ".join(self.word() for _ in range(k))
+
+    def run(self, n: int, alphabet: str) -> str:
+        """A run of n characters with no blank: an identifier-like token (each position random)."""
+        return "".join(self.rnd.choice(alphabet) for _ in range(n))
+
+    def long_line(self) -> str:
+        n = self.rnd.randint(3_600, 20_000)
+        k = self.rnd.random()
+        if k < 0.3:
+            return self.run(n, "0123456789ABCDEF")  # no blank, no delimiter: cut hard
+        if k < 0.5:
+            return self.run(n, "ABCDEFGH,()=")  # delimiters only
+        return self.words(n // 6)[:n]
+
+    def maybe_long(self, line: str) -> str:
+        return self.long_line() if self.rnd.random() < 0.08 else line
+
+
+def _gen_prose(s):
+    return ["\n".join(s.maybe_long(s.words(s.rnd.randint(3, 14))) for _ in range(s.rnd.randint(1, 90)))]
+
+
+def _gen_one_enormous_line(s):
+    return [s.words(s.rnd.randint(1_000, 6_000))]
+
+
+def _gen_token_60k(s):
+    return [s.run(60_000, "0123456789ABCDEF")]
+
+
+def _gen_jcl(s):
+    cards = [f"//S{s.n}  EXEC PGM=P{s.word()}" + ("," + s.long_line() if s.rnd.random() < 0.05 else "")]
+    for _ in range(s.rnd.randint(1, 500)):
+        k = s.rnd.random()
+        if k < 0.7:
+            cards.append(f"//         DD DISP=SHR,DSN=A.B{s.word()}" + ("," + s.long_line() if s.rnd.random() < 0.02 else ""))
+        elif k < 0.85:
+            cards.append(f"//D{s.word()} DD DSN=X.Y,DISP=SHR")
+        else:
+            cards.append(f"//            PARM{s.word()}='V',")
+    return ["\n".join(cards)]
+
+
+def _gen_only_continuations(s):
+    return ["\n".join(f"//         DD DISP=SHR,DSN=C.{s.word()}" for _ in range(s.rnd.randint(100, 600)))]
+
+
+def _gen_sysin(s):
+    data = "\n".join(s.maybe_long("  " + s.run(s.rnd.randint(5, 70), "ABCD0123")) for _ in range(s.rnd.randint(1, 80)))
+    return [f"//S{s.word()} EXEC PGM=X\n//SYSIN DD *\n  R{s.word()}", data]
+
+
+def _gen_rexx(s):
+    lines = ["/* REXX */"]
+    for _ in range(s.rnd.randint(1, 200)):
+        k = s.rnd.random()
+        if k < 0.7:
+            lines.append(f"x{s.word()} = 1; say '{s.maybe_long(s.word())}'")
+        elif k < 0.85:
+            lines.append(f"call f {s.word()},")
+        else:
+            lines.append("/* " + s.maybe_long(s.word()) + (" */" if s.rnd.random() < 0.7 else ""))
+    return ["\n".join(lines)]
+
+
+def _gen_console(s):
+    return ["\n".join("  " + s.maybe_long(s.words(s.rnd.randint(1, 8))) for _ in range(s.rnd.randint(2, 150)))]
+
+
+def _gen_code_entries(s):
+    out = []
+    for code in s.rnd.sample(["0C4", "0C1", "806", "A78", "U4038"], s.rnd.randint(1, 5)):
+        body = "\n".join(s.maybe_long(s.words(10)) for _ in range(s.rnd.randint(0, 60)))
+        out.append(f"{code}\nExplanation: {s.maybe_long(s.words(12))}\n{body}")
+    return ["\n".join(out)]
+
+
+def _gen_column_table(s):
+    rows = ["Parameter   Default   Meaning"] if s.rnd.random() < 0.7 else []
+    rows += [f"{s.word()}   {s.word()}   " + s.maybe_long(s.word() + "  " + s.word()) for _ in range(s.rnd.randint(2, 150))]
+    return ["\n".join(rows)]
+
+
+def _gen_bar_table(s):
+    rows = ["| Name | Value |", "| --- | --- |"]
+    rows += [f"| {s.word()} | {s.maybe_long(s.word())} |" for _ in range(s.rnd.randint(1, 150))]
+    return ["\n".join(rows)]
+
+
+def _gen_tabs_and_form_feeds(s):
+    return ["\n".join("\t".join(s.words(1) for _ in range(8)) for _ in range(s.rnd.randint(1, 200))),
+            "\f".join(s.words(s.rnd.randint(50, 400)) for _ in range(s.rnd.randint(1, 15)))]
+
+
+def _gen_mixed_prose_jcl(s):
+    return [s.words(8) + "\n" + _gen_jcl(s)[0] + "\n" + s.words(5) + "."]
+
+
+def _gen_pointed_hebrew(s):
+    def word() -> str:
+        s.n += 1
+        return "".join(s.rnd.choice(_HEBREW) + s.rnd.choice(_POINTS) for _ in range(s.rnd.randint(2, 6))) + str(s.n)
+
+    return ["\n".join(" ".join(word() for _ in range(s.rnd.randint(3, 12))) for _ in range(s.rnd.randint(1, 120)))]
+
+
+def _gen_presentation_forms(s):
+    def word() -> str:
+        s.n += 1
+        return "".join(s.rnd.choice(_PRESENTATION) for _ in range(s.rnd.randint(2, 8))) + str(s.n)
+
+    return ["\n".join(" ".join(word() for _ in range(s.rnd.randint(3, 12))) for _ in range(s.rnd.randint(1, 120)))]
+
+
+# Pieces whose NFC form differs from them, in either direction: precomposed and decomposed
+# letters, marks that compose or reorder (e with acute and dot below grows), marks without a base
+# and in runs, Hangul jamo that compose (shrinks), letters NFC decomposes (grows).
+_NFC_PIECES = [
+    "\u00e9", "e\u0301", "\u00e9\u0323", "e\u0323\u0301", "\u0301", "\u0323\u0301\u0308\u0323",
+    "\u1100\u1161", "\u1112\u1175\u11ab", "\u0958", "\ufb2a", "\u05e9\u05c1\u05b8", "a",
+]
+
+
+def _gen_mixed_normalization(s):
+    main = s.rnd.choice(_NFC_PIECES)  # one piece dominates a paragraph, so its change adds up
+
+    def word(pieces: int) -> str:
+        s.n += 1
+        return "".join(main if s.rnd.random() < 0.85 else s.rnd.choice(_NFC_PIECES) for _ in range(pieces)) + str(s.n)
+
+    if s.rnd.random() < 0.3:
+        return [word(s.rnd.randint(500, 2500))]
+    return ["\n".join(" ".join(word(s.rnd.randint(3, 12)) for _ in range(s.rnd.randint(3, 14))) for _ in range(s.rnd.randint(20, 120)))]
+
+
+def _gen_keyword_prose(s):
+    """Prose led by REXX keywords, with clause semicolons and apostrophes (the REXX veto, a quote
+    left open), and a "/*" mentioned in a sentence."""
+    lead = ["Do not", "Call", "Return", "Say", "Exit", "Parse", "Select"]
+    lines = [
+        f"{s.rnd.choice(lead)} {s.words(s.rnd.randint(3, 9))}; the {s.word()} isn't {s.word()}. Then {s.words(3)}."
+        for _ in range(s.rnd.randint(2, 40))
+    ]
+    if s.rnd.random() < 0.3:
+        lines.append(f"Code /* in column 1 to end the {s.word()} data. It stops there.")
+    return ["\n".join(lines)]
+
+
+def _gen_short_block_then_paragraph_at_the_cap(s):
+    """A block shorter than the overlap before a paragraph that does not fit beside it, and a
+    paragraph whose last line-end cut leaves a remainder under the overlap."""
+    short = s.words(s.rnd.randint(2, 40))
+    near_cap = s.words(SECTION_MAX_CHARS // 4)[: SECTION_MAX_CHARS - s.rnd.randint(0, 60)]
+    remainder = "\n".join(s.words(9) for _ in range(s.rnd.randint(60, 75)))
+    return [short, near_cap, remainder]
+
+
+def _gen_no_blank_lines(s):
+    return ["\n".join(s.words(s.rnd.randint(4, 14)) for _ in range(s.rnd.randint(50, 400)))]
+
+
+_SHAPES = [
+    _gen_prose, _gen_one_enormous_line, _gen_token_60k, _gen_jcl, _gen_only_continuations, _gen_sysin,
+    _gen_rexx, _gen_console, _gen_code_entries, _gen_column_table, _gen_bar_table,
+    _gen_tabs_and_form_feeds, _gen_mixed_prose_jcl, _gen_no_blank_lines, _gen_pointed_hebrew,
+    _gen_presentation_forms, _gen_mixed_normalization, _gen_keyword_prose, _gen_short_block_then_paragraph_at_the_cap,
+]
+
+
+def _aligned(source: str, texts: list[str]) -> list[str] | None:
+    """Whitespace-insensitive reading of a section's chunks: each chunk is an optional carried
+    copy of one source line (a table's heading row, a JCL statement's first card), then an
+    overlap (a suffix of what the chunks before it already hold), then the next stretch of the
+    source. Returns the carried lines, or None when the chunks do not give the source back."""
+    S = _WS_RE.sub("", source)
+    lines = {_WS_RE.sub("", ln) for ln in source.split("\n") if ln.strip()}
+    p, carried = 0, []
+    for text in texts:
+        c = _WS_RE.sub("", text)
+        first = _WS_RE.sub("", text.lstrip().split("\n", 1)[0])
+        for j in range(len(c)):
+            if not S.startswith(c[j:], p):
+                continue
+            head = c[:j]
+            if S[:p].endswith(head):
+                break
+            if first in lines and head.startswith(first) and S[:p].endswith(head[len(first):]):
+                carried.append(first)
+                break
+        else:
+            return None
+        p += len(c) - j
+    return carried if p == len(S) else None
+
+
+@settings(max_examples=40, derandomize=True, database=None, deadline=None)
+@given(st.lists(st.sampled_from(_SHAPES), min_size=1, max_size=6), st.integers(0, 2**32 - 1))
+def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(shapes, seed):
+    """Adversarial sections (one enormous line, no blank lines, only continuation cards, a
+    60,000-character token, tabs, form feeds, mixed Hebrew and Latin, table rows, SYSIN data,
+    code entries, REXX, console, mixed prose and JCL, pointed Hebrew, presentation forms, text
+    whose NFC form is longer or shorter than it, prose led
+    by REXX keywords, a short block before a paragraph at the cap), half of
+    them under a title and three headings of pointed Hebrew near their bounds: every chunk body is
+    at most _BODY_BOUND, every dense embed input at most 8,191 bytes NFC normalized, and the
+    chunks give the section's text back. Whitespace rule: compared with every whitespace
+    character removed (paragraphs are stripped and rejoined, a cut keeps its blanks on either
+    side). Overlaps and carried copies are not new text; each carried copy is a heading row of a
+    table or a JCL card."""
+    import random
+
+    from rosetta.ingest.classify import is_bar_row, is_heading_row
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+
+    rnd = random.Random(seed)
+    s = _Section(rnd)
+    paras = [para for shape in shapes for para in shape(s)]
+    pages = ["\n\n".join(paras[i::2]) for i in range(2)] if len(paras) > 1 and rnd.random() < 0.5 else ["\n\n".join(paras)]
+    long_labels = rnd.random() < 0.5
+    title = _pointed_words(rnd, 40)[:199] if long_labels else "Bound"
+    toc = [[k + 1, _pointed_words(rnd, 30)[:160], 1] for k in range(3)] if long_labels else [[1, "Bound", 1]]
+    parsed = ParsedDoc(
+        path=Path("bound.pdf"), sha256="0" * 64, doc_id="SA22-0000-00", title=title,
+        product="z/OS", version="9.9", vendor="IBM", toc=toc, page_count=len(pages),
+    )
+    chunks = make_chunks(parsed, pages, [None] * len(pages))
+    assert max(len(c.text) for c in chunks) <= _BODY_BOUND
+    assert max(_dense_bytes(parsed, c) for c in chunks) <= 8191
+    carried = _aligned("\n".join(pages), [c.text for c in chunks])
+    assert carried is not None, "the chunks do not give the section's text back"
+    source_lines = {_WS_RE.sub("", ln): ln for page in pages for ln in page.split("\n")}
+    for line in carried:
+        original = source_lines[line]
+        assert is_bar_row(original) or is_heading_row(original) or original.lstrip().startswith("//")
+
+
+def test_a_rexx_string_literal_ends_at_its_line_end():
+    """A REXX string literal cannot span lines, so a quote left open (an apostrophe in a word)
+    ends at its line end instead of swallowing the rest of the paragraph into one statement."""
+    from rosetta.ingest.chunk import _split_rexx_statements
+
+    text = "/* REXX */\nsay 'the job ended\nx = 1\ny = x + 1"
+    assert _split_rexx_statements(text) == ["/* REXX */", "say 'the job ended", "x = 1", "y = x + 1"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "Do not restart the system before the dump is taken; the operator\n"
+            "Call the support center when the message repeats. Return the\n"
+            "form to the owner after the review.",
+            None, id="prose-led-by-keywords-with-a-clause-semicolon",
+        ),
+        pytest.param(
+            "Code /* in columns 1 and 2 to end the in-stream data. The reader\nstops there and the job goes on.",
+            None, id="prose-mentioning-a-comment-opener",
+        ),
+        pytest.param("do while more\n  call next\nend;", "rexx", id="code-without-a-sentence-break"),
+        pytest.param(
+            "Do the step below when the value is set; it stops otherwise. The code reads:\n"
+            "call setup(x);\nif (x == 1) {\n}",
+            "rexx", id="code-lines-inside-prose-keep-the-trigger",
+        ),
+        pytest.param("/* REXX */\nSay the word. Then exit the dialog now.", "rexx", id="header-never-vetoed"),
+        pytest.param(
+            "Call the desk. Then wait for the clerk now.\nReturn the form. Then exit the dialog.\ncount = count + 1",
+            "rexx", id="prose-with-an-assignment-line",
+        ),
+    ],
+)
+def test_a_paragraph_that_reads_as_prose_is_not_rexx_by_a_headerless_trigger(text, expected):
+    """Manual prose opens lines with "Do not", "Call", "Return", ends clauses with ";" and
+    mentions "/*": the two headerless REXX triggers no longer make it REXX when it reads as prose
+    (a sentence break, mostly letters, no assignment, no statement ";"), unless two or more of its
+    lines read as code; a /* REXX header always counts."""
+    from rosetta.ingest.chunk import detect_code_region
+
+    assert detect_code_region(text) == expected
+
+
+def test_the_prose_veto_removes_comments_in_one_pass_however_many_openers_are_unclosed():
+    """Closed comments are removed by one scan of the paragraph: 1,000 unclosed `/*` openers take
+    as many substring searches as 10 (a lazy comment regex rescans to the end for each)."""
+    from rosetta.ingest.chunk import detect_code_region
+
+    class Counted(str):
+        finds = 0
+
+        def find(self, *args):
+            Counted.finds += 1
+            return super().find(*args)
+
+    searches = []
+    for openers in (10, 1000):
+        Counted.finds = 0
+        text = Counted("\n".join("Do not restart the system before the dump /* the operator waits" for _ in range(openers)))
+        assert detect_code_region(text) == "rexx"
+        searches.append(Counted.finds)
+    assert 0 < searches[0] == searches[1]
 
 
 def test_rexx_fixture_statements_never_split(rexx_pdf):
@@ -869,14 +1456,20 @@ def test_a_row_over_the_size_limit_is_split_by_size_and_every_piece_reaches_the_
         taken.append(text[selected[0] : selected[1]])
     for head, rows in ((bar_head, bar), (None, step), (col_head, col)):
         for row in rows:
-            pieces = [row] if len(row) <= SECTION_MAX_CHARS else [
-                row[i : i + SECTION_MAX_CHARS] for i in range(0, len(row), SECTION_MAX_CHARS)
-            ]
-            for piece in pieces:
-                holder = [t for t in taken if piece.strip() in t]  # packing reads stripped text
-                assert holder, f"a piece of {row[:8]!r} is not packable"
-                if head is not None and len(row) > SECTION_MAX_CHARS:
-                    assert any(t.startswith(head + "\n") for t in holder), f"{row[:8]!r} piece lacks its header"
+            key = re.search(r"[bsc]\d+ keeps", row).group()
+            holders = [n for n, c in enumerate(chunks) if key in c.text]
+            if len(row) <= SECTION_MAX_CHARS:
+                assert any(row.strip() in taken[n] for n in holders)  # packing reads stripped text
+                continue
+            pieces = []
+            for n in holders:
+                text = chunks[n].text
+                if head is not None:
+                    assert text.startswith(head + "\n"), f"{row[:8]!r} piece lacks its header"
+                    text = text[len(head) + 1 :]
+                assert taken[n] == chunks[n].text.strip(), f"a piece of {row[:8]!r} is not packed whole"
+                pieces.append(text)
+            assert "".join(pieces) == row and all(len(piece) <= SECTION_MAX_CHARS for piece in pieces)
 
 
 def test_a_piece_of_a_long_row_carries_the_header_only_where_the_two_fit():
@@ -886,12 +1479,17 @@ def test_a_piece_of_a_long_row_carries_the_header_only_where_the_two_fit():
     row = "| R1 | " + "keeps the archive pool count and the restart window " * 170 + "|"
     assert len(head) > SPLIT_OVERLAP_CHARS and len(row) > 2 * SECTION_MAX_CHARS
     chunks = _chunked_pages(f"{head}\n| R0 | short |\n{row}")
-    pieces = [row[i : i + SECTION_MAX_CHARS] for i in range(0, len(row), SECTION_MAX_CHARS)]
-    for piece in pieces:
-        holder = next(c for c in chunks if piece.strip() in c.text)
+    pieces, carries = [], []
+    for holder in chunks:
         carried = holder.text.startswith(head + "\n")
+        piece = holder.text[len(head) + 1 :] if carried else holder.text
+        if piece not in row:
+            continue
         assert carried is (len(head) + 1 + len(piece) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS)
         assert len(holder.text) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS
+        pieces.append(piece)
+        carries.append(carried)
+    assert "".join(pieces) == row and set(carries) == {True, False}
 
 
 def test_an_overlap_never_opens_a_chunk_with_rows_of_a_table_that_has_ended():

@@ -5,6 +5,7 @@ vLLM embeddings, LLM_MODEL_REASONING before /v1/answer. EMBED_MODE=hash is CI/de
 """
 
 import contextlib
+import math
 import os
 import re
 from collections.abc import Mapping
@@ -79,13 +80,15 @@ PlanEffort = Literal["lowest", "low", "medium", "high", "xhigh"]
 # decision record.
 TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = MappingProxyType(
     {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
-     "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos"}
+     "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
+     "job_status": "zos", "jes_spool_read": "zos"}
 )
 TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
 # be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
 TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
-    "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list")
+    "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list",
+    "job_status", "jes_spool_read")
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
 # strictly below the route timeout (chart route.timeoutSeconds; test-pinned).
 TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
@@ -334,10 +337,15 @@ class Settings(BaseSettings):
     rrf_sparse_boost_syntax: float = Field(default=1.0, gt=0.0, le=10.0)
     rrf_sparse_boost_table: float = Field(default=1.0, gt=0.0, le=10.0)
     retrieve_max_chunks_per_page: int = Field(default=1, ge=1, le=10)
+    # Points each dense and BM25 request reads per retrieval path while the reranker does not run
+    # (with it, rerank_candidates); equals retrieve/query.py PREFETCH_LIMIT. At least 24, the
+    # non-rerank fuse's own floor, so two legs always offer the fuse that many.
+    retrieve_prefetch_limit: int = Field(default=40, ge=24, le=100)
     # Chunks kept per manual in every retrieval.
     retrieve_max_chunks_per_doc: int = Field(default=5, ge=1, le=10)
     # Hits per answer retrieval (/v1/search keeps its limit). The ceiling is what one retrieval
-    # can return: 80 without rerank (40 dense, 40 sparse), rerank_candidates (<= 100) with it.
+    # can return: 80 without rerank (40 dense, 40 sparse at the default retrieve_prefetch_limit),
+    # rerank_candidates (<= 100) with it.
     answer_hit_limit: int = Field(default=16, ge=1, le=100)
     # One lowest-effort call picks the answer's hits from a wider retrieval (docs/agent.md).
     answer_select_enabled: bool = True
@@ -698,6 +706,10 @@ class Settings(BaseSettings):
     # shard from its own stream of the live shard (docs/ingest.md#server-side-copy); false, or
     # a layout that copy was not proven on, copies through the points API.
     ingest_copy_server_side: bool = False
+    # A staging generation's optimizers are off while a run writes points into it, and restored
+    # before its gates, where the run waits until every peer has built its indexes
+    # (docs/ingest.md#deferred-optimizers); false writes with the optimizers running, as before.
+    ingest_defer_optimizers: bool = True
     # Dense quantization of a newly created data generation; a live generation is never
     # changed in place, and a steady run whose live form differs builds a carried one.
     dense_quantization: DenseQuantization = "scalar_int8"
@@ -721,10 +733,15 @@ class Settings(BaseSettings):
         return self
 
     def research_search_overrun_s(self) -> float:
-        """Worst-case timeout overrun of one in-flight search: embed + Qdrant (+ rerank)."""
+        """Timeouts of one in-flight search the research start-up rule counts: embed + Qdrant, and
+        with rerank on rerank_timeout_s for each of the search's sequential rerank requests
+        (ceil(rerank_candidates / rerank_batch_size)) but one, at least one. The one request not
+        counted is the rule's shortfall as it stood at the defaults (2 requests, 1 timeout counted);
+        every request the rerank keys add is counted."""
         overrun = float(self.embed_timeout_s) + float(self.qdrant_timeout_s)
         if self.rerank_enabled:
-            overrun += float(self.rerank_timeout_s)
+            requests = math.ceil(self.rerank_candidates / self.rerank_batch_size)
+            overrun += float(self.rerank_timeout_s) * max(1, requests - 1)
         return overrun
 
     @model_validator(mode="after")
@@ -785,7 +802,7 @@ class Settings(BaseSettings):
         # Each guard is its source's, so it holds for every tool of that source (ADR-0017 D3, D4).
         sources = {TOOL_RESEARCH_TOOL_SOURCES[name] for name in names}
         if "zos" in sources and not self.zowe_mcp_enabled:
-            raise ValueError("the dataset_read and member_list tools require ZOWE_MCP_ENABLED")
+            raise ValueError("the dataset_read, member_list, job_status and jes_spool_read tools require ZOWE_MCP_ENABLED")
         if "splunk" in sources and not (
             (self.tool_research_splunk_url or "").startswith(("http://", "https://"))
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_splunk_secret or "").strip())

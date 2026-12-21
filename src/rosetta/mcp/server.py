@@ -86,10 +86,15 @@ def _extract_tool_args(name: str, args: dict) -> dict[str, Any]:
         }
     if name == "jes_spool_read":
         job_id = _str_arg(args, "job_id", required=True)
-        spool_id = _str_arg(args, "spool_id", required=True)
-        if job_id is None or spool_id is None:
+        spool_id = _str_arg(args, "spool_id")
+        ddname = _str_arg(args, "ddname")
+        if job_id is None or spool_id is None or ddname is None:
             raise ValueError("job_id and spool_id (required) must be strings")
-        return {"job_id": job_id, "spool_id": spool_id}
+        if not ddname and not spool_id:   # a read by spool id, as before the DD name
+            raise ValueError("job_id and spool_id (required) must be strings")
+        if ddname and spool_id:
+            raise ValueError("jes_spool_read takes exactly one of spool_id and ddname")
+        return {"job_id": job_id, "spool_id": spool_id or None, "ddname": ddname or None}
     if name == "member_list":
         library = _str_arg(args, "library", required=True)
         prefix = _str_arg(args, "prefix")
@@ -243,7 +248,8 @@ def _read_in_session(
             )
         if name == "jes_spool_read":
             return bridge.jes_spool_read(
-                backend, parsed_args["job_id"], parsed_args["spool_id"], config=config
+                backend, parsed_args["job_id"], parsed_args["spool_id"],
+                ddname=parsed_args["ddname"], config=config,
             )
         if name == "member_list":
             return bridge.member_list(
@@ -291,14 +297,18 @@ TOOL_SCHEMAS: dict[str, dict] = {
     },
     "jes_spool_read": {
         "description": "Read one DD-scoped spool file (JESMSGLG or JESYSMSG only) of an "
-        "allowlisted job (JOBID.n), verified via LIST before RETR.",
+        "allowlisted job (JOBID.n, or the job and the DD name), verified via LIST before RETR.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "job_id": {"type": "string"},
                 "spool_id": {"type": "string", "description": "Numeric spool file id"},
+                "ddname": {
+                    "type": "string",
+                    "description": "JESMSGLG or JESYSMSG, instead of spool_id",
+                },
             },
-            "required": ["job_id", "spool_id"],
+            "required": ["job_id"],
         },
     },
     "member_list": {
