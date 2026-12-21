@@ -104,6 +104,13 @@ def test_replay_comparative_split_interleaves_legs():
     )
     config = SweepConfig(label="t")
     assert [h.chunk_id for h in replay_record(rec, config, _settings())] == ["a", "b", "c"]
+    # RETRIEVE_SPLIT_MERGE reaches the replayed merge: after two documents a side, evidence.
+    deep = legs_to_record("A versus B", "nl", [
+        {"effective_text": side, "sparse": [], "dense": [
+            _cp(side + str(n), side + doc, page_start=n) for n, doc in enumerate("1123")]} for side in "ab"], {}, {"split_mode": "comparative", "depth": 200})
+    order = [[h.chunk_id for h in replay_record(deep, config, _settings(retrieve_split_merge=merge))]
+             for merge in ("by_document", "by_evidence")]
+    assert order == [["a0", "b0", "a2", "b2", "a3", "b3", "a1", "b1"], ["a0", "b0", "a2", "b2", "a1", "b1", "a3", "b3"]]
     # Reranked, the scores order each side and the turns stay. Both searches found b; the second
     # ranks it higher, so it is the second side's, behind c.
     rec["ce"], rec["_meta"]["ce_scored"] = {"a": 0.1, "b": 0.5, "c": 0.9}, True

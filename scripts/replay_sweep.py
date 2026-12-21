@@ -136,6 +136,7 @@ def replay_record(
         rerank_depths,
         rerank_pool,
         rrf_fuse,
+        split_head_docs,
     )
     from rosetta.retrieve.rerank import format_rerank_text
 
@@ -173,7 +174,9 @@ def replay_record(
     if len(fused_lists) == 1:
         fused = fused_lists[0]
     else:
-        fused = interleave_split_hits(fused_lists, settings.rrf_k, fuse_limit)
+        fused = interleave_split_hits(
+            fused_lists, settings.rrf_k, fuse_limit, split_head_docs(settings)
+        )
 
     if rerank_active:
         ce = record.get("ce") or {}
@@ -189,6 +192,7 @@ def replay_record(
             scored,
             config.alpha,
             settings.rrf_k,
+            split_head_docs(settings),
         )
 
     return diversify_hits(

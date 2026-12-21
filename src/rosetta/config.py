@@ -74,6 +74,7 @@ REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 # TOOL_RESEARCH_PLAN_EFFORT: "lowest" is the lowest effort LLM_REASONING_EFFORTS lists, resolved
 # at start-up (Settings.tool_research_plan_effort_resolved); any other word is that effort.
 PlanEffort = Literal["lowest", "low", "medium", "high", "xhigh"]
+SplitMerge = Literal["by_document", "by_evidence"]
 # The closed table of tools the tool-research stage can offer and the source each belongs to
 # (ADR-0017 D3); the stage's own table (answer_tools.SOURCE_TOOLS) is this one. Start-up guards
 # are per source, so a tool of a source that has them is covered by them. A new name is a new
@@ -337,6 +338,10 @@ class Settings(BaseSettings):
     rrf_sparse_boost_syntax: float = Field(default=1.0, gt=0.0, le=10.0)
     rrf_sparse_boost_table: float = Field(default=1.0, gt=0.0, le=10.0)
     retrieve_max_chunks_per_page: int = Field(default=1, ge=1, le=10)
+    # How a comparative question's two sides are merged (retrieve/query.py interleave_split_hits,
+    # docs/retrieval.md section 3b): by_document, the sides take turns by document throughout;
+    # by_evidence, only for the first few documents of each side, then by best evidence.
+    retrieve_split_merge: SplitMerge = Field(default="by_document")
     # Points each dense and BM25 request reads per retrieval path while the reranker does not run
     # (with it, rerank_candidates); equals retrieve/query.py PREFETCH_LIMIT. At least 24, the
     # non-rerank fuse's own floor, so two legs always offer the fuse that many.

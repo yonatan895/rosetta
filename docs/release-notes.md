@@ -2223,3 +2223,22 @@ To back a key out, remove its line and re-run `airgap:deploy`. A release before 
 before going back.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 A site can choose how the two sides of a comparison are merged
+
+The key is at today's behaviour by default: a deployment that does not set it returns the same hits,
+except for the two corrections below.
+- `RETRIEVE_SPLIT_MERGE` (measured, `by_document` or `by_evidence`, default `by_document`): with
+  `by_evidence` the two sides of a comparison take turns for two manuals each and the rest ranks by
+  evidence ([retrieval](retrieval.md#multi-path)). To try it, set it and ask for the difference
+  between two products; pool replay follows the key too.
+
+Two corrections apply with no key:
+- `X vs. Y` is split into its two sides like `X vs Y`.
+- A reason code (`REASON CODE X'008'`) in a question is no longer read as a completion code, so
+  it no longer filters the search.
+
+To back the key out, remove its line and re-run `airgap:deploy`. A release before this one does not
+know the key: take it out before going back.
+
+Nothing is removed from the extension surface.

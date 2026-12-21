@@ -889,6 +889,13 @@ TUNABLES: tuple[Tunable, ...] = (
             "that fills a short pool (docs/retrieval.md section 8).",
             minimum=1, maximum=10,
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RETRIEVE_SPLIT_MERGE", "enum", "by_document", _AGENT, "measured",
+            "How a comparative question's two sides become one list. by_document: they take turns, a new "
+            "document each, until neither has one. by_evidence: they take turns for two documents each, then "
+            "every chunk ranks by its best place on either side (docs/retrieval.md section 3b). No existing key "
+            "does this: the per-document cap only trims the merged list.",
+            choices=("by_document", "by_evidence"),
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_CANDIDATES", "int", 50, _AGENT, "measured",
             "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; one "
             "search sends ceil(this / RERANK_BATCH_SIZE) requests, one after another. Below the hits asked for, "

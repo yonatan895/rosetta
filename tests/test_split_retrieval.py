@@ -267,6 +267,36 @@ def test_comparative_search_shows_each_sides_second_manual():
 
 
 
+class DeepSidesQdrant(SplitAwareFakeQdrant):
+    """Each side leads with two chunks of its first manual, then one chunk each of three more."""
+
+    def _docs_for(self, key: float) -> list[models.ScoredPoint]:
+        side = "a" if key == 1.0 else "b"
+        out = []
+        for page, manual in enumerate((1, 1, 2, 3, 4)):
+            p = _doc_point(f"{side}{page}", f"{side.upper()}{manual}")
+            out.append(p.model_copy(update={"payload": {**(p.payload or {}), "page_start": page}}))
+        return out
+
+
+@pytest.mark.parametrize(("merge", "expected"), [
+    ("by_document", ["a0", "b0", "a2", "b2", "a3", "b3", "a4", "b4", "a1", "b1"]),
+    ("by_evidence", ["a0", "b0", "a2", "b2", "a1", "b1", "a3", "b3", "a4", "b4"]),
+])
+@pytest.mark.parametrize("rerank", [False, True], ids=["fused", "reranked"])
+def test_the_split_merge_choice_ends_the_turns_after_two_documents_a_side(merge, expected, rerank):
+    """by_evidence: two documents of each side in turn, then the best-placed chunks, whatever
+    manual they come from; a reranker orders each side and the choice merges them the same way."""
+    class KeepsOrder:
+        def score(self, _query, passages):
+            return [float(-n) for n in range(len(passages))]
+
+    hits = search(DeepSidesQdrant(), SplitAwareEmbedder(), "coll", COMPARATIVE_QUERY, limit=10,
+                  settings=_split_settings(retrieve_split_merge=merge, rerank_enabled=rerank),
+                  reranker=KeepsOrder() if rerank else None)[0]
+    assert [h.chunk_id for h in hits] == expected
+
+
 class _PrefersJes2:
     """Scores every JES2 passage above every JES3 one, and within a side the later manual higher."""
 

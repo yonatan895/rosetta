@@ -51,7 +51,8 @@ Stage order:
    leg order); `rerank_candidates` optionally rescores the merged pool
    against the original question (§6); `diversify_hits` enforces coverage
    caps (§8). With the reranker on, it orders each side and the sides keep
-   taking turns (§6). The split lands on the trace as `rag.split_paths` (1–2) and
+   taking turns (§6). `RETRIEVE_SPLIT_MERGE=by_evidence` ends the turns after two
+   documents of each side (§3b). The split lands on the trace as `rag.split_paths` (1–2) and
    `rag.split_mode` (`single`/`comparative`), both bounded.
 
 Output is `(hits, query_kind, timings)` where `query_kind` is `identifier`
@@ -269,7 +270,12 @@ overall MRR 0.700→0.712, r@5 unchanged, identifier classes unchanged,
   vs `SMF type 70 records`) each span is widened to that side's whole phrase, so
   each leg holds exactly one compared entity with its qualifiers and the shared
   context; first marker only, cap 2 paths.
-  Paths merge by distinct document per side (`interleave_split_hits`).
+  Paths merge by distinct document per side (`interleave_split_hits`):
+  `RETRIEVE_SPLIT_MERGE=by_document`, the default. The other choice, `by_evidence`, lets
+  the sides take turns for two documents each (`SPLIT_HEAD_DOCS`) and then ranks every
+  remaining chunk by its best place on either side (`max_split_hits`): a side's
+  further chunks of the manuals that led it come before its later manuals. Both
+  sides keep their first two manuals under either choice.
   Merging chunks by best evidence alone placed a side's
   second-best manual near rank 2r, behind extra chunks of manuals already
   shown, and the caps (§8) then filled the 8 slots without it. Top-1 is
@@ -988,6 +994,7 @@ measured there.
 | `RRF_SPARSE_BOOST_SYNTAX` / `_TABLE` (1..10) | the BM25 contribution of a syntax or table chunk; 1 is none |
 | `DENSE_HNSW_EF` (64..512), `DENSE_QUANT_RESCORE` (true/false), `DENSE_QUANT_OVERSAMPLING` (1..4) | the dense request's `SearchParams` (section 2); the ranges are the ones the search-parameter record measured |
 | `RETRIEVE_MAX_CHUNKS_PER_PAGE` (1..10) | the per-page cap of section 8 |
+| `RETRIEVE_SPLIT_MERGE` (`by_document` / `by_evidence`, default `by_document`) | how a comparative question's two sides are merged (section 3b) |
 | `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests, one after another: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300. Below the hits asked for, the unscored rest follows in fused order (section 6) |
 | `RERANK_IDENTIFIERS_ENABLED` (true/false, default false) | with `RERANK_ENABLED=true`, an identifier question is reranked too (section 6): the requests and per-leg depth of the row above, on questions that otherwise send no rerank request |
 | `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |
@@ -1007,7 +1014,7 @@ Offline measurement ([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-l
 the capture and the replay read these keys from the Settings of the shell
 they run in, not from the pod. The three `DENSE_*` keys act inside Qdrant,
 so each value needs its own capture. Over one capture recorded deep enough,
-`RRF_K`, the weights and boosts, `RETRIEVE_MAX_CHUNKS_PER_PAGE` and
+`RRF_K`, the weights and boosts, `RETRIEVE_MAX_CHUNKS_PER_PAGE`, `RETRIEVE_SPLIT_MERGE` and
 `RETRIEVE_PREFETCH_LIMIT` exported in the replay's shell move the production
 row (and every row that does not set its own). `RERANK_FUSION_ALPHA` moves
 no row, since each row carries its own alpha, and `RERANK_CANDIDATES` moves

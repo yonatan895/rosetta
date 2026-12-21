@@ -338,6 +338,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "query_hebrew_markers_enabled": False,
     "query_hebrew_trap_screen_enabled": False,
     "retrieve_name_phrase_enabled": False,
+    "retrieve_split_merge": "by_document",
     "retrieve_name_phrase_timeout_ms": 2000,
     "ingest_text_phrase_index_enabled": False,
     "rrf_k": 60,

@@ -501,6 +501,7 @@ def interleave_split_hits(
     lists: list[list[SearchHit]],
     k: int = RRF_K,
     limit: int = 8,
+    docs_per_side: int | None = None,
 ) -> list[SearchHit]:
     """Comparative merge by distinct document per side (issue #825).
 
@@ -512,6 +513,10 @@ def interleave_split_hits(
     (dev CMP-06: rank 22, outside the top 8). Top-1 is unchanged: both orders
     start with the first side's rank-1 chunk. Scores become 1/(k+position+1)
     so downstream legs (diversify backfill, rerank fusion) see one scale.
+
+    `docs_per_side` (split_head_docs: RETRIEVE_SPLIT_MERGE) ends the turns after that many
+    documents of each side, so a side's later documents rank by evidence beside further chunks
+    of the documents already shown; None takes turns until no side has a new document.
     """
     per_side: list[list[SearchHit]] = []
     for hits in lists:
@@ -526,8 +531,10 @@ def interleave_split_hits(
     shown: set[str] = set()
     cursors = [0] * len(per_side)
     placed = True
-    while placed:
+    turns = 0
+    while placed and (docs_per_side is None or turns < docs_per_side):
         placed = False
+        turns += 1
         for side, best in enumerate(per_side):
             while cursors[side] < len(best) and best[cursors[side]].doc_id in shown:
                 cursors[side] += 1
@@ -546,6 +553,17 @@ def interleave_split_hits(
         hit.model_copy(update={"score": 1.0 / (k + position + 1)})
         for position, hit in enumerate((head + tail)[:limit])
     ]
+
+
+# Documents each side of a comparison places in turn under RETRIEVE_SPLIT_MERGE=by_evidence.
+SPLIT_HEAD_DOCS = 2
+
+
+def split_head_docs(settings: Settings | None) -> int | None:
+    """interleave_split_hits's `docs_per_side` under these settings (live search and replay)."""
+    if settings is None or settings.retrieve_split_merge == "by_document":
+        return None
+    return SPLIT_HEAD_DOCS
 
 
 def _page_key(h: SearchHit) -> tuple[str, str]:
@@ -787,6 +805,7 @@ def rerank_pool(
     scored: int,
     alpha: float,
     k: int,
+    docs_per_side: int | None = None,
 ) -> list[SearchHit]:
     """The fused pool after reranking (live search and pool replay share it): the first `scored`
     hits in the reranker's order, then the rest in fused order, unscored.
@@ -809,7 +828,7 @@ def rerank_pool(
         by_id = {hit.chunk_id: hit for hit in ranked}
         turns = interleave_split_hits(
             [[hit for hit in ranked if best[hit.chunk_id][1] == side] for side in range(len(sides))],
-            k, len(ranked),
+            k, len(ranked), docs_per_side,
         )
         ranked = [by_id[hit.chunk_id] for hit in turns]     # each keeps its own score
     return ranked + pool[scored:]
@@ -1358,7 +1377,7 @@ async def async_search(
                 if split_mode == "single":
                     fused = fused_lists[0]
                 else:
-                    fused = interleave_split_hits(fused_lists, k, rrf_limit)
+                    fused = interleave_split_hits(fused_lists, k, rrf_limit, split_head_docs(settings))
                 t_rr = time.monotonic()
                 # Cross-encoder scoring is sync HTTP (batches of settings.rerank_batch_size);
                 # offload like the embed leg above (review S1).
@@ -1374,7 +1393,7 @@ async def async_search(
                     try:
                         reranked = await asyncio.to_thread(
                             rerank_pool, query, fused, None if split_mode == "single" else fused_lists,
-                            active_reranker, scored, fusion_alpha, k,
+                            active_reranker, scored, fusion_alpha, k, split_head_docs(settings),
                         )
                     except asyncio.CancelledError:
                         stop.set()  # the thread sends no further batch (RERANK_STOP)
@@ -1417,7 +1436,7 @@ async def async_search(
                 if split_mode == "single":
                     fused = fused_lists[0]
                 else:
-                    fused = interleave_split_hits(fused_lists, k, fuse_limit)
+                    fused = interleave_split_hits(fused_lists, k, fuse_limit, split_head_docs(settings))
             return fused
 
         # The dotted-name rule (section 7c): phrase hits first, at most half of the result,
