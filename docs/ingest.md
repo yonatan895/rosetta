@@ -759,7 +759,8 @@ for citations and filters.
 - Same-page bookmarks (message manuals bookmark every message, several per
   page): a page shared by kept entries is cut at each later entry's own
   title line — the first line, after the previous cut, that equals the
-  bookmark title or starts with it followed by a space (whitespace-collapsed,
+  bookmark title or starts with it followed by a space, or the first of the
+  consecutive lines a long title wraps over (whitespace-collapsed,
   case-insensitive) — so each entry gets its own sub-page section, heading
   path and citation. Only a bookmark whose title occurs once in the outline
   cuts: message, command and macro names are entries, while recurring
