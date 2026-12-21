@@ -23,3 +23,9 @@ histogram_quantile(0.95, sum by (model, le) (rate(rag_llm_ttft_milliseconds_buck
 
 # M6 answer verification-state breakdown (quality split; "" = state unknown)
 sum by (verification_state) (rate(rag_requests_total{endpoint="answer"}[5m]))
+
+# M7 answer and chat outcomes by running configuration (the settings digest is on the info series only)
+sum by (settings_digest, endpoint, outcome) (
+  rate(rag_requests_total{endpoint=~"answer|chat"}[5m])
+  * on (instance) group_left (settings_digest) rag_settings_info
+)

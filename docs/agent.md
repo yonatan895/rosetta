@@ -358,7 +358,8 @@ retention: [observability](observability.md#data-tiers).
   - the request's own query (the latest user turn for chat);
   - the final answer, script and validated citations;
   - the citations of the excerpts actually supplied to the model;
-  - a scalar telemetry snapshot: the finalized log fields plus the effort the
+  - a scalar telemetry snapshot: the finalized log fields (with the
+    [settings digest](#settings-digest) and the corpus build) plus the effort the
     answer was generated at, the model identities, the extraction-rules version
     and the release (`IMAGE_SHA`);
   - the agent's finalize time, from which retention counts.
@@ -467,11 +468,16 @@ retention: [observability](observability.md#data-tiers).
   verification state, finish reason, query kind/complexity, reasoning effort, date and release / extraction-rules
   version (model names are not reported); bad share per cell (query kind x verification state, effort, `units_omitted`, `budget_verified`,
   evidence, `has_script`; `low_n` below 5, no significance claim); top reason and verification codes of bad
-  ratings; median/p95 of latency and token telemetry for bad vs good; and a review queue of the
+  ratings; median/p95 of latency and token telemetry for bad vs good; one group per
+  [settings digest](#settings-digest) over every answer, rated or not (answers, ratings and share bad,
+  abstained, cut by the length limit, cited, citations rejected by reason, reranked, median/p95 of stage
+  times and tokens, and the releases, rules versions and corpus builds it mixes; `low_n` below 30; the 20
+  largest groups are named; `unknown` holds the records written before the field, and an outcome a record
+  does not hold is left out of its `n`); and a review queue of the
   `request_id`s of bad ratings (newest first, at most 200) as the trace join key. Only allow-listed telemetry
-  keys are read; a value outside its closed vocabulary is `other`, an absent one `unknown`; release and rules-version
-  labels must be 6-40 lowercase hex characters and only the 8 most frequent are named, so those are the only
-  free-form strings that can appear (at most 40 hex characters each). Question, answer, comment, script and
+  keys are read; a value outside its closed vocabulary is `other`, an absent one `unknown`; release, rules-version
+  and settings-digest labels must be 6-40 lowercase hex characters and a corpus build a UUID, and only the 8 most
+  frequent (20 settings digests) are named, so those are the only free-form strings that can appear. Question, answer, comment, script and
   citation fields are never read. Numeric telemetry outside finite floats or signed 64-bit ints is refused by
   the shared parser (`invalid_answer_line_N`). `--out -` applies export's stdout checks (terminal, group/other
   readable file, git work tree). The output is a monitoring view, never an evaluation or a release
@@ -1809,6 +1815,30 @@ that differs from its default, by environment name (`Settings.away_from_default`
 A number, a boolean and a word of a closed choice are shown as `NAME=value`; any
 other Setting (a text, a URL, a path, a secret) is named without its value. A pod
 with no variable of its own logs an empty list.
+
+<a id="settings-digest"></a>
+**Settings digest.** The same line carries `settings_digest`, 12 hex characters over the
+effective values of the Settings that shape an answer, and `digest_settings`, the listed
+entries that enter it. [`answer_settings.py`](../src/rosetta/answer_settings.py) owns which
+Settings count: every one, unless no value of it can change a successful answer. So the models
+(by name), retrieval, rerank, selection, expansion, window, research, packing, effort and output
+keys count, and so do timeouts, stage budgets, batch sizes, connection and queue limits:
+`RERANK_TIMEOUT_S` can send a batch to the other rerank endpoint, and time spent queued is taken
+from the request deadline. Out stay secrets, addresses and paths, the image limits (they only
+refuse a request), health probes, telemetry, feedback, other routes and ingest keys. Every
+Setting is classed there by name, so a new one fails `tests/test_config.py` until it is.
+Defaults are hashed too, so a release that changes a default or adds a counted Setting gives a
+new digest. Two digests can therefore show one `digest_settings` list: a text Setting is named
+without its value, and a release can move a default. Settings are fixed at start, so one pod has
+one digest for its life; there is no per-user or per-request configuration.
+
+Every `answer` and `chat` line of a finalized answer, zero-evidence declines included, and its
+[feedback record](#answer-feedback) carry `settings_digest` and `corpus_build`, the build id of
+the published corpus the answer was retrieved from (null for a store with no build binding). A
+[state-of-play](#state-of-play) draft is not an answer and carries neither. `rag_settings_info`
+([metric contract](metric-contract.md)) names the digest on `/metrics`. Comparing two
+configurations: [install and operations](install_and_ops.md#compare-configurations).
+
 `configure_logging` also takes over uvicorn's `uvicorn`, `uvicorn.error` and
 `uvicorn.access` loggers, so the agent, the feedback service and
 both MCP HTTP transports (`python -m rosetta.mcp` and

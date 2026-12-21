@@ -32,6 +32,15 @@ TOP_N = 5
 QUEUE_LIMIT = 200
 TRACE_WINDOW_DAYS = 14  # observability.md: traces expire after this
 MAX_IDENTITY_LABELS = 8
+MAX_SETTINGS_GROUPS = 20  # configurations named apart; the rest are one group, `other`
+# A configuration's group is compared with another one, so its small-group mark is higher than a
+# cell's: below 30 answers a share moves by more than 3 points for one answer.
+GROUP_LOW_N = 30
+GROUPS_NOTE = (
+    "One group per configuration, named by the settings digest the agent logs at start. Groups "
+    "from different weeks differ in the questions asked as well as in the settings, and users "
+    "choose what they rate. Monitoring, not an evaluation: no figure here is a pass rate."
+)
 _MIN_DATE = datetime(2000, 1, 1, tzinfo=UTC).timestamp()
 
 # Closed vocabularies for telemetry labels. Pinned to their owners by tests.
@@ -42,8 +51,11 @@ COMPLEXITIES = ("simple", "complex")
 FINISH_REASONS = ("stop", "length", "content_filter", "tool_calls", "function_call")
 # Identity labels: 6-40 lowercase hex only; model names are deliberately not reported.
 _HEX_RE = re.compile(r"[0-9a-f]{6,40}")
+_BUILD_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")  # a corpus build's UUID
 _UNKNOWN = "\0unknown"
 _NUMERIC_KEYS = ("elapsed_ms", "ttft_ms", "prompt_tokens", "completion_tokens", "total_tokens")
+_GROUP_NUMERIC_KEYS = ("elapsed_ms", "ttft_ms", "llm_ms", "qdrant_ms", "rerank_ms",
+                       "prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens")
 
 
 def _label(value: Any, vocab: Iterable[str]) -> str:
@@ -83,12 +95,13 @@ def _sorted(counter: Counter[str]) -> dict[str, int]:
     return {k: counter[k] for k in sorted(counter)}
 
 
-def _identity_buckets(raw: Counter[str], pattern: re.Pattern[str]) -> dict[str, int]:
+def _identity_buckets(raw: Counter[str], pattern: re.Pattern[str],
+                      most: int = MAX_IDENTITY_LABELS) -> dict[str, int]:
     """Counts per identity token: well-formed tokens ranked by count then name,
-    beyond MAX_IDENTITY_LABELS or malformed -> `other`; absent -> `unknown`."""
+    beyond `most` or malformed -> `other`; absent -> `unknown`."""
     unknown = raw.get(_UNKNOWN, 0)
     wellformed = {k: c for k, c in raw.items() if k != _UNKNOWN and pattern.fullmatch(k)}
-    keep = sorted(wellformed, key=lambda k: (-wellformed[k], k))[:MAX_IDENTITY_LABELS]
+    keep = sorted(wellformed, key=lambda k: (-wellformed[k], k))[:most]
     out = {k: wellformed[k] for k in keep}
     other = sum(raw.values()) - unknown - sum(out.values())
     for label, n in (("other", other), ("unknown", unknown)):
@@ -112,14 +125,81 @@ def _cells(groups: dict[str, list[bool]]) -> dict[str, Any]:
     return {k: _cell(groups[k]) for k in sorted(groups)}
 
 
-def _quantiles(values: list[float]) -> dict[str, Any]:
+def _quantiles(values: list[float], low_n: int = LOW_N) -> dict[str, Any]:
     v = sorted(values)
     n = len(v)
     if not n:
         return {"n": 0, "median": None, "p95": None, "low_n": True}
     mid = v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
     return {"n": n, "median": round(mid, 1), "p95": round(v[max(math.ceil(0.95 * n) - 1, 0)], 1),
-            "low_n": n < LOW_N}
+            "low_n": n < low_n}
+
+
+def _outcome(flags: list[bool | None]) -> dict[str, Any]:
+    """How many answers show it, of those whose record says (None: it does not)."""
+    known = [flag for flag in flags if flag is not None]
+    return {"count": sum(known), "n": len(known), "share": _share(sum(known), len(known))}
+
+
+def _above_zero(t: dict[str, Any], key: str) -> bool | None:
+    n = _number(t.get(key))
+    return None if n is None else n > 0
+
+
+def _is(t: dict[str, Any], key: str, value: str) -> bool | None:
+    return None if t.get(key) is None else t[key] == value
+
+
+def _settings_group(label: str, answers: list[dict[str, Any]],
+                    ratings: dict[str, str]) -> dict[str, Any]:
+    tele = [a["telemetry"] for a in answers]
+    stamps = [a["created_at"] for a in answers]
+    rated = [ratings[a["request_id"]] == "bad" for a in answers if a["request_id"] in ratings]
+
+    def identity(key: str, pattern: re.Pattern[str]) -> dict[str, int]:
+        return _identity_buckets(Counter(_identity_raw(t.get(key)) for t in tele), pattern)
+
+    return {
+        "settings_digest": label,
+        "first_date": _date(min(stamps)), "last_date": _date(max(stamps)),
+        "answers": len(answers), "low_n": len(answers) < GROUP_LOW_N,
+        "rated": {**_cell(rated), "low_n": len(rated) < GROUP_LOW_N},
+        "outcomes": {
+            "abstained": _outcome([_is(t, "verification_state", "insufficient_evidence")
+                                   for t in tele]),
+            "cut": _outcome([_is(t, "finish_reason", "length") for t in tele]),
+            "cited": _outcome([_above_zero(t, "citations") for t in tele]),
+            "citation_shape_rejected": _outcome(
+                [_above_zero(t, "cites_rejected_shape_bad") for t in tele]),
+            "citation_unmapped_rejected": _outcome(
+                [_above_zero(t, "cites_rejected_unmapped") for t in tele]),
+            "citation_fragment_rejected": _outcome(
+                [_above_zero(t, "cites_rejected_fragment") for t in tele]),
+            # The record holds a null time when the rerank step did not run.
+            "reranked": _outcome([_number(t["rerank_ms"]) is not None if "rerank_ms" in t else None
+                                  for t in tele]),
+        },
+        "numeric": {key: _quantiles([v for t in tele if (v := _number(t.get(key))) is not None],
+                                    GROUP_LOW_N) for key in _GROUP_NUMERIC_KEYS},
+        # What else differed: a group that mixes releases or corpora compares more than settings.
+        "release": identity("release", _HEX_RE),
+        "extraction_rules_version": identity("extraction_rules_version", _HEX_RE),
+        "corpus_build": identity("corpus_build", _BUILD_RE),
+    }
+
+
+def _by_settings(answers: list[dict[str, Any]], ratings: list[dict[str, Any]]) -> dict[str, Any]:
+    """Every answer, rated or not, grouped by its settings digest, in order of first answer."""
+    raw = [_identity_raw(a["telemetry"].get("settings_digest")) for a in answers]
+    named = _identity_buckets(Counter(raw), _HEX_RE, MAX_SETTINGS_GROUPS)
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for value, a in zip(raw, answers, strict=True):
+        label = "unknown" if value == _UNKNOWN else value if value in named else "other"
+        groups.setdefault(label, []).append(a)
+    by_id = {r["request_id"]: r["rating"] for r in ratings}
+    ordered = sorted(groups, key=lambda k: (min(a["created_at"] for a in groups[k]), k))
+    return {"note": GROUPS_NOTE, "low_n_below": GROUP_LOW_N,
+            "groups": [_settings_group(label, groups[label], by_id) for label in ordered]}
 
 
 def build_report(answers: list[dict[str, Any]], ratings: list[dict[str, Any]], *,
@@ -218,6 +298,7 @@ def build_report(answers: list[dict[str, Any]], ratings: list[dict[str, Any]], *
             "last_date": _date(max(stamps)) if stamps else None,
             "low_n": len(joined) < LOW_N},
         "ratings_by": ratings_by,
+        "by_settings": _by_settings(answers, ratings),
         "failure_clusters": clusters,
         "top_failure_codes": top_codes,
         "numeric_bad_vs_good": numeric,
@@ -229,6 +310,31 @@ def build_report(answers: list[dict[str, Any]], ratings: list[dict[str, Any]], *
 def _md_counts(title: str, d: dict[str, Any]) -> list[str]:
     rows = [f"| {k} | {v} |" for k, v in d.items()] or ["| (none) | 0 |"]
     return [f"### {title}", "", "| label | n |", "|---|---|", *rows, ""]
+
+
+def _md_by_settings(split: dict[str, Any]) -> list[str]:
+    def low(cell: dict[str, Any]) -> str:
+        return str(cell["low_n"]).lower()
+
+    groups = split["groups"]
+    out = ["## By settings digest", "", f"_{split['note']}_", "",
+           f"low_n marks a group below {split['low_n_below']}: read no difference into it.", "",
+           "| settings_digest | first | last | answers | low_n | rated | bad | bad_share | rated low_n |",
+           "|---|---|---|---|---|---|---|---|---|"]
+    out += [f"| {g['settings_digest']} | {g['first_date']} | {g['last_date']} | {g['answers']} | "
+            f"{low(g)} | {g['rated']['n']} | {g['rated']['bad']} | {g['rated']['bad_share']} | "
+            f"{low(g['rated'])} |" for g in groups]
+    out += ["", "| settings_digest | outcome | count | of | share |", "|---|---|---|---|---|"]
+    out += [f"| {g['settings_digest']} | {name} | {o['count']} | {o['n']} | {o['share']} |"
+            for g in groups for name, o in g["outcomes"].items()]
+    out += ["", "| settings_digest | key | n | median | p95 | low_n |", "|---|---|---|---|---|---|"]
+    out += [f"| {g['settings_digest']} | {key} | {q['n']} | {q['median']} | {q['p95']} | {low(q)} |"
+            for g in groups for key, q in g["numeric"].items()]
+    out += ["", "| settings_digest | identity | value | answers |", "|---|---|---|---|"]
+    out += [f"| {g['settings_digest']} | {key} | {value} | {n} |" for g in groups
+            for key in ("release", "extraction_rules_version", "corpus_build")
+            for value, n in g[key].items()]
+    return [*out, ""]
 
 
 def render_markdown(rep: dict[str, Any]) -> str:
@@ -247,6 +353,7 @@ def render_markdown(rep: dict[str, Any]) -> str:
                 out += _md_counts(f"identity.{sub}", dd)
         else:
             out += _md_counts(name, d)
+    out += _md_by_settings(rep["by_settings"])
     out += [f"## Failure clusters (bad share per cell; low_n marks n < {LOW_N}; no claim)", ""]
     for name, cells in rep["failure_clusters"].items():
         out += [f"### {name}", "", "| cell | n | bad | bad_share | low_n |", "|---|---|---|---|---|",

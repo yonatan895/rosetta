@@ -993,7 +993,7 @@ measured there.
 | `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests, one after another: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300. Below the hits asked for, the unscored rest follows in fused order (section 6) |
 | `RERANK_IDENTIFIERS_ENABLED` (true/false, default false) | with `RERANK_ENABLED=true`, an identifier question is reranked too (section 6): the requests and per-leg depth of the row above, on questions that otherwise send no rerank request |
 | `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |
-| `RERANK_TIMEOUT_S` (1..30), `RERANK_BATCH_SIZE` (8..128) | each rerank request's timeout, and passages per request; no ranking effect. At least 8 per batch, so a search sends at most 38 requests |
+| `RERANK_TIMEOUT_S` (1..30), `RERANK_BATCH_SIZE` (8..128) | each rerank request's timeout, and passages per request. Neither is meant to move the order, but both can: a request that times out goes to the other endpoint, whose scores may differ, and a batch both endpoints refuse with 4xx is scored again with every passage of it cut to 2000 characters. At least 8 per batch, so a search sends at most 38 requests |
 
 A search's trace states what it ran with, never text from the query or the
 corpus. As bounded numbers and booleans: `rag.prefetch_limit`,
@@ -1016,8 +1016,9 @@ no row, since each row carries its own alpha, and `RERANK_CANDIDATES` moves
 only the default grid's alpha rows; the production row never reranks, so
 measure both through the `--grid rerank` rows (candidate depth x alpha) and
 the default grid's alpha, `rerank100` and `rerank300` rows. The timeout and batch size
-have no ranking effect. The replay refuses a prefetch or candidate depth
-deeper than the pools recorded, rather than replaying a shallower pool.
+move no row: the scores are the recorded ones. The replay refuses a prefetch or
+candidate depth deeper than the pools recorded, rather than replaying a shallower
+pool.
 
 **Deep reranking.** At most 300 candidates, the depth pool capture scores and
 replay can rerank ([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local)).

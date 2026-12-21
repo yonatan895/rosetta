@@ -157,6 +157,7 @@ from rosetta.agent.metrics import (
     record_admission,
     record_admission_rejected,
     record_request,
+    set_settings_digest,
     setup_metrics,
 )
 from rosetta.agent.prompt_frames import observation_markers
@@ -192,6 +193,7 @@ from rosetta.agent.tokenizer import build_tokenizer
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.agent.where_used import WhereUsedRequest, WhereUsedResponse
 from rosetta.agent.zowe_mcp import build_zowe_mcp, probe_zowe_mcp
+from rosetta.answer_settings import answer_settings_away_from_default, answer_settings_digest
 from rosetta.config import (
     QDRANT_CLIENT_KEEPALIVE_EXPIRY_S,
     ReasoningDepth,
@@ -265,6 +267,8 @@ gitlab_schemas: dict | None = None
 # (ADR-0017, the proposed amendment of 2026-12-17): made in lifespan, used only above one read
 # per step.
 tool_reads_in_flight: InFlight | None = None
+# Digest of the answer-shaping Settings, fixed in lifespan with them (rosetta.answer_settings).
+settings_digest: str | None = None
 # Built in lifespan only when FEEDBACK_ENABLED; None means no record on any path.
 feedback: FeedbackClient | None = None
 # Built in lifespan from Settings unless a test injected one first.
@@ -834,16 +838,27 @@ def bound_settings(generation: ServingGeneration) -> Settings:
     return settings.model_copy(update={"qdrant_collection": generation.physical})
 
 
-async def serving_settings() -> Settings:
-    """Settings bound to the validated physical generation (serving_generation)."""
-    return bound_settings(await serving_generation())
+async def serving_settings(request: Request) -> Settings:
+    """Settings bound to the validated physical generation (serving_generation), whose build id
+    the request keeps for its log line and record (_identity_fields)."""
+    generation = await serving_generation()
+    if generation.binding is not None:
+        request.state.corpus_build = generation.binding.build_id
+    return bound_settings(generation)
 
 
-async def serving_deps(rsc: AgentResources | None = None) -> AnswerCoreDeps:
+async def serving_deps(request: Request, rsc: AgentResources | None = None) -> AnswerCoreDeps:
     """Shared answer-core deps bound to the validated physical generation —
     the one gate for /v1/answer and /v1/chat*."""
     rsc = rsc or resources()
-    return replace(core_deps(rsc), settings=await serving_settings())
+    return replace(core_deps(rsc), settings=await serving_settings(request))
+
+
+def _identity_fields(request: Request) -> dict:
+    """What produced this answer (docs/agent.md#settings-digest): the digest of the
+    answer-shaping Settings and the build id of the corpus it was answered from."""
+    return {"settings_digest": settings_digest,
+            "corpus_build": getattr(request.state, "corpus_build", None)}
 
 
 def _timing_parts(
@@ -883,7 +898,8 @@ def _answer_span_attrs(
 
 
 def _output_log_fields(
-    output: AnswerCoreOutput, kind: str, timings: dict, started: float, *, stream: bool
+    request: Request, output: AnswerCoreOutput, kind: str, timings: dict, started: float, *,
+    stream: bool,
 ) -> dict:
     """Finalized answer log fields, one key set for the JSON and SSE finals (stream=True marks SSE).
     Counts and labels only, never text."""
@@ -919,7 +935,7 @@ def _output_log_fields(
         fields["ttft_ms"] = output.ttft_ms
     if output.length_retry:
         fields["length_retry"] = True
-    return fields
+    return fields | _identity_fields(request)
 
 
 def _cut_off_text(output: AnswerCoreOutput) -> str:
@@ -1403,10 +1419,13 @@ async def lifespan(_app: FastAPI):
     global tool_catalogue, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas
     global tool_reads_in_flight
     global rerank_health
-    global serving_gate, admission, body_budget, feedback
+    global serving_gate, admission, body_budget, feedback, settings_digest
     settings = load_settings()
     configure_logging(settings.log_level)
-    log.info(json_log("lifespan", "settings_away_from_default", settings=settings.away_from_default()))
+    settings_digest = answer_settings_digest(settings)
+    log.info(json_log("lifespan", "settings_away_from_default", settings=settings.away_from_default(),
+                      settings_digest=settings_digest,
+                      digest_settings=answer_settings_away_from_default(settings)))
     # Startup fail-fast on a misconfigured embed path; hash mode is CI/dev only and opt-in.
     if settings.embed_mode not in ("hash", "vllm"):
         raise RuntimeError(f"EMBED_MODE={settings.embed_mode!r} is not one of hash|vllm")
@@ -1563,6 +1582,8 @@ async def lifespan(_app: FastAPI):
         owned.callback(shutdown_tracing)
         # Process-global Prometheus provider for GET /metrics: pull model, idempotent on re-entry.
         setup_metrics(settings.metrics_enabled)
+        set_settings_digest(settings_digest)
+        owned.callback(set_settings_digest, None)
         # Feedback last in, first out: its bounded drain runs before shared clients close.
         feedback = None
         if settings.feedback_enabled:
@@ -2922,11 +2943,12 @@ def _answer_final_frames(
         _record_no_hits(owner, "answer", kind, output)
         log.info(
             json_log(
-                request_id, "answer", query_kind=kind, hits=0, rerank_ms=timings.get("rerank_ms")
+                request_id, "answer", query_kind=kind, hits=0, rerank_ms=timings.get("rerank_ms"),
+                **_identity_fields(owner.request),
             )
         )
         _record_feedback(owner.request, "answer_stream", output,
-                         _output_log_fields(output, kind, timings, owner.started, stream=True))
+                         _output_log_fields(owner.request, output, kind, timings, owner.started, stream=True))
         yield format_sse_event(
             "final",
             empty_final_payload(
@@ -2941,7 +2963,7 @@ def _answer_final_frames(
 
     _alert_finish_reason_non_stop(request_id, output.finish_reason)
 
-    fields = _output_log_fields(output, kind, timings, owner.started, stream=True)
+    fields = _output_log_fields(owner.request, output, kind, timings, owner.started, stream=True)
     log.info(json_log(request_id, "answer", **fields))
     _record_feedback(owner.request, "answer_stream", output, fields)
 
@@ -2997,7 +3019,7 @@ async def _answer_response(req, response, is_stream, owner):
     _require_message(request_id, req.query, req.splunk_context, req.product, req.version)
     _require_reasoning_model(request_id, "answer")
     rsc = resources()
-    bound = await serving_settings()
+    bound = await serving_settings(request)
     llm_model = settings.require_reasoning_model()
 
     # Retrieval and LLM legs guarded separately: one fault maps to one code on every endpoint.
@@ -3052,10 +3074,11 @@ async def _answer_response(req, response, is_stream, owner):
                         query_kind=kind,
                         hits=0,
                         rerank_ms=timings.get("rerank_ms"),
+                        **_identity_fields(owner.request),
                     )
                 )
             _record_feedback(owner.request, "answer", output,
-                             _output_log_fields(output, kind, timings, started, stream=False))
+                             _output_log_fields(owner.request, output, kind, timings, started, stream=False))
             return AnswerResponse(
                 request_id=request_id,
                 answer=output.answer,
@@ -3065,7 +3088,7 @@ async def _answer_response(req, response, is_stream, owner):
         _set_server_timing(response.headers, timings, llm_ms=output.llm_ms, ttft_ms=output.ttft_ms)
 
         with use_span(root_span, end_on_exit=False):
-            fields = _output_log_fields(output, kind, timings, started, stream=False)
+            fields = _output_log_fields(owner.request, output, kind, timings, started, stream=False)
             log.info(json_log(request_id, "answer", **fields))
             _record_feedback(owner.request, "answer", output, fields)
             root_span.set_attributes(
@@ -3263,9 +3286,10 @@ def _chat_final_frames(
             extra_meta.update(images.final_fields())
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
         _record_no_hits(owner, "chat", kind, output)
-        log.info(json_log(request_id, "chat", query_kind=kind, hits=0, stream=True))
+        log.info(json_log(request_id, "chat", query_kind=kind, hits=0, stream=True,
+                          **_identity_fields(owner.request)))
         _record_feedback(owner.request, "chat_stream", output, _with_image_fields(
-            _output_log_fields(output, kind, timings, owner.started, stream=True), images))
+            _output_log_fields(owner.request, output, kind, timings, owner.started, stream=True), images))
         yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=extra_meta)
         yield format_openai_done()
         return
@@ -3289,7 +3313,7 @@ def _chat_final_frames(
         extra_meta.update(images.final_fields())
     _record_answered(owner, "chat", kind, output, llm_model)
     fields = _with_image_fields(
-        _output_log_fields(output, kind, timings, owner.started, stream=True), images)
+        _output_log_fields(owner.request, output, kind, timings, owner.started, stream=True), images)
     log.info(json_log(request_id, "chat", **fields))
     _record_feedback(owner.request, "chat_stream", output, fields)
     yield format_openai_chunk(
@@ -3321,7 +3345,7 @@ async def _prepare_chat_local(
     llm_model = settings.require_reasoning_model()
 
     rsc = resources()
-    deps = await serving_deps(rsc)
+    deps = await serving_deps(owner.request, rsc)
     return _ChatLocal(turn, deps, llm_model)
 
 
@@ -3727,9 +3751,10 @@ async def _chat_response(req, response, owner):
         _record_no_hits(owner, "chat", kind, output)
         with use_span(root_span, end_on_exit=False):
             root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
-            log.info(json_log(request_id, "chat", query_kind=kind, hits=0))
+            log.info(json_log(request_id, "chat", query_kind=kind, hits=0,
+                              **_identity_fields(owner.request)))
         _record_feedback(owner.request, "chat", output, _with_image_fields(
-            _output_log_fields(output, kind, timings, started, stream=False), images))
+            _output_log_fields(owner.request, output, kind, timings, started, stream=False), images))
         return _chat_json(images, ChatCompletionsResponse(
             id=f"chatcmpl-{request_id}",
             created=int(time.time()),
@@ -3759,7 +3784,7 @@ async def _chat_response(req, response, owner):
 
     with use_span(root_span, end_on_exit=False):
         fields = _with_image_fields(
-            _output_log_fields(output, kind, timings, started, stream=False), images)
+            _output_log_fields(owner.request, output, kind, timings, started, stream=False), images)
         log.info(json_log(request_id, "chat", **fields))
         _record_feedback(owner.request, "chat", output, fields)
     _record_answered(owner, "chat", kind, output, llm_model)

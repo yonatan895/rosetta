@@ -1,10 +1,18 @@
 """Config fail-fast behavior (architecture.md section 5.2)."""
 
 import json
+import re
 
 import pytest
 from pydantic import ValidationError
+from scripts.airgap.tunables import TUNABLES
 
+from rosetta.answer_settings import (
+    ANSWER_SETTINGS,
+    OTHER_SETTINGS,
+    answer_settings_digest,
+    unclassed_settings,
+)
 from rosetta.config import Settings
 
 
@@ -887,3 +895,42 @@ def test_research_mode_requires_request_deadline_and_strict_overrun_margin():
         request_deadline_s=125.1,
     )
     assert ok_rerank.research_search_overrun_s() == 95.0
+
+
+def test_every_setting_is_classed_as_shaping_answers_or_not():
+    """A new Setting, whatever its prefix or ending, fails here until answer_settings.py names it
+    as shaping a live answer or not. No secret, address or path shapes one; every measured key of
+    the agent does. Any other Setting does too, time limits, batches and queues included, unless it
+    belongs to ingest, feedback, telemetry or health, or is one of the few named below."""
+    fields = set(Settings.model_fields)
+    assert unclassed_settings(fields) == []
+    new = {"answer_new_key", "ingest_new_key", "new_budget_s", "new_timeout_ms", "new_url"}
+    assert unclassed_settings(fields | new) == sorted(new)
+    assert fields == ANSWER_SETTINGS | OTHER_SETTINGS and not ANSWER_SETTINGS & OTHER_SETTINGS
+    outside = re.compile(r"_(key|secret|token|urls?|endpoint|dir|path)$")
+    assert [name for name in ANSWER_SETTINGS if outside.search(name)] == []
+    measured = {t.setting for t in TUNABLES if "agent" in t.pods and t.klass == "measured"}
+    assert measured - ANSWER_SETTINGS == set()
+    apart = re.compile(r"^(ingest|context|feedback|otel|health)_")
+    assert {name for name in OTHER_SETTINGS if not outside.search(name) and not apart.search(name)} == {
+        # only refuse
+        "chat_image_max_bytes", "chat_image_max_count", "chat_image_max_pixels", "chat_image_types",
+        # other routes, a start-up check, telemetry
+        "evidence_max_bytes", "name_sweep_enabled", "name_sweep_max_chunks", "name_sweep_timeout_s",
+        "tool_research_splunk_paced_check", "log_level", "metrics_enabled",
+        # ingest
+        "qdrant_ingest_timeout_s", "qdrant_shard_number", "qdrant_replication_factor",
+        "qdrant_write_consistency_factor", "batch_size", "dense_quantization",
+        "contextual_embed_enabled"}
+
+
+def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
+    """The digest names values, not the order or the process that read them; a Setting classed
+    out never moves it, and a default that changes does (it is a different configuration)."""
+    plain = Settings(_env_file=None)
+    digest = answer_settings_digest(plain)
+    assert re.fullmatch(r"[0-9a-f]{12}", digest)
+    assert answer_settings_digest(Settings(_env_file=None)) == digest
+    moved = {name for name in Settings.model_fields
+             if answer_settings_digest(plain.model_copy(update={name: "another value"})) != digest}
+    assert moved == ANSWER_SETTINGS

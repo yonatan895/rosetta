@@ -22,6 +22,7 @@ are exporter artifacts (constant per process), not query dimensions.
 | `rag.request.duration` | `rag_request_duration_seconds_{bucket,count,sum}` | histogram | `s` | same four as the counter |
 | `rag.retrieval.hits` | `rag_retrieval_hits_{bucket,count,sum}` | histogram | `1` | `endpoint`, `query_class` only (no outcome) |
 | `rag.llm.ttft` | `rag_llm_ttft_milliseconds_{bucket,count,sum}` | histogram | `ms` | `model` only |
+| `rag.settings.info` | `rag_settings_info` | gauge, always 1 | none | `settings_digest` only |
 
 Label vocabularies (bounded by construction; anything else never becomes a label):
 
@@ -34,6 +35,13 @@ Label vocabularies (bounded by construction; anything else never becomes a label
   key is dropped to the unlabeled series (never emitted empty) — match
   on `= "accepted"`, never on label presence.
 - `model`: the deployed reasoning-model id (e.g. `Qwen/Qwen2.5-0.5B-Instruct`).
+- `settings_digest`: the running configuration's digest
+  ([settings digest](agent.md#settings-digest)). One series per agent process, fixed for its
+  life, and never a label of another series, so request cardinality is unchanged. Join it to a
+  request series by `instance` (query M7). It is not in the capture above: the series and its
+  exposition are pinned by `tests/test_metrics.py`, and M7 has not run on an engine. Do not
+  join ratings this way: a rating is counted by the pod that receives it, which may run a later
+  configuration than the one that answered. The feedback report splits ratings correctly.
 - `hits`/`ttft` are recorded only when the leg measured them (missing means
   unmeasured, never zero). A `hits` of 0 on `chat` is no longer only the no-evidence answer:
   with `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` on, a tool-research turn answered from its
