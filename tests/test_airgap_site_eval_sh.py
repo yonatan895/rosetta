@@ -9,6 +9,7 @@ exactly one create of a Job from the CronJob."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -470,6 +471,50 @@ def test_a_sweep_of_the_stored_questions_is_one_job_of_the_nights_pod_with_the_s
     # Same image, mounts, limits, security context and pod labels (what keeps a retired
     # generation's disposal waiting) as the night's pod.
     assert container == night_container and spec["template"] == night["template"]
+
+
+def test_the_sweeps_job_loads_its_settings_where_serving_integrations_are_on(tree, tmp_path, monkeypatch, capsys):
+    """The Job holds the integrations' plain values without their Secrets, which the chart keeps
+    from it: the sweep must still load, as the night does, and know its release."""
+    from types import SimpleNamespace
+
+    from rosetta.eval import rank_sweep, site_night
+    from tests import test_helm_chart_contracts as charts
+    from tests.helpers_helm import IMAGE_SHA, merge_values, run_new_template
+
+    values = charts._splunk_tool_values(tools=("manuals_search", "splunk_search", "read_file"))
+    gitlab = charts._gitlab_tool_values()
+    values["teamTools"]["gitlab"] = gitlab["teamTools"]["gitlab"]
+    values["toolResearch"]["gitlab"] = gitlab["toolResearch"]["gitlab"]
+    merge_values(values, {**charts.FEEDBACK_ON, "siteEval": {"enabled": True},
+                          "models": {"rerank": {"baseUrl": "http://rerank/v1", "model": "m"}}})
+    _state(tree, cronjob=[run_new_template(values)["CronJob", APP]])
+    assert _sweep(tree, "--generated").returncode == 0
+    job = json.loads((tree / "state.json").read_text())["jobs"][-1]
+    container, = job["spec"]["template"]["spec"]["containers"]
+    env = charts._night_env(container)
+    assert env["FEEDBACK_ENABLED"] == "true" and "FEEDBACK_API_KEY" not in env
+    assert "splunk_search" in env["TOOL_RESEARCH_TOOLS"] and "TOOL_RESEARCH_SPLUNK_SECRET" not in env
+    assert "read_file" in env["TOOL_RESEARCH_TOOLS"] and "TOOL_RESEARCH_GITLAB_SECRET" not in env
+
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    releases = []
+
+    def servable(identity):
+        releases.append(identity._release)
+        return SimpleNamespace(servable=True, physical="g1", binding=SimpleNamespace(build_id="b"))
+
+    monkeypatch.setattr(site_night.SiteIdentity, "_generation", servable)
+    lab = tmp_path / "lab"
+    lab.mkdir()
+    args = [str(lab) if a == "/lab" else a for a in container["args"]]
+    # Every setting is loaded before the questions are read, and this claim has none.
+    assert rank_sweep.main(args) == rank_sweep.EXIT_REFUSED
+    assert capsys.readouterr().err.startswith(f"rank sweep refused: {rank_sweep.REFUSALS['no_questions']}")
+    assert releases == [IMAGE_SHA]
 
 
 def test_an_operators_sweep_sends_state_then_questions_and_keeps_the_returned_lines(tree, private):

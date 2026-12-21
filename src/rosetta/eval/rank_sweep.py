@@ -721,9 +721,13 @@ def say(line: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from rosetta.eval.site_night import _environ, child_env
+
     args = arguments(argv)
     try:
-        with ExitStack() as held:
+        # The evaluation pod holds the integrations' plain values without their Secrets, which
+        # Settings refuses: load where the night does, with those integrations off.
+        with _environ(child_env(dict(os.environ))), ExitStack() as held:
             return _main(args, held)
     except Refused as refusal:
         detail = f" ({refusal.detail})" if refusal.detail else ""

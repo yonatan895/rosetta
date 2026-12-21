@@ -1710,6 +1710,8 @@ sh scripts/airgap/rank_sweep.sh --questions /work/private/q.jsonl --state /work/
   chunks per page (`--per-page` 1,2,3), chunks per document (`--per-doc` 3,5,10), blend weight
   (`--alphas` 1,0.7,0.5), identifier questions reranked. Two values moved together are not
   tried. An id such as `d100-page1-doc5-a1-ident` names depth, caps, blend and the identifier key.
+- **Configuration.** The serving one, loaded as a night loads it: feedback, metrics, trace export,
+  z/OS reads and tool research are off in the sweep's process, whose pod may not hold their Secrets.
 - **How a setting is ranked.** By the product's own `search()`, with each embedding, store read
   and rerank score asked for once and kept. Every setting therefore reads each leg to its own
   depth, splits comparisons and bypasses trap questions as serving does; no ranking rule is
