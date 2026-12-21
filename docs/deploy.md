@@ -2100,7 +2100,12 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
 - `METRICS_ENABLED=true` additionally renders/applies
   the first-party chart ServiceMonitor so the OpenShift UWM stack scrapes
   `/metrics` (prerequisite and sizing in `docs/install_and_ops.md`), except
-  while z/OS dataset reads are on ([D3(c) amendment](#zos-read-deploy)).
+  while z/OS dataset reads are on ([D3(c) amendment](#zos-read-deploy)) or tool
+  research lists a Splunk or GitLab tool. `SERVICEMONITOR_ENABLED` (chart
+  `metrics.serviceMonitor.enabled`) decides the ServiceMonitors apart from
+  `/metrics`: unset follows `METRICS_ENABLED`, `false` serves `/metrics` and
+  renders no ServiceMonitor (for a site whose platform scrapes another way), and
+  `true` while `METRICS_ENABLED` is not `true` is refused.
 - Application transfer uses the signed bundle and verified `skopeo` loading
   path above; this repository ships no alternate mirroring configuration.
 
@@ -5943,8 +5948,8 @@ code-fence tag applies to every answer regardless of the setting). `ANSWER_SELEC
 `answerExpandEnabled` and render only when set; unset keeps the pod's on default
 ([default changes](#default-changes-1368)). `CHAT_IMAGES_ENABLED` maps to
 `models.reasoning.chatImagesEnabled` and renders only when set; unset keeps the pod's off
-default and the Open WebUI render's images off ([pasted images](#owui-chat-images)). Enable condensation deliberately when qualifying pronoun-only
-chat follow-ups; require a grounded answer after the extra reasoning call.
+default and the Open WebUI render's images off ([pasted images](#owui-chat-images)). When qualifying pronoun-only
+chat follow-ups, require a grounded answer with the anchoring default.
 The local gateway's authenticated `/tokenize` passthrough enforces the per-leg
 key's model allowlist. Use `probe_gateway.py --require-tokenizer --stream
 --require-reasoning` and the [strict local check](local-real-corpus.md#4-verify-and-retain-the-complete-live-stack)

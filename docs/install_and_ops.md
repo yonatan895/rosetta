@@ -2874,8 +2874,8 @@ sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NO
     `LLM_MAX_MODEL_LEN` to its served window (the server's
     `--max-model-len`) before deploying, or answers that fill the larger
     budget are refused by the server.
-  - `CHAT_CONDENSE_ENABLED=true` with the anchor unset keeps condensing: it
-    turns the anchoring default off. Both set true is refused.
+  - `CHAT_CONDENSE_ENABLED` is retired: remove it from `airgap.env`. Any
+    non-empty value is refused; anchoring replaced condensation.
   - **Quota:** where the gateway does not serve `/tokenize`, `auto` adds
     about one short gateway call per answer (a 1-token completion that counts
     the prompt). Confirm the reasoning key's rate limit and quota allow it

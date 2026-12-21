@@ -1118,8 +1118,8 @@ with the same sample flags:
 show() {  # the deployed value of one agent setting (empty = unset, the default)
   oc -n "$NS" get deploy rag-agent -o jsonpath="{.spec.template.spec.containers[0].env[?(@.name==\"$1\")].value}"; echo
 }
-vals() { for v in CHAT_CONDENSE_ENABLED CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_MAX_PRIOR_TURN_CHARS LLM_TOKEN_COUNT_SOURCE; do show $v; done; }
-vals   # CHAT_CONDENSE_ENABLED shows false (the chart renders it); the rest empty: the defaults (anchoring on, 4000, auto)
+vals() { for v in CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_MAX_PRIOR_TURN_CHARS LLM_TOKEN_COUNT_SOURCE; do show $v; done; }
+vals   # all empty: the defaults (anchoring on, 4000, auto)
 run H-baseline chat --all --repeats 2 --turns 2 --follow-up all --arm baseline
 # airgap.env: CHAT_FOLLOWUP_ANCHOR_ENABLED=false; `sh scripts/tools/run-task.sh airgap:deploy`;
 # wait for the rollout; vals, then:
@@ -1165,9 +1165,8 @@ run D-coding-off chat --all --repeats 2
 - `depth-8-3` switches the retrieval depth back to 8 hits and 3
   chunks per manual; it runs the session flags, single-turn
   ([depth arm](#site-depth-arm)).
-- Condensation is not an arm. `CHAT_CONDENSE_ENABLED=true` still works
-  and turns the anchoring default off; setting both true is refused at deploy
-  and at startup.
+- Condensation is not an arm: `CHAT_CONDENSE_ENABLED` is retired, and any
+  non-empty value is refused at validate and deploy.
 - On f117160c the `LLM_MAX_MODEL_LEN` default is 32768 (the candidate's is
   262144). Record the deployed value in step 0; it must not exceed the served
   window.
