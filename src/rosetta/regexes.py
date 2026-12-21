@@ -38,10 +38,12 @@ MSG_RE = re.compile(
 # member-shaped tokens. Tune before widening; see retrieval.md Appendix A.
 MEMBER_RE = re.compile(WORD_START + r"([A-Z]{3,8}(?:xx|\d{2}))" + WORD_END)
 
-# Back/front matter bookmark titles to skip entirely. IBM titles often carry
-# prefixes ("Appendix A. Notices"), so match titles ENDING with these words.
+# Back/front matter bookmark titles to skip entirely: the whole title, alone or after an
+# appendix or chapter number ("Appendix A. Notices"). A longer title that ends with one of the
+# words is a topic ("Defining an alternate index").
 SKIP_ALWAYS_RE = re.compile(
-    r"(notices?|trademarks?|reader'?s comments|bibliography|copyright|index)\s*$",
+    r"^\s*(?:(?:appendix|chapter)\s+\w+\s*[.:]?\s+)?"
+    r"(?:notices?|trademarks?|reader'?s comments|bibliography|copyright|index)\s*$",
     re.IGNORECASE,
 )
 # Early Contents/Figures/Tables are front matter; a mid-book chapter with the

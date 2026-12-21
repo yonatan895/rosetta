@@ -233,12 +233,12 @@ def test_wide_records_keep_their_columns(tmp_path):
 
 
 def test_skipped_names_are_bookmarked_with_a_suffix(tmp_path):
-    members = {"ZZINDEX": macro("ZZINDEX"), "TABLES": macro("TABLES"), "ZZA": macro("ZZA")}
+    members = {"INDEX": macro("INDEX"), "ZZINDEX": macro("ZZINDEX"), "TABLES": macro("TABLES"), "ZZA": macro("ZZA")}
     result = convert_library(tmp_path, members)
     _, chunks = ingest(result.path)
-    assert {c.heading_path for c in chunks} == {"ZZA", "ZZINDEX (member)", "TABLES (member)"}
+    assert {c.heading_path for c in chunks} == {"ZZA", "ZZINDEX", "INDEX (member)", "TABLES (member)"}
     assert all("MARKER-ZZA" not in c.text for c in chunks if c.heading_path != "ZZA")
-    assert any("ZZINDEX" in n for n in result.notices)
+    assert any("INDEX" in n for n in result.notices) and not any("ZZINDEX" in n for n in result.notices)
 
 
 @pytest.mark.parametrize("name, expected", [

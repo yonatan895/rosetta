@@ -682,11 +682,11 @@ def test_a_heading_the_outline_rules_skip_by_name_is_refused_not_dropped(tmp_pat
     with pytest.raises(run_ingest.TextHeadingSkipped) as refused:
         run_ingest.require_kept_headings(text.parsed)
     assert str(refused.value) == (
-        "text_heading_skipped: 2 heading(s) have a name ingest skips (ending in notices, trademarks, "
-        "reader's comments, bibliography, copyright or index, or exactly contents, figures, tables or "
-        "summary of changes); rename them; document refused"
+        "text_heading_skipped: 2 heading(s) have a name ingest skips (notices, trademarks, "
+        "reader's comments, bibliography, copyright or index, alone or after an appendix or chapter number, "
+        "or contents, figures, tables or summary of changes); rename them; document refused"
     )
-    run_ingest.require_kept_headings(read_text_document(_write(tmp_path, "SITE-OK-1.md", "# T\n\n## Index of jobs\n\nx\n")).parsed)
+    run_ingest.require_kept_headings(read_text_document(_write(tmp_path, "SITE-OK-1.md", "# T\n\n## Index of jobs\n\nx\n\n## Rebuild the index\n\ny\n")).parsed)
 
 
 # ---------------------------------------------------------- the build path ---
@@ -807,8 +807,8 @@ def test_the_pdf_size_bound_is_not_the_text_size_bound(tmp_path, monkeypatch):
         (b"# T\n\nSECRET \xff\xfe\n", "TextDocumentNotUtf8", "text_not_utf8: text document is not valid UTF-8; document refused"),
         (b"# T\n\n## Notices\n\nSECRET\n", "TextHeadingSkipped", (
             "text_heading_skipped: 1 heading(s) have a name ingest skips "
-            "(ending in notices, trademarks, reader's comments, bibliography, copyright or index, or exactly contents, "
-            "figures, tables or summary of changes); rename them; document refused"
+            "(notices, trademarks, reader's comments, bibliography, copyright or index, alone or after an appendix "
+            "or chapter number, or contents, figures, tables or summary of changes); rename them; document refused"
         )),
         (b"\xef\xbb\xbf \n\n", "", "document produced zero chunks"),
     ],

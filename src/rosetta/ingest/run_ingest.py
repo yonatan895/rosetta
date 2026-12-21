@@ -461,9 +461,10 @@ class TextHeadingSkipped(ValueError):
     def __init__(self, count: int) -> None:
         self.count = count
         super().__init__(
-            f"{TEXT_HEADING_SKIPPED_CODE}: {count} heading(s) have a name ingest skips (ending in "
-            "notices, trademarks, reader's comments, bibliography, copyright or index, or exactly "
-            "contents, figures, tables or summary of changes); rename them; document refused"
+            f"{TEXT_HEADING_SKIPPED_CODE}: {count} heading(s) have a name ingest skips "
+            "(notices, trademarks, reader's comments, bibliography, copyright or index, alone or after an "
+            "appendix or chapter number, or contents, figures, tables or summary of changes); rename them; "
+            "document refused"
         )
 
 
