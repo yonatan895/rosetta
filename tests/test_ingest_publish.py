@@ -7202,7 +7202,7 @@ def test_the_carry_step_makes_todays_calls_unset_and_three_per_chunk_above_one(
         if name == "upsert":
             return name, collection, [str(p.id) for p in kw["points"]], kw["wait"]
         if name == "delete":
-            return name, collection, [str(i) for i in kw["points_selector"].points], kw["wait"]
+            return name, collection, {str(i) for i in kw["points_selector"].points}, kw["wait"]
         if name == "scroll":
             return name, collection, kw["scroll_filter"], kw["with_payload"], kw["limit"], kw["offset"]
         return name, collection
@@ -7215,7 +7215,7 @@ def test_the_carry_step_makes_todays_calls_unset_and_three_per_chunk_above_one(
     chunks = [ancestors[i:i + per_chunk] for i in range(0, len(ancestors), per_chunk)]
     for chunk in chunks:
         written = [completion_point_id(gen2, d, r, g) for d, r, g in chunk]
-        swept = [completion_point_id(gen1, d, r, g) for d, r, g in chunk]
+        swept = {completion_point_id(gen1, d, r, g) for d, r, g in chunk}
         if batch is None:
             (doc, *_), = chunk
             expected += [("upsert", control, written, True), ("collection_exists", control),
