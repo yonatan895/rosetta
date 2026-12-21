@@ -192,8 +192,10 @@ model.
 - **Over `query_max_chars`**, the query is built from two parts:
   1. *Prose lines*: lines with at least 3 whitespace-separated tokens, at
      least 70% of them plain words (letters, with inner apostrophes or
-     hyphens, edge punctuation ignored), and not mostly capitals (more
-     lowercase than uppercase letters; scripts without case pass), each
+     hyphens, the Hebrew maqaf included, edge punctuation ignored), and not
+     mostly capitals (capitals are at most half of the letters; a letter of
+     a script without case is not a capital, so a Hebrew question naming
+     RACF or a message id passes as its English form does), each
      with whitespace collapsed. When they exceed the room, whole lines are
      chosen by priority and then position: lines that contain `?`, then the
      first and the last prose line, then the rest from the top until one

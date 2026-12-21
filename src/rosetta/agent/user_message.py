@@ -33,7 +33,8 @@ _HEX_WORD = re.compile(r"[0-9A-Fa-f]{4,}")
 # Max characters per token of any tokenizer, bounding the first cut's remote count.
 _MAX_CHARS_PER_TOKEN = 8
 _FIT_ROUNDS = 4
-_WORD = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
+# The Hebrew hyphen (the maqaf, "־") joins a word's parts as "-" does.
+_WORD = re.compile(r"[^\W\d_]+(?:['’־-][^\W\d_]+)*")
 _EDGE_PUNCTUATION = "\"'’“”()[]{}<>.,;:!?"
 
 
@@ -55,8 +56,10 @@ def is_prose_line(line: str) -> bool:
     tokens = line.split()
     if len(tokens) < PROSE_MIN_TOKENS:
         return False
-    upper = sum(1 for ch in line if ch.isupper())
-    if upper > sum(1 for ch in line if ch.islower()):
+    # Every letter that is not a capital counts against the capitals, a letter of a script
+    # without case too: a Hebrew question naming RACF is not console output.
+    letters = [ch for ch in line if ch.isalpha()]
+    if 2 * sum(1 for ch in letters if ch.isupper()) > len(letters):
         return False  # mostly capitals: console output, JCL, listings
     words = sum(1 for t in tokens if _WORD.fullmatch(t.strip(_EDGE_PUNCTUATION)))
     return words >= PROSE_WORD_FRACTION * len(tokens)

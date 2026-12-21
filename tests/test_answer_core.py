@@ -2162,6 +2162,25 @@ def test_derived_query_keeps_the_question_when_pasted_lines_read_as_prose():
     assert query.index(opening) < query.index("worker 0 ") < query.index(question)
 
 
+@pytest.mark.parametrize("question", [
+    "למה העבודה הזאת נכשלה עם IEC141I אחרי השינוי?",
+    "איך מגדירים אזור ב־RACF אחרי השינוי?",
+], ids=["latin-capitals", "maqaf"])
+def test_a_hebrew_question_beside_a_console_paste_is_what_is_searched(question):
+    """Hebrew letters have no case, so the Latin capitals of a name never make the line console
+    output; the console and JCL lines beside it still give identifiers only."""
+    from rosetta.agent.user_message import derive_retrieval_query
+
+    settings = _settings()
+    log = [f"IEF4{i:02d}I PAYROLL STEP ENDED BY OPERATOR REQUEST סוף" for i in range(60)]
+    message = "\n".join([*log, "//STEP1 EXEC PGM=SORT WITH PARM FROM CARD", question])
+    assert len(message) > settings.query_max_chars
+    query = derive_retrieval_query(message, settings)
+    assert query.startswith(question)
+    assert "PAYROLL" not in query and "STEP1" not in query
+    assert query.split()[len(question.split())] == "IEF400I"
+
+
 # --- Coding mode ---
 
 _CODING_REQUEST = "Write an HLASM program that issues a WTO"
