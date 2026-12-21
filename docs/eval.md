@@ -1609,7 +1609,10 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   arm lets identifier questions in. A candidate search sends ceil(depth / `RERANK_BATCH_SIZE`)
   rerank requests, one after another (2, 7 and 10 at the default batch of 32); they are not
   counted by `SITE_EVAL_MAX_CALLS`. With `REQUEST_DEADLINE_S` set, a candidate answer whose
-  reranking runs past the deadline fails and counts against the arm.
+  reranking runs past the deadline fails and counts against the arm. Each generated question is
+  written from one passage, so these arms do not show what reranking does to a comparison
+  question, where one side can lose its places: check comparison questions separately before
+  keeping rerank on ([retrieval](retrieval.md#rerank-dispatch)).
 - **Verdict** (*proposed, pending the maintainer*; `VERDICT_*` and `GUARDS` in
   `eval/site_night.py`). Computed once, when every planned unit exists; nothing before that
   prints or stores one. A recommendation needs, against each baseline run, the paired
