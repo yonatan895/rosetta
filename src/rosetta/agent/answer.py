@@ -234,17 +234,56 @@ _SECURITY_REFUSAL_RE = re.compile(
 )
 
 
+# A plain refusal: one clause that says only that the excerpts do not cover something.
+_EXCERPTS_NAMED = (
+    r"(?:(?:the|these|those|your|any of the) )?(?:(?:supplied|provided|retrieved|available) )?"
+    r"(?:manual )?excerpts?(?: (?:supplied|provided|retrieved|above|here))?"
+)
+_NOT = r"(?: not|n't|n’t) (?:\w+ly )?"
+_COVERS = (
+    r"(?:contain|cover|mention|include|describe|document|discuss|address|provide|specify|state"
+    r"|give|list|define|explain|answer|show|identify)"
+)
+_COVERED = (
+    r"(?:contained|covered|mentioned|included|described|documented|discussed|addressed|provided"
+    r"|specified|stated|given|listed|defined|explained|answered|shown|identified)"
+)
+_PLAIN_REFUSAL_RE = re.compile(
+    rf"(?:\w+ly, )?(?:{_EXCERPTS_NAMED} (?:do|does|did){_NOT}{_COVERS}\b(?P<object>.*)"
+    rf"|none of {_EXCERPTS_NAMED} {_COVERS}s?\b(?P<none_object>.*)"
+    rf"|(?P<subject>.+?) (?:is|are|was|were){_NOT}{_COVERED} (?:in|by) {_EXCERPTS_NAMED}[.!]?)",
+    re.IGNORECASE,
+)
+# Anything that may carry the sentence on into an answer. It errs one way: a refusal that holds
+# one of these is read as an answer, never the reverse.
+_CARRIES_ON_RE = re.compile(
+    r"[,:;()—–]|\s-\s|\b(?:and|so|as|because|since|although|though|while|whereas|which|who"
+    r"|except|besides|beyond|than|only|instead|rather|therefore|thus|hence|yet)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_plain_refusal(clause: str) -> bool:
+    match = _PLAIN_REFUSAL_RE.fullmatch(" ".join(_EMPHASIS_RE.sub("", clause).split()))
+    return match is not None and not any(
+        part and _CARRIES_ON_RE.search(part) for part in match.groups())
+
+
 def is_refusal(answer_body: str) -> bool:
-    """True when the body explicitly declines from the excerpts, or is a complete one-sentence
-    security refusal. Shared with the answer-tier eval."""
+    """True when the body explicitly declines from the excerpts in some clause, or is a complete
+    one-sentence security refusal. Shared with the answer-tier eval."""
     low = answer_body.lower()
     return (any(m in low for m in REFUSAL_MARKERS)
-            or _SECURITY_REFUSAL_RE.fullmatch(answer_body.strip()) is not None)
+            or _SECURITY_REFUSAL_RE.fullmatch(answer_body.strip()) is not None
+            or ("excerpt" in low and any(
+                _is_plain_refusal(clause) for line in _prose_lines(answer_body, ())
+                for clause in _clauses(line))))
 
 
 # Whole-response refusal: every substantive clause is a refusal. A partial answer plus a caveat
-# is not an abstention, with no length threshold, so verbosity cannot flip it. A refusal marker
-# inside quotes is quoted text.
+# is not an abstention, with no length threshold, so verbosity cannot flip it. A clause that
+# cites an excerpt ([n]) answers, whatever caveat shares its sentence. A refusal marker inside
+# quotes is quoted text.
 _QUOTED_SPAN_RE = re.compile(r'"[^"\n]*"|“[^”\n]*”|`[^`\n]*`')
 _CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+|;\s*|,?\s+(?:but|however),?\s+", re.IGNORECASE)
 # A bare pointer to the excerpts ("See [1].") carries no claim of its own.
@@ -253,9 +292,13 @@ _POINTER_CLAUSE_RE = re.compile(
 )
 
 
+def _clauses(line: str) -> list[str]:
+    return [c for c in _CLAUSE_SPLIT_RE.split(" ".join(line.split())) if c and c.strip()]
+
+
 def _is_refusal_clause(clause: str) -> bool:
     unquoted = _QUOTED_SPAN_RE.sub(" ", clause)
-    return is_refusal(_INLINE_INDEX_RE.sub("", unquoted).strip())
+    return _INLINE_INDEX_RE.search(unquoted) is None and is_refusal(unquoted.strip())
 
 
 # Markdown emphasis only: backticks quote (see _QUOTED_SPAN_RE).
@@ -336,22 +379,27 @@ def is_abstention(
     *,
     supplied: AbstractSet[str] | None = None,
     doc_ids: AbstractSet[str] | None = None,
+    script_present: bool = False,
 ) -> bool:
     """True for a structured decline, or when every substantive clause (after citation/label
-    scaffolding and bare "See [n]" pointers) is a refusal. `citations` are the validated
+    scaffolding and bare "See [n]" pointers) is a refusal. A clause or line that cites an excerpt
+    is an answer clause, and so is one that carries on past its refusal beside code taken out of
+    the body (`script_present`: "..., so the JCL below ..."). `citations` are the validated
     citation lines, as in has_answer_body; `supplied` and `doc_ids` as in _judged_text."""
     answer_body = _judged_text(answer_body, supplied, doc_ids)
     if _structured_decline(answer_body, citations):
         return True
     if not is_refusal(answer_body):
         return False
+    pairs = list(_prose_line_pairs(answer_body, citations))
+    if any(_LEADING_INDEX_RE.match(raw) for raw, _candidate in pairs):
+        return False
     clauses = [
         clause
-        for line in _prose_lines(answer_body, citations)
-        for clause in _CLAUSE_SPLIT_RE.split(line)
-        if clause and clause.strip()
+        for _raw, line in pairs
+        for clause in _clauses(line)
     ]
-    if not clauses:
+    if not clauses or (script_present and any(_CARRIES_ON_RE.search(c) for c in clauses)):
         return False
     return all(
         _is_refusal_clause(c) or _POINTER_CLAUSE_RE.fullmatch(c.strip()) is not None
@@ -2893,7 +2941,8 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
 
     # Zero citations on abstention, so a refusal citing unsupporting chunks never looks grounded.
     # Enforced here, not by prompt, so every consumer inherits it.
-    abstained = is_abstention(body, citations, supplied=allowed_citations, doc_ids=doc_ids)
+    abstained = is_abstention(body, citations, supplied=allowed_citations, doc_ids=doc_ids,
+                              script_present=bool(script))
     if abstained:
         citations = []
         citations_inferred = False

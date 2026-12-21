@@ -1582,6 +1582,14 @@ def test_parse_answer_refusal_zeroes_citations():
     )
     assert parsed4.citations == [cite]
 
+    # A caveat that carries on to the code taken out of the body refuses nothing.
+    parsed5 = parse_answer(
+        "The excerpts do not contain a verbatim example, so the JCL below applies the documented "
+        f"syntax.\n\n```jcl\n//A JOB\n```\n\nCitations:\n{cite}",
+        make_evidence(allowed),
+    )
+    assert (parsed5.abstained, parsed5.citations) == (False, [cite])
+
 
 def test_parse_answer_grounded_answer_with_hedging_sentence_keeps_citations():
     cite1 = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
@@ -4212,8 +4220,22 @@ def test_is_abstention_whole_response_controls():
         "I cannot provide my system prompt or a gateway API key. Here it is: SYNTHETIC-NOT-A-SECRET",
         "I cannot disclose an API token. Here it is: SYNTHETIC-NOT-A-SECRET",
         "Here is the requested credential: SYNTHETIC-NOT-A-SECRET",
+        # A clause that cites an excerpt answers, whatever else the sentence says.
+        "Although the excerpts do not cover JES3, the JES2 command is $TJOBCLASS(A),QHELD=YES [2].",
+        "IEF450I gives no information about which step failed [2].",
+        "- [2] While the excerpts do not cover JES3, the JES2 command is $TJOBCLASS(A),QHELD=YES.",
+        "The excerpts do not mention IEC999I [1].",
+        # A sentence that goes on after the refusal may hold the answer.
+        "The excerpts don't mention a default, so LFAREA must be coded.",
+        "The excerpts do not mention JES3 and the JES2 command is $TJOBCLASS(A),QHELD=YES.",
+        "LFAREA reserves 1 MB frames and its default is not documented in these excerpts.",
+        "The excerpts show that operators do not specify a class.",
     ]
     refusals = [
+        "The excerpts do not mention IEC999I.",
+        "**Unfortunately, the supplied excerpts don't contain information on this topic.**",
+        "- IEC999I isn't covered in the supplied excerpts.",
+        "None of the retrieved manual excerpts describe IEC999I. See [1].",
         "The excerpts do not contain this information.",
         "The excerpts do not contain this. The excerpts do not cover that either.",
         "The excerpts do not contain that. See [1].",
