@@ -2022,6 +2022,28 @@ def test_text_above_a_title_stays_with_the_section_before_it(toc, page, expected
     assert [c.page_label for c in chunks if _TAIL in c.text] == ["1–2" if expected[0][0] == "WID100E" and len(expected) > 1 else "2"]
 
 
+@pytest.mark.parametrize(
+    "children, index_page, stored",
+    [
+        # A book's index: its letter headings, whatever their pages hold, are the index too.
+        ([[2, "Special characters", 2], [2, "A", 2], [2, "B", 3]], "Index\nSpecial characters\nA\nalloc, 7\n", []),
+        # A child that is no letter heading is a section of its own.
+        ([[2, "Building it", 3]], "Index\nalloc, 7\n", ["alloc, 7", "bind, 9"]),
+        # The page prints no "Index" line: how much of it is the index is not known.
+        ([[2, "A", 2], [2, "B", 3]], "A\nalloc, 7\n", ["alloc, 7", "bind, 9"]),
+    ],
+    ids=["letter headings", "topic below", "title not printed"],
+)
+def test_the_pages_of_a_books_index_are_not_stored(children, index_page, stored):
+    toc = [[1, "Chapter 1", 1], [1, "Index", 2], *children, [1, "Glossary", 4]]
+    pages = ["Chapter 1\nText.", f"{_TAIL}\n{index_page}", "B\nbind, 9\n", "Glossary\nTerms."]
+    chunks = make_chunks(_parsed_doc(toc, 4), pages, None)
+    text = {c.heading_path: c.text for c in chunks}
+    assert _TAIL in text["Chapter 1"] and text["Glossary"] == "Glossary\nTerms."
+    assert [entry for entry in ("alloc, 7", "bind, 9") if entry in "\n".join(text.values())] == stored
+    assert not any(path.endswith(("> A", "> B", "Special characters")) for path in text)
+
+
 def test_a_bookmark_title_wrapped_over_lines_still_cuts_its_page():
     long = "Restarting the widget server after a planned stop"
     toc = [[1, "WID101E", 1], [1, long, 1], [1, "WID103E", 1]]
@@ -2273,6 +2295,14 @@ def test_text_that_may_belong_to_another_entry_carries_no_message_id(between, la
     toc = [[1, "Widget messages", 1]] + ([[1, "Widget codes", 2]] if "CODE LIST" in last else [])
     first = f"Widget messages\nWID100I WIDGET FULL\nExplanation: Full.\nUser response: None.\nWID200I WIDGET READY\nExplanation: {_ENTRY_TEXT}"
     assert all(ids == [] for ids in _ids_beside(toc, [f"{first}\n{between}", last], "spare widget"))
+
+
+def test_an_entry_below_a_books_index_ends_at_the_next_heading():
+    toc = [[1, "Index", 1], [2, "A", 1], [1, "WID100I", 2], [1, "Widget jobs", 2]]
+    index = "\n".join(f"widget {n}, {n}" for n in range(40))
+    entry = f"WID100I WIDGET FULL\nExplanation: {_ENTRY_TEXT}"
+    pages = [f"Index\nA\n{index}", f"{index}\n{entry}\nWidget jobs\n{_OTHER_SUBJECT}\n{_ENTRY_ACTION}\n{_ENTRY_TEXT}"]
+    assert all(ids == [] for ids in _ids_beside(toc, pages, _OTHER_SUBJECT))
 
 
 @pytest.mark.parametrize(

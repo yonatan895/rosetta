@@ -549,6 +549,24 @@ def _named_skip(title: str, page_1based: int, front_matter_limit: int) -> bool:
     )
 
 
+# The bookmarks below a book's index: one a letter, and one each for what sorts before them.
+_INDEX_LETTER_RE = re.compile(r"(?:\w|numerics|numbers|symbols|special characters)$", re.IGNORECASE)
+_INDEX_PATH = "\0index"  # never a heading path: titles hold no control character
+
+
+def _is_book_index(entries: list[tuple[int, str, int]], n: int) -> bool:
+    """Entry `n` is titled as an index and the entry after it is one of its letter headings. An
+    "Index" without them may be a command or a chapter, and is only skipped by name."""
+    level, title, _ = entries[n]
+    return (
+        n + 1 < len(entries)
+        and _clean_title(title).casefold().endswith("index")
+        and bool(SKIP_ALWAYS_RE.search(_clean_title(title)))
+        and entries[n + 1][0] > level
+        and bool(_INDEX_LETTER_RE.match(_clean_title(entries[n + 1][1])))
+    )
+
+
 def _leading_sections(
     parsed: ParsedDoc,
     entries: list[tuple[int, str, int]],
@@ -602,8 +620,22 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
     kept: list[tuple[int, str, int]] = []
     # Per kept entry: its title when the owner stored it whole (ParsedDoc.toc_cut), else "".
     kept_leaf: list[str] = []
-    for position, (level, raw_title, page_1based) in zip(order, entries, strict=True):
+    # A book's index bounds the section before it like a kept entry; its own sections go.
+    index_at: set[int] = set()
+    index_level: int | None = None
+    for n, (position, (level, raw_title, page_1based)) in enumerate(zip(order, entries, strict=True)):
         title = _clean_title(raw_title)
+        if index_level is not None and level > index_level and _INDEX_LETTER_RE.match(title):
+            continue
+        index_level = None
+        if _is_book_index(entries, n):
+            index_level = level
+            page = page_texts[page_1based - 1] if page_texts and 0 < page_1based <= len(page_texts) else ""
+            if _title_span(page, title, alone=True):
+                index_at.add(len(kept))
+                kept.append((level, title, page_1based))
+                kept_leaf.append("")
+            continue
         if not title or _named_skip(title, page_1based, front_matter_limit):
             continue
         kept.append((level, title, page_1based))
@@ -626,10 +658,13 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
 
     for idx, (level, title, page_1based) in enumerate(kept):
 
-        while stack and stack[-1][0] >= level:
-            stack.pop()
-        stack.append((level, title))
-        heading_path = _join_heading_path([t for _, t in stack])
+        if idx in index_at:
+            heading_path = _INDEX_PATH
+        else:
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            stack.append((level, title))
+            heading_path = _join_heading_path([t for _, t in stack])
         group.append((level, title, heading_path))
         leaf = kept_leaf[idx]
         leaf_of[heading_path] = leaf if leaf_of.get(heading_path, leaf) == leaf else ""
@@ -666,7 +701,7 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
             group = []
             leaf_of = {}
 
-    return sections
+    return [s for s in sections if s.heading_path != _INDEX_PATH]
 
 
 def _split_jcl_statements(text: str) -> list[str]:
@@ -1528,6 +1563,9 @@ def _entry_marks(
                 partial(_canonical_code, wait_state=bool(_WAITSTATE_HEADING_RE.search(section.heading_path)))
                 if code_section and _CODE_ENTRIES_HEADING_RE.search(section.heading_path)
                 else None,
+                sum(1 for line in page_texts[section.page_start][: section.start_char].splitlines() if line.strip())
+                if paras[0][0] == section.page_start
+                else 0,
             )
             for section, paras, code_section in sections
         ],

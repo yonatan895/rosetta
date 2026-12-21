@@ -81,6 +81,7 @@ class SectionText(NamedTuple):
     paras: Sequence[tuple[int, str]]  # (page index, paragraph), in reading order
     # The stored form of a code line that opens an entry here; None where code lines open none.
     code: Callable[[str], str] | None
+    lines_above: int = 0  # text lines above it on its first page, whether or not a section holds them
 
 
 class _Event(NamedTuple):
@@ -205,8 +206,9 @@ def _read_lines(
     previous = ""
     related = False  # the line before is of a list of identifiers the entry refers to
     worded = False  # the line before holds an identifier behind one word
-    for section, (paras, code) in enumerate(sections):
+    for section, (paras, code, lines_above) in enumerate(sections):
         bases.append(offset)
+        first = len(offsets)
         for page, para in paras:
             alone = "\n" not in para  # one line between blank ones, as a heading is written
             for raw in para.splitlines():
@@ -225,6 +227,8 @@ def _read_lines(
                     if unplaced or not complete or left_out:
                         events.append(_Event(number, section, "gap"))
                     page_now, on_page = page, 0
+                if number == first:
+                    on_page = lines_above
                 if worded and _ANY_LABEL_RE.match(line):
                     events.append(_Event(number - 1, section, "shape"))
                 worded = False

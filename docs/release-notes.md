@@ -2815,3 +2815,25 @@ index built by other rules: it does not start on it, or answers with the fixed 5
 alias first and then the earlier release, as the upgrade guide says.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Sections end where the next heading is printed; page text keeps more of a manual's own values
+
+What an operator does:
+
+- **Re-ingest.** The extraction rules version changes; this rides the re-ingest of the entry
+  above. Chunk boundaries and heading paths change, so the affected chunks get new ids and new
+  embeddings; with `INGEST_DENSE_REUSE=reuse` the others are taken over
+  ([ADR-0023](adr/0023-dense-reuse-across-rules-change.md)). Bookmarks or notes that hold a
+  chunk id of the earlier release no longer resolve for the affected chunks.
+- **What changes** ([ingest §3 and §4](ingest.md#4-chunking-chunkpy)):
+  - text above a page's first heading is stored and cited under the section it ends, not
+    under the heading that follows it;
+  - a bookmark title the page prints over two or more lines cuts its page like a one-line title;
+  - only the number nearest a page's edge is taken as the page number, so the last values of
+    a table at the foot of a page are kept;
+  - a topic whose title ends in "index" or "notice" keeps its own heading, and a text document with such a
+    heading is no longer refused (`text_heading_skipped` still refuses the words alone);
+  - the pages of a book's index are not stored;
+  - a form feed or vertical tab between two words no longer joins them.
+
+Nothing is removed from the extension surface.
