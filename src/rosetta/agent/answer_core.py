@@ -1285,8 +1285,9 @@ async def execute_answer_core_stream(
         async for event in first_events:
             yield event
     finish_reason = call.finish_reason
-    # Only a call that ended on length before any of its text reached the client is asked again.
-    lower = None if call.content_parts else _length_retry_effort(
+    # Only a call that ended on length before any of its text reached the client is asked again;
+    # blank deltas are no text, as for the buffered answer.
+    lower = None if "".join(call.content_parts).strip() else _length_retry_effort(
         settings, input_data, effort, finish_reason, deadline_left, deadline_s
     )
     retry = lower is not None

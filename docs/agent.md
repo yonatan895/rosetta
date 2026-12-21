@@ -2887,8 +2887,8 @@ tokenizer share; a later named profile can carry its own instance.
   - *A final answer cut before any of it was shown.* With the retry key on, an
     answer call that ends on length before any model text reached the client (a
     buffered caller: JSON `/v1/answer` or chat; or a stream that ended on
-    length with no content frame) is asked once more, with the same messages and
-    cap, at the lowest offered effort (`reasoning_depth_effort("quick")`). The
+    length with no content frame, or only blank ones) is asked once more, with the same
+    messages and cap, at the lowest offered effort (`reasoning_depth_effort("quick")`). The
     agent's own notices and ledger, already streamed, do not count as shown and
     are not sent again. There is no retry when it would be the same request: the
     first call already ran at the lowest offered effort, or the effort is not sent

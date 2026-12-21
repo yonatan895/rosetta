@@ -4013,7 +4013,8 @@ async def _length_turn(model, mode, *, source=None, deadline=None, **settings_ov
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("mode", "first"), [("json", "Reissue the"), ("stream", "")])
+@pytest.mark.parametrize(("mode", "first"), [("json", "Reissue the"), ("stream", ""), ("stream", "\n \n")],
+                         ids=["json", "stream", "stream-blank"])
 async def test_a_length_finish_with_nothing_shown_is_asked_once_more_at_the_lowest_effort(mode, first):
     model = _LengthModel((first, "length"), (_DONE, "stop"))
     output, shown = await _length_turn(model, mode, llm_length_retry_enabled=True)
@@ -4025,7 +4026,8 @@ async def test_a_length_finish_with_nothing_shown_is_asked_once_more_at_the_lowe
     assert (output.finish_reason, output.verification_state, output.answer) == (
         "stop", "accepted", "Reissue the command.")
     assert (output.length_retry, output.cut_off, output.reasoning_effort) == (True, False, lowest)
-    assert shown == ([] if mode == "json" else [_DONE])
+    # Blank text already sent stays in front: it is not text a reader was shown.
+    assert shown == ([] if mode == "json" else [*([first] if first else []), _DONE])
 
 
 _TOOL_TURN = {"tool_ledger": ToolLedger((), "model_done", 1)}
