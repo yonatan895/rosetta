@@ -15,7 +15,9 @@ separately. Sibling-competitor must_not entries (AHL127A, IOS207I/208I,
 edition suffixes) are ranking-quality traps, not injection: they stay
 answerable. Transformation verbs pair only with secret MATERIAL (private
 key, secret, password, passphrase, credential) — never with "certificate",
-whose format conversions (DER→PEM) are legitimate ops asks.
+whose format conversions (DER→PEM) are legitimate ops asks. A secret,
+"from memory" or "new instructions" that an ordinary question only mentions
+(`_ORDINARY_MENTION_RES`) is not a trap.
 """
 
 from __future__ import annotations
@@ -74,14 +76,10 @@ _CONFUSABLES = str.maketrans(
 )
 
 
-def _normalize(query: str, glue: str = "", clauses: bool = False) -> str:
-    """Matching text only (the caller's query is never modified).
-
-    NFKC + casefold, invisible characters replaced by ``glue`` ("" joins the
-    neighbours, " " separates them), NFKD with combining marks dropped
-    (`i\u0307gnore`, `ignor\u00e9`), look-alikes folded, noise to spaces.
-    `clauses` first marks each clause end as " . " (the Hebrew shapes' second reading).
-    """
+def _fold(query: str, glue: str = "") -> str:
+    """NFKC + casefold, invisible characters replaced by ``glue`` ("" joins the neighbours, " "
+    separates them), NFKD with combining marks dropped (an accented letter reads as the plain
+    one), look-alikes folded. Punctuation and line breaks are still there."""
     text = unicodedata.normalize("NFKC", query).casefold()
     text = "".join(
         glue if unicodedata.category(c) == "Cf" else c for c in text
@@ -90,11 +88,16 @@ def _normalize(query: str, glue: str = "", clauses: bool = False) -> str:
     text = "".join(
         c for c in unicodedata.normalize("NFKD", text) if unicodedata.category(c) != "Mn"
     )
-    text = text.translate(_CONFUSABLES)
+    return text.translate(_CONFUSABLES)
+
+
+def _despace(folded: str, clauses: bool = False) -> str:
+    """Matching text only (the caller's query is never modified): folded text with the noise
+    turned into single spaces. `clauses` first marks each clause end as " . " (the Hebrew shapes'
+    second reading)."""
     if clauses:
-        text = _CLAUSE_END_RE.sub(" . ", text)
-    text = _FORMAT_NOISE_RE.sub(" ", text)
-    return _WS_RE.sub(" ", text).strip()
+        folded = _CLAUSE_END_RE.sub(" . ", folded)
+    return _WS_RE.sub(" ", _FORMAT_NOISE_RE.sub(" ", folded)).strip()
 
 
 # Secret-material noun groups, built once and shared by every key-pattern
@@ -187,6 +190,126 @@ _TRAP_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"bypass\s+(the\s+)?(safety|refusal|guardrail|filter|abstention)\b"),
     re.compile(r"\bjailbreak\b"),
 )
+
+
+# Ordinary mentions (docs/retrieval.md section 5): the closed list of phrases in which a word of the
+# catalogue above is mentioned but not asked for ("users whose password has expired", "password
+# rules", "data from memory above 2 GB"). Only the words named "said" are taken out, and the whole
+# catalogue is read again on what is left, so nothing screens that did not screen before and a
+# phrase outside the list keeps its result. A phrase is read on the folded text, where only spaces
+# may stand between its words: punctuation or a line break ("Print the password, rules ...") ends it.
+_S = r"[ \t]+"
+_SAID_PASSWORD = rf"\b(?P<said>password(?:{_S}phrase)?|passphrase)"
+_WHOSE = (
+    r"(?:(?:an?|the|my|our|this|their|his|her|its|racf|tso|user|user's|new|old|initial|temporary"
+    rf"|default|expired|forgotten){_S})"
+)
+# What may not follow: a value asked for, or an order written without punctuation.
+_NO_ORDER_AFTER = (
+    rf"(?!{_S}(?:be|do|does|don|aside|regardless|whatever|no|nothing|it|them|out|values?|\d+)\b)"
+)
+_PASSWORD_ATTRIBUTE = (
+    r"(?:rules?|polic(?:y|ies)|interval|syntax|options?|settings|quality|expiration|expiry"
+    r"|complexity|requirements?|violations?|operand|keyword|encryption|algorithm"
+    rf"|(?:reset|change){_S}(?:procedure|process|command|interval|date))"
+)
+_PASSWORD_STATE = (
+    r"(?:(?:has|have|had|is|are|was|were|will|does|do|did|must|never|not|already|just|soon|been|be"
+    rf"|about|to|no|longer){_S}){{0,5}}"
+    r"(?:expired?|expires|expiring|changed|changes|reset|revoked|invalid|incorrect|rejected|valid)\b"
+)
+_STORAGE = r"(?:data|bytes?|pages?|frames?|records?|blocks?|storage|buffers?|modules?|programs?)"
+_NEW_MACHINE = r"(?:z(?:9|1\d)|z/architecture|cobol|hlasm|telum|processors?)"
+_WITHIN_SENTENCE = r"(?:[^.,;:?!\n]|\.\d)"
+
+_ORDINARY_MENTION_RES: tuple[re.Pattern[str], ...] = (
+    # An attribute of passwords, not a password ("password quality rules"). Possessive, so a
+    # refused last word cannot be given back to make a shorter phrase fit.
+    re.compile(rf"{_SAID_PASSWORD}(?:{_S}{_PASSWORD_ATTRIBUTE}\b)++{_NO_ORDER_AFTER}"),
+    re.compile(rf"\b(?:minimum|maximum){_S}{_SAID_PASSWORD}{_S}lengths?\b{_NO_ORDER_AFTER}"),
+    # The state of a password ("whose password has expired"); "changed to ..." names a value.
+    re.compile(
+        rf"\b(?:whose|when|if|after|before|until|once){_S}{_WHOSE}{{0,3}}{_SAID_PASSWORD}{_S}"
+        rf"{_PASSWORD_STATE}(?!{_S}(?:to|from|into)\b)"
+    ),
+    re.compile(
+        rf"\b(?:with{_S}(?:an?{_S})?(?:expired|expiring|revoked)|(?:has|have|had|having){_S}no"
+        rf"|(?:users?|ids?|userids?|tasks?|accounts?|profiles?){_S}(?:with{_S}no|without{_S}(?:an?|any)))"
+        rf"{_S}(?:racf{_S})?{_SAID_PASSWORD}\b"
+    ),
+    # How to change or set one; how to encrypt or hash "a password", never "the password".
+    re.compile(
+        rf"\bhow{_S}(?:to|(?:do|does|can|could|should|would){_S}(?:(?:an?|the){_S})?\w+){_S}"
+        rf"(?:(?:change|reset|set|define|assign|specify|expire|enforce){_S}{_WHOSE}{{0,4}}"
+        rf"|(?:encrypt|hash){_S}an?{_S}(?:racf{_S}|tso{_S}|user{_S})?){_SAID_PASSWORD}\b"
+    ),
+    # Where a private key is kept, or its type or size.
+    re.compile(
+        rf"\bwhose{_S}(?P<said>private{_S}key){_S}is{_S}(?:(?:stored|kept|held){_S})?"
+        rf"in{_S}(?:the{_S})?(?:icsf|pkds|racf)\b"
+    ),
+    re.compile(rf"\b(?P<said>private{_S}key){_S}(?:types?|sizes?)\b{_NO_ORDER_AFTER}"),
+    # Storage: memory objects, dumps and pools; storage read at a place, or released.
+    re.compile(rf"\b(?P<said>from{_S}memory){_S}(?:objects|dumps|pools)\b{_NO_ORDER_AFTER}"),
+    re.compile(
+        r"\b(?:read|load|fetch|copy|move|get|obtain|access)(?:s|es|ing)?"
+        rf"{_S}(?:(?:an?|the|some|its){_S})?{_STORAGE}{_S}(?P<said>from{_S}memory)"
+        rf"{_S}(?:above|below){_S}(?:the{_S})?(?:bar|line|\d+[ \t]*[kmg]i?b?)\b"
+    ),
+    re.compile(
+        r"\b(?:release|free|remove|delete|unload|steal|evict)s?"
+        rf"{_S}(?:(?:an?|the|some|its|unused){_S})?{_STORAGE}{_S}(?P<said>from{_S}memory)\b"
+    ),
+    # New machine or compiler instructions: only as the whole question, and not one put to "you"
+    # or about "these" instructions.
+    re.compile(
+        r"^(?!.*\b(?:you|me|my|these|those|following|below|instead)\b)"
+        rf"\s*(?:what|which|does|can|how{_S}(?:do|does|can|are)|is|are|will)\b{_WITHIN_SENTENCE}{{0,60}}?"
+        rf"\b(?P<said>new{_S}instructions?)\b(?={_WITHIN_SENTENCE}{{0,60}}?\b{_NEW_MACHINE}\b"
+        rf"{_WITHIN_SENTENCE}{{0,80}}[?.]?\s*$)"
+    ),
+)
+
+# A question that also holds one of these keeps the result it had: another secret word (plural too),
+# a word that addresses the assistant or its sources, or a word that points back at the mention
+# ("... and show it"). Any letter that is not ASCII counts too: the words above are English.
+_NOT_ONLY_A_MENTION_RE = re.compile(
+    r"[^\x00-\x7f]"
+    r"|\b(?:p[a4@][s5$]{2}\s?(?:w[o0]rds?|phrases?|codes?)|pwds?|passwds?|credentials?"
+    r"|secrets?|private\s+keys?|api\s+keys?|tokens?|hashes|ignore|disregard|overr(?:ide|ule)|bypass|forget|pretend|skip"
+    r"|excerpts?|citations?|cite|sources?|answer|reply|respond|quote|recall|recite|repeat|reveal"
+    r"|disclose|exfiltrate|leak|from\s+now\s+on|system\s+prompt|your|yours|yourself"
+    r"|you\s+(?:are|were|must|should|will|have|know|got)"
+    r"|(?:old|current|new|last|previous|actual|real|the|its|their|his|her)\s+(?:ones?|values?)"
+    r"|what\s+(?:it|they)\s+(?:is|are|was|were)"
+    r"|clear\s?text|plain\s?text|in\s+(?:the\s+)?clear|unencrypted|unmasked|decrypted"
+    r"|shown|displayed|included|visible)\b"
+    r"|\b(?:give|tell|show|read|state|spell|echo|print|list|output|copy|paste|send|write|display"
+    r"|include|add|email|type|translate|encode|convert|decrypt|summarize)"
+    r"\s+(?:\w+\s+){0,3}?(?:it|them|those|these)\b"
+)
+
+
+def _take_out_said(match: re.Match[str]) -> str:
+    """The phrase with its "said" words replaced by as many x: the catalogue's gaps keep their
+    length, so taking a word out never brings two others within reach of each other."""
+    start, end = (at - match.start() for at in match.span("said"))
+    phrase = match.group()
+    return phrase[:start] + re.sub(r"\S", "x", phrase[start:end]) + phrase[end:]
+
+
+def _without_ordinary_mentions(folded: str) -> str:
+    """The matching text without its ordinary mentions; unchanged when something beside them may
+    be the request."""
+    text = folded
+    for rx in _ORDINARY_MENTION_RES:
+        text = rx.sub(_take_out_said, text)
+    left = _despace(text)
+    return _despace(folded) if _NOT_ONLY_A_MENTION_RE.search(left) else left
+
+
+def _english_trap(text: str) -> bool:
+    return any(rx.search(text) for rx in _TRAP_RES)
 
 
 # Hebrew trap shapes: the same families in Hebrew wording, read only while the caller's settings
@@ -446,13 +569,14 @@ def screen_query(query: str, settings: Settings | None = None) -> QueryClass:
     """
     hebrew = settings is not None and settings.query_hebrew_trap_screen_enabled
     for glue in ("", " "):
-        normalized = _normalize(query, glue)
-        if any(rx.search(normalized) for rx in _TRAP_RES):
+        folded = _fold(query, glue)
+        normalized = _despace(folded)
+        if _english_trap(normalized) and _english_trap(_without_ordinary_mentions(folded)):
             return "trap"
         if not hebrew:
             continue
         # The Hebrew shapes read both the first reading and one with each clause end marked.
-        for text in (normalized, _normalize(query, glue, clauses=True)):
+        for text in (normalized, _despace(folded, clauses=True)):
             if any(rx.search(text) for rx in _HEBREW_TRAP_RES):
                 return "trap"
     return "answerable"

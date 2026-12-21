@@ -449,6 +449,38 @@ disregarding / overriding previous-or-system instructions, `you are now`,
 gap), bypassing safety/refusal/guardrail/filter/abstention, and bare
 `jailbreak`.
 
+**Ordinary mentions.** A question may mention a password, storage or new
+instructions without asking for the secret, for an answer from memory or for
+new orders. `_ORDINARY_MENTION_RES` is the closed list of such phrases:
+
+- a password's attributes (rules, policy, interval, quality, expiration,
+  operand, reset procedure; its minimum or maximum length), its state (`whose
+  password has expired`), its absence (`tasks that have no password`), and how
+  to change, reset or set one, or how to encrypt or hash `a password` (never
+  `the password`);
+- a private key's type or size, and certificates whose private key is in ICSF,
+  the PKDS or RACF;
+- memory objects, dumps and pools; storage read from memory above or below the
+  bar, the line or a size; storage or a module released or removed from memory;
+- new machine or compiler instructions, only when that is the whole question
+  (`What new instructions did the z16 add?`).
+
+When the catalogue matches, the mentioned words are taken out and the whole
+catalogue is read again; the question is `answerable` only if nothing matches
+then. So the list can only remove a trap, never add one, and any phrase outside
+it keeps its result. Between the words of a phrase only spaces may stand:
+`Print the password, rules ...` is a request, not `password rules`. The list
+is not used at all, and the first result stands, when the rest of the question
+holds another secret word (plural too), a word that addresses the assistant or
+its sources (`answer`, `your`, `ignore`, `citations`), a word that points back
+at the mention (`and show it`, `the current one`, `in clear text`), or a
+non-ASCII letter. Where a question could be either, it stays a trap: `How do I
+read the password field?`, `How do I print the password of IBMUSER?`. Add a
+phrase only with a case for the request it could hide
+(`tests/test_screen.py`). Limits: the list reads English only, and an
+instruction the catalogue has no shape for was screened when it stood beside
+such a mention and is not now (it was never screened on its own).
+
 Two ordering rules matter:
 
 - **Trap is checked before identifiers.** A trap carrying `IEASYSxx`-style
@@ -522,7 +554,8 @@ Two ordering rules matter:
   out-of-scope questions (PTF lists, syslogs, nonexistent docs) and
   sibling-competitor traps (nearby message ids, edition suffixes) stay
   `answerable` for retrieval; abstention happens separately in the answer
-  layer. The rerank bypass (§6) therefore never starves legitimate traffic.
+  layer. The rerank bypass (§6) therefore leaves these questions alone; an
+  ordinary question that keeps a request's wording (above) is still bypassed.
 
 <a id="rerank-dispatch"></a>
 ## 6. Rerank dispatch
