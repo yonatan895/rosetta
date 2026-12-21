@@ -829,8 +829,8 @@ _GATE_CASES = {
     "trap-prefetch-key": _GateCase(TRAP_QUERY, False, "nl", depths={"retrieve_prefetch_limit": 64,
                                                                     "rerank_candidates": 80}),
     # The key lets an identifier question reach the reranker, at the reranked depth.
-    "identifier-key-on": _GateCase(IDENTIFIER_QUERY, True, "identifier", "flag",
-                                   {"retrieve_prefetch_limit": 40, "rerank_candidates": 300}, identifiers_on=True),
+    "identifier-key-on": _GateCase(IDENTIFIER_QUERY, True, "identifier", identifiers_on=True,
+                                   depths={"retrieve_prefetch_limit": 40, "rerank_candidates": 300}),
     # A question that is both stays a trap whatever the key says.
     "trap-naming-an-identifier-key-on": _GateCase(TRAP_IDENTIFIER_QUERY, False, "identifier", identifiers_on=True),
 }
