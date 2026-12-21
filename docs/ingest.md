@@ -1685,7 +1685,9 @@ thread pool.
   delete/upsert and flips it `committed` only on the success path: zero
   document failures AND a read-only scope proof that (a) no completion
   marker under another `manifest_digest` remains whose revision still holds
-  a point (a zero-point marker certifies no searchable vector; one left by
+  a point (in the staging, or, for a staging started without live's points, in
+  live under an id the build did not write: [a rebuild without the copy](#rebuild-copy);
+  a zero-point marker certifies no searchable vector; one left by
   the former sibling sweep therefore needs no control-collection edit —
   the next complete `--reingest` commits over it) and (b) every searchable
   point is attributable to a verified walked document of this run (a new
@@ -1867,7 +1869,7 @@ thread pool.
   resume). Because the fingerprint embeds every re-embed-required field,
   a revision-only change derives a **distinct** staging
   generation instead of reconverging live. Staging starts as an exact copy
-  of live made through the points API (`qdrant_io.clone_collection`: every
+  of live (except [a rebuild over other extraction rules](#rebuild-copy)) made through the points API (`qdrant_io.clone_collection`: every
   point's id, named vectors and payload, AND the completion markers, into
   collections created with the selected policy and verified by exact id
   set; no node-local snapshot, so distributed generations copy
@@ -2109,6 +2111,16 @@ thread pool.
   read error counts as not ready. It logs one line, `action: swap_index_wait`, with
   `collection`, `ready`, `waited_s` and `bound_s`, and changes no guard, seal or receipt.
   At 0 no status is read and no line is logged.
+- <a id="publish-state-version"></a>**Publish state version:** the publish state file is
+  written as version 2, and as version 3 exactly while it holds a field that an earlier
+  release must not ignore. A release from before such a field reads versions 1 and 2 only and
+  refuses a version 3 record (`unrecognized publish state`) before any write and before it
+  looks at the staging, for a resume, a `--reingest` and a publish alike. Each such field has its
+  own name and leaves the record when its hazard is over, so the record is version 2 again.
+  A version 3 record without such a field, or a version 1 or 2 record with one, is refused.
+  The field: `uncopied` (`true`), a staging created without a copy of the serving
+  generation ([what the build copies](#rebuild-copy)); it is written before the staging is
+  created and leaves the record when the candidate is sealed.
 - **Durable build identity:** new publication sidecars use version 2 and record a
   full canonical UUID plus the observed predecessor under the target lock before
   collection writes. The UUID is independent of representation and chunk UUID5
@@ -2238,7 +2250,9 @@ thread pool.
      earlier release's own ingest still runs afterwards; only a build recorded for these
      inputs (step 1) resumes. This refusal comes before step 1's refusal of a record for
      other inputs. A live generation whose points carry no `rules_v` (before rules
-     versioning) is not read here and is refused by the build's gate, after the copy. `--reingest` re-processes every document and carries nothing:
+     versioning) is not read here and is refused by the build's gate, after the copy. `--reingest` re-processes every document and carries nothing, so over a generation of
+     other extraction rules its staging starts without live's points
+     ([a rebuild without the copy](#rebuild-copy)):
      nothing is carried across a rules change, whatever the key; with `INGEST_DENSE_REUSE=reuse`
      an unchanged chunk's dense vector is taken from live instead of embedded
      ([dense reuse](#dense-reuse-take)). `dense_quantization` decides only the form that staging
@@ -2255,6 +2269,72 @@ thread pool.
   in its own form: before the switch the run logs `action: dense_quantization` with
   `candidate`, its form and the selected one (a held candidate always logs it), and the next
   run builds the selected form by clone and carry, a third generation.
+- <a id="rebuild-copy"></a>**A `--reingest` over other extraction rules copies no point of
+  live** (`publish.RebuildCopy`, `ensure_staging` mode `uncopied`; no key). Such a build
+  re-embeds every document it walks and deletes every point of a document it retires, so a
+  copy of live's points was written only to be replaced. When the run creates the staging it
+  reads live once: the payload fields `doc_id`, `source_rev` and `rules_v` of every point
+  (no text, no vector) and live's control records. When every point names a rules version,
+  a document and a revision, and every stored (document, revision) pair has a completion
+  marker bound to live under those other rules, the staging is created with live's
+  collection settings and payload indexes, live's control records are copied as before, and
+  the build writes only its own points, each once. The run logs `action: rebuild_copy` with
+  `result: skipped` and the `points` it read; `publish_stage`, the `copy` stage line and
+  the `publish` line's `staging_mode` say `uncopied`, and the stage line has
+  `control_points` and no `points`.
+  - **A document live serves that the run neither walked nor retired still refuses.** Its
+    copied marker is stale at the migration commit, and live still holds a point of its
+    revision under an id the build did not write: the commit refuses with the message a
+    copied point gave (`representation migration incomplete: N completion marker(s) remain
+    under another contract`), the contract stays pending and the alias does not move
+    (`completion.stale_completion_markers` with `ancestor`: for a marker bound to live
+    under other rules that has no point in the staging it reads ids of live, nothing else).
+    A revision whose every id the build wrote again, for example under another document
+    id, does not count, as its copy would have been overwritten in place.
+  - **A live generation the read cannot account for is copied as before** (`result: copied`
+    with `reason` `point_without_rules_version`, `point_without_revision` or
+    `unmarked_point`; the read stops at the first such point; `copy` stage `mode: cloned`),
+    and the gates that read the copied points refuse as before.
+  - **Every other build copies as before:** an ordinary run, a repair on unchanged rules, a
+    forced build after another change (embedding revision, labels). The decision is made
+    only by a forced build over a live generation whose committed contract names other
+    extraction rules, and only when that run creates the staging. A forced build over a
+    live generation of another fingerprint reads live's manifest record before the copy
+    instead of after it (with `INGEST_COPY_SERVER_SIDE` on it reads that record again after
+    the copy: two requests more); no other request is added to a build that copies.
+  - **A staging that exists is not decided again.** One an earlier release left copied,
+    part copied or marked by its server-side copy resumes as before (the marked copy is
+    repeated and proven first); its copied points are deleted or rewritten document by
+    document, and the commit check above also refuses a part copy that lacks an unwalked
+    document's points.
+  - **A release from before this rule refuses the build until it is sealed.** Such a
+    release takes every staging for a copy of live, never reads live for a missing point,
+    and would publish without a served document the corpus lacks. So the publish state file
+    of a staging created without the copy carries `uncopied` and
+    [version 3](#publish-state-version), from before the staging exists and through every
+    rewrite. On that file the earlier release's ingest stops with `unrecognized publish
+    state`, with or without `--reingest`, before it writes anything or reads the staging (it
+    has read the alias and whether the live collection exists), wherever the rebuild stopped
+    or was refused; its generations listing shows the file as
+    `unreadable`. Finish the build with this release, or abandon it to go on with the
+    earlier one: remove the state file, then delete the staging and its `__completions`
+    companion in Qdrant with the writer credentials. The earlier release never writes into
+    an abandoned staging: its `--reingest` refuses one stopped before its migration commit
+    (`exists from an unrecorded unfinished build`) and builds its own generation by copy,
+    under the next free name, beside one stopped after it; once the staging is gone it
+    builds its own by copy under that name. A sealed candidate is complete
+    and no release rewrites it: at the seal the field leaves the record, and an earlier
+    release with the same inputs holds or switches the candidate like one of its own (a run
+    that died between the seal and that rewrite leaves the file guarded until this release
+    runs again).
+  - **The copy keys** (`INGEST_COPY_STREAMS`, `INGEST_COPY_PASSTHROUGH`,
+    `INGEST_COPY_SERVER_SIDE`) act on a copy of live's points. On such a build there is
+    none: the server-side copy sends no recover call and leaves no mark, copy streams start
+    no worker, and the passthrough applies to the control records' copy only.
+  - **An ordinary rerun of a stopped or refused rebuild** is refused as before, now always by the
+    contract: `representation drift on extraction_rules` until the build's contract is
+    pending, `has an unfinished representation migration` after; both name `--reingest`.
+    (A staging holding copied points answered `extraction-rules mismatch` there.)
 - <a id="interrupted-copy"></a>**A rerun after an interrupted copy** (`finish_interrupted_copy`
   before `ensure_staging`, `qdrant_io.finish_copy`; site tunable
   `INGEST_FINISH_INTERRUPTED_COPY` of the ingest Job, default `true`). A build cloned from
@@ -2796,7 +2876,9 @@ monotonic wall seconds rounded to the millisecond.
     vectors), `marker` (completion marker write).
 - **Other parts:** `plan` has `identity_seconds` (the identity gate again) and
   `verify_seconds` when it verifies skips and carries in one payload pass; `copy` has `mode`, `points` and `control_points` (points copied into
-  the data and the control collection), `readback_seconds` (the id-set check) and the
+  the data and the control collection; no `points` when no data point was copied, as in
+  `uncopied`, whose one read of live's point payloads is in the stage's `seconds` and
+  in none of the request counters below), `readback_seconds` (the id-set check) and the
   summed seconds and count of its requests, both collections together: `read_seconds`
   and `read_requests` (reads of live: scrolls and, in a fanned-out copy, each page's
   retrieve), `write_seconds` and `write_requests` (upserts to staging). Summed call
@@ -2825,7 +2907,7 @@ monotonic wall seconds rounded to the millisecond.
 | `identity` | Opens every document to resolve its id; collapses byte-identical copies and refuses colliding ids (publish; `plan` repeats the gate, its `identity_seconds`) | Documents opened | — |
 | `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
 | `dense_reuse` | Only a new `--reingest` build with `INGEST_DENSE_REUSE=reuse`: the eligibility check and the endpoint's sample check against live, before the copy (the sample's embedding requests are not in `dense_requests`) | Endpoint speed, sample size | `INGEST_DENSE_REUSE` |
-| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH`, `INGEST_DIRECT_WRITES`, `INGEST_UNCOMPRESSED_READS`, `INGEST_COPY_SERVER_SIDE` |
+| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); a `--reingest` over other extraction rules reads live's point payloads once and copies the controls only (`uncopied`, [a rebuild without the copy](#rebuild-copy)); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH`, `INGEST_DIRECT_WRITES`, `INGEST_UNCOMPRESSED_READS`, `INGEST_COPY_SERVER_SIDE` |
 | `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; a resumed dense reuse build repeats its eligibility and sample check, or drops its markers when it stops reusing; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal, in the schema of that seal | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_DENSE_REUSE`, `INGEST_UNCOMPRESSED_READS`; `INGEST_SEAL_SCHEMA` of the run that published live |
 | `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
 | `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |

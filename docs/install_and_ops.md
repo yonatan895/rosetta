@@ -2518,6 +2518,31 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   log; the pipeline prints `HELD before the switch` and deploys nothing). The
   alias, A's generation and A's answers are untouched, for as long as you like;
   rerunning it embeds nothing.
+- **What the build copies.** The build does not copy A's points into B's generation
+  first: every one of them would be replaced. It reads A's point payloads once (no text, no
+  vector), logs `action: rebuild_copy` with `result: skipped`, and its `publish_stage` line
+  says `mode: uncopied`. Each point of B's generation is written once. Qdrant holds A's
+  generation whole and B's as it grows: one generation's points at the start of the build,
+  two at its end and until A is disposed of, never A's points twice. Before the build,
+  dispose of what `generations.sh list` shows as disposable (builds older than A, their
+  snapshots, leftovers of abandoned builds as described below); A itself stays, it serves
+  and the build reads it. `result: copied` with a `reason` means A's generation holds
+  points the build cannot account for without a copy (no rules version, no revision, or
+  no completion marker): the build then copies A first, as earlier releases did, and
+  refuses or proceeds as they did. A document A serves that is missing from the corpus
+  and not retired still stops the build before the switch
+  (`representation migration incomplete: N completion marker(s) remain under another
+  contract`). How long the build takes at site scale is unmeasured. There is no key: the
+  earlier release is the only way back to the copying build. A release from before this one
+  never resumes this build: until B's generation is sealed, that release's ingest stops with
+  `unrecognized publish state`, with or without `INGEST_REINGEST`, and changes nothing. Its
+  message suggests removing the file: that abandons B's build. Do it only to go on with
+  that release, and then also delete the unfinished generation and its `__completions`
+  companion in Qdrant with the writer credentials: that release never writes into them.
+  Its `INGEST_REINGEST` run refuses while they exist (`exists from an unrecorded
+  unfinished build`) or, when B's build had stopped after its migration commit, builds its
+  own generation by copy beside them, and they keep holding their storage
+  ([ingest](ingest.md#rebuild-copy)).
 - **Fewer embeddings (optional, off by default).** With `INGEST_DENSE_REUSE=reuse` in
   airgap.env for the build, a chunk whose dense input string is unchanged keeps A's stored
   dense vector and only the rest are embedded; sparse vectors are always recomputed. The
@@ -2575,8 +2600,10 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
      kept)`. B's `airgap:pipeline` and `airgap:deploy` then stop at the forward refusal
      (`E_RULES_CHANGED`) and build nothing.
   2. In B's workspace set `INGEST_REINGEST=true`, `INGEST_DENSE_REUSE=fresh` (or remove the
-     key) and `INGEST_HOLD_BEFORE_SWITCH=true`, and run `airgap:ingest`. The Job clones into
-     B's name with `_1` added (`publish_stage` `mode: cloned`), re-embeds every document
+     key) and `INGEST_HOLD_BEFORE_SWITCH=true`, and run `airgap:ingest`. The Job builds
+     B's name with `_1` added without copying A's points (`publish_stage` `mode: uncopied`,
+     or `cloned` after `rebuild_copy` `result: copied`: "What the build copies" above),
+     re-embeds every document
      (`done` with every chunk upserted and `carried: 0`), seals it and logs `publish_held`;
      the alias stays on A and the list shows the new generation `SEALED`. The refusal you
      read in step 1 says an ingest with `INGEST_REINGEST` while B is not live re-embeds the

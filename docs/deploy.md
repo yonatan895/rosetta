@@ -1347,7 +1347,9 @@ cannot schedule on one node — proven).
   a publish run reads each content seal and copies the staging data in the ingest process,
   as before. Above 1 that many worker processes read the seal's pages and copy the staging
   data's pages; the seal, its checks, the receipts and the copy's exact id-set check are
-  unchanged ([ingest](ingest.md#page-workers)). The Qdrant server sees up to that many
+  unchanged ([ingest](ingest.md#page-workers)). A `--reingest` across an extraction-rules
+  change copies no point of the serving generation ([ingest](ingest.md#rebuild-copy)), so
+  on that run `INGEST_COPY_STREAMS` starts no copy worker. The Qdrant server sees up to that many
   reads or writes at once, and each worker holds up to a page of points: size the ingest
   pod's CPU and memory for it and try a value in a test namespace first. Setting or
   unsetting them never starts a build.
@@ -1374,6 +1376,8 @@ cannot schedule on one node — proven).
   client and credentials, instead of building a client object per point; what it was not proven
   on is copied the decoded way, with one `action: copy_passthrough` line naming the reason.
   The copy, its id-set check and the carry seal are unchanged ([ingest](ingest.md#copy-passthrough)).
+  A `--reingest` across an extraction-rules change copies no point of the serving generation
+  ([ingest](ingest.md#rebuild-copy)): on that run the key applies to the control records only.
   Try it in a test namespace first; to go back, remove the line and re-run `airgap:deploy`;
   setting or unsetting it never starts a build.
 - <a id="direct-writes"></a>Direct writes (site tunable `INGEST_DIRECT_WRITES`, ingest Job, class
@@ -1429,7 +1433,9 @@ cannot schedule on one node — proven).
   `INGEST_COPY_SERVER_SIDE` and re-run `airgap:deploy` FIRST, then follow the procedure;
   only then does that run's copy go through the points API. Do not go back to a release from before
   this key while a stopped copy is on record: that release does not know the mark
-  ([ingest](ingest.md#server-side-copy)). To go back on the key, remove the line and re-run
+  ([ingest](ingest.md#server-side-copy)). A `--reingest` across an extraction-rules change
+  copies no point of the serving generation ([ingest](ingest.md#rebuild-copy)): with the key
+  on, that run sends no recover call and leaves no mark. To go back on the key, remove the line and re-run
   `airgap:deploy`; setting or unsetting it never starts a build.
 - <a id="carry-batch"></a>Carry batch (site tunable `INGEST_CARRY_BATCH`, ingest Job,
   class operational, integers 1–256, default 1). An incremental publish gives every

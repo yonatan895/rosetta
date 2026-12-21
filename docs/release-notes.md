@@ -2106,3 +2106,36 @@ request the keys add; one request's timeout stays uncounted. A search's trace na
 and re-run `airgap:deploy`.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-20 A re-embed across an extraction-rules change copies no point of the serving generation
+
+A `--reingest` (`INGEST_REINGEST=true`) over a generation built under other extraction rules
+re-embeds every document, so it no longer copies the serving generation's points into the new
+generation before replacing them. The run reads the serving generation's point payloads once
+(no text, no vector), logs `action: rebuild_copy` with `result: skipped`, and its `copy`
+stage line says `mode: uncopied`; each point of the new generation is written once, and the
+published generation holds what the copying build published. A document the serving
+generation holds that is neither in the corpus nor retired still stops the build before the
+switch, with the same message. A serving generation the run cannot account for point by point
+(a point without a rules version or a revision, or without a completion marker) is copied as
+before (`result: copied` with its `reason`). Ordinary runs, a repair on unchanged rules and a
+forced build after another change copy as before. On such a re-embed `INGEST_COPY_STREAMS`,
+`INGEST_COPY_PASSTHROUGH` and `INGEST_COPY_SERVER_SIDE` have no points to copy; an ordinary
+rerun of a stopped re-embed is refused with `representation drift on extraction_rules` or
+`has an unfinished representation migration` where it said `extraction-rules mismatch`
+([ingest](ingest.md#rebuild-copy),
+[upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)).
+
+There is no key: the only way back to the copying build is the earlier release. An earlier
+release never resumes a re-embed this release started without the copy: until the new
+generation is sealed, the publish state file carries `uncopied` and version 3, which an
+earlier release refuses (`unrecognized publish state`) with or without `INGEST_REINGEST`,
+before it writes anything in Qdrant. Finish the re-embed with this release, or
+abandon it to go on with the earlier one: remove the state file, then delete the unfinished
+generation and its `__completions` companion in Qdrant with the writer credentials (the
+earlier release never writes into that leftover: its forced run refuses it, or builds its own
+generation by copy beside it). Every other build writes the
+state file as before (version 2), so going back after an ordinary publish is unchanged
+([publish state version](ingest.md#publish-state-version)).
+
+Nothing is removed from the extension surface.
