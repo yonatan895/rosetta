@@ -182,8 +182,8 @@ suffix), so `ieasysxx` and `IEASYSXX` both filter on `IEASYSxx` (see §10).
 
 `query_kind` is `identifier` when any of the four lists is non-empty (a
 lone member or completion code flips it too), else `nl`. The kind drives RRF
-weights and the rerank bypass — but never the filter shape. With the identifier fill on (§7e)
-a numbered member's documented form joins the filter.
+weights and the rerank bypass — but never the filter shape. The identifier fill (§7e) searches a
+numbered member's documented form under a filter of its own.
 
 <a id="derived-retrieval-query"></a>
 ## 3c. Retrieval query derived from a long message
@@ -612,9 +612,9 @@ pool replay):
   own fused list ranks it higher, the first side on a tie. At `alpha` 0.0 the fused order, already that interleave, stands.
 
 An identifier question with the identifier fill on (§7e) and `RERANK_IDENTIFIERS_ENABLED=true`
-is reranked in groups: the reranker orders the hits its identifiers found and, in a pass of
-their own, the hits that fill free places. It never moves a hit across: the chunks that carry
-the identifiers as written stay first. With the key false both groups keep their fused order.
+is reranked in groups, each in a pass of its own: the hits its identifiers found, a numbered
+member's `xx` form, the relaxed fill. The reranker never moves a hit across: the chunks that carry
+the identifiers as written stay first. With the key false every group keeps its fused order.
 
 A search whose reranker ran reports it beside its times as counts:
 `rerank_passes`, `rerank_scored` (candidates scored over those passes) and
@@ -966,22 +966,25 @@ SB37` returns only chunks that carry both the message and the code, and a word s
 (`retrieve_identifier_fill_enabled`), for a question that names an identifier and is not a
 trap:
 
-- **Order.** First the hits that carry the identifiers as written, in their own order. When
-  they are fewer than asked for, one more prefetch per leg under the relaxed filter of the
-  empty-filtered recovery (`build_fallback_filter`, §2) fills the free places, ranked as any
-  pool. A filling hit never takes or moves a place of a hit the identifiers found, a chunk
-  annotated only with other message ids or completion codes is never admitted, and the
-  caller's product and version stay exact. The caps (§8) count the hits already placed.
-- **Numbered members.** Manuals document `IEASYS00` as `IEASYSxx`. A member ending in two
-  digits is filtered as its name or its `xx` form in one pool, and the chunks that carry the
-  name itself come first in the result. Both compete for the places by relevance, so where many
-  chunks carry the name, a more relevant chunk of the general form can take the place of a less
-  relevant one that carries it. The request also reads the `members` payload.
-- **An empty exact search** is answered by the relaxed filter as without the key; its hits
-  count as filling hits.
-- **Candidate selection** runs on a list that was filled, with the hits found as written
-  pinned ([agent](agent.md#candidate-selection)); a list that was not filled bypasses it as
-  before.
+- **The hits found as written** come first: the search with the key off, its request, hits and
+  order unchanged. A chunk that carries a named identifier is never left out for one of the
+  groups below, except as the next point states.
+- **Numbered members.** Manuals document `IEASYS00` as `IEASYSxx`. When a named member ends in
+  two digits, one more prefetch per leg asks for its `xx` form in place of the name (the other
+  identifiers and the scope unchanged, chunks that carry the name left out). Its hits take the
+  free places. When the chunks found as written fill every place, they replace the last of them:
+  at most a quarter of the hits asked for, rounded down (2 of 8, 4 of 16, none below 4).
+- **Relaxed fill.** For places still free, one more prefetch per leg runs under the relaxed
+  filter of the empty-filtered recovery (`build_fallback_filter`, §2). A chunk annotated only
+  with other message ids or completion codes is never admitted.
+- **Each group** is ranked, and reranked where §6 says so, by itself, so no weight or cap moves a
+  hit of one group into another; the caps (§8) of a group count the hits already placed. The
+  caller's product and version stay exact.
+- **An empty exact search** is answered by the relaxed filter as without the key, after the
+  hits of a numbered member's form.
+- **Candidate selection** runs on a list whose free places were filled, with the hits found as
+  written pinned ([agent](agent.md#candidate-selection)); any other list bypasses it as before,
+  the one whose last places the `xx` form took included.
 - **Rerank:** §6. **Reported:** `identifier_filled`, the hits the identifiers did not find
   as written, beside the search's times and as `rag.identifier_filled` on `retrieve.search`.
 
@@ -1034,7 +1037,7 @@ measured there.
 | `DENSE_HNSW_EF` (64..512), `DENSE_QUANT_RESCORE` (true/false), `DENSE_QUANT_OVERSAMPLING` (1..4) | the dense request's `SearchParams` (section 2); the ranges are the ones the search-parameter record measured |
 | `RETRIEVE_MAX_CHUNKS_PER_PAGE` (1..10) | the per-page cap of section 8 |
 | `RETRIEVE_SPLIT_MERGE` (`by_document` / `by_evidence`, default `by_document`) | how a comparative question's two sides are merged (section 3b) |
-| `RETRIEVE_IDENTIFIER_FILL_ENABLED` (true/false, default false) | an identifier question's free places are filled, and a numbered member finds its `xx` form (section 7e): at most one more prefetch per path, and on the answer path a filled list adds one wider search and the selection call |
+| `RETRIEVE_IDENTIFIER_FILL_ENABLED` (true/false, default false) | an identifier question's free places are filled, and a numbered member finds its `xx` form (section 7e): at most two more prefetches per path, one after another, and on the answer path a filled list adds one wider search and the selection call |
 | `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests, one after another: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300. Below the hits asked for, the unscored rest follows in fused order (section 6) |
 | `RERANK_IDENTIFIERS_ENABLED` (true/false, default false) | with `RERANK_ENABLED=true`, an identifier question is reranked too (section 6): the requests and per-leg depth of the row above, on questions that otherwise send no rerank request |
 | `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |
@@ -1072,8 +1075,8 @@ One search sends ceil(candidates / batch size) rerank requests one after another
 (each may also try the second endpoint and one cut retry): 2 at the defaults, 10
 at 300 and 32, 38 at 300 and 8. A comparative question's paths are merged into
 one pool before scoring; a name-phrase search (section 7c) that runs scores a
-second pool, and so does the identifier fill (section 7e) with `RERANK_IDENTIFIERS_ENABLED`,
-so up to three times that.
+second pool, and the identifier fill (section 7e) with `RERANK_IDENTIFIERS_ENABLED` one or
+two more, so up to four times that.
 Research mode's start-up rule counts `rerank_timeout_s` for each of them but
 one, at least one: one at the defaults, as before these keys, and every request
 the keys add. One request's timeout is not counted, nor the second endpoint or

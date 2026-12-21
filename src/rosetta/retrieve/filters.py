@@ -164,14 +164,18 @@ def parse_query(query: str) -> QueryIdentifiers:
 _NUMBERED_MEMBER_RE = re.compile(r"([A-Z]{3,8})\d{2}")
 
 
-def documented_member_forms(identifiers: QueryIdentifiers) -> QueryIdentifiers | None:
-    """The same identifiers with every numbered member's documented xx form beside its name; None
-    when that adds no form."""
-    members = set(identifiers.members)
-    forms = members | {_NUMBERED_MEMBER_RE.sub(r"\1xx", member) for member in members}
-    if forms == members:
+def documented_form_filter(
+    identifiers: QueryIdentifiers, product: str | None = None, version: str | None = None,
+) -> models.Filter | None:
+    """The question's filter with every numbered member's documented xx form in place of its
+    members, without the chunks that carry a member it names; None when it names no numbered one."""
+    forms = {_NUMBERED_MEMBER_RE.sub(r"\1xx", member) for member in identifiers.members}
+    forms -= set(identifiers.members)
+    if not forms:
         return None
-    return identifiers.model_copy(update={"members": sorted(forms)})
+    flt = build_filter(identifiers.model_copy(update={"members": sorted(forms)}), product, version)
+    named = models.FieldCondition(key="members", match=models.MatchAny(any=identifiers.members))
+    return models.Filter(must=flt.must if flt else None, must_not=[named])
 
 
 def query_kind(identifiers: QueryIdentifiers) -> str:

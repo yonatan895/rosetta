@@ -1562,8 +1562,8 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   Four more have kinds that must show whatever else the arm sets: candidates scored per rerank
   pass, the median over reranked answers (`RERANK_CANDIDATES`), rows with a rerank pass on an
   identifier question (`RERANK_IDENTIFIERS_ENABLED`), retrieved hits past the first on their
-  page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), and rows with hits that fill an identifier question's
-  free places (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`). An arm that also turns the reranker on has no
+  page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), and rows with hits an identifier question's
+  identifiers did not find as written (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`). An arm that also turns the reranker on has no
   reranked baseline row, so its depth is compared with the serving `RERANK_CANDIDATES` instead.
   The two rerank counts come from `rerank_passes`, `rerank_scored` and
   `rerank_identifier_passes` in the terminal frame. Questions that name no identifier cannot

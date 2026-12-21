@@ -39,7 +39,7 @@ from rosetta.retrieve.filters import (
     build_fallback_filter,
     build_filter,
     build_scope_filter,
-    documented_member_forms,
+    documented_form_filter,
     parse_query,
     query_kind,
 )
@@ -235,16 +235,16 @@ class SearchHit(BaseModel):
     # The chunk's stored currency header fields (CURRENCY_PAYLOAD_FIELDS), when its payload held
     # them. Private: never dumped, so no response, frame or schema changes.
     _header: tuple[tuple[str, str], ...] = PrivateAttr(default=())
-    # True for a hit the question's identifiers did not find as written
-    # (RETRIEVE_IDENTIFIER_FILL_ENABLED): it carries a member's documented form only, or fills a
-    # free place. Private: never dumped; candidate selection pins the hits without it.
+    # True for a hit in a place the question's identifiers left free
+    # (RETRIEVE_IDENTIFIER_FILL_ENABLED). Private: never dumped; candidate selection runs on a
+    # list that holds one, and pins the hits without it.
     _fills_free_place: bool = PrivateAttr(default=False)
 
     def fills_free_place(self) -> bool:
         return self._fills_free_place
 
     def as_fill(self) -> SearchHit:
-        """A copy of this hit marked as not found by the identifiers as written."""
+        """A copy of this hit marked as filling a place the identifiers left free."""
         copy = self.model_copy()
         copy._fills_free_place = True
         return copy
@@ -684,24 +684,29 @@ def _phrase_candidates(
 
 
 def _identifier_places(
-    hits: list[SearchHit],
-    exact_ids: Collection[str],
+    exact: list[SearchHit],
+    forms: list[SearchHit],
     relaxed: list[SearchHit],
     limit: int,
     max_per_page: int,
     max_per_doc: int,
 ) -> list[SearchHit]:
     """An identifier question's result with RETRIEVE_IDENTIFIER_FILL_ENABLED (docs/retrieval.md
-    section 7e): the `hits` the identifiers found as written (`exact_ids`), then those found by a
-    numbered member's documented form only, each group in its own order; `relaxed` hits then take
-    the places still free and no other."""
-    exact = [hit for hit in hits if hit.chunk_id in exact_ids]
-    kept = exact + [hit for hit in hits if hit.chunk_id not in exact_ids]
-    held = {hit.chunk_id for hit in kept}
-    placed = diversify_hits(
-        [hit for hit in relaxed if hit.chunk_id not in held], limit, max_per_page, max_per_doc, kept=kept
+    section 7e). `exact`, the result with the key off, keeps its hits and their order. The places
+    it leaves free go to the `forms` hits (a numbered member's documented form), then to the
+    `relaxed` ones. When it leaves none, `forms` hits replace its last ones, a quarter of
+    `limit` at most; those are not marked, so nothing else is offered their places."""
+    free = limit - len(exact)
+    lead = exact if free else exact[: limit - limit // 4]
+    placed = diversify_hits(forms, limit, max_per_page, max_per_doc, kept=lead)[len(lead):]
+    if not free:
+        return exact[: limit - len(placed)] + placed
+    held = {hit.chunk_id for hit in exact + placed}
+    filled = diversify_hits(
+        [hit for hit in relaxed if hit.chunk_id not in held], limit, max_per_page, max_per_doc,
+        kept=exact + placed,
     )
-    return exact + [hit.as_fill() for hit in placed[len(exact):]]
+    return exact + [hit.as_fill() for hit in filled[len(exact):]]
 
 
 _memoized_reranker: tuple[tuple[object, ...], Reranker | None] | None = None
@@ -1286,11 +1291,8 @@ async def async_search(
     When reranking is enabled, fused candidates (`rerank_candidates` of them) are scored by the cross-encoder."""
     identifiers = parse_query(query)
     fill_identifiers = _fills_identifier_places(settings, query, identifiers)
-    forms = documented_member_forms(identifiers) if fill_identifiers else None
-    flt, fallback_flt = _query_filters(forms or identifiers, product, version)
+    flt, fallback_flt = _query_filters(identifiers, product, version)
     payload_fields = retrieve_payload_fields(settings)
-    if forms is not None:
-        payload_fields = (*payload_fields, "members")  # tells the name itself from its form
     phrase_flt = name_phrase_filter(settings, query)
 
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
@@ -1515,30 +1517,28 @@ async def async_search(
         hits = _diversify_with_span(fused, limit, max_per_page, max_per_doc)
 
         if fill_identifiers:
-            # Section 7e. What the identifiers found as written: every point of the filtered pools,
-            # or with a numbered member's documented form in the filter those that carry the name
-            # itself; nothing when the relaxed filter answered. A dotted-name hit holds its name.
-            points = [p for legs in (leg_dense_points, leg_sparse_points) for leg in legs for p in leg]
-            named = set(identifiers.members)
-            exact_ids = {hit.chunk_id for hit in named_hits} | {
-                str(p.id) for p in points
-                if not filter_fallback
-                and (forms is None or named.intersection((p.payload or {}).get("members") or ()))
-            }
-            relaxed: list[SearchHit] = []
-            if len(hits) < limit and not filter_fallback:
+            async def _further(further_flt: models.Filter | None) -> list[SearchHit]:
+                """The question's own pool under another filter, ranked by itself."""
                 t0 = time.monotonic()
-                filled = await _prefetch_leg_points(
-                    client, collection, leg_vecs, fallback_flt, fallback_flt, prefetch_limit,
+                pools = await _prefetch_leg_points(
+                    client, collection, leg_vecs, further_flt, further_flt, prefetch_limit,
                     _dense_search_params(settings), payload_fields,
                 )
                 timings["qdrant_ms"] += int((time.monotonic() - t0) * 1000)
-                if any(dense or sparse for dense, sparse, _ in filled):
-                    relaxed = await _ranked(
-                        [dense for dense, _, _ in filled], [sparse for _, sparse, _ in filled]
-                    )
-            hits = _identifier_places(hits, exact_ids, relaxed, limit, max_per_page, max_per_doc)
-            if count := sum(hit.fills_free_place() for hit in hits):
+                if not any(dense or sparse for dense, sparse, _ in pools):
+                    return []
+                return await _ranked([dense for dense, _, _ in pools], [sparse for _, sparse, _ in pools])
+
+            # Section 7e. When the relaxed filter answered, the identifiers found nothing.
+            exact = [] if filter_fallback else hits
+            relaxed = fused if filter_fallback else []
+            form_flt = documented_form_filter(identifiers, product, version)
+            forms = await _further(form_flt) if form_flt is not None else []
+            if not filter_fallback and len(exact) + len(forms) < limit:
+                relaxed = await _further(fallback_flt)
+            hits = _identifier_places(exact, forms, relaxed, limit, max_per_page, max_per_doc)
+            exact_ids = {hit.chunk_id for hit in exact}
+            if count := sum(hit.chunk_id not in exact_ids for hit in hits):
                 timings["identifier_filled"] = count
             span.set_attribute("rag.identifier_filled", count)
         if phrase_flt is not None:

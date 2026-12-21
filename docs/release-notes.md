@@ -2232,9 +2232,11 @@ same requests and returns the same hits, except for the two corrections below.
   identifier keeps the hits its identifiers find first, and the places they leave free are filled
   by the relaxed filter that already answers an empty exact search. A chunk annotated only with
   other codes is never admitted, and a trap question is never filled. A numbered member
-  (`IEASYS00`) also finds the chunks of its documented form (`IEASYSxx`), after those that carry the
-  name. A filled list goes through candidate selection with the identifiers' own hits kept, which
-  adds one search and one selection call to such a turn
+  (`IEASYS00`) also finds the chunks of its documented form (`IEASYSxx`), in the free places; when
+  chunks that carry the name fill every place, that form takes at most a quarter of them, from the
+  end. No other chunk that carries the name is left out. A list whose free places were filled goes
+  through candidate selection with the identifiers' own hits kept, which adds one search and one
+  selection call to such a turn
   ([retrieval](retrieval.md#identifier-fill), [agent](agent.md#candidate-selection)). To try it,
   set it in a development deployment and ask a question naming a message and its completion code,
   or list `RETRIEVE_IDENTIFIER_FILL_ENABLED:true` in `SITE_EVAL_ARMS`: the terminal response of a
