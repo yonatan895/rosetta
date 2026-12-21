@@ -2088,10 +2088,10 @@ thread pool.
   - **What changes for every publish.** Without the key a run certifies, seals and switches
     while the new generation may still report `yellow`: its indexes are finished after
     the switch, unless the [index wait](#swap-index-wait) is set. With the key every
-    building run waits for built indexes before the gates, so the run is longer by the
-    index build ([measured](#deferred-optimizers-measured): 25 s to 55 s at 51,000 to
-    102,000 points in a lab) and the generation it switches to is already `green`. With
-    the index wait also set, both waits run; the second finds the collection green.
+    building run waits for built indexes before the gates: it has one more stage
+    ([measured](#deferred-optimizers-measured): 25 s to 75 s at 51,000 to 102,000 points
+    in a lab, the whole run 1 s to 26 s longer in four paired runs at 51,000 points) and
+    the generation it switches to is already `green`.
   - <a id="deferred-optimizers-measured"></a>**Measured** in a lab on the pinned Qdrant
     (1.19.2), 4096 dimensions, INT8 quantization, generated documents and generated
     vectors, one peer under a 3000 MiB memory limit with no swap unless said otherwise. The
@@ -2115,6 +2115,10 @@ thread pool.
       [server-side copy](#server-side-copy) on, one run each: the copy succeeded either
       way, then with the key off one peer was lost to its limit in the `documents` stage,
       and with the key on the run published, peaks 1.22 and 0.96 GiB, `index_build` 75 s;
+    - the whole run, key off against key on, at 51,000 points: 456 s against 458 s (the
+      publish), 201 s against 227 s and 162 s against 179 s (two full builds each), 220 s
+      against 221 s (the two-peer full build); the stages that write were shorter with
+      the key on and `index_build` was added;
     - optimizers off for every write, then the restore: 200,000 points in one shard held
       0.92 GiB at the end of the writes, peaked at 1.37 GiB while the indexes were built
       and held 0.99 GiB built, green 78 s after the restore; with six shards on one peer
