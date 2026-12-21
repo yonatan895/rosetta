@@ -691,10 +691,12 @@ documents).
   letters then a digit, so `Yes • No` stays. In the footer it counts as the
   page's folio. Message manuals print it as a header, which the one-folio
   rule below used to keep on most pages.
-- A page has one folio: a number in the top edge is stripped only when the
-  bottom edge carries no folio, so an entry code line that starts a page
-  survives under a footer folio. Known limit: a manual with header folios
-  only, and a code line at the bottom edge, still loses that line.
+- A page has one folio: the number nearest the page's bottom end within the
+  bottom edge, else, when that edge carries no folio, the number nearest the
+  top. Every other bare number in the edge lines is content, so a table's last
+  values and an entry code line that starts a page survive. Known limits: a
+  manual with header folios only still loses a number in its bottom edge, and a page
+  that prints two folios keeps the inner one.
 - `strip_page` keeps blank lines, drops edge chrome or page-number lines, and
   strips newlines only (not spaces) from the joined result.
 
