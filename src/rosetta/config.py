@@ -355,6 +355,10 @@ class Settings(BaseSettings):
     # request deadline, as before). A research turn's call takes the smaller of this and its
     # stage budget (docs/agent.md#candidate-selection).
     answer_select_timeout_s: int = Field(default=0, ge=0, le=299)
+    # Characters of each candidate's text the selection call reads. The ceiling covers a whole
+    # chunk (ingest's EMBED_INPUT_MAX_BYTES, 8191); above the default a prompt past the served
+    # window makes no call and the turn packs the failure order (reason "prompt_budget").
+    answer_select_excerpt_chars: int = Field(default=600, ge=100, le=8192)
     # Append hits' reading-order neighbours within two pages: per-turn budget, per-hit cap.
     answer_expand_enabled: bool = True
     answer_expand_budget: int = Field(default=16, ge=0, le=128)

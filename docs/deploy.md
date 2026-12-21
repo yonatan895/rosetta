@@ -5887,7 +5887,8 @@ the new default; the last column restores the behaviour before this change.
 - **Selection cost.** One extra lowest-effort reasoning call per answer or chat
   turn whose question names no identifier and is not a trap, over
   a 40-hit retrieval (`answer_select_candidates`, about 1,000 characters per
-  candidate in that prompt). Confirm the reasoning key's rate limit and
+  candidate in that prompt; the measured site tunable `ANSWER_SELECT_EXCERPT_CHARS` sets the 600
+  of them that are the candidate's own text). Confirm the reasoning key's rate limit and
   quota first. A failed, timed-out or unusable selection packs the retrieval
   order instead and never fails the turn by itself; the call counts against
   the request deadline, which still ends the whole turn on a slow model

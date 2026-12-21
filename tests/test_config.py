@@ -359,6 +359,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_select_enabled": True,
     "answer_select_candidates": 40,
     "answer_select_timeout_s": 0,
+    "answer_select_excerpt_chars": 600,
     "answer_expand_enabled": True,
     "answer_expand_budget": 16,
     "answer_expand_per_hit": 4,

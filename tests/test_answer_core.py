@@ -29,12 +29,14 @@ from rosetta.agent.answer_core import (
     AnswerCoreInput,
     LLMChatError,
     RetrievalError,
+    SearchPlan,
     _output_cap,
     _prompt_token_upper_bound,
     execute_answer_core,
     execute_answer_core_stream,
     plan_search,
     resolve_search_query,
+    retrieve_for_answer,
     retrieve_planned,
 )
 from rosetta.agent.answer_tools import ToolLedger
@@ -2792,6 +2794,30 @@ async def test_selection_packs_the_models_choice_in_its_order_then_fills_from_re
     assert _select_attributes(root) == {
         "rag.select_mode": "selected", "rag.select_candidates": 6, "rag.select_selected": 2, "rag.select_pinned": 0,
     }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("window", "calls", "packed"), [(262144, 1, ["C5", "C2", "C1"]), (16384, 0, ["C1", "C2", "C3"])],
+                         ids=["fits", "past-the-window"])
+async def test_the_excerpt_key_shows_whole_chunks_or_names_the_window_it_would_pass(window, calls, packed, caplog):
+    """Six candidates of 2,900 characters are about 5,000 tokens: 16,384 less the reply and thinking
+    reserves holds none of it, so no call is made and the turn says why."""
+    search = _WideSearch({_SELECT_Q: [_cand(n) for n in range(1, 9)]})
+    llm = _SelectLLM("[5, 2]")
+    root = _recording_root()
+    deps = _select_deps(llm, search, answer_select_excerpt_chars=8192, llm_max_model_len=window)
+    with caplog.at_level("WARNING", logger="rosetta.agent.answer_select"):
+        found = await retrieve_for_answer(
+            SearchPlan("literal", _SELECT_Q), AnswerCoreInput(query=_SELECT_Q), deps, root)
+    assert (len(llm.select_calls), _ids(found.hits)) == (calls, packed)
+    if calls:
+        assert "tail-C6" in llm.select_calls[0]["messages"][-1].content
+        assert (found.select_offered, found.select_fallback, caplog.records) == (6, None, [])
+        return
+    assert (found.select_offered, found.select_fallback) == (None, "prompt_budget")
+    assert _select_attributes(root)["rag.select_reason"] == "prompt_budget"
+    assert [record.getMessage() for record in caplog.records] == [
+        "candidate selection prompt exceeds the model window; packing the retrieval order"]
 
 
 @pytest.mark.anyio

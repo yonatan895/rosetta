@@ -228,6 +228,14 @@ TUNABLES: tuple[Tunable, ...] = (
             "makes no call.",
             minimum=2, maximum=100,
             lifecycle="capacity"),
+    Tunable("ANSWER_SELECT_EXCERPT_CHARS", "int", 600, _AGENT, "measured",
+            "Characters of each candidate's text the candidate-selection call reads; 8192 covers any "
+            "whole chunk. Above 600 a prompt past the model window makes no call and the turn packs the "
+            "retrieval order (docs/agent.md#candidate-selection).",
+            minimum=100, maximum=8192,
+            lifecycle="rollout",
+            exit_evidence="the site night's ANSWER_SELECT_EXCERPT_CHARS arm result",
+            review_by="2027-02-01"),
     Tunable("ANSWER_SELECT_TIMEOUT_S", "int", 0, _AGENT, "operational",
             "Seconds an ordinary turn's candidate-selection call may take; then the call is "
             "cancelled and the turn packs the retrieval order, as when selection fails. A research "
