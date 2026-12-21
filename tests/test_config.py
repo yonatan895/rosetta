@@ -889,8 +889,8 @@ def test_research_mode_requires_request_deadline_and_strict_overrun_margin():
 def test_every_setting_is_classed_as_shaping_answers_or_not():
     """A new Setting, whatever its prefix or ending, fails here until answer_settings.py names it
     as shaping a live answer or not. No secret, address or path shapes one; every measured key of
-    the agent does (a state of play is a draft, not an answer). A time limit does too, unless it
-    is one of those below, whose expiry fails the request or never meets an answer."""
+    the agent does. Any other Setting does too, time limits, batches and queues included, unless it
+    belongs to ingest, feedback, telemetry or health, or is one of the few named below."""
     fields = set(Settings.model_fields)
     assert unclassed_settings(fields) == []
     new = {"answer_new_key", "ingest_new_key", "new_budget_s", "new_timeout_ms", "new_url"}
@@ -899,18 +899,18 @@ def test_every_setting_is_classed_as_shaping_answers_or_not():
     outside = re.compile(r"_(key|secret|token|urls?|endpoint|dir|path)$")
     assert [name for name in ANSWER_SETTINGS if outside.search(name)] == []
     measured = {t.setting for t in TUNABLES if "agent" in t.pods and t.klass == "measured"}
-    assert {name for name in measured - ANSWER_SETTINGS
-            if not name.startswith("state_of_play_")} == set()
-    assert {name for name in OTHER_SETTINGS if re.search(r"_m?s$", name)} == {
-        "embed_timeout_s", "rerank_timeout_s", "request_queue_wait_s", "representation_cache_ttl_s",
-        "name_sweep_timeout_s", "health_qdrant_timeout_s", "health_embed_timeout_s",
-        "health_rerank_timeout_s", "health_rerank_ttl_s", "feedback_timeout_s",
-        "feedback_drain_timeout_s", "feedback_purge_first_delay_s", "feedback_purge_interval_s",
-        "otel_export_timeout_ms", "qdrant_ingest_timeout_s", "ingest_swap_index_wait_s",
-        "context_llm_timeout_s"}
-    # Limits that cut the text searched, or decide how many reads a stage's time holds.
-    assert {"embed_max_input_chars", "chat_max_body_chars", "identifier_lookups_concurrency",
-            "read_whole_page_size", "tool_research_zos_in_flight"} <= ANSWER_SETTINGS
+    assert measured - ANSWER_SETTINGS == set()
+    apart = re.compile(r"^(ingest|context|feedback|otel|health)_")
+    assert {name for name in OTHER_SETTINGS if not outside.search(name) and not apart.search(name)} == {
+        # only refuse
+        "chat_image_max_bytes", "chat_image_max_count", "chat_image_max_pixels", "chat_image_types",
+        # other routes, a start-up check, telemetry
+        "evidence_max_bytes", "name_sweep_enabled", "name_sweep_max_chunks", "name_sweep_timeout_s",
+        "tool_research_splunk_paced_check", "log_level", "metrics_enabled",
+        # ingest
+        "qdrant_ingest_timeout_s", "qdrant_shard_number", "qdrant_replication_factor",
+        "qdrant_write_consistency_factor", "batch_size", "dense_quantization",
+        "contextual_embed_enabled"}
 
 
 def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():

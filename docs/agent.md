@@ -1815,12 +1815,12 @@ with no variable of its own logs an empty list.
 **Settings digest.** The same line carries `settings_digest`, 12 hex characters over the
 effective values of the Settings that shape an answer, and `digest_settings`, the listed
 entries that enter it. [`answer_settings.py`](../src/rosetta/answer_settings.py) owns which
-Settings count: the models, retrieval, rerank, selection, expansion, window, research,
-packing, effort and output keys, including the answer model's name, and every limit that
-decides what evidence or steps an answered turn gets: the cut of the searched text
-(`EMBED_MAX_INPUT_CHARS`), stage budgets, the request deadline, and the timeout of a call or
-read the turn goes on without. A limit whose expiry only refuses or fails the request
-(`RERANK_TIMEOUT_S`) stays out, as do secrets, addresses, admission and ingest keys. Every
+Settings count: every one, unless no value of it can change a successful answer. So the models
+(by name), retrieval, rerank, selection, expansion, window, research, packing, effort and output
+keys count, and so do timeouts, stage budgets, batch sizes, connection and queue limits:
+`RERANK_TIMEOUT_S` can send a batch to the other rerank endpoint, and time spent queued is taken
+from the request deadline. Out stay secrets, addresses and paths, the image limits (they only
+refuse a request), health probes, telemetry, feedback, other routes and ingest keys. Every
 Setting is classed there by name, so a new one fails `tests/test_config.py` until it is.
 Defaults are hashed too, so a release that changes a default or adds a counted Setting gives a
 new digest. Two digests can therefore show one `digest_settings` list: a text Setting is named

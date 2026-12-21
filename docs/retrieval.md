@@ -960,7 +960,7 @@ from any of them; the measured verdicts above (sections 2, 4 and 6) stand.
 | `RETRIEVE_MAX_CHUNKS_PER_PAGE` (1..10) | the per-page cap of section 8 |
 | `RERANK_CANDIDATES` (10..100) | fused candidates the cross-encoder scores, and the per-leg depth while it runs |
 | `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |
-| `RERANK_TIMEOUT_S` (1..30), `RERANK_BATCH_SIZE` (8..128) | each rerank request's timeout, and passages per request; no ranking effect. At least 8 per batch, so a search sends at most 13 requests |
+| `RERANK_TIMEOUT_S` (1..30), `RERANK_BATCH_SIZE` (8..128) | each rerank request's timeout, and passages per request. Neither is meant to move the order, but both can: a request that times out goes to the other endpoint, whose scores may differ, and a batch both endpoints refuse with 4xx is scored again with every passage of it cut to 2000 characters. At least 8 per batch, so a search sends at most 13 requests |
 
 A search's trace states what it ran with, never text from the query or the
 corpus. As bounded numbers and booleans: `rag.prefetch_limit`,
@@ -983,8 +983,9 @@ no row, since each row carries its own alpha, and `RERANK_CANDIDATES` moves
 only the default grid's alpha rows; the production row never reranks, so
 measure both through the `--grid rerank` rows (candidate depth x alpha) and
 the default grid's alpha and `rerank100` rows. The timeout and batch size
-have no ranking effect. The replay refuses a prefetch or candidate depth
-deeper than the pools recorded, rather than replaying a shallower pool.
+move no row: the scores are the recorded ones. The replay refuses a
+prefetch or candidate depth deeper than the pools recorded, rather than
+replaying a shallower pool.
 
 Deep reranking stays at most 100 candidates. Pool capture records
 cross-encoder scores to 100 per leg and replay cannot rerank deeper

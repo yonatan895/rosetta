@@ -929,7 +929,8 @@ the feedback service on, each answer's record names the configuration that produ
 2. Let people work until the group is large enough: the report marks one below 30 answers, or
    30 ratings, `low_n`.
 3. Change the keys in `airgap.env`, run `airgap:validate` and `airgap:deploy`, and note the new
-   digest. The digest must differ; if it does not, no key that shapes an answer changed.
+   digest. The digest must differ; if it does not, no key that shapes an answer changed. An
+   address is not in it: another endpoint under the same model name keeps the digest.
 4. When B has collected as long, [export](#exporting-and-importing-feedback-records-adr-0005) and run
    `sh scripts/tools/run-task.sh feedback:report IN=<file> OUT=<file>`; read **By settings digest**.
 
