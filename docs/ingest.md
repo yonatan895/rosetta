@@ -2111,7 +2111,10 @@ thread pool.
       ordinary publish with the key off lost one peer to its limit during the copy, and
       with the key on published at the same limits, peaks 1.30 and 0.98 GiB, `index_build`
       55 s, each peer reporting `yellow` until its own indexes were built and equal
-      content on both afterwards;
+      content on both afterwards; the same publish with the
+      [server-side copy](#server-side-copy) on, one run each: the copy succeeded either
+      way, then with the key off one peer was lost to its limit in the `documents` stage,
+      and with the key on the run published, peaks 1.22 and 0.96 GiB, `index_build` 75 s;
     - optimizers off for every write, then the restore: 200,000 points in one shard held
       0.92 GiB at the end of the writes, peaked at 1.37 GiB while the indexes were built
       and held 0.99 GiB built, green 78 s after the restore; with six shards on one peer
