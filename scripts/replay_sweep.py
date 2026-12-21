@@ -133,9 +133,11 @@ def replay_record(
         _type_boosts,
         diversify_hits,
         interleave_split_hits,
+        rerank_depths,
+        rerank_pool,
         rrf_fuse,
     )
-    from rosetta.retrieve.rerank import format_rerank_text, rerank_candidates
+    from rosetta.retrieve.rerank import format_rerank_text
 
     settings = _ranking_settings(settings, config)
     meta = record.get("_meta") or {}
@@ -150,9 +152,11 @@ def replay_record(
     shortfall = depth_shortfall(record, config, settings)
     if shortfall is not None:
         raise DepthShortfall(shortfall)
-    fuse_limit = config.fuse_limit
-    if fuse_limit is None:
-        fuse_limit = int(settings.rerank_candidates) if rerank_active else max(config.limit * 3, 24)
+    scored = config.fuse_limit or int(settings.rerank_candidates)
+    if rerank_active:
+        fuse_limit = rerank_depths(scored, prefetch, config.limit)[1]
+    else:
+        fuse_limit = config.fuse_limit or max(config.limit * 3, 24)
 
     boosts = _type_boosts(settings)
     fused_lists = []
@@ -173,16 +177,18 @@ def replay_record(
 
     if rerank_active:
         ce = record.get("ce") or {}
-        missing = [hit.chunk_id for hit in fused if hit.chunk_id not in ce]
+        missing = [hit.chunk_id for hit in fused[:scored] if hit.chunk_id not in ce]
         if missing:
             raise ValueError(f"record {record.get('query')!r}: no CE score for {missing!r}")
-        score_map = {format_rerank_text(hit): float(ce[hit.chunk_id]) for hit in fused}
-        fused = rerank_candidates(
+        score_map = {format_rerank_text(hit): float(ce[hit.chunk_id]) for hit in fused[:scored]}
+        fused = rerank_pool(
             str(record.get("query") or ""),
             fused,
+            fused_lists if len(fused_lists) > 1 else None,
             _RecordedReranker(score_map),
-            alpha=config.alpha,
-            top_k=config.limit,
+            scored,
+            config.alpha,
+            settings.rrf_k,
         )
 
     return diversify_hits(
@@ -203,7 +209,9 @@ def _prefetch_depth(record: dict[str, Any], config: SweepConfig, settings) -> in
     rerank_active = bool(config.rerank) and meta.get("ce_scored") is True
     if config.prefetch_limit is not None:
         return config.prefetch_limit
-    return int(settings.rerank_candidates) if rerank_active else int(settings.retrieve_prefetch_limit)
+    from rosetta.retrieve.query import _prefetch_limit_for
+
+    return _prefetch_limit_for(settings, rerank_active, config.limit)
 
 
 def depth_shortfall(record: dict[str, Any], config: SweepConfig, settings) -> str | None:

@@ -602,6 +602,8 @@ def diversify_hits(
     still_remaining.sort(
         key=lambda h: (
             seen_pages.get(_page_key(h), 0),
+            # An unscored hit of a reranked list has only its fused score, on another scale.
+            h.rerank_score is None,
             -(h.rerank_score if h.rerank_score is not None else h.score),
         )
     )
@@ -759,10 +761,51 @@ def embedded_texts(settings: Settings | None, query: str) -> list[str]:
     return [query] if split_mode == "single" else list(sub_queries)
 
 
-def _prefetch_limit_for(settings: Settings | None, rerank_active: bool) -> int:
+def rerank_depths(candidates: int, prefetch_limit: int, limit: int) -> tuple[int, int]:
+    """(points each leg reads, fused candidates kept) of a reranked search that scores
+    `candidates` and was asked for `limit` hits. Both are `candidates` while that covers the hits
+    asked for; below it the pool is at least the one the search without the reranker ranks, so
+    scoring fewer never returns fewer (rerank_pool keeps the rest in fused order)."""
+    if candidates >= limit:
+        return candidates, candidates
+    return max(candidates, prefetch_limit), max(limit * 3, 24)
+
+
+def _prefetch_limit_for(settings: Settings | None, rerank_active: bool, limit: int = 0) -> int:
     if settings is None:
         return PREFETCH_LIMIT
-    return settings.rerank_candidates if rerank_active else settings.retrieve_prefetch_limit
+    if not rerank_active:
+        return settings.retrieve_prefetch_limit
+    return rerank_depths(settings.rerank_candidates, settings.retrieve_prefetch_limit, limit)[0]
+
+
+def rerank_pool(
+    query: str,
+    pool: list[SearchHit],
+    sides: list[list[SearchHit]] | None,
+    reranker: Reranker,
+    scored: int,
+    alpha: float,
+    k: int,
+) -> list[SearchHit]:
+    """The fused pool after reranking (live search and pool replay share it): the first `scored`
+    hits in the reranker's order, then the rest in fused order, unscored.
+
+    `sides` are a comparative question's per-path lists (None on a single path). The reranker
+    scores every hit against the whole question, so its order alone can put one side's documents
+    behind all of the other's; it therefore orders each side, and the sides keep taking turns as
+    in interleave_split_hits. At alpha 0 the pool's own order already is that interleave."""
+    from rosetta.retrieve.rerank import rerank_candidates
+
+    ranked = rerank_candidates(query, pool[:scored], reranker, alpha=alpha)
+    if sides is not None and alpha > 0.0:
+        side_ids = [{hit.chunk_id for hit in side} for side in sides]
+        by_id = {hit.chunk_id: hit for hit in ranked}
+        turns = interleave_split_hits(
+            [[hit for hit in ranked if hit.chunk_id in ids] for ids in side_ids], k, len(ranked)
+        )
+        ranked = [by_id[hit.chunk_id] for hit in turns]     # each keeps its own score
+    return ranked + pool[scored:]
 
 
 def _needs_filter_fallback(
@@ -1170,7 +1213,7 @@ async def async_search(
     sub_queries, split_mode = _split_paths_for(settings, query)
     eff_legs = list(sub_queries) if split_mode != "single" else [query]
 
-    prefetch_limit = _prefetch_limit_for(settings, rerank_active)
+    prefetch_limit = _prefetch_limit_for(settings, rerank_active, limit)
 
     timings: dict[str, int] = {}
     span_attrs = _retrieve_span_attrs(
@@ -1292,9 +1335,10 @@ async def async_search(
         ) -> list[SearchHit]:
             """One prefetched pool fused and reranked when active (not yet diversified)."""
             if rerank_active and active_reranker is not None:
-                from rosetta.retrieve.rerank import RERANK_STOP, rerank_candidates
+                from rosetta.retrieve.rerank import RERANK_STOP
 
-                rrf_limit = settings.rerank_candidates if settings else 50
+                scored = settings.rerank_candidates if settings else 50
+                rrf_limit = rerank_depths(scored, prefetch_limit, limit)[1]
                 fused_lists = [
                     _fuse_with_span(dp, sp, w, k, rrf_limit, type_boosts=boosts, entry_ids=eids)
                     for (dp, sp), w, eids in zip(
@@ -1315,14 +1359,15 @@ async def async_search(
                     tracer,
                     "retrieve.rerank",
                     kind=SpanKind.CLIENT,
-                    attributes={"rag.candidates": len(fused)},
+                    attributes={"rag.candidates": min(scored, len(fused))},
                 ) as rr_span:
                     fusion_alpha = settings.rerank_fusion_alpha if settings else 1.0
                     stop = threading.Event()
                     stop_token = RERANK_STOP.set(stop)
                     try:
                         reranked = await asyncio.to_thread(
-                            rerank_candidates, query, fused, active_reranker, alpha=fusion_alpha
+                            rerank_pool, query, fused, None if split_mode == "single" else fused_lists,
+                            active_reranker, scored, fusion_alpha, k,
                         )
                     except asyncio.CancelledError:
                         stop.set()  # the thread sends no further batch (RERANK_STOP)
@@ -1345,7 +1390,7 @@ async def async_search(
                 timings["rerank_ms"] = timings.get("rerank_ms", 0) + int((time.monotonic() - t_rr) * 1000)
                 # Counts beside the times: passes, candidates scored, passes on an identifier
                 # question (the agent's stage counts; the scheduled evaluation's rerank kinds).
-                counts = {"rerank_passes": 1, "rerank_scored": len(reranked)}
+                counts = {"rerank_passes": 1, "rerank_scored": min(scored, len(reranked))}
                 if identifiers.has_identifiers:
                     counts["rerank_identifier_passes"] = 1
                 for name, count in counts.items():

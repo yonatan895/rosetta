@@ -104,6 +104,9 @@ def test_replay_comparative_split_interleaves_legs():
     )
     config = SweepConfig(label="t")
     assert [h.chunk_id for h in replay_record(rec, config, _settings())] == ["a", "b", "c"]
+    # Reranked, the scores order each side (b before a, c before b) and the turns stay.
+    rec["ce"], rec["_meta"]["ce_scored"] = {"a": 0.1, "b": 0.5, "c": 0.9}, True
+    assert [h.chunk_id for h in replay_record(rec, replace(config, rerank=True), _settings())] == ["b", "c", "a"]
 
 
 def test_score_hits_doc_level_section_level_and_must_not():
@@ -199,6 +202,9 @@ def test_replay_page_cap_buckets_by_physical_page_like_live():
     config = SweepConfig(label="p", max_per_page=1, max_per_doc=3)
     # The same-page "c" is deferred behind the next page, not ranked second.
     assert [h.chunk_id for h in replay_record(record, config, _settings())] == ["a", "b", "c"]
+    # Reranked too: the caps choose from every scored hit, not from the first `limit` of them.
+    scored = {**record, "ce": {"a": 0.9, "c": 0.8, "b": 0.1}, "_meta": {**record["_meta"], "ce_scored": True}}
+    assert [h.chunk_id for h in replay_record(scored, replace(config, rerank=True, limit=2), _settings())] == ["a", "b"]
     unpaged_pts = [_cp(p, "D", "", page_start=None) for p in "acb"]
     unpaged = legs_to_record("q", "nl", [{"effective_text": "q", "dense": unpaged_pts, "sparse": []}], {}, {"depth": 200})
     # Without a physical page every unlabelled chunk shares one bucket: RRF order stands.

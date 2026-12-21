@@ -891,8 +891,9 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_CANDIDATES", "int", 50, _AGENT, "measured",
             "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; one "
-            "search sends ceil(this / RERANK_BATCH_SIZE) requests, one after another. At most 300, the "
-            "deepest pool capture and replay can rerank (docs/eval.md).",
+            "search sends ceil(this / RERANK_BATCH_SIZE) requests, one after another. Below the hits asked for, "
+            "the unscored rest follows in fused order. At most 300, the deepest pool capture and replay can "
+            "rerank (docs/eval.md).",
             minimum=10, maximum=300,
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_IDENTIFIERS_ENABLED", "bool", False, _AGENT, "measured",

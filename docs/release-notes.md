@@ -2207,6 +2207,16 @@ requests and returns the same hits.
   `rerank_scored` and, for an identifier question, `rerank_identifier_passes`
   ([agent](agent.md#1-endpoints)). Without reranking no response changes.
 
+Two changes apply to any search that reranks (`RERANK_ENABLED=true`), with no key:
+- A comparison question keeps both sides: the reranker orders each side's hits and the sides
+  take turns, as without it. Before, one side could fall out of the hits.
+- `RERANK_CANDIDATES` below the number of hits asked for no longer shortens the list: the
+  unscored rest follows in fused order ([retrieval](retrieval.md#rerank-dispatch)).
+
+Pool replay follows both, and its reranked rows now diversify over every scored hit, as live
+search does, instead of the first ones returned: their numbers are not comparable with earlier
+replays.
+
 To back a key out, remove its line and re-run `airgap:deploy`. A release before this one refuses
 `RERANK_CANDIDATES` above 100 and does not know `RERANK_IDENTIFIERS_ENABLED`: take both out
 before going back.

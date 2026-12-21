@@ -50,7 +50,8 @@ Stage order:
    outscore an entity-focused rank-1 the way an RRF sum lets it; ties keep
    leg order); `rerank_candidates` optionally rescores the merged pool
    against the original question (§6); `diversify_hits` enforces coverage
-   caps (§8). The split lands on the trace as `rag.split_paths` (1–2) and
+   caps (§8). With the reranker on, it orders each side and the sides keep
+   taking turns (§6). The split lands on the trace as `rag.split_paths` (1–2) and
    `rag.split_mode` (`single`/`comparative`), both bounded.
 
 Output is `(hits, query_kind, timings)` where `query_kind` is `identifier`
@@ -406,7 +407,8 @@ rank 0 is worth `1/3` and rank 1 `1/4`, so one leg's top hit dominates.
   diversification. This truncation is the real recall knob: it has no
   setting, so changing `limit` is what moves it; the per-leg depth
   `retrieve_prefetch_limit` decides which points the fuse ranks. The rerank path instead
-  fuses the top `rerank_candidates` (default 50). Measured verdict
+  fuses the top `rerank_candidates` (default 50; more only when that is below the hits
+  asked for, §6). Measured verdict
   (dev-golden record-replay over `real_manuals`, production
   chain): widening 24→32→40 is **byte-identical on the top-8** (the 24
    survivors already fill the diverse head; backfill past rank 24 never
@@ -583,6 +585,19 @@ fallback, never a partially zero-filled or re-ordered ranking. Batch size
 one search sends ceil(candidates / batch size) requests, one after another.
 Once an async search is cancelled (its deadline included) the scoring thread
 sends no further batch; the request in flight finishes or times out.
+Two rules hold whatever the scores are (`rerank_pool`, shared by live search and
+pool replay):
+- **Scoring fewer candidates never returns fewer hits.** While
+  `rerank_candidates` is at least the hits asked for, the pool is the scored
+  candidates. Below that, each leg reads at least `retrieve_prefetch_limit`
+  points, the fuse keeps `max(limit*3, 24)` as without the reranker, and the
+  unscored rest follows the scored hits in fused order (no `rerank_score`).
+- **A comparative question keeps both sides.** The cross-encoder scores every
+  passage against the whole question, so at `alpha` 1.0 its order alone could put
+  one side's manuals behind all of the other's and out of the first 16 hits. It
+  orders each side instead, and the sides take turns by distinct document as in
+  §3b. At `alpha` 0.0 the fused order, already that interleave, stands.
+
 A search whose reranker ran reports it beside its times as counts:
 `rerank_passes`, `rerank_scored` (candidates scored over those passes) and
 `rerank_identifier_passes` (passes on an identifier question); a bypassed search
@@ -967,7 +982,7 @@ measured there.
 | `RRF_SPARSE_BOOST_SYNTAX` / `_TABLE` (1..10) | the BM25 contribution of a syntax or table chunk; 1 is none |
 | `DENSE_HNSW_EF` (64..512), `DENSE_QUANT_RESCORE` (true/false), `DENSE_QUANT_OVERSAMPLING` (1..4) | the dense request's `SearchParams` (section 2); the ranges are the ones the search-parameter record measured |
 | `RETRIEVE_MAX_CHUNKS_PER_PAGE` (1..10) | the per-page cap of section 8 |
-| `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests, one after another: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300 |
+| `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests, one after another: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300. Below the hits asked for, the unscored rest follows in fused order (section 6) |
 | `RERANK_IDENTIFIERS_ENABLED` (true/false, default false) | with `RERANK_ENABLED=true`, an identifier question is reranked too (section 6): the requests and per-leg depth of the row above, on questions that otherwise send no rerank request |
 | `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |
 | `RERANK_TIMEOUT_S` (1..30), `RERANK_BATCH_SIZE` (8..128) | each rerank request's timeout, and passages per request; no ranking effect. At least 8 per batch, so a search sends at most 38 requests |

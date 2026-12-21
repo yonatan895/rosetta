@@ -870,6 +870,25 @@ def test_rerank_gate_bypasses_traps_and_identifiers_but_not_answers(case):
     assert all(("DSN9022I" in str(q["filter"])) == (spec.kind == "identifier") for q in client.queries_made)
 
 
+def test_a_depth_below_the_hits_asked_for_keeps_the_rest_in_fused_order():
+    """Ten scored of forty asked: the ten in the reranker's order, then the other thirty."""
+
+    class LastFirst:
+        def score(self, _query: str, passages: list[str]) -> list[float]:
+            self.passages = len(passages)
+            return [float(i) for i in range(len(passages))]
+
+    ids = [f"c{i:02d}" for i in range(60)]
+    client = FakeQdrantPoints([_spoint(pid, f"DOC-{pid}", title="M", heading="H", text=pid) for pid in ids])
+    scorer = LastFirst()
+    hits, _, timings = search(client, FakeEmbedder(), "test-coll", "certificate key management", limit=40,
+                              settings=_trap_settings(rerank_candidates=10), reranker=scorer)
+    assert [h.chunk_id for h in hits] == ids[9::-1] + ids[10:40]
+    assert [h.rerank_score is not None for h in hits] == [True] * 10 + [False] * 30
+    assert (scorer.passages, timings["rerank_scored"]) == (10, 10)
+    assert {q["limit"] for q in client.queries_made} == {40}     # the depth without the reranker
+
+
 def _probe_settings(**overrides):
     return _order_settings(rerank_model="Qwen/Qwen3-Reranker-8B", rerank_timeout_s=3.0, **overrides)
 

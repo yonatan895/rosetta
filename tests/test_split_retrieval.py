@@ -267,6 +267,34 @@ def test_comparative_search_shows_each_sides_second_manual():
 
 
 
+class _PrefersJes2:
+    """Scores every JES2 passage above every JES3 one, and within a side the later manual higher."""
+
+    def score(self, _query: str, passages: list[str]) -> list[float]:
+        return [100.0 * ("JES2-M" in p) + int(p.split("-M")[1].split()[0]) for p in passages]
+
+
+class EightManualsPerSideQdrant(SplitAwareFakeQdrant):
+    """Eight manuals per side, four pages each: one side alone could fill sixteen hits."""
+
+    def _docs_for(self, key: float) -> list[models.ScoredPoint]:
+        side = "JES2" if key == 1.0 else "JES3"
+        out = []
+        for page in range(4):
+            for manual in range(1, 9):
+                p = _doc_point(f"{side}-{manual}-{page}", f"{side}-M{manual}")
+                out.append(p.model_copy(update={"payload": {**(p.payload or {}), "page_start": page}}))
+        return out
+
+
+def test_a_reranked_comparison_keeps_the_sides_taking_turns():
+    """The reranker orders each side; it cannot move one side out of the hits."""
+    hits = search(EightManualsPerSideQdrant(), SplitAwareEmbedder(), "coll", COMPARATIVE_QUERY, limit=16,
+                  settings=_split_settings(rerank_enabled=True), reranker=_PrefersJes2())[0]
+    assert [h.doc_id for h in hits] == [f"{side}-M{n}" for n in range(8, 0, -1) for side in ("JES2", "JES3")]
+    assert all(h.rerank_score is not None for h in hits)
+
+
 @pytest.mark.parametrize("rerank", [False, True], ids=["fused", "reranked"])
 @pytest.mark.parametrize(("query", "scores"), [
     # One leg, the same two chunks first and second in both lists: weight 1 each, 2 / (k + rank + 1).
