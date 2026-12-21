@@ -1,10 +1,18 @@
 """Config fail-fast behavior (architecture.md section 5.2)."""
 
 import json
+import re
 
 import pytest
 from pydantic import ValidationError
+from scripts.airgap.tunables import TUNABLES
 
+from rosetta.answer_settings import (
+    ANSWER_SETTINGS,
+    OTHER_SETTINGS,
+    answer_settings_digest,
+    unclassed_settings,
+)
 from rosetta.config import Settings
 
 
@@ -876,3 +884,34 @@ def test_research_mode_requires_request_deadline_and_strict_overrun_margin():
         request_deadline_s=125.1,
     )
     assert ok_rerank.research_search_overrun_s() == 95.0
+
+
+def test_every_setting_is_classed_as_shaping_answers_or_not():
+    """A new Setting fails here until answer_settings.py says whether it shapes a live answer;
+    no secret, address, time limit or path may be named there as one that does. The site
+    tunables' own class agrees: a measured key of the agent counts, an operational one does not
+    (a time limit never counts, and a state of play is a draft, not an answer)."""
+    fields = set(Settings.model_fields)
+    assert unclassed_settings(fields) == []
+    assert unclassed_settings({*fields, "retrieve_new_key", "answer_new_key"}) == [
+        "answer_new_key", "retrieve_new_key"]
+    assert fields >= ANSWER_SETTINGS and not ANSWER_SETTINGS & OTHER_SETTINGS
+    outside = re.compile(r"_(key|secret|token|urls?|dir|path|s|ms)$")
+    assert [name for name in ANSWER_SETTINGS if outside.search(name)] == []
+    agent = {t.setting: t.klass for t in TUNABLES if "agent" in t.pods}
+    disagree = {name for name, klass in agent.items()
+                if (klass == "measured") != (name in ANSWER_SETTINGS)}
+    assert {name for name in disagree
+            if not name.startswith("state_of_play_") and not name.endswith("_timeout_ms")} == set()
+
+
+def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
+    """The digest names values, not the order or the process that read them; a Setting classed
+    out never moves it, and a default that changes does (it is a different configuration)."""
+    plain = Settings(_env_file=None)
+    digest = answer_settings_digest(plain)
+    assert re.fullmatch(r"[0-9a-f]{12}", digest)
+    assert answer_settings_digest(Settings(_env_file=None)) == digest
+    moved = {name for name in Settings.model_fields
+             if answer_settings_digest(plain.model_copy(update={name: "another value"})) != digest}
+    assert moved == ANSWER_SETTINGS

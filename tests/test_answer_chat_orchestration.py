@@ -35,6 +35,7 @@ _FIXED_ID = "feedfacecafe"
 _NORMALIZE = [
     (re.compile(r'"(elapsed_ms|llm_ms|created)":\s*\d+'), r'"\1": N'),
     (re.compile(r"llm;dur=\d+"), "llm;dur=N"),
+    (re.compile(r'"settings_digest": "[0-9a-f]{12}"'), '"settings_digest": "D"'),
 ]
 
 

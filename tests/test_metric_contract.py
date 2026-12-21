@@ -19,6 +19,7 @@ INSTRUMENTS = {
     "rag.request.duration": ("rag_request_duration_seconds", "s"),
     "rag.retrieval.hits": ("rag_retrieval_hits", "1"),
     "rag.llm.ttft": ("rag_llm_ttft_milliseconds", "ms"),
+    "rag.settings.info": ("rag_settings_info", ""),
 }
 
 LABEL_KEYS = {
@@ -26,6 +27,7 @@ LABEL_KEYS = {
     "rag.request.duration": {"endpoint", "query_class", "outcome"},
     "rag.retrieval.hits": {"endpoint", "query_class"},
     "rag.llm.ttft": {"model"},
+    "rag.settings.info": {"settings_digest"},
 }
 # verification_state attaches only when known; the exporter still emits the
 # key with an empty value on every requests/duration series.
@@ -48,6 +50,7 @@ def _hermetic(monkeypatch):
         metrics_mod, "_instruments",
         metrics_mod.create_instruments(provider.get_meter("contract")),
     )
+    monkeypatch.setattr(metrics_mod, "_settings_digest", "0123456789ab")
     return reader
 
 

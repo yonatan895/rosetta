@@ -13,14 +13,18 @@ import pytest
 
 from rosetta.agent import app as app_mod
 from rosetta.agent import gitlab_tool, splunk_tool
+from rosetta.answer_settings import answer_settings_digest
 from rosetta.config import Settings
 from rosetta.feedback.client import FeedbackClient
 from rosetta.feedback.store import REQUEST_ID_RE, AnswerRecord, Rating
+from rosetta.ingest.build import BuildBinding
 from rosetta.ports import ChatResult, TokenUsage
+from tests.fakes import ServingGateFake
 from tests.fakes import parse_sse_events as _parse_sse_events
 from tests.helpers_agent_local import agent_client, agent_hit
 
 QUERY = "IEA500I"
+BUILD_ID = "12345678-1234-4234-8234-123456789abc"
 
 # Every path an answer is finalized on: answer and chat, JSON and stream.
 _CALLS = [
@@ -101,7 +105,9 @@ def _records():
 
 
 @pytest.mark.parametrize("endpoint,call", _CALLS)
-def test_every_finalized_answer_is_recorded_exactly_once(feedback_client, endpoint, call):
+def test_every_finalized_answer_is_recorded_exactly_once(feedback_client, monkeypatch, endpoint, call):
+    monkeypatch.setattr(app_mod, "serving_gate", ServingGateFake(binding=BuildBinding(
+        build_id=BUILD_ID, alias="manuals", physical="manuals-data", gen_fp="recipe", corpus_fp="corpus")))
     response = call(feedback_client)
     assert response.status_code == 200
     [record] = _records()
@@ -114,6 +120,9 @@ def test_every_finalized_answer_is_recorded_exactly_once(feedback_client, endpoi
                                                "generation_incomplete")
     assert {"prompt_tokens", "budget_verified", "units_omitted", "llm_model", "reasoning_effort"} <= set(telemetry)
     assert all(v is None or isinstance(v, (bool, int, float, str)) for v in telemetry.values())
+    # The configuration and the corpus build that produced this answer.
+    assert telemetry["settings_digest"] == answer_settings_digest(app_mod.settings)
+    assert telemetry["corpus_build"] == BUILD_ID
     if endpoint == "answer":
         assert record.request_id == response.json()["request_id"]
     if endpoint == "answer_stream":

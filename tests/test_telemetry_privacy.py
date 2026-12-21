@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 
 import pytest
 from opentelemetry import trace
@@ -40,6 +41,7 @@ FINITE_METRIC_LABELS = {
     "outcome",
     "verification_state",
     "model",
+    "settings_digest",  # one value per agent process: the running configuration's
 }
 
 
@@ -1042,5 +1044,10 @@ def test_the_agent_logs_its_changed_settings_once_at_start_and_none_of_their_tex
     started = [json.loads(line) for line in lines if "settings_away_from_default" in line]
     assert len(started) == 1 and started[0]["settings"] == held
     assert {"QDRANT_API_KEY", "LLM_MODEL_REASONING", "ANSWER_HIT_LIMIT=24"} <= set(held)
+    # The digest every answer of this pod carries, beside the listed keys that enter it.
+    assert re.fullmatch(r"[0-9a-f]{12}", started[0]["settings_digest"])
+    counted = started[0]["digest_settings"]
+    assert {"LLM_MODEL_REASONING", "ANSWER_HIT_LIMIT=24"} <= set(counted) < set(held)
+    assert "QDRANT_API_KEY" not in counted
     blob = "\n".join(lines)
     assert lines and not any(canary in blob for canary in CANARIES)
