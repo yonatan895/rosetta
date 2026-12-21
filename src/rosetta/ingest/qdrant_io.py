@@ -10,6 +10,8 @@ import json
 import logging
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
@@ -199,7 +201,16 @@ def dense_quantization_form(client: QdrantReader, collection: str) -> DenseQuant
     """The dense quantization the server reports for `collection`: scalar_int8, turboquant_bits4,
     or None for any other form or an unreadable config (display and drift only, never raises)."""
     try:
-        params = client.get_collection(collection).config.params
+        info = client.get_collection(collection)
+    except Exception:  # noqa: BLE001 - an unknown form never triggers a build
+        return None
+    return dense_quantization_form_of(info)
+
+
+def dense_quantization_form_of(info: object) -> DenseQuantization | None:
+    """`dense_quantization_form` of a collection description already read (None reads as None)."""
+    try:
+        params = info.config.params  # type: ignore[attr-defined]
         vectors = params.vectors
         dense = vectors.get("dense") if isinstance(vectors, dict) else vectors
         config = getattr(dense, "quantization_config", None)
@@ -210,6 +221,29 @@ def dense_quantization_form(client: QdrantReader, collection: str) -> DenseQuant
     if isinstance(config, models.TurboQuantization) and config.turbo.bits == models.TurboQuantBitSize.BITS4:
         return "turboquant_bits4"
     return None
+
+
+def optimizers_off_in(info: object) -> bool:
+    """Whether a collection description already read says its optimizers are off; False for
+    None or a description without the number (it decides nothing then, never raises)."""
+    config = getattr(getattr(info, "config", None), "optimizer_config", None)
+    return getattr(config, "max_optimization_threads", None) == 0
+
+
+def optimization_threads(client: QdrantReader, collection: str) -> int | None:
+    """`collection`'s own `max_optimization_threads` as the server reports it: 0 when its
+    optimizers are off, None when the collection sets no number."""
+    return client.get_collection(collection).config.optimizer_config.max_optimization_threads
+
+
+def set_optimization_threads(client: QdrantPoints, collection: str, threads: int | None) -> None:
+    """Set `collection`'s `max_optimization_threads`: 0 turns its optimizers off; None sends
+    "auto", which the server stores, and reports, as no number. Raises unless the server accepts."""
+    value = models.MaxOptimizationThreadsSetting.AUTO if threads is None else threads
+    if not client.update_collection(
+        collection, optimizers_config=models.OptimizersConfigDiff(max_optimization_threads=value)
+    ):
+        raise RuntimeError(f"optimizer configuration of {collection!r} was not accepted.")
 
 
 def collection_vector_configs(
@@ -663,6 +697,37 @@ def _fanned_copy(
     return want, written
 
 
+# The step a publication runs before the first point of a bulk copy is written into its
+# staging data collection (docs/ingest.md#deferred-optimizers). The copy is reached through
+# several callers (the staging copy, its points-API fallbacks, the finishing of an interrupted
+# copy), so the publisher registers the step here for its one collection; a copy into any other
+# collection, the control copy included, runs nothing.
+_BEFORE_FILL: ContextVar[tuple[str, Callable[[], None]] | None] = ContextVar("before_fill", default=None)
+
+
+@contextmanager
+def before_fill_scope() -> Iterator[None]:
+    """A publication's lifetime for `before_fill`: whatever it registered is gone at exit,
+    however the publication ends."""
+    token = _BEFORE_FILL.set(None)
+    try:
+        yield
+    finally:
+        _BEFORE_FILL.reset(token)
+
+
+def before_fill(collection: str, step: Callable[[], None] | None) -> None:
+    """Inside `before_fill_scope`: run `step` before every bulk copy into `collection` writes
+    its first point (None registers nothing)."""
+    _BEFORE_FILL.set((collection, step) if step is not None else None)
+
+
+def _run_before_fill(dst: str) -> None:
+    registered = _BEFORE_FILL.get()
+    if registered is not None and registered[0] == dst:
+        registered[1]()
+
+
 def _create_payload_indexes(client: QdrantPoints, info: Any, dst: str) -> None:
     for field, index in sorted((getattr(info, "payload_schema", None) or {}).items()):
         # A full-text index keeps its tokenizer and phrase setting; any other index is
@@ -682,7 +747,8 @@ def _copy_points(
     workers, start time). Ids are kept, so a repeated copy rewrites the same points. Adds the
     summed seconds and count of its reads of src and its writes to dst to the open stage
     (docs/ingest.md#stage-timing); with streams over 1 they overlap, so their sum can exceed
-    the stage's wall time."""
+    the stage's wall time. Runs the publisher's `before_fill` step for dst first."""
+    _run_before_fill(dst)
     offset: int | str | UUID | None = None
     want: set[str] = set()
     # wait=False pipelining only on an explicit 1/1/1 policy: errors of wait=False batches go

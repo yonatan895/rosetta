@@ -2118,9 +2118,136 @@ thread pool.
   looks at the staging, for a resume, a `--reingest` and a publish alike. Each such field has its
   own name and leaves the record when its hazard is over, so the record is version 2 again.
   A version 3 record without such a field, or a version 1 or 2 record with one, is refused.
-  The field: `uncopied` (`true`), a staging created without a copy of the serving
+  The fields: `uncopied` (`true`), a staging created without a copy of the serving
   generation ([what the build copies](#rebuild-copy)); it is written before the staging is
-  created and leaves the record when the candidate is sealed.
+  created and leaves the record when the candidate is sealed. `deferred_optimizers` (`"auto"` or a positive number), a staging whose
+  optimizers a run turned off and no run has yet seen built again
+  ([deferred optimizers](#deferred-optimizers)); it leaves the record at the end of the
+  `index_build` stage.
+- <a id="deferred-optimizers"></a>**Optimizers off while a run writes a new generation**
+  (site key `INGEST_DEFER_OPTIMIZERS`, `true`/`false`, default `true`): while its
+  optimizers run, a Qdrant peer's heap grows with every point a publish run writes into one
+  shard of the new data collection and is given back only after the writes stop
+  ([measured](#deferred-optimizers-measured)). With the key on, a run turns that
+  collection's optimizers off (`max_optimization_threads: 0`) before it writes its first
+  point into it, and turns them back on when its writes are over.
+  - **What is turned off, and when.** Only the new generation's data collection, and only
+    while it is unsealed: never the serving generation, never a control collection
+    (`…__completions`; a control copy is small and keeps its optimizers). The request
+    goes out immediately before the first point write of the run: the points copy of the
+    serving generation (`cloned`, its fallbacks, and the finishing of an
+    [interrupted copy](#interrupted-copy)), or, when nothing is copied (a first build, a
+    reused staging), after `preflight` has made the collections. The
+    [server-side copy](#server-side-copy) creates the staging, compares its configuration
+    with the serving generation's and has the peers recover it with the staging as created;
+    the optimizers go off afterwards, before the build's own writes.
+  - **The record.** Before the off request the run reads the collection's own
+    `max_optimization_threads` (none on a server without an override; a number where the
+    server's configuration or an operator set one) and writes it into the publish state file
+    as `deferred_optimizers` (`"auto"` or the number), one of the fields that make the
+    record [version 3](#publish-state-version). A run finds a staging with its optimizers
+    off only together with this record.
+  - **Stage `index_build`.** After `documents`, `migration` and `retire`, before
+    `gates`, the run sets the recorded value back and reads the collection every 5 s,
+    through every peer endpoint of `QDRANT_PEER_URLS` when set and through the one client
+    otherwise, until each reports `green` with its optimizers on, at most 7,200 s. A
+    status read error counts as not built. A peer that restarts during the wait reports
+    `grey` and builds nothing until a request reaches it (read on the pinned Qdrant); the
+    wait then sends the same request again (`result: resent`). It logs `action: optimizers`
+    (`result: deferred`) at the off request, `action: index_build` with
+    `result: waiting` and `waited_s` once a minute while it waits, and `action: index_build`
+    with `ready` and `waited_s` at the end, then removes the value from the record. Nothing is certified,
+    sealed, held or switched before that. A run that sees no green in time stops with
+    `the new generation's indexes were not built in time; nothing was deleted and the alias
+    did not move: run the ingest again`, the optimizers on and the value still recorded; the
+    rerun sends the same request again, waits again and embeds nothing again. The wait
+    runs inside the ingest Job and counts against the Job's own deadline; `INGEST_TIMEOUT`
+    only bounds how long the launcher watches the Job.
+  - **Reruns.** A run killed while the optimizers are off leaves the staging off and the
+    value recorded. Any rerun of that build restores it at `index_build`, forced or not and
+    whatever the key says by then; with the key off the rerun sends no off request. With
+    the key on, a rerun of an unsealed build sends the off request again before the
+    restore, also when the optimizers were already back on, so index work that was running
+    starts again at `index_build`. A
+    recorded build whose record holds no value while the staging is off gets the
+    configuration of a collection that set no number. Before a candidate is held or the
+    alias switches, the run reads the candidate once more (the read that already names its
+    dense quantization) and, if its optimizers are off, restores and waits the same way.
+  - **Without the state file** a staging is never continued (an unrecorded
+    unfinished staging is refused, or bypassed under a new name once it holds the serving
+    generation's control records; [interrupted copy](#interrupted-copy)), so one left with its optimizers off stays unserved
+    until it is removed by hand; `generations.sh list` shows it under `not_managed`.
+  - **An earlier release** has no restore step: resuming a staging whose optimizers are off,
+    it would seal and serve a generation that never indexes. It stops at the version 3
+    record instead (`unrecognized publish state`). Finish a stopped build with this release,
+    or rerun it with `INGEST_DEFER_OPTIMIZERS=false` (the rerun restores and publishes),
+    before going back to one. The value leaves the record at the end of `index_build`, so a
+    held candidate and a build stopped later are resumable by an earlier release as far as
+    this field goes.
+  - **With the key `false`** a run sends no optimizer request, records nothing and has no
+    `index_build` stage: every Qdrant request of a build, a publish, a held build, its
+    release and a forced rebuild is the one the release before this key sent (recorded on
+    generated documents against the pinned Qdrant).
+  - The published points, payloads, vectors, payload indexes and collection configuration
+    are the same with the key on or off, and so is everything a seal and a receipt are
+    computed from except the build's own id; the rules version does not move.
+  - **What changes for every publish.** Without the key a run certifies, seals and switches
+    while the new generation may still report `yellow`: its indexes are finished after
+    the switch, unless the [index wait](#swap-index-wait) is set. With the key every
+    building run waits for built indexes before the gates: it has one more stage
+    ([measured](#deferred-optimizers-measured): 25 s to 75 s at 51,000 to 102,000 points
+    in a lab, the whole run 1 s to 26 s longer in four paired runs at 51,000 points) and
+    the generation it switches to is already `green`.
+  - <a id="deferred-optimizers-measured"></a>**Measured** in a lab on the pinned Qdrant
+    (1.19.2), 4096 dimensions, INT8 quantization, generated documents and generated
+    vectors, one peer under a 3000 MiB memory limit with no swap unless said otherwise. The
+    figures are the peer's anonymous memory (its cgroup's `anon`), which is what a memory
+    limit kills on:
+    - an ordinary publish over a 102,000-point serving generation in one shard: with the
+      key off the peer was killed during the copy at 2.81 GiB; with the key on the run
+      published in both of two runs, peak 1.67 and 1.75 GiB during the copy and 1.43 and
+      1.44 GiB in `index_build` (45 s and 40 s), with 0.57 GiB held before the run and
+      1.08 GiB after it (two generations);
+    - the same over 51,000 points: peak 1.91 GiB with the key off, 1.27 GiB with it on
+      (`index_build` 25 s);
+    - a full build of 51,000 points: peak 1.27 GiB with the key off, 0.80 GiB with it on
+      (`index_build` 35 s), and the same 0.4 GiB afterwards;
+    - two peers holding one shard each as replicas, 1500 MiB each, 51,000 points: a full
+      build peaked at 1.14 and 0.88 GiB with the key off, 0.80 and 0.63 GiB with it on; an
+      ordinary publish with the key off lost one peer to its limit during the copy, and
+      with the key on published at the same limits, peaks 1.30 and 0.98 GiB, `index_build`
+      55 s, each peer reporting `yellow` until its own indexes were built and equal
+      content on both afterwards; the same publish with the
+      [server-side copy](#server-side-copy) on, one run each: the copy succeeded either
+      way, then with the key off one peer was lost to its limit in the `documents` stage,
+      and with the key on the run published, peaks 1.22 and 0.96 GiB, `index_build` 75 s;
+    - the whole run, key off against key on, at 51,000 points: 456 s against 458 s (the
+      publish), 201 s against 227 s and 162 s against 179 s (two full builds each), 220 s
+      against 221 s (the two-peer full build); the stages that write were shorter with
+      the key on and `index_build` was added;
+    - optimizers off for every write, then the restore: 200,000 points in one shard held
+      0.92 GiB at the end of the writes, peaked at 1.37 GiB while the indexes were built
+      and held 0.99 GiB built, green 78 s after the restore; with six shards on one peer
+      the shards were built side by side and the peak stayed within 0.4 GiB of what the
+      built collection held;
+    - searches against the serving generation while the 102,000-point publish ran (one
+      dense query every 0.2 s): none failed; the median was 7 ms
+      before the run and during the copy and 9 ms during `index_build`, the 95th
+      percentile 12 ms before and 28 ms during `index_build`;
+    - with the optimizers back on the collection reported `yellow` from the first read
+      until every index was built, never `green` with indexing owed;
+    - a build and an ordinary publish ended equal with the key on and off (51,000 and
+      51,500 points): every point's id, payload, dense and sparse vector bytes, the
+      collection configuration and payload indexes, and the exact search results of 200
+      fixed queries;
+    - an observed difference, cause not established: on those generated vectors, with
+      identical stored content and identical exact results, the server's default
+      approximate search found 0.75 of the exact top 10 in each of two builds with the key
+      on and 0.68 and 0.69 in two builds with it off. Real embeddings and the serving
+      search parameters were not measured.
+
+    Not measured: real embeddings, a production-size generation, memory on more than two
+    peers, and the time `index_build` takes on a site's storage and CPU.
 - **Durable build identity:** new publication sidecars use version 2 and record a
   full canonical UUID plus the observed predecessor under the target lock before
   collection writes. The UUID is independent of representation and chunk UUID5
@@ -2915,6 +3042,7 @@ monotonic wall seconds rounded to the millisecond.
 | `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE`, `INGEST_DIRECT_WRITES` |
 | `migration` | A new representation contract: proves every point belongs to a verified document, then commits | Points (payload, no vectors) | — |
 | `retire` | Applies approved removals | Points removed | `INGEST_RETIRE_DOCS` |
+| `index_build` | Turns the new data collection's optimizers back on and waits until every peer reports it green ([deferred optimizers](#deferred-optimizers)); absent when no run turned them off | Points per shard: the server builds every index at once | `INGEST_DEFER_OPTIMIZERS` |
 | `gates` | Distribution and placement checks (cluster state, no point data) | Peers asked | — |
 | `verify` | Payload pass (or the migration's, reused) and every walked document verified | Points (payload, no vectors) | — |
 | `catalog` | Builds, writes and reads back the source catalog | Documents | — |

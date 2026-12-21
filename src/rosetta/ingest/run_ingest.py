@@ -145,6 +145,7 @@ from rosetta.ingest.inventory import (
 )
 from rosetta.ingest.page_workers import seal_readers
 from rosetta.ingest.publish import (
+    OPTIMIZERS_UNSET,
     PUBLISH_STATE_VERSION,
     RETIRE_CATALOG_REQUIRES_RETIRE_DOC,
     UNCOPIED_FIELD,
@@ -157,6 +158,7 @@ from rosetta.ingest.publish import (
     clone_matches_live_seal,
     commit_retired_inventory,
     corpus_fingerprint,
+    defer_optimizers,
     delete_publication_metadata,
     dense_reuse_counts_path,
     ensure_staging,
@@ -170,6 +172,7 @@ from rosetta.ingest.publish import (
     read_publication_record,
     read_publish_state,
     resolve_publish_staging,
+    restore_optimizers,
     verify_all_complete,
     verify_build_catalog,
     verify_publication_receipt,
@@ -183,10 +186,14 @@ from rosetta.ingest.publish import (
     write_publish_state,
 )
 from rosetta.ingest.qdrant_io import (
+    before_fill,
+    before_fill_scope,
     byte_bounded_batches,
     delete_by_revision,
     dense_quantization_form,
+    dense_quantization_form_of,
     ensure_collection,
+    optimizers_off_in,
     resolve_live_collection,
     stored_rules_version,
     swap_alias_to,
@@ -357,7 +364,10 @@ class _StagingBuild:
     an approved removal plan or a checkpoint-resume grant. `staging`/`live` are the resolved physical
     names; `resume_verified` is granted only for reused staging.
     `carry_from` is the live ancestor walked documents may be carried from
-    (issue #1372), None unless every run-level carry condition held."""
+    (issue #1372), None unless every run-level carry condition held.
+    `before_writes` is the publisher's step that turns the staging's optimizers off
+    (docs/ingest.md#deferred-optimizers); the build runs it once its collections exist and
+    before it writes a point. None leaves them as they are."""
 
     staging: str
     live: str | None
@@ -366,6 +376,7 @@ class _StagingBuild:
     retire_plan: dict[str, dict[str, set[str] | bool]]
     resume_verified: bool
     carry_from: str | None = None
+    before_writes: Callable[[], None] | None = None
 
 
 EMPTY_DOCUMENT_MESSAGE = "document produced zero chunks; nothing published"
@@ -1849,6 +1860,8 @@ def _preflight(
     run_lock = acquire_run_lock(progress)
     ensure_collection(client, settings)
     ensure_completion_collection(client, settings)
+    if staging.before_writes is not None:
+        staging.before_writes()
     # Extraction-rules gate (issue #124): a non-empty collection whose
     # payloads were extracted under different rules must never be
     # appended to or skipped against — identifier regexes, chunking, or
@@ -2844,23 +2857,24 @@ def _run_publish_locked(
         log.info(json.dumps({"action": "reingest_spent", "alias": settings.qdrant_collection,
                              "live": res.live, "build": res.staging}))
         force_reingest = False
-    return _build_and_cut_over(
-        res,
-        client,
-        src,
-        progress,
-        workers,
-        settings,
-        tracer,
-        root,
-        vendor=vendor,
-        product=product,
-        version=version,
-        force_reingest=force_reingest,
-        prewalked=prewalked,
-        retire_docs=retire_docs,
-        rules_v=rules_v,
-    )
+    with before_fill_scope():
+        return _build_and_cut_over(
+            res,
+            client,
+            src,
+            progress,
+            workers,
+            settings,
+            tracer,
+            root,
+            vendor=vendor,
+            product=product,
+            version=version,
+            force_reingest=force_reingest,
+            prewalked=prewalked,
+            retire_docs=retire_docs,
+            rules_v=rules_v,
+        )
 
 
 @dataclass(frozen=True)
@@ -3380,6 +3394,11 @@ def _build_and_cut_over(
     # the build before then.
     uncopied = state is not None and UNCOPIED_FIELD in state and not sealed
     recorded_reuse = reuse_state
+    # What restores the staging's optimizers once a run turned them off
+    # (docs/ingest.md#deferred-optimizers): kept by every rewrite of the record until a run
+    # has seen the staging built again, so a rerun restores them whatever the key says by then.
+    deferred_mark: int | str | None = state.get("deferred_optimizers") if state is not None else None
+    deferred_now = False
 
     def record(dense_reuse_state: str | None) -> None:
         nonlocal recorded_reuse
@@ -3398,6 +3417,7 @@ def _build_and_cut_over(
             dense_reuse=dense_reuse_state,
             server_copy=copy_marked,
             uncopied=uncopied,
+            deferred_optimizers=deferred_mark,
         )
 
     def mark_uncopied(marked: bool) -> None:
@@ -3410,6 +3430,39 @@ def _build_and_cut_over(
         copy_marked = started
         record(reuse_state)
 
+    def mark_deferred(restores: int | str) -> None:
+        nonlocal deferred_mark
+        deferred_mark = restores
+        record(recorded_reuse)
+
+    def defer() -> None:
+        """Once per run, when staging exists and before the run writes a point into it."""
+        nonlocal deferred_mark, deferred_now
+        if not deferred_now:
+            deferred_mark = defer_optimizers(client, staging, deferred_mark, mark_deferred)
+            deferred_now = True
+
+    def build_indexes() -> None:
+        """Optimizers back on and every peer green; the record then drops the restore value."""
+        nonlocal deferred_mark
+        with (
+            stage_timing.stage("index_build", collection=staging),
+            _placement_clients(settings, client) as placement_map,
+        ):
+            restore_optimizers(
+                client, placement_map or {settings.qdrant_url: client}, staging,
+                deferred_mark if deferred_mark is not None else OPTIMIZERS_UNSET,
+            )
+        if deferred_mark is not None:
+            deferred_mark = None
+            record(recorded_reuse)
+
+    # Every bulk copy into this staging (the staging copy, its points-API fallbacks, the
+    # finishing of an interrupted copy) runs the step before its first write; the build
+    # itself runs it once its collections exist (_preflight). The server-side copy's recover
+    # calls come before either, with the staging configured as it was created.
+    before_writes = defer if settings.ingest_defer_optimizers and not sealed else None
+    before_fill(staging, before_writes)
     record(reuse_state)
     if resumed:
         log.info(json.dumps({"action": "publish_resume", "alias": alias, "staging": staging}))
@@ -3496,6 +3549,7 @@ def _build_and_cut_over(
                 retire_plan=retire_plan,
                 resume_verified=resumed and mode == "reused",
                 carry_from=carry_from,
+                before_writes=before_writes,
             ),
             verified_out=verified_state,
             reuse=reuse,
@@ -3519,6 +3573,10 @@ def _build_and_cut_over(
                     }
                 )
             )
+        if deferred_mark is not None:
+            # The build's writes are over. Whatever the key says now, a staging a run ever
+            # turned off is restored and fully built on every peer before anything certifies it.
+            build_indexes()
     with stage_timing.stage("gates", collection=staging):
         dist_problems = verify_staging_distribution(client, staging_settings)
         if dist_problems:
@@ -3655,7 +3713,16 @@ def _build_and_cut_over(
         control_records=snap.completions.raw_records,
     ):
         raise RuntimeError("new publication lacks its source catalog")
-    candidate_form = dense_quantization_form(client, staging)
+    try:
+        candidate_info = client.get_collection(staging)
+    except Exception:  # noqa: BLE001 - an unreadable description names no form and decides nothing here
+        candidate_info = None
+    candidate_form = dense_quantization_form_of(candidate_info)
+    if optimizers_off_in(candidate_info):
+        # No path of this release leaves a sealed candidate like this (the build above
+        # restores before its gates); one found so is restored and built before it is held
+        # or switched to, never refused and never served as it is.
+        build_indexes()
     if settings.ingest_hold_before_switch or (
         candidate_form is not None and candidate_form != settings.dense_quantization
     ):

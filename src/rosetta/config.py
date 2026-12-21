@@ -706,6 +706,10 @@ class Settings(BaseSettings):
     # shard from its own stream of the live shard (docs/ingest.md#server-side-copy); false, or
     # a layout that copy was not proven on, copies through the points API.
     ingest_copy_server_side: bool = False
+    # A staging generation's optimizers are off while a run writes points into it, and restored
+    # before its gates, where the run waits until every peer has built its indexes
+    # (docs/ingest.md#deferred-optimizers); false writes with the optimizers running, as before.
+    ingest_defer_optimizers: bool = True
     # Dense quantization of a newly created data generation; a live generation is never
     # changed in place, and a steady run whose live form differs builds a carried one.
     dense_quantization: DenseQuantization = "scalar_int8"

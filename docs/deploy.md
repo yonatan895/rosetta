@@ -1256,6 +1256,18 @@ cannot schedule on one node — proven).
   - Add about 50% for point metadata and the optimizer's temporary segments, and leave page cache
     for the rescore reads. These are estimates; the real figures come from
     `GET /collections/{name}/memory`.
+  - <a id="publish-memory"></a>During a publish a peer holds the serving generation and
+    the new one. While a collection's optimizers run, the peer's heap also grows with every
+    point written into one shard and is given back only after the writes stop; that
+    growth, not the two generations, is what a memory limit met first in a lab (a publish
+    over 102,000 points in one shard was killed at 2.81 GiB under a 3000 MiB limit). With
+    [`INGEST_DEFER_OPTIMIZERS`](#deferred-optimizers) on (the default) the same publish
+    peaked at 1.67 and 1.75 GiB in two runs, and the peak of the index build that follows
+    the writes stayed within about 0.4 GiB of the built generation's own resident size
+    (1.37 GiB against 0.99 GiB at 200,000 points in one shard, and as close with six
+    shards built side by side on one peer). Size a peer's memory limit for
+    both generations by the formulas above plus that margin; the lab figures and what was
+    not measured are in [ingest](ingest.md#deferred-optimizers-measured).
 
 <a id="dense-quantization"></a>
 - Dense quantization (site tunable `DENSE_QUANTIZATION`, ingest Job, class measured).
@@ -1458,6 +1470,24 @@ cannot schedule on one node — proven).
   data collection reports green on every peer it reads, at most that long, then switches
   either way and logs `action: swap_index_wait` with `ready` true or false
   ([ingest](ingest.md#swap-index-wait)).
+- <a id="deferred-optimizers"></a>Optimizers off while a run writes a new generation (site
+  tunable `INGEST_DEFER_OPTIMIZERS`, ingest Job, class operational, `true`/`false`,
+  default `true`; a rollout key, reviewed from 2027-02-01). A publish run turns the Qdrant
+  optimizers of the new generation's data collection off before it writes its first point
+  into it (the copy of the serving generation, a full build, new documents), turns them
+  back on when its writes are over and waits in its `index_build` stage, at most two hours,
+  until every peer it reads reports the collection green; only then does it certify, seal,
+  hold or switch. The serving generation and the control collections are never changed.
+  What it is for, measured in a lab: [the peer's memory during a publish](#publish-memory).
+  A run stopped in between needs nothing by hand: run the ingest again with the publish
+  state file in place, and the rerun restores the optimizers whatever the key says by then.
+  A run that reports `the new generation's indexes were not built in time` changed nothing
+  that serves: run it again, it waits again and embeds nothing again. Do not go back to an
+  earlier release over a stopped build of this one: that release refuses its publish state
+  file (`unrecognized publish state`); finish the build first. To take the key back, set
+  `INGEST_DEFER_OPTIMIZERS=false` and re-run `airgap:deploy`: every Qdrant request of a
+  publish is then the one the earlier release sent. Setting or unsetting it never starts a
+  build ([ingest](ingest.md#deferred-optimizers)).
 - <a id="interrupted-copy"></a>A rerun after an interrupted copy (site tunable
   `INGEST_FINISH_INTERRUPTED_COPY`, ingest Job, class operational, `true`/`false`, default
   `true`). A publish run that died while it copied the serving generation into the new one

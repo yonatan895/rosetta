@@ -96,10 +96,27 @@ PUBLISH_STATE_GUARDED_VERSION = 3
 # a release that takes every staging for a copy of live would commit it without a served
 # document the corpus lacks.
 UNCOPIED_FIELD = "uncopied"
-PUBLISH_STATE_GUARD_FIELDS: tuple[str, ...] = (UNCOPIED_FIELD,)
+# The staging's optimizers are off, or back on and not yet seen built; the value is what
+# restore_optimizers sets back (docs/ingest.md#deferred-optimizers). A release that does not
+# know it has no restore step and would seal a generation that never indexes.
+DEFERRED_OPTIMIZERS_FIELD = "deferred_optimizers"
+PUBLISH_STATE_GUARD_FIELDS: tuple[str, ...] = (UNCOPIED_FIELD, DEFERRED_OPTIMIZERS_FIELD)
 # The publish state's optional `server_copy` field: a server-side staging copy was started
 # and is not yet proven (rosetta.ingest.server_copy); absent at every other time.
 SERVER_COPY_MARK = "started"
+# The record of a staging that set no optimization thread number before a run turned its
+# optimizers off (docs/ingest.md#deferred-optimizers); a staging that set one records it.
+OPTIMIZERS_UNSET = "auto"
+# Seconds a run waits, after it restored a staging's optimizers, for every peer it reads to
+# report the collection green; the run then fails with INDEX_BUILD_UNFINISHED and the rerun,
+# which finds the build going on in the server, waits again.
+INDEX_BUILD_WAIT_S = 7200.0
+INDEX_BUILD_LOG_S = 60.0  # one "waiting" line per this many seconds of the wait
+# Fixed text, no upstream detail.
+INDEX_BUILD_UNFINISHED = (
+    "the new generation's indexes were not built in time; nothing was deleted and the alias "
+    "did not move: run the ingest again"
+)
 
 # Suffix cap on collisions with a retained generation: allocation must terminate.
 _MAX_STAGING_SUFFIX_ATTEMPTS = 64
@@ -129,6 +146,7 @@ def write_publish_state(
     dense_reuse: str | None = None,
     server_copy: bool = False,
     uncopied: bool = False,
+    deferred_optimizers: int | str | None = None,
 ) -> None:
     """Record the in-flight build atomically (tmp + rename). `forced` is sticky across
     attempts of one build (a `--reingest` build never carries); absent reads as forced.
@@ -138,7 +156,11 @@ def write_publish_state(
     (docs/ingest.md#server-side-copy; the field is omitted otherwise); a caller rewriting
     the record passes the mark on until the copy is proven. `uncopied` writes the guard field
     of a staging created without a copy of live (PUBLISH_STATE_GUARD_FIELDS); a caller
-    rewriting the record passes it on until the candidate is sealed."""
+    rewriting the record passes it on until the candidate is sealed. `deferred_optimizers`
+    writes the guard field that holds what `restore_optimizers` restores
+    (docs/ingest.md#deferred-optimizers; omitted when None); it is in the record from before
+    the request that turns the staging's optimizers off until a run has seen the staging
+    built again, and every rewrite of the record in between passes it on."""
     path = publish_state_path(progress, alias)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -158,6 +180,8 @@ def write_publish_state(
         payload["server_copy"] = SERVER_COPY_MARK
     if uncopied:
         payload[UNCOPIED_FIELD] = True
+    if deferred_optimizers is not None:
+        payload[DEFERRED_OPTIMIZERS_FIELD] = deferred_optimizers
     if any(field in payload for field in PUBLISH_STATE_GUARD_FIELDS):
         payload["version"] = PUBLISH_STATE_GUARDED_VERSION
     if retire_docs is not None:
@@ -176,6 +200,11 @@ def write_publish_state(
         encoding="utf-8",
     )
     tmp.replace(path)
+
+
+def _is_restorable_threads(value: object) -> bool:
+    """A recorded `deferred_optimizers` value: OPTIMIZERS_UNSET or a positive thread number."""
+    return value == OPTIMIZERS_UNSET or (type(value) is int and value > 0)
 
 
 def _publish_state_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -296,6 +325,11 @@ def read_publish_state(progress: Path, alias: str) -> dict | None:
     if "server_copy" in state and state["server_copy"] != SERVER_COPY_MARK:
         raise RuntimeError(
             f"invalid server copy mark in publish state at {path}: refusing to guess the "
+            "recorded build — remove it explicitly to abandon it, then rerun."
+        )
+    if DEFERRED_OPTIMIZERS_FIELD in state and not _is_restorable_threads(state[DEFERRED_OPTIMIZERS_FIELD]):
+        raise RuntimeError(
+            f"invalid deferred optimizers record in publish state at {path}: refusing to guess the "
             "recorded build — remove it explicitly to abandon it, then rerun."
         )
     try:
@@ -634,24 +668,115 @@ def _reports_green(client: QdrantReader, collection: str) -> bool:
         return False
 
 
+def _status_and_off(client: QdrantReader, collection: str) -> tuple[str | None, bool]:
+    """(the collection's status as this client's peer reports it, whether its optimizers are
+    off); (None, False) when it cannot be read. Built is green with the optimizers on: a
+    collection whose optimizers are off reports green whenever nothing is queued for them."""
+    try:
+        info = client.get_collection(collection)
+        status = getattr(info.status, "value", info.status)
+        return str(status), info.config.optimizer_config.max_optimization_threads == 0
+    except Exception:  # noqa: BLE001 - a read error counts as not built; the wait goes on
+        return None, False
+
+
 def wait_for_index_green(
     clients: Mapping[str, QdrantReader],
     collection: str,
     bound_s: float,
     *,
+    reports: Callable[[QdrantReader, str], bool] = _reports_green,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[bool, float]:
-    """Read `collection`'s status through every client until all report green, at most
-    `bound_s` seconds, every INDEX_WAIT_POLL_S. Returns (ready, seconds waited). Never raises
-    for a status read and never refuses: the caller switches either way."""
+    """Read `collection`'s status through every client until all report green (`reports`),
+    at most `bound_s` seconds, every INDEX_WAIT_POLL_S. Returns (ready, seconds waited). Never
+    raises for a status read and never refuses: the caller decides what an unready result means."""
     started = clock()
     while True:
-        ready = all(_reports_green(client, collection) for client in clients.values())
+        ready = all(reports(client, collection) for client in clients.values())
         waited = clock() - started
         if ready or waited >= bound_s:
             return ready, waited
         sleep(min(INDEX_WAIT_POLL_S, bound_s - waited))
+
+
+def defer_optimizers(
+    client: QdrantPoints, staging: str, recorded: int | str | None, mark: Callable[[int | str], None]
+) -> int | str:
+    """Before a run's first point write into the unsealed `staging`: turn its optimizers off
+    (docs/ingest.md#deferred-optimizers) and return what `restore_optimizers` restores.
+    `mark` records that value in the publish state BEFORE the request that turns them off,
+    so no run can find them off without its record. A staging found off already keeps
+    `recorded`; one found off with no record is restored as a staging that set no number."""
+    from rosetta.ingest.qdrant_io import optimization_threads, set_optimization_threads
+
+    threads = optimization_threads(client, staging)
+    if threads == 0:
+        if recorded is None:
+            recorded = OPTIMIZERS_UNSET
+            mark(recorded)
+        return recorded
+    restores: int | str = OPTIMIZERS_UNSET if threads is None else threads
+    mark(restores)
+    set_optimization_threads(client, staging, 0)
+    log.info(json.dumps({"action": "optimizers", "collection": staging, "result": "deferred"}))
+    return restores
+
+
+def restore_optimizers(
+    client: QdrantPoints,
+    clients: Mapping[str, QdrantReader],
+    staging: str,
+    recorded: int | str,
+    *,
+    bound_s: float = INDEX_BUILD_WAIT_S,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """After a run's last point write into `staging` and before anything certifies it: set
+    its optimizers to what `recorded` names, then wait until every client's peer reports the
+    collection green with its optimizers on, one "waiting" line per INDEX_BUILD_LOG_S. The
+    request is sent whatever the server reports now, so a repeat after any interruption
+    converges. Raises INDEX_BUILD_UNFINISHED after `bound_s`: an unbuilt staging is never
+    sealed, held or switched to."""
+    from rosetta.ingest.qdrant_io import set_optimization_threads
+
+    threads = None if recorded == OPTIMIZERS_UNSET else int(recorded)
+    set_optimization_threads(client, staging, threads)
+    started, said, idle = clock(), 0.0, False
+
+    def built(reader: QdrantReader, collection: str) -> bool:
+        nonlocal idle
+        status, off = _status_and_off(reader, collection)
+        idle = idle or status == "grey"
+        return status == "green" and not off
+
+    def paced(seconds: float) -> None:
+        nonlocal said, idle
+        sleep(seconds)
+        waited = clock() - started
+        if idle:
+            # A peer that restarted reports grey and builds nothing until a request reaches
+            # it: the same request again starts its optimizers.
+            idle = False
+            try:
+                set_optimization_threads(client, staging, threads)
+            except Exception:  # noqa: BLE001 - the peer may still be starting; the next round repeats it
+                log.info(json.dumps({"action": "index_build", "collection": staging, "result": "resend_failed"}))
+            else:
+                log.info(json.dumps({"action": "index_build", "collection": staging, "result": "resent"}))
+        if waited - said >= INDEX_BUILD_LOG_S:
+            said = waited
+            log.info(json.dumps({"action": "index_build", "collection": staging, "result": "waiting",
+                                 "waited_s": round(waited, 1)}))
+
+    ready, waited = wait_for_index_green(
+        clients, staging, bound_s, reports=built, clock=clock, sleep=paced)
+    log.info(json.dumps({"action": "index_build", "collection": staging, "ready": ready,
+                         "waited_s": round(waited, 1)}))
+    if not ready:
+        raise RuntimeError(INDEX_BUILD_UNFINISHED)
 
 
 def verify_build_catalog(
