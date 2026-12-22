@@ -115,7 +115,8 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         scripts = [*scripts, "check_qdrant_render.py"]
     if "deploy.sh" in scripts or "validate.sh" in scripts:
         # The read-only release preflight deploy shares with validate.
-        scripts = [*scripts, "preflight.sh", "check_qdrant_volumes.py", "models_report.py", "served_window.py"]
+        scripts = [*scripts, "preflight.sh", "check_qdrant_volumes.py", "models_report.py", "served_window.py",
+                   "argocd_application.py"]
     if "ingest.sh" in scripts:
         scripts = [*scripts, "check_ingest_patch.py"]
     if any(name in scripts for name in ("ingest.sh", "generations.sh")):

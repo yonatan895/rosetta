@@ -207,6 +207,9 @@ case "$*" in
     if [ -n "${{OWNERSHIP_FILE:-}}" ]; then cat "$OWNERSHIP_FILE";
     else :; fi ;;
 
+  *'get applications.argoproj.io/rosetta '*)
+    [ "${{ARGO_FORBIDDEN:-}}" != 1 ] || exit 1
+    [ -z "${{ARGO_ANSWER:-}}" ] || exec python3 "$ARGO_ANSWER" ;;
   *'get deployments,statefulsets,replicasets,pods -o json'*)
     [ -z "${{PODS_FILE:-}}" ] || cat "$PODS_FILE" ;;
   *'get secret openobserve-credentials '*'jsonpath='*)
@@ -999,6 +1002,121 @@ def test_a_render_that_leaves_the_operator_key_secret_is_refused(tree, text):
     assert r.returncode != 0
     assert "rendered Qdrant release refused" in r.stderr
     assert "upgrade" not in _helm_log(tree)
+
+
+# Argo CD's answer about Application rosetta: before the apply what ARGO_BEFORE holds; after it, the applied
+# Application with the sync it asked for ended, changed by ARGO_CHANGE (a dotted path and a JSON value).
+_ARGO_ANSWER = '''
+import json, os, pathlib
+applied = pathlib.Path("dist/argocd-application.json")
+if not applied.exists():
+    print(os.environ.get("ARGO_BEFORE", ""))
+    raise SystemExit
+app = json.loads(applied.read_text())
+sources = app["spec"]["sources"]
+state = {"phase": "Succeeded", "message": "done", "operation": app.pop("operation"),
+         "syncResult": {"sources": sources, "revisions": [s["targetRevision"] for s in sources],
+                        "resources": [{"kind": "Service", "name": "rag-agent", "status": "Synced"}]}}
+path, _, value = os.environ.get("ARGO_CHANGE", "").partition("=")
+if path:
+    *parents, last = path.split(".")
+    at = state
+    for name in parents:
+        at = at[name]
+    at[last] = json.loads(value)
+app["status"] = {"operationState": state}
+print(json.dumps(app))
+'''
+
+
+def _argo_run(tree, *env, script="deploy.sh"):
+    """A deploy with ARGOCD_PROJECT of a loaded release; returns it and the digest of the charts artifact."""
+    charts = json.dumps({"schemaVersion": 2, "config": {"digest": _config_of("charts")}, "layers": []}).encode()
+    digests = _load_all(tree)
+    (tree[0] / "registry" / f"reg.internal_rosetta-charts_{IMAGE_SHA}.raw").write_bytes(charts)
+    _write_pods(tree, digests)
+    write_git_identity_stub(tree[0], IMAGE_SHA)
+    facts = [f"sha: {IMAGE_SHA}", f"chart_sha256: {sha256_bytes(_chart(tree).read_bytes())}",
+             *(f"{role}_config_digest: {_config_of(role)}" for role in (*ROLE_REFS, "charts")),
+             f"charts_digest: {_digest_of(charts)}"]
+    write_signed_manifest(tree[0] / "dist", "\n".join(facts) + "\n")
+    answer = tree[0] / "argo_answer.py"
+    answer.write_text(_ARGO_ANSWER)
+    return _run(tree, *_OPERATOR_KEYS, ("ARGOCD_PROJECT", "apps"), ("ARGO_ANSWER", str(answer)), *env,
+                script=script), _digest_of(charts)
+
+
+def test_with_a_project_argo_cd_gets_what_helm_would_have_rendered(tree):
+    """ADR-0016: one Application at the verified charts digest, no Helm release, and its two sources
+    render, through Helm's own flags of the same meaning, the bytes deploy checked."""
+    extra = _values(tree, "podAnnotations:\n  note: 'kept'\n")
+    r, digest = _argo_run(tree, ("QDRANT_EXTRA_VALUES", extra), ("CI_REHEARSAL", "1"), ("PULL_SECRET", "registry-pull"))
+    assert r.returncode == 0, r.stderr
+    log = _helm_log(tree)
+    assert "upgrade\n" not in log and "apply\n-f\ndist/argocd-application.json" in log
+    app = json.loads((tree[0] / "dist/argocd-application.json").read_text())
+    assert app["metadata"] == {"name": "rosetta", "namespace": "ns"} and app["spec"]["project"] == "apps"
+    assert app["operation"]["sync"] == {"prune": True} and "syncPolicy" not in app["spec"]
+    helm = shutil.which("helm")
+    charts = {"charts/qdrant": str(_chart(tree)), "charts/rosetta": str(tree[0] / "charts/rosetta")}
+    rendered = []
+    for source in app["spec"]["sources"]:
+        assert (source["repoURL"], source["targetRevision"]) == ("oci://reg.internal/rosetta-charts", digest)
+        flags = [flag for name in source["helm"].get("valueFiles", ()) for flag in ("-f", str(tree[0] / "charts" / name.removeprefix("../")))]
+        values = tree[0] / "source-values.yaml"
+        values.write_text(source["helm"].get("values", ""))
+        flags += ["-f", str(values)]
+        for item in source["helm"].get("parameters", ()):
+            flags += ["--set-string" if item.get("forceString") else "--set", f"{item['name']}={item['value']}"]
+        rendered.append(subprocess.run([helm, "template", source["helm"]["releaseName"], charts[source["path"]], "-n", "ns", *flags],
+                                       check=True, capture_output=True, text=True).stdout)
+    assert rendered[0] == (tree[0] / "dist/qdrant-rendered.yaml").read_text()
+    checked = [path.read_text() for path in (tree[0] / "dist/app-helm-render").rglob("*.yaml")]
+    assert sorted(json.dumps(d, sort_keys=True) for d in yaml.safe_load_all(rendered[1]) if d) == sorted(
+        json.dumps(d, sort_keys=True) for text in checked for d in yaml.safe_load_all(text) if d)
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ('phase="Failed"', "E_ARGOCD_SYNC: Argo CD did not apply this release: Failed done"),
+    ('syncResult.revisions=["sha256:other","sha256:other"]', "someone else changed the Application"),
+    ("syncResult.sources=[]", "someone else changed the Application"),
+], ids=["failed", "other-charts", "other-values"])
+def test_a_sync_that_did_not_apply_this_release_fails_the_deploy(tree, change, message):
+    r, _ = _argo_run(tree, ("ARGO_CHANGE", change))
+    assert r.returncode != 0
+    assert message in r.stderr
+    assert "rollout\nstatus" not in _helm_log(tree), "no later step takes it for deployed"
+
+
+_OURS = {"destination": {"namespace": "ns"}, "sources": [{"path": "charts/qdrant"}, {"path": "charts/rosetta"}]}
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ((("ARGO_FORBIDDEN", "1"),), "E_ARGOCD_UNREADABLE"),
+    ((("ARGO_BEFORE", json.dumps({"spec": {"source": {"path": "other"}}})),), "deploys something else"),
+    ((("ARGO_BEFORE", json.dumps({"spec": _OURS, "status": {"operationState": {"phase": "Running"}}})),), "still running a sync"),
+    ((("QDRANT_OPERATOR_SECRET_ENABLED", "false"),), "E_ARGOCD_KEYS"),
+], ids=["unreadable", "foreign", "running", "chart-makes-keys"])
+def test_a_namespace_argo_cd_cannot_deploy_is_refused_before_any_change(tree, env, message):
+    r, _ = _argo_run(tree, *env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    assert _mutations_before_refusal(tree) == [] and "apply" not in _helm_log(tree).split()
+
+
+def test_a_project_without_a_packed_release_is_refused_before_any_change(tree):
+    r = _run(tree, *_OPERATOR_KEYS, ("ARGOCD_PROJECT", "apps"))
+    assert r.returncode != 0
+    assert "E_ARGOCD_RELEASE" in r.stderr
+    assert _mutations_before_refusal(tree) == [] and "apply" not in _helm_log(tree).split()
+
+
+def test_helm_refuses_the_objects_argo_cd_deploys(tree):
+    """Two writers: a deploy that lost ARGOCD_PROJECT must not take the release over."""
+    r = _run(tree, ("OWNERSHIP_FILE", _policy_inventory(tree, labels={"app.kubernetes.io/instance": "ns_rosetta"})))
+    assert r.returncode != 0
+    assert "deployed by Argo CD" in r.stderr
+    assert _mutations_before_refusal(tree) == []
 
 
 def test_rendered_manifest_substituted_and_written(tree):

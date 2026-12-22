@@ -64,6 +64,28 @@ resolve_qdrant_release_inputs() {
     # CI-rehearsal knob (never set in the air gap); empty keeps the git values.
     QDRANT_EXTRA_VALUES=${QDRANT_EXTRA_VALUES:-}
     QDRANT_OPERATOR_SECRET_ENABLED=$(bool_flag QDRANT_OPERATOR_SECRET_ENABLED false)
+    [ -n "${ARGOCD_PROJECT:-}" ] || return 0
+    # Argo CD applies this release (ADR-0016). It renders without the cluster, so the chart must make no key.
+    check_value_syntax ARGOCD_PROJECT '[a-z0-9]([-a-z0-9.]*[a-z0-9])?' "the name of an Argo CD project"
+    [ "$QDRANT_OPERATOR_SECRET_ENABLED" = "true" ] ||
+        die "E_ARGOCD_KEYS: ARGOCD_PROJECT needs QDRANT_OPERATOR_SECRET_ENABLED=true: otherwise every render would make new Qdrant keys (docs/deploy.md#argo-cd)"
+    # Argo CD writes <namespace>_rosetta into a label, which holds 63 characters.
+    [ "${#NAMESPACE}" -le 55 ] || die "E_ARGOCD_NAMESPACE: with ARGOCD_PROJECT the name of NAMESPACE may have at most 55 characters"
+}
+
+argocd_live() {
+    $KC -n "$NAMESPACE" get applications.argoproj.io/rosetta --ignore-not-found -o json
+}
+
+# Before any change: Application rosetta is absent, or ours with no sync running.
+preflight_argocd() {
+    [ -n "${ARGOCD_PROJECT:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    [ -n "$(find_manifest)" ] ||
+        die "E_ARGOCD_RELEASE: ARGOCD_PROJECT needs a packed release: this checkout has no signed charts artifact"
+    _al_live=$(argocd_live) ||
+        die "E_ARGOCD_UNREADABLE: cannot read Application rosetta in namespace $NAMESPACE: Argo CD is not installed here, or this identity may not read Applications. Nothing was changed."
+    printf '%s' "$_al_live" | python3 -I scripts/airgap/argocd_application.py idle "$NAMESPACE" || exit 1
+    unset _al_live
 }
 
 # Cluster inputs read before the render; saves the namespace service CA (destination
@@ -263,11 +285,12 @@ preflight_cluster_state() {
     [ "$FEEDBACK_ENABLED" != "true" ] || require_secret_keys "$FEEDBACK_SECRET" service-token
     [ "$OPENWEBUI_ENABLED" != "true" ] || require_secret_keys "$OPENWEBUI_SECRET" webui-secret-key oidc-client-secret
     require_qdrant_key_secret
+    preflight_argocd
     # Adopt only first-party objects this render lists, never another release's or
     # controller's. Nothing here locks: the operator must serialize deployments in the namespace.
     if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         $KC -n "$NAMESPACE" get -f "$_pf_dir/agent-rendered.yaml" --ignore-not-found -o json > "$_pf_dir/app-existing.json"
-        python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" < "$_pf_dir/app-existing.json"
+        python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" ${ARGOCD_PROJECT:+--argocd} < "$_pf_dir/app-existing.json"
 
         # Objects omitted from the first Helm release never enter its history: inspect the
         # fixed legacy inventory; failed discovery or reads stop the deploy.

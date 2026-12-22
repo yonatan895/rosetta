@@ -283,6 +283,15 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         frozenset({"shell_snapshot", "example", "preflight", "qdrant_helm"}),
         lifecycle="switch",
     ),
+    # Likewise a fact of the namespace: which deploy tool writes it.
+    OperatorKey(
+        "ARGOCD_PROJECT", _SEC_CLUSTER, "str", "",
+        "The platform's Argo CD project; set, Argo CD applies the release instead of Helm (ADR-0016).",
+        frozenset({"shell_snapshot", "example", "preflight"}),
+        lifecycle="rollout",
+        exit_evidence="every namespace deploys through Argo CD (the Helm path goes), or none uses its view after a few releases (this key goes)",
+        review_by="2027-06-01",
+    ),
     OperatorKey(
         "QDRANT_DATA_SIZE", _SEC_CLUSTER, "str", "500Gi",
         "Site sizing override for Qdrant data PVC (Ki/Mi/Gi/Ti; immutable after StatefulSet creation).",

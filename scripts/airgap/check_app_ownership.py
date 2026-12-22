@@ -86,7 +86,7 @@ ALLOWED = {
 }
 
 
-def check(document, namespace, disabled=False):
+def check(document, namespace, disabled=False, argocd=False):
     if not isinstance(document, dict):
         raise ValueError('invalid resource inventory')
     items = document.get('items') if document.get('kind') == 'List' else [document]
@@ -113,6 +113,11 @@ def check(document, namespace, disabled=False):
             raise Refused('application resource belongs to another Helm namespace', item)
         if labels.get('app.kubernetes.io/managed-by', 'Helm') != 'Helm':
             raise Refused('application resource has another deployment manager', item)
+        # Argo CD writes <namespace>_<Application> here; no Helm release name can hold a "_".
+        tracked = labels.get('app.kubernetes.io/instance', '')
+        if '_' in tracked and not (argocd and tracked == f'{namespace}_rosetta'):
+            raise Refused('application resource is deployed by Argo CD, not by this deploy '
+                          '(ARGOCD_PROJECT and the way back: docs/deploy.md#argo-cd)', item)
         if meta.get('ownerReferences'):
             raise Refused('application resource has a controller owner', item)
 
@@ -122,7 +127,7 @@ if __name__ == '__main__':
         raw = sys.stdin.read()
         document = json.loads(raw) if raw.strip() else {'kind': 'List', 'items': []}
         disabled = sys.argv[2:] == ['--disabled']
-        check(document, sys.argv[1], disabled=disabled)
+        check(document, sys.argv[1], disabled=disabled, argocd=sys.argv[2:] == ['--argocd'])
         if disabled:
             # Emit only deletion identities, never PodSpec/configuration data.
             items = document['items'] if document.get('kind') == 'List' else [document]

@@ -111,6 +111,7 @@ select_release_images() {
     [ "$OTEL_COLLECTOR" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES otelcol"
     [ "$OPENWEBUI_ENABLED" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openwebui openwebui_proxy"
     RUNNING_IMAGES=$DEPLOY_IMAGES
+    [ -z "${ARGOCD_PROJECT:-}" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES charts"
     [ "$FEEDBACK_ENABLED" != "true" ] || RUNNING_IMAGES="$RUNNING_IMAGES feedback"
     LATE_IMAGES=""
     [ "$SPLUNK_GATEWAY_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES splunk_gateway"

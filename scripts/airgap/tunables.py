@@ -1205,7 +1205,7 @@ def describe(values: Mapping[str, str]) -> list[str]:
 MODELS_ENV = "AIRGAP_MODELS"
 
 # Operator keys other than tunables that the Task bridge does not carry.
-FILE_ONLY_KEYS: tuple[str, ...] = ("LLM_MODELS_FILE", "QDRANT_OPERATOR_SECRET_ENABLED")
+FILE_ONLY_KEYS: tuple[str, ...] = ("LLM_MODELS_FILE", "QDRANT_OPERATOR_SECRET_ENABLED", "ARGOCD_PROJECT")
 
 
 def refuse_task_variables(names: str) -> None:
