@@ -828,18 +828,25 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- fail "toolResearch.tools names splunk_search without a block in toolResearch.splunk.smf (smf30, smf14_15 or smf62_64): the gateway's SMF templates have no default site names (ADR-0017 D3). Set at least one (TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64 in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- $common := list "index" "sourcetype" "retention_days" "job" -}}
+{{- /* What smf30 may add (gateways/smf_templates.json owns the patterns): name to pattern. */ -}}
+{{- $may := dict "subtype_value" "[A-Za-z0-9_.:-]{1,64}" "good_code" "0{1,8}" -}}
 {{- $wanted := dict "smf30" (concat $common (list "step" "procstep" "program" "completion" "abend" "subtype")) "smf14_15" (concat $common (list "dataset" "record_type")) "smf62_64" (concat $common (list "dataset" "record_type")) -}}
 {{- /* The gateway check above parsed the configuration; its backend is an object there. */ -}}
 {{- $allowed := ((fromJson (toString $team.config)).backend | default dict).allowed_indexes | default list -}}
 {{- range $source, $block := $smf -}}
 {{- $want := index $wanted $source -}}
 {{- $key := printf "TOOL_RESEARCH_SPLUNK_%s" (upper $source) -}}
-{{- $exact := and (kindIs "map" $block) (eq (len (keys ($block | default dict))) (len $want)) -}}
+{{- $optional := ternary $may dict (eq $source "smf30") -}}
+{{- $named := list -}}
+{{- if kindIs "map" $block -}}
+{{- range keys $block }}{{ if not (hasKey $optional .) }}{{ $named = append $named . }}{{ end }}{{ end -}}
+{{- end -}}
+{{- $exact := and (kindIs "map" $block) (eq (len $named) (len $want)) -}}
 {{- range $want -}}
 {{- if not (and (kindIs "map" $block) (hasKey $block .)) }}{{ $exact = false }}{{ end -}}
 {{- end -}}
 {{- if not $exact -}}
-{{- fail (printf "toolResearch.splunk.smf.%s must have exactly the keys %s (ADR-0017 D3); names and values are not shown (%s in airgap.env)" $source (join ", " $want) $key) -}}
+{{- fail (printf "toolResearch.splunk.smf.%s must have exactly the keys %s%s (ADR-0017 D3); names and values are not shown (%s in airgap.env)" $source (join ", " $want) (ternary ", and optionally subtype_value, good_code" "" (eq $source "smf30")) $key) -}}
 {{- end -}}
 {{- range $name, $value := $block -}}
 {{- $text := toString $value -}}
@@ -857,6 +864,9 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- $rule = "an integer from 1 to 366" -}}
 {{- $fits = and (not (kindIs "string" $value)) (regexMatch "^[0-9]{1,3}$" $text) -}}
 {{- if $fits }}{{ $fits = and (ge (int $value) 1) (le (int $value) 366) }}{{ end -}}
+{{- else if hasKey $optional $name -}}
+{{- $rule = printf "text matching %s" (get $optional $name) -}}
+{{- $fits = and (kindIs "string" $value) (regexMatch (printf "^(?:%s)$" (get $optional $name)) $text) -}}
 {{- end -}}
 {{- if not $fits -}}
 {{- fail (printf "toolResearch.splunk.smf.%s.%s must be %s; the value is not shown (%s in airgap.env)" $source $name $rule $key) -}}

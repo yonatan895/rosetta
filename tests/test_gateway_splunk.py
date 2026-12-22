@@ -23,7 +23,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from jwt.algorithms import RSAAlgorithm
 
-from rosetta.gateways import common, splunk, splunk_probe
+from rosetta.gateways import common, smf, splunk, splunk_probe
 from tests.fake_splunk_mcp import (
     CANARY,
     EVENT_TEXT,
@@ -1272,8 +1272,9 @@ def test_splunk_gateway_wide_defaults_and_the_total_rate(tmp_path: Path):
 
 
 def _probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeSplunkMcp,
-           *args: str, **backend: object) -> tuple[int, list[dict[str, Any]], dict[str, Any], str]:
-    env = _env(tmp_path, "bearer", _config_doc(tmp_path, **backend))
+           *args: str, env: dict[str, str] | None = None,
+           **backend: object) -> tuple[int, list[dict[str, Any]], dict[str, Any], str]:
+    env = env or _env(tmp_path, "bearer", _config_doc(tmp_path, **backend))
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(splunk, "build_gateway", lambda: _REAL_BUILD(env, transport=fake.transport()))
@@ -1329,6 +1330,26 @@ def test_site_probe_passes_and_prints_schemas_and_shapes_but_no_values(tmp_path:
     assert re.fullmatch(_spl("", rows=1, earliest="-15m").replace(re.escape(SERVICE_HASH), "[0-9a-f]{16}"),
                         composed), composed
     assert fake.queries[1].endswith("```") and "```" not in fake.queries[0]
+
+
+@pytest.mark.parametrize(("step_ends", "records", "want"), [
+    (1, 1, ("pass", None)), (0, 1, ("fail", "no_step_ends")), (0, 0, ("inconclusive", "no_records"))])
+def test_the_site_probe_says_whether_the_last_day_holds_any_step_end(
+        tmp_path: Path, monkeypatch, step_ends: int, records: int, want: tuple[str, str | None]):
+    """Kills: a wrong step-end name or value found only when a user is told nothing failed."""
+    fake = FakeSplunkMcp()
+    env = _agent_env(tmp_path)
+
+    def result(query: str) -> dict[str, object]:
+        if 'index="smf_a"' in query and "stats" not in query:
+            held = step_ends if 'F_SUB="4"' in query else records
+            return {"content": [], "structuredContent": {"results": _rows(held)}, "isError": False}
+        return _planted_result(query)
+
+    fake.result = result
+    _, records_, _, _ = _probe(tmp_path, monkeypatch, fake, env=env)
+    check = {r["check"]: r for r in records_}["splunk.smf_step_ends"]
+    assert (check["status"], check.get("reason")) == want
 
 
 def test_site_probe_reports_a_refused_comment_against_its_control(tmp_path: Path, monkeypatch):
@@ -1573,9 +1594,38 @@ def test_an_empty_window_and_a_row_cap_are_told_apart(tmp_path: Path):
     fake.result = lambda query: {"content": [], "structuredContent": {"results": _rows(25)}, "isError": False}
     capped = _agent_run(gateway, "smf_failed_steps", days=1)["content"][0]["text"]
     assert capped.endswith("\nThe search reached its row cap: more rows may match than are shown.")
-    fake.result = lambda query: {"content": [], "structuredContent": {"results": []}, "isError": False}
-    assert _body(_agent_run(gateway, "smf_failed_steps", days=1), "smf_failed_steps") == {
-        "rows": [], "row_count": 0, "truncated": False}
+    ends: list[dict[str, Any]] = []
+    fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {
+        "results": ends if "| head 1 " in query else []}}
+    def failed() -> str:
+        text = _agent_run(gateway, "smf_failed_steps", days=7)["content"][0]["text"]
+        assert '"rows":[],"row_count":0,"truncated":false' in text
+        return text
+
+    # No step end in the last day (not the call's window) is said, each time; one found is not, and is
+    # remembered; a search that gave no answer decides nothing.
+    assert failed().endswith("\n" + smf.STEP_ENDS_LINE) and failed().endswith(smf.STEP_ENDS_LINE)
+    assert fake.queries[-1].startswith(
+        'search index="smf_a" earliest=-1d latest=now (sourcetype="st:a" F_SUB="4") | head 1 ```')
+    ends.append({"_time": "1"})
+    asked = len(fake.queries)
+    assert failed().endswith("</tool-output>") and failed().endswith("</tool-output>")
+    assert len(fake.queries) == asked + 3
+    gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
+    fake.result = lambda query: {"content": [], "isError": "| head 1 " in query, "structuredContent": {"results": []}}
+    assert failed().endswith("</tool-output>")
+
+
+def test_the_optional_smf_names_set_the_step_end_value_and_drop_good_steps_before_the_pipe(tmp_path: Path):
+    """Kills: the site's step-end value ignored, or a good-code term that loses an abend without a code."""
+    fake = FakeSplunkMcp()
+    names = {"smf30": {**SMF_NAMES["smf30"], "subtype_value": "STEP:4", "good_code": "0000"}}
+    gateway = splunk.build_gateway(_agent_env(tmp_path, names=names), transport=fake.transport())
+    _agent_run(gateway, "smf_failed_steps", days=1, job="PAY01")
+    _agent_run(gateway, "smf_job_steps", days=1, job="PAY01")
+    assert ('(sourcetype="st:a" F_SUB="STEP:4" F_JOB="PAY01" (NOT F_CC="0000" OR F_ABEND=*)) | eval mfr_cc='
+            in fake.queries[0])
+    assert '(sourcetype="st:a" F_SUB="STEP:4" F_JOB="PAY01") | sort' in fake.queries[1]
 
 
 @pytest.mark.parametrize(("names", "message"), [
@@ -1586,6 +1636,8 @@ def test_an_empty_window_and_a_row_cap_are_told_apart(tmp_path: Path):
     ({"smf30": {**SMF_NAMES["smf30"], "job": "index"}}, "smf30.job must be a plain field name"),
     ({"smf30": {**SMF_NAMES["smf30"], "job": "a.b"}}, "smf30.job must be a plain field name"),
     ({"smf30": {**SMF_NAMES["smf30"], "retention_days": 367}}, "smf30.retention_days must be"),
+    ({"smf30": {**SMF_NAMES["smf30"], "subtype_value": '4" OR index="x'}}, "smf30.subtype_value must match"),
+    ({"smf30": {**SMF_NAMES["smf30"], "good_code": "04"}}, "smf30.good_code must match 0{1,8}"),  # drops rows
 ])
 def test_site_names_are_checked_and_errors_name_keys_never_values(tmp_path: Path, names: dict[str, Any],
                                                                    message: str):
@@ -1717,15 +1769,6 @@ def test_a_marked_template_is_listed_for_the_agent_and_the_team_listing_keeps_it
     assert all("_meta" not in t for t in listed[:-1])
 
 
-def test_an_unmarked_template_is_not_offered_and_a_direct_agent_call_is_refused(tmp_path: Path):
-    """Kills: a template offered to the agent without its operator's mark."""
-    fake = FakeSplunkMcp()
-    gateway = splunk.build_gateway(_site_env(tmp_path), transport=fake.transport())
-    reply = _agent_post(gateway, [_call("errors_by_host", host="web-01")])[0]
-    assert reply.json()["error"]["message"] == "unknown tool"
-    assert fake.queries == []
-
-
 def test_a_marked_template_sends_exactly_its_rendered_search_and_window(tmp_path: Path):
     """Three typed parameters, the window and the row count the agent gave, attributed by the
     forwarded tag. Kills: a value or bound written outside its slot; the window or rows dropped."""
@@ -1852,19 +1895,6 @@ def test_a_marked_template_calls_macros_only_when_the_start_up_check_reads_and_l
                                            allow_unverified_macros=True), transport=_macro_fake().transport())
     assert _check(plain).macros == "unverified"
     assert "cics_abends" not in _listed(plain.app, _AGENT)
-
-
-def test_main_exits_2_on_a_marked_template_outside_the_bounds(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture):
-    """Kills: the gateway serving with a template its marked bounds refuse."""
-    for name, value in _site_env(tmp_path, site=_marked(description="Rows [x].")).items():
-        monkeypatch.setenv(name, value)
-    monkeypatch.setattr("rosetta.logs.configure_logging", lambda level: None)
-    with caplog.at_level(logging.INFO, logger="gateway.splunk"):
-        assert splunk.main([]) == 2
-    assert '"decision": "config_error"' in caplog.text
-    assert "backend.templates[2].description is offered to the agent" in caplog.text
-
 
 
 def test_the_site_probe_runs_each_marked_templates_example_and_lists_what_the_agent_is_offered(

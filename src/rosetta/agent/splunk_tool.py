@@ -53,6 +53,14 @@ PROMPT_CUT_MARKER: Final = "[... Splunk observation cut to fit the model window 
 ROWS_CUT_MARKER: Final = "[... more rows matched than are shown ...]"
 # The gateway's fixed line after a result as long as its row cap (gateways/smf.py).
 GATEWAY_ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than are shown."
+# Its line after an empty search for step ends when the last day holds no step end at all
+# (gateways/smf.py STEP_ENDS_LINE): the observation and the ledger repeat it, so an answer cannot
+# read a wrong site name or a dead feed as "nothing failed".
+GATEWAY_STEP_ENDS_LINE: Final = (
+    "No step end of any job could be found in the last day either, so this does not show that nothing ran or "
+    "failed: the site's SMF names or the SMF feed may need a check."
+)
+NO_STEP_ENDS: Final = "no_step_ends"
 
 SYSTEM_PROMPT_SPLUNK_EXTENSION: Final = (
     "\nSplunk Observation Protocol (this request includes rows read from the site's Splunk SMF "
@@ -634,7 +642,8 @@ class SplunkObservation:
             if self.received == 0:
                 return (
                     f"{SPLUNK_OBSERVATION_MARKER} {self.target}: searched Splunk over {window}{when}, "
-                    f"outcome: {outcome}: not seen in the window.{lag}"
+                    f"outcome: {outcome}: not seen in the window."
+                    f"{f' {GATEWAY_STEP_ENDS_LINE}' if self.code == NO_STEP_ENDS else ''}{lag}"
                 )
             shown = self.shown_rows(omitted_chars)
             count = str(shown) if shown == self.received else f"{shown} of {self.received} received"
@@ -727,7 +736,9 @@ def observation_from_result(
     rows = body.get("rows") if isinstance(body, dict) else None
     if not isinstance(rows, list):
         return failed(target, days, "upstream_error", acquired)
-    capped = bool(body.get("truncated")) or text[end:].strip().endswith(GATEWAY_ROW_CAP_LINE)
+    after = text[end:].strip()
+    capped = bool(body.get("truncated")) or after.endswith(GATEWAY_ROW_CAP_LINE)
+    no_step_ends = not rows and after.endswith(GATEWAY_STEP_ENDS_LINE)
     lines: list[str] = []
     used = 0
     for row in rows[:MAX_ROWS]:
@@ -740,11 +751,12 @@ def observation_from_result(
     cut = capped or len(lines) < len(rows)
     if not rows:
         shown = f"No rows: not seen in the window ({site_window(target) if site else window_text(days)})."
+        shown += f" {GATEWAY_STEP_ENDS_LINE}" if no_step_ends else ""
     else:
         shown = "\n".join([*lines, *([ROWS_CUT_MARKER] if cut else [])])
     return SplunkObservation(
         target=shown_target(target), days=days, outcome="truncated" if cut else "complete",
-        code="row_cap" if cut else None, acquired_at=acquired, body=shown,
+        code="row_cap" if cut else NO_STEP_ENDS if no_step_ends else None, acquired_at=acquired, body=shown,
         byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
         window=site_window(target) if site else None, lag_s=lag_s if site else None,
     )

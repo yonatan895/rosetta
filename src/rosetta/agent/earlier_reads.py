@@ -93,7 +93,8 @@ _SPLUNK_LAG: Final = re.escape(splunk_tool.SITE_LAG_LINE).replace(re.escape("{la
 _SPLUNK_READ: Final = re.compile(
     rf"{re.escape(splunk_tool.SPLUNK_OBSERVATION_MARKER)} (?P<target>[^:]+): searched Splunk over "
     rf"(?P<window>{_SPLUNK_WINDOW}){_WHEN}, outcome: (?P<outcome>complete|truncated)"
-    r"(?:: not seen in the window\.|(?P<rows> \(rows: [0-9]+(?: of [0-9]+ received)?\)\.)"
+    rf"(?:: not seen in the window\.(?: {re.escape(splunk_tool.GATEWAY_STEP_ENDS_LINE)})?"
+    r"|(?P<rows> \(rows: [0-9]+(?: of [0-9]+ received)?\)\.)"
     r"(?P<cut> Only part of the result was used\.)?)"
     rf"(?: {_SPLUNK_LAG})?",
     re.ASCII,

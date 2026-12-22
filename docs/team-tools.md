@@ -605,7 +605,14 @@ subtype 4 step ends: `job`, `step`, `procstep`, `program`, `completion`,
 rule, `site_field_names`, which validate and the deploy mapper read too: plain Splunk
 field names, never a search keyword, a name the template lint reads as an index or
 time bound, or a name the templates assign (except a field's own output name, such
-as `job` for `job`); a block with any other key, value or type refuses
+as `job` for `job`). `smf30` may add two values: `subtype_value`, what the `subtype` field holds on a
+step-end record (1 to 64 of `A-Za-z0-9_.:-`; `4` when absent), and `good_code`, the completion code
+of a good step exactly as the records write it (1 to 8 zeros). With `good_code`,
+`smf_failed_steps` adds `(NOT <completion>="<good_code>" OR <abend>=*)` to its search terms, so Splunk
+drops good steps before the pipeline, whose own test of the code and the abend stays; no row is lost,
+because only a code of zero without an abend value is dropped (each record holding one completion
+code). A good code written otherwise costs the speed, never a row. Without it the search is as
+before. A block with any other key, value or type refuses
 start-up, naming the key and never its value. A template whose blocks are absent
 is not served, so the agent does not offer it. Parameters are typed (`mvs_name`:
 1 to 8 of A-Z 0-9 # $ @, not starting with a digit; `mvs_dataset`: two or more
@@ -615,6 +622,16 @@ D3); `days` (1 to the shortest retention of the template's sources, within
 passes the same lint as every template. A result as long as the row cap ends with
 the fixed line "The search reached its row cap: more rows may match than are
 shown." after the frame.
+
+<a id="splunk-step-ends"></a>
+**No step end at all.** When a search over SMF 30 returns no row, the gateway asks once for one step
+end of any job over the last day, whatever the call's own window (a quiet hour is no fault), within
+what is left of `backend.timeout_s` and at most 10 seconds. One found stands for ten minutes, so later empty searches do
+not ask again. With none, the empty result ends with the fixed line `smf.STEP_ENDS_LINE`, which the agent
+repeats in the observation and in the answer's list of searches: the empty result then says nothing
+about the jobs, and the site names or the SMF feed need a check (`splunk.smf_step_ends` of the site
+probe). A second search that fails or runs out of time adds nothing. An empty search therefore costs the
+token user at most one more search; a search with rows costs none.
 
 <a id="splunk-agent-templates"></a>
 **Site templates for the agent (ADR-0017 S13, proposed).** Default off: a configured
@@ -884,6 +901,7 @@ an unexpected error) and then one line
 | `splunk.comment` | the same search with the TD5 comment is accepted (fails only when the comment is enabled and refused; `inconclusive` when the control failed or the comment is disabled) | `enabled`, `accepted` |
 | `splunk.search_prefix` | the configured `search_prefix` works: `search <q>` and `<q>` are run over the first allowed index (`earliest=-24h`, `\| head 1 \| stats count`); a form refused, or a count that differs between them, shows which one Splunk reads as intended (`no_events` is `inconclusive`) | `configured`, `with_prefix_ok`, `without_prefix_ok`, `count_with`, `count_without` |
 | `splunk.composed_search` | a search composed as a tool call composes one (the first allowed index, `-15m`, one row, the comment as configured) runs and its rows are found | as `splunk.result_shape` |
+| `splunk.smf_step_ends` | listed only with SMF 30 site names: the last day holds at least one step end (one search of one row, and when it is empty one of any record of that index) | `index_has_records`; `fail` `no_step_ends` with records but no step end (check `sourcetype`, `subtype` and `subtype_value`), `inconclusive` `no_records` with none |
 | `splunk.agent_templates` | listed only when a template is marked `offer_to_agent`: each marked template's `example` is composed as the agent's call would be and run once, one second apart; every one runs (`fail` `example_failed` otherwise) | `offered`, `examples_ran`, `with_rows` |
 
 When initialize or the start-up check fails, the later checks are

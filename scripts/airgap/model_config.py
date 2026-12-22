@@ -1296,6 +1296,8 @@ TOOL_RESEARCH_SPLUNK_SMF_NAMES: dict[str, tuple[str, ...]] = {
     "smf14_15": (*_SMF_COMMON, "dataset", "record_type"),
     "smf62_64": (*_SMF_COMMON, "dataset", "record_type"),
 }
+# Names a source may add: the data file owns their patterns and defaults (`optional`).
+TOOL_RESEARCH_SPLUNK_SMF_OPTIONAL: dict[str, tuple[str, ...]] = {"smf30": ("subtype_value", "good_code")}
 _SMF_INDEX = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}")
 _SMF_SOURCETYPE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SMF_RETENTION = re.compile(r"[0-9]{1,3}")
@@ -1305,14 +1307,19 @@ SMF_TEMPLATES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), os
                                   "rosetta", "gateways", "smf_templates.json")
 
 
-def smf_field_name_ok(field: str, value: str) -> bool:
-    """Whether `value` may name the SMF site field `field` under the gateway's rule."""
+def _smf_data(key: str) -> dict:
+    """One block of the gateway's SMF data file."""
     try:
         with open(SMF_TEMPLATES_FILE, encoding="utf-8") as handle:
-            rule = json.load(handle)["site_field_names"]
+            return json.load(handle)[key]
     except (OSError, ValueError, KeyError):
         raise ValueError("the Splunk gateway's SMF templates file (src/rosetta/gateways/smf_templates.json) "
                          "is missing or unreadable in this checkout") from None
+
+
+def smf_field_name_ok(field: str, value: str) -> bool:
+    """Whether `value` may name the SMF site field `field` under the gateway's rule."""
+    rule = _smf_data("site_field_names")
     if re.fullmatch(rule["pattern"], value) is None:
         return False
     lower = value.lower()
@@ -1326,6 +1333,7 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
     if not raw.strip():
         return None
     key, wanted = TOOL_RESEARCH_SPLUNK_SMF_KEYS[source], TOOL_RESEARCH_SPLUNK_SMF_NAMES[source]
+    optional = TOOL_RESEARCH_SPLUNK_SMF_OPTIONAL.get(source, ())
     names: dict[str, object] = {}
     for item in (part.strip() for part in raw.split(",")):
         if not item:
@@ -1334,8 +1342,9 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
         name, value = name.strip(), value.strip()
         if not sep or not name or not value:
             raise ValueError(f"{key} must be comma-separated name=value pairs; the value is not shown")
-        if name not in wanted:
-            raise ValueError(f"{key} may name only {', '.join(wanted)}; the other name is not shown")
+        if name not in (*wanted, *optional):
+            also = f", and optionally {', '.join(optional)}" if optional else ""
+            raise ValueError(f"{key} may name only {', '.join(wanted)}{also}; the other name is not shown")
         if name in names:
             raise ValueError(f"{key} names one of its site names twice; the value is not shown")
         if name == "index":
@@ -1351,6 +1360,10 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
                 raise ValueError(f"{key} retention_days must be an integer from 1 to 366; the value is not shown")
             names[name] = int(value)
             continue
+        elif name in optional:
+            pattern = _smf_data("sources")[source]["optional"][name]["pattern"]
+            if re.fullmatch(pattern, value) is None:
+                raise ValueError(f"{key} {name} must match {pattern}; the value is not shown")
         elif not smf_field_name_ok(name, value):
             raise ValueError(f"{key} {name} must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9 or "
                              "'_', and none of the names the Splunk gateway refuses (site_field_names in "
@@ -1360,7 +1373,7 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
     missing = [name for name in wanted if name not in names]
     if missing:
         raise ValueError(f"{key} must name each of {', '.join(wanted)}; missing: {', '.join(missing)}")
-    return {name: names[name] for name in wanted}
+    return {name: names[name] for name in (*wanted, *optional) if name in names}
 
 
 TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"

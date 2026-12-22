@@ -1897,8 +1897,12 @@ class FixtureSplunk:
         if message.get("method") == "tools/call":
             if self._delays.splunk:
                 await asyncio.sleep(self._delays.splunk)
-            self.spl.append(str(message["params"]["arguments"].get("query")))
-            rows = [dict(r) for r in self._row.smf_rows]
+            query = str(message["params"]["arguments"].get("query"))
+            if '_SUB="4") | head 1 ' in query:   # the gateway's own look for any step end, no agent call
+                rows = [{"_time": "1"}]
+            else:
+                self.spl.append(query)
+                rows = [dict(r) for r in self._row.smf_rows]
             result = {"content": [], "structuredContent": {"results": rows}, "isError": False}
         return httpx2.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
 

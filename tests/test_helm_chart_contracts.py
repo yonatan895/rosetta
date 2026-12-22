@@ -4981,7 +4981,7 @@ SPLUNK_TOOL_NO_SMF = (
     "remove splunk_search from TOOL_RESEARCH_TOOLS")
 SPLUNK_TOOL_SMF30_KEYS = (
     "toolResearch.splunk.smf.smf30 must have exactly the keys index, sourcetype, retention_days, job, step, procstep, "
-    "program, completion, abend, subtype (ADR-0017 D3); names and values are not shown (TOOL_RESEARCH_SPLUNK_SMF30 "
+    "program, completion, abend, subtype, and optionally subtype_value, good_code (ADR-0017 D3); names and values are not shown (TOOL_RESEARCH_SPLUNK_SMF30 "
     "in airgap.env)")
 
 
@@ -5012,7 +5012,9 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     from rosetta.config import Settings
     from rosetta.gateways import smf
 
-    on = run_new_template(_splunk_tool_values(), chart=owui_chart)
+    values = _splunk_tool_values()
+    values["toolResearch"]["splunk"]["smf"]["smf30"] |= {"good_code": "0000"}
+    on = run_new_template(values, chart=owui_chart)
     off = run_new_template(_splunk_tool_values(tools=("manuals_search",)), chart=owui_chart)
     assert set(on) == set(off)
     assert {key for key in off if on[key] != off[key]} == {
@@ -5035,7 +5037,7 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     assert {"name": "config", "mountPath": SPLUNK_MOUNT, "readOnly": True} in mounts
     data, data_off = on["ConfigMap", "rag-splunk-gateway"]["data"], off["ConfigMap", "rag-splunk-gateway"]["data"]
     names = json.loads(data.pop("smf.json"))
-    assert names == {"smf30": SPLUNK_SMF30} and data == data_off
+    assert names == {"smf30": {**SPLUNK_SMF30, "good_code": "0000"}} and data == data_off
     assert env["SPLUNK_SMF_NAMES_FILE"]["value"].endswith("/smf.json") and smf.NAMES_FILE_ENV == "SPLUNK_SMF_NAMES_FILE"
     allowed = json.loads(data["config.json"])["backend"]["allowed_indexes"]
     assert smf.site_names_from_doc(names, smf.load_templates()[0], allowed) == names
@@ -5104,6 +5106,10 @@ def test_splunk_search_not_listed_renders_its_values_nowhere(owui_chart):
                  "toolResearch.splunk.smf.smf30.job must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9 "
                  "or '_'; the value is not shown (TOOL_RESEARCH_SPLUNK_SMF30 in airgap.env)",
                  id="a field name of another shape"),
+    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
+        "smf30": {**SPLUNK_SMF30, "good_code": "0004"}}}),
+                 "toolResearch.splunk.smf.smf30.good_code must be text matching 0{1,8}; the value is not shown "
+                 "(TOOL_RESEARCH_SPLUNK_SMF30 in airgap.env)", id="a good code above zero"),
     pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
         "smf30": {**SPLUNK_SMF30, "index": "idx_other"}}}),
                  "toolResearch.splunk.smf.smf30.index must be listed in backend.allowed_indexes of "

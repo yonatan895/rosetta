@@ -2547,9 +2547,11 @@ async def test_an_empty_window_is_stated_as_not_seen_in_it(tmp_path: Path):
     smf.fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": []}}
     obs = await smf.search("job-steps", job="PAY01", days=5)
     assert (obs.outcome, obs.rows) == ("complete", 0)
-    assert obs.body == "No rows: not seen in the window (the last 5 days)."
+    # The fake holds no step end at all: the gateway's line says so, in the prompt and in the ledger.
+    assert obs.body == f"No rows: not seen in the window (the last 5 days). {splunk_tool.GATEWAY_STEP_ENDS_LINE}"
     assert obs.ledger_line().endswith("searched Splunk over the last 5 days, "
-                                      f"acquired_at {obs.acquired_at}, outcome: complete: not seen in the window.")
+                                      f"acquired_at {obs.acquired_at}, outcome: complete: not seen in the window. "
+                                      + splunk_tool.GATEWAY_STEP_ENDS_LINE)
 
 
 async def test_a_search_at_its_row_cap_is_truncated_and_says_more_may_match(tmp_path: Path):

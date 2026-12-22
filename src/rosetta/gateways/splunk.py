@@ -1961,6 +1961,8 @@ class Gateway:
     backend: SplunkBackend
     # The agent's tool count (ADR-0017 D4), None while the agent is not a caller.
     agent_tools: int | None = None
+    # The search for any step end (smf.py), None without SMF 30 names: the site probe runs it once.
+    step_end: Template | None = None
 
 
 def auth_mode(environ: Mapping[str, str]) -> str:
@@ -1995,7 +1997,7 @@ def build_gateway(
         raise GatewayConfigError("backend.max_rows must be at most limits.max_rows")
     client = SplunkMcpClient(backend, env.get(TOKEN_ENV, ""), transport=transport)
     tools = template_tools(client)
-    agent = _agent_caller(env, client, config.limits)
+    agent, step_end = _agent_caller(env, client, config.limits)
     if mode == "bearer":
         secret = env.get(BEARER_SECRET_ENV, "")
         if not secret:
@@ -2009,21 +2011,23 @@ def build_gateway(
         app = create_gateway_app(dataclasses.replace(config, auth=fixed), tools, jwks=jwks, **agent)
     return Gateway(
         app=app, client=client, mode=mode, limits=config.limits, backend=backend,
-        agent_tools=len(agent.get("agent_tools", ())) if agent else None,
+        agent_tools=len(agent.get("agent_tools", ())) if agent else None, step_end=step_end,
     )
 
 
-def _agent_caller(env: Mapping[str, str], client: SplunkMcpClient, limits: Limits) -> dict[str, Any]:
+def _agent_caller(
+    env: Mapping[str, str], client: SplunkMcpClient, limits: Limits
+) -> tuple[dict[str, Any], Template | None]:
     """The agent's caller (ADR-0017 D4), or nothing while its secret is unset: its secret, its
     SMF tools (smf.py) built from the site names file, then the operator templates marked for it
-    (ADR-0017 S13, proposed), and its own per-caller limits. The
+    (ADR-0017 S13, proposed), and its own per-caller limits; and the search for any step end. The
     secret and the names file come together; neither alone starts."""
     from rosetta.gateways import smf
 
     secret = env.get(AGENT_SECRET_ENV, "")
     names_file = env.get(smf.NAMES_FILE_ENV, "")
     if not secret and not names_file:
-        return {}
+        return {}, None
     if not secret or not names_file:
         raise GatewayConfigError(f"{AGENT_SECRET_ENV} and {smf.NAMES_FILE_ENV} are set together or not at all")
     try:
@@ -2037,7 +2041,7 @@ def _agent_caller(env: Mapping[str, str], client: SplunkMcpClient, limits: Limit
         "agent_secret": secret,
         "agent_tools": [*smf.smf_tools(client, built), *agent_template_tools(client)],
         "agent_limits": dataclasses.replace(limits, **AGENT_LIMITS),
-    }
+    }, next((tool.step_end for tool in built if tool.step_end is not None), None)
 
 
 async def _checked(gateway: Gateway) -> BackendReport:

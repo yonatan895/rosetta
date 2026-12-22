@@ -2807,3 +2807,22 @@ Nothing is removed from the extension surface.
 There is no key for the sentence: to go back, deploy the release before this one.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 The built-in SMF 30 searches fit more sites and say when the feed looks empty
+
+- `TOOL_RESEARCH_SPLUNK_SMF30` takes two more names, both optional. `subtype_value` is what the subtype
+  field holds on a step-end record, for a site where it is not `4`. `good_code` is the completion code of
+  a good step as the records write it, zeros only (`0000` or `0`): the failed-steps search then drops
+  good steps before its pipeline and returns the same rows. Without them each search keeps every byte.
+- When one of these searches finds nothing, the gateway now also looks for one step end of any job in
+  the last day. If there is none, the answer's list of searches says that the empty result does not show
+  that nothing ran or failed, and that the site's SMF names or feed may need a check
+  ([contract](team-tools.md#splunk-step-ends)). An empty search can cost one more search.
+- The site probe has a new check, `splunk.smf_step_ends`, when the SMF 30 names are set.
+- To try it: set `good_code`, deploy, ask which steps failed today, and compare the rows and the
+  time with the same search without the key. To see the warning, set a wrong `subtype_value` in a development
+  deployment and ask again.
+
+To go back, remove the two names and deploy. There is no key for the check of an empty search.
+
+Nothing is removed from the extension surface.

@@ -377,3 +377,16 @@ defaults: keep it at the site.
 - `SPLUNK_TOOL_GROUPS` replaces `SPLUNK_GATEWAY_APPROVED_ROLES` in D7: it is required in either caller mode and
   holds every Open WebUI admin role. Sign-in may be wider.
 - E1 is confirmed for every member of these groups before a site lists them.
+
+## Proposed amendment: an empty search for step ends is checked once
+
+- **Status:** proposed 2026-12-22; the behaviour is approved by the maintainer, the fixed line's wording is pending.
+- A tool call runs one composed search (D2). This adds one exception, for the agent's caller only: when a
+  repository template over SMF 30 returns no row, the gateway runs one more search it composes itself
+  (one step end of any job, the last day, one row), inside the same call's backend time. With none
+  found the result ends with a fixed line saying that it does not show that nothing ran or failed.
+- Why: a wrong field name, a wrong step-end value or a dead feed answers every question with "not
+  seen", which a reader takes for "nothing failed".
+- *Alternatives considered:* counting step ends in the same search (rejected: it must read every
+  step end, which is the cost the good-code filter removes); refusing to start without a step end
+  (rejected: a gateway's start must not depend on the data of the day).

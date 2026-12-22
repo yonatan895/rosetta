@@ -3982,6 +3982,9 @@ def test_no_deadline_combination_is_accepted_by_one_layer_and_refused_by_the_oth
 
 def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
     """Each set key is one source of the gateway's templates; an unset key is none."""
+    both = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=SMF30_RAW + "good_code=0000,subtype_value=STEP:4",
+                               TOOL_RESEARCH_TOOLS="manuals_search")
+    assert both["splunk"]["smf"] == {"smf30": {**SMF30_MAPPED, "subtype_value": "STEP:4", "good_code": "0000"}}
     got = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=None, TOOL_RESEARCH_SPLUNK_SMF14_15=SMF14_15_RAW,
                               TOOL_RESEARCH_TOOLS="manuals_search")
     assert got["splunk"]["smf"] == {"smf14_15": {"index": "idx_b", "sourcetype": "st:b", "retention_days": 366,
@@ -3990,7 +3993,8 @@ def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
 
 @pytest.mark.parametrize(("raw", "want"), [
     pytest.param(SMF30_RAW + "host=F9", "TOOL_RESEARCH_SPLUNK_SMF30 may name only index, sourcetype, retention_days, "
-                 "job, step, procstep, program, completion, abend, subtype; the other name is not shown",
+                 "job, step, procstep, program, completion, abend, subtype, and optionally subtype_value, good_code; "
+                 "the other name is not shown",
                  id="a name outside the source's"),
     pytest.param(SMF30_RAW.replace("abend=F6,", ""), "TOOL_RESEARCH_SPLUNK_SMF30 must name each of index, sourcetype, "
                  "retention_days, job, step, procstep, program, completion, abend, subtype; missing: abend",
@@ -4002,6 +4006,8 @@ def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
     pytest.param(SMF30_RAW.replace("retention_days=30", "retention_days=400"),
                  "TOOL_RESEARCH_SPLUNK_SMF30 retention_days must be an integer from 1 to 366; the value is not shown",
                  id="retention out of range"),
+    pytest.param(SMF30_RAW + "good_code=0F9", "TOOL_RESEARCH_SPLUNK_SMF30 good_code must match 0{1,8}; the value is not "
+                 "shown", id="a good code above zero"),
 ])
 def test_splunk_search_site_names_are_refused_by_key_and_rule(tmp_path, raw, want):
     """A malformed SMF key is refused whenever it is set, naming the key and the rule, never
