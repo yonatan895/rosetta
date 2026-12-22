@@ -2513,7 +2513,8 @@ def test_a_template_for_the_team_model_can_be_tried_with_its_example(
     ([*_steps("0000", "KIND JOB CODE"), *_steps("0008", "KIND JOB", index="app_other")], 1,
      "CODE in app_other is NOT an indexed field on the events this template is about: 50 of them hold it"),
     # Indexed on other records of the same index only.
-    ([*_steps("0000", "KIND JOB"), *_steps("0008", "KIND JOB CODE", kind="START")], 1, "CODE in app_test is NOT an indexed"),
+    ([*_steps("0000", "KIND JOB"), *_steps("0008", "KIND JOB CODE", 300, kind="START")], 1,
+     "CODE in app_test is NOT an indexed"),
     ([*_steps("0000", "KIND JOB CODE"), *_steps(None, "KIND JOB CODE", 3)], 0,
      "6 of 56 events that pass the required filters have no CODE in the index, and the template leaves them out"),
     # One event more in the second search than in the first is no fault of the field.
