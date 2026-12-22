@@ -3013,8 +3013,9 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
    admin key on the admin-only Function listing (a refused key, including a non-admin one,
    fails there and nothing is written), creates the Function when the listing lacks it (v0.13.4
    answers an absent Function with 401, so a 401 on the Function itself never decides) or
-   updates it, reads it back by hash and activates it. Until the key exists, deploy prints
-   `docs Pipe NOT installed` and the front end offers no model.
+   updates it, reads it back by hash and activates it. Without the key, deploy prints
+   `docs Pipe NOT installed`: a first install offers no model, and an upgrade goes on answering with the Pipe
+   it had, whose chats may then be [missing from the feedback store](agent.md#temporary-chats).
    With ratings on (`openwebui.ratings.enabled`, which follows `feedback.enabled`
    when unset since the [default changes](#default-changes-1274); `airgap.env` `OPENWEBUI_RATINGS_ENABLED`) the same
    run also installs the hash-checked rating Action, active and global, and prints
@@ -4279,8 +4280,9 @@ signal to decide, not to widen the list by default.
 chart sets `ENABLE_API_KEYS=true`, `USER_PERMISSIONS_FEATURES_API_KEYS=false` (users cannot
 create keys; admins bypass the permission) and `ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS=true` with
 `API_KEYS_ALLOWED_ENDPOINTS=/api/v1/functions,/api/v1/prompts`, so a key works only on the
-Functions and Prompts APIs. Rotate or delete the key after an install if you prefer: `deploy.sh`
-prints the explicit not-done notices without it. The settings are pending run-2 of the Kind
+Functions and Prompts APIs. Rotate or delete the key after an install if you prefer, but
+put one back before each upgrade: without it `deploy.sh` prints the explicit not-done notices and
+leaves the old Pipe and prompts in place. The settings are pending run-2 of the Kind
 qualification.
 
 **Shared prompts.** The chat `/` commands are repository-owned templates in

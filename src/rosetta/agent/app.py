@@ -159,6 +159,7 @@ from rosetta.agent.metrics import (
     endpoint_for_path,
     record_admission,
     record_admission_rejected,
+    record_feedback_record,
     record_request,
     set_settings_digests,
     setup_metrics,
@@ -1493,6 +1494,34 @@ def _states_ordinary_chat(request: Request) -> bool:
     return request.headers.getlist("x-rosetta-chat") == ["ordinary"]
 
 
+UNSTATED_CHAT_WARNING = (
+    "chat turns are answered but not saved in the feedback store: they do not say whether the chat is "
+    "temporary. Install this release's docs Pipe in Open WebUI (docs/deploy.md); a direct caller of "
+    "/v1/chat sends X-Rosetta-Chat. Turns since the last warning: %d"
+)
+UNSTATED_CHAT_WARN_EVERY_S = 3600.0
+
+
+class _UnstatedChats:
+    """Shows that turns go unrecorded because nothing states their chat: every one is counted, and
+    the first and then at most one an hour is logged, with their number and nothing about them."""
+
+    def __init__(self) -> None:
+        self.turns = 0
+        self.warned: float | None = None
+
+    def note(self) -> None:
+        record_feedback_record("unstated")
+        self.turns += 1
+        now = time.monotonic()
+        if self.warned is None or now - self.warned >= UNSTATED_CHAT_WARN_EVERY_S:
+            log.warning(UNSTATED_CHAT_WARNING, self.turns)
+            self.turns, self.warned = 0, now
+
+
+_unstated_chats = _UnstatedChats()
+
+
 def _record_feedback(
     request: Request, endpoint: FeedbackEndpoint, output: AnswerCoreOutput, fields: dict
 ) -> None:
@@ -1501,11 +1530,13 @@ def _record_feedback(
     query = getattr(request.state, "feedback_query", None)
     if client is None or not isinstance(query, str):
         return
-    if endpoint in ("chat", "chat_stream") and not getattr(request.state, "chat_recordable", False):
-        return
     # Every source's marker, from the one frame table (z/OS's included), read when called.
     if getattr(request.state, "feedback_suppressed", False) or any(
             marker in output.answer for marker in observation_markers()):
+        return
+    if endpoint in ("chat", "chat_stream") and not getattr(request.state, "chat_recordable", False):
+        if not getattr(request.state, "chat_temporary", False):
+            _unstated_chats.note()
         return
     request_id = request.state.request_id
     try:
@@ -3457,6 +3488,7 @@ async def chat_completions(request: Request, response: Response):
 
 async def _chat_from_body(request: Request, response: Response, owner: _RequestSpan):
     req = await _read_chat_request(request, owner)
+    request.state.chat_temporary = bool(req.temporary_chat)
     request.state.chat_recordable = not req.temporary_chat and _states_ordinary_chat(request)
     owner.span.set_attribute("rag.stream", req.stream)
     return await _chat_response(req, response, owner)

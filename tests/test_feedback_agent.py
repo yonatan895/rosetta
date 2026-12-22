@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import ClassVar
+from unittest.mock import MagicMock, call
 
 import httpx2
 import pytest
@@ -179,19 +180,31 @@ def test_zos_observation_history_suppresses_feedback_and_next_manual_turn_record
     assert record.query == QUERY
 
 
-@pytest.mark.parametrize(("headers", "field"), [
-    ([], {}),  # a docs Pipe from before the statement, or any other caller
-    ([("X-Rosetta-Chat", "temporary")], {}),
-    ([("X-Rosetta-Chat", "ordinary"), ("X-Rosetta-Chat", "temporary")], {}),
-    ([("X-Rosetta-Chat", "ordinary")], {"temporary_chat": True}),
+@pytest.mark.parametrize(("headers", "field", "signalled"), [
+    ([], {}, True),  # a docs Pipe from before the statement, or any other caller
+    ([("X-Rosetta-Chat", "temporary")], {}, True),
+    ([("X-Rosetta-Chat", "ordinary"), ("X-Rosetta-Chat", "temporary")], {}, True),
+    ([("X-Rosetta-Chat", "ordinary")], {"temporary_chat": True}, False),
 ])
-def test_a_chat_turn_not_stated_as_an_ordinary_chats_is_answered_and_not_recorded(feedback_client, headers, field):
-    """ADR-0005: the agent cannot tell a temporary chat by itself, so silence is never consent."""
+def test_a_chat_turn_not_stated_as_an_ordinary_chats_is_answered_and_not_recorded(
+        feedback_client, monkeypatch, caplog, headers, field, signalled):
+    """ADR-0005: the agent cannot tell a temporary chat by itself, so silence is never consent. A turn
+    that states nothing is counted and warned of, at most once an hour; a temporary chat's is silent."""
+    instruments = MagicMock()
+    monkeypatch.setattr("rosetta.agent.metrics._instruments", instruments)
+    monkeypatch.setattr(app_mod, "_unstated_chats", app_mod._UnstatedChats())
     del feedback_client.headers["x-rosetta-chat"]
     body = {"messages": [{"role": "user", "content": QUERY}], **field}
-    response = feedback_client.post("/v1/chat", json=body, headers=headers)
-    assert response.status_code == 200 and response.json()["choices"][0]["message"]["content"]
+    for _ in range(3):
+        response = feedback_client.post("/v1/chat", json=body, headers=headers)
+        assert response.status_code == 200 and response.json()["choices"][0]["message"]["content"]
+    if signalled:
+        app_mod._unstated_chats.warned -= app_mod.UNSTATED_CHAT_WARN_EVERY_S  # an hour later
+    assert feedback_client.post("/v1/chat", json=body, headers=headers).status_code == 200
     assert _records() == []
+    assert instruments.feedback_records.add.call_args_list == [call(1, {"outcome": "unstated"})] * (4 if signalled else 0)
+    warned = [r.getMessage() for r in caplog.records if "not saved in the feedback store" in r.getMessage()]
+    assert warned == ([app_mod.UNSTATED_CHAT_WARNING % n for n in (1, 3)] if signalled else [])
 
 
 def test_splunk_observation_history_suppresses_feedback_with_the_tool_unlisted(feedback_client):

@@ -409,12 +409,15 @@ retention: [observability](observability.md#data-tiers).
   sends the header for an ordinary chat and, in its place, the field for a temporary one. It decides
   by Open WebUI's chat id (`temporary:`, `local:` or any prefix but `channel:`), which stays in
   Open WebUI. Nothing logs or counts either statement. `_record_feedback` owns the check.
+  - *A turn with neither statement* that would otherwise be recorded is counted on `rag.feedback.records` as
+    `unstated`. The log warns at the first one in a process, then at most once an hour, with their number and
+    nothing about them (`chat turns are answered but not saved in the feedback store`).
   - *Any other caller* of `/v1/chat*` gets the same answer and no record unless it sends the
     header: its call looks like one from a Pipe that does not know the statement.
     `/v1/answer` is recorded as before; no chat reaches it.
   - *Older Pipe, newer agent* (each upgrade, until the deploy has installed the new Pipe): no chat
     turn is recorded, ordinary ones included. An answer still shows its reference; rating it
-    gives the fixed "not recorded" text.
+    gives the fixed "not recorded" text. A deploy without `admin-api-key` in the Secret stays in this state.
   - *Newer Pipe, older agent* (going back a release): the older agent ignores the header, so
     ordinary chats are recorded, and refuses the unknown field (`422 invalid_request`), so a
     temporary chat gets the fixed "refused as invalid" text and no record.

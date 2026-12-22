@@ -30,7 +30,7 @@ would widen access to manual text beyond the protected feedback volume.
 - **Rating metrics:** `rag.feedback.ratings` (accepted submissions, re-ratings
   included, by rating, reason, endpoint and verification state; the store is the
   authority on rated answers) and `rag.feedback.records` (recorded, duplicate, dropped,
-  failed) on the existing `/metrics`. Bounded labels only, never ids or text.
+  failed, [unstated](agent.md#temporary-chats)) on the existing `/metrics`. Bounded labels only, never ids or text.
   Shown beside the request, latency and admission panels.
 - **Purge metrics (feedback service `/metrics`):** the service schedules
   its own retention purge and exports `rag_feedback_purge_total{outcome}`

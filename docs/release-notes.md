@@ -2908,9 +2908,13 @@ Nothing is removed from the extension surface.
 - **Turns of temporary chats recorded by earlier releases stay in the store** until they are older than
   `FEEDBACK_RETENTION_DAYS` (default 180). Nothing in a record says which chat it came from, so they cannot be
   found and removed on their own. Exports, backups and volume snapshots taken before hold them too.
-- After `airgap:deploy`, check that it did not print `docs Pipe NOT installed`. Until the new Pipe is in, the
+- **Before the upgrade, check that the Open WebUI Secret still holds `admin-api-key`.** Without it the deploy
+  succeeds, prints `docs Pipe NOT installed` and leaves the old Pipe in place. Until the new Pipe is in, the
   new agent records no chat turn at all, ordinary ones included, because the old Pipe does not say which chats
-  are temporary. The answers themselves are not affected.
+  are temporary. The answers themselves are not affected, but what was not recorded cannot be added later.
+- The agent shows that state: a warning in its log that starts `chat turns are answered but not saved in the
+  feedback store` (at the first such turn, then at most once an hour with their number), and the outcome
+  `unstated` on `rag.feedback.records`. To end it, add the key and run `airgap:deploy` again.
 - A script that calls `/v1/chat` directly gets the same answers but no record, unless it sends the header
   `X-Rosetta-Chat: ordinary`. `/v1/answer` is recorded as before.
 - A site that enforces temporary chats (`openwebui.chats.temporaryEnforced`) collects almost no records or ratings.
