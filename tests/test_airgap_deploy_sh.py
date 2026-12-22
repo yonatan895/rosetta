@@ -99,6 +99,7 @@ case "$*" in
   *' -- python3 -I /app/scripts/load_dashboard.py '*)
     # The release's own loader, run for real against the test's OpenObserve.
     [ -n "${{OO_LOADER:-}}" ] || {{ cat >/dev/null; echo 'OpenObserve dashboard: stub'; exit 0; }}
+    [ "$OO_LOADER" != hangs ] || exec sleep 60
     exec python3 -I "$OO_LOADER" --url "$OO_URL" --auth-stdin ;;
   *'get deployment rag-agent '*)
     [ -z "${{LIVE_AGENT_FILE:-}}" ] || cat "$LIVE_AGENT_FILE" ;;
@@ -1161,6 +1162,10 @@ def test_a_deploy_loads_the_dashboard_and_a_failed_load_only_warns(tree):
         shown = warned.stdout + warned.stderr + refused.stdout + refused.stderr + _helm_log(tree)
         assert not [text for text in ("Wrong-pass-1", b64("Wrong-pass-1"), "upstream-text") if text in shown]
         assert len(server.boards) == 2
+        # A load that hangs is stopped and is a warning like any other.
+        hung = _run(tree, ("OO_LOADER", "hangs"), ("AIRGAP_TEST_DASHBOARD_LOAD_S", "1"))
+        assert hung.returncode == 0 and "Next: " in hung.stdout
+        assert "dashboard was not loaded: the load did not end in time and was stopped." in hung.stderr
     finally:
         server.shutdown()
         server.server_close()

@@ -205,7 +205,7 @@ def test_a_tool_turn_records_every_call_once_in_order_with_no_text(recorded):
     # refuses a query on a column no span ever had.
     dashboard = Path(__file__).parents[1] / "scripts" / "dashboards" / "model_performance.json"
     queries = [query["query"] for tab in json.loads(dashboard.read_text())["tabs"]
-               for panel in tab["panels"] for query in panel["queries"]]
+               for panel in tab["panels"] for query in panel["queries"] if query["query"]]
     written = {key.replace(".", "_") for s in spans for key in s.attributes or {}}
     assert len(queries) == 9
     assert set(re.findall(r"\b(?:rag|llm|gen_ai|http)_\w+", " ".join(queries))) <= written

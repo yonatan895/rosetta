@@ -70,13 +70,15 @@ does. Reading: port-forward to OpenObserve, sign in, Dashboards, folder `default
 - **By hand:** `sh scripts/airgap/dashboard.sh` from the release's checkout does what the deploy does. It
   can be repeated: the dashboard is replaced in place and keeps its links. With two dashboards of that title it
   changes nothing and says so; delete or rename one.
-- **A failed load never fails the deploy.** It prints one `WARNING` line with the reason and that command.
+- **A failed load never fails the deploy.** It prints one `WARNING` line with the reason and that command. A
+  load that hangs is stopped after 90 seconds and counts as failed.
 - **How:** `scripts/load_dashboard.py` runs in an agent pod (`oc exec`), which already reaches
   OpenObserve, so there is no Route, port-forward or policy change. The credentials go from Secret
   `openobserve-credentials` to its stdin, never on a command line or in a message.
-- **Empty or failing panels:** OpenObserve refuses a query on a column that no span has had yet. On a new
+- **Empty or failing panels:** OpenObserve refuses a query on a column that no span has had yet and shows
+  `Search stream not found` or `Search field not found`; the page's first panel says so. On a new
   installation the panels work after the first answered turn. After an upgrade, the panels by
-  settings, of tokens and of the window start with the first turn of the new release: older spans do not
+  settings, of tokens, of the window and of the turns to open start with the first turn of the new release: older spans do not
   have those values.
 - The first word's time counts streamed answers only. State-of-play drafts count as drafts in the
   citation panel. Below about 30 turns a difference between two models says nothing.

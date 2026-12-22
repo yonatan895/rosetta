@@ -413,17 +413,19 @@ resolve_trace_query() {
 # Load the release's OpenObserve dashboard from the agent pod, which reaches OpenObserve and holds
 # this release's loader and file (scripts/load_dashboard.py). The credentials go from the Secret to
 # the loader's stdin. Prints one line, the result or the reason, and returns 1 on a failure: a
-# release never fails on its dashboard, so nothing here dies.
+# release never fails on its dashboard, so nothing here dies, and a load that hangs is stopped.
 load_dashboard() {
     _dash_login=$(_read_oo_secret_key root-user-email && printf ':' && _read_oo_secret_key root-user-password) || {
         echo "cannot read root-user-email and root-user-password from Secret openobserve-credentials"
         return 1
     }
     _dash_rc=0
+    _dash_max=${AIRGAP_TEST_DASHBOARD_LOAD_S:-90}  # test-only override
     _dash_line=$(printf '%s\n' "$_dash_login" |
-        $KC -n "$NAMESPACE" exec -i deploy/rag-agent -c agent -- \
-            python3 -I /app/scripts/load_dashboard.py --url http://openobserve:5080 --auth-stdin 2>/dev/null) || _dash_rc=1
+        timeout -k 5 "$_dash_max" $KC -n "$NAMESPACE" exec -i deploy/rag-agent -c agent -- \
+            python3 -I /app/scripts/load_dashboard.py --url http://openobserve:5080 --auth-stdin 2>/dev/null) || _dash_rc=$?
     unset _dash_login
+    case "$_dash_rc" in 124 | 137) _dash_line="the load did not end in time and was stopped" ;; esac
     printf '%s\n' "${_dash_line:-the loader did not run in the agent pod (it needs exec on deploy/rag-agent)}"
     [ -n "$_dash_line" ] && [ "$_dash_rc" -eq 0 ]
 }

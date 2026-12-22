@@ -12,6 +12,48 @@
    "name": "Model performance",
    "panels": [
     {
+     "id": "mp_10",
+     "type": "markdown",
+     "title": "First day",
+     "description": "",
+     "config": {
+      "show_legends": false,
+      "legends_position": null,
+      "drilldown": []
+     },
+     "queryType": "sql",
+     "queries": [
+      {
+       "query": "",
+       "customQuery": false,
+       "fields": {
+        "stream": "",
+        "stream_type": "traces",
+        "x": [],
+        "y": [],
+        "z": [],
+        "filter": {
+         "filterType": "group",
+         "logicalOperator": "AND",
+         "conditions": []
+        }
+       },
+       "config": {
+        "promql_legend": ""
+       }
+      }
+     ],
+     "layout": {
+      "x": 0,
+      "y": 0,
+      "w": 192,
+      "h": 5,
+      "i": 10
+     },
+     "htmlContent": "",
+     "markdownContent": "**\"Search stream not found\" or \"Search field not found\" is no fault on the first day** after an installation or an upgrade: that panel has no data yet, and fills after the next answered question."
+    },
+    {
      "id": "mp_1",
      "type": "table",
      "title": "Models side by side (final-answer calls)",
@@ -142,7 +184,7 @@
      ],
      "layout": {
       "x": 0,
-      "y": 0,
+      "y": 5,
       "w": 192,
       "h": 10,
       "i": 1
@@ -259,7 +301,7 @@
      ],
      "layout": {
       "x": 0,
-      "y": 10,
+      "y": 15,
       "w": 192,
       "h": 9,
       "i": 9
@@ -277,7 +319,8 @@
       "decimals": 1,
       "drilldown": [],
       "axis_border_show": false,
-      "connect_nulls": false
+      "connect_nulls": false,
+      "show_symbol": true
      },
      "queryType": "sql",
      "queries": [
@@ -338,7 +381,7 @@
      ],
      "layout": {
       "x": 0,
-      "y": 19,
+      "y": 24,
       "w": 96,
       "h": 11,
       "i": 2
@@ -417,7 +460,7 @@
      ],
      "layout": {
       "x": 96,
-      "y": 19,
+      "y": 24,
       "w": 96,
       "h": 11,
       "i": 3
@@ -496,7 +539,7 @@
      ],
      "layout": {
       "x": 0,
-      "y": 30,
+      "y": 35,
       "w": 96,
       "h": 11,
       "i": 4
@@ -575,7 +618,7 @@
      ],
      "layout": {
       "x": 96,
-      "y": 30,
+      "y": 35,
       "w": 96,
       "h": 11,
       "i": 5
@@ -692,7 +735,7 @@
      ],
      "layout": {
       "x": 0,
-      "y": 41,
+      "y": 46,
       "w": 96,
       "h": 14,
       "i": 6
@@ -710,7 +753,8 @@
       "decimals": 1,
       "drilldown": [],
       "axis_border_show": false,
-      "connect_nulls": false
+      "connect_nulls": false,
+      "show_symbol": true
      },
      "queryType": "sql",
      "queries": [
@@ -771,7 +815,7 @@
      ],
      "layout": {
       "x": 96,
-      "y": 41,
+      "y": 46,
       "w": 96,
       "h": 14,
       "i": 7
@@ -793,7 +837,7 @@
      "queryType": "sql",
      "queries": [
       {
-       "query": "SELECT http_request_id AS request_id, rag_turn_outcome AS outcome, COALESCE(rag_model_id, '-') AS model, COALESCE(rag_verification_state, '-') AS citation_check, round(CAST(rag_turn_wall_ms AS DOUBLE)/1000.0, 1) AS total_s, round(CAST(rag_turn_model_ms AS DOUBLE)/1000.0, 1) AS model_s, round(CAST(rag_turn_tool_ms AS DOUBLE)/1000.0, 1) AS tools_s FROM \"default\" WHERE rag_turn_wall_ms IS NOT NULL ORDER BY CASE WHEN rag_turn_outcome = 'ok' THEN 1 ELSE 0 END, total_s DESC LIMIT 50",
+       "query": "SELECT http_request_id AS request_id, rag_turn_outcome AS outcome, COALESCE(rag_model_id, '-') AS model, COALESCE(rag_verification_state, '-') AS citation_check, round(CAST(rag_turn_wall_ms AS DOUBLE)/1000.0, 1) AS total_s, round(CAST(rag_turn_model_ms AS DOUBLE)/1000.0, 1) AS model_s, round(CAST(rag_turn_tool_ms AS DOUBLE)/1000.0, 1) AS tools_s, CASE WHEN rag_turn_outcome = 'ok' THEN 0 ELSE 1 END AS failed FROM \"default\" WHERE rag_turn_wall_ms IS NOT NULL ORDER BY failed DESC, total_s DESC LIMIT 50",
        "vrlFunctionQuery": "",
        "customQuery": true,
        "fields": {
@@ -888,7 +932,7 @@
      ],
      "layout": {
       "x": 0,
-      "y": 55,
+      "y": 60,
       "w": 192,
       "h": 15,
       "i": 8
