@@ -4684,14 +4684,14 @@ def _permit(monkeypatch, zos: str = "", splunk: str = "") -> None:
 
 
 def _post_as(client, groups: list[str] | None, payload: dict, *, path: str = "/v1/chat",
-             signed_body: bytes | None = None):
+             signed_body: bytes | None = None, stated_at: float = _STATED_AT):
     """(response, every prompt it sent to the model) of a request the Pipe makes for a user in
     `groups` (None: no statement); `signed_body` signs another body than the one sent."""
     body = json.dumps(payload).encode()
     headers = {"Content-Type": "application/json",
                **(_TOOL_HEADERS if "tool_research" in payload else _PIPE_HEADERS)}
     if groups is not None:
-        stamp, nonce = str(int(_STATED_AT)), f"nonce-{next(_NONCES)}"
+        stamp, nonce = str(int(stated_at)), f"nonce-{next(_NONCES)}"
         stated = base64.urlsafe_b64encode(json.dumps({"groups": groups}).encode()).decode()
         digest = hashlib.sha256(body if signed_body is None else signed_body).hexdigest()
         mac = user_groups.signature(_STATEMENT_KEY.encode(), stamp, nonce, path, digest, stated)
@@ -4754,6 +4754,37 @@ def test_an_ordinary_chat_reads_a_named_data_set_for_a_group_member_and_is_the_r
     text, final = _shown(_post_as(zos, [_OTHERS, _ZOS_READERS], payload)[0], stream)
     assert text.startswith(_ZOS_NOTICE + "\n\n") and final["zos_observation"]["outcome"] == "complete"
     assert _retrs(zos) == ["RETR 'SYS1.PARMLIB(IEASYS00)'"]
+
+
+@pytest.mark.parametrize(("source", "fixture", "reply", "reached"), [
+    ("zos", "tools", _tool_ask("BIG.DATA.SET"), lambda c: _retrs(c)),
+    ("splunk", "splunking", json.dumps({"tool": "splunk_search", "args": {
+        "template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}}), lambda c: c.splunk.queries),
+    ("gitlab", "gitlabbing", json.dumps({"tool": "read_file", "args": {
+        "project": "team/app", "file_path": "ci/build.yml"}}), lambda c: c.gitlab.paths()),
+], ids=["zos", "splunk", "gitlab"])
+def test_the_started_agent_reaches_each_source_for_its_group_alone(
+    request, monkeypatch, source, fixture, reply, reached,
+):
+    """Nothing of the check is stood in for: the keys are those the agent started with, and each
+    source answers the real clients. Its group reaches it; every other source's group does not."""
+    import sys
+    import time
+
+    monkeypatch.setenv("GROUP_STATEMENT_KEY", _STATEMENT_KEY)
+    for name in ("zos", "splunk", "gitlab"):
+        monkeypatch.setenv(f"{name.upper()}_TOOL_GROUPS", f"CORP\\{name} users")
+    monkeypatch.setattr(sys.modules[__name__], "permit_live_sources", lambda _monkeypatch: None)
+    client = request.getfixturevalue(fixture)  # starts the agent, in that environment
+    others = [f"CORP\\{name} users" for name in ("zos", "splunk", "gitlab") if name != source]
+    payload = _chat_payload("What is IEA500I?", tool_research=True)
+    for groups in (others, None):
+        client.plan(reply)
+        _post_as(client, groups, payload, stated_at=time.time())
+        assert reached(client) == []
+    client.plan(reply, reply, '{"done": true}')
+    _, final = _shown(_post_as(client, [f"CORP\\{source} users"], payload, stated_at=time.time())[0], True)
+    assert reached(client) and final["observations"][0]["outcome"] == "complete"
 
 
 @pytest.mark.parametrize(("key", "user", "reads"), [
