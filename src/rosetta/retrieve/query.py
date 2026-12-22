@@ -39,7 +39,7 @@ from rosetta.retrieve.filters import (
     build_fallback_filter,
     build_filter,
     build_scope_filter,
-    carries_identifier,
+    carried_identifiers,
     documented_form_filter,
     parse_query,
     query_kind,
@@ -240,6 +240,18 @@ class SearchHit(BaseModel):
     # (RETRIEVE_IDENTIFIER_FILL_ENABLED). Private: never dumped; candidate selection runs on a
     # list that holds one, and pins the hits without it.
     _fills_free_place: bool = PrivateAttr(default=False)
+    # The question's identifiers this hit's stored chunk carries; read only with
+    # ANSWER_SELECT_IDENTIFIERS_ENABLED on. Private: never dumped.
+    _carried: frozenset[str] = PrivateAttr(default=frozenset())
+
+    def carried(self) -> frozenset[str]:
+        return self._carried
+
+    def carrying(self, identifiers: frozenset[str]) -> SearchHit:
+        """A copy of this hit marked with the question's identifiers its chunk carries."""
+        copy = self.model_copy()
+        copy._carried = identifiers
+        return copy
 
     def fills_free_place(self) -> bool:
         return self._fills_free_place
@@ -301,7 +313,8 @@ class NeighbourHit(SearchHit):
     neighbour_of: str
     # The reading window's slot (docs/agent.md#reading-window): the order in which window
     # chunks were kept, nearest first then by hit rank, so packing drops the highest slot
-    # first. None for a neighbour of the page-limited walk. Private: never dumped.
+    # first; the document front's chunks take the slots below 0, before every window chunk.
+    # None for a neighbour of the page-limited walk. Private: never dumped.
     _window_slot: int | None = PrivateAttr(default=None)
 
     def window_slot(self) -> int | None:
@@ -1270,8 +1283,12 @@ async def async_search(
     fill_identifiers = _fills_identifier_places(settings, query, identifiers)
     flt, fallback_flt = _query_filters(identifiers, product, version)
     payload_fields = retrieve_payload_fields(settings)
-    if fill_identifiers:
-        payload_fields = (*payload_fields, "members", "system_codes")  # read by carries_identifier
+    # Candidate selection keeps the places of what carries an identifier (docs/agent.md).
+    mark_carried = (
+        settings is not None and settings.answer_select_identifiers_enabled and identifiers.has_identifiers
+    )
+    if fill_identifiers or mark_carried:
+        payload_fields = (*payload_fields, "members", "system_codes")  # read by carried_identifiers
     phrase_flt = name_phrase_filter(settings, query)
 
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
@@ -1494,6 +1511,13 @@ async def async_search(
         if named_hits:
             fused = _phrase_candidates(named_hits, fused, limit, max_per_page, max_per_doc)
         hits = _diversify_with_span(fused, limit, max_per_page, max_per_doc)
+        carried: dict[str, frozenset[str]] = {}
+        if fill_identifiers or mark_carried:
+            pools = [*zip(leg_dense_points, leg_sparse_points, strict=True), *(phrase_prefetched or ())]
+            carried = {
+                str(p.id): carried_identifiers(p.payload or {}, identifiers)
+                for dense, sparse in pools for p in (*dense, *sparse)
+            }
 
         if fill_identifiers:
             async def _further(further_flt: models.Filter | None) -> list[SearchHit]:
@@ -1511,12 +1535,7 @@ async def async_search(
             # Section 7e. One rule whichever filter answered: the hits so far that carry a named
             # identifier stay, in their order; the documented form, then the relaxed filter's hits
             # (its rest when it answered), take only the places they leave free.
-            pools = [*zip(leg_dense_points, leg_sparse_points, strict=True), *(phrase_prefetched or ())]
-            carrying = {
-                str(p.id) for dense, sparse in pools for p in (*dense, *sparse)
-                if carries_identifier(p.payload or {}, identifiers)
-            }
-            exact = [hit for hit in hits if hit.chunk_id in carrying]
+            exact = [hit for hit in hits if carried.get(hit.chunk_id)]
 
             def _after(kept: list[SearchHit], more: list[SearchHit]) -> list[SearchHit]:
                 held = {hit.chunk_id for hit in kept}
@@ -1534,6 +1553,8 @@ async def async_search(
             if count := len(hits) - len(exact):
                 timings["identifier_filled"] = count
             span.set_attribute("rag.identifier_filled", count)
+        if mark_carried:
+            hits = [hit.carrying(carried.get(hit.chunk_id, frozenset())) for hit in hits]
         if phrase_flt is not None:
             span.set_attribute(
                 "rag.name_phrase",

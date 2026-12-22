@@ -16,6 +16,8 @@
   [ADR-0013](0013-research-mode.md) as listed under "Amendments"; each of
   those records carries a note. The record changes no code, chart or root
   rule.
+- **Later:** [ADR-0026](0026-callers-model-key.md) (proposed 2026-12-22) brings port 8443 and a serving
+  certificate of the agent back for Open WebUI's pod only, off by default, without a Route or a proxy.
 - **Context:** Open WebUI is the main docs platform (ADR-0008). ADR-0008
   item 5 kept the console as the "supported fallback and HA path", frozen to
   fixes, and said retiring it needs its own ADR. The maintainer's direction of

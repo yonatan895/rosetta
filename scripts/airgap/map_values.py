@@ -8,6 +8,7 @@ Fail-closed with "FAIL: ..." on invalid selected input; never prints secrets."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -25,6 +26,7 @@ try:
         agent_resources,
         embedding_overrides,
         feedback_config,
+        group_statement,
         ingest_overrides,
         ingest_resources,
         lenient_bool,
@@ -34,6 +36,9 @@ try:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_callers_keys_encrypted,
+        require_chat_compact_fits,
+        require_every_model_starts,
         require_no_retired_keys,
         require_plan_effort_sent,
         require_research_mode_starts,
@@ -59,6 +64,7 @@ except ModuleNotFoundError:
         agent_resources,
         embedding_overrides,
         feedback_config,
+        group_statement,
         ingest_overrides,
         ingest_resources,
         lenient_bool,
@@ -68,6 +74,9 @@ except ModuleNotFoundError:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_callers_keys_encrypted,
+        require_chat_compact_fits,
+        require_every_model_starts,
         require_no_retired_keys,
         require_plan_effort_sent,
         require_research_mode_starts,
@@ -185,6 +194,18 @@ def refuse_retired_ui_value(values: dict) -> None:
     if "ui" in values:
         die("the release values set the retired chart value ui.enabled; the operator console was "
             "removed (ADR-0018): remove it")
+
+
+def refuse_retired_role_values(values: dict) -> None:
+    """No release value may select the role lists and the group id that the *_TOOL_GROUPS keys
+    replaced: the chart no longer reads them, so an old list would silently mean nothing."""
+    team = values.get("teamTools") or {}
+    if "groupId" in team or any("approvedRoles" in (block or {}) for block in (
+            team.get("splunk"), team.get("gitlab"), values.get("zosRead"))):
+        die("the release values set a retired chart value (teamTools.groupId, teamTools.splunk.approvedRoles, "
+            "teamTools.gitlab.approvedRoles or zosRead.approvedRoles); who may use a live source is "
+            "tunables.agent.SPLUNK_TOOL_GROUPS, tunables.agent.GITLAB_TOOL_GROUPS and "
+            "tunables.agent.ZOS_TOOL_GROUPS (docs/deploy.md#tool-groups)")
 
 
 def refuse_retired_condense_value(values: dict) -> None:
@@ -332,6 +353,12 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     except ValueError as exc:
         die(str(exc))
 
+    # The Secret of the signed group statement, while a live source is on.
+    try:
+        statement = group_statement(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+
     # Scheduled site evaluation, default off: only the keys the operator set, so an unset
     # key renders nothing; a refused value stops here, before any change.
     try:
@@ -366,9 +393,24 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         require_research_mode_starts(os.environ)
     except ValueError as exc:
         die(str(exc))
-    # The planning effort a pod would refuse to start with (listed, and sent), after the tunables.
+    # The planning effort and the plain model address a pod would refuse to start with, after the
+    # tunables.
+    # With a models file, every rule for every model, the first one's too: the call above holds a
+    # fixed set of keys. Judged against the site's own switches, so only for the deploy render:
+    # ingest and generations render their Job with the answer path switched off, and that Job
+    # reads no model of the file.
     try:
         require_plan_effort_sent(os.environ)
+        require_callers_keys_encrypted(os.environ)
+        if deploy_only and os.environ.get(tunables.MODELS_ENV):
+            validate_model_config(os.environ)
+            require_every_model_starts(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+    # The auto-compact threshold a pod would refuse to start with, against the model window.
+    try:
+        reasoning_overrides(os.environ)
+        require_chat_compact_fits(os.environ)
     except ValueError as exc:
         die(str(exc))
 
@@ -482,6 +524,9 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
 
     reasoning_model = env("LLM_MODEL_REASONING")
     reasoning_base = env("LLM_BASE_URL") if reasoning_model else ""
+    # common.sh resolved the models file: the default model's settings are the ordinary keys.
+    models_file = json.loads(os.environ.get(tunables.MODELS_ENV) or '{"keys": [], "models": []}')
+    models = models_file["models"]
 
     try:
         # Site sizing keys AGENT_*: unset keeps the chart default.
@@ -572,6 +617,9 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
                 **embedding_overrides(model_config),
             },
             "reasoning": {"baseUrl": reasoning_base, "model": reasoning_model,
+                          **({"modelId": models[0]["id"]} if models else {}),
+                          **({"otherModels": {"keys": models_file["keys"], "models": models[1:]}}
+                             if len(models) > 1 else {}),
                           **reasoning_overrides(model_config)},
             "rerank": {
                 "enabled": rerank_enabled,
@@ -602,6 +650,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         **({"teamTools": team_tools} if team_tools else {}),
         **({"zosRead": zos_read} if zos_read else {}),
         **({"toolResearch": tool_research} if tool_research else {}),
+        **({"groupStatement": statement} if statement else {}),
         **({"siteEval": site_eval} if site_eval else {}),
         **({"tunables": tunable_values} if tunable_values else {}),
         "route": {
@@ -670,6 +719,7 @@ def main(argv: list[str]) -> int:
     refuse_retired_values(values)
     refuse_retired_ui_value(values)
     refuse_retired_condense_value(values)
+    refuse_retired_role_values(values)
     namespace = values.pop("_meta")["namespace"]
     header = (
         "# Generated release values. Deployment input/evidence, "

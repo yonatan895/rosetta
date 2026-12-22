@@ -4,7 +4,8 @@
 #   kind-kubelet-probes-mcp-ftp  Kind only: kubelet probes come from the node address, which OpenShift's SDN admits without a policy
 #   zos-read-client              the Docs-path caller outside the agent, which the bridge's NetworkPolicy
 #                                must refuse; holds the Pipe's two secrets (the z/OS read's and tool
-#                                research's own) as read-only files, like Open WebUI
+#                                research's own) and the key it signs a user's groups with, as
+#                                read-only files, like Open WebUI
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: zos-mock-fixtures, namespace: @APP_NS@}
@@ -54,10 +55,11 @@ spec:
         readOnlyRootFilesystem: true
         capabilities: {drop: [ALL]}
       resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
-      # acceptance.py ZOS_PIPE_SECRET_FILE and TOOLS_PIPE_SECRET_FILE; readable through the pod's group 0.
+      # acceptance.py ZOS_PIPE_SECRET_FILE, TOOLS_PIPE_SECRET_FILE and STATEMENT_KEY_FILE; readable through the pod's group 0.
       volumeMounts:
         - {name: zos-pipe, mountPath: /etc/rosetta/zos-pipe, readOnly: true}
         - {name: tools-pipe, mountPath: /etc/rosetta/tools-pipe, readOnly: true}
+        - {name: group-statement, mountPath: /etc/rosetta/group-statement, readOnly: true}
   volumes:
     - name: zos-pipe
       secret:
@@ -68,4 +70,9 @@ spec:
       secret:
         secretName: rag-tools-pipe
         items: [{key: pipe-secret, path: pipe-secret}]
+        defaultMode: 288  # 0440
+    - name: group-statement
+      secret:
+        secretName: rag-group-statement
+        items: [{key: statement-key, path: statement-key}]
         defaultMode: 288  # 0440

@@ -228,7 +228,7 @@ def test_request_body_bounds_are_enforced():
     ("answer_hit_limit", 1, 100), ("retrieve_max_chunks_per_doc", 1, 100),
     ("answer_expand_budget", 0, 128), ("answer_expand_per_hit", 1, 16),
     ("answer_window_per_side", 1, 32), ("answer_window_budget", 0, 1024),
-    ("answer_window_hits", 1, 100),
+    ("answer_window_hits", 1, 100), ("answer_document_front_chunks", 0, 128),
 ])
 def test_answer_depth_bounds_are_enforced(field, low, high):
     """The air-gap mapper and chart schema mirror these ranges; neighbour-expansion
@@ -324,6 +324,13 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "embed_model_revision": "",
     "llm_base_url": None,
     "llm_model_reasoning": None,
+    "llm_model_id": "",
+    "llm_models": "",
+    "llm_max_concurrent": 0,
+    "llm_reasoning_effort_quick": "lowest",
+    "llm_reasoning_effort_thorough": "highest",
+    "llm_tools": "",
+    "llm_modes": "",
     "llm_api_key": None,
     "answer_timeout_s": 300.0,
     "prompt_max_context_chars": 32000,
@@ -335,6 +342,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "prompt_order": "retrieval",
     "answer_coding_mode_enabled": True,
     "answer_spl_mode_enabled": False,  # off pending maintainer sign-off
+    "chat_compact_at_tokens": 0,
     "state_of_play_enabled": False,
     "state_of_play_max_tokens": 900,
     "state_of_play_zos_strip_enabled": False,
@@ -368,6 +376,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_reasoning_effort_simple": "medium",
     "llm_reasoning_effort_complex": "medium",
     "answer_select_enabled": True,
+    "answer_select_identifiers_enabled": False,
     "answer_select_candidates": 40,
     "answer_select_timeout_s": 0,
     "answer_select_excerpt_chars": 600,
@@ -378,8 +387,10 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_window_per_side": 8,
     "answer_window_budget": 256,
     "answer_window_hits": 8,
+    "answer_document_front_chunks": 0,
     "answer_currency_line_enabled": False,
     "answer_observation_evidence_enabled": False,
+    "answer_excerpt_numbers_enabled": False,
     "identifier_lookups_enabled": False,
     "identifier_lookups_max": 24,
     "identifier_lookups_concurrency": 4,
@@ -406,6 +417,14 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_enabled": False,
     "tool_research_tools": "",
     "tool_research_entry_secret": None,
+    "zos_tool_groups": "",
+    "splunk_tool_groups": "",
+    "gitlab_tool_groups": "",
+    "group_statement_key": None,
+    "previous_group_statement_key": None,
+    "caller_model_keys_enabled": False,
+    "department_key_groups": "",
+    "department_keys_path": "",
     "tool_research_max_steps": 6,
     "tool_research_max_zos_calls": 2,
     "tool_research_listing_rows": 50,
@@ -442,6 +461,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_thinking_reserve_tokens_simple": 8192,
     "llm_thinking_reserve_tokens_complex": 8192,
     "llm_answer_output_ceiling": 0,
+    "llm_large_prompt_budget_enabled": False,
     "llm_length_retry_enabled": False,
     "llm_token_safety_margin": 128,
     "llm_max_chunk_tokens_narrative": 1200,
@@ -541,6 +561,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "zowe_mcp_timeout_s": 15.0,
     "zowe_mcp_max_bytes": 262144,
     "zowe_mcp_dry_run": False,
+    "zowe_mcp_security_product_decides": "",
     "evidence_max_bytes": 65536,
     "evidence_timeout_s": 10.0,
     "contextual_embed_enabled": False,
@@ -921,6 +942,11 @@ def test_every_setting_is_classed_as_shaping_answers_or_not():
         # other routes, a start-up check, telemetry
         "evidence_max_bytes", "name_sweep_enabled", "name_sweep_max_chunks", "name_sweep_timeout_s",
         "tool_research_splunk_paced_check", "log_level", "metrics_enabled",
+        # whose key a model call carries
+        "caller_model_keys_enabled", "department_key_groups",
+        # the operator's name for the settings, and the other served models, whose answers have
+        # their own digests; the settings themselves are in the digest
+        "llm_model_id", "llm_models",
         # ingest
         "qdrant_ingest_timeout_s", "qdrant_shard_number", "qdrant_replication_factor",
         "qdrant_write_consistency_factor", "batch_size", "dense_quantization",
@@ -934,6 +960,22 @@ def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
     digest = answer_settings_digest(plain)
     assert re.fullmatch(r"[0-9a-f]{12}", digest)
     assert answer_settings_digest(Settings(_env_file=None)) == digest
+    # One request form has one digest, as the chart and a further model of the models file spell it.
+    escaped = '{"b": 1, "a": "' + "\\" + 'u003c"}'
+    empty, no_fields, one, same = (answer_settings_digest(Settings(_env_file=None, llm_extra_body=form))
+                                   for form in ("", "{}", '{"a":"<","b":1}', escaped))
+    assert empty == no_fields == digest and one == same != digest
     moved = {name for name in Settings.model_fields
              if answer_settings_digest(plain.model_copy(update={name: "another value"})) != digest}
     assert moved == ANSWER_SETTINGS
+
+
+@pytest.mark.parametrize("held", ["GROUP_STATEMENT_KEY", "PREVIOUS_GROUP_STATEMENT_KEY"])
+@pytest.mark.parametrize("other", ["ZOWE_MCP_PIPE_SECRET", "TOOL_RESEARCH_ENTRY_SECRET"])
+def test_a_group_statement_key_that_is_another_pipe_secret_stops_the_agent(monkeypatch, held, other):
+    """One value with two uses would let one request pass as the other (docs/agent.md#user-groups)."""
+    monkeypatch.setenv(held, "k" * 40)
+    monkeypatch.setenv(other, "k" * 40 + " ")
+    with pytest.raises(ValidationError, match="must not hold the value of another secret") as refused:
+        Settings()
+    assert "k" * 40 not in str(refused.value).split("input_value")[0]

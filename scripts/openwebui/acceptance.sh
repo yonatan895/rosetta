@@ -142,6 +142,16 @@ run() {
     exit "${rc:-0}"
 }
 
+# The Secret of the signed group statement (docs/agent.md#user-groups): Open WebUI, the agent and
+# kind-zos.yaml's client pod hold its key. One value for every phase: pods read it only at start.
+group_statement_secret() {
+    ( umask 077
+      [ -s "$STATE/group-statement-key" ] ||
+          $PY -I -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$STATE/group-statement-key" )
+    k -n "$APP_NS" create secret generic rag-group-statement --from-file=statement-key="$STATE/group-statement-key" \
+        --dry-run=client -o yaml | k apply -f - >/dev/null
+}
+
 # ------------------------------------------------------------------ team tools
 # After deploy and run: the chart's Splunk gateway (bearer mode, ADR-0015 exception B2) against a
 # fake Splunk pod, then acceptance.py team-tools. Site procedure: docs/deploy.md#splunk-gateway-deploy.
@@ -174,7 +184,7 @@ team_inputs() {  # team_inputs DIR: the Secret values (files, mode 600, never ar
     cat "$STATE/pki/ca.crt" >> "$1/ca-bundle.crt"
 }
 
-team_values() {  # team_values DIR AGENT_IMAGE GROUP_ID: the teamTools values (JSON is YAML) on top of values.yaml
+team_values() {  # team_values DIR AGENT_IMAGE GROUP: the Splunk gateway's values (JSON is YAML) on top of values.yaml
     "$PY" -I - "$1" "$2" "$3" "$POD_CIDR" "$REPO/deploy/gateways/splunk-gateway.example.json" "$STATE/pki/ca.crt" <<'PY'
 import json, sys
 team, image, group, pod_cidr, example, ca = sys.argv[1:7]
@@ -196,14 +206,14 @@ print(json.dumps({
     "models": {"reasoning": {"baseUrl": "https://test-gateway:4000/v1", "model": "mock-reasoning"}},
     "gateway": {"apiKeySecretName": "rag-owui-team-llm", "apiKeySecretKey": "api-key",
                 "caConfigMapName": "rag-owui-team-ca"},
+    # The team group's name and the admin role (values.yaml's openwebui.oidc adminRoles); the sign-in
+    # roles are wider. tool_grants.py turns the names into grants when Open WebUI starts.
+    "tunables": {"agent": {"SPLUNK_TOOL_GROUPS": f"{group},owui-admins"}},
+    "groupStatement": {"secretName": "rag-group-statement"},
     "teamTools": {
-        "groupId": group,
         # NetworkPolicy matches the pod address and port after Service translation.
         "model": {"egress": {"cidrs": [pod_cidr], "port": 4000}},
         "splunk": {"enabled": True, "authMode": "bearer", "secretName": "rag-splunk-gateway",
-                   # values.yaml's openwebui.oidc adminRoles, approved: the tool server is granted to
-                   # the team group, and the sign-in roles are wider (ADR-0015 D7, ADR-0014 D4 guard (b)).
-                   "approvedRoles": ["owui-admins"],
                    "config": json.dumps(config, indent=1), "caBundle": ca_pem,
                    "splunkEgress": {"cidrs": [pod_cidr], "port": 8089}},
     },
@@ -242,6 +252,16 @@ print(f"team render: {len(docs)} objects ({', '.join(kinds)}); the gateway runs 
 PY
 }
 
+team_grant() {  # the running Open WebUI grants the Splunk tool server to the team group
+    # The team group's own line decides, not the exit code.
+    k -n "$APP_NS" exec deploy/rag-openwebui -c openwebui -- \
+        python3 /opt/rosetta/openwebui/tool_grants.py --check > "$STATE/logs/tool-grants.log" 2>&1 || true
+    grep -qxF "splunk: $TEAM_GROUP: one group, granted" "$STATE/logs/tool-grants.log" || {
+        cat "$STATE/logs/tool-grants.log" >&2
+        die "tool_grants.py --check does not say that the Splunk tool server is granted to $TEAM_GROUP"
+    }
+}
+
 team_tools() {
     prepare_state
     team_dir="$STATE/team"
@@ -269,12 +289,10 @@ team_tools() {
         --from-file="$team_dir/api-key" --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n "$APP_NS" create configmap rag-owui-team-ca --from-file="$team_dir/ca-bundle.crt" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
+    group_statement_secret
     k -n owui-splunk rollout status deploy/fake-splunk --timeout=300s
     k -n "$APP_NS" wait --for=condition=Ready pod/team-tools-intruder --timeout=300s >/dev/null
-    start_forwards
-    # Site procedure step 6: the team group's id (v0.13.4 matches tool-server grants by id only).
-    gid=$($PYH group-id "$STATE" "$TEAM_GROUP") || die "cannot read the id of group $TEAM_GROUP"
-    team_values "$team_dir" "$AGENT_IMAGE" "$gid" > "$team_dir/values.json"
+    team_values "$team_dir" "$AGENT_IMAGE" "$TEAM_GROUP" > "$team_dir/values.json"
     TEAM_VALUES="$team_dir/values.json" render_chart "$STATE/render-team"
     check_team_render "$STATE/render-team" "$team_dir" "$AGENT_IMAGE"
     # Site procedure step 7 (enable), as the chart renders it.
@@ -284,13 +302,14 @@ team_tools() {
         k -n "$APP_NS" logs deploy/rag-splunk-gateway --tail=20 >&2 || true
         die "the Splunk gateway is not Ready against the fake Splunk (its splunk_gateway_start line is above)"
     fi
-    wait_health
+    team_grant
+    start_forwards
     phase team-tools
 }
 
 # ------------------------------------------------------------------ z/OS dataset reads
 # After run: the chart's read-only FTP bridge (ADR-0012), mock mode applied lane-side only (the chart
-# never renders it), and the agent's ZOWE_MCP_* as rendered; then acceptance.py zos-read.
+# never renders it), and the agent's read settings (check_zos_render) as rendered; then acceptance.py zos-read.
 ZOS_ALLOWLIST='["LANEZOS.NOTES(OPSNOTE)"]'
 ZOS_LANE_MEMBER='LANEZOS.NOTES(OPSNOTE)'  # the one name on it, as an operator writes it in airgap.env
 ZOS_FIXTURES='{"opsnote": "datasets/LANEZOS.NOTES/OPSNOTE", "hidden": "datasets/LANEZOS.NOTES/HIDDEN"}'
@@ -309,6 +328,9 @@ else:
 agent["pullPolicy"] = "IfNotPresent"  # the lane's agent image, already on the node
 print(json.dumps({
     "images": {"agent": agent},
+    # The admin role and one of values.yaml's two other sign-in roles: a docs-readers member is outside.
+    "tunables": {"agent": {"ZOS_TOOL_GROUPS": "internal-team,owui-admins"}},
+    "groupStatement": {"secretName": "rag-group-statement"},
     "zosRead": {
         "enabled": True, "dryRun": False, "secretName": "rag-mcp-ftp",
         # The docs Pipe's audit-tag key (a Secret of its own; this phase calls the agent directly).
@@ -317,8 +339,6 @@ print(json.dumps({
         "bridgeToken": {"secretName": "rag-zos-bridge"},
         # The Pipe's secret, in its own Secret: kind-zos.yaml's client mounts it and sends it.
         "pipeSecret": {"secretName": "rag-zos-pipe"},
-        # values.yaml's openwebui.oidc allowedRoles and adminRoles, approved (ADR-0012 D3 guard (b)).
-        "approvedRoles": ["internal-team", "docs-readers", "owui-admins"],
         "datasetAllowlist": allowlist, "enabledTools": ["dataset_read"],
         # 192.0.2.0/24 is documentation-only: the egress rule renders, nothing answers there.
         "ftp": {"host": "zos.lane.invalid", "hostIp": "192.0.2.21", "port": 21,
@@ -359,9 +379,12 @@ policy = find("NetworkPolicy", "rag-mcp-ftp")["spec"]
 assert policy["ingress"] == [{"from": [{"podSelector": {"matchLabels": {"app": "rag-agent"}}}],
                               "ports": [{"protocol": "TCP", "port": 8081}]}], "bridge ingress"
 agent = next(c for c in find("Deployment", "rag-agent")["spec"]["template"]["spec"]["containers"] if c["name"] == "agent")
-zowe = [e for e in agent["env"] if e["name"].startswith("ZOWE_MCP_")]
+# The bridge's settings and who may read: without the groups and the statement key every read is refused.
+permission = ["ZOS_TOOL_GROUPS", "GROUP_STATEMENT_KEY", "PREVIOUS_GROUP_STATEMENT_KEY"]
+zowe = [e for e in agent["env"] if e["name"].startswith("ZOWE_MCP_") or e["name"] in permission]
 assert sorted(e["name"] for e in zowe) == sorted(["ZOWE_MCP_ENABLED", "ZOWE_MCP_BASE_URL", "ZOWE_MCP_AUTH_TOKEN",
-                                                   "ZOWE_MCP_DRY_RUN", "ZOWE_MCP_PIPE_SECRET"]), "agent ZOWE_MCP_* entries"
+                                                   "ZOWE_MCP_DRY_RUN", "ZOWE_MCP_PIPE_SECRET", *permission]), \
+    "agent z/OS read entries"
 (pipe,) = [e for e in zowe if e["name"] == "ZOWE_MCP_PIPE_SECRET"]
 ref = (pipe.get("valueFrom") or {}).get("secretKeyRef") or {}
 assert "value" not in pipe and (ref.get("name"), ref.get("key")) == ("rag-zos-pipe", "pipe-secret"), \
@@ -380,7 +403,7 @@ dump("mock-patch.json", json.dumps({"spec": {"template": {"spec": {
                     "volumeMounts": [{"name": "zos-mock", "mountPath": mock_dir, "readOnly": True}]}],
     "volumes": [{"name": "zos-mock", "configMap": {"name": "zos-mock-fixtures", "items": items}}]}}}}))
 print(f"zos render: {len(docs)} objects ({', '.join(kinds)}); the bridge runs the lane's agent image; "
-      f"agent ZOWE_MCP_* {len(zowe)}; no secret value and no mock mode in the render")
+      f"agent z/OS read entries {len(zowe)}; no secret value and no mock mode in the render")
 PY
 }
 
@@ -406,8 +429,9 @@ zos_read() {
         --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n "$APP_NS" create secret generic rag-zos-audit --from-file="$zos_dir/audit-key" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
-    # Before kind-zos.yaml: its client pod mounts these two Secrets (the Pipe's read secret and
-    # tool research's own, each key pipe-secret; this phase sends the read's only).
+    # Before kind-zos.yaml: its client pod mounts these three Secrets (the group statement's key, the
+    # Pipe's read secret and tool research's own, each key pipe-secret; this phase sends the read's only).
+    group_statement_secret
     k -n "$APP_NS" create secret generic rag-zos-pipe --from-file="$zos_dir/pipe-secret" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n "$APP_NS" create secret generic rag-tools-pipe --from-file=pipe-secret="$zos_dir/tools-pipe-secret" \
@@ -611,7 +635,7 @@ operator_restore() {
 
 # Tool research under the slow model. Before the deploy, as a site does: the operator Secrets the
 # z/OS read keys and TOOL_RESEARCH_PIPE_SECRET name (files, never argv; the two Pipe secrets are two
-# values, as validate requires) and, Kind only, the fixtures, the kubelet-probe policy the bridge
+# values, as validate requires), the group statement's Secret and, Kind only, the fixtures, the kubelet-probe policy the bridge
 # needs to turn Ready, and the client pod that calls the agent as the docs Pipe does.
 operator_tools_prepare() {
     prepare_state
@@ -635,6 +659,7 @@ operator_tools_prepare() {
         --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n "$APP_NS" create secret generic rag-tools-pipe --from-file=pipe-secret="$zos_dir/tools-pipe-secret" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
+    group_statement_secret
     set -- $(kind_net)
     sed -e "s#@APP_NS@#$APP_NS#g" -e "s#@NODE_IP@#$2#g" -e "s#@AGENT_IMAGE@#$AGENT_IMAGE#g" \
         -e "s#@CLIENT_UID@#$(uid_for zos-client)#g" "$HERE/kind-zos.yaml" > "$STATE/render/zos.yaml"
@@ -652,7 +677,7 @@ ZOS_READ_SECRET=rag-mcp-ftp
 ZOS_BRIDGE_TOKEN_SECRET=rag-zos-bridge
 ZOS_READ_PIPE_SECRET=rag-zos-pipe
 ZOS_READ_AUDIT_SECRET=rag-zos-audit
-ZOS_READ_APPROVED_ROLES=internal-team,docs-readers,owui-admins
+ZOS_TOOL_GROUPS=internal-team,docs-readers,owui-admins
 ZOS_READ_DATASET_ALLOWLIST='$ZOS_LANE_MEMBER'
 ZOS_FTP_HOST=zos.lane.invalid
 ZOS_FTP_HOST_IP=192.0.2.21

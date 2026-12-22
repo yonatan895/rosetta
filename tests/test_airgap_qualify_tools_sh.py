@@ -43,13 +43,13 @@ def _calls(tree):
 
 
 def test_it_execs_the_module_in_the_agent_pod_once_and_keeps_its_receipt_and_exit_code(tree):
-    result = _run(tree, "--tools", "dataset_read", "--repeats", "5", "--calibration",
+    result = _run(tree, "--tools", "dataset_read", "--repeats", "5", "--calibration", "--model-id", "small-1",
                   FAKE_KC_EXIT="1")
     assert result.returncode == 1, result.stderr
     assert result.stdout == '{"probe":"tools","check":"tools.summary","status":"fail"}\n'
     assert _calls(tree) == [["-n", NS, "exec", "deploy/rag-agent", "-c", "agent", "--", "python3",
                              "-m", "rosetta.eval.tool_qualification", "--tools",
-                             "dataset_read", "--repeats", "5", "--calibration"]]
+                             "dataset_read", "--repeats", "5", "--model-id", "small-1", "--calibration"]]
 
 
 def test_it_passes_every_qualified_tool_through_once_and_its_usage_names_each(tree):

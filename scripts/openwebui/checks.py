@@ -282,6 +282,8 @@ PIPE_STEP_TEXTS = {
     ("read", "done"): "Live read finished",
     ("planning", "started"): "Planning the next step\N{HORIZONTAL ELLIPSIS}",
     ("planning", "done"): "Planned the next step",
+    ("compacting", "started"): "Summarising the earlier part of this chat\N{HORIZONTAL ELLIPSIS}",
+    ("compacting", "done"): "Summarised the earlier part of this chat",
     ("answering", "started"): "Writing the answer\N{HORIZONTAL ELLIPSIS}",
 }
 PIPE_FAILED = "Request failed"
@@ -907,7 +909,7 @@ def check_team_network(probes: dict[str, int]) -> Verdict:
 ZOS_MARKER = "[z/OS observation]"  # live_state.ZOS_OBSERVATION_MARKER (pinned equal by test)
 ZOS_MOCK_DIR = "/etc/rosetta/zos-mock"  # acceptance.sh's lane-only fixture mount
 ZOS_AGENT_ENV = ("ZOWE_MCP_ENABLED", "ZOWE_MCP_BASE_URL", "ZOWE_MCP_AUTH_TOKEN", "ZOWE_MCP_DRY_RUN",
-                 "ZOWE_MCP_PIPE_SECRET")
+                 "ZOWE_MCP_PIPE_SECRET", "ZOS_TOOL_GROUPS", "GROUP_STATEMENT_KEY", "PREVIOUS_GROUP_STATEMENT_KEY")
 ZOS_DENIED_TEXT = "the target is not on the approved list. This answer uses the manuals only."
 
 
@@ -972,15 +974,38 @@ def check_zos_ordinary(turn: dict) -> Verdict:
 ZOS_BYPASS_MODES = {"none": "zos-bypass-no-secret", "wrong": "zos-bypass-wrong-secret"}
 
 
+def _as_reads_off(turn: dict, secret: str) -> bool:
+    """The answer an agent with reads off gives: cited, with no z/OS line, observation, marker or fixture text."""
+    return (_zos_turn_ok(turn, secret) and int(turn.get("content_chars") or 0) > 0
+            and not turn.get("first_line") and turn.get("zos_observation") is None
+            and turn.get("feedback_suppressed") is None and turn.get("marker_in_content") is False
+            and not turn.get("fixture_seen"))
+
+
 def check_zos_bypass(turn: dict, secret: str) -> Verdict:
     """The read question without the Pipe's secret (SECRET "none": no header; "wrong": right shape, wrong
     value): answered exactly as with reads off, with no z/OS line, observation, marker or fixture text."""
-    ok = (secret in ZOS_BYPASS_MODES and _zos_turn_ok(turn, secret) and int(turn.get("content_chars") or 0) > 0
-          and not turn.get("first_line") and turn.get("zos_observation") is None
-          and turn.get("feedback_suppressed") is None and turn.get("marker_in_content") is False
-          and not turn.get("fixture_seen"))
+    ok = secret in ZOS_BYPASS_MODES and _as_reads_off(turn, secret)
     return _v(ZOS_BYPASS_MODES.get(secret, "zos-bypass"), ok, content_chars=turn.get("content_chars"),
               fixture_seen=len(turn.get("fixture_seen") or []), **_zos_turn_detail(turn))
+
+
+def check_zos_outside_groups(turn: dict, groups: list[str], log_text: str, tag: str) -> Verdict:
+    """The read question with everything the read turn sends, from a user in GROUPS, none of them in
+    ZOS_TOOL_GROUPS: answered as with reads off. The agent's one refusal line of this run says
+    not_in_group, so the statement was proven and the groups alone refused it (no read: check_zos_audit)."""
+    reasons = []
+    for line in log_text.splitlines():
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(doc, dict) and doc.get("action") == "tool_permission" and doc.get("audit_tag") == tag:
+            reasons.append((doc.get("source"), doc.get("reason")))
+    ok = _as_reads_off(turn, "file") and turn.get("groups") == groups and reasons == [("zos", "not_in_group")]
+    return _v("zos-outside-groups", ok, stated=turn.get("groups"), refusals=len(reasons),
+              reasons=sorted({str(reason) for _source, reason in reasons}),
+              content_chars=turn.get("content_chars"), **_zos_turn_detail(turn))
 
 
 def check_zos_audit(log_text: str, tag: str, read_target: str, denied_target: str, read_bytes: int) -> Verdict:
@@ -1041,9 +1066,10 @@ def check_zos_bridge_mock(live: dict, rendered: dict, ready: bool) -> Verdict:
 
 
 def check_zos_agent_env(live_env: list[dict], rendered_env: list[dict], unreachable_lines: int) -> Verdict:
-    """The live ZOWE_MCP_* env equals the chart's render, and no zowe_mcp_unreachable line from the new pod."""
+    """The live z/OS read env (ZOWE_MCP_*, the groups and the statement key) equals the chart's render, and
+    no zowe_mcp_unreachable line from the new pod."""
     def zowe(env: list[dict]) -> list[dict]:
-        return [e for e in env if str(e.get("name", "")).startswith("ZOWE_MCP_")]
+        return [e for e in env if str(e.get("name", "")).startswith("ZOWE_MCP_") or e.get("name") in ZOS_AGENT_ENV]
     live, render = zowe(live_env), zowe(rendered_env)
     names = sorted(e["name"] for e in render)
     ok = bool(render) and live == render and names == sorted(ZOS_AGENT_ENV) and unreachable_lines == 0

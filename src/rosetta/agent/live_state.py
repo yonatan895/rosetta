@@ -116,6 +116,11 @@ _OUTCOMES: dict[str, tuple[str, str]] = {
     "not_found": ("not_found", "the target was not found"),
     "denied": ("denied", "the target is not on the approved list"),
     "invalid_request": ("denied", "the target name is not permitted"),
+    # Only from a bridge with no list of names of its own (mcp/refused_names.py).
+    "not_readable": ("not_found", ("the target was not found, or the z/OS user may not read it; "
+                                   "the same name is not tried again for 10 minutes")),
+    "names_held": ("denied", ("too many names were refused, so no new name is tried; "
+                              "try again in 15 minutes")),
     "not_text": ("denied", "the data set is not text, so it was not read"),
     "not_online": ("unavailable", "the data set is not on disk, so it was not read or recalled"),
     "dry_run": ("dry_run", "dry-run mode plans the read without making it"),
@@ -378,6 +383,18 @@ def _plan_targets(plan: list[tuple[str, dict[str, str]]]) -> tuple[str, ...]:
     return tuple(_plan_target(args) for _, args in plan)
 
 
+def _call_bridge(
+    settings: Settings, zowe_mcp: ZoweMCP, name: str, args: dict[str, str], audit_tag: str | None,
+    timeout_s: float | None,
+) -> dict[str, Any]:
+    """The one place that calls the bridge. While the bridge has no list of names of its own it is
+    told who asks, for every tool, and refuses a call that does not say so."""
+    options: dict[str, Any] = {} if timeout_s is None else {"timeout_s": timeout_s}
+    if settings.zos_names_unlisted():
+        options["caller"] = audit_tag
+    return zowe_mcp.call_tool(name, args, **options)
+
+
 def fetch_live(
     settings: Settings,
     zowe_mcp: ZoweMCP | None,
@@ -437,10 +454,7 @@ def fetch_live(
             if name == "jes_spool_read" and "spool" not in query.lower() and not _SPOOL_ID_RE.search(query):
                 notes.append("assumed spool file 2 (job log); explicit spool id wins when present")
             try:
-                result = (
-                    zowe_mcp.call_tool(name, args) if timeout_s is None
-                    else zowe_mcp.call_tool(name, args, timeout_s=timeout_s)
-                )
+                result = _call_bridge(settings, zowe_mcp, name, args, audit_tag, timeout_s)
             except ZoweMCPError as exc:
                 degraded = exc.code
                 log.warning(
@@ -892,10 +906,8 @@ def list_named_library(
     ) as span:
         t0 = time.monotonic()
         try:
-            result = (
-                zowe_mcp.call_tool("member_list", listing_arguments(target)) if timeout_s is None
-                else zowe_mcp.call_tool("member_list", listing_arguments(target), timeout_s=timeout_s)
-            )
+            result = _call_bridge(
+                settings, zowe_mcp, "member_list", listing_arguments(target), audit_tag, timeout_s)
         except ZoweMCPError as exc:
             degraded = exc.code
         except Exception:  # noqa: BLE001 — degrade, never raise (ADR-0003 fallback)

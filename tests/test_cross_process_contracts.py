@@ -18,25 +18,42 @@ import asyncio
 import inspect
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import uuid
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 import yaml
-from scripts.airgap import config_tool, model_config, tunables
+from scripts.airgap import config_tool, model_config, models_file, tunables
+from scripts.airgap.operator_keys import OPERATOR_KEYS_BY_NAME
 
 from rosetta.agent import app as agent_app
-from rosetta.agent import evidence, gitlab_tool, live_state, splunk_tool, zowe_mcp
+from rosetta.agent import (
+    caller_key,
+    evidence,
+    gitlab_tool,
+    live_state,
+    splunk_tool,
+    user_groups,
+    zowe_mcp,
+)
+from rosetta.agent import serve as agent_serve
+from rosetta.agent.served_models import other_model_settings
 from rosetta.config import Settings
 from rosetta.gateways import common as gw_common
 from rosetta.gateways import gitlab as gw_gitlab
 from rosetta.gateways import splunk as gw_splunk
 from rosetta.mcp import __main__ as mcp_main
 from rosetta.mcp import bridge, knowledge
+from tests.helpers_agent_local import write_certificate
 from tests.helpers_helm import (
     CHART,
     FAKE_CA,
@@ -48,7 +65,10 @@ from tests.helpers_helm import (
     run,
     run_new_template,
 )
-from tests.helpers_openwebui import docs_pipe
+from tests.helpers_openwebui import docs_pipe, fresh_docs_pipe, rating_action
+from tests.test_openwebui_docs_pipe import FakeAgent, run_pipe
+from tests.test_openwebui_rating_action import run_action
+from tests.test_served_models import model as served_model
 
 VALUES_YAML = CHART / "values.yaml"
 MAP_VALUES = REPO / "scripts" / "airgap" / "map_values.py"
@@ -99,7 +119,6 @@ def _zos_chart_values(extra: dict[str, Any] | None = None) -> dict[str, Any]:
         "bridgeToken": {"secretName": "zos-bridge-token"},
         "pipeSecret": {"secretName": "zos-pipe-secret"},
         "auditKey": {"secretName": "zos-audit-key", "key": "audit-key"},
-        "approvedRoles": ["team-users", "team-admins"],
         "datasetAllowlist": ["SYS1.PARMLIB(IEASYS00)"],
         "enabledTools": ["dataset_read"],
         "ftp": {
@@ -112,6 +131,8 @@ def _zos_chart_values(extra: dict[str, Any] | None = None) -> dict[str, Any]:
             "encoding": "latin-1",
         },
     }
+    values["tunables"] = {"agent": {"ZOS_TOOL_GROUPS": "team-users,team-admins"}}
+    values["groupStatement"] = {"secretName": "rag-group-statement"}
     if extra:
         merge_values(values, extra)
     return values
@@ -157,7 +178,7 @@ def _base_zos_env(tmp_path: Path) -> dict[str, str]:
         "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge-token",
         "ZOS_READ_PIPE_SECRET": "zos-pipe-secret",
         "ZOS_READ_AUDIT_SECRET": "zos-audit-key",
-        "ZOS_READ_APPROVED_ROLES": "team-users,team-admins",
+        "ZOS_TOOL_GROUPS": "team-users,team-admins",
         "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
         "ZOS_FTP_HOST": "zos.example.invalid",
         "ZOS_FTP_HOST_IP": "192.0.2.44",
@@ -167,11 +188,11 @@ def _base_zos_env(tmp_path: Path) -> dict[str, str]:
     }
 
 
-def _run_mapper(env: dict[str, str], out: Path) -> subprocess.CompletedProcess[str]:
+def _run_mapper(env: dict[str, str], out: Path, *flags: str) -> subprocess.CompletedProcess[str]:
     clean = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "TMPDIR")}
     clean.update(env)
     return subprocess.run(
-        [sys.executable, "-I", str(MAP_VALUES), "--out", str(out)],
+        [sys.executable, "-I", str(MAP_VALUES), "--out", str(out), *flags],
         cwd=REPO,
         env=clean,
         capture_output=True,
@@ -533,7 +554,6 @@ def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeou
                     "enabled": True,
                     "authMode": "bearer",
                     "secretName": "splunk-gw-secret",
-                    "approvedRoles": ["team-users", "team-admins"],
                     "config": splunk_cfg,
                     "caBundle": VALID_PEM_CA,
                     "splunkEgress": {"cidrs": ["192.0.2.20/32"], "port": 8089},
@@ -542,7 +562,6 @@ def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeou
                     "enabled": True,
                     "authMode": "bearer",
                     "secretName": "gitlab-gw-secret",
-                    "approvedRoles": ["team-users", "team-admins"],
                     "config": gitlab_cfg,
                     "caBundle": VALID_PEM_CA,
                     "gitlabEgress": {"cidrs": ["192.0.2.30/32"], "port": 443},
@@ -578,8 +597,11 @@ def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeou
                     "TOOL_RESEARCH_DEADLINE_S": 360,
                     "TOOL_RESEARCH_SPLUNK_TIMEOUT_S": 75,
                     "TOOL_RESEARCH_GITLAB_TIMEOUT_S": 45,
+                    "SPLUNK_TOOL_GROUPS": "team-users,team-admins",
+                    "GITLAB_TOOL_GROUPS": "team-users,team-admins",
                 }
             },
+            "groupStatement": {"secretName": "rag-group-statement"},
         },
     )
     docs = run_new_template(values)
@@ -693,6 +715,309 @@ def test_rendered_openwebui_and_agent_wiring_agree_on_url_images_and_secrets() -
         owui_env["RAG_TOOL_RESEARCH_ENTRY_SECRET"]["valueFrom"]
         == agent_env["TOOL_RESEARCH_ENTRY_SECRET"]["valueFrom"]
     )
+
+
+def _models_yaml(*indexes: int) -> str:
+    """A models file of these models of tests/test_served_models.py, every field of the file set."""
+    document: dict[str, Any] = {}
+    for index in indexes:
+        entry: dict[str, Any] = {"label": f"Model: {index}"}
+        for key, text in served_model(index).items():
+            field = OPERATOR_KEYS_BY_NAME[key]
+            *groups, leaf = field.model_field.split(".")
+            place = entry
+            for group in groups:
+                place = place.setdefault(group, {})
+            kind = field.key_type
+            place[leaf] = (json.loads(text) if kind in ("int", "bool", "float") or field.model_form == "mapping" else
+                           [name for name in text.split(",") if name != "none"] if field.model_items else text)
+        document[f"m{index}"] = entry
+    return yaml.safe_dump({"models": document}, sort_keys=False)
+
+
+def _resolved_models(tmp_path: Path) -> dict[str, str]:
+    """What common.sh exports for the models.yaml in this directory."""
+    assigned = models_file.assignments(str(tmp_path / "airgap.env"), "models.yaml", {}, [])
+    return dict(word.split("=", 1) for word in shlex.split(assigned) if "=" in word)
+
+
+def _deployed_models(tmp_path: Path, *indexes: int) -> tuple[dict[str, Settings], dict[str, Any], dict[str, Any]]:
+    """The models file through common.sh's resolver, the mapper and helm: each served model's
+    Settings as the agent builds them, and the two pods' environments."""
+    (tmp_path / "models.yaml").write_text(_models_yaml(*indexes), encoding="utf-8")
+    env = _resolved_models(tmp_path)
+    base = {key: value for key, value in _base_zos_env(tmp_path).items() if not key.startswith("ZOS_")}
+    out = tmp_path / "values.yaml"
+    mapped = _run_mapper({**base, "LLM_BASE_URL": "http://gateway:4000/v1", "TOOL_RESEARCH_ENABLED": "true",
+                          "TOOL_RESEARCH_TOOLS": "manuals_search", "TOOL_RESEARCH_PIPE_SECRET": "mode-secret",
+                          "TOOL_RESEARCH_AUDIT_SECRET": "mode-audit", "RESEARCH_MODE_ENABLED": "true", **env}, out)
+    assert mapped.returncode == 0, mapped.stderr
+    shown = _helm_render(yaml.safe_load(out.read_text(encoding="utf-8")))
+    assert shown.returncode == 0, shown.stderr
+    docs = {(doc["kind"], doc["metadata"]["name"]): doc for doc in yaml.safe_load_all(shown.stdout) if doc}
+    agent_env = env_map(docs["Deployment", "rag-agent"])
+    first = Settings(_env_file=None, **{
+        name.lower(): item["value"] for name, item in agent_env.items()
+        if "value" in item and name.lower() in Settings.model_fields})
+    models = {first.llm_model_id: first.model_copy(update={"llm_models": ""}),
+              **{name: found for name, (_, found) in other_model_settings(first).items()}}
+    return models, agent_env, env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+
+
+def test_each_model_of_the_models_file_is_deployed_as_when_it_is_the_only_one(tmp_path, monkeypatch) -> None:
+    """One to the most models, another order, one taken from the middle: the agent gives each the
+    Settings it has alone, and Open WebUI lists one more entry for each after the first."""
+    alone = {}
+    for index in range(5):
+        models, agent_env, owui_env = _deployed_models(tmp_path, index)
+        assert "LLM_MODELS" not in agent_env and "RAG_MODELS" not in owui_env
+        alone.update(models)
+    monkeypatch.delenv("RAG_MODELS", raising=False)
+    entries = docs_pipe.Pipe().pipes()
+    for served in ((1, 0), (0, 1, 2), (4, 3, 2, 1, 0), (4, 3, 1, 0)):
+        models, _, owui_env = _deployed_models(tmp_path, *served)
+        assert list(models) == [f"m{index}" for index in served]
+        assert models == {name: alone[name] for name in models}
+        monkeypatch.setenv("RAG_MODELS", owui_env["RAG_MODELS"]["value"])
+        # A model that names research, or a tool the site allows, has an entry for that too.
+        assert docs_pipe.Pipe().pipes() == [*entries, *(
+            {"id": f"model-m{index}{mode}", "name": f"Rosetta \N{EN DASH} Model: {index}{name}"}
+            for index in served[1:] for mode, name in (
+                ("", ""), *([("_research", " \N{EN DASH} research"),
+                             ("_tool_research", " \N{EN DASH} tool research")] if index < 3 else [])))]
+        assert ("RAG_RESEARCH_MODE" in owui_env) is (served[0] < 3)
+        assert owui_env["RAG_TOOL_RESEARCH"]["value"] == ("true" if served[0] < 3 else "false")
+        # One model that reads images turns Open WebUI's part on; the Pipe judges each entry.
+        assert owui_env["RAG_CHAT_IMAGES"]["value"] == ("true" if served[0] % 2 else "false")
+        assert {name: found["images"] for name, found in docs_pipe.other_models().items()} == {
+            f"m{index}": bool(index % 2) for index in served[1:]}
+        # The Pipe and the agent hold a chat to the same threshold and size, for each model.
+        monkeypatch.setenv("RAG_CHAT_COMPACT_AT_TOKENS", owui_env["RAG_CHAT_COMPACT_AT_TOKENS"]["value"])
+        for place, index in enumerate(served):
+            limits = docs_pipe.chat_limits(f"docs.model-m{index}" if place else "docs.standard", 131_072)
+            assert limits == (8 * (32_000 + max(served)), 131_072, 32_000 + index)
+
+
+@pytest.mark.parametrize("model, own, says", [
+    ("b", "reasoning: {efforts: [low, medium]}, planning: {tool_effort: high}", "TOOL_RESEARCH_PLAN_EFFORT"),
+    ("b", "reasoning: {efforts: [low, medium], thorough: high}",
+     "LLM_REASONING_EFFORT_THOROUGH must be one of LLM_REASONING_EFFORTS"),
+    # The site allows dataset_read (z/OS reads are on) and lists no tool for tool research.
+    ("b", "modes: [coding, research]", "modes (LLM_MODES) names research, which this site has off (RESEARCH_MODE_ENABLED)"),
+    # A model that is not served is held to the same rules.
+    ("b", "enabled: false, reasoning: {thorough: high}",
+     "LLM_REASONING_EFFORT_THOROUGH must be one of LLM_REASONING_EFFORTS"),
+    ("b", "tools: [dataset_read, splunk_search]",
+     "tools (LLM_TOOLS) names splunk_search, which this site does not allow"),
+    # The first model's settings are the ordinary keys, and a deploy may run without validate.
+    ("a", "reasoning: {quick: high}", "LLM_REASONING_EFFORT_QUICK must be one of LLM_REASONING_EFFORTS"),
+    ("a", "modes: [research]", "modes (LLM_MODES) names research, which this site has off (RESEARCH_MODE_ENABLED)"),
+    ("a", "tools: [splunk_search]", "tools (LLM_TOOLS) names splunk_search, which this site does not allow"),
+])
+def test_a_rule_between_keys_holds_for_every_model_and_names_the_one_that_breaks_it(tmp_path, model, own, says) -> None:
+    (tmp_path / "models.yaml").write_text("models:\n" + "".join(
+        f"  {name}: {{model: x, window: 1048576{', ' + own if name == model else ''}}}\n" for name in "ab"),
+        encoding="utf-8")
+    env = _resolved_models(tmp_path)
+    out = tmp_path / "values.yaml"
+    done = _run_mapper({**_base_zos_env(tmp_path), "LLM_BASE_URL": "http://gateway:4000/v1", **env}, out,
+                       "--without-ingest-job")
+    assert done.returncode == 1 and done.stderr.startswith("FAIL: " + ("models.b: " if model == "b" else "") + says)
+    assert not out.exists()
+
+
+# --- A user's groups, from Open WebUI's table to the agent (docs/agent.md#user-groups) ---
+
+STATEMENT_KEY = "statement_key_0123456789abcdef0123456789"
+NOW = 1_800_000_000.0
+
+
+class _GroupTable:
+    """Open WebUI v0.13.4's `models.groups.Groups` as the Pipe reads it: who is in what."""
+
+    def __init__(self, members: dict[str, list[str]], *, other: tuple[str, ...] = (),
+                 fails: Exception | None = None) -> None:
+        self.members, self.other, self.fails = members, other, fails
+
+    async def get_groups_by_member_id(self, user_id: str) -> list[Any]:
+        if self.fails is not None:
+            raise self.fails
+        return [SimpleNamespace(name=name) for name in self.members.get(user_id, [])]
+
+    async def get_all_groups(self) -> list[Any]:
+        names = [name for groups in self.members.values() for name in groups]
+        return [SimpleNamespace(name=name) for name in (*dict.fromkeys(names), *self.other)]
+
+
+def _stated(monkeypatch: pytest.MonkeyPatch, table: _GroupTable, *, at: float = NOW,
+            key: str = STATEMENT_KEY, user: object = None) -> httpx.Request:
+    """The request the docs Pipe sends for the signed-in user u1, made at `at` on its own clock."""
+    module = ModuleType("open_webui.models.groups")
+    module.Groups = table  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "open_webui", ModuleType("open_webui"))
+    monkeypatch.setitem(sys.modules, "open_webui.models", ModuleType("open_webui.models"))
+    monkeypatch.setitem(sys.modules, "open_webui.models.groups", module)
+    monkeypatch.setenv(docs_pipe.GROUP_KEY_ENV, key)
+    monkeypatch.setenv(docs_pipe.ZOS_AUDIT_ENV, "true")
+    monkeypatch.setenv(docs_pipe.ZOS_AUDIT_KEY_ENV, "a" * 32)
+    monkeypatch.setattr(docs_pipe.time, "time", lambda: at)
+    fake = FakeAgent()
+    run_pipe(fake, user=user or {"id": "u1", "groups": ["claimed"]},
+             metadata={"groups": ["claimed"]}, body_extra={"groups": ["claimed"]})
+    return fake.requests[0]
+
+
+def _checked(statements: user_groups.GroupStatements, request: httpx.Request, *,
+             path: str | None = None, body: bytes | None = None, waited_s: float = 0.0,
+             copies: int = 1, audit_tag: str | None = None) -> user_groups.UserGroups:
+    if audit_tag is not None:
+        assert request.headers["x-zos-audit-tag"] != audit_tag
+        request.headers["x-zos-audit-tag"] = audit_tag
+    return statements.of(request.headers.raw * copies, path or request.url.path,
+                         request.content if body is None else body, waited_s=waited_s)
+
+
+def _statements(at: float = NOW, **keys: str) -> user_groups.GroupStatements:
+    return user_groups.GroupStatements(**{"key": STATEMENT_KEY, **keys}, clock=lambda: at)
+
+
+def test_the_signed_in_users_groups_reach_the_agent_exactly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Names keep their script, commas and blanks; the same question asked twice is stated twice.
+    What the user can write (body, metadata) states nothing."""
+    names = ["צוות אחסון", "Storage, East = 2", " two  blanks ", "Équipe Réseau"]
+    table = _GroupTable({"u1": names, "u2": ["Someone else's"]})
+    statements = _statements()
+    for _ in range(2):
+        request = _stated(monkeypatch, table)
+        assert _checked(statements, request) == user_groups.UserGroups(frozenset(names))
+    assert "u1" not in str(request.headers)
+
+
+@pytest.mark.parametrize("table,cause", [
+    (_GroupTable({}, fails=RuntimeError("database is locked")), "lookup_failed"),
+    (_GroupTable({"u1": ["Storage"]}, other=("Storage",)), "ambiguous_name"),
+    (_GroupTable({"u1": [f"צוות {n:04}" for n in range(500)]}), "too_long"),
+], ids=["database-error", "two-groups-of-one-name", "list-over-the-header"])
+def test_groups_the_pipe_cannot_state_whole_are_none_with_a_cause(
+    monkeypatch: pytest.MonkeyPatch, table: _GroupTable, cause: str
+) -> None:
+    found = _checked(_statements(), _stated(monkeypatch, table))
+    assert found == user_groups.UserGroups(cause=cause)
+    assert not found  # "if user_groups" is no way in
+
+
+@pytest.mark.parametrize("agent,seen,cause", [
+    ({}, {"path": "/v1/chat/completions"}, "signature"),
+    ({}, {"body": b"{}"}, "signature"),
+    ({}, {"audit_tag": "f" * 64}, "signature"),
+    ({"key": STATEMENT_KEY[::-1]}, {}, "signature"),
+    ({}, {"copies": 2}, "malformed"),
+    # The Pipe's clock behind and ahead of the agent's: 60 s either way.
+    ({"at": NOW + 61}, {}, "clock"),
+    ({"at": NOW - 61}, {}, "clock"),
+    ({"at": NOW - 60}, {}, None),
+    # Waiting for a slot does not age a statement; an endless wait does.
+    ({"at": NOW + 130}, {"waited_s": 100.0}, None),
+    ({"at": NOW + 700}, {"waited_s": 700.0}, "late"),
+    # A rotation: the agent already holds the new key and still takes the old.
+    ({"key": STATEMENT_KEY[::-1], "previous": STATEMENT_KEY}, {}, None),
+], ids=["other-route", "other-body", "other-audit-tag", "other-key", "two-headers", "pipe-behind", "pipe-ahead", "pipe-ahead-within",
+        "queued", "queued-too-long", "previous-key"])
+def test_a_group_statement_serves_its_own_request_only(
+    monkeypatch: pytest.MonkeyPatch, agent: dict[str, Any], seen: dict[str, Any], cause: str | None
+) -> None:
+    found = _checked(_statements(**agent), _stated(monkeypatch, _GroupTable({"u1": ["Storage"]})), **seen)
+    assert found == user_groups.UserGroups(frozenset() if cause else frozenset({"Storage"}), cause)
+
+
+def test_a_used_group_statement_is_refused_until_it_has_expired(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also when the store is full: a new statement is then refused, and no used one is forgotten."""
+    monkeypatch.setattr(user_groups, "USED_MAX", 1)
+    clock = [NOW]
+    statements = user_groups.GroupStatements(STATEMENT_KEY, clock=lambda: clock[0])
+    table = _GroupTable({"u1": ["Storage"]})
+    first, second = _stated(monkeypatch, table), _stated(monkeypatch, table)
+    assert _checked(statements, first).names
+    assert _checked(statements, second).cause == "store_full"
+    clock[0] = NOW + 600  # a copy that arrived in time and waited for a slot
+    assert _checked(statements, first, waited_s=590.0).cause == "used"
+    clock[0] = NOW + 661
+    assert _checked(statements, _stated(monkeypatch, table, at=clock[0])).names
+
+
+# --- The caller's model key, from Open WebUI's pod to the agent (docs/agent.md#caller-model-keys) ---
+
+
+@pytest.fixture
+def served(tmp_path: Path) -> Any:
+    """`serve(name)`: the agent's two listeners around an app that records what reached it, with a
+    certificate for `name`; returns the server and the record."""
+    running: list[tuple[Any, threading.Thread]] = []
+
+    def serve(name: str) -> tuple[Any, list[tuple[str, bool, str | None]]]:
+        write_certificate(tmp_path, name)
+        reached: list[tuple[str, bool, str | None]] = []
+
+        async def app(scope: Any, receive: Any, send: Any) -> None:
+            if scope["type"] != "http":
+                return
+            headers = {k.decode(): v.decode() for k, v in scope["headers"]}
+            reached.append((scope["path"], scope.get(caller_key.TLS_SCOPE_KEY) is True, headers.get("x-model-key")))
+            while (await receive()).get("more_body"):
+                pass
+            chat = scope["path"] == docs_pipe.CHAT_PATH
+            reply = FakeAgent().handler(httpx.Request("POST", "http://agent")).content if chat else b"{}"
+            await send({"type": "http.response.start", "status": 200 if chat else 201,
+                        "headers": [(b"content-type", b"text/event-stream")]})
+            await send({"type": "http.response.body", "body": reply})
+
+        server = agent_serve.build_server(app, tmp_path, host="127.0.0.1", http_port=0, tls_port=0)
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        running.append((server, thread))
+        deadline = time.monotonic() + 10
+        while len(server.servers if server.started else ()) < 2:
+            assert time.monotonic() < deadline, "the agent's listeners did not start"
+            time.sleep(0.01)
+        return server, reached
+
+    yield serve
+    for server, thread in running:
+        server.should_exit = True
+        thread.join(10)
+        assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("name,works", [("localhost", True), ("rag-agent.docs.svc", False)],
+                         ids=["its-own-name", "another-name"])
+def test_a_model_key_and_a_rating_reach_the_agent_over_tls_verified_by_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, served: Any, name: str, works: bool
+) -> None:
+    """The real Pipe, Action, sockets and server. A certificate for another name gets no request."""
+    server, reached = served(name)
+    port = server.servers[1].sockets[0].getsockname()[1]
+    monkeypatch.setenv("RAG_AGENT_TLS_URL", f"https://localhost:{port}")
+    monkeypatch.setenv("ENABLE_VALVE_ENCRYPTION", "true")
+    pipe_file = fresh_docs_pipe()
+    for module in (pipe_file, rating_action):
+        monkeypatch.setattr(module, "SERVICE_CA", str(tmp_path / "tls.crt"))
+    key = "sk-canary-user-key-Q7xx81"
+    user = {"id": "u1", "valves": pipe_file.Pipe.UserValves(MODEL_KEY=key),
+            "settings": {"functions": {"valves": {"mainframe_rag_docs": "g" * 160}}}}
+    content, _ = run_pipe(None, pipe=pipe_file.Pipe(), user=user,
+                          body_extra={"model": "mainframe_rag_docs.standard"})
+    _, emitted, _ = run_action(None, "up")
+    assert reached == ([(docs_pipe.CHAT_PATH, True, key), ("/v1/feedback", True, None)] if works else [])
+    assert (content == pipe_file.UNREACHABLE) is not works and key not in content
+    assert emitted[-1]["data"]["type"] == ("success" if works else "error")
+
+
+def test_the_plain_listener_marks_no_request_as_tls(served: Any) -> None:
+    """Whatever the client claims: a forwarded scheme is not the TLS listener."""
+    server, reached = served("localhost")
+    port = server.servers[0].sockets[0].getsockname()[1]
+    httpx.post(f"http://127.0.0.1:{port}/v1/chat", headers={"x-forwarded-proto": "https"}, trust_env=False)
+    assert reached == [("/v1/chat", False, None)]
 
 
 # ---------------------------------------------------------------------------

@@ -60,6 +60,11 @@ class AdmissionController:
     def queued(self) -> int:
         return len(self._waiters)
 
+    @property
+    def free(self) -> bool:
+        """Whether `acquire` would give a slot without waiting."""
+        return self.max_active == 0 or (self._active < self.max_active and not self._waiters)
+
     async def acquire(self, wait_s: float | None = None) -> AdmissionTicket:
         """Take a slot or raise `AdmissionRejected`. `wait_s` caps the queue
         wait below `queue_wait_s` (the request deadline's remaining budget)."""

@@ -543,6 +543,112 @@ def test_file_content_is_framed_redacted_and_escaped(tmp_path: Path):
     assert result["content"][0]["text"].count("</tool-output>") == 1  # type: ignore[index]
 
 
+_LOGON_SCRIPT = "ftp -n h <<EOF\nuser BOB QXJZ1\nput a b\nEOF\ncurl -u BOB:QXJZ2 h"
+_STAMP = "2026-11-01T10:00:00.123456Z 01O "
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "route", "reply", "field", "expected"),
+    [
+        ("read_file", {"file_path": "src/main.py"}, "projects/7/repository/files/src%2Fmain.py/raw", _LOGON_SCRIPT, "text",
+         "ftp -n h <<EOF\nuser BOB [REDACTED]\nput a b\nEOF\ncurl -u BOB:[REDACTED] h"),
+        # A match is a window of its file: the lines that show a logon may stand above it or below.
+        ("search_code", {"query": "x"}, "projects/7/search", [{"startline": 41, "data":
+          "BOB QXJZ1\nput a b\nquit\n//S EXEC FTPPROC\n//INPUT DD *\nBOB\nQXJZ1\n"}], "data",
+         "[REDACTED]\nput a b\nquit\n//S EXEC FTPPROC\n//INPUT DD *\nBOB\n[REDACTED]\n"),
+        ("get_merge_request_diffs", {"iid": 3}, "projects/7/merge_requests/3/diffs",
+         [{"diff": "@@ -3 +3 @@\n-a line of plain words\n+a new line of plain words\n@@ -9,3 +9,3 @@ f\n BOB\n-QXJZ1\n+QXJZ2\n put a b\n"}],
+         "diff",
+         ("@@ -3 +3 @@\n-a line of plain words\n+a new line of plain words\n"
+          "@@ -9,3 +9,3 @@ f\n [REDACTED]\n-[REDACTED]\n+[REDACTED]\n put a b\n")),
+        ("get_issue", {"iid": 5}, "projects/7/issues/5",
+         {"iid": 5, "title": "sshpass -p QXJZ1 ssh h fails", "description": _LOGON_SCRIPT}, "description",
+         "ftp -n h <<EOF\nuser BOB [REDACTED]\nput a b\nEOF\ncurl -u BOB:[REDACTED] h"),
+        ("list_issue_notes", {"iid": 5}, "projects/7/issues/5/notes", [{"id": 1, "body": "it runs sshpass -p QXJZ1 ssh h"}], "body",
+         "it runs sshpass -p [REDACTED] ssh h"),
+        ("read_job_log", {"job_id": 41}, "projects/7/jobs/41/trace",
+         "".join(_STAMP + line + "\n" for line in _LOGON_SCRIPT.split("\n")), "text",
+         "".join(_STAMP + line + "\n" for line in
+                 ("ftp -n h <<EOF", "user BOB [REDACTED]", "put a b", "EOF", "curl -u BOB:[REDACTED] h"))),
+    ],
+)
+def test_logon_secrets_without_a_keyword_are_redacted_on_every_text_route(
+    tmp_path: Path, tool: str, args: dict[str, object], route: str, reply: object, field: str, expected: str
+):
+    fake = FakeGitLab()
+    fake.routes[f"/api/v4/{route}"] = (
+        httpx2.Response(200, content=reply.encode()) if isinstance(reply, str) else httpx2.Response(200, json=reply))
+    body = _body(_run(_bearer_gateway(tmp_path, fake), tool, project="team/app", **args), tool)
+    row = body["rows"][0] if "rows" in body else body  # type: ignore[index]
+    assert row[field] == expected  # the neighbours and the number of lines stay too
+    assert "QXJZ" not in json.dumps(body)
+    assert row.get("startline") in (None, 41)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("//S EXEC PGM=IKJEFT01\n//SYSTSIN DD *\n alu bob password(qxjz1) noexpired\n/*",
+         "//S EXEC PGM=IKJEFT01\n//SYSTSIN DD *\n alu bob password([REDACTED]) noexpired\n/*"),
+        ("altuser bob -\n  name('b') -\n  phrase -\n  ('QX '' PW(JZ1') resume", "altuser bob -\n  name('b') -\n  phrase -\n  ([REDACTED]) resume"),
+        ("PASSWORD USER(BOB) PASSWORD(QXJZ1 QXJZ2)", "PASSWORD USER(BOB) PASSWORD([REDACTED])"),
+        ("run(\"rdefine ptktdata a ssignon(keymasked(QXJZ1))\")", "run(\"rdefine ptktdata a ssignon(keymasked([REDACTED]))\")"),
+        ("\"alu bob\",\n \"password(QXJZ1)\"", "\"alu bob\",\n \"password([REDACTED])\""),
+        ("// PARM='USER(BOB) PW(QXJZ1) PHRASE(''QXJZ2'')'\necho 'ALU BOB PHRASE('QX JZ1')'",
+         "// PARM='USER(BOB) PW([REDACTED]) PHRASE([REDACTED])'\necho 'ALU BOB PHRASE([REDACTED])'"),
+        ("PROC 1 ID NEWPW(QXJZ1)\nDEF CL(NAME(A.B) MASTERPW(QXJZ1))",
+         "PROC 1 ID NEWPW([REDACTED])\nDEF CL(NAME(A.B) MASTERPW([REDACTED]))"),
+        ("//S EXEC PGM=X,PARM='ALU BOB\n//              password(QXJZ1) RESUME'", "//S EXEC PGM=X,PARM='ALU BOB\n//              password([REDACTED]) RESUME'"),
+        ("SUBMIT 'A.B' PASSWORD(QXJZ1)\ntss add(bob) password(QXJZ1,30,exp)", "SUBMIT 'A.B' PASSWORD([REDACTED])\ntss add(bob) password([REDACTED])"),
+        ("CHANGE BOB PASSWORD(QXJZ1) PWPHRASE('QX JZ1')\nINSERT USING(BOB) ANN PASSWORD(QXJZ1)",
+         "CHANGE BOB PASSWORD([REDACTED]) PWPHRASE([REDACTED])\nINSERT USING(BOB) ANN PASSWORD([REDACTED])"),
+        ("\"ALU\" id \"password(QXJZ1)\"", "\"ALU\" id \"password([REDACTED])\""),
+        # The command stands above the lines in view, or a call's own bracket is still open.
+        ("  OWNER(SYS1) PASSWORD(QXJZ1) -", "  OWNER(SYS1) PASSWORD([REDACTED]) -"),
+        ("password(tso(\"ALU BOB PASSWORD(QXJZ1)\"))", "password(tso(\"ALU BOB PASSWORD([REDACTED])\"))"),
+    ],
+)
+def test_literal_password_operands_are_redacted_in_mainframe_statements(text: str, expected: str) -> None:
+    assert gitlab.screened_text(text) == expected
+
+
+def test_every_value_of_an_operand_is_redacted_over_its_cards() -> None:
+    for text, expected in props.VALUES_OVER_CARDS:
+        shown = [line.rstrip("0123456789 ") for line in gitlab.screened_text(text).split("\n")]
+        assert shown == [line.rstrip("0123456789 ") for line in expected.split("\n")]
+        lines = text.split("\n")
+        for start in range(len(lines)):  # a search match may start inside a value
+            assert "QXJZ" not in gitlab.screened_text("\n".join(lines[start:]), leading=True, cut=True), (start, text)
+
+
+def test_no_logon_rule_shows_what_the_key_rules_alone_hide() -> None:
+    forms = props.rule_order_forms()
+    assert props.only_shown_by(gitlab.screened_text, common.clean_text, forms) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "    except OSError:\n        pass\n\ndef f(user):\n    open(user)",
+        "die() {\n  exit 1\n}\nmkdir -p dist\ncd dist",
+        "ftp -n \"$HOST\" <<EOF\nuser $FTP_USER $FTP_PASSWORD\nput a b\nEOF\nsshpass -p \"$PW\" ssh h",
+        "curl -u \"$USER:${TOKEN}\" https://h.example.test/a@b\nldapsearch -w {{ value }} -b o=x",
+        "The user can open a file and get the account\nCONNECT TO db USER :uid USING :pw",
+        "machine learning on the login page\nuser: app\nput: true",
+        # Calls, declarations and variables that share the password operand's shape.
+        "def password(self, value: str) -> str:\n    return hashed.password('abc')\nsetup(user, password(value))\nalu bob\n  password(value)",
+        "#define PASSWORD(x) x\nString PASS(INDEX);\n  PASSWORD(value) {\n    MOVE PASS(IDX) TO WS-PASS.\n  PASSWORD(1:8)",
+        "ALU &USER PASSWORD(&PW) -\n  PHRASE('&PHRASE.') PASSWORD()\nPROC 1 ID PASSWORD()",
+        "insert row password(value)\nchange the password(s)\ntss = password(x)\nINSERT INTO T VALUES(PASSWORD(X))\nsubmitForm(password(value))",
+        "\"ALU \"user\" PASSWORD(\"pw\")\"\ntsocmd \"ALU $U PASSWORD($PW)\"\nSETROPTS -\n  PASSWORD(HISTORY(8))",
+    ],
+)
+def test_ordinary_repository_text_keeps_its_bytes(text: str) -> None:
+    # As a whole file, and as a search match, where lines above and below are unknown.
+    assert gitlab.screened_text(text) == common.clean_text(text)
+    assert gitlab.screened_text(text, leading=True, cut=True) == common.clean_text(text)
+
+
 def test_read_file_without_ref_names_the_default_branch(tmp_path: Path):
     fake = FakeGitLab()
     _run(_bearer_gateway(tmp_path, fake), "read_file", project="team/app", file_path="src/main.py")
@@ -628,6 +734,29 @@ def test_job_log_cut_never_leaves_a_secret_fragment(tmp_path: Path):
     assert "hunter2" not in text and "CANARY-SECRET" not in text
     assert "INWINDOW" not in text and "api_key=[REDACTED]\n" in text
     assert text.startswith(OMITTED.format("3 KiB") + "log line 000200 ")
+
+
+def test_no_job_log_window_shows_a_logon_secret_or_a_line_outside_it():
+    """The kept window starts at every byte in turn. What it returns is the end of the screened
+    whole log, so lines read only as context never appear, and the omitted size stays exact."""
+    log = (b"".join(_lines(20, 30)) + b"//T EXEC PGM=FTP,PARM='(EXIT'\n//INPUT DD *\nh.example.test\nBOB\nQXJZQXJZ\n"
+           b"PUT A B\nQUIT\n/*\n SIGNON USERID=(BOB, -\n  QXJZQXJZ)\nCONNECT TO DB1 -- the nightly copy of the tables\n"
+           b"  USER BOB\n  USING QXJZQXJZ;\n" + b"".join(_lines(4, 30, 100)))
+    whole = _whole_cleaned(log)
+    assert "QXJZ" not in whole and whole.count("\n") == log.count(b"\n")
+    limits = common.Limits()
+    for tail_bytes in range(1, len(log)):
+        for lookbehind in (4096, 40):
+            read = common.UpstreamTail(tail=log[-(tail_bytes + 1 + lookbehind):], total=len(log), complete=True)
+            _, _, kept = gitlab.job_log_text(read, tail_bytes, limits).rpartition(" omitted]\n")
+            assert "QXJZ" not in kept, (tail_bytes, lookbehind)
+            assert log.count(b"\n") - kept.count("\n") >= log[:-(tail_bytes + 1)].count(b"\n"), tail_bytes
+            if lookbehind == 4096:
+                assert whole.endswith(kept), tail_bytes
+    # A read that stopped before the lines that would show the logon.
+    stopped = b"//S EXEC FTPPROC\n//INPUT DD *\nBOB\nQXJZQXJZ\nPUT"
+    read = common.UpstreamTail(tail=stopped, total=len(stopped), complete=False)
+    assert "\nBOB\n[REDACTED]\n" in gitlab.job_log_text(read, 1024, limits)
 
 
 def test_job_log_cut_inside_a_private_key_redacts_the_rest_of_the_key(tmp_path: Path):
@@ -1146,7 +1275,7 @@ _PROP_CEILING = 6000
 
 
 def _whole_cleaned(log: bytes) -> str:
-    return common.clean_text(gitlab._ANSI_RE.sub("", log.decode("utf-8", errors="replace")))
+    return gitlab.screened_text(gitlab._ANSI_RE.sub("", log.decode("utf-8", errors="replace")))
 
 
 @st.composite
@@ -1209,7 +1338,7 @@ def test_job_log_window_or_stop_never_leaks_a_private_key(tmp_path: Path):
 def test_job_log_window_or_stop_never_leaks_a_key_value_secret(tmp_path: Path):
     """Key/value, auth-header and URL-credential secrets with the value on the key's line or a
     later one (clean_text's separator spans a line end)."""
-    families = [name for name in props.FAMILIES if not name.startswith(("zos_", "tso_", "space_"))]
+    families = [name for name in props.FAMILIES if not name.startswith("space_")]
     _check_job_log_property(tmp_path, lambda eol: props.kv_secrets(families, eol, props.SHORT_LEADS))
 
 
@@ -1250,15 +1379,17 @@ def test_whole_text_screen_covers_these_secret_shapes() -> None:
         "kv_next_line": "LWR",
         "kv_chain": "R",
         "kv_chain_spaced": "",
-        "zos_operand": "",
-        "zos_operand_next_line": "",
-        "zos_phrase": "",
-        "zos_phrase_next_line": "",
-        "tso_logon": "",
-        "tso_logon_next_line": "",
+        "zos_operand": "LWR",
+        "zos_operand_next_line": "LWR",
+        "zos_phrase": "LWR",
+        "zos_phrase_next_line": "LWR",
+        "tso_logon": "LWR",
+        "tso_logon_next_line": "LWR",
         "space_form_next_line": "",
         "bearer": "LWR",
         "bearer_next_line": "LWR",
+        "ftp_input": "LW",
+        "node_id_next_line": "LWR",
         "url_credentials": "LWR",
     }
 

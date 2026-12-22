@@ -19,6 +19,7 @@ Stdio serves one call at a time, and the probes are processes of their own: none
 waits inside it: the chart always sets it to the agent's ZOWE_MCP_TIMEOUT_S (15 s by default), so
 the bridge stops when the agent has stopped waiting, answering `timeout`. Unset (a bridge started by
 hand): no total deadline, since such a bridge cannot know its caller's wait. The probes have none.
+`MCP_FTP_LOGON_STATE_FILE` keeps the count of refused logons over a container restart; the chart sets it.
 `--mock DIR` (or `MCP_MOCK_DIR`) serves a deterministic fixture tree instead
 of the wire: test-only, never in prod manifests (hygiene-gated).
 """
@@ -37,11 +38,14 @@ from rosetta import tracing as tracing_mod
 from rosetta.mcp.backend import ZOS_BACKEND_ENV, parse_zos_backend
 from rosetta.mcp.bridge import (
     DEFAULT_ENABLED_TOOLS,
+    LOGON_STOPPED,
     FTPConfig,
+    LogonBreaker,
     parse_dataset_allowlist,
     parse_enabled_tools,
     parse_jes_prefixes,
     parse_library_allowlist,
+    parse_open_kinds,
 )
 from rosetta.mcp.ftp_backend import connect_backend, probe_transport
 from rosetta.mcp.http import serve_http
@@ -112,7 +116,7 @@ def _config_from_env() -> FTPConfig:
         enabled_tools=enabled_tools,
         jes_jobname_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_JOBNAME_PREFIXES", "")),
         jes_owner_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_OWNER_PREFIXES", "")),
-        logon_breaker_cooldown_s=_float("MCP_FTP_LOGON_COOLDOWN_S", 900.0),
+        security_product_decides=parse_open_kinds(os.environ.get("MCP_SECURITY_PRODUCT_DECIDES", "")),
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),
         spool_stream_max_s=_float("MCP_FTP_SPOOL_STREAM_MAX_S", 8.0),
         max_sessions=_int("MCP_FTP_MAX_SESSIONS", 0),
@@ -140,6 +144,12 @@ def _print_node_address(prefix: str) -> None:
         file=sys.stderr,
         flush=True,
     )
+
+
+def _logon_breaker() -> LogonBreaker:
+    """The bridge's, and the site probe's beside it in the pod: one count in one file."""
+    path = os.environ.get("MCP_FTP_LOGON_STATE_FILE", "").strip()
+    return LogonBreaker(state_file=Path(path) if path else None)
 
 
 def _site_probe(args: argparse.Namespace) -> int:
@@ -174,7 +184,7 @@ def _site_probe(args: argparse.Namespace) -> int:
         )
         return 2
     _print_node_address("mcp bridge site probe")
-    receipt = run_zos_probe(config, targets)
+    receipt = run_zos_probe(config, targets, breaker=_logon_breaker())
     try:
         write_receipt(receipt, sys.stdout, args.receipt)
     except OSError:
@@ -306,17 +316,20 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         connect_fn = connect_backend
 
+    breaker = _logon_breaker()
+    if breaker.is_open():
+        print(LOGON_STOPPED, file=sys.stderr, flush=True)
     if args.transport == "stdio":
         tracing_mod.setup_tracing(
             os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
             sample_ratio=sample_ratio_from_env(),
         )
         try:
-            serve_stdio(config, connect_fn)
+            serve_stdio(config, connect_fn, breaker=breaker)
         finally:
             tracing_mod.shutdown_tracing()
         return 0
-    serve_http(create_app(config, connect_fn, auth_token=auth_token), args.host, args.port)
+    serve_http(create_app(config, connect_fn, auth_token=auth_token, breaker=breaker), args.host, args.port)
     return 0
 
 

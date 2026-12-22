@@ -55,6 +55,16 @@ def test_parse_query_members_fold_to_canonical_case():
     assert parse_query("abc10 tuning").members == ["ABC10"]
 
 
+@pytest.mark.parametrize(("question", "members"), [
+    ("SMF30, svc99, CICS56, IMS15, mvs38 and zOS31", []),
+    # The same letters inside a real member's name, and a numbered member beside such a name.
+    ("Does SMFPRM00, IEASVC00, PROG01 or IEASYS00 switch SMF30 on?", ["IEASVC00", "IEASYS00", "PROG01", "SMFPRM00"]),
+    ("What is in SYS1.PROCLIB(CICS01), and in member ims02 of it?", ["CICS01", "IMS02"]),
+], ids=["records, calls and releases", "real members", "written as a member"])
+def test_a_record_call_or_release_number_is_no_member_unless_written_as_one(question, members):
+    assert parse_query(question).members == members
+
+
 def test_parse_query_expands_docno_families():
     # The expansion lets the exact keyword filter hit edition-suffixed doc_ids; it is
     # query-side and leaves DOCNO_RE (a rules-version input) unchanged.
@@ -1588,6 +1598,30 @@ def test_with_the_fill_unset_an_identifier_question_sends_its_one_filtered_batch
     search(fake, FakeEmbedder(), "c", "What does P do in IEASYS00?", limit=5, settings=_settings())
     assert [q["filter"] for q in fake.queries] == [build_filter(parse_query("IEASYS00"))] * 2
     assert [q["with_payload"] for q in fake.queries] == [list(RETRIEVE_PAYLOAD_FIELDS)] * 2
+
+
+def test_a_question_naming_an_smf_record_finds_the_chunks_that_spell_it_in_words():
+    """Manuals write "record type 30"; only a passing mention spells the name as one word."""
+    client, embedder = _coded_collection({
+        1: "SMF record type 30 holds the accounting data of a job and what each step used",
+        2: "The report reads SMF30", 3: "SMF record type 30 subtypes tell the job and step end apart"})
+    hits, kind, _ = search(client, embedder, "c", "What does SMF30 record about a job?", limit=8, settings=_settings())
+    assert {h.chunk_id for h in hits} == {"1", "2", "3"} and kind == "nl"
+
+
+def test_the_selection_key_marks_what_each_hit_carries_and_changes_no_hit():
+    client, embedder = _coded_collection(_CODED | {12: "IEC141I and IEC030I are both written at open"})
+    client.set_payload("c", payload={"doc_id": "SC23-1003-01"}, points=[2, 5])
+    for question, carried in (
+        ("Compare IEC030I and IEC141I", {"1": {"IEC030I"}, "2": {"IEC030I"}, "6": {"IEC141I"}, "7": {"IEC141I"},
+                                         "12": {"IEC030I", "IEC141I"}}),
+        # No chunk of that manual carries the code: the relaxed filter answers. Any edition is the manual.
+        ("Does SC23-1003 explain abend S013?", {"2": {"SC23-1003"}, "5": {"SC23-1003"}, "6": {"013"}}),
+    ):
+        off, on = (search(client, embedder, "c", question, limit=12,
+                          settings=_settings(answer_select_identifiers_enabled=enabled))[0] for enabled in (False, True))
+        assert [h.model_dump() for h in on] == [h.model_dump() for h in off] and not any(h.carried() for h in off)
+        assert {h.chunk_id: set(h.carried()) for h in on if h.carried()} == carried
 
 
 class _PhraseFailing:

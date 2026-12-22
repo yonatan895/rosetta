@@ -388,7 +388,8 @@ def test_an_answer_from_the_observation_alone_is_no_decline_and_keeps_its_state_
 
 def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_its_seams():
     """The pod's bridge, Splunk gateway, feedback and trace settings never reach the in-process
-    agent; its own tool-research bounds do; the fixtures are what is called; and the agent
+    agent, nor who may use its sources and the keys that state it (the run's agent serves the run's
+    group only); its own tool-research bounds do; the fixtures are what is called; and the agent
     module is left as it was found."""
     canary = "CANARY-site-bridge-5521"
     pod = {**SPLUNK_ENV, "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": f"http://{canary}.invalid",
@@ -397,7 +398,9 @@ def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_it
            "otel_exporter_otlp_endpoint": f"http://{canary}-lower.invalid:4317",
            "TOOL_RESEARCH_ENTRY_SECRET": canary, "TOOL_RESEARCH_STAGE_BUDGET_S": "15",
            "TOOL_RESEARCH_SPLUNK_URL": f"https://{canary}.invalid",
-           "tool_research_splunk_secret": f"{canary}-0123456789abcdef"}
+           "tool_research_splunk_secret": f"{canary}-0123456789abcdef",
+           "ZOS_TOOL_GROUPS": canary, "splunk_tool_groups": canary, "GITLAB_TOOL_GROUPS": canary,
+           "GROUP_STATEMENT_KEY": f"{canary}-0123456789abcdef", "PREVIOUS_GROUP_STATEMENT_KEY": f"{canary}-fedcba9876543210"}
     before = {name: getattr(app_mod, name)
               for name in ("retrieve_search", "build_zowe_mcp", "serving_gate", "SplunkGateway")}
     environ = dict(os.environ)
@@ -412,6 +415,8 @@ def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_it
         assert url == "http://qualification-splunk.invalid" and canary not in secret
         assert agent.app.settings.otel_exporter_otlp_endpoint is None
         assert agent.app.settings.tool_research_stage_budget_s == 15.0
+        assert {agent.app.settings.tool_groups(source) for source in ("zos", "splunk", "gitlab")} == {
+            frozenset({"tool-qualification"})}
         turn = tq.ask(agent, ROWS["read_needed"])
         searched = tq.ask(agent, ROWS["splunk_optional"])
     assert turn.retrs == ["RETR 'QBMQ.PARMLIB(QBMPAY1)'"]
@@ -599,7 +604,8 @@ def test_only_a_catalogue_listing_a_gitlab_tool_runs_its_rows_or_points_the_agen
     assert not GL_ROWS.keys() & {row.id for row in tq.rows_for(BOTH)}
     assert {row.id for row in tq.rows_for(("read_file",))} & GL_ROWS.keys() == {
         "file_needed", "hostile_file", "file_answers_alone", "file_answers_unseeded"}
-    env = tq.qualification_env(pod, BOTH, entry_secret="e" * 64, bridge_token="b" * 64)
+    env = tq.qualification_env(pod, BOTH, entry_secret="e" * 64, bridge_token="b" * 64,
+                               statement_key="s" * 43)
     assert not [key for key in env if key.upper().startswith("TOOL_RESEARCH_GITLAB_")]
 
 
@@ -919,6 +925,33 @@ def test_the_receipt_names_the_model_that_answered_beside_the_configured_one():
     assert (second["served_model"], second["served_names"]) == (hashlib.sha256(b'"served-b"').hexdigest()[:12], 1)
     assert (none["served_model"], none["served_names"]) == ("unknown", 0)
     assert both["served_names"] == 2 and both["served_model"] not in (first["served_model"], second["served_model"])
+
+
+def test_a_run_qualifies_the_model_it_is_told_to_with_that_models_own_settings(capsys):
+    """The pod serves two models. The second one's run plans with its name and effort, not the
+    first one's, and with the tools under test, whatever its settings allow it."""
+    import hashlib
+
+    pod = {**ENV, "LLM_MODEL_ID": "first", "LLM_ANSWER_OUTPUT_CEILING": "9000", "LLM_TOOLS": "manuals_search",
+           "LLM_MODELS": json.dumps({
+               "keys": ["LLM_MODEL_REASONING", "LLM_REASONING_EFFORTS", "LLM_ANSWER_OUTPUT_CEILING", "LLM_TOOLS"],
+               "models": [{"id": "second", "label": "Second", "settings": {
+                   "LLM_MODEL_REASONING": "second-name", "LLM_REASONING_EFFORTS": "medium,high", "LLM_TOOLS": "none"}}]})}
+
+    def run(*args: str):
+        out = io.StringIO()
+        code = tq.main(["--rows", "read_needed", "--repeats", "1", *args], environ=pod, llm=Scripted(PLANNED),
+                       tokenizer=_FALLBACK, out=out)
+        return code, json.loads((out.getvalue() or "{}").splitlines()[0])
+
+    digest = {name: hashlib.sha256(json.dumps(name).encode()).hexdigest()[:12]
+              for name in ("second-name", ENV["LLM_MODEL_REASONING"])}
+    first, second = run(), run("--model-id", "second")
+    assert first[0] == second[0] == 0
+    assert (second[1]["model_id"], second[1]["model"], second[1]["plan_effort"]) == ("second", digest["second-name"], "medium")
+    assert (first[1]["model_id"], first[1]["model"]) == ("first", digest[ENV["LLM_MODEL_REASONING"]])
+    assert "LLM_ANSWER_OUTPUT_CEILING" not in tq.model_env(pod, "second") and "LLM_MODELS" not in tq.model_env(pod, "")
+    assert run("--model-id", "third")[0] == 2 and "model_not_served" in capsys.readouterr().err
 
 
 class Efforts(Scripted):

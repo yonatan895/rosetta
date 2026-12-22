@@ -228,10 +228,13 @@ def test_a_failing_emitter_is_absorbed():
                                      __event_call__=None)) is None
 
 
-def test_reference_pattern_and_limits_match_the_pipe_and_the_store():
-    assert rating_action.REFERENCE_RE.pattern == docs_pipe.REFERENCE_RE.pattern
+def test_reference_reader_and_limits_match_the_pipe_and_the_store():
+    """Open WebUI loads each file alone, so both hold the reader: the same source, the same data."""
+    for name in ("_REFERENCE", "_REFERENCE_CHARS", "_ADDED"):
+        assert getattr(rating_action, name) == getattr(docs_pipe, name)
+    assert inspect.getsource(rating_action.split_reference) == inspect.getsource(docs_pipe.split_reference)
     line = docs_pipe.REFERENCE_LINE.format(request_id=RID)
-    assert rating_action.REFERENCE_RE.search(ANSWER + line).group(1) == RID
+    assert rating_action.split_reference(ANSWER + line) == (ANSWER, RID, "")
     assert rating_action.REASON_MAX_CHARS == COMMENT_MAX_CHARS
     for value in rating_action.RATINGS.values():
         Rating(request_id=RID, rating=value)  # the store's vocabulary
@@ -244,7 +247,7 @@ def test_open_webui_pin_and_install_header():
     assert rating_action.OPEN_WEBUI_VERSION == "0.13.4" == fields["required_open_webui_version"]
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
-    assert imports <= {"__future__", "collections", "contextlib", "json", "re", "typing", "httpx",
+    assert imports <= {"__future__", "collections", "contextlib", "json", "os", "re", "ssl", "typing", "httpx",
                        "pydantic"}
     # Two message buttons with inline icons: no remote asset (ADR-0007 R2).
     assert [a["id"] for a in rating_action.Action.actions] == ["up", "down"]

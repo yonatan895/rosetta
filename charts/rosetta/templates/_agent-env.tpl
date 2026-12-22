@@ -27,6 +27,16 @@
   value: {{ .Values.models.reasoning.baseUrl | quote }}
 - name: LLM_MODEL_REASONING
   value: {{ .Values.models.reasoning.model | quote }}
+{{- /* The model's id in the models file: a label for logs and records, no setting. */}}
+{{- with .Values.models.reasoning.modelId }}
+- name: LLM_MODEL_ID
+  value: {{ . | quote }}
+{{- end }}
+{{- /* The served models after the first, each with its own settings (agent/served_models.py). */}}
+{{- with .Values.models.reasoning.otherModels }}
+- name: LLM_MODELS
+  value: {{ toJson . | quote }}
+{{- end }}
 {{- $reasoningEnv := dict "maxModelLen" "LLM_MAX_MODEL_LEN" "reservedOutputTokens" "LLM_RESERVED_OUTPUT_TOKENS" "thinkingReserveTokensSimple" "LLM_THINKING_RESERVE_TOKENS_SIMPLE" "thinkingReserveTokensComplex" "LLM_THINKING_RESERVE_TOKENS_COMPLEX" "reasoningEffortSimple" "LLM_REASONING_EFFORT_SIMPLE" "reasoningEffortComplex" "LLM_REASONING_EFFORT_COMPLEX" "reasoningEfforts" "LLM_REASONING_EFFORTS" "stream" "LLM_STREAM" "effortTransport" "LLM_EFFORT_TRANSPORT" "tokenCountSource" "LLM_TOKEN_COUNT_SOURCE" "codingModeEnabled" "ANSWER_CODING_MODE_ENABLED" "splModeEnabled" "ANSWER_SPL_MODE_ENABLED" "chatImagesEnabled" "CHAT_IMAGES_ENABLED" "imageTokenReserve" "LLM_IMAGE_TOKEN_RESERVE" }}
 {{- /* The window reaches 7 digits: a whole number goes through int64, or toString renders
        it in exponent form (1.048576e+06); strings and booleans render as before. */}}
@@ -153,6 +163,29 @@
       name: {{ .Values.zosRead.pipeSecret.secretName }}
 - name: ZOWE_MCP_DRY_RUN
   value: {{ .Values.zosRead.dryRun | default false | toString | quote }}
+{{- with .Values.zosRead.securityProductDecides }}
+- name: ZOWE_MCP_SECURITY_PRODUCT_DECIDES
+  value: {{ join "," . | quote }}
+{{- end }}
+{{- end }}
+{{- if include "rosetta.departmentKeys" . }}
+- name: DEPARTMENT_KEYS_PATH
+  value: /etc/rosetta/department-keys
+{{- end }}
+{{- with (.Values.groupStatement | default dict).secretName }}
+# The key the docs Pipe signs a user's Open WebUI groups with, and the key it
+# replaces while a rotation runs (docs/agent.md#user-groups).
+- name: GROUP_STATEMENT_KEY
+  valueFrom:
+    secretKeyRef:
+      key: statement-key
+      name: {{ . }}
+- name: PREVIOUS_GROUP_STATEMENT_KEY
+  valueFrom:
+    secretKeyRef:
+      key: statement-key-previous
+      name: {{ . }}
+      optional: true
 {{- end }}
 {{- if include "rosetta.toolResearchEnabled" . }}
 # Tool-directed research (ADR-0017 D10): the mode and the operator's tool

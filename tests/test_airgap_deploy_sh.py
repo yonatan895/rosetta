@@ -5,11 +5,18 @@ tree — no cluster, no helm, no network. PULL_SECRET fails closed: values.yaml'
 placeholder pull-secret name must never reach a cluster.
 """
 
+import contextlib
+import hashlib
 import json
 import re
 import shlex
 import shutil
+import socket
 import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 import yaml
@@ -88,6 +95,14 @@ case "$*" in
     [ -n "${{FAKE_QDRANT_URL:-}}" ] && [ "${{EXEC_FAIL:-}}" != 1 ] || {{ echo 'error: container not found' >&2; exit 1; }}
     while [ "$1" != "--" ]; do shift; done; shift
     exec env QDRANT_URL="$FAKE_QDRANT_URL" QDRANT_API_KEY="$FAKE_READ_KEY" "$@" ;;
+  *'get deployment rag-agent '*)
+    [ -z "${{LIVE_AGENT_FILE:-}}" ] || cat "$LIVE_AGENT_FILE" ;;
+  *'exec -i deploy/rag-agent -c agent -- python3 -I - '*)
+    # The served-window check runs for real, in an agent pod that exists: a running release's,
+    # or this one's after the upgrade.
+    [ -n "${{LIVE_AGENT_FILE:-}}" ] || grep -qx upgrade "$HELM_LOG" || exit 1
+    while [ "$1" != "--" ]; do shift; done; shift
+    exec env LLM_BASE_URL="$POD_LLM_BASE_URL" LLM_API_KEY=pod-key "$@" ;;
   *'get statefulset '*'-o json'*)
     [ "${{LIVE_STS_FAIL:-}}" != 1 ] || exit 1
     # Answers only the StatefulSet's real name, like a cluster would.
@@ -131,6 +146,18 @@ case "$*" in
     [ "${{DELETE_FAIL:-}}" != 1 ] || exit 1 ;;
   *'admin-api-key'*)
     printf '%s' "${{OWUI_ADMIN_KEY_B64:-}}" ;;
+  *'get secret rag-group-statement '*)
+    # The signed group statement's Secret: presence, the current key, or every stored value.
+    [ "${{STATEMENT_ABSENT:-}}" != 1 ] || {{ echo 'Error from server (NotFound): secrets "rag-group-statement" not found' >&2; exit 1; }}
+    case "$*" in
+      *'range .data'*) printf '%s\\n' "${{FAKE_STATEMENT_B64:-}}" "${{FAKE_STATEMENT_PREVIOUS_B64:-}}" ;;
+      *'go-template='*) echo present ;;
+      *) printf '%s' "${{FAKE_STATEMENT_B64:-}}" ;;
+    esac ;;
+  *'get secret splunk-gw '*'range .data'*)
+    printf '%s\\n' "${{SPLUNK_BEARER_B64:-}}" ;;
+  *'get secret gitlab-gw '*'range .data'*)
+    printf '%s\\n' "${{SPLUNK_BEARER_B64:-}}" "${{FAKE_GITLAB_TOKEN_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['agent-secret']}}"*)
     printf '%s' "${{FAKE_AGENT_SECRET_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['gitlab-token']}}"*)
@@ -319,6 +346,198 @@ def test_model_budget_operator_precedence_reaches_rendered_pod(tree, source):
     assert result.returncode == 0, result.stderr
     pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
     assert {name: pod.get(name) for name in selected} == selected
+
+
+@contextlib.contextmanager
+def _models_endpoint(card):
+    """A gateway whose /v1/models lists model-b with `card`'s fields (a list: one entry for each; a
+    string: a redirect there)."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("authorization")))
+            moved = isinstance(card, str)
+            body = b"" if moved else json.dumps({"object": "list", "data": [
+                {"id": "model-a", "max_model_len": 512},
+                *({"id": "model-b", **fields} for fields in (card if isinstance(card, list) else [card]))]}).encode()
+            self.send_response(302 if moved else 200)
+            if moved:
+                self.send_header("location", card)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+MODEL_B = ("models: {b: {label: Small, model: model-b, window: 262144, evidence: {hits: 12},"
+           " request: {extra_body: {top_k: 20, user: free-text}}}}\n")
+
+
+def _models_run(tree, card, *extra, running=True, models=MODEL_B, live_models=()):
+    """A live deploy of a models file with model b (window 262144) over a running release of model a."""
+    root, _ = tree
+    (root / "models.yaml").write_text(models)
+    live = root / "live-agent.json"
+    live.write_text(json.dumps({"spec": {"template": {"spec": {"containers": [{"name": "agent", "env": [
+        {"name": "LLM_API_KEY", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}},
+        {"name": "NAMESPACE_ONLY", "value": "not-a-model-setting"},
+        *({"name": name, "value": value} for name, value in {
+            "LLM_MODEL_ID": "a", "LLM_MODEL_REASONING": "model-a", "LLM_MAX_MODEL_LEN": "1048576",
+            "LLM_REASONING_EFFORT_SIMPLE": "medium", "LLM_REASONING_EFFORT_COMPLEX": "medium",
+            "LLM_ANSWER_OUTPUT_CEILING": "65536",
+            **({"LLM_MODELS": json.dumps({"keys": [], "models": live_models})} if live_models else {}),
+        }.items())]}]}}}}))
+    with _models_endpoint(card) as (url, seen):
+        done = _run(tree, ("LLM_MODELS_FILE", "models.yaml"), ("LLM_BASE_URL", url), ("POD_LLM_BASE_URL", url),
+                    *([("LIVE_AGENT_FILE", str(live))] if running else []), *extra)
+    return done, seen
+
+
+def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_former(tree):
+    done, seen = _models_run(tree, {"max_model_len": 262144})
+    assert done.returncode == 0, done.stderr
+    digest = hashlib.sha256((tree[0] / "models.yaml").read_bytes()).hexdigest()
+    start = done.stdout.index("==> Model settings of this release\n")
+    shown = done.stdout[start:].split("\n==> ")[0].splitlines()
+    assert shown[1:] == [
+        f"From models.yaml (sha256 {digest}); a model setting not listed keeps its default",
+        "Model b: Small",
+        "    LLM_MODEL_REASONING = model-b",
+        "    LLM_MAX_MODEL_LEN = 262144",
+        "    LLM_REASONING_EFFORT_SIMPLE = medium",
+        "    LLM_REASONING_EFFORT_COMPLEX = medium",
+        "    LLM_EXTRA_BODY = fields top_k, user",
+        "    ANSWER_HIT_LIMIT = 12",
+        "    Against the running release:",
+        "    LLM_MODEL_ID: a -> b",
+        "    LLM_MODEL_REASONING: model-a -> model-b",
+        "    LLM_MAX_MODEL_LEN: 1048576 -> 262144",
+        "    LLM_ANSWER_OUTPUT_CEILING: 65536 -> (default)",
+        "    LLM_EXTRA_BODY: (default) -> fields top_k, user",
+        "    ANSWER_HIT_LIMIT: (default) -> 12",
+        "    Chats on the standard entries, which a answered, are answered by b; a request that names a is refused",
+        "    Served window: verified, 262144 tokens (configured 262144)",
+    ]
+    assert seen == [("/v1/models", "Bearer pod-key")]  # settled before the change: not asked again
+    pod = rendered_env((tree[0] / "dist/agent-rendered.yaml").read_text(), "agent")
+    assert (pod["LLM_MODEL_ID"], pod["LLM_MODEL_REASONING"]) == ("b", "model-b")
+    assert "LLM_ANSWER_OUTPUT_CEILING" not in pod
+
+
+def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_window(tree):
+    """Of the running a (default), b and c, the file makes b the default, keeps a, drops c and adds d;
+    e comes first in it and is disabled."""
+    done, seen = _models_run(
+        tree, {"max_model_len": 262144},
+        models="models:\n  e: {model: model-e, window: 1024, label: E, enabled: false}\n"
+               "  b: {model: model-b, window: 262144, description: For long questions}\n  a: {model: model-a, window: 1024}\n"
+               "  d: {model: model-d, window: 4096}\n",
+        live_models=[{"id": "b", "label": "B", "settings": {"LLM_MODEL_REASONING": "model-b", "LLM_MAX_MODEL_LEN": "8192"}},
+                     {"id": "c", "label": "C", "settings": {"LLM_MODEL_REASONING": "model-c", "LLM_MAX_MODEL_LEN": "8192"}}])
+    shown = done.stdout[done.stdout.index("==> Model settings of this release\n"):].splitlines()
+    assert [line for line in shown if line.startswith("Model ")] == [
+        "Model b: b (the default)", "Model a: a", "Model d: d",
+        "Model e: E (enabled: false; its settings are checked and it is not served; the default is b instead)"]
+    assert "    For long questions" in shown
+    assert shown[shown.index("    Against the running release:") + 1:][:6] == [
+        "    LLM_MODEL_ID: a -> b",
+        "    LLM_MAX_MODEL_LEN: 8192 -> 262144",
+        "    a: LLM_MAX_MODEL_LEN: 1048576 -> 1024",
+        "    a: LLM_ANSWER_OUTPUT_CEILING: 65536 -> (default)",
+        "    d: a new model",
+        "    c: no longer served; a chat that used it is told to choose another model",
+    ]
+    assert ("    Chats on the standard entries, which a answered, are answered by b; the entries of b's own go away"
+            in shown)
+    # One list for all three; the one too large window is refused by its model's name.
+    assert done.returncode == 1 and "models.a: LLM_MAX_MODEL_LEN is 1024, above the 512 tokens" in done.stderr
+    assert "models.b" not in done.stderr and "models.d" not in done.stderr
+    assert len(seen) == 1 and _mutations_before_refusal(tree) == []
+
+
+def test_a_deploy_names_each_models_live_tools_and_how_they_are_qualified(monkeypatch):
+    from scripts.airgap import models_report
+
+    settings = {"LLM_MODEL_REASONING": "m", "LLM_MAX_MODEL_LEN": "4096"}
+    models = [{"id": name, "label": name, "settings": {**settings, **own}} for name, own in (
+        ("a", {}), ("b", {"LLM_TOOLS": "manuals_search"}), ("c", {"LLM_TOOLS": "none"}))]
+    monkeypatch.setenv("AIRGAP_MODELS", json.dumps({"file": "models.yaml", "digest": "0", "models": models}))
+    pod = {"LLM_MODEL_ID": "a", **settings, "LLM_MODELS": json.dumps({"models": models[1:]}),
+           "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"}
+    lines = [line for line in models_report.settings_lines(pod, None) if "qualify_tools.sh" in line]
+    assert [line.split("qualify_tools.sh ")[1].split(". ")[0] for line in lines] == [
+        "--model-id a --tools dataset_read,manuals_search", "--model-id b --tools manuals_search"]
+    assert not [line for line in models_report.settings_lines({**pod, "TOOL_RESEARCH_ENABLED": "false"}, None)
+                if "qualify_tools.sh" in line]
+
+
+@pytest.mark.parametrize(("card", "says"), [
+    ({"max_model_len": 262143}, "LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens"),
+    ([{"max_model_len": 262144}, {"max_model_len": 2048}], "LLM_MAX_MODEL_LEN is 262144, above the 2048 tokens"),
+])
+def test_a_window_above_the_served_one_is_refused_before_any_change(tree, card, says):
+    done, _ = _models_run(tree, card)
+    assert done.returncode == 1 and says in done.stderr
+    assert _mutations_before_refusal(tree) == []
+
+
+@pytest.mark.parametrize(("card", "extra", "says"), [
+    ({}, (), "the endpoint reports no window"),
+    ({"max_model_len": None, "max_input_tokens": 300000}, (), "the endpoint reports only an input limit of 300000 tokens"),
+    # A gateway's figures for a public model of the same name; the output figure caps one answer.
+    ({"max_input_tokens": 131072, "max_output_tokens": 8192}, (),
+     ("the endpoint reports only an input limit of 131072 tokens, below the configured window: a gateway can take "
+      "that number from its table of public models, so look at the model server")),
+    ({"id": "model-c"}, (), "the endpoint does not list the model for this key"),
+    ("http://127.0.0.1:9/elsewhere", (), "the endpoint did not answer the model list"),
+    ({"max_model_len": 512}, (("POD_LLM_BASE_URL", "http://127.0.0.1:9/v1"),), "the running agent uses another endpoint"),
+])
+def test_an_unsettled_window_is_reported_as_not_verified(tree, card, extra, says):
+    done, _ = _models_run(tree, card, *extra)
+    assert done.returncode == 0, done.stderr
+    # Before the change and again from the new pod; never a pass.
+    assert done.stdout.count(f"Served window: NOT verified, {says} (configured 262144)") == 2
+    assert "Served window: verified" not in done.stdout
+
+
+def test_an_endpoint_that_only_drips_is_given_up_after_one_time_limit():
+    """The limit is on the whole question: each read of this answer comes well inside it."""
+    script = (REPO / "scripts/airgap/served_window.py").read_text().replace("TIMEOUT_S = 10 ", "TIMEOUT_S = 1 ")
+    assert "TIMEOUT_S = 1 " in script
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        def drip():
+            connection, _ = server.accept()
+            with connection, contextlib.suppress(OSError):
+                connection.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\n")
+                for _ in range(100):
+                    connection.sendall(b" ")
+                    time.sleep(0.1)
+
+        threading.Thread(target=drip, daemon=True).start()
+        url = f"http://127.0.0.1:{server.getsockname()[1]}/v1"
+        done = subprocess.run([sys.executable, "-I", "-", hashlib.sha256(url.encode()).hexdigest(), "model-b", "4096"],
+                              input=script, env={"LLM_BASE_URL": url}, capture_output=True, text=True, timeout=5,
+                              check=False)
+    assert (done.returncode, done.stdout) == (0, "unknown no-answer\n"), done.stderr
+
+
+def test_a_first_install_checks_the_window_from_its_own_pod(tree):
+    done, seen = _models_run(tree, {"max_model_len": 4096}, running=False)
+    assert "Against the running release: none is running" in done.stdout
+    assert "Served window: NOT verified, the check could not run in the agent pod" in done.stdout
+    assert done.returncode == 1 and "above the 4096 tokens the endpoint serves" in done.stderr
+    assert len(seen) == 1
 
 
 @pytest.mark.parametrize("source", [
@@ -1357,6 +1576,7 @@ OWUI_ENV = (
     ("SERVICE_CA", SERVICE_CA),
 )
 OWUI_ADMIN_KEY = "sk-synthetic-admin"
+GROUP_STATEMENT = "Gs5_-" * 8  # the group statement's key (Secret rag-group-statement): 40 allowed characters
 
 
 def _owui_route(*, host=OWUI_HOST, **kw):
@@ -1371,7 +1591,7 @@ def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE):
     pipe = root / "charts" / "rosetta" / "files" / "openwebui" / "docs_pipe.py"
     pipe.write_text(pipe_text)
     env = [*OWUI_ENV, ("OWUI_ROUTE_LIVE_FILE", live or _write_json(tree, "owui-route.json", _owui_route())),
-           ("OWUI_EXEC_STDIN", str(root / "exec-stdin.txt"))]
+           ("OWUI_EXEC_STDIN", str(root / "exec-stdin.txt")), ("FAKE_STATEMENT_B64", b64(GROUP_STATEMENT))]
     if admin_key:
         env.append(("OWUI_ADMIN_KEY_B64", b64(OWUI_ADMIN_KEY)))
     return _run(tree, *env, *extra)
@@ -3529,8 +3749,8 @@ SPLUNK_OBJECTS = [
 
 
 def _splunk_env(tree, *, auth=None, **env):
-    """An enabled bearer-mode Splunk gateway with every sign-in and admin role approved (the
-    bearer-mode guard's first form; the fixture sets no team group)."""
+    """An enabled bearer-mode Splunk gateway with a Team model, for two groups: the admin role and
+    a team that is narrower than the sign-in role."""
     root = tree[0]
     config = root / "site-splunk-gateway.json"
     doc = {"gateway": "splunk", "backend": {
@@ -3547,7 +3767,7 @@ def _splunk_env(tree, *, auth=None, **env):
         "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24",
         "LLM_MODEL_REASONING": "reasoner", "LLM_BASE_URL": "https://llm.example.test/v1",
         "GATEWAY_API_KEY_SECRET": "gw-keys", "SPLUNK_BEARER_B64": b64(SPLUNK_BEARER),
-        "SPLUNK_GATEWAY_APPROVED_ROLES": "staff,docs-admins", **env,
+        "SPLUNK_TOOL_GROUPS": "splunk-users,docs-admins", **env,
     }
     return tuple(selected.items())
 
@@ -3575,6 +3795,8 @@ def test_splunk_gateway_bearer_deploy_checks_secrets_renders_and_waits(tree):
     r = _splunk_deploy(tree)
     assert r.returncode == 0, r.stderr
     assert "==> Splunk gateway on: Deployment rag-splunk-gateway (1 replica, agent image), bearer mode" in r.stdout
+    assert ("Secret splunk-gw; permitted to the groups in SPLUNK_TOOL_GROUPS; Team model on (TEAM_MODEL_EGRESS_CIDRS "
+            "set): Open WebUI calls the gateway itself, granted to the same groups; egress only to") in r.stdout
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     for _api, kind, name in SPLUNK_OBJECTS:
         assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), kind
@@ -3669,7 +3891,7 @@ def test_invalid_bearer_secret_refuses_before_mutation_without_showing_it(tree, 
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    # The selection's refusals are the mapper's table (test_map_values.py); the link row is the guard (b)
+    # The selection's refusals are the mapper's table (test_map_values.py); the link row is the groups
     # row further down. These are the auth mode, switch value and Secret name the shell checks first.
     ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
     ({"SPLUNK_GATEWAY_ENABLED": "maybe"}, "SPLUNK_GATEWAY_ENABLED must be true/false"),
@@ -3748,17 +3970,23 @@ def test_release_running_image_check_binds_the_gateway_to_the_agent_digest(tree,
         assert f"pod {name}-0 container {container} runs {other}, expected {agent}" in r.stderr
 
 
-# The Splunk gateway's bearer-mode guard (ADR-0015 D7: the deployment guards of ADR-0014 D4 applied
-# to this gateway): the GitLab gateway's rule and message family, with this gateway's own list.
-_SPLUNK_GUARD_B = ("SPLUNK_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be "
-                   "listed in SPLUNK_GATEWAY_APPROVED_ROLES, and every role in OPENWEBUI_OIDC_ALLOWED_ROLES too unless "
-                   "TEAM_TOOLS_GROUP_ID names the team group (ADR-0015 D7, ADR-0014 D4 guard (b)); role names are not "
-                   "shown. Approve the roles after the premise review, or keep SPLUNK_GATEWAY_ENABLED=false")
-SPLUNK_TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
+# Who may use a live source is its *_TOOL_GROUPS key (docs/deploy.md#tool-groups): refused before any
+# change without the key, or while an Open WebUI admin role is not among its groups.
+def _groups_unset(switch, key):
+    return (f"{switch}=true refused without {key}: a live source is permitted only to the Open WebUI groups the "
+            f"operator names, and to nobody by default. Set {key} to those groups, or keep {switch}=false")
+
+
+def _admin_outside(switch, key):
+    return (f"{switch}=true refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be listed in {key}, because an "
+            "Open WebUI admin can install code in that pod and reach the source whatever is granted; names are not "
+            f"shown. List the admin role, or keep {switch}=false")
+
+
 # People outside the team sign in, and an admin role is not a team role.
-_SPLUNK_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
+_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
 # People outside the team sign in for Docs, and the one admin role is a team role.
-_SPLUNK_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads"}
+_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads"}
 _MUTATING_VERBS = ("upgrade", "install", "create", "new-project", "delete", "apply", "patch", "replace",
                    "annotate", "label", "scale", "rollout", "set")
 
@@ -3778,62 +4006,42 @@ def _assert_refused_before_the_first_write(tree, r):
     assert "==> Namespace:" not in r.stdout
 
 
-@pytest.mark.parametrize("env", [
-    # One row links the script to the mapper's guard (b) table (test_map_values.py).
-    {"SPLUNK_GATEWAY_APPROVED_ROLES": ""},
-], ids=["stock-roles-nothing-approved"])
-def test_splunk_bearer_mode_with_the_team_group_fails_before_any_mutation_while_an_admin_role_is_not_approved(
-        tree, env):
-    """With the team group set, an Open WebUI admin still reaches the tool without a grant:
-    refused before the release changes, showing no role and no group id."""
-    r = _splunk_deploy(tree, TEAM_TOOLS_GROUP_ID=SPLUNK_TEAM_GROUP, **env)
+def _granted_groups(tree):
+    """The groups the Open WebUI pod grants each Team model's tool server to, at its start."""
+    return json.loads(_deployment_env(tree, "rag-openwebui", "openwebui")["ROSETTA_TOOL_GROUPS"])
+
+
+def test_a_splunk_gateway_without_its_groups_key_fails_before_any_mutation(tree):
+    """No key means nobody was named: refused before the release changes, showing no role. One row
+    links the script to the mapper's table (test_map_values.py)."""
+    r = _splunk_deploy(tree, SPLUNK_TOOL_GROUPS="")
     assert r.returncode != 0
-    assert _SPLUNK_GUARD_B in r.stderr
-    for shown in ("staff", "docs-admins", "zq-", SPLUNK_TEAM_GROUP, SPLUNK_TEAM_GROUP[:8]):
+    assert _groups_unset("SPLUNK_GATEWAY_ENABLED", "SPLUNK_TOOL_GROUPS") in r.stderr
+    for shown in ("staff", "docs-admins"):
         assert shown not in r.stderr
     _assert_refused_before_the_first_write(tree, r)
 
 
-def test_a_splunk_deploy_refused_for_an_admin_role_changes_nothing_and_the_next_approved_deploy_upgrades(tree):
-    """Lifecycle: after an accepted deploy, the refused one leaves the release and its files
-    alone, and the next ordinary deploy with the admin role approved upgrades again."""
-    chosen = {"TEAM_TOOLS_GROUP_ID": SPLUNK_TEAM_GROUP}
-    first = _splunk_deploy(tree, **chosen, **_SPLUNK_TEAM_ADMINS, SPLUNK_GATEWAY_APPROVED_ROLES="zq-team-leads")
+def test_a_splunk_deploy_refused_for_an_admin_role_changes_nothing_and_the_next_accepted_deploy_upgrades(tree):
+    """Lifecycle: after an accepted deploy whose sign-in is wider than the groups, the refused one
+    leaves the release and its files alone, and the next ordinary deploy with the admin role among
+    the groups upgrades again."""
+    first = _splunk_deploy(tree, **_TEAM_ADMINS, SPLUNK_TOOL_GROUPS="zq-team,zq-team-leads")
     assert first.returncode == 0, first.stderr
+    assert _granted_groups(tree) == {"splunk": ["zq-team", "zq-team-leads"]}
     upgrades = _helm_log(tree).split().count("upgrade")
     assert upgrades
     files = {name: (tree[0] / "dist" / name).read_bytes()
              for name in ("agent-rendered.yaml", "rosetta-release-values.yaml")}
-    refused = _splunk_deploy(tree, **chosen, **_SPLUNK_WIDER_SIGN_IN, SPLUNK_GATEWAY_APPROVED_ROLES="zq-team-leads")
-    assert refused.returncode != 0 and _SPLUNK_GUARD_B in refused.stderr
+    refused = _splunk_deploy(tree, **_WIDER_SIGN_IN, SPLUNK_TOOL_GROUPS="zq-team,zq-team-leads")
+    assert refused.returncode != 0
+    assert _admin_outside("SPLUNK_GATEWAY_ENABLED", "SPLUNK_TOOL_GROUPS") in refused.stderr
     assert _helm_log(tree).split().count("upgrade") == upgrades
     for name, content in files.items():
         assert (tree[0] / "dist" / name).read_bytes() == content, name
-    again = _splunk_deploy(tree, **chosen, **_SPLUNK_WIDER_SIGN_IN, SPLUNK_GATEWAY_APPROVED_ROLES="zq-it-admins")
+    again = _splunk_deploy(tree, **_WIDER_SIGN_IN, SPLUNK_TOOL_GROUPS="zq-team,zq-it-admins")
     assert again.returncode == 0, again.stderr
     assert _helm_log(tree).split().count("upgrade") > upgrades
-
-
-def test_splunk_bearer_mode_deploys_under_each_form_of_the_guard(tree):
-    """Second form: the team group is the only grant and every admin role is approved, whoever
-    signs in. First form: only approved team roles sign in, and without a group the tool server
-    stays admin-only."""
-    def tool_server_grants():
-        docs = [d for d in yaml.safe_load_all((tree[0] / "dist" / "agent-rendered.yaml").read_text()) if d]
-        (owui,) = [d for d in docs if (d["kind"], d["metadata"]["name"]) == ("Deployment", "rag-openwebui")]
-        env = {e["name"]: e for c in owui["spec"]["template"]["spec"]["containers"] if c["name"] == "openwebui"
-               for e in c["env"]}
-        return {c["info"]["id"]: c["config"]["access_grants"]
-                for c in json.loads(env["TOOL_SERVER_CONNECTIONS"]["value"])}
-
-    group = _splunk_deploy(tree, TEAM_TOOLS_GROUP_ID=SPLUNK_TEAM_GROUP, **_SPLUNK_TEAM_ADMINS,
-                           SPLUNK_GATEWAY_APPROVED_ROLES="zq-team-leads")
-    assert group.returncode == 0, group.stderr
-    assert tool_server_grants() == {"splunk": [
-        {"principal_type": "group", "principal_id": SPLUNK_TEAM_GROUP, "permission": "read"}]}
-    roles = _splunk_deploy(tree, SPLUNK_GATEWAY_APPROVED_ROLES="docs-admins,staff")
-    assert roles.returncode == 0, roles.stderr
-    assert tool_server_grants() == {"splunk": []}
 
 
 # ------------------------------------------- GitLab gateway (ADR-0014)
@@ -3846,15 +4054,10 @@ GITLAB_OBJECTS = [
 ]
 
 
-GITLAB_TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
-
-
 def _gitlab_env(tree, *, auth=None, splunk=False, **env):
-    """An enabled bearer-mode GitLab gateway granted to the team group with the admin role
-    approved (ADR-0014 D4 guard (b), second form; the fake cluster answers every bearer-secret
-    read with SPLUNK_BEARER_B64); with `splunk`, the Splunk gateway is on too. That gateway keeps
-    its own approved list: unless `env` sets it, the list holds every role the test signs in or
-    administers with, so the GitLab gateway's rule is the one that answers."""
+    """An enabled bearer-mode GitLab gateway with a Team model, for the admin role and a team (the
+    fake cluster answers every bearer-secret read with SPLUNK_BEARER_B64); with `splunk`, the
+    Splunk gateway is on too, with its own groups."""
     root = tree[0]
     config = root / "site-gitlab-gateway.json"
     doc = {"gateway": "gitlab", "backend": {
@@ -3872,14 +4075,8 @@ def _gitlab_env(tree, *, auth=None, splunk=False, **env):
     selected.update({
         "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
         "GITLAB_GATEWAY_CONFIG_FILE": str(config), "GITLAB_GATEWAY_CA_FILE": str(ca),
-        "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "TEAM_TOOLS_GROUP_ID": GITLAB_TEAM_GROUP,
-        "GITLAB_GATEWAY_APPROVED_ROLES": "docs-admins", **env,
+        "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "GITLAB_TOOL_GROUPS": "gitlab-users,docs-admins", **env,
     })
-    if splunk and "SPLUNK_GATEWAY_APPROVED_ROLES" not in env:
-        in_use = [role for key, stock in (("OPENWEBUI_OIDC_ALLOWED_ROLES", "staff"),
-                                          ("OPENWEBUI_OIDC_ADMIN_ROLES", "docs-admins"))
-                  for role in env.get(key, stock).split(",") if role]
-        selected["SPLUNK_GATEWAY_APPROVED_ROLES"] = ",".join(dict.fromkeys(in_use))
     return tuple(selected.items())
 
 
@@ -3945,7 +4142,9 @@ def test_both_gateways_deploy_names_the_two_team_models_and_the_admin_step_in_on
     r = _gitlab_deploy(tree, splunk=True)
     assert r.returncode == 0, r.stderr
     assert r.stdout.count(TEAM_MODELS_NOTICE + "\n") == 1
-    assert [line for line in (r.stdout + r.stderr).splitlines() if "Team model" in line] == [TEAM_MODELS_NOTICE]
+    # Beside it, only each gateway's own line speaks of a Team model.
+    named = [line for line in (r.stdout + r.stderr).splitlines() if "Team model" in line]
+    assert [line.split(" on: ")[0] for line in named] == ["==> Splunk gateway", "==> GitLab gateway", TEAM_MODELS_NOTICE]
     assert r.stdout.index("==> GitLab gateway on:") < r.stdout.index(TEAM_MODELS_NOTICE) < r.stdout.index(
         "==> z/OS reads ")
     # The ids are the rendered connection entries' prefixes over the reasoning model, nothing else.
@@ -4024,7 +4223,7 @@ def test_invalid_gitlab_bearer_secret_refuses_before_mutation_without_showing_it
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    # The selection's refusals are the mapper's table (test_map_values.py); the link row is the guard (b)
+    # The selection's refusals are the mapper's table (test_map_values.py); the link row is the groups
     # row further down. These are the auth mode, switch value and Secret name the shell checks first.
     ({"GITLAB_GATEWAY_AUTH_MODE": "token"}, "GITLAB_GATEWAY_AUTH_MODE must be oidc or bearer"),
     ({"GITLAB_GATEWAY_ENABLED": "maybe"}, "GITLAB_GATEWAY_ENABLED must be true/false"),
@@ -4037,73 +4236,35 @@ def test_invalid_gitlab_gateway_selection_fails_before_any_mutation(tree, env, m
     assert "upgrade" not in _helm_log(tree)
 
 
-_GITLAB_GUARD_B = ("GITLAB_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be "
-                   "listed in GITLAB_GATEWAY_APPROVED_ROLES, and every role in OPENWEBUI_OIDC_ALLOWED_ROLES too unless "
-                   "TEAM_TOOLS_GROUP_ID names the team group (ADR-0014 D4 guard (b)); role names are not shown")
-# People outside the team sign in, and an admin role is not a team role.
-_GITLAB_WIDER_SIGN_IN = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-it-admins"}
-# People outside the team sign in for Docs, and the one admin role is a team role.
-_GITLAB_TEAM_ADMINS = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all-employees", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-team-leads"}
-
-
-@pytest.mark.parametrize("env", [
-    # One row links the script to the mapper's guard (b) table (test_map_values.py).
-    {"GITLAB_GATEWAY_APPROVED_ROLES": ""},
-], ids=["stock-roles-nothing-approved"])
-def test_gitlab_bearer_mode_with_the_team_group_fails_before_any_mutation_while_an_admin_role_is_not_approved(
-        tree, env):
-    """With the team group set, an Open WebUI admin still reaches the tools without a grant:
-    refused before the release changes, alone and beside the Splunk gateway, showing no role
-    and no group id."""
+def test_a_gitlab_gateway_with_an_admin_role_outside_its_groups_fails_before_any_mutation(tree):
+    """An Open WebUI admin reaches the tools without a grant: refused before the release changes,
+    alone and beside the Splunk gateway, showing no role and no group. One row links the script to
+    the mapper's table (test_map_values.py)."""
     for splunk in (False, True):
-        r = _gitlab_deploy(tree, splunk=splunk, **env)
+        r = _gitlab_deploy(tree, splunk=splunk, GITLAB_TOOL_GROUPS="gitlab-users")
         assert r.returncode != 0
-        assert _GITLAB_GUARD_B in r.stderr
-        for shown in ("staff", "docs-admins", "zq-", GITLAB_TEAM_GROUP, GITLAB_TEAM_GROUP[:8]):
+        assert _admin_outside("GITLAB_GATEWAY_ENABLED", "GITLAB_TOOL_GROUPS") in r.stderr
+        for shown in ("staff", "docs-admins", "gitlab-users"):
             assert shown not in r.stderr
-        log = _helm_log(tree).split()
-        for verb in ("upgrade", "install", "create", "new-project", "delete", "apply", "patch", "replace",
-                     "annotate", "label", "scale", "rollout", "set"):
-            assert verb not in log, verb
-        for name in ("agent-rendered.yaml", "rosetta-release-values.yaml"):
-            assert not (tree[0] / "dist" / name).exists(), name
-        assert "==> Namespace:" not in r.stdout
+        _assert_refused_before_the_first_write(tree, r)
 
 
-def test_a_deploy_refused_for_an_admin_role_changes_nothing_and_the_next_approved_deploy_upgrades(tree):
-    """Lifecycle: after an accepted deploy, the refused one leaves the release alone, and the
-    next ordinary deploy with the admin role approved upgrades again."""
-    first = _gitlab_deploy(tree, **_GITLAB_TEAM_ADMINS, GITLAB_GATEWAY_APPROVED_ROLES="zq-team-leads")
+def test_a_deploy_refused_for_an_admin_role_changes_nothing_and_the_next_accepted_deploy_upgrades(tree):
+    """Lifecycle: after an accepted deploy whose sign-in is wider than the groups, the refused one
+    leaves the release alone, and the next ordinary deploy with the admin role among the groups
+    upgrades again."""
+    first = _gitlab_deploy(tree, **_TEAM_ADMINS, GITLAB_TOOL_GROUPS="zq-team-leads")
     assert first.returncode == 0, first.stderr
+    assert _granted_groups(tree) == {"gitlab": ["zq-team-leads"]}
     upgrades = _helm_log(tree).split().count("upgrade")
     assert upgrades
-    refused = _gitlab_deploy(tree, **_GITLAB_WIDER_SIGN_IN, GITLAB_GATEWAY_APPROVED_ROLES="zq-team-leads")
-    assert refused.returncode != 0 and _GITLAB_GUARD_B in refused.stderr
+    refused = _gitlab_deploy(tree, **_WIDER_SIGN_IN, GITLAB_TOOL_GROUPS="zq-team-leads")
+    assert refused.returncode != 0
+    assert _admin_outside("GITLAB_GATEWAY_ENABLED", "GITLAB_TOOL_GROUPS") in refused.stderr
     assert _helm_log(tree).split().count("upgrade") == upgrades
-    again = _gitlab_deploy(tree, **_GITLAB_WIDER_SIGN_IN, GITLAB_GATEWAY_APPROVED_ROLES="zq-it-admins")
+    again = _gitlab_deploy(tree, **_WIDER_SIGN_IN, GITLAB_TOOL_GROUPS="zq-it-admins")
     assert again.returncode == 0, again.stderr
     assert _helm_log(tree).split().count("upgrade") > upgrades
-
-
-def test_gitlab_bearer_mode_deploys_under_each_form_of_the_guard(tree):
-    """Second form: the team group is the only grant and every admin role is approved, whoever
-    signs in. First form: only approved team roles sign in, and without a group the tool server
-    stays admin-only."""
-    def tool_server_grants():
-        docs = [d for d in yaml.safe_load_all((tree[0] / "dist" / "agent-rendered.yaml").read_text()) if d]
-        (owui,) = [d for d in docs if (d["kind"], d["metadata"]["name"]) == ("Deployment", "rag-openwebui")]
-        env = {e["name"]: e for c in owui["spec"]["template"]["spec"]["containers"] if c["name"] == "openwebui"
-               for e in c["env"]}
-        return {c["info"]["id"]: c["config"]["access_grants"]
-                for c in json.loads(env["TOOL_SERVER_CONNECTIONS"]["value"])}
-
-    group = _gitlab_deploy(tree, **_GITLAB_TEAM_ADMINS, GITLAB_GATEWAY_APPROVED_ROLES="zq-team-leads")
-    assert group.returncode == 0, group.stderr
-    assert tool_server_grants() == {"gitlab": [
-        {"principal_type": "group", "principal_id": GITLAB_TEAM_GROUP, "permission": "read"}]}
-    roles = _gitlab_deploy(tree, TEAM_TOOLS_GROUP_ID="", GITLAB_GATEWAY_APPROVED_ROLES="docs-admins,staff")
-    assert roles.returncode == 0, roles.stderr
-    assert tool_server_grants() == {"gitlab": []}
 
 
 def test_next_ordinary_deploy_adopts_every_owned_gitlab_gateway_object(tree):
@@ -4154,7 +4315,7 @@ ZOS_PIPE = OWUI_PIPE + 'ZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n'
 def _zos_deploy(tree, *extra, pipe_text=ZOS_PIPE, **env):
     """Open WebUI on (roles staff, docs-admins) plus accepted z/OS reads (plain FTP, owner-accepted)."""
     selected = {
-        "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_READ_APPROVED_ROLES": "staff,docs-admins",
+        "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_TOOL_GROUPS": "zos-readers,docs-admins",
         "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge",
         "ZOS_READ_PIPE_SECRET": "zos-pipe",
         "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)", "ZOS_FTP_HOST": "192.0.2.44",
@@ -4200,7 +4361,7 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
         "OWUI_ROUTE_LIVE_FILE": _write_json(tree, "owui-route.json", _owui_route(host=site["OPENWEBUI_HOST"])),
         "OWUI_ADMIN_KEY_B64": b64(OWUI_ADMIN_KEY),
         "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET),
-        "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET),
+        "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET), "FAKE_STATEMENT_B64": b64(GROUP_STATEMENT),
     }
     connected_checkout(env)
     r = run_sh(root / "scripts" / "airgap" / "deploy.sh", env, root)
@@ -4223,8 +4384,8 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
     assert (agent_refs["TOOL_RESEARCH_ENTRY_SECRET"], agent_refs["ZOWE_MCP_PIPE_SECRET"]) == (tools_ref, read_ref)
     assert (owui_refs["RAG_TOOL_RESEARCH_ENTRY_SECRET"], owui_refs["RAG_ZOS_PIPE_SECRET"]) == (tools_ref, read_ref)
     # The pod's environment through the agent's own Settings: every literal value as rendered,
-    # a stand-in for each Secret reference. Both modes together start at the chart's deadline.
-    given = {name.lower(): value if isinstance(value, str) else "S" * 44 for name, value in agent.items()}
+    # a stand-in of its own for each Secret reference. Both modes together start at the chart's deadline.
+    given = {name.lower(): value if isinstance(value, str) else f"{name}-{'S' * 44}" for name, value in agent.items()}
     settings = Settings(_env_file=None, **{name: value for name, value in given.items() if name in Settings.model_fields})
     assert settings.tool_research_enabled and settings.research_mode_enabled and settings.zowe_mcp_enabled
     assert settings.tool_research_tool_names() == ("dataset_read", "manuals_search")
@@ -4242,13 +4403,16 @@ def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):
     assert "zosRead" not in (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
     log = _helm_log(tree)
     assert "rag-mcp-ftp" not in log and "bridge-token" not in log and "pipe-secret" not in log
+    assert "rag-group-statement" not in log  # with every live source off its Secret is not asked for
 
 
 def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
     r = _zos_deploy(tree)
     assert r.returncode == 0, r.stderr
     assert ("==> z/OS reads on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools "
-            "dataset_read, Secret zos-read; reached only from agent pods") in r.stdout
+            "dataset_read, Secret zos-read; permitted to the groups in ZOS_TOOL_GROUPS; reached only from agent pods") in r.stdout
+    assert ". Data sets: only the names in ZOS_READ_DATASET_ALLOWLIST and ZOS_READ_LIBRARY_ALLOWLIST" in r.stdout
+    assert "Jobs:" not in r.stdout and "JOBS:" not in r.stdout  # no job tool is on
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     for _api, kind, name in ZOS_OBJECTS:
         assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), kind
@@ -4281,9 +4445,28 @@ def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
     pipe_ref = {"name": "zos-pipe", "key": "pipe-secret"}
     assert env["RAG_ZOS_PIPE_SECRET"]["valueFrom"]["secretKeyRef"] == pipe_ref
     assert agent_env["ZOWE_MCP_PIPE_SECRET"]["valueFrom"]["secretKeyRef"] == pipe_ref
+    # The key both pods state and check a user's groups with: presence and shape, also before the release.
+    assert 'get secret rag-group-statement -o go-template={{if index .data "statement-key"}}' in flat
+    assert flat.index("get secret rag-group-statement -o jsonpath={.data['statement-key']}") < flat.index("upgrade")
+    assert GROUP_STATEMENT not in r.stdout + r.stderr + log + rendered
     # The bridge is waited for after the release, at most 180 s.
     assert log.index("deploy/rag-mcp-ftp\n--timeout=180s") > log.index("upgrade")
     _assert_token_never_shown(tree, r)
+
+
+@pytest.mark.parametrize(("env", "shown"), [
+    # The word with a blank at its end, as the mapper reads it; the jobs keep their prefixes.
+    ({"ZOS_READ_DATASET_ALLOWLIST": "security-product ", "ZOS_READ_JES_JOBNAME_PREFIXES": "PAY"},
+     (". DATA SETS: no list, the z/OS security product alone decides what the z/OS user reads. Jobs: only the "
+      "prefixes in ZOS_READ_JES_JOBNAME_PREFIXES and ZOS_READ_JES_OWNER_PREFIXES\n")),
+    ({"ZOS_READ_JES_JOBNAME_PREFIXES": "security-product"},
+     (". Data sets: only the names in ZOS_READ_DATASET_ALLOWLIST and ZOS_READ_LIBRARY_ALLOWLIST. JOBS: no list, the "
+      "z/OS security product alone decides which job output the z/OS user reads\n")),
+], ids=["datasets", "jobs"])
+def test_a_zos_deploy_says_for_data_sets_and_for_jobs_whether_a_list_is_in_force(tree, env, shown):
+    r = _zos_deploy(tree, ZOS_READ_ENABLED_TOOLS="dataset_read,job_status", **env)
+    assert r.returncode == 0, r.stderr
+    assert shown in r.stdout
 
 
 def test_zos_reads_with_metrics_deploy_no_platform_scrape_and_say_so(tree):
@@ -4390,11 +4573,9 @@ _ZOS_GUARD_C = "z/OS reads are limited to signed-in team members (ADR-0012 D3 gu
 
 
 @pytest.mark.parametrize(("env", "message"), [
-    # The selection's refusals are the mapper's table (test_map_values.py): one row (ADR-0012 D3
-    # guard (b)) links deploy to it; the switch value and the Secret name are the shell's own checks.
-    ({"ZOS_READ_APPROVED_ROLES": "staff"},
-     ("ZOS_READ_ENABLED=true refused: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and OPENWEBUI_OIDC_ADMIN_ROLES "
-     "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b)); role names are not shown")),
+    # The selection's refusals are the mapper's table (test_map_values.py): one row (an admin
+    # role outside the groups) links deploy to it; the switch value and the Secret name are the shell's own checks.
+    ({"ZOS_TOOL_GROUPS": "zos-readers"}, _admin_outside("ZOS_READ_ENABLED", "ZOS_TOOL_GROUPS")),
     ({"ZOS_READ_ENABLED": "maybe"}, "ZOS_READ_ENABLED must be true/false"),
     ({"ZOS_READ_SECRET": "Zos_Read"}, "ZOS_READ_SECRET must be a DNS-subdomain name"),
 ])
@@ -4527,6 +4708,20 @@ _PARITY_CASES = {
                                            "cannot read disabled ServiceMonitor rag-agent (unexpected client error)"),
     "qdrant-volume-size": (lambda t: _live_statefulset(t, data="40Gi", snapshots="60Gi"), "QDRANT_DATA_SIZE"),
     "two-qdrant-charts": (_second_chart, "exactly one vendored Qdrant chart is required"),
+    # A live source needs the group statement's own Secret: there, well formed, and no value of it
+    # (a rotation's previous key included) held by another Secret the deployment names.
+    "group-statement-missing": (lambda t: _owui(t, *_splunk_env(t), ("STATEMENT_ABSENT", "1")),
+                                ("E_GROUP_STATEMENT_SECRET: SPLUNK_GATEWAY_ENABLED is set and Secret "
+                                 "rag-group-statement (key statement-key) cannot be read in namespace 'ns'")),
+    "group-statement-malformed": (lambda t: _owui(t, *_gitlab_env(t, FAKE_STATEMENT_B64=b64("short-statement-7731"))),
+                                  ("E_GROUP_STATEMENT_SECRET: Secret rag-group-statement key statement-key must be "
+                                   "at least 32 characters")),
+    "group-statement-reused": (lambda t: _owui(t, *_splunk_env(t, FAKE_STATEMENT_B64=b64(SPLUNK_BEARER))),
+                               ("E_GROUP_STATEMENT_SECRET_REUSED: Secret rag-group-statement holds a value that "
+                                "another Secret of this deployment holds")),
+    "group-statement-previous-reused": (lambda t: _owui(t, *_gitlab_env(
+        t, FAKE_STATEMENT_B64=b64(GROUP_STATEMENT), FAKE_STATEMENT_PREVIOUS_B64=b64(GITLAB_TOKEN),
+        FAKE_GITLAB_TOKEN_B64=b64(GITLAB_TOKEN))), "E_GROUP_STATEMENT_SECRET_REUSED: "),
     # Dry-run: the registry read-back that precedes the render reads no registry.
     "image-sha-not-full": (lambda t: (("AIRGAP_DRYRUN", "1"), ("IMAGE_SHA", "abc1234")),
                            "IMAGE_SHA must be a full git SHA"),
@@ -4546,8 +4741,9 @@ def test_validate_refuses_what_the_deploy_preflight_refuses(tree, case):
     assert deployed.returncode != 0, deployed.stdout
     assert _refusal(deployed.stderr) == _refusal(validated.stderr)
     assert _mutations(tree) == [] and "new-project" not in _helm_log(tree).split()
-    for secret in ("Short1!", b64("Short1!"), "U1lOVEhFVElD"):
-        assert secret not in validated.stdout + validated.stderr
+    for secret in ("Short1!", b64("Short1!"), "U1lOVEhFVElD", GROUP_STATEMENT, SPLUNK_BEARER, GITLAB_TOKEN,
+                   "short-statement-7731"):
+        assert secret not in validated.stdout + validated.stderr + deployed.stdout + deployed.stderr
 
 
 def test_validate_passes_what_deploy_accepts_and_never_touches_dist(tree):
@@ -4632,7 +4828,8 @@ def _deployment_secret_refs(tree, name, container):
 
 def test_tool_research_is_off_by_default_and_the_deploy_says_nothing(tree):
     """Off, the deploy renders and says what it did before the mode existed, also with the
-    entry's Secret references kept in airgap.env: no Secret of the entry is read."""
+    entry's Secret references kept in airgap.env: no Secret of the entry is asked for a key. Only
+    the group statement's reuse check looks at the values of every Secret a key names."""
     shown = []
     for r in (_zos_deploy(tree), _zos_deploy(tree, TOOL_RESEARCH_ENABLED="false"),
               _zos_deploy(tree, TOOL_RESEARCH_PIPE_SECRET="tools-pipe", TOOL_RESEARCH_AUDIT_SECRET="tools-audit",
@@ -4642,7 +4839,8 @@ def test_tool_research_is_off_by_default_and_the_deploy_says_nothing(tree):
         rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
         values = (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
         assert "TOOL_RESEARCH" not in rendered and "toolResearch" not in values
-        assert "tools-pipe" not in _helm_log(tree) and "tools-audit" not in _helm_log(tree)
+        reads = re.findall(r"get secret tools-(?:pipe|audit) -o (\S+ \S+)", _helm_log(tree).replace("\n", " "))
+        assert set(reads) <= {"go-template={{range .data}}{{.}}{{\"\\n\"}}{{end}}"}, reads
         shown.append((r.stdout, r.stderr, rendered, values))
     assert shown[0] == shown[1] == shown[2]
 
@@ -4717,7 +4915,6 @@ def _gitlab_tools_deploy(tree, **env):
     return _gitlab_deploy(tree, **{
         **_TOOLS_ON, "TOOL_RESEARCH_TOOLS": "manuals_search,read_file,read_job_log",
         "TOOL_RESEARCH_AUDIT_SECRET": "tools-audit", "TOOL_RESEARCH_GITLAB_SECRET": "tools-gitlab",
-        "GITLAB_GATEWAY_APPROVED_ROLES": "staff,docs-admins",
         "FAKE_ENTRY_SECRET_B64": b64(TOOLS_ENTRY_SECRET), "FAKE_AGENT_SECRET_B64": b64(TOOLS_GITLAB_AGENT),
         "FAKE_GITLAB_TOKEN_B64": b64(GITLAB_TOKEN), **env})
 
@@ -4736,6 +4933,28 @@ def test_the_gitlab_tools_deploy_checks_the_agents_secret_and_pass_it_by_referen
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     for value in (TOOLS_GITLAB_AGENT, GITLAB_TOKEN, b64(TOOLS_GITLAB_AGENT)):
         assert value not in rendered + r.stdout + r.stderr + _helm_log(tree), value
+
+
+def test_gateways_only_the_agent_calls_need_no_own_litellm_key(tree):
+    """TEAM_MODEL_EGRESS_CIDRS empty, with a tool of each gateway listed, turns the Team models off:
+    the deploy says so, does not ask for Open WebUI's own LiteLLM key, and gives that pod no tool
+    server."""
+    data = tree[0] / "src" / "rosetta" / "gateways"  # the site field-name rule the mapper reads
+    data.mkdir(parents=True)
+    shutil.copy(REPO / "src" / "rosetta" / "gateways" / "smf_templates.json", data)
+    r = _gitlab_tools_deploy(
+        tree, splunk=True, TEAM_MODEL_EGRESS_CIDRS="", MISSING_KEY="openwebui-llm-api-key",
+        TOOL_RESEARCH_TOOLS="splunk_search,read_file", TOOL_RESEARCH_SPLUNK_SECRET="tools-splunk",
+        TOOL_RESEARCH_SPLUNK_SMF30=("index=main,sourcetype=st:a,retention_days=30,job=F2,step=F2,procstep=F2,"
+                                    "program=F2,completion=F2,abend=F2,subtype=F2"),
+        TOOL_RESEARCH_SPLUNK_PACED_CHECK="true", TOOL_RESEARCH_DEADLINE_S="500", ROUTE_TIMEOUT_S="600")
+    assert r.returncode == 0, r.stderr
+    for source in ("SPLUNK", "GITLAB"):
+        assert (f"permitted to the groups in {source}_TOOL_GROUPS; Team model off (TEAM_MODEL_EGRESS_CIDRS empty): "
+                "only the agent calls the gateway; ") in r.stdout, source
+    assert "each tool set has its own Team model" not in r.stdout
+    assert "openwebui-llm-api-key" not in _helm_log(tree)
+    assert "TOOL_SERVER_CONNECTIONS" not in _deployment_env(tree, "rag-openwebui", "openwebui")
 
 
 @pytest.mark.parametrize(("env", "message"), [

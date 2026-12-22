@@ -21,7 +21,7 @@ class BoundedRequestText(BaseModel):
         from rosetta.agent import app as app_mod
 
         validate_request_text(
-            app_mod.settings,
+            app_mod.named_settings(getattr(self, "model_id", None)),
             query=getattr(self, "query", None),
             product=getattr(self, "product", None),
             version=getattr(self, "version", None),

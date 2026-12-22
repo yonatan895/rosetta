@@ -45,7 +45,8 @@ export_operator_env
 if [ "$SUBCMD" = "show" ]; then
     python3 -I scripts/airgap/config_tool.py show \
         --env-file "${_AIRGAP_ENV_FILE:-}" \
-        --cli-keys "${_AIRGAP_ENV_CLI_KEYS:-}"
+        --cli-keys "${_AIRGAP_ENV_CLI_KEYS:-}" \
+        --model-keys "$_AIRGAP_ENV_MODEL_KEYS"
 else
     python3 -I scripts/airgap/config_tool.py check \
         --env-file "${_AIRGAP_ENV_FILE:-}"

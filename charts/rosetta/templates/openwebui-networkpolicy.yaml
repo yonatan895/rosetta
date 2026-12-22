@@ -34,6 +34,10 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+        {{- if include "rosetta.callerModelKeys" . }}
+        - protocol: TCP
+          port: 8443
+        {{- end }}
     - to:
         - namespaceSelector:
             matchExpressions:
@@ -57,7 +61,7 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.openwebui.idpEgress.port }}
-    {{- $teamGateways := include "rosetta.teamGateways" . | fromJsonArray }}
+    {{- $teamGateways := ternary (include "rosetta.teamGateways" . | fromJsonArray) list (not (empty (include "rosetta.teamModels" .))) }}
     {{- if $teamGateways }}
     # Team tools (ADR-0010 R2 amendment): the gateway Services and LiteLLM.
     {{- range $g := $teamGateways }}

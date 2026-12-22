@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, runtime_checkable
 from uuid import UUID
 
@@ -360,6 +361,16 @@ class ChatResult(BaseModel):
     served_model: str | None = None
 
 
+@dataclass(frozen=True)
+class ModelCredential:
+    """What one call to a reasoning model authenticates with, passed with the call and never kept
+    by a client. `callers`: the key is one caller's own, so an endpoint's refusal of it says
+    nothing about the model for anybody else and changes no state the callers share."""
+
+    key: str | None = field(default=None, repr=False)
+    callers: bool = False
+
+
 @runtime_checkable
 class Tokenizer(Protocol):
     """Token counting for context budgeting; server-backed counts cost one RPC per call, so
@@ -378,7 +389,8 @@ class ZoweMCP(Protocol):
     Tool results are untrusted; the call site screens them."""
 
     def call_tool(
-        self, name: str, arguments: dict[str, str], timeout_s: float | None = None
+        self, name: str, arguments: dict[str, str], timeout_s: float | None = None,
+        *, caller: str | None = None,
     ) -> dict: ...
 
     def close(self) -> None: ...

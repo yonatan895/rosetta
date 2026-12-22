@@ -26,6 +26,7 @@ from opentelemetry import trace
 
 from rosetta.mcp.backend import (
     EMPTY_LISTING,
+    LOGON_MAY_COUNT,
     UNKNOWN_ENTRY,
     ByteRead,
     DatasetAttributes,
@@ -94,6 +95,13 @@ class _StopListing(Exception):
 
 def _is_530_error(exc: Exception) -> bool:
     return isinstance(exc, ftplib.error_perm) and str(exc).strip().startswith("530")
+
+
+def _logon_refused(exc: Exception) -> bool:
+    """A reply to `USER`, `PASS` or `ACCT` other than success, one with an unknown code or none
+    included. Only 421 says the service itself is not available; every other one, 530 for an
+    address the site does not permit included, may be the security product refusing this user."""
+    return isinstance(exc, ftplib.Error) and not str(exc).startswith("421")
 
 
 def translate_ftp_error(exc: Exception) -> ZosBackendError:
@@ -515,8 +523,12 @@ def _open_session(config: FTPConfig, factory: type[ftplib.FTP], progress: list[s
     except Exception as exc:
         with contextlib.suppress(Exception):
             ftp.close()
-        if _is_530_error(exc):
+        if _logon_refused(exc):
             raise LogonFailed("FTP logon failed") from exc
+        # A reply came that is not text, or the last one read asked for the password or the account,
+        # so that went out and its own reply was not read.
+        if isinstance(exc, UnicodeDecodeError) or getattr(ftp, "lastresp", "").startswith("3"):
+            exc.add_note(LOGON_MAY_COUNT)
         raise
     progress.append("logon")
 

@@ -125,6 +125,7 @@ def render_show(
     *,
     env_file: Path | None = None,
     cli_keys: set[str] | None = None,
+    model_keys: frozenset[str] = frozenset(),
 ) -> str:
     """Format effective configuration grouped by registry section (receipt-safe)."""
     file_assignments = scan_env_file(env_file) if env_file is not None else {}
@@ -155,8 +156,12 @@ def render_show(
             )
             is_file = entry.name in file_keys
 
-            # Precedence: env/CLI > file > default/preset.
-            if is_cli and raw != "":
+            # Precedence: env/CLI > file > default/preset. The models file's keys have no other
+            # source: models_file.py refuses them in the operator file and the environment.
+            if entry.name in model_keys and raw != "":
+                source = f"set ({values.get('LLM_MODELS_FILE', '')})"
+                is_set = True
+            elif is_cli and raw != "":
                 source = "set (env)"
                 is_set = True
             elif is_file and raw != "":
@@ -468,12 +473,29 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
         _add_unique(errors, str(exc))
 
     try:
-        model_config.require_zos_bridge_agent_bounds(effective)
+        model_config.group_statement(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
 
     try:
-        model_config.require_plan_effort_sent(effective)
+        model_config.require_zos_bridge_agent_bounds(effective)
+    except ValueError as exc:
+        _add_unique(errors, str(exc))
+
+    for rule in (model_config.require_plan_effort_sent, model_config.require_model_tools_allowed,
+                 model_config.require_model_modes_on, model_config.require_every_model_starts):
+        try:
+            rule(effective)
+        except ValueError as exc:
+            _add_unique(errors, str(exc))
+
+    try:
+        model_config.require_chat_compact_fits(effective)
+    except ValueError as exc:
+        _add_unique(errors, str(exc))
+
+    try:
+        model_config.require_callers_keys_encrypted(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
 
@@ -549,6 +571,8 @@ def main(argv: list[str] | None = None) -> int:
     p_show.add_argument("--env-file", default="", help="Selected airgap.env path (if any).")
     p_show.add_argument("--cli-keys", default=None, help="Space-separated keys set in caller env/CLI.")
 
+    p_show.add_argument("--model-keys", default="", help="Space-separated keys the models file set.")
+
     p_check = sub.add_parser("check", help="Check operator configuration for errors and warnings.")
     p_check.add_argument("--env-file", default="", help="Selected airgap.env path (if any).")
     p_check.add_argument(
@@ -568,7 +592,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "show":
         cli_keys = set(args.cli_keys.split()) if args.cli_keys is not None else None
-        sys.stdout.write(render_show(os.environ, env_file=env_file, cli_keys=cli_keys))
+        sys.stdout.write(render_show(os.environ, env_file=env_file, cli_keys=cli_keys,
+                                     model_keys=frozenset(args.model_keys.split())))
         return 0
 
     errors, warnings = check_config(os.environ, env_file=env_file)

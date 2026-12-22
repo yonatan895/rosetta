@@ -34,6 +34,8 @@ try:
     if r.status_code != 200 or data.get("status") != "ok":
         print(f"healthz status={r.status_code} body={data}", file=sys.stderr)
         sys.exit(1)
+    for name, state in (data.get("models") or {}).items():  # several models: a report, never a gate
+        print(f"model {name}: {state}")
 except Exception as e:
     print(f"healthz probe exception: {e}", file=sys.stderr)
     sys.exit(1)

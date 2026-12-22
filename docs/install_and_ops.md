@@ -53,7 +53,7 @@ Rosetta is a citation-first retrieval-augmented generation engine designed for ~
 - **Host runner:** signed bundle bootstrap installs verified Task into `.tools/bin/task`; no Make, preinstalled Task, Go, application Python or internet is needed for bootstrap. Keep `git`, POSIX shell, `tar`, `sha256sum` and `openssl` available for its verification steps.
 - **OpenShift Client:** `oc` (v4.12+) or `kubectl`.
 - **Helm:** checksum-pinned **4.3.0**, as used by [the deployment workflow](../.github/workflows/e2e.yml); the launcher requires Helm 4. Transfer the verified client with the operator tools. Both `charts/rosetta` and `charts/qdrant-1.19.2.tgz` are local; do **not** run `helm repo add` in the air gap.
-- **Rendering:** host `python3` with its standard library and the `yaml` module (PyYAML) for release-value serialization, render and ownership checks. Bootstrap itself does not require Python; load and deployment do. No application packages or runtime dependency downloads are needed on the bastion.
+- **Rendering:** host `python3` with its standard library and the `yaml` module (PyYAML) for release-value serialization, render and ownership checks. Bootstrap itself does not require Python; load and deployment do. With a [models file](deploy.md#models-file) every stage that reads the operator configuration needs both. No application packages or runtime dependency downloads are needed on the bastion.
 - **Image Tooling:** `skopeo` (for loading the bundle's `oci-archive` image members into the internal registry). skopeo ignores `TMPDIR` for `oci-archive` and uses `/var/tmp` unless `--tmpdir` is given: add `--tmpdir /work/tmp` to `SKOPEO_ARGS` when `/var/tmp` is not writable. `load.sh` checks that directory (exists, writable, room for the largest member) before the first push. Let a restrictive `--policy` file admit the `oci-archive` transport ([image format](deploy.md#bundle-image-format)).
 - **Cluster Permissions:** Access to create/manage workloads in the target namespace with `restricted-v2` SCC.
 
@@ -918,6 +918,10 @@ upload it.
 The configuration is whatever `airgap.env` held at the deploy, the same for every user. With
 the feedback service on, each answer's record names the configuration that produced it.
 
+Two models are two configurations, each with its own digest. Put both in one
+[models file](deploy.md#models-file) and users choose between them; the report then also lists
+`model_id`, and no second deployment is needed.
+
 1. Deploy configuration A. Read its digest and the keys it stands for from the start-up line,
    and note them beside a copy of that `airgap.env` (a text key is named without its value; once
    the pod's log has rotated, find the line in the platform's log store):
@@ -931,8 +935,17 @@ the feedback service on, each answer's record names the configuration that produ
 3. Change the keys in `airgap.env`, run `airgap:validate` and `airgap:deploy`, and note the new
    digest. The digest must differ; if it does not, no key that shapes an answer changed. An
    address is not in it: another endpoint under the same model name keeps the digest.
-4. When B has collected as long, [export](#exporting-and-importing-feedback-records-adr-0005) and run
-   `sh scripts/tools/run-task.sh feedback:report IN=<file> OUT=<file>`; read **By settings digest**.
+4. When B has collected as long, [export](#exporting-and-importing-feedback-records-adr-0005), make the
+   report outside any git work tree, and read **By settings digest**:
+
+   ```sh
+   (umask 077; oc -n "$NAMESPACE" exec -i deploy/rag-agent -c agent -- \
+     python3 -m rosetta.feedback.report --in - < feedback-export.jsonl > feedback-report.md)
+   ```
+
+   It runs in the agent pod because the report needs the application's Python packages, which a bastion
+   does not have, and the small feedback pod is serving. It reads the export from its input, not the live store, and writes nothing in the pod. The task
+   `feedback:report` does the same on a machine with the development environment (`.venv`).
 
 Change one thing at a time: a group that differs in two keys, a release or a corpus build
 cannot say which one mattered (the report lists the releases and corpus builds in each group).
@@ -952,7 +965,10 @@ reads at it. Before turning it on, the site needs written approvals, an
 binding and firewall rules. Then create the Secret `zos-read` (keys
 `ftp-user` and `ftp-password`) and the bearer Secret `zos-bridge` (key
 `bridge-token`, `ZOS_BRIDGE_TOKEN_SECRET`) and set the `ZOS_*` keys of
-`airgap.env.example`, starting with `ZOS_READ_DRY_RUN=true`. A second Secret
+`airgap.env.example`, starting with `ZOS_READ_DRY_RUN=true`. Validate and deploy also need the Secret
+`rag-group-statement` (key `statement-key`), with which Open WebUI signs the user's groups for the agent;
+its name is fixed and it has no key in `airgap.env`. [Who may use a live tool](deploy.md#tool-groups) has the
+command and the groups to create first. Another Secret
 (`ZOS_READ_AUDIT_SECRET`, key `audit-key`: printable ASCII only, e.g.
 `openssl rand -hex 32 | oc -n "$NAMESPACE" create secret generic zos-audit --from-file=audit-key=/dev/stdin`) holds the docs
 Pipe's audit-tag key, which validate and deploy require while Open WebUI is on. Another Secret
@@ -961,8 +977,8 @@ newline, e.g. `openssl rand -hex 32 | tr -d '\n' | oc -n "$NAMESPACE" create sec
 holds the docs Pipe's secret, which validate and deploy require whenever reads are on: the agent
 makes the ordinary Docs read only for requests that carry it (a read made in tool-directed
 research is admitted by that mode's own secret, §4.4.5). Validate and deploy
-refuse unless every Open WebUI sign-in and admin role is in
-`ZOS_READ_APPROVED_ROLES`. They also refuse with
+refuse without `ZOS_TOOL_GROUPS`, the groups whose members may use the reads, and while an Open WebUI admin role is
+missing from it ([who may use a live tool](deploy.md#tool-groups)). They also refuse with
 `AGENT_NETWORK_POLICY=false` or extra agent namespaces, and when the transport is
 not pinned; with Open WebUI off they accept only a dry run, and with it on
 they need a release whose docs Pipe carries the audit tag. The procedure, the probes, the refusals and the rollback
@@ -2093,6 +2109,15 @@ Secret, or set `OPENWEBUI_ENABLED=false`. With neither, validation refuses befor
 cluster change and the running release is untouched (fail closed, ADR-0008 items 3
 and 4). Follow the "Upgrade consequence for existing sites" paragraph of
 [deploy.md](deploy.md#docs-front-end), and review the new keys in `airgap.env.example`.
+
+A site that has z/OS reads, the Splunk gateway or the GitLab gateway on must say who may use
+each before the next `airgap:validate`: create the groups in Open WebUI and the Secret
+`rag-group-statement`, set `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` or `GITLAB_TOOL_GROUPS`, and take out the
+retired keys that validate names ([procedure](deploy.md#tool-groups)). Without them, validate and deploy
+refuse before any change.
+
+`airgap:pipeline` also ingests when `CORPUS_PVC` is set. For an upgrade that keeps its index, run
+`airgap:validate`, `airgap:load` and `airgap:deploy` one by one instead.
 
 If the new release changes the extraction rules version, the stored corpus is stale:
 a non-empty collection written by a different rules version refuses an ordinary ingest.

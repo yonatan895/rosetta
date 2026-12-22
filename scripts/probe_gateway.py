@@ -24,6 +24,7 @@ import httpx2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from rosetta.agent.served_models import other_model_settings
 from rosetta.agent.tokenizer import _tokenize_count, count_request_body, usage_prompt_tokens
 from rosetta.config import Settings, bearer_auth_headers, load_settings
 from rosetta.model_args import chat_request_body, parse_body_fields
@@ -788,6 +789,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="count probe: usage.prompt_tokens of a 1-token completion, stable and growing")
     parser.add_argument("--probe-image", action="store_true",
                         help="image probe: the model reads a synthetic digit image back; image token cost")
+    parser.add_argument("--model-id", default=None, metavar="ID",
+                        help="probe only this model of the models file (default: the first in every probe, "
+                             "and the chat and token count of each)")
     parser.add_argument("--stream", action="store_true", help="require a successful chat stream ending in [DONE]")
     parser.add_argument("--require-reasoning", action="store_true", help="fail when reasoning is not configured")
     parser.add_argument("--require-tokenizer", action="store_true", help="require chat-template-aware model token counts")
@@ -814,6 +818,13 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("candidate options require --probe-args")
 
     settings = load_settings()
+    others = other_model_settings(settings)
+    if args.model_id is not None and args.model_id != settings.llm_model_id:
+        if args.model_id not in others:
+            parser.error("--model-id is not a model this deployment serves")
+        settings, others = others[args.model_id][1], {}
+    elif args.model_id is not None:
+        others = {}
     if args.probe_args:
         return run_arg_probe(settings, args, parser)
     if args.probe_count:
@@ -878,6 +889,16 @@ def main(argv: list[str] | None = None) -> int:
     status, detail = check_tokenize(settings, args.timeout, args.require_tokenizer)
     print(f"[{status.upper()}] {detail}")
     failures += status == "fail"
+
+    # The served models after the first (LLM_MODELS), each asked as its own requests will be.
+    for name, (_, model_settings) in others.items():
+        for check in (
+            check_chat(model_settings, args.timeout, args.stream, args.max_tokens),
+            check_tokenize(model_settings, args.timeout, args.require_tokenizer),
+        ):
+            status, detail = check
+            print(f"[{status.upper()}] model {name}: {detail}")
+            failures += status == "fail"
 
     if recommendation is not None:
         current = settings.rerank_endpoint_order

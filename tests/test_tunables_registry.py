@@ -38,6 +38,8 @@ BASE = {
 }
 ENTRIES = pytest.mark.parametrize("entry", tunables.TUNABLES, ids=lambda entry: entry.name)
 NAMES = {entry.name for entry in tunables.TUNABLES}
+# The ones the operator file takes: the others are set per model in the models file only.
+SITE_KEYS = [entry for entry in tunables.TUNABLES if not entry.models_only]
 SUPPLIED = "zz-supplied-text-zz"
 # The template whose pod each name in tunables.PODS is, and the rendered object it becomes.
 # The agent's env list is the shared template the Deployment (and the site-evaluation CronJob) includes.
@@ -48,6 +50,9 @@ CHOICE = tunables.Tunable("SAMPLE_CHOICE", "enum", "first", ("agent",), "operati
                           choices=("first", "second"))
 
 
+# Lists of group names as a directory writes them: any script, a backslash, blanks inside a name and
+# a semicolon, which every other list of names refuses.
+GROUP_KEYS = {"ZOS_TOOL_GROUPS", "SPLUNK_TOOL_GROUPS", "GITLAB_TOOL_GROUPS"}
 # Texts one list of names refuses beyond what every list refuses, written out per entry.
 MORE_REFUSED = {"QUERY_HEBREW_PREFIXES": ["true", "1", "\u05d4\u05d4\u05d4", "\u05d4a"]}
 
@@ -57,8 +62,10 @@ def is_number(entry: tunables.Tunable) -> bool:
 
 
 def supplied(entry: tunables.Tunable) -> str:
-    """SUPPLIED as text the entry refuses: with blanks for a list of names, which takes it, and
-    with slashes for a sentence, which takes blanks too."""
+    """SUPPLIED as text the entry refuses: with blanks for a list of names, which takes it, with
+    slashes for a sentence, which takes blanks too, and with a "$" for group names, which take both."""
+    if entry.name in GROUP_KEYS:
+        return f"{SUPPLIED}$"
     return SUPPLIED.replace("-", " " if entry.most else "/") if entry.kind == "str" else SUPPLIED
 
 
@@ -97,6 +104,11 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
         return {low: low, high: high, "A": "A"}, [  # type: ignore[dict-item]
             supplied(entry), " ", ",", f" {low}", f"{low} ", f"{low}\n", f"{low}\nQuery", f"{high}A",
             *[f"a{mark}b" for mark in "\"'$`\\:;#&|<>(){}*?!~=%\t\xe9"]]
+    if entry.name in GROUP_KEYS:
+        names = ["CORP\\Mainframe Team", "צוות מערכת,CORP\\équipe", "a;b", "A" * 120]
+        return {low: low, high: high, **{text: text for text in names}}, [  # type: ignore[dict-item]
+            supplied(entry), " ", f"{low},", f",{low}", f"{low},,{low}", f"{low}, {low}", f"{low} ,{low}", f" {low}",
+            f"{low} ", f"{low}\n", ",".join([str(low)] * 9), "A" * 121, *[f"a{mark}b" for mark in "\"'$\t\n"]]
     if entry.kind == "str":
         longest = ["A" * entry.id_chars] if entry.id_chars else []
         return {low: low, high: high, **{text: text for text in longest}}, [  # type: ignore[dict-item]
@@ -129,8 +141,11 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
 
 # Keys an entry's whole range needs beside it, written out per entry: an effort word stands only
 # when the served set lists it (model_config.require_plan_effort_sent and Settings refuse it
-# otherwise: test_a_planning_effort_the_pod_would_refuse_... and test_config hold that rule).
-COMPANIONS = {"TOOL_RESEARCH_PLAN_EFFORT": {"LLM_REASONING_EFFORTS": "low,medium,high,xhigh"}}
+# otherwise: test_a_planning_effort_the_pod_would_refuse_... and test_config hold that rule). The
+# auto-compact threshold's top needs the largest window (test_a_compact_threshold_...).
+COMPANIONS = {name: {"LLM_REASONING_EFFORTS": "low,medium,high,xhigh"} for name in (
+    "TOOL_RESEARCH_PLAN_EFFORT", "LLM_REASONING_EFFORT_QUICK", "LLM_REASONING_EFFORT_THOROUGH")}
+COMPANIONS["CHAT_COMPACT_AT_TOKENS"] = {"LLM_MAX_MODEL_LEN": "1048576"}
 
 
 def companion(entry: tunables.Tunable) -> dict[str, str]:
@@ -219,7 +234,9 @@ def test_the_registry_is_well_formed():
     # environment (the Task bridge does not carry it), and none is also written by hand.
     for entry in tunables.TUNABLES:
         key = operator_keys.OPERATOR_KEYS_BY_NAME[entry.name]
-        assert key.surfaces == {"shell_snapshot", "example", "preflight", "tunable"}, entry.name
+        assert key.surfaces == {"shell_snapshot", "preflight", "tunable"} | (
+            set() if entry.models_only else {"example"}), entry.name
+        assert not entry.models_only or entry.model_field, entry.name
         assert (key.key_type, key.min_value, key.max_value, key.allowed_values, key.description) == (
             entry.kind, entry.minimum, entry.maximum, entry.choices, entry.description)
         assert key.default == (None if entry.unset_means else entry.default)
@@ -350,24 +367,64 @@ def test_a_switch_that_needs_another_is_refused_true_alone_everywhere(monkeypatc
     assert str(caught.value) == entry.message()
 
 
-@pytest.mark.parametrize(("env", "message"), [
-    ({"TOOL_RESEARCH_PLAN_EFFORT": "high"}, "TOOL_RESEARCH_PLAN_EFFORT must be one of LLM_REASONING_EFFORTS or lowest"),
+SERVED_AND_SENT = {"LLM_REASONING_EFFORTS": "low,medium,high", "LLM_EFFORT_TRANSPORT": "top_level"}
+
+
+@pytest.mark.parametrize(("env", "message", "cure"), [
+    ({"TOOL_RESEARCH_PLAN_EFFORT": "high"}, "TOOL_RESEARCH_PLAN_EFFORT must be one of LLM_REASONING_EFFORTS or lowest",
+     SERVED_AND_SENT),
     ({"TOOL_RESEARCH_PLAN_EFFORT": "medium", "LLM_EFFORT_TRANSPORT": "none"},
      ("TOOL_RESEARCH_PLAN_EFFORT other than lowest needs LLM_EFFORT_TRANSPORT top_level or chat_template: "
-      "with none no effort is sent")),
-], ids=["not-listed", "not-sent"])
-def test_a_planning_effort_the_pod_would_refuse_stops_validate_the_mapper_and_config_check(env, message, tmp_path):
-    """The agent's start-up rule between TOOL_RESEARCH_PLAN_EFFORT and the effort keys, restated:
-    the same names-only message at validate, in the mapper and in airgap:config check; listed
-    and sent, the same effort passes."""
+      "with none no effort is sent"), SERVED_AND_SENT),
+    ({"CALLER_MODEL_KEYS_ENABLED": "true", "LLM_MODEL_REASONING": "m", "LLM_BASE_URL": "http://llm.example.invalid/v1"},
+     ("CALLER_MODEL_KEYS_ENABLED=true needs an https:// LLM_BASE_URL (or GATEWAY_BASE_URL): the model keys of users "
+      "and departments would cross the network unencrypted. Set the gateway's https:// address, with "
+      "GATEWAY_CA_CONFIGMAP for a site CA, or CALLER_MODEL_KEYS_ENABLED=false"),
+     {"LLM_BASE_URL": "https://llm.example.invalid/v1"}),
+], ids=["effort-not-listed", "effort-not-sent", "callers-keys-in-plain"])
+def test_a_combination_the_pod_would_refuse_stops_validate_the_mapper_and_config_check(
+    env, message, cure, tmp_path, monkeypatch
+):
+    """The agent's start-up rules between keys, restated: the same names-only message at validate,
+    in the mapper, in airgap:config check and from the agent; with the cure it passes."""
     from scripts.airgap.config_tool import check_config
 
     out = tmp_path / "values.yaml"
     for done in (run_tool("model_config.py", env=env), run_tool("map_values.py", "--out", str(out), env=env)):
         assert (done.returncode, done.stderr, done.stdout) == (1, f"FAIL: {message}\n", "") and not out.exists()
     assert message in check_config({"OPENWEBUI_ENABLED": "false", **env})[0]
-    served = {**env, "LLM_REASONING_EFFORTS": "low,medium,high", "LLM_EFFORT_TRANSPORT": "top_level"}
-    assert run_tool("model_config.py", env=served).returncode == 0
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError) as refused:
+        Settings(_env_file=None)
+    assert message in str(refused.value)
+    assert run_tool("model_config.py", env={**env, **cure}).returncode == 0
+
+
+@pytest.mark.parametrize(("env", "most"), [
+    ({}, 251264),
+    ({"LLM_MAX_MODEL_LEN": "1000000"}, 989120),
+    ({"LLM_RESERVED_OUTPUT_TOKENS": "16384", "LLM_THINKING_RESERVE_TOKENS_COMPLEX": "32768"}, 212864),
+])
+def test_a_compact_threshold_the_pod_would_refuse_stops_validate_the_mapper_and_config_check(env, most, tmp_path, monkeypatch):
+    """The highest threshold a window holds beside the reserves, the larger thinking reserve and
+    the margin: one more is refused by the agent and by the three operator checks, which name the
+    number that fits."""
+    from scripts.airgap.config_tool import check_config
+
+    out = tmp_path / "values.yaml"
+    fits, over = ({**env, "CHAT_COMPACT_AT_TOKENS": str(most + extra)} for extra in (0, 1))
+    assert run_tool("model_config.py", env=fits).returncode == 0
+    message = (f"CHAT_COMPACT_AT_TOKENS must be at most {most}: LLM_MAX_MODEL_LEN less LLM_RESERVED_OUTPUT_TOKENS, "
+               "the larger thinking reserve and a margin of 128 tokens")
+    for done in (run_tool("model_config.py", env=over), run_tool("map_values.py", "--out", str(out), env=over)):
+        assert (done.returncode, done.stderr, done.stdout) == (1, f"FAIL: {message}\n", "") and not out.exists()
+    assert message in check_config({"OPENWEBUI_ENABLED": "false", **over})[0]
+    for name in env:
+        monkeypatch.setenv(name, env[name])
+    assert Settings(_env_file=None, chat_compact_at_tokens=most).chat_compact_at_tokens == most
+    with pytest.raises(ValueError, match="must not exceed LLM_MAX_MODEL_LEN"):
+        Settings(_env_file=None, chat_compact_at_tokens=most + 1)
 
 
 def test_unset_writes_no_values_and_no_environment(tmp_path):
@@ -389,19 +446,20 @@ def zero_led(value: tunables.Value) -> str:
     (sample, tunables.shown), (lambda entry: ends(entry)[1], zero_led),
 ], ids=["lowest", "highest", "sample", "leading zeros"])
 def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick, spell, tmp_path, monkeypatch):
-    chosen = {entry.name: pick(entry) for entry in tunables.TUNABLES}
-    values, docs = render(tmp_path, {name: spell(value) for name, value in chosen.items()})
-    _, plain = render(tmp_path, {})
+    chosen = {entry.name: pick(entry) for entry in SITE_KEYS}
+    beside = COMPANIONS["CHAT_COMPACT_AT_TOKENS"]  # the window the highest threshold needs
+    values, docs = render(tmp_path, {**beside, **{name: spell(value) for name, value in chosen.items()}})
+    _, plain = render(tmp_path, beside)
     assert yaml.safe_load(values)["tunables"] == {
-        pod: {entry.name: chosen[entry.name] for entry in tunables.TUNABLES if pod in entry.pods}
+        pod: {entry.name: chosen[entry.name] for entry in SITE_KEYS if pod in entry.pods}
         for pod in tunables.PODS}
     # The pod's text is the value in its one plain spelling (0024 renders 24), and the agent
     # reads it back as that value.
     assert tunable_env(docs) == {
         POD_TEMPLATES[pod][1]: {entry.name: tunables.shown(chosen[entry.name])
-                                for entry in tunables.TUNABLES if pod in entry.pods}
+                                for entry in SITE_KEYS if pod in entry.pods}
         for pod in tunables.PODS}
-    for entry in tunables.TUNABLES:
+    for entry in SITE_KEYS:
         assert agent_reads(monkeypatch, entry, tunables.shown(chosen[entry.name])) == chosen[entry.name]
     assert without_tunables(docs) == plain
     # In name order after the pod's own entries, so a new key never moves an existing one.
@@ -414,7 +472,8 @@ def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick
 
 def test_the_generations_job_gets_no_tunable_and_a_refused_value_still_stops_it(tmp_path):
     out = tmp_path / "generations.yaml"
-    env = {entry.name: tunables.shown(sample(entry)) for entry in tunables.TUNABLES}
+    env = {entry.name: tunables.shown(sample(entry)) for entry in SITE_KEYS}
+    env |= COMPANIONS["CHAT_COMPACT_AT_TOKENS"]
     done = run_tool("map_values.py", "--out", str(out), "--generations-arg", "list", env=env)
     assert done.returncode == 0, done.stderr
     assert "tunables" not in out.read_text(encoding="utf-8")
@@ -428,7 +487,15 @@ def test_the_generations_job_gets_no_tunable_and_a_refused_value_still_stops_it(
     assert refused.returncode == 1 and refused.stderr == f"FAIL: {entry.message()}\n" and not out.exists()
 
 
-@ENTRIES
+def test_a_key_of_one_model_is_refused_outside_the_models_file():
+    one = next(entry for entry in tunables.TUNABLES if entry.models_only)
+    done = run_tool("model_config.py", env={one.name: tunables.shown(sample(one))})
+    assert done.returncode == 1 and done.stderr == (
+        f"FAIL: {one.name} is set in the models file only, as {one.model_field} of a model "
+        "(LLM_MODELS_FILE, docs/deploy.md#models-file)\n")
+
+
+@pytest.mark.parametrize("entry", SITE_KEYS, ids=lambda entry: entry.name)
 def test_a_refused_value_stops_validate_and_the_mapper_before_any_values_file(entry, tmp_path):
     low, high = ends(entry)
     out = tmp_path / "values.yaml"
@@ -491,21 +558,21 @@ def test_a_lifted_range_holds_only_while_its_key_is_true():
 def test_airgap_config_lists_and_bounds_every_tunable_from_the_registry(tmp_path):
     shown = config_tool.render_show({}, cli_keys=set())
     assert f"[{tunables.SECTION}]" in shown
-    for entry in tunables.TUNABLES:
+    for entry in SITE_KEYS:
         default = "<unset>" if entry.unset_means else tunables.shown(entry.default)
         assert f"  {entry.name} = {default}  [default]\n" in shown
-    chosen = {entry.name: tunables.shown(sample(entry)) for entry in tunables.TUNABLES}
+    chosen = {entry.name: tunables.shown(sample(entry)) for entry in SITE_KEYS}
     shown = config_tool.render_show(chosen, cli_keys=set(chosen))
     for name, text in chosen.items():
         assert f"  {name} = {text}  [set (env)]\n" in shown
-    errors, _ = config_tool.check_config({**BASE, **chosen})
+    errors, _ = config_tool.check_config({**BASE, **COMPANIONS["CHAT_COMPACT_AT_TOKENS"], **chosen})
     assert not [error for error in errors if any(name in error for name in NAMES)]
     # One message per refused key, the registry's own, with the looser spellings of the
     # older keys ("1" for a boolean) refused too.
-    refused = {entry.name: "1" if entry.kind == "bool" else supplied(entry) for entry in tunables.TUNABLES}
+    refused = {entry.name: "1" if entry.kind == "bool" else supplied(entry) for entry in SITE_KEYS}
     errors, _ = config_tool.check_config({**BASE, **refused})
     assert [error for error in errors if any(name in error for name in NAMES)] == [
-entry.message() for entry in tunables.TUNABLES]
+entry.message() for entry in SITE_KEYS]
     assert SUPPLIED not in "\n".join(errors)
     # A key in the operator file is known, not an "unknown key".
     env_file = tmp_path / "airgap.env"
@@ -518,13 +585,13 @@ def test_what_is_set_is_described_and_measured_keys_away_from_the_default_are_na
     assert tunables.describe({}) == [] and tunables.off_baseline({}) == []
     assert tunables.describe(dict.fromkeys(NAMES, "")) == []
     assert run_tool("tunables.py", "--describe", "==> ", env={}).stdout == ""
-    measured = [entry for entry in tunables.TUNABLES if entry.klass == "measured"]
-    operational = [entry for entry in tunables.TUNABLES if entry.klass == "operational"]
+    measured = [entry for entry in SITE_KEYS if entry.klass == "measured"]
+    operational = [entry for entry in SITE_KEYS if entry.klass == "operational"]
     assert measured and operational
     # At its default a measured key is set and not named; an operational key is never named.
     # A default outside the operator range (unset_means) is reached only by unset.
     at_default = {entry.name: tunables.shown(entry.default) for entry in measured if not entry.unset_means}
-    moved = {entry.name: tunables.shown(sample(entry)) for entry in tunables.TUNABLES}
+    moved = {entry.name: tunables.shown(sample(entry)) for entry in SITE_KEYS}
     assert tunables.off_baseline({**at_default, **{entry.name: moved[entry.name] for entry in operational}}) == []
     assert tunables.off_baseline(moved) == sorted(entry.name for entry in measured)
     one = next(entry for entry in measured if entry.name in at_default)
@@ -544,9 +611,10 @@ def test_effective_gives_every_tunable_setting_as_the_pods_will_hold_it():
     assert tunables.effective({}) == {entry.setting: entry.default for entry in tunables.TUNABLES}
     assert tunables.effective({}) == {entry.setting: Settings.model_fields[entry.setting].default
                                       for entry in tunables.TUNABLES}
-    moved = {entry.name: sample(entry) for entry in tunables.TUNABLES}
+    moved = {entry.name: sample(entry) for entry in SITE_KEYS}
     assert tunables.effective({name: tunables.shown(value) for name, value in moved.items()}) == {
-        name.lower(): value for name, value in moved.items()}
+        **{entry.setting: entry.default for entry in tunables.TUNABLES},
+        **{name.lower(): value for name, value in moved.items()}}
     with pytest.raises(ValueError, match="must be"):
         tunables.effective({tunables.TUNABLES[0].name: SUPPLIED})
 
@@ -585,6 +653,11 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
         for command in ("show", "check"):
             done = _stage(tmp_path, "config.sh", command, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
             assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry)), command
+    for name in tunables.FILE_ONLY_KEYS:
+        done = _config_show(tmp_path, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {name}"})
+        assert (done.returncode, done.stdout, done.stderr) == (
+            1, "", (f"FAIL: {name} is not carried by the task command line: "
+                    "set it in the operator file (airgap.env) or the environment\n"))
     # Every stage, the ones that read no tunable included: none runs without the key.
     stages = sorted(path.name for path in AIRGAP.glob("*.sh")
                     if "refuse_retired_keys" in path.read_text(encoding="utf-8")
@@ -641,7 +714,8 @@ def test_the_runner_wrapper_refuses_a_tunable_given_as_a_task_variable(tmp_path)
 
 def test_write_regenerates_what_an_entry_owns_and_check_fails_on_drift(tmp_path):
     for relative in ("scripts/airgap/common.sh", "airgap.env.example", "charts/rosetta/values.schema.json",
-                     "taskfiles/airgap.yml", "tests/fixtures/extension-surface.json"):
+                     "taskfiles/airgap.yml", "tests/fixtures/extension-surface.json",
+                     "scripts/airgap/models.schema.json", "models.yaml.example", "docs/deploy.md"):
         (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / relative, tmp_path / relative)
     before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
@@ -693,11 +767,13 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ("wiring", "set by the chart from the deployment's structure or from another key"): (
         "qdrant_url", "feedback_url", "feedback_store_path",
         "ingest_parse_tmp_dir", "bm25_cache_dir", "zowe_mcp_enabled", "zowe_mcp_base_url",
-        "zowe_mcp_dry_run", "context_cache_path", "tool_research_splunk_url", "tool_research_gitlab_url",
+        "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "context_cache_path", "tool_research_splunk_url",
+        "tool_research_gitlab_url", "department_keys_path", "llm_model_id", "llm_models",
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
         "qdrant_api_key", "feedback_api_key", "feedback_service_token", "zowe_mcp_auth_token",
-        "zowe_mcp_pipe_secret", "tool_research_entry_secret", "embed_api_key", "llm_api_key", "rerank_api_key",
+        "zowe_mcp_pipe_secret", "tool_research_entry_secret", "group_statement_key", "previous_group_statement_key",
+        "embed_api_key", "llm_api_key", "rerank_api_key",
         "context_llm_api_key",
     ),
     ("not viable", "stored content or the identity of what is stored; changing it needs a re-embed"): (
@@ -726,7 +802,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ("pending", "measured; gets an entry in a later slice"): (
         "prompt_max_context_chars", "prompt_max_context_chars_complex", "prompt_max_chunk_chars",
         "prompt_max_chunk_chars_complex", "splunk_context_max_chars",
-        "llm_temperature", "llm_max_chunk_tokens_narrative",
+        "llm_max_chunk_tokens_narrative",
     ),
 }
 

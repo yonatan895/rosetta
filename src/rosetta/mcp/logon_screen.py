@@ -1,0 +1,660 @@
+"""Redaction of logon secrets that z/OS batch input writes (ADR-0012 D6): password operands of RACF,
+TSO and IDCAMS commands, and the forms without a PASSWORD keyword: FTP client logon lines, NETRC
+entries, Connect:Direct node ids, Teradata LOGON, SQL CONNECT, user information in URLs and
+command-line passwords.
+
+The key=value forms stay with each caller. A positional secret has no key of its own, so it is
+recognised by where it stands: the input of a step that runs the FTP client, or a block whose
+first lines are followed by FTP subcommands only. Inside such a block an unsure word is redacted;
+outside one, text is left alone. Every step reads a line a fixed number of times and every
+pattern is bounded, so the cost grows with the length of the text. The number of lines never
+changes. This is the one owner of these rules, for the z/OS bridge and the GitLab gateway."""
+
+from __future__ import annotations
+
+import re
+from functools import partial
+from typing import Literal
+
+REDACTED = "[REDACTED]"
+
+# z/OS FTP client subcommands and their usual short forms: a logon ends at the first of them.
+_SUBCOMMANDS = frozenset({
+    "!", "?", "ACCT", "ACCOUNT", "APPEND", "APP", "ASCII", "ASC", "AS", "AUTH", "BIG5", "BINARY",
+    "BIN", "BI", "BLOCK", "BYE", "CCC", "CD", "CDUP", "CLEAR", "CLOSE", "COMPRESS", "CPROTECT",
+    "CWD", "DEBUG", "DELETE", "DEL", "DELIMIT", "DIR", "DISCONNECT", "DUMP", "EBCDIC", "EBC",
+    "EUCKANJI", "EXIT", "FEATURE", "FILE", "GET", "GLOB", "HANGEUL", "HASH", "HELP", "IBMKANJI",
+    "JIS78KJ", "JIS83KJ", "KSC5601", "LANGUAGE", "LCD", "LMKDIR", "LOCSITE", "LOCSTAT", "LPWD",
+    "LS", "MDELETE", "MGET", "MKDIR", "MKFIFO", "MODE", "MPUT", "MVSGET", "MVSPUT", "NOOP", "OPEN",
+    "PASS", "PASSIVE", "PRIVATE", "PROMPT", "PROTECT", "PROXY", "PUT", "PWD", "QUIT", "QUI",
+    "QUOTE", "RECORD", "RENAME", "REN", "RESTART", "RMDIR", "SAFE", "SCHINESE", "SENDPORT",
+    "SENDSITE", "SITE", "SJISKANJI", "SRESTART", "STATUS", "STREAM", "STRUCT", "SUNIQUE", "SYSTEM",
+    "TCHINESE", "TRACE", "TSO", "TYPE", "UCS2", "USER", "VERBOSE",
+})
+# Subcommands without an operand: with one, where a user id is expected, it is a user id.
+_NO_OPERAND = frozenset({
+    "BLOCK", "CDUP", "COMPRESS", "FILE", "LPWD", "NOOP", "PRIVATE", "PWD", "RECORD", "SAFE",
+    "STREAM", "SYSTEM",
+})
+# Subcommands that seldom start a line of anything else: what an unnamed block is known by.
+_TELLING = frozenset({
+    "APPEND", "ASCII", "BIN", "BINARY", "CD", "CDUP", "CWD", "DIR", "EBCDIC", "GET", "LCD",
+    "LOCSITE", "LS", "MDELETE", "MGET", "MKDIR", "MPUT", "PROMPT", "PUT", "QUIT", "QUOTE",
+    "SENDSITE", "SITE",
+})
+# Subcommands no shell, build file or program source starts a line with by habit: in a repository
+# an unnamed block needs one of them too.
+_TRANSFER = frozenset({
+    "ASCII", "BINARY", "EBCDIC", "GET", "LCD", "LOCSITE", "MDELETE", "MGET", "MPUT", "PUT", "QUOTE",
+    "SENDSITE",
+})
+_NAME_RE = re.compile(r"[\w$#@.\\:-]+")
+# A logon is at most a host, a user id, a password and an account, each on a line of its own.
+_LOGON_LINES = 4
+_LOGON_WORDS = 3
+# How many lines after the first subcommand an unnamed block is judged by.
+_JUDGED_LINES = 8
+
+_WORD_RE = re.compile(r"'[^']*'|\"[^\"]*\"|\S+")
+_SEQUENCE_RE = re.compile(r"(?<=\s)\d{8}\s*\Z")
+_DD_RE = re.compile(r"(?i)//(\S*)\s+DD(?=\s|\Z)(?:\s+(\*|DATA)(?=[\s,]|\Z))?")
+_STATEMENT_RE = re.compile(r"(?i)//(?:[^\s*]\S*)?\s+(?:EXEC|JOB|DD|PROC|PEND|SET|IF|ELSE|ENDIF|INCLUDE|JCLLIB|OUTPUT)\b")
+_EXEC_RE = re.compile(r"(?i)//(?:[^\s*]\S*)?\s+EXEC\s+(.*)")
+_FTP_PROGRAM_RE = re.compile(r"(?i)(?:\A|,)PGM\s*=\s*FTP(?=[\s,]|\Z)")
+_DOTTED_HOST_RE = re.compile(r"[\w-]+(?:\.[\w-]+)+")
+_FTP_INPUT_DDS = frozenset({"INPUT", "SYSIN"})
+
+_NETRC_KEYS = frozenset({"login", "password", "account"})
+
+# Connect:Direct SIGNON/SUBMIT/COPY ids: (userid,password[,new password]). A value the line end
+# leaves open runs to its closing parenthesis within three lines, or to the end of the text.
+_NODE_ID_RE = re.compile(
+    r"(?i)\b((?:[PS]NODEID|USERID)\s{0,80}=\s{0,80}\(\s{0,80}(?:-\s{0,80})?"
+    r"[^\s,()-][^\s,()]{0,127}\s{0,80}(?:-\s{0,80})?,)"
+    r"(?:\"[^\"\n]*\"?|'[^'\n]*'?|[^)\n\"'])*(?:(?:\n[^)\n]{0,80}){1,3}(?=\)|\Z))?"
+)
+# Teradata utilities: .LOGON [tdpid/]userid,password[,'account'].
+_LOGON_COMMA_RE = re.compile(
+    r"(?i)(\.[ \t]{0,40}LOGON[ \t]{1,40}(?:[^\s/,;]{1,128}/)?|\bLOGON[ \t]{1,40}[^\s/,;]{1,128}/)"
+    r"([^\s/,;]{1,128}[ \t]{0,40},[ \t]{0,40})(?:\"[^\"\n]*\"?|'[^'\n]*'?|[^;\n\"'])+"
+)
+# SQL: CONNECT TO x USER u USING p. A host variable or a parameter marker is no secret.
+_USER_USING_RE = re.compile(
+    r"(?i)\b(USER\s{1,80}\S{1,130}(?:[ \t]{1,80}\d{8}(?=\s))?\s{1,80}USING(?:[ \t]{1,80}\d{8}(?=\s))?\s{1,80})(?!:[A-Z]|\?(?:[\s;]|\Z))"
+    r"(?:'(?:[^'\n]|'')*'?|\"[^\"\n]*\"?|[^\s;]+)"
+)
+_CONNECT_RE = re.compile(r"(?i)\bCONNECT\b")
+_STATEMENT_END_RE = re.compile(r"(?i);|\bEND-EXEC\b")
+_CONNECT_REACH = 200
+# scheme://user:password@host, to the last @ of the word; host:port/... is no user:password.
+_URL_USER_RE = re.compile(
+    r"(?i)\b([a-z][a-z0-9+.-]{1,20}://[^\s/:@'\"<>]{0,128}:)(?!\d{1,5}/)[^\s'\"<>]{1,256}(?=@)"
+)
+_URL_USER_CUT_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,20}://[^\s/:@'\"<>]{0,128}:)[^\s'\"<>]{1,256}\Z")
+_QUOTE_PASS_RE = re.compile(r"(?i)\b(QUOTE[ \t]{1,80}(?:PASS|ACCT)[ \t]{1,80})[^\n]+")
+
+_TOOL_RE = re.compile(r"(?i)\b(?:(curl)|ldap(?:search|modify|add|delete|modrdn|exop|compare)|(sshpass))\b")
+# A template field or a command substitution may hold blanks.
+_CLI_WORD = r"(?:(?:\{\{[^}\n]{1,80}\}\}|\$\([^)\n]{1,80}\))\S*|\S+)"
+_CLI_VALUE = rf"(?:\"[^\"\n]*\"?|'[^'\n]*'?|{_CLI_WORD})"
+_CURL_USER_RE = re.compile(
+    r"(\s(?:-u|-U|--user|--proxy-user)[ \t=]{0,40})"
+    rf"(?:(\"[^\"\n:]{{1,128}}:)[^\"\n]*|('[^'\n:]{{1,128}}:)[^'\n]*|([^\s:\"']{{1,128}}:){_CLI_WORD})"
+)
+_LDAP_PASSWORD_RE = re.compile(rf"(\s-w[ \t]{{0,40}})(?!\?){_CLI_VALUE}")
+_SSHPASS_RE = re.compile(rf"(\s-p[ \t]{{0,40}}){_CLI_VALUE}")
+
+# TSO: LOGON userid/password[/newpassword].
+_TSO_LOGON_RE = re.compile(r"(?i)\b(LOGON\s+[A-Z#$@][A-Z0-9#$@]{0,7}/)[^\s/]*(?:/[^\s/]*)?")
+# A value that only names a variable or a template field, as scripts in a repository write it. In
+# single quotes a shell takes $NAME as it stands, so there it can be the secret itself.
+_VARIABLE_RE = re.compile(
+    r"\"?\$\w{1,80}\"?|[\"']?(?:\$\{[^}\s]{1,80}\}|\$\([^)\n]{1,80}\)|\{\{[^}\n]{1,80}\}\})[\"']?"
+)
+
+
+def _mask(match: re.Match[str], *, code: bool) -> str:
+    """The groups of a match kept, the rest redacted line by line."""
+    kept = "".join(group for group in match.groups() if group)
+    value = match.group()[len(kept) :]
+    if code and "'" not in kept and _VARIABLE_RE.fullmatch(value.strip()):
+        return match.group()
+    return kept + "\n".join([REDACTED] * (value.count("\n") + 1))
+
+
+# Password keywords as RACF, TSO and JCL spell them (any case): ADDUSER/ALTUSER/
+# PASSWORD/LOGON operands, their NEW* forms, and PassTicket/session key operands.
+PASSWORD_WORDS = (
+    r"new(?:password|passwd|passphrase|phrase|pass|pw)|"
+    r"password|passwd|passphrase|phrase|pass|pwd|pw|"
+    r"keymasked|keyencrypted|sesskey"
+)
+# VSAM (IDCAMS) and ACF2 keywords, which only take their value in brackets.
+_OPERAND_WORDS = rf"{PASSWORD_WORDS}|(?:master|control|update|read)pw|pwphrase"
+# The rest of a card after its continuation mark: blanks and a number in columns 73-80.
+_CARD_END = r"[ \t]{0,80}(?:\d{8}[ \t]{0,8})?\n"
+_GOES_ON_RE = re.compile(rf"[-+]{_CARD_END}")
+_LIST_GOES_ON_RE = re.compile(rf",{_CARD_END}")
+_JCL_CARD_RE = re.compile(r"//[ \t]+")
+# How often a value may go on to the next card, and from which width a JCL card is full.
+VALUE_CARDS = 5
+_JCL_WIDTH = 71
+# Operand form PASSWORD(x) and list form PASSWORD=(old,new), up to the first value.
+_OPERAND_OPEN = (
+    rf"(?<![A-Z0-9#$@])(?P<word>{_OPERAND_WORDS})"
+    rf"(?:(?P<list>\s{{0,8}}=\s{{0,8}})\([ \t]*|(?:\s*|[ \t]{{0,40}}[-+]{_CARD_END}\s*)\(\s*)"
+)
+_OPERAND_OPEN_RE = re.compile(rf"(?i){_OPERAND_OPEN}")
+# Values on one line up to the closing bracket: bare, quoted, or with the doubled quotes of a
+# quoted JCL PARM. A quote the line leaves open stops the run.
+_VALUES_RE = re.compile(
+    r"(?:[^'\")\n]|''(?=[^')\s])(?:[^'\n]|'(?!'))*''|'(?:[^'\n]|'')*'|\"[^\"\n]*\")*+"
+)
+_QUOTED_REST_RES = {"'": re.compile(r"(?:[^'\n]|'')*+'"), '"': re.compile(r"[^\"\n]*+\"")}
+
+
+def _value_end(text: str, opened: re.Match[str], limit: int, *, code: bool = False) -> int:
+    """Where the values of an operand end: at its closing bracket, or where the last card they
+    may go on to ends. A cut before the bracket ends them at the end of the text. In a
+    repository's text (`code`) the quote that closes a string around the operand ends them too."""
+    pos = opened.end()
+    card = text.rfind("\n", max(0, opened.start() - _JCL_WIDTH - 9), opened.start()) + 1
+    quote = ""
+    for left in range(VALUE_CARDS, -1, -1):
+        if quote and (rest := _QUOTED_REST_RES[quote].match(text, pos, limit)):
+            pos, quote = rest.end(), ""
+        if not quote:
+            values = _VALUES_RE.match(text, pos, limit)
+            pos = values.end() if values else pos
+            if pos >= limit or text[pos] == ")":
+                return pos
+            quote = text[pos].strip()
+            if code and quote and not text[pos - 1].isspace() and pos > opened.end():
+                before = _line_before(text, opened.start())
+                if before.count(quote) % 2:  # it closes the string that holds the operand
+                    return pos
+        end = text.find("\n", pos, limit)
+        if end < 0:
+            return limit
+        low = max(card, end - 100)
+        if next_card := _JCL_CARD_RE.match(text, end + 1, limit):
+            jcl = text.startswith("//", card) and end - card >= _JCL_WIDTH
+            goes_on = opened["list"] is not None or jcl
+        else:
+            mark = _LIST_GOES_ON_RE if opened["list"] is not None else _GOES_ON_RE
+            goes_on = mark.search(text, low, end + 1) is not None
+        if not goes_on or not left:
+            return end
+        card = end + 1
+        pos = next_card.end() if next_card else card
+    return pos
+
+
+def _marks(value: str) -> str:
+    """One mark for each line of a value, behind the blanks or the // the line starts with."""
+    _, *others = value.split("\n")
+    kept = [re.match(r"(?://)?[ \t]*", line) for line in others]
+    return "\n".join(
+        [REDACTED, *(k.group() + REDACTED if k and k.end() < len(line) else line
+                     for k, line in zip(kept, others, strict=True))]
+    )
+
+
+# In a repository password(x) is mostly a call, so there the operand needs a statement that takes
+# one: a RACF, ACF2, Top Secret, TSO or IDCAMS command, a JCL PARM or a CLIST PROC. A statement
+# goes on over a line that ends in - or +, or in a comma (REXX), and to a JCL card that is blank
+# up to column 16, as the rest of a quoted PARM is.
+_COMMAND_STEP_RE = re.compile(
+    rf"(?i){_OPERAND_OPEN}"
+    r"|(?P<command>(?<![\w#$@.-])(?:"
+    r"(?:ADDUSER|ADDU|AU|ALTUSER|ALU|LOGON|RACDCERT|RDEFINE|RDEF|RALTER|RALT|ALTER|SUBMIT)"
+    r"[\"']?[ \t]{1,40}(?=[\w#$@&(\"'*])"
+    r"|(?:DEFINE|DEF)[ \t]{1,40}(?:CLUSTER|CL|ALTERNATEINDEX|AIX|PATH|USERCATALOG|UCAT)\b"
+    r"|(?:PASSWORD|PW|PHRASE)[ \t]{1,40}(?=(?:USER|PASSWORD|PW|PHRASE)\()"
+    r"|TSS[ \t]{1,40}[A-Z]{2,12}(?=\()"
+    r"|(?-i:CHANGE|INSERT)[ \t]{1,40}(?!INTO\b)(?=(?-i:[A-Z0-9#$@*]{1,8}[ \t]|(?:USING|LIKE)\())"
+    r"|PARM(?:\.\w{1,8})?=|PROC[ \t]{1,40}\d{1,2}[ \t]))"
+    rf"|[-+,]{_CARD_END}|\n(?=// {{13,80}}\S)"
+    r"|(?P<end>[;\n])"
+)
+# Without that statement in view: an upper-case operand on a line that starts with operands.
+_OPERANDS_BEFORE_RE = re.compile(r"[ \t]*[\"']?[ \t]*(?:[A-Z]{2,16}\((?:[^()\n]{0,80}\)[ \t]{1,40})?){0,8}")
+_OPERANDS_AFTER_RE = re.compile(r"\)?[ \t]*(?:[-+\"'A-Z]|$)", re.MULTILINE)
+_LITERAL_RE = re.compile(
+    r"'(?:[^'\n]|'')+'?(?:[ \t]+'(?:[^'\n]|'')+'?)?"
+    r"|[^\s,:=;()\"']{2,}(?:[ \t]+[^\s,:=;()\"']{2,})?[ \t]*"
+)
+# Not a literal: nothing, a prompt, a CLIST or JCL symbol, a placeholder.
+_SYMBOL_RE = re.compile(
+    r"(?P<quote>['\"]?)(?:(?:&[\w#$@]{1,80}\.?){1,8}|<[^<>\n]{1,80}>|\{\w{0,80}\}|%s|%\w{1,80}%)?(?P=quote)"
+    r"|\*"
+)
+# A text that starts inside a value: its cards up to the closing bracket. What tells it from code is
+# the closing quote of a phrase, a bare value alone on its card, or what follows the bracket.
+_INSIDE_VALUE_RE = re.compile(
+    rf"(?:[^'\"()\n]{{0,100}}[-+]{_CARD_END}){{0,{VALUE_CARDS}}}"
+    r"(?:(?:[^'\"()\n]{0,100}[^'\"()\s]'{1,2}|[ \t]{0,80}(?:'[^'\n]{1,100}'|[A-Z0-9#$@]{1,8}))"
+    r"(?=\)[ \t]{1,40}(?:[A-Z]{3}|[-+][ \t]{0,80}$))"
+    r"|(?:[^'\"()\n]{0,100}[^'\"()\s]'|[ \t]{0,80}[A-Z0-9#$@]{4,8})(?=\)[ \t]{0,80}$)"
+    r"|//[ \t]{1,80}[A-Z0-9#$@]{4,8}(?=\)))",
+    re.MULTILINE,
+)
+_OPERAND_REACH = 600
+
+
+def redact_operands(
+    text: str, *, leading: bool = False, cut: bool = False, code: bool = False
+) -> str:
+    """Redact the password operands of z/OS commands and JCL, up to the closing bracket and over
+    continued cards. The caller's key=value rules come after it, since they take a list for one
+    value, and `redact_logons`, whose arguments these are, comes last."""
+    out: list[str] = []
+    done = pos = 0
+    if code and leading and (inside := _INSIDE_VALUE_RE.match(text)):
+        done = pos = inside.end()
+        out.append(_marks("\n" + inside.group())[len(REDACTED) + 1 :])
+    if not _OPERAND_OPEN_RE.search(text, pos):
+        return "".join(out) + text[done:]
+    steps = _COMMAND_STEP_RE if code else _OPERAND_OPEN_RE
+    in_command = False
+    while step := steps.search(text, pos):
+        pos = step.end()
+        if code and not step["word"]:
+            if step["command"] or step["end"]:
+                in_command = step["command"] is not None
+            continue
+        if not code or _holds_a_literal(text, step, in_command=in_command, cut=cut):
+            end = _value_end(text, step, len(text), code=code)
+            out += [text[done:pos], _marks(text[pos:end])]
+            done = pos = end
+    return "".join(out) + text[done:]
+
+
+def _holds_a_literal(text: str, step: re.Match[str], *, in_command: bool, cut: bool) -> bool:
+    """Whether an operand in a repository's text holds a literal in a place that takes one."""
+    listed = step["list"] is not None
+    if not (in_command and not listed):
+        if not step["word"].isupper():
+            return False
+        before = _line_before(text, step.start())
+        if not listed and _OPERANDS_BEFORE_RE.fullmatch(before) is None:
+            return False
+    end = _value_end(text, step, min(len(text), step.end() + _OPERAND_REACH), code=True)
+    value = _GOES_ON_RE.sub(" ", text[step.end() : end]).strip()
+    if _is_variable(text, step.start(), value, end):
+        return False
+    return (
+        in_command
+        or listed
+        or (
+            _LITERAL_RE.fullmatch(value) is not None
+            and (_OPERANDS_AFTER_RE.match(text, end) is not None or (cut and end == len(text)))
+        )
+    )
+
+
+def _line_before(text: str, at: int) -> str:
+    low = max(0, at - _OPERAND_REACH)
+    return text[max(low, text.rfind("\n", low, at) + 1) : at]
+
+
+def _is_variable(text: str, at: int, value: str, end: int) -> bool:
+    words = [value] if _VARIABLE_RE.fullmatch(value) else re.split(r"[\s,]+", value)
+    if all(_SYMBOL_RE.fullmatch(word) or _VARIABLE_RE.fullmatch(word) for word in words):
+        return True
+    quote = value[:1]
+    if quote not in ("'", '"') or value[1:2] in ("'", '"') or " " in value:
+        return False
+    # REXX: "PASSWORD("pw")" closes its string before the name of a variable and opens it after.
+    after = text[end : end + _OPERAND_REACH].partition("\n")[0]
+    return _line_before(text, at).count(quote) % 2 == 1 and after.count(quote) % 2 == 1
+
+
+# The end of a line whose secret may stand on the next one: a tail may not start there.
+_OPEN_WORD_RE = re.compile(r"(?i)\b(?:USING|ACCOUNT|ACCT|QUOTE)\Z")
+_OPEN_USER_RE = re.compile(r"(?i)\bUSER\s{1,80}\S{1,130}\Z")
+_OPEN_NODE_ID_RE = re.compile(r"(?i)\b(?:[PS]NODEID|USERID)\s{0,80}=\s{0,80}\(\Z")
+
+
+_CARD_NUMBER_RE = re.compile(r"(?<=[\s+-])\d{8}\Z")
+
+
+def _operand_goes_on(text: str, end: int) -> bool:
+    """Whether the values of a password operand run over the line end at or after `end`."""
+    line_end = text.find("\n", end)
+    if line_end < 0 or text[max(0, end - 1) : end] not in ("-", "+", ","):
+        return False
+    pos = max(0, end - _OPERAND_REACH)
+    while opened := _OPERAND_OPEN_RE.search(text, pos, line_end + 1):
+        pos = max(opened.end(), _value_end(text, opened, min(len(text), line_end + _JCL_WIDTH)))
+        if pos > line_end:
+            return True
+    return False
+
+
+def open_at_line_end(text: str, end: int) -> bool:
+    """Whether a match of this module can run from the line ending at `end` into the next."""
+    if number := _CARD_NUMBER_RE.search(text, max(0, end - 9), end):
+        end = number.start()
+        while end > 0 and text[end - 1] in " \t":
+            end -= 1
+    if _operand_goes_on(text, end):
+        return True
+    if text[max(0, end - 1) : end] == "\\" or _OPEN_WORD_RE.search(text, max(0, end - 8), end):
+        return True
+    line = text.rfind("\n", max(0, end - 220), end) + 1
+    if _OPEN_USER_RE.search(text, line or max(0, end - 220), end):
+        return True
+    opened = text.rfind("(", max(0, end - 500), end)
+    return opened > text.rfind(")", max(0, end - 500), end) and (
+        _OPEN_NODE_ID_RE.search(text, max(0, opened - 170), opened + 1) is not None
+    )
+
+
+# What a logon expects on its next line. "host": a host, then a user id. "user": a user id, or a
+# host where that is not known; a password follows either. "secret": every line up to the next
+# subcommand may be one.
+_Expect = Literal["host", "user", "password", "secret"]
+
+
+def _words(line: str) -> list[str]:
+    """The words of a line, a quoted string being one, without a sequence number in 73-80."""
+    if 72 < len(line.rstrip()) <= 80:
+        numbered = _SEQUENCE_RE.sub("", line[71:])[1:]
+        line = line[:72] + numbered if line[:72].strip() else line
+    return _WORD_RE.findall(line)
+
+
+def _keep_words(line: str, keep: int) -> str:
+    """The line with everything after its first `keep` words redacted."""
+    for number, word in enumerate(_WORD_RE.finditer(line)):
+        if number == keep:
+            return f"{line[: word.start()]}{REDACTED}"
+    return line
+
+
+def _is_port(words: list[str], at: int) -> bool:
+    return len(words) > at and words[at].isdigit() and len(words[at]) <= 5
+
+
+class _Block:
+    """One run of lines between JCL statements, screened in place."""
+
+    def __init__(self, lines: list[str], start: int, end: int, *, code: bool) -> None:
+        self._lines = lines
+        self._code = code
+        self._script = False  # inside a shell script's logon, where a variable is no secret
+        self._at = [i for i in range(start, end) if lines[i].strip()]
+        self._words = [_words(lines[i]) for i in self._at]
+
+    def _first(self, n: int) -> str:
+        return self._words[n][0].upper()
+
+    def _comment(self, n: int) -> bool:
+        words = self._words[n]
+        return words[0][0] == ";" and (len(words) > 1 or words[0] == ";")
+
+    def _fits(self, n: int) -> bool:
+        """A line of FTP client input after a logon: a subcommand, its continuation, a comment."""
+        continued = n > 0 and self._words[n - 1][-1][-1] == "+"
+        return continued or self._first(n) in _SUBCOMMANDS or self._comment(n)
+
+    def screen(
+        self, first: _Expect | None, *, in_stream: bool, input_dd: bool, middle: bool, cut: bool
+    ) -> None:
+        """Screen as FTP client input when `first` says what its first line holds, or when the
+        lines show a logon. `in_stream`: the block is the data of a DD statement, named INPUT
+        when `input_dd`; `middle`: it started before the text, so its first line may be any line
+        of a logon; `cut`: it goes on after the text."""
+        if first is not None:
+            self._logon(0, first)
+        elif self._shows_logon(in_stream=in_stream, input_dd=input_dd, middle=middle, cut=cut):
+            self._logon(0, "secret" if middle else "user")
+        else:
+            self._embedded_logons(in_stream=in_stream, cut=cut)
+
+    def _shows_logon(self, *, in_stream: bool, input_dd: bool, middle: bool, cut: bool) -> bool:
+        logon = 0
+        n = 0
+        while n < len(self._at) and self._first(n) not in _SUBCOMMANDS:
+            if self._first(n) == "FTP" and len(self._words[n]) > 1:
+                return False  # TSO input: the FTP command itself opens the logon
+            if not self._comment(n):
+                logon += 1
+                if logon > _LOGON_LINES or len(self._words[n]) > _LOGON_WORDS:
+                    return False
+                if self._code and logon == 1 and not _NAME_RE.fullmatch(self._words[n][0]):
+                    return False  # no host or user id
+            n += 1
+        judged = range(n, min(len(self._at), n + _JUDGED_LINES))
+        if any(self._words[i][-1].endswith(";") for i in judged):
+            return False  # program source or SQL
+        telling = sum(self._first(i) in _TELLING for i in judged)
+        fitting = sum(map(self._fits, judged))
+        if self._code and not input_dd:
+            if not any(self._first(i) in _TRANSFER for i in judged):
+                return False
+        elif middle and telling:
+            return True
+        if (cut or middle) and judged.stop == len(self._at):
+            # The subcommands may stand after the cut, which may also cut the last line short.
+            whole_lines = judged[:-1] if cut and not self._code else judged
+            if all(map(self._fits, whole_lines)):
+                return len(judged) > 0 or (input_dd if self._code else in_stream)
+        if input_dd and telling and 2 * fitting > len(judged):
+            return True
+        return 4 * fitting >= 3 * len(judged) and (telling >= 2 or (telling > 0 and len(judged) < 3))
+
+    def _embedded_logons(self, *, in_stream: bool, cut: bool) -> None:
+        """A logon inside other text (a here-document, a TSO FTP command): OPEN host, FTP host
+        or USER, with an FTP subcommand (or the cut) within the lines a logon takes."""
+        self._script = self._code and not in_stream
+        n = 0
+        while n < len(self._at):
+            words = self._words[n]
+            word = words[0].upper()
+            opens = len(words) > 1 and (
+                (word == "USER" and words[1] != "=")
+                or (word == "FTP" and len(words) <= 2 * _LOGON_WORDS)
+                or (word == "OPEN" and _DOTTED_HOST_RE.fullmatch(words[1]) is not None)
+            )
+            # A password and an account may follow USER u; nothing follows USER u p.
+            between = (0 if len(words) > 2 else 2) if word == "USER" else _LOGON_LINES
+            near = range(n + 1, min(len(self._at), n + 2 + between))
+            if opens and len(words) <= 2 * _LOGON_WORDS and (
+                (
+                    cut
+                    and near.stop == len(self._at)
+                    and (not self._code or (n > 0 and self._first(n - 1) in ("FTP", "OPEN")))
+                )
+                or any(self._first(i) in _TELLING or self._first(i) == "PASS" for i in near)
+            ):
+                n = self._logon(n, None, stop=True)
+            else:
+                n += 1
+
+    def _logon(self, n: int, expect: _Expect | None, *, stop: bool = False) -> int:
+        """Play the lines from `n` as FTP client input; with `stop`, up to the subcommand after
+        the logon, at most a logon's lines. Returns the next line's number."""
+        end = min(len(self._at), n + 2 + _LOGON_LINES) if stop else len(self._at)
+        while n < end:
+            words = self._words[n]
+            word = words[0].upper()
+            index = self._at[n]
+            n += 1
+            if word in ("USER", "PASS", "ACCT", "ACCOUNT") and not (
+                expect == "password" and len(words) == 1 and word != "PASS"
+            ):
+                self._redact(index, 2 if word == "USER" else 1)
+                if word == "USER":
+                    expect = "user" if len(words) == 1 else "password" if len(words) == 2 else "secret"
+                else:
+                    expect = "secret"
+            elif word == "OPEN":
+                self._redact(index, 3 if _is_port(words, 2) else 2)
+                expect = "user" if len(words) > 1 else "host"
+            elif word == "FTP" and expect is None and len(words) > 1:
+                hosts = [w for w in words[1:] if w[0] not in "(-"]
+                expect = "user" if hosts else "host"
+            elif word in _SUBCOMMANDS and not (
+                (expect == "password" and len(words) == 1)
+                or (expect is not None and word in _NO_OPERAND and len(words) > 1)
+            ):
+                expect = None
+                if stop:
+                    return n
+            elif expect is not None and not (self._comment(n - 1) and expect != "password"):
+                expect = self._logon_line(index, words, expect)
+        return n
+
+    def _logon_line(self, index: int, words: list[str], expect: _Expect) -> _Expect:
+        if expect == "host":
+            self._redact(index, 2 if _is_port(words, 1) else 1)
+            return "user"
+        if expect == "user":
+            self._redact(index, 1)
+            return "password" if len(words) == 1 else "secret"
+        self._redact(index, 0)
+        return "secret"
+
+    def _redact(self, index: int, keep: int) -> None:
+        line = self._lines[index]
+        secrets = [word.group() for word in _WORD_RE.finditer(line)][keep:]
+        if not (self._script and all(map(_VARIABLE_RE.fullmatch, secrets))):
+            self._lines[index] = _keep_words(line, keep)
+
+
+def _screen_netrc(lines: list[str], *, leading: bool, code: bool) -> None:
+    """NETRC entries: the word after password or account, on the same line or the next."""
+    inside, pending = leading, False
+    for index, line in enumerate(lines):
+        head = line.split(None, 3)[:3]
+        if not head:
+            continue
+        first = head[0].lower()
+        if inside and code and index == 0 and len(head) > 2 and first != "login":
+            inside = False  # a sentence, not an entry whose start was cut
+        if not pending and first not in _NETRC_KEYS:
+            inside = (first == "machine" and len(head) > 1 and (len(head) == 2 or head[2].lower() in _NETRC_KEYS)) or (
+                first == "default" and len(head) > 1 and head[1].lower() == "login"
+            )
+        elif not inside:
+            inside = first == "login" and len(head) == 3 and head[2].lower() in _NETRC_KEYS
+        if not inside:
+            continue
+        out: list[str] = []
+        done = 0
+        value = False  # the next word is a value, not a key
+        for word in _WORD_RE.finditer(line):
+            numbered = word.start() == 72 and word.end() == 80 and word.group().isdigit()
+            if pending and (numbered or word.group() in ("=", ":")):
+                continue
+            if pending:
+                out.append(line[done : word.start()] + REDACTED)
+                pending = value = False
+                done = word.end()
+                if word.group().startswith("("):  # a list of values
+                    done = len(line)
+                    break
+            elif value:
+                value = False
+            else:
+                key = word.group().lower()
+                pending = key in ("password", "account")
+                value = key in ("machine", "login")
+        if out:
+            lines[index] = "".join(out) + line[done:]
+
+
+def _screen_command_lines(lines: list[str], *, code: bool) -> None:
+    """Passwords given to curl, the LDAP utilities and sshpass, over backslash continuations."""
+    pattern: re.Pattern[str] | None = None
+    for index, line in enumerate(lines):
+        tool = _TOOL_RE.search(line)
+        if tool:
+            pattern = _CURL_USER_RE if tool.group(1) else _SSHPASS_RE if tool.group(2) else _LDAP_PASSWORD_RE
+        if pattern is None:
+            continue
+        start = tool.end() if tool else 0
+        # A leading blank stands for the line end of a continued line.
+        lines[index] = line[:start] + pattern.sub(partial(_mask, code=code), " " + line[start:])[1:]
+        if not line.rstrip().endswith("\\"):
+            pattern = None
+
+
+def _screen_ftp_input(lines: list[str], *, leading: bool, cut: bool, code: bool) -> None:
+    seen_step = ftp = False
+    ddname = ""
+    first: _Expect | None = None
+    in_stream = input_dd = False
+    start = 0
+    for index in range(len(lines) + 1):
+        line = lines[index] if index < len(lines) else ""
+        statement = line.startswith("//")
+        if index < len(lines) and not statement and not line.startswith("/*"):
+            continue
+        if index > start:
+            _Block(lines, start, index, code=code).screen(
+                first,
+                in_stream=in_stream,
+                input_dd=input_dd,
+                middle=leading and start == 0,
+                cut=cut and index == len(lines),
+            )
+        start = index + 1
+        first, in_stream, input_dd = None, False, False
+        if not statement or line.startswith("//*"):
+            continue
+        if run := _EXEC_RE.match(line):
+            ftp = _FTP_PROGRAM_RE.search(run.group(1)) is not None
+            seen_step, ddname = True, ""
+        elif dd := _DD_RE.match(line):
+            ddname = dd.group(1).upper().rpartition(".")[2] or ddname
+            in_stream = dd.group(2) is not None
+            unread = leading and not seen_step  # the EXEC statement stood before the text
+            input_dd = in_stream and (
+                ddname == "INPUT" or (unread and not code and ddname == "SYSIN")
+            )
+            if in_stream and (
+                (ftp and ddname in _FTP_INPUT_DDS) or (unread and ddname in ("INPUT", ""))
+            ):
+                # The first line is a host or, when PARM names the host, a user id. PARM may be on
+                # a continued card or in the call of a procedure, so what follows that line is
+                # always hidden. An unnamed DD continues an input that may have begun a logon.
+                first = "user" if dd.group(1) else "secret"
+        elif not _STATEMENT_RE.match(line) and seen_step and not ddname:
+            ftp = ftp or _FTP_PROGRAM_RE.search(line[2:].strip()) is not None
+
+
+def redact_logons(
+    text: str, *, leading: bool = False, cut: bool = False, code: bool = False
+) -> str:
+    """Redact the positional logon secrets in normalized z/OS text (line ends ``\n``).
+
+    `leading`: the text starts inside a file, after a part that was not kept; `cut`: it ends
+    before the file does. Near such an edge the lines that would show a logon may be missing,
+    so a short run of logon-shaped lines is redacted there. `code`: the text is a repository's or
+    a build log's, cut only at line ends, where shell, build files and prose share words with FTP
+    input: a block no JCL names needs a transfer subcommand, and a variable is no secret."""
+    mask = partial(_mask, code=code)
+    lines = text.split("\n")
+    _screen_ftp_input(lines, leading=leading, cut=cut, code=code)
+    _screen_netrc(lines, leading=leading, code=code)
+    _screen_command_lines(lines, code=code)
+    text = "\n".join(lines)
+    for pattern in (_NODE_ID_RE, _LOGON_COMMA_RE, _TSO_LOGON_RE, _QUOTE_PASS_RE, _URL_USER_RE):
+        text = pattern.sub(mask, text)
+    if cut and not code:
+        text = _URL_USER_CUT_RE.sub(mask, text)
+
+    def connect(match: re.Match[str]) -> str:
+        """Redact only in a CONNECT statement, whose keyword may stand before a cut start."""
+        before = match.string[max(0, match.start() - _CONNECT_REACH) : match.start()]
+        statement = _STATEMENT_END_RE.split(before)[-1]
+        if _CONNECT_RE.search(statement) or (
+            leading and match.start() < _CONNECT_REACH and statement == before
+        ):
+            return mask(match)
+        return match.group()
+
+    return _USER_USING_RE.sub(connect, text)

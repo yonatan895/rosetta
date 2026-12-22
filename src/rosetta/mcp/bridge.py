@@ -22,6 +22,7 @@ import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 from rosetta.agent.prompt_frames import (
@@ -32,6 +33,7 @@ from rosetta.agent.prompt_frames import (
 )
 from rosetta.mcp.backend import (
     DEFAULT_ZOS_BACKEND,
+    LOGON_MAY_COUNT,
     SUPPORTED_ZOS_BACKENDS,
     ZOS_BACKEND_ENV,
     DatasetAttributes,
@@ -49,6 +51,13 @@ from rosetta.mcp.backend import (
     ZosBackendError,
     parse_zos_backend,
 )
+from rosetta.mcp.logon_screen import (
+    PASSWORD_WORDS,
+    VALUE_CARDS,
+    open_at_line_end,
+    redact_logons,
+    redact_operands,
+)
 from rosetta.mcp.name_forms import (
     DATASET_FORM_ENV,
     DEFAULT_DATASET_FORM,
@@ -58,6 +67,7 @@ from rosetta.mcp.name_forms import (
     check_form,
     render,
 )
+from rosetta.mcp.refused_names import AskedName, RefusedNames
 
 # Closed tool vocabulary (ADR-0003 decision 2): the four reads, and member_list as the
 # proposed amendment of ADR-0003 and ADR-0012 adds it. Any other tool is a new decision record.
@@ -110,6 +120,11 @@ INVALID_PARAMS = "invalid_params"
 NOT_CONFIGURED = "not_configured"
 NOT_TEXT = "not_text"
 NOT_ONLINE = "not_online"
+# Without a list of its own the bridge says what the server's one reply can mean, and no more.
+NOT_READABLE = "not_readable"
+NOT_READABLE_MESSAGE = "the target was not found, or the z/OS user may not read it"
+NAMES_HELD = "names_held"
+NAMES_HELD_MESSAGE = "too many names were refused; no new name is sent for up to 15 minutes"
 NOT_TEXT_MESSAGE = "z/OS data set is not text (undefined record format); it was not read"
 NOT_ONLINE_MESSAGE = "z/OS data set is not confirmed on disk; it was not read or recalled"
 
@@ -158,24 +173,9 @@ _PEM_OPEN_END_RE = re.compile(r"\A[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
 # One BEGIN or END line of those patterns, for tracking a key across a read.
 _PEM_MARKER_RE = re.compile(r"-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
-# Password keywords as RACF, TSO and JCL spell them (any case): ADDUSER/ALTUSER/
-# PASSWORD/LOGON operands, their NEW* forms, and PassTicket/session key operands.
-_PASSWORD_WORDS = (
-    r"new(?:password|passwd|passphrase|phrase|pass|pw)|"
-    r"password|passwd|passphrase|phrase|pass|pwd|pw|"
-    r"keymasked|keyencrypted|sesskey"
-)
-# Operand form: PASSWORD(x), PHRASE('a b c'), PW (x), quoted or bare; the closing ) or
-# quote is optional because the byte cap can cut the operand open before screening.
-_OPERAND_SECRET_RE = re.compile(
-    rf"(?i)(?<![A-Z0-9#$@])({_PASSWORD_WORDS})(\s*\(\s*)"
-    r"(?:'(?:[^'\n]|'')*'?|\"[^\"\n]*\"?|[^)\n]*)"
-)
-# TSO logon positional form: LOGON userid/password[/newpassword].
-_TSO_LOGON_RE = re.compile(r"(?i)\b(LOGON\s+[A-Z#$@][A-Z0-9#$@]{0,7})/[^\s/]*(?:/[^\s/]*)?")
 # Key words of the key-value form (shared with `_KEY_WORD_END_RE`).
 _KV_KEY_WORDS = (
-    rf"{_PASSWORD_WORDS}|secret|api[_-]?key|apikey|"
+    rf"{PASSWORD_WORDS}|secret|api[_-]?key|apikey|"
     r"auth[_-]?token|access[_-]?token|bearer[_-]?token|token|credential"
 )
 _KV_SECRET_RE = re.compile(
@@ -200,6 +200,15 @@ _KEY_SEARCH_CHARS = 64
 # The word run at a tail ring's start, which may be the end of a key cut by the
 # receive (U+FFFD: a multibyte character split there).
 _LEAD_RUN_RE = re.compile(r"[\w#$@\ufffd-]*")
+
+# Lines from a tail ring's start that a comma or a continuation mark leaves open, or that a JCL
+# card continues in column 16, as it does a quoted value. The ring may start behind the mark, in
+# the blanks or in the number of the card.
+_OPEN_LIST_RE = re.compile(
+    r"[ \t]{0,80}(?:\d{1,8}[ \t]{0,8})?\n?"
+    r"(?:(?:[^\n]{0,1000}[-+,][ \t]{0,80}(?:\d{8}[ \t]{0,8})?\n|[^\n]{0,1000}\n(?=// {13}\S)))"
+    rf"{{1,{VALUE_CARDS}}}"
+)
 
 # Compatibility aliases pointing to the typed backend errors in `backend.py`.
 _JesUnavailable = JesUnavailable
@@ -360,6 +369,20 @@ def parse_jes_prefixes(raw: str | Sequence[str]) -> tuple[str, ...]:
     return tuple(entries)
 
 
+# The kinds of name a site may leave to its security product (MCP_SECURITY_PRODUCT_DECIDES).
+DATASETS = "datasets"
+JOBS = "jobs"
+OPEN_KINDS: tuple[str, ...] = (DATASETS, JOBS)
+
+
+def parse_open_kinds(raw: str | Sequence[str]) -> tuple[str, ...]:
+    """The kinds of name the security product alone decides (ADR-0012 D2 as proposed 2026-12-22)."""
+    kinds = _split_list(raw)
+    if any(kind not in OPEN_KINDS for kind in kinds):
+        raise ValueError("MCP_SECURITY_PRODUCT_DECIDES must name only datasets and jobs")
+    return tuple(dict.fromkeys(kinds))
+
+
 @dataclass(frozen=True, slots=True)
 class FTPConfig:
     """Connection settings and ADR-0012 policy bounds; the password arrives via env only.
@@ -382,8 +405,9 @@ class FTPConfig:
     enabled_tools: tuple[str, ...] = DEFAULT_ENABLED_TOOLS
     jes_jobname_prefixes: tuple[str, ...] = ()
     jes_owner_prefixes: tuple[str, ...] = ()
-    logon_breaker_cooldown_s: float = 900.0
-    logon_breaker_threshold: int = 1
+    # The kinds of name with no list here on purpose: what the z/OS user may read is then the
+    # security product's to say. An empty list alone still denies, so a lost value never widens.
+    security_product_decides: tuple[str, ...] = ()
     # jes_spool_read stream ceilings: past either, the read stops head-only.
     spool_stream_max_bytes: int = 16 * 1024 * 1024
     spool_stream_max_s: float = 8.0
@@ -404,6 +428,8 @@ class FTPConfig:
     # The forms in use for the life of this configuration (one per bridge process): with
     # `auto` it holds the learned form per kind. Built from the two fields above.
     name_forms: NameForms = field(init=False, repr=False, compare=False)
+    # The refused names of this process (refused_names.py), used only for an open kind.
+    refused_names: RefusedNames = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "backend", parse_zos_backend(self.backend))
@@ -415,10 +441,6 @@ class FTPConfig:
             raise ValueError("timeout_s must be positive")
         if self.max_bytes <= 0:
             raise ValueError("max_bytes must be positive")
-        if self.logon_breaker_cooldown_s <= 0:
-            raise ValueError("logon_breaker_cooldown_s must be positive")
-        if self.logon_breaker_threshold < 1:
-            raise ValueError("logon_breaker_threshold must be >= 1")
         if self.spool_stream_max_bytes < self.max_bytes:
             raise ValueError("spool_stream_max_bytes must be at least max_bytes")
         if not 0 < self.spool_stream_max_s < AGENT_CALL_TIMEOUT_DEFAULT_S:
@@ -447,6 +469,16 @@ class FTPConfig:
         object.__setattr__(
             self, "jes_owner_prefixes", parse_jes_prefixes(self.jes_owner_prefixes)
         )
+        object.__setattr__(
+            self, "security_product_decides", parse_open_kinds(self.security_product_decides)
+        )
+        for kind, lists in (
+            (DATASETS, (self.dataset_allowlist, self.library_allowlist)),
+            (JOBS, (self.jes_jobname_prefixes, self.jes_owner_prefixes)),
+        ):
+            if kind in self.security_product_decides and any(lists):
+                raise ValueError(f"MCP_SECURITY_PRODUCT_DECIDES names {kind} while a list of them is set")
+        object.__setattr__(self, "refused_names", RefusedNames())
         check_form(DATASET_FORM_ENV, self.dataset_form, member=False)
         check_form(MEMBER_FORM_ENV, self.member_form, member=True)
         object.__setattr__(self, "name_forms", NameForms(self.dataset_form, self.member_form))
@@ -457,83 +489,108 @@ class FTPConfig:
         return render(self.member_form if member else self.dataset_form, dsn, member or None)
 
 
+# One refused logon stops all further ones. A password that went out and got no reply may have been
+# counted by the security product, so the second in a row stops them too.
+_LOGON_STOP = 2
+LOGON_STOPPED = (
+    "mcp bridge: the z/OS FTP logon was refused, so no further logon is sent until an operator acts: correct the "
+    "user's Secret and replace the pod (docs/deploy.md#zos-logon-stop)"
+)
+
+
+def _logon_count(exc: Exception) -> int:
+    """What a failed session setup adds to the count: 0 when no password went out, or the server
+    answered that its service is not available."""
+    if isinstance(exc, LogonFailed):
+        return _LOGON_STOP
+    link: BaseException | None = exc
+    while link is not None:
+        if LOGON_MAY_COUNT in getattr(link, "__notes__", ()):
+            return 1 if isinstance(link, (OSError, EOFError)) else _LOGON_STOP
+        link = link.__cause__
+    return 0
+
+
 class LogonBreaker:
-    """Logon-failure breaker, bounded under concurrency (ADR-0012 D9): a logon is admitted
-    only while `failures + in_flight < threshold` (default 1, so a wrong password cannot
-    revoke the site ID); once tripped, none until `cooldown_s` passes or `reset()`."""
+    """Stops logons before the security product suspends the shared user (ADR-0012 D9). One logon
+    is under way at a time. After a refused one, or two in a row that got no reply to the password,
+    none is sent until an operator acts: `reset()`, or a new pod. Time never starts them again.
+    `state_file` keeps the count over a restart of the container and shares it with the site
+    probe run beside the bridge."""
 
-    def __init__(
-        self,
-        *,
-        threshold: int = 1,
-        cooldown_s: float = 900.0,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        if threshold < 1:
-            raise ValueError("threshold must be >= 1")
-        if cooldown_s <= 0:
-            raise ValueError("cooldown_s must be positive")
-        self._threshold = threshold
-        self._cooldown_s = cooldown_s
-        self._clock = clock
+    def __init__(self, *, state_file: Path | None = None) -> None:
+        self._state_file = state_file
         self._cond = threading.Condition(threading.Lock())
-        self._failures = 0
-        self._in_flight = 0
-        self._opened_until: float | None = None
+        self._count = 0
+        self._in_flight = False
 
-    def _expire_locked(self) -> None:
-        if self._opened_until is not None and self._clock() >= self._opened_until:
-            self._opened_until = None
-            self._failures = 0
+    def _stopped_locked(self) -> bool:
+        if self._state_file is not None:
+            try:
+                self._count = max(self._count, int(self._state_file.read_text(encoding="ascii")))
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):  # it was written, and does not say how far
+                self._count = _LOGON_STOP
+        return self._count >= _LOGON_STOP
+
+    def _keep_locked(self, count: int) -> None:
+        self._count = count
+        if self._state_file is None:
+            return
+        try:
+            if count:
+                self._state_file.write_text(str(count), encoding="ascii")
+            else:
+                self._state_file.unlink(missing_ok=True)
+        except OSError:
+            print("mcp bridge: the count of refused logons could not be saved; a container restart forgets it",
+                  file=sys.stderr, flush=True)
 
     @contextlib.contextmanager
     def logon_slot(self, *, wait_s: float) -> Iterator[None]:
         """Admit one logon attempt; record its outcome when the block exits.
 
-        Raises `_LogonBreakerOpen` while open, `TimeoutError` after `wait_s`; only a
-        `LogonFailed` counts."""
+        Raises `_LogonBreakerOpen` once stopped, `TimeoutError` after `wait_s`."""
         deadline = time.monotonic() + wait_s
         with self._cond:
             while True:
-                self._expire_locked()
-                if self._opened_until is not None:
+                if self._stopped_locked():
                     raise _LogonBreakerOpen("FTP logon breaker is open")
-                if self._failures + self._in_flight < self._threshold:
-                    self._in_flight += 1
+                if not self._in_flight:
+                    self._in_flight = True
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("no logon slot within the FTP timeout")
                 self._cond.wait(remaining)
-        outcome: Literal["success", "failure", "neutral"] = "neutral"
+        added: int | None = 0  # None: the logon succeeded
         try:
             yield
-            outcome = "success"
+            added = None
         except Exception as exc:
-            if isinstance(exc, LogonFailed):
-                outcome = "failure"
+            added = _logon_count(exc)
             raise
         finally:
             with self._cond:
-                self._in_flight -= 1
-                if outcome == "success":
-                    self._failures = 0
-                elif outcome == "failure":
-                    self._failures += 1
-                    if self._failures >= self._threshold:
-                        self._opened_until = self._clock() + self._cooldown_s
+                self._in_flight = False
+                if added is None:
+                    if self._count:
+                        self._keep_locked(0)
+                elif added:
+                    self._keep_locked(min(_LOGON_STOP, self._count + added))
+                    if self._count >= _LOGON_STOP:
+                        print(LOGON_STOPPED, file=sys.stderr, flush=True)
                 self._cond.notify_all()
 
     def reset(self) -> None:
         with self._cond:
-            self._failures = 0
-            self._opened_until = None
+            self._keep_locked(0)
             self._cond.notify_all()
 
     def is_open(self) -> bool:
         with self._cond:
-            self._expire_locked()
-            return self._opened_until is not None
+            return self._stopped_locked()
 
 
 class SessionCap:
@@ -727,11 +784,13 @@ def current_call_deadline() -> CallDeadline | None:
     return _CALL_DEADLINE.get()
 
 
-def screen_zos_text(text: str) -> str:
+def screen_zos_text(text: str, *, cut: bool = False) -> str:
     """Screen raw z/OS text before returning it (ADR-0012 D6): normalize line ends, drop
     control and format characters but newline and tab, and redact PEM keys, RACF/TSO/JCL
-    password operands, TSO LOGON, secret key-values and Bearer/Basic values."""
-    return _redact_zos_text(_normalize_zos_text(text))
+    password operands, secret key-values, Bearer/Basic values and the logon secrets written
+    without a keyword, TSO LOGON's among them (`logon_screen`). `cut`: the text ends before its
+    file does."""
+    return _redact_zos_text(_normalize_zos_text(text), cut=cut)
 
 
 def _normalize_zos_text(text: str) -> str:
@@ -749,16 +808,17 @@ def _normalize_zos_text(text: str) -> str:
     )
 
 
-def _redact_zos_text(cleaned: str) -> str:
-    """The `screen_zos_text` redactions over already-normalized text."""
+def _redact_zos_text(cleaned: str, *, leading: bool = False, cut: bool = False) -> str:
+    """The `screen_zos_text` redactions over already-normalized text; `leading` and `cut` say
+    that the file goes on before the text's start or after its end."""
     cleaned = _PEM_PRIVATE_KEY_RE.sub("[REDACTED]", cleaned)
     cleaned = _PEM_OPEN_BEGIN_RE.sub("[REDACTED]", cleaned)
     cleaned = _PEM_OPEN_END_RE.sub("[REDACTED]", cleaned)
-    cleaned = _OPERAND_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
-    cleaned = _TSO_LOGON_RE.sub(r"\1/[REDACTED]", cleaned)
+    cleaned = redact_operands(cleaned, leading=leading, cut=cut)
     cleaned = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
     cleaned = _SPACE_PASSWORD_RE.sub(r"\1\2[REDACTED]", cleaned)
-    return _AUTH_SCHEME_RE.sub(r"\1\2[REDACTED]", cleaned)
+    cleaned = _AUTH_SCHEME_RE.sub(r"\1\2[REDACTED]", cleaned)
+    return redact_logons(cleaned, leading=leading, cut=cut)
 
 
 def frame_untrusted_observation(
@@ -890,7 +950,7 @@ def _screen_part(raw: bytes, encoding: str, *, final: bool) -> str:
     """Decode one window part once (an incomplete trailing character is held
     back unless `final`), screen it, and neutralize lookalikes (`_neutralized_part`)."""
     text = codecs.getincrementaldecoder(encoding)(errors="replace").decode(raw, final=final)
-    return _neutralized_part(screen_zos_text(text))
+    return _neutralized_part(screen_zos_text(text, cut=not final))
 
 
 def _keep_first_lines(text: str, budget: int) -> str:
@@ -932,9 +992,11 @@ def _keep_last_lines(text: str, budget: int) -> str:
 
 
 def _may_carry_a_key(text: str, end: int, lead_run: int) -> bool:
-    """Whether the text ending at `end` is a key plus at most one `=`/`:`/`(` and whitespace,
+    """Whether the text ending at `end` is a key plus at most one of `=:(-+` and whitespace,
     so a redaction match could span the next line start; `lead_run` may be a cut key too."""
-    if end > 0 and text[end - 1] in "=:(":
+    if open_at_line_end(text, end):
+        return True
+    if end > 0 and text[end - 1] in "=:(-+":
         end -= 1
         while end > 0 and text[end - 1].isspace():
             end -= 1
@@ -951,6 +1013,13 @@ def _tail_start(text: str) -> int:
     end = 0
     unsafe: bool | None = None
     line_start = 0
+    # The first line is cut: an operand list it leaves open, or a last word or two on it, may
+    # have lost the keyword that makes the next line a secret.
+    open_list = _OPEN_LIST_RE.match(text)
+    listed = open_list.end() if open_list else 0
+    first_end = text.find("\n") + 1
+    if len(text[:first_end].split(None, 2)) <= 2:
+        listed = max(listed, first_end)
     while (line_end := text.find("\n", line_start)) >= 0:
         content = len(text[line_start:line_end].rstrip())
         if content:
@@ -958,7 +1027,7 @@ def _tail_start(text: str) -> int:
         line_start = line_end + 1
         if unsafe is None:
             unsafe = _may_carry_a_key(text, end, lead_run)
-        if not unsafe:
+        if not unsafe and line_start > listed:
             return line_start
     return len(text)
 
@@ -979,7 +1048,7 @@ def _screen_tail(raw: bytes, encoding: str, keys: _OpenKey | None = None) -> str
         if keys.open:
             end = _PEM_END_RE.search(rest)
             lead, rest = "[REDACTED]", rest[end.end() :] if end else ""
-    return _neutralized_part(lead + _redact_zos_text(rest))
+    return _neutralized_part(lead + _redact_zos_text(rest, leading=True))
 
 
 def _join_window(head: str, marker: str, tail: str) -> str:
@@ -1052,7 +1121,8 @@ def _tool_result(
     frame_tool: str | None = None,
     frame_target: str | None = None,
 ) -> dict[str, Any]:
-    screened = screen_zos_text(text)
+    # Job rows are typed fields, not the start of a file: a cut there hides no logon context.
+    screened = screen_zos_text(text, cut=truncated and frame_tool != "job_status")
     if truncated:
         screened += TRUNCATION_SUFFIX
     if frame_tool is not None and frame_target is not None:
@@ -1108,12 +1178,18 @@ def _check_dataset_policy(
     dsn, mem = parse_dataset_target(dataset, member)
     canonical = canonical_dataset_name(dsn, mem)
     listed_member = mem is not None and dsn in config.library_allowlist
-    if canonical not in config.dataset_allowlist and not listed_member:
+    if (
+        canonical not in config.dataset_allowlist
+        and not listed_member
+        and DATASETS not in config.security_product_decides
+    ):
         raise _DeniedError("dataset is not on the allowlist")
     return dsn, mem
 
 
 def _matches_jes_prefixes(config: FTPConfig, job_name: str, owner: str) -> bool:
+    if JOBS in config.security_product_decides:
+        return True
     if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
         return False
     upper_name = job_name.upper()
@@ -1180,6 +1256,8 @@ def _check_job_status_policy(
     )
     if clean_id is None and not (clean_name and clean_owner):
         raise _InvalidParamsError("job_status requires an exact job_id or exact job_name + owner")
+    if JOBS in config.security_product_decides:
+        return clean_name, clean_owner, clean_id
     if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
         raise _DeniedError("JES prefix allowlist is not configured")
     if clean_name and config.jes_jobname_prefixes and not any(
@@ -1214,6 +1292,8 @@ def _check_jes_spool_policy(
         raise _InvalidParamsError("jes_spool_read takes exactly one of spool_id and ddname")
     clean_sid = _validate_spool_id(spool_id) if spool_id else None
     clean_dd = _validate_spool_ddname(ddname) if ddname else None
+    if JOBS in config.security_product_decides:
+        return clean_id, clean_sid, clean_dd
     if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
         raise _DeniedError("JES prefix allowlist is not configured")
     return clean_id, clean_sid, clean_dd
@@ -1250,6 +1330,43 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
     return None
 
 
+def asked_name(name: str, args: dict[str, Any], config: FTPConfig) -> AskedName | None:
+    """What a call that passed the policy would ask the server for, when only the security product
+    decides about it; None when a list of the bridge admitted it, and for a job's status, which
+    lists jobs and opens nothing."""
+    if DATASETS in config.security_product_decides:
+        if name == "dataset_read":
+            dsn, member = parse_dataset_target(args["dataset"], args["member"])
+            return AskedName(canonical_dataset_name(dsn, member), dsn)
+        if name == "member_list":
+            library, _ = parse_dataset_target(args["library"])
+            return AskedName(f"{library}(*)", library)
+    if JOBS in config.security_product_decides and name == "jes_spool_read":
+        return AskedName(None, _validate_job_id(args["job_id"]))
+    return None
+
+
+def send_unlisted(
+    config: FTPConfig, name: AskedName, caller: str, call: Callable[[], dict[str, Any]]
+) -> dict[str, Any]:
+    """`call` under the limits of refused_names.py. A refusal reads as `not_readable`, sent now or
+    remembered; a new name past a limit is `names_held` and nothing is sent."""
+    verdict, charge = config.refused_names.ask(name, caller)
+    if verdict == "repeated":
+        return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
+    if verdict == "held":
+        print("mcp bridge: a new name was not sent: too many refused names", file=sys.stderr, flush=True)
+        return _tool_error(NAMES_HELD, NAMES_HELD_MESSAGE)
+    refused = read = False
+    try:
+        result = call()
+        read = not result["isError"]
+        refused = not read and result["content"][0]["text"].startswith(f"{NOT_FOUND}:")
+    finally:
+        config.refused_names.settle(name, charge, refused=refused, read=read)
+    return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE) if refused else result
+
+
 def dataset_read(
     backend: ZosBackend,
     dataset: str,
@@ -1266,7 +1383,9 @@ def dataset_read(
     ``backend.describe_dataset`` by default) is read first and returned closed-form in
     ``structuredContent``. The read fails closed: content is read only when the entry
     confirms the data set on disk; any other entry is ``not_online``, one of undefined
-    record format ``not_text``, both before any content read."""
+    record format ``not_text``, both before any content read. With no list of names of its
+    own the bridge always looks first: any name can be asked for then, and a read of a
+    migrated data set would recall it."""
     cfg = _resolve_config(backend, config)
     try:
         dsn, mem = _check_dataset_policy(cfg, dataset, member)
@@ -1277,7 +1396,7 @@ def dataset_read(
     canonical = canonical_dataset_name(dsn, mem)
     try:
         attributes: dict[str, str | int] | None = None
-        if cfg.dataset_attributes:
+        if cfg.dataset_attributes or DATASETS in cfg.security_product_decides:
             dir_backend: DirectoryBackend = directory if directory is not None else backend
             attributes = _attributes_for_read(dir_backend, dsn)
             if attributes["location"] != "online":
@@ -1292,7 +1411,7 @@ def dataset_read(
             truncated = True
         text = raw.decode(cfg.encoding, errors="replace")
         result = _tool_result(text, truncated, frame_tool="dataset_read", frame_target=canonical)
-        if attributes is not None:
+        if attributes is not None and cfg.dataset_attributes:
             result["structuredContent"] = {"attributes": attributes}
         return result
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
@@ -1347,7 +1466,7 @@ def _check_member_list_policy(
         raise _InvalidParamsError("library must be one exact library name without a member")
     dsn, _ = parse_dataset_target(library)
     clean_prefix = _validate_member_prefix(prefix)
-    if dsn not in config.library_allowlist:
+    if dsn not in config.library_allowlist and DATASETS not in config.security_product_decides:
         raise _DeniedError("library is not on the library list")
     return dsn, clean_prefix
 

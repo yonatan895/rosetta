@@ -1238,7 +1238,7 @@ expansion stays at its deployed value in both arms.
   are the unselected pool at depth `N` in both arms and do not move.
 - Cost: one extra lowest-effort model call per selected row; compare `timing`
   p50 as cost, never as the deciding signal.
-- Identifier rows bypass the stage, so they should not move; a difference
+- Identifier rows bypass the stage (unless `ANSWER_SELECT_IDENTIFIERS_ENABLED` is on), so they should not move; a difference
   there inside the repeat range is noise. An anchored follow-up row whose
   antecedent names an identifier is not bypassed: its antecedent leg's head
   is pinned and the model picks the remaining hits.
@@ -1474,7 +1474,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
   operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual and per page,
-  selection, its candidate count and its call bound, neighbour expansion, the reading window and its sizes,
+  selection, its candidate count, its identifier key and its call bound, the excerpt numbers, neighbour expansion, the reading window and its sizes,
   whole reading, reasoning effort, thinking reserve, rerank, its depth and its identifier key, research mode, its limits and its
   selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
@@ -1561,16 +1561,19 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   rows with a document read whole (whole reading), research turns with a selection call
   (research selection), rows whose selection call the bound cut (the call bound: a lower
   bound, or one where none was, shows by such rows appearing; a looser one by their going).
-  Four more have kinds that must show whatever else the arm sets: candidates scored per rerank
+  Five more have kinds that must show whatever else the arm sets: candidates scored per rerank
   pass, the median over reranked answers (`RERANK_CANDIDATES`), rows with a rerank pass on an
   identifier question (`RERANK_IDENTIFIERS_ENABLED`), retrieved hits past the first on their
-  page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), and rows with hits placed after those
-  that carry a named identifier (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`). An arm that also turns the reranker on has no
+  page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), rows with hits placed after those
+  that carry a named identifier (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`), and
+  rows whose identifier question made a selection call by its key
+  (`ANSWER_SELECT_IDENTIFIERS_ENABLED`, from `select_identifier_calls`). An arm that also turns the reranker on has no
   reranked baseline row, so its depth is compared with the serving `RERANK_CANDIDATES` instead.
   The two rerank counts come from `rerank_passes`, `rerank_scored` and
   `rerank_identifier_passes` in the terminal frame. Questions that name no identifier cannot
-  show either identifier key: a sample without one closes void. `RETRIEVE_SPLIT_MERGE` is no
-  arm: no row count shows which merge ran.
+  show any of the three identifier keys: a sample without one closes void. `RETRIEVE_SPLIT_MERGE` is no
+  arm: no row count shows which merge ran. Nor is `ANSWER_DOCUMENT_FRONT_CHUNKS`: the question
+  writer is not shown the document's number, so a generated question does not name one.
   The candidate count, the window, whole-reading, research-selection and call-bound kinds are read from the agent's terminal frame, each only when its stage ran
   (`select_offered`, `window_added`, `read_whole_documents` and `select_fallback`
   `timeout`, [agent](agent.md#1-endpoints)); a frame without one reads 0. The candidate count beside a
@@ -1582,10 +1585,10 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   selection call show it (follow-up searches alone do not). Beside the window switch the
   window sizes show nothing of their own. An arm whose setting cannot act in the candidate's
   configuration closes `arm_not_applicable` before any question: the candidate count, the
-  excerpt length, the call bound or research selection with selection off, one of the first three with
+  excerpt length, the call bound, the selection's identifier key or research selection with selection off, one of the first four with
   `ANSWER_SELECT_CANDIDATES` at or below `ANSWER_HIT_LIMIT` (selection is bypassed) or on
   research turns without research selection, a window key with neighbour expansion off or a window size with
-  the window off, research selection with research mode off, the rerank depth or the identifier
+  the window off, research selection with research mode off, the rerank depth or its identifier
   key with rerank off in the candidate, and a window key when no point
   of the serving generation stores a reading position (one read of one point; unreadable,
   the arm runs and its rows decide). Whole reading reads text documents with no library
@@ -1597,9 +1600,15 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   research limits, the research packed cap) an arm that changes nothing still moves past
   both baselines by chance in about a third of comparisons, so the gate voids little there:
   the verdict rule, not this gate, carries the false-recommendation rate. Selection, the
-  selection call's excerpt length and the thinking reserve have no row field: an arm of only those keys
+  selection call's excerpt length, the thinking reserve and the excerpt numbers have no row field: an arm of only those keys
   is recommended on the process read-back alone (its start-up list shows the value took),
   and the page says so.
+- <a id="excerpt-number-arm"></a>**Excerpt numbers as an arm** (`ANSWER_EXCERPT_NUMBERS_ENABLED:true`).
+  The verdict reads whether the passage a question was made from is cited, so the arm can show that
+  citing does not suffer. It does not show whether a number stands beside the statement its excerpt
+  supports: read a sample for that. Scorers read an answer's numbers as the model wrote them
+  (`[n]`), not in the shown form. The key does not bring back citing by number in place of the
+  closing list, which was tried and not adopted: here the list and its validation stay.
 - <a id="rerank-depth-arms"></a>**Example: rerank depth with serving unchanged.** Set the reranker's
   endpoint and leave `RERANK_ENABLED` unset, so users' answers are not reranked:
   `RERANK_BASE_URL`, `RERANK_MODEL`, the rerank key in the gateway Secret, then
@@ -1675,7 +1684,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   packed, gold passage cited, refused, finish reason, verification state, token counts,
   seconds, error code, calls counted, and the counts that show an arm (excerpts packed,
   manuals among them, neighbour hits, reranked hits, research searches, the stage counts, rerank
-  depth, identifier rerank passes, repeated pages). An arm's
+  depth, identifier rerank passes, repeated pages, filled places, identifier selection calls). An arm's
   comparison record adds the arm's keys and values, the paired numbers per baseline run,
   the guards, what showed the arm, cost percentiles per run, calls charged per answer, the
   splits by overlap band and question class, and `recommendation` (`candidate` or
@@ -1751,7 +1760,7 @@ sh scripts/airgap/rank_sweep.sh --questions /work/private/q.jsonl --state /work/
 `python -m rosetta.eval.tool_qualification` qualifies tool-directed research
 ([ADR-0017](adr/0017-tool-directed-research.md) D8, D9) against one deployment's own reasoning
 model before a tool is switched on there. At a site it is one read-only command,
-`sh scripts/airgap/qualify_tools.sh [--tools TOOL[,TOOL...]] [--repeats N] [--calibration]` (each of `dataset_read`, `manuals_search`, `splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status` and `jes_spool_read` at most once;
+`sh scripts/airgap/qualify_tools.sh [--tools TOOL[,TOOL...]] [--repeats N] [--model-id ID] [--calibration]` (each of `dataset_read`, `manuals_search`, `splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status` and `jes_spool_read` at most once;
 default `dataset_read,manuals_search`), which runs the module in an agent pod (`exec deploy/rag-agent -c agent`) and prints its receipt; it
 needs exec on the agent pods and memory for one more agent process in that container. It works
 with the mode off: the module switches the mode on for its own process only.
@@ -1760,8 +1769,13 @@ with the mode off: the module switches the mode on for its own process only.
   environment less every `FEEDBACK_`, `METRICS_`, `OTEL_EXPORTER_OTLP_` and `ZOWE_MCP_`
   variable and the pod's `TOOL_RESEARCH_SPLUNK_URL`, `TOOL_RESEARCH_SPLUNK_SECRET`,
   `TOOL_RESEARCH_GITLAB_URL` and `TOOL_RESEARCH_GITLAB_SECRET`, with tool research on for
-  `--tools` and an entry secret made for the run; a listed GitLab tool gets the fixture gateway's
-  address and a secret made for the run. The site's other
+  `--tools` and an entry secret made for the run. The pod's own `*_TOOL_GROUPS` and group statement keys are
+  replaced as well: the run permits every source to one fixed group, and signs each of its requests with a
+  statement key that never leaves the process, so it needs no signed-in user and opens no way in for one
+  ([which live tools](agent.md#tool-groups)); a listed GitLab tool gets the fixture gateway's
+  address and a secret made for the run. With [several models](agent.md#served-models) the run is one
+  model's: the first, or the one `--model-id` names, with its own settings but its `tools`; the receipt
+  carries its `model_id`, and a pass holds for that model alone. The site's other
   tool-research Settings (stage budget, answer reserve, lowered ceilings, the planning reply
   cap and effort, the mode deadline, `TOOL_RESEARCH_SPLUNK_PACED_CHECK`) are kept: the run sets no paced
   check or deadline, so `splunk_search` qualifies only where the pod's own Settings carry the

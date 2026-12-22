@@ -36,13 +36,14 @@ RERANK_DEPTH = "rerank_depth"   # candidates scored per rerank pass move in the 
 RERANK_IDENTIFIERS = "reranked_identifiers"   # turns reranking an identifier question appear or disappear
 PAGE_REPEATS = "page_repeats"   # retrieved hits past the first on their page move with the arm
 FILLED = "filled"           # turns whose identifier question had free places filled appear or disappear
+SELECTED_IDENTIFIERS = "selected_identifiers"   # identifier questions given to selection by its key appear or disappear
 UNSEEN = "unseen"           # no row field shows it: the process read-back alone
 KINDS = (PACKED, SPREAD, NEIGHBOURS, RERANKED, EFFORT, RESEARCH, RESEARCH_LIMIT, RESEARCH_PACKED,
          OFFERED, WINDOW, WINDOW_SIZE, WHOLE, RESEARCH_SELECT, SELECT_TIMEOUT, RERANK_DEPTH,
-         RERANK_IDENTIFIERS, PAGE_REPEATS, FILLED, UNSEEN)
+         RERANK_IDENTIFIERS, PAGE_REPEATS, FILLED, SELECTED_IDENTIFIERS, UNSEEN)
 # Kinds an arm that names them must show whatever its other keys show: beside a switch or a hit
 # limit that acted, these would otherwise be recommended without having acted.
-REQUIRED_KINDS = (RERANK_DEPTH, RERANK_IDENTIFIERS, PAGE_REPEATS, FILLED)
+REQUIRED_KINDS = (RERANK_DEPTH, RERANK_IDENTIFIERS, PAGE_REPEATS, FILLED, SELECTED_IDENTIFIERS)
 
 # The release's allow-list of keys an arm may set, and the kind that shows each.
 ARM_KEYS: dict[str, str] = {
@@ -64,8 +65,10 @@ ARM_KEYS: dict[str, str] = {
     "RESEARCH_MAX_SEARCHES": RESEARCH_LIMIT,
     "RESEARCH_MAX_PACKED_EXCERPTS": RESEARCH_PACKED,
     "ANSWER_SELECT_CANDIDATES": OFFERED,
+    "ANSWER_SELECT_IDENTIFIERS_ENABLED": SELECTED_IDENTIFIERS,
     "ANSWER_SELECT_TIMEOUT_S": SELECT_TIMEOUT,
     "ANSWER_SELECT_EXCERPT_CHARS": UNSEEN,
+    "ANSWER_EXCERPT_NUMBERS_ENABLED": UNSEEN,
     "ANSWER_WINDOW_ENABLED": WINDOW,
     "ANSWER_WINDOW_PER_SIDE": WINDOW_SIZE,
     "ANSWER_WINDOW_HITS": WINDOW_SIZE,

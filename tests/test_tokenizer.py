@@ -8,6 +8,7 @@ import httpx2
 import pytest
 
 from rosetta.agent.tokenizer import (
+    LARGE_PROMPT_BYTES,
     TOKENIZE_REFUSED_RETRY_AFTER_S,
     TOKENIZE_RETRY_AFTER_S,
     CompletionUsageTokenizer,
@@ -17,7 +18,7 @@ from rosetta.agent.tokenizer import (
     estimate_tokens,
 )
 from rosetta.config import Settings
-from rosetta.ports import ChatMessage
+from rosetta.ports import ChatMessage, ModelCredential
 from tests.fakes import TokenizerPostFake
 
 
@@ -339,7 +340,11 @@ def test_a_later_estimated_count_clears_this_threads_confirmation(count):
         assert tok.remote_confirmed is False
 
 
-def test_concurrent_counts_at_expiry_share_one_probe():
+@pytest.mark.parametrize(("failure", "text"), [
+    (httpx2.Response(503), "synthetic text"),
+    (httpx2.ReadTimeout("slow"), "word " * (LARGE_PROMPT_BYTES // 5 + 1)),
+], ids=["ordinary", "large"])
+def test_concurrent_counts_at_expiry_share_one_probe(failure, text):
     """Other threads keep the estimator instead of each paying the timeout."""
     release = threading.Event()
     entered = threading.Event()
@@ -348,7 +353,9 @@ def test_concurrent_counts_at_expiry_share_one_probe():
     def respond(request):
         calls.append(request)
         if len(calls) == 1:
-            return httpx2.Response(503)
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
         entered.set()
         release.wait(5)
         return httpx2.Response(200, json={"count": 9})
@@ -356,12 +363,12 @@ def test_concurrent_counts_at_expiry_share_one_probe():
     clock = _Clock()
     with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
         tok = VllmTokenizer("http://synthetic/v1", "reasoning", client=client, clock=clock)
-        tok.count_tokens("synthetic text")
+        tok.count_tokens(text)
         clock.now += TOKENIZE_RETRY_AFTER_S
-        worker = threading.Thread(target=tok.count_tokens, args=("synthetic text",))
+        worker = threading.Thread(target=tok.count_tokens, args=(text,))
         worker.start()
         assert entered.wait(5)
-        assert tok.count_tokens("synthetic text") == estimate_tokens("synthetic text")
+        assert tok.count_tokens(text) == estimate_tokens(text)
         assert tok.remote_confirmed is False
         release.set()
         worker.join()
@@ -561,6 +568,18 @@ def test_completion_usage_text_counts_never_send_a_request():
     assert calls == []
 
 
+@pytest.mark.parametrize("callers,asked", [(True, 2), (False, 1)], ids=["one-callers-key", "the-agents-key"])
+def test_a_model_not_found_for_one_callers_key_leaves_the_count_to_the_others(callers, asked):
+    """The count route names the model, and a gateway may hide a model from one key. With the
+    agent's own key it says that the route is not served."""
+    counter, calls, client = _usage_counter(lambda request: httpx2.Response(404))
+    with client:
+        for key in ("sk-first", "sk-second"):
+            counter.with_credential(ModelCredential(key, callers=callers)).count_messages(
+                [ChatMessage(role="user", content="q")])
+    assert len(calls) == asked
+
+
 def test_completion_usage_count_sends_the_reasoning_key():
     counter, calls, client = _usage_counter(lambda request: _usage_reply(), llm_api_key="sk-test-llm")
     with client:
@@ -679,6 +698,84 @@ def test_completion_count_without_a_request_temperature_sends_the_configured_one
     with client:
         counter.count_messages([ChatMessage(role="user", content="q")])
     assert json.loads(calls[0].content)["temperature"] == 0.7
+
+
+# Large prompts: a timed-out count, with no key set.
+
+_LARGE = [ChatMessage(role="user", content="word " * (LARGE_PROMPT_BYTES // 5))]
+_ORDINARY = [ChatMessage(role="user", content="IEA500I?")]
+
+
+def _sized_endpoint(source, slow):
+    """An endpoint whose count of `slow` sizes fails as told; (tokenizer, clock, sizes asked, client)."""
+    clock, asked = _Clock(), []
+
+    def respond(request):
+        if source == "completion_usage" and request.url.path == "/tokenize":
+            return httpx2.Response(404)
+        size = "large" if len(request.content) >= LARGE_PROMPT_BYTES else "ordinary"
+        asked.append(size)
+        if size in slow:
+            reply = slow[size]
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        return httpx2.Response(200, json={"count": 70}) if source == "tokenize" else _usage_reply(70)
+
+    client = httpx2.Client(transport=httpx2.MockTransport(respond))
+    tokenizer = build_tokenizer(
+        Settings(_env_file=None, **{**_COUNT_SETTINGS, "llm_token_count_source": source}),
+        client, clock)
+    return tokenizer, clock, asked, client
+
+
+@pytest.mark.parametrize(("source", "slow"), [
+    ("tokenize", httpx2.ReadTimeout("slow")),
+    ("completion_usage", httpx2.ReadTimeout("slow")),
+    ("completion_usage", httpx2.Response(504)),
+], ids=["tokenize", "completion", "completion-504"])
+def test_a_slow_count_of_a_large_prompt_leaves_ordinary_prompts_counted(source, slow, caplog):
+    replies = {"large": slow}
+    tokenizer, clock, asked, client = _sized_endpoint(source, replies)
+    with client, caplog.at_level(logging.WARNING, logger="agent.tokenizer"):
+        caplog.clear()  # `/tokenize` not served is its own warning
+        tokenizer.count_messages(_LARGE)
+        tokenizer.count_messages(_ORDINARY)
+        assert tokenizer.remote_confirmed
+        tokenizer.count_messages(_LARGE)  # its own window is open
+        assert asked == ["large", "ordinary"]
+        # Saved searches match the whole line.
+        where = {"tokenize": "vLLM /tokenize failed at http://synthetic/tokenize",
+                 "completion_usage": "completion usage count failed at http://synthetic/v1/chat/completions"}
+        reason = "ReadTimeout" if isinstance(slow, Exception) else "status 504"
+        assert [record.getMessage() for record in caplog.records] == [
+            f"{where[source]} ({reason}); in-process token estimation for 60 s"]
+        clock.now += TOKENIZE_RETRY_AFTER_S
+        tokenizer.count_messages(_LARGE)
+        assert asked[2:] == ["large"]
+        replies.clear()
+        clock.now += TOKENIZE_RETRY_AFTER_S
+        for _ in range(2):  # the probe that succeeds reopens counting for the next one
+            tokenizer.count_messages(_LARGE)
+            assert tokenizer.remote_confirmed
+    assert asked[3:] == ["large", "large"]
+
+
+@pytest.mark.parametrize(("failure", "per_window"), [
+    (httpx2.ReadTimeout("hangs"), ["large", "ordinary"]),
+    (httpx2.ConnectError("down"), ["large"]),
+], ids=["hangs", "unreachable"])
+def test_a_down_endpoint_is_asked_at_most_once_per_size_class_in_a_window(failure, per_window):
+    """The second round starts with a large prompt as the probe of both windows."""
+    tokenizer, clock, asked, client = _sized_endpoint(
+        "completion_usage", {"large": failure, "ordinary": failure})
+    with client:
+        for _ in range(2):
+            for messages in (_LARGE, _ORDINARY, _LARGE, _ORDINARY):
+                tokenizer.count_messages(messages)
+            assert asked == per_window
+            asked.clear()
+            clock.now += TOKENIZE_RETRY_AFTER_S
 
 
 # Source selection. The default is auto.

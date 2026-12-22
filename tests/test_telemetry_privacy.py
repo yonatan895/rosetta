@@ -6,11 +6,19 @@ every telemetry surface while safe context remains, asserted through the real SD
 from __future__ import annotations
 
 import asyncio
+import base64
+import contextlib
+import hashlib
+import hmac
 import json
 import logging
 import re
+import secrets
+import time
 
+import httpx2
 import pytest
+from fastapi.testclient import TestClient
 from opentelemetry import trace
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
@@ -24,9 +32,13 @@ from rosetta import tracing as tracing_mod
 from rosetta.agent import answer_core as answer_core_mod
 from rosetta.agent import app as app_mod
 from rosetta.agent import metrics as metrics_mod
+from rosetta.agent import user_groups
+from rosetta.agent.serve import _TlsMark
+from rosetta.agent.tokenizer import CompletionUsageTokenizer
 from rosetta.logs import JsonFormatter, error_type
 from rosetta.ports import ChatResult, TokenUsage
-from tests.helpers_agent_local import agent_client, agent_hit
+from tests.helpers_agent_local import agent_client, agent_hit, chat_frames
+from tests.helpers_groups import permit_live_sources
 from tests.test_metrics import _points
 
 CANARY_QUERY = "canary-query-ZK7xq Kostenstelle"
@@ -558,6 +570,7 @@ def _tool_setup(monkeypatch, exporter_tracer, replies):
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", True)
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", _TOOL_SECRET)
     monkeypatch.setattr(app_mod.settings, "tool_research_entry_secret", _ENTRY_SECRET)
+    permit_live_sources(monkeypatch)
     monkeypatch.setattr(answer_tools, "tracer", exporter_tracer)
     monkeypatch.setattr(live_state, "tracer", exporter_tracer)
     return bridge
@@ -1051,3 +1064,252 @@ def test_the_agent_logs_its_changed_settings_once_at_start_and_none_of_their_tex
     assert "QDRANT_API_KEY" not in counted
     blob = "\n".join(lines)
     assert lines and not any(canary in blob for canary in CANARIES)
+
+
+@pytest.mark.parametrize("asked_at,signed_for,names", [
+    ("/v1/chat", "/v1/chat", {"Storage"}),
+    ("/v1/chat/completions", "/v1/chat/completions", {"Storage"}),
+    ("/v1/chat/completions", "/v1/chat", set()),
+], ids=["chat", "alias", "signed-for-the-other-route"])
+def test_a_chat_request_holds_the_groups_signed_for_it(
+    monkeypatch, servable_representation_gate, asked_at, signed_for, names
+):
+    """docs/agent.md#user-groups through the served routes: what a consumer finds on the request,
+    also when it waited longer than a statement's 60 s for its slot."""
+    key, held = "k" * 40, []
+    keep = app_mod._keep_user_groups
+
+    def after_a_wait(request, body):
+        request.state.started -= 100.0
+        keep(request, body)
+        held.append(request.state.user_groups)
+
+    monkeypatch.setattr(app_mod, "_keep_user_groups", after_a_wait)
+    body = json.dumps({"messages": [{"role": "user", "content": "What is IEA500I?"}]}).encode()
+    stamp, stated = str(int(time.time()) - 100), base64.urlsafe_b64encode(b'{"groups": ["Storage"]}').decode()
+    # The contract's own words (docs/agent.md), not the code's function.
+    text = "\n".join(("v1", stamp, "n", signed_for, "", hashlib.sha256(body).hexdigest(), stated))
+    mac = hmac.new(key.encode(), text.encode(), hashlib.sha256).hexdigest()
+    with agent_client(monkeypatch, llm=FakeLLM(), search=MagicSearch(), env={
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "", "GROUP_STATEMENT_KEY": key,
+    }) as c:
+        resp = c.post(asked_at, content=body, headers={
+            "Content-Type": "application/json", "X-Rosetta-Groups": f"v1.{stamp}.n.{stated}.{mac}"})
+    assert resp.status_code == 200
+    assert [(set(found.names), bool(found)) for found in held] == [(names, bool(names))]
+
+
+def test_an_unproven_group_statement_leaves_the_turn_as_it_was_and_logs_only_its_cause(
+    monkeypatch, servable_representation_gate, capsys
+):
+    """docs/agent.md#user-groups: nothing is permitted by it, nothing else depends on it, and the
+    names a client claimed are not logged."""
+    stated = base64.urlsafe_b64encode(json.dumps({"groups": [CANARY_HEADER]}).encode()).decode()
+    asked = {"messages": [{"role": "user", "content": "What is IEA500I?"}]}
+    with agent_client(monkeypatch, llm=FakeLLM(), search=MagicSearch(), env={
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "", "GROUP_STATEMENT_KEY": "k" * 40,
+    }) as c:
+        claimed = c.post("/v1/chat", json=asked, headers={
+            "X-Rosetta-Groups": f"v1.{int(time.time())}.n.{stated}.{'0' * 64}"})
+        plain = c.post("/v1/chat", json=asked)
+    logs = capsys.readouterr().err
+    assert claimed.status_code == plain.status_code == 200
+    assert claimed.json()["choices"] == plain.json()["choices"]
+    assert logs.count('"action":"user_groups","outcome":"refused","reason":"signature"') == 1
+    assert stated not in logs and CANARY_HEADER not in logs
+
+
+# --- The caller's model key (docs/agent.md#caller-model-keys) ---
+
+_SITE_KEY = "sk-site-key-0123456789"
+_USER_KEY = "sk-canary-user-key-Q7xx81"
+_DEPARTMENT_KEY = "sk-canary-department-key-R2"
+_STATEMENT_KEY = "canary_statement_key_0123456789abcdef"
+_UPSTREAM_TEXT = "canary-upstream LiteLLM_VerificationToken"
+_ANSWERED = (
+    'data: {"choices": [{"delta": {"content": "Answer text."}}]}\n\n'
+    'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}\n\ndata: [DONE]\n\n')
+
+
+class _Gateway:
+    """The model gateway: records whose key each request carries and answers a chat with `reply`;
+    a prompt count (one output token) is answered unless `refuse_counts`."""
+
+    def __init__(self, reply=None, *, refuse_counts=False):
+        self.reply = reply or (lambda: httpx2.Response(
+            200, text=_ANSWERED, headers={"content-type": "text/event-stream"}))
+        self.refuse_counts = refuse_counts
+        self.keys: list[str | None] = []
+
+    def handle(self, request):
+        self.keys.append(request.headers.get("authorization"))
+        if json.loads(request.content).get("max_tokens") == 1 and not self.refuse_counts:
+            return httpx2.Response(200, json={"usage": {"prompt_tokens": 7}})
+        return self.reply()
+
+
+def _refused(status, kind):
+    return lambda: httpx2.Response(status, json={"error": {
+        "message": f"{_UPSTREAM_TEXT} {_USER_KEY}", "type": kind, "param": None, "code": str(status)}})
+
+
+def _timed_out():
+    raise httpx2.ReadTimeout(_UPSTREAM_TEXT)
+
+
+@contextlib.contextmanager
+def _caller_key_agent(monkeypatch, gateway, *, tls=True, search=None, **env):
+    """The app with the switch on, its real model client and count on `gateway`, reached as the
+    TLS listener passes a request on (`tls=False`: as the plain one does)."""
+    with agent_client(monkeypatch, search=search or MagicSearch(), env={
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "", "LLM_API_KEY": _SITE_KEY,
+        "CALLER_MODEL_KEYS_ENABLED": "true", "LLM_BASE_URL": "https://llm.internal/v1", "LOG_LEVEL": "DEBUG", **env,
+    }) as plain:
+        # The app's own client, with the Settings the app built it from.
+        transport = httpx2.MockTransport(gateway.handle)
+        monkeypatch.setattr(app_mod.llm, "_client", httpx2.AsyncClient(transport=transport))
+        monkeypatch.setattr(app_mod, "tokenizer", CompletionUsageTokenizer.from_settings(
+            app_mod.llm._settings, client=httpx2.Client(transport=transport)))
+        yield TestClient(_TlsMark(app_mod.app)) if tls else plain
+
+
+def _ask(client, *, stream=False, key=None, groups=None):
+    """One question with a personal key (a list: one header each), with proven groups, with both or
+    with neither."""
+    body = json.dumps({"messages": [{"role": "user", "content": "What is IEA500I?"}], "stream": stream}).encode()
+    headers = {"content-type": "application/json"}
+    if groups is not None:
+        stated = base64.urlsafe_b64encode(json.dumps({"groups": groups}).encode()).decode()
+        parts = [str(int(time.time())), secrets.token_hex(8)]
+        mac = user_groups.signature(_STATEMENT_KEY.encode(), *parts, "/v1/chat", "",
+                                    hashlib.sha256(body).hexdigest(), stated)
+        headers["x-rosetta-groups"] = ".".join(("v1", *parts, stated, mac))
+    keys = [key] if isinstance(key, str) else key or []
+    return client.post("/v1/chat", content=body, headers=[*headers.items(), *(("x-model-key", one) for one in keys)])
+
+
+def _error_code(resp, stream):
+    if not stream:
+        return resp.json().get("code")
+    return next((f["error"]["code"] for f in chat_frames(resp.text) if "error" in f), None)
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["json", "stream"])
+@pytest.mark.parametrize("reply,status,code", [
+    (None, 200, None),
+    (_refused(401, "token_not_found_in_db"), 401, "model_key_rejected"),
+    (_refused(400, "expired_key"), 401, "model_key_rejected"),
+    (_refused(403, "key_model_access_denied"), 403, "model_key_not_allowed"),
+    (_refused(429, "budget_exceeded"), 402, "model_key_budget_exceeded"),
+    (_refused(400, "budget_exceeded"), 402, "model_key_budget_exceeded"),
+    (_refused(400, "bad_request_error"), 502, "upstream_error"),
+    (_refused(429, "rate_limit_error"), 429, "model_key_rate_limited"),
+    (_timed_out, 504, "model_timeout"),
+], ids=["answered", "rejected", "expired-400", "not-allowed", "budget", "budget-400", "bad-request", "rate", "timeout"])
+def test_a_callers_model_key_is_sent_alone_and_recorded_nowhere(
+    monkeypatch, servable_representation_gate, capsys, metric_reader, reply, status, code, stream
+):
+    """Every reasoning-model request of the turn carries the caller's key and never the site's;
+    neither the key nor the gateway's text reaches the reply, a log line, a span or a metric."""
+    provider, exporter = _provider()
+    gateway = _Gateway(reply)
+    readable, credential = [], app_mod.model_credential
+    monkeypatch.setattr(app_mod, "model_credential", lambda request: (
+        readable.append("x-model-key" in request.headers), credential(request))[1])
+    with _caller_key_agent(monkeypatch, gateway) as c:
+        monkeypatch.setattr(app_mod, "tracer", provider.get_tracer("test"))
+        monkeypatch.setattr(answer_core_mod, "tracer", provider.get_tracer("test"))
+        resp = _ask(c, key=_USER_KEY, stream=stream)
+    assert resp.status_code == (200 if stream else status)
+    assert _error_code(resp, stream) == code
+    assert readable and not any(readable)  # taken off before a route reads the headers
+    # A count and the answer; a refused answer is not asked again without streaming.
+    assert gateway.keys == [f"Bearer {_USER_KEY}"] * 2
+    logs = capsys.readouterr().err
+    assert '"action":"turn_calls"' in logs
+    recorded = "\n".join((logs, _span_text(exporter.get_finished_spans()), _metric_text(metric_reader)))
+    for canary in (_USER_KEY, _SITE_KEY, _UPSTREAM_TEXT):
+        assert canary not in recorded + resp.text
+    if code is None:
+        assert '"model_key":"personal"' in logs
+
+
+_DEPARTMENTS = "Dept A=dept-a,Dept B=dept-b"
+
+
+@pytest.mark.parametrize("tls,asked,code", [
+    (True, {}, "model_key_missing"),
+    (True, {"groups": ["dept a", "Dept C"]}, "model_key_missing"),
+    (False, {"key": _USER_KEY}, "model_key_insecure"),
+    (False, {"groups": ["Dept A"]}, "model_key_insecure"),
+    (True, {"key": "sk canary\tkey 0123456789", "groups": ["Dept A"]}, "model_key_rejected"),
+    (True, {"key": [_USER_KEY, _USER_KEY + "-second"]}, "model_key_rejected"),
+    (True, {"groups": ["Dept B"]}, "department_key_unavailable"),
+], ids=["none", "no-mapped-group", "plain-http", "department-plain-http", "malformed-personal", "two-headers", "empty-entry"])
+def test_a_turn_without_a_usable_model_key_ends_before_any_work(
+    monkeypatch, servable_representation_gate, capsys, tmp_path, tls, asked, code
+):
+    """No search, no model request and no fall-back to the site's key, nor from an unusable personal
+    key to the department's. Group names are compared exactly."""
+    for name, value in {"dept-a": _DEPARTMENT_KEY, "dept-b": "\n"}.items():
+        (tmp_path / name).write_text(value)
+    gateway = _Gateway()
+    search = MagicSearch(exc=AssertionError("searched"))
+    with _caller_key_agent(
+        monkeypatch, gateway, tls=tls, search=search, DEPARTMENT_KEYS_PATH=str(tmp_path),
+        DEPARTMENT_KEY_GROUPS=_DEPARTMENTS, GROUP_STATEMENT_KEY=_STATEMENT_KEY,
+    ) as c:
+        resp = _ask(c, **asked)
+    assert resp.json()["code"] == code
+    assert gateway.keys == []
+    logs = capsys.readouterr().err
+    assert code in logs
+    for canary in (_USER_KEY, _DEPARTMENT_KEY, _STATEMENT_KEY, "sk canary"):
+        assert canary not in logs + resp.text
+
+
+def test_a_department_key_follows_the_mappings_order_and_the_mount(
+    monkeypatch, servable_representation_gate, capsys, tmp_path
+):
+    """A user in two mapped groups gets the one listed first, and a replaced entry is used by the
+    next turn without a restart. The user's own key goes before it. A department key the gateway
+    does not know is not reported as the user's own."""
+    gateway = _Gateway()
+    (tmp_path / "dept-b").write_text(_DEPARTMENT_KEY + "-other")
+    with _caller_key_agent(monkeypatch, gateway, DEPARTMENT_KEYS_PATH=str(tmp_path),
+                           DEPARTMENT_KEY_GROUPS=_DEPARTMENTS, GROUP_STATEMENT_KEY=_STATEMENT_KEY) as c:
+        for key in (_DEPARTMENT_KEY, _DEPARTMENT_KEY + "-next"):
+            (tmp_path / "dept-a").write_text(key + "\n")
+            assert _ask(c, groups=["Dept B", "Dept A"]).status_code == 200
+            assert gateway.keys == [f"Bearer {key}"] * 2
+            gateway.keys.clear()
+        assert _ask(c, groups=["Dept A"], key=_USER_KEY).status_code == 200
+        unknown = httpx2.MockTransport(_Gateway(_refused(400, "expired_key"), refuse_counts=True).handle)
+        app_mod.llm._client = httpx2.AsyncClient(transport=unknown)
+        app_mod.tokenizer._client = httpx2.Client(transport=unknown)
+        assert _error_code(_ask(c, groups=["Dept A"]), False) == "department_key_unavailable"
+    assert gateway.keys == [f"Bearer {_USER_KEY}"] * 2
+    logs = capsys.readouterr().err
+    assert logs.count('"model_key":"department"') >= 2 and _DEPARTMENT_KEY not in logs
+
+
+def test_one_callers_refusal_leaves_the_next_callers_turn_alone(monkeypatch, servable_representation_gate):
+    """The refused caller's count and answer change no state another caller's turn reads: the next
+    turn is counted by the gateway and answered with its own key."""
+    refused = _Gateway(_refused(401, "expired_key"), refuse_counts=True)
+    with _caller_key_agent(monkeypatch, refused) as c:
+        assert _error_code(_ask(c, key=_USER_KEY), False) == "model_key_rejected"
+        served = _Gateway()
+        app_mod.llm._client = httpx2.AsyncClient(transport=httpx2.MockTransport(served.handle))
+        app_mod.tokenizer._client = httpx2.Client(transport=httpx2.MockTransport(served.handle))
+        resp = _ask(c, key=_USER_KEY + "-second")
+    assert refused.keys == [f"Bearer {_USER_KEY}"] * 2
+    assert resp.status_code == 200
+    assert served.keys == [f"Bearer {_USER_KEY}-second"] * 2
+
+
+def test_with_the_switch_off_a_key_header_changes_nothing(monkeypatch, servable_representation_gate):
+    gateway = _Gateway()
+    with _caller_key_agent(monkeypatch, gateway, CALLER_MODEL_KEYS_ENABLED="false") as c:
+        assert _ask(c, key=_USER_KEY).status_code == 200
+    assert gateway.keys == [f"Bearer {_SITE_KEY}"] * 2

@@ -8,6 +8,7 @@ import contextlib
 import math
 import os
 import re
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -18,6 +19,7 @@ import httpx2
 from opentelemetry import propagate
 from pydantic import (
     Field,
+    PrivateAttr,
     TypeAdapter,
     ValidationInfo,
     ValidatorFunctionWrapHandler,
@@ -74,6 +76,8 @@ REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 # TOOL_RESEARCH_PLAN_EFFORT: "lowest" is the lowest effort LLM_REASONING_EFFORTS lists, resolved
 # at start-up (Settings.tool_research_plan_effort_resolved); any other word is that effort.
 PlanEffort = Literal["lowest", "low", "medium", "high", "xhigh"]
+# LLM_REASONING_EFFORT_THOROUGH: "highest" is the highest effort LLM_REASONING_EFFORTS lists.
+ThoroughEffort = Literal["highest", "low", "medium", "high", "xhigh"]
 SplitMerge = Literal["by_document", "by_evidence"]
 # The closed table of tools the tool-research stage can offer and the source each belongs to
 # (ADR-0017 D3); the stage's own table (answer_tools.SOURCE_TOOLS) is this one. Start-up guards
@@ -90,6 +94,8 @@ TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
     "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list",
     "job_status", "jes_spool_read")
+# LLM_TOOLS: the names above, comma-separated, or none (the registry's pattern, test-pinned).
+MODEL_TOOLS_PATTERN = f"^(?:|none|(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)})(?:,(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)}))*)$"
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
 # strictly below the route timeout (chart route.timeoutSeconds; test-pinned).
 TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
@@ -98,6 +104,12 @@ TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
 # (chart route.timeoutSeconds, ROUTE_TIMEOUT_S: at most 3600). Validate, deploy and the chart
 # hold the deadline below the route itself.
 TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S: float = 3600.0
+# Chat auto-compact: the lowest threshold (under it the system text, the excerpts and one exchange
+# leave no chat to keep), and the characters one token can hold at most, which bound a chat of the
+# threshold's size.
+CHAT_COMPACT_MIN_TOKENS = 32_000
+CHAT_COMPACT_CHARS_PER_TOKEN = 8
+
 _TOOL_RESEARCH_DEADLINE_LIFTED: TypeAdapter[float] = TypeAdapter(
     Annotated[float, Field(ge=0.0, lt=TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S, allow_inf_nan=False)]
 )
@@ -165,6 +177,13 @@ def available_cpus(cgroup_root: Path | None = None, proc_cgroup: Path | None = N
     return max(1, cpus)
 
 
+# "Group name=entry" pairs. A name holds no comma, equals sign, quote, "$" or backtick; an entry is a
+# data key of the department Secret, so it can be no path.
+_GROUP_NAME = r"[^ ,=\"'`$\x00-\x1f\x7f](?:[^,=\"'`$\x00-\x1f\x7f]{0,78}[^ ,=\"'`$\x00-\x1f\x7f])?"
+_GROUP_ENTRY = _GROUP_NAME + r"=[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?"
+DEPARTMENT_KEY_GROUPS_PATTERN = rf"^(?:|(?:{_GROUP_ENTRY})(?:,(?:{_GROUP_ENTRY})){{0,11}})$"
+
+
 def bearer_auth_headers(api_key: str | None) -> dict[str, str]:
     """Outbound model headers: Bearer key (stripped; none when blank) plus W3C trace
     context from the active span, injected fail-open. Values must never reach logs."""
@@ -212,6 +231,12 @@ READ_WHOLE_NAME_RULES: dict[str, tuple[re.Pattern[str], int]] = {
             rf"{READ_WHOLE_DOC_ID}(?:\({READ_WHOLE_MEMBER}\))?", READ_WHOLE_MAX_COMPANIONS)),
         READ_WHOLE_MAX_COMPANIONS),
 }
+
+
+# A *_TOOL_GROUPS key: at most 8 exact group names, comma-separated, or none. A quoted or padded name
+# would permit nobody without a word, so the agent does not start with one.
+_GROUP_NAME = r"""[^\s,"'$](?:[^,"'$\t\r\n]{0,118}[^\s,"'$])?"""
+TOOL_GROUPS_PATTERN = rf"^(?:|{_GROUP_NAME}(?:,{_GROUP_NAME}){{0,7}})$"
 
 
 class Settings(BaseSettings):
@@ -266,8 +291,22 @@ class Settings(BaseSettings):
     # Reasoning LLM (LiteLLM / vLLM)
     llm_base_url: str | None = None
     llm_model_reasoning: str | None = None
+    # The model's id in the operator's models file: a label in logs and records.
+    llm_model_id: str = Field(default="", pattern=r"^(?:[a-z0-9][a-z0-9-]{0,31})?$")
+    # The served models after the first, as the deployment renders them from that file
+    # (agent/served_models.py reads it); empty: the settings above are the only model's.
+    llm_models: str = ""
     # Reasoning gateway key; unset keeps the keyless shape. Never logged.
     llm_api_key: str | None = None
+    # A user's reasoning-model calls carry the caller's own or a department's key instead of
+    # llm_api_key, never both (agent/caller_key.py, docs/agent.md#caller-model-keys).
+    caller_model_keys_enabled: bool = False
+    # "Group name=entry" pairs, comma-separated: the Open WebUI groups that have a department key, and
+    # which entry of the mounted Secret it is. A user in two of them gets the first one listed. The
+    # pattern is the registry's (scripts/airgap/tunables.py).
+    department_key_groups: str = Field(default="", pattern=DEPARTMENT_KEY_GROUPS_PATTERN)
+    # The mounted Secret of department keys (one file per entry); set by the chart.
+    department_keys_path: str = ""
     # Long because /v1/answer never retries.
     answer_timeout_s: float = 300.0
     # Excerpt caps fit one whole chunk (3500 + <=500 prefix), so a higher excerpt cap changes
@@ -366,6 +405,9 @@ class Settings(BaseSettings):
     # One lowest-effort call picks the answer's hits from a wider retrieval (docs/agent.md).
     answer_select_enabled: bool = True
     answer_select_candidates: int = Field(default=40, ge=2, le=100)
+    # A question that names an identifier goes through selection too: a place in its list goes only to
+    # a hit carrying the same named identifiers (docs/agent.md#candidate-selection). Never a trap.
+    answer_select_identifiers_enabled: bool = False
     # Seconds an ordinary turn's selection call may take before the turn packs the failure
     # order (reason "timeout"); 0 is no bound of the stage's own (answer_timeout_s and the
     # request deadline, as before). A research turn's call takes the smaller of this and its
@@ -389,6 +431,10 @@ class Settings(BaseSettings):
     # Only the first answer_window_hits hits, in the order packing labels them, get a window; the
     # rest keep the walk. At or above the number of hits, every hit; 100 is answer_hit_limit's ceiling.
     answer_window_hits: int = Field(default=8, ge=1, le=100)
+    # Document front (docs/agent.md#document-front): a question naming exactly one stored document
+    # and nothing inside it gets that document's first this-many chunks in reading order beside
+    # its hits, in the prompt room those leave. 0: off, no read. Needs stored reading_position.
+    answer_document_front_chunks: int = Field(default=0, ge=0, le=128)
     # A chat answer citing a document with a stored header ends with one code-written currency
     # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
     # Off: no header field is read and nothing changes.
@@ -396,6 +442,10 @@ class Settings(BaseSettings):
     # An answer prompt holding a live observation states the excerpts and the observations
     # together as its evidence (docs/agent.md#live-evidence). Off: every prompt is unchanged.
     answer_observation_evidence_enabled: bool = False
+    # The end of the answer prompt asks for the excerpt's number after each statement, shown as
+    # [#n] (docs/agent.md#excerpt-numbers). Off: every prompt is unchanged, and a chat answer
+    # only keeps a number the model wrote anyway from linking to another source.
+    answer_excerpt_numbers_enabled: bool = False
     # One exact lookup per distinct identifier of a long pasted message, after the ordinary
     # retrieval (docs/agent.md#long-messages): at most _max lookups, _concurrency at a time,
     # within _budget_s; appended hits under the _packed_excerpts cap. Off: no lookup, no line.
@@ -451,9 +501,23 @@ class Settings(BaseSettings):
     # only lower the ceilings in agent/answer_tools.py, and their ranges are those ceilings.
     tool_research_enabled: bool = False
     tool_research_tools: str = ""
+    # The tools this model may use of those the site allows; empty: all of them, "none": none.
+    # Set in the models file only.
+    llm_tools: str = Field(default="", pattern=MODEL_TOOLS_PATTERN)
+    # The modes it answers in, of those the site has on; empty: all of them, "none": none. The same.
+    llm_modes: str = Field(default="", pattern=r"^(?:|none|(?:research|coding)(?:,(?:research|coding))*)$")
     # The secret of the docs Pipe's tool-research entry (ADR-0017 D4): a mode request needs it
     # (32+ of A-Za-z0-9_-) plus an audit tag, whether or not z/OS reads are on. Never logged.
     tool_research_entry_secret: str | None = None
+    # The Open WebUI groups whose members may use each live source (agent/tool_groups.py), comma
+    # separated exact names. Empty: nobody.
+    zos_tool_groups: str = Field(default="", pattern=TOOL_GROUPS_PATTERN)
+    splunk_tool_groups: str = Field(default="", pattern=TOOL_GROUPS_PATTERN)
+    gitlab_tool_groups: str = Field(default="", pattern=TOOL_GROUPS_PATTERN)
+    # The key the docs Pipe signs a user's Open WebUI groups with (agent/user_groups.py), and the one
+    # it replaces during a rotation. Unset: no request has groups. Never logged.
+    group_statement_key: str | None = None
+    previous_group_statement_key: str | None = None
     tool_research_max_steps: int = Field(default=6, ge=1, le=12)
     tool_research_max_zos_calls: int = Field(default=2, ge=1, le=6)
     # Member rows one member_list observation keeps, newest first; the planning prompt's head of
@@ -537,6 +601,10 @@ class Settings(BaseSettings):
     llm_reasoning_effort_complex: ReasoningEffort = Field(default="medium")
     # Efforts the served template accepts (stock Qwen3.8: low,medium,xhigh).
     llm_reasoning_efforts: str = Field(default="low,medium,xhigh")
+    # The effort of the quick and the thorough answer depth; the lowest and the highest one listed
+    # above unless named. Set in the models file only. The auxiliary calls take the lowest listed.
+    llm_reasoning_effort_quick: PlanEffort = Field(default="lowest")
+    llm_reasoning_effort_thorough: ThoroughEffort = Field(default="highest")
     llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     # Extra chat-body JSON and effort transport, validated at startup (model_args;
     # docs/agent.md, model request arguments).
@@ -571,6 +639,10 @@ class Settings(BaseSettings):
     # Prompt-count source (docs/agent.md#token-count-sources); each count is bounded by
     # LLM_TOKENIZE_TIMEOUT_S.
     llm_token_count_source: TokenCountSource = Field(default="auto")
+    # Large prompts (docs/agent.md#large-prompt-budget): a completion never counts a large prompt
+    # its byte bound proves to fit, and an uncounted answer prompt is sent with the cap that bound
+    # allows when it is at least half the full cap.
+    llm_large_prompt_budget_enabled: bool = False
     llm_stream: bool = Field(default=False, description="Stream chat completions to measure TTFT")
 
     # Multi-turn chat engine
@@ -585,6 +657,11 @@ class Settings(BaseSettings):
     # Characters kept of each prior chat message; chat_max_body_chars refuses a longer request
     # first.
     chat_max_prior_turn_chars: int = Field(default=4000, ge=200, le=200_000)
+    # Chat auto-compact (docs/agent.md#chat-auto-compact): the chat is sent whole until an answer's
+    # prompt reaches this many tokens, then its older part becomes a summary. 0 = off. It replaces
+    # the two caps above and raises the chat's body limit (chat_body_limit).
+    chat_compact_at_tokens: int = Field(default=0, ge=0, le=1_000_000)
+    _chats_of_tokens: int = PrivateAttr(default=0)
     # Pasted chat images (docs/agent.md#chat-images); off until --probe-image passes.
     chat_images_enabled: bool = False
     # Decoded bytes, images per request, pixels per image (5 MiB, 3, 2048 px squared).
@@ -621,6 +698,8 @@ class Settings(BaseSettings):
     # Admission and total deadline (docs/agent.md section 6a); 0 = unlimited until site
     # measurements. Overflow is 503 overloaded, expiry 504 deadline_exceeded; probes exempt.
     request_max_concurrent: int = Field(default=0, ge=0, le=1000)
+    # One model's share of those slots (models file); 0 = only the total counts.
+    llm_max_concurrent: int = Field(default=0, ge=0, le=1000)
     request_queue_max: int = Field(default=0, ge=0, le=1000)
     request_queue_wait_s: float = Field(default=5.0, ge=0.0, le=300.0)
     request_deadline_s: float = Field(default=0.0, ge=0.0, le=3600.0)
@@ -748,6 +827,63 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _group_statement_key_is_its_own(self) -> Settings:
+        """A secret with two uses would let one request pass as the other."""
+        others = {(secret or "").strip() for secret in (self.zowe_mcp_pipe_secret, self.tool_research_entry_secret)}
+        for key in (self.group_statement_key, self.previous_group_statement_key):
+            if key and key.strip() in others - {""}:
+                raise ValueError("GROUP_STATEMENT_KEY must not hold the value of another secret of the docs Pipe")
+        return self
+
+    @model_validator(mode="after")
+    def _chat_compact_fits_the_window(self) -> Settings:
+        """The threshold counts the whole prompt, excerpts and observations included, so only the
+        output reserve, the larger thinking reserve and the margin stand beside it. Restated by
+        scripts/airgap/model_config.py (require_chat_compact_fits)."""
+        if not self.chat_compact_at_tokens:
+            return self
+        if self.chat_compact_at_tokens < CHAT_COMPACT_MIN_TOKENS:
+            raise ValueError(f"CHAT_COMPACT_AT_TOKENS must be 0 or at least {CHAT_COMPACT_MIN_TOKENS}")
+        beside = (
+            self.llm_reserved_output_tokens + self.llm_token_safety_margin
+            + max(self.llm_thinking_reserve_tokens_simple, self.llm_thinking_reserve_tokens_complex)
+        )
+        if self.chat_compact_at_tokens + beside > self.llm_max_model_len:
+            raise ValueError(
+                "CHAT_COMPACT_AT_TOKENS plus LLM_RESERVED_OUTPUT_TOKENS, the larger thinking reserve "
+                "and the token safety margin must not exceed LLM_MAX_MODEL_LEN"
+            )
+        return self
+
+    def chat_body_limit(self) -> int:
+        """The most characters one chat request may hold: the request-size guard, or with
+        auto-compact on the characters a chat of that many tokens can have. Of several served
+        models with auto-compact each takes the largest one's chats (`take_chats_of`)."""
+        if not self.chat_compact_at_tokens:
+            return self.chat_max_body_chars
+        tokens = max(self.chat_compact_at_tokens, self._chats_of_tokens)
+        return max(self.chat_max_body_chars, CHAT_COMPACT_CHARS_PER_TOKEN * tokens)
+
+    def take_chats_of(self, tokens: int) -> None:
+        """The largest auto-compact threshold served beside this model: a chat that grew with that
+        one is then taken whole, and what this model cannot hold is summarised, not refused."""
+        self._chats_of_tokens = tokens
+
+    def chat_history_messages(self) -> int:
+        """How many earlier messages of a chat a turn uses; with auto-compact on, all of them."""
+        return sys.maxsize if self.chat_compact_at_tokens else self.chat_max_turns
+
+    @model_validator(mode="after")
+    def _callers_keys_reach_the_gateway_encrypted(self) -> Settings:
+        """Checked for every served model, each being its own Settings."""
+        if self.caller_model_keys_enabled and self.llm_base_url and not self.llm_base_url.startswith("https://"):
+            raise ValueError(
+                "CALLER_MODEL_KEYS_ENABLED=true needs an https:// LLM_BASE_URL (or GATEWAY_BASE_URL): the model "
+                "keys of users and departments would cross the network unencrypted. Set the gateway's https:// "
+                "address, with GATEWAY_CA_CONFIGMAP for a site CA, or CALLER_MODEL_KEYS_ENABLED=false")
+        return self
+
+    @model_validator(mode="after")
     def _feedback_endpoint_when_enabled(self) -> Settings:
         if self.feedback_enabled and not (
             self.feedback_url and self.feedback_api_key and self.feedback_api_key.strip()
@@ -798,6 +934,11 @@ class Settings(BaseSettings):
             )
         return self
 
+    def department_key_entries(self) -> list[tuple[str, str]]:
+        """(group name, Secret entry) of DEPARTMENT_KEY_GROUPS, in its order."""
+        pairs = (pair.rpartition("=") for pair in self.department_key_groups.split(",") if pair)
+        return [(group, entry) for group, _, entry in pairs]
+
     @field_validator("tool_research_deadline_s", mode="wrap")
     @classmethod
     def _tool_research_deadline_ceiling(
@@ -814,6 +955,16 @@ class Settings(BaseSettings):
         """The operator's tool list for the mode, in order, without duplicates."""
         names = [name.strip() for name in self.tool_research_tools.split(",") if name.strip()]
         return tuple(dict.fromkeys(names))
+
+    def tool_groups(self, source: str) -> frozenset[str]:
+        """The Open WebUI groups that may use a live source (zos, splunk, gitlab)."""
+        raw: str = getattr(self, f"{source}_tool_groups")
+        return frozenset(name.strip() for name in raw.split(",") if name.strip())
+
+    def zos_names_unlisted(self, kind: str = "") -> bool:
+        """Whether the bridge has no list for `kind` (datasets or jobs), or for any kind."""
+        kinds = {name.strip() for name in self.zowe_mcp_security_product_decides.split(",")} - {""}
+        return kind in kinds if kind else bool(kinds)
 
     @model_validator(mode="after")
     def _tool_research_bounds(self) -> Settings:
@@ -891,8 +1042,9 @@ class Settings(BaseSettings):
     def _efforts_match_served_template(self) -> Settings:
         """One owner for the served effort domain; messages name fields, not values."""
         efforts = self.reasoning_efforts()
-        for name in ("llm_reasoning_effort_simple", "llm_reasoning_effort_complex"):
-            if getattr(self, name) not in efforts:
+        for name in ("llm_reasoning_effort_simple", "llm_reasoning_effort_complex",
+                     "llm_reasoning_effort_quick", "llm_reasoning_effort_thorough"):
+            if getattr(self, name) not in (*efforts, "lowest", "highest"):
                 raise ValueError(f"{name.upper()} must be one of LLM_REASONING_EFFORTS")
         if self.tool_research_plan_effort != "lowest":
             # Restated by scripts/airgap/model_config.py (require_plan_effort_sent), word for word.
@@ -909,7 +1061,7 @@ class Settings(BaseSettings):
         """The one effort of the tool loop's planning calls, their prompt-fit count and their
         retry cap: the lowest offered unless TOOL_RESEARCH_PLAN_EFFORT names a listed one."""
         if self.tool_research_plan_effort == "lowest":
-            return self.reasoning_depth_effort("quick")
+            return self.lowest_effort()
         return cast(ReasoningEffort, self.tool_research_plan_effort)
 
     @model_validator(mode="after")
@@ -945,12 +1097,26 @@ class Settings(BaseSettings):
             raise ValueError("LLM_REASONING_EFFORTS must list distinct low/medium/high/xhigh values")
         return tuple(effort for effort in REASONING_EFFORTS if effort in parts)
 
+    def lowest_effort(self) -> ReasoningEffort:
+        """The effort of every auxiliary call: the lowest one listed, whatever a depth maps to."""
+        return self.reasoning_efforts()[0]
+
     def reasoning_depth_effort(self, depth: ReasoningDepth) -> ReasoningEffort | None:
-        """quick: lowest offered effort; thorough: highest; standard: None (path default)."""
+        """The effort of a request's answer depth; standard: None (path default)."""
         if depth == "standard":
             return None
-        efforts = self.reasoning_efforts()
-        return efforts[0] if depth == "quick" else efforts[-1]
+        named = self.llm_reasoning_effort_quick if depth == "quick" else self.llm_reasoning_effort_thorough
+        if named in ("lowest", "highest"):
+            return self.reasoning_efforts()[0 if named == "lowest" else -1]
+        return cast(ReasoningEffort, named)
+
+    def offers_mode(self, name: Literal["research", "coding"]) -> bool:
+        """Whether this model answers in a mode the site has on: LLM_MODES only narrows."""
+        return not self.llm_modes or name in self.llm_modes.split(",")
+
+    def offers_tool(self, name: str) -> bool:
+        """Whether this model may use a tool the site allows: LLM_TOOLS only narrows."""
+        return not self.llm_tools or name in self.llm_tools.split(",")
 
     @field_validator("read_whole_libraries", "read_whole_companions")
     @classmethod
@@ -995,6 +1161,9 @@ class Settings(BaseSettings):
     zowe_mcp_timeout_s: float = Field(default=15.0, gt=0.0, le=120.0)
     zowe_mcp_max_bytes: int = Field(default=262144, ge=1000, le=1000000)
     zowe_mcp_dry_run: bool = False
+    # The kinds of name the bridge has no list for, as the chart gives them to both (datasets, jobs):
+    # the site's security product alone decides, so the bridge counts refused names per audit tag.
+    zowe_mcp_security_product_decides: str = ""
 
     # One whole chunk per read, never a prefix (larger is 413); deadline bounds the read.
     evidence_max_bytes: int = Field(default=65536, ge=1024, le=1048576)

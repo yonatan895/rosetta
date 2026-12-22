@@ -9,7 +9,7 @@ the nginx allow-list sidecar `proxy` (8443) is the pod's one listener.
 {{- if include "rosetta.openwebuiEnabled" . }}
 {{- $o := .Values.openwebui }}
 {{- $idpCA := $o.oidc.caBundle }}
-{{- $teamGateways := include "rosetta.teamGateways" . | fromJsonArray }}
+{{- $teamGateways := ternary (include "rosetta.teamGateways" . | fromJsonArray) list (not (empty (include "rosetta.teamModels" .))) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,6 +32,9 @@ spec:
         app: rag-openwebui
       annotations:
         checksum/proxy-config: {{ include "rosetta.openwebuiProxyConf" . | sha256sum | quote }}
+        {{- if $teamGateways }}
+        checksum/tool-grants: {{ .Files.Get "files/openwebui/tool_grants.py" | sha256sum | quote }}
+        {{- end }}
         {{- if $idpCA }}
         checksum/idp-ca: {{ printf "%s%s" $idpCA (.Files.Get "files/openwebui/ca_trust.py") | sha256sum | quote }}
         {{- end }}
@@ -87,7 +90,13 @@ spec:
             capabilities:
               drop: [ALL]
           workingDir: /app/backend
+          {{- if $teamGateways }}
+          # Fills the Team tool servers' grants from the operator's group names, then
+          # becomes the same server.
+          command: [python3, -I, /opt/rosetta/openwebui/tool_grants.py]
+          {{- else }}
           command: [python3, -m, uvicorn]
+          {{- end }}
           args:
             - open_webui.main:app
             - --host
@@ -261,12 +270,30 @@ spec:
                   name: {{ .Values.zosRead.pipeSecret.secretName }}
                   key: pipe-secret
             {{- end }}
+            {{- if include "rosetta.callerModelKeys" . }}
+            # The caller's model key: users enter it in the Rosetta settings, which Open
+            # WebUI then stores encrypted under webui-secret-key, and the Pipe sends it to
+            # the agent over TLS only.
+            - name: ENABLE_VALVE_ENCRYPTION
+              value: "true"
+            - name: RAG_AGENT_TLS_URL
+              value: {{ printf "https://rag-agent.%s.svc:8443" .Release.Namespace | quote }}
+            {{- end }}
+            {{- with (.Values.groupStatement | default dict).secretName }}
+            # The docs Pipe states the user's Open WebUI groups to the agent, signed
+            # with this key (the same Secret the agent references).
+            - name: RAG_GROUP_STATEMENT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: statement-key
+            {{- end }}
             {{- if include "rosetta.chatImages" . }}
             # Pasted images in temporary chats (V1/V2): inline data URLs, nothing stored,
             # forwarded by the Pipe. Caps equal the agent's Settings defaults (a chart
             # test pins them): 5 MiB, 3 per message, 2048 px downscale.
             - name: RAG_CHAT_IMAGES
-              value: "true"
+              value: {{ eq (toString .Values.models.reasoning.chatImagesEnabled) "true" | toString | quote }}
             - name: RAG_FILE_MAX_SIZE
               value: "5"
             - name: RAG_FILE_MAX_COUNT
@@ -285,7 +312,7 @@ spec:
             - name: DEFAULT_MODEL_METADATA
               value: {{ dict "capabilities" (dict "vision" false) | toJson | quote }}
             {{- end }}
-            {{- if include "rosetta.researchMode" . }}
+            {{- if include "rosetta.modelResearchEntry" (dict "root" . "own" (dig "agent" "LLM_MODES" "" (.Values.tunables | default dict))) }}
             # Research mode (ADR-0013 D5): the docs Pipe lists its research entry. The
             # agent's RESEARCH_MODE_ENABLED comes from the same chart value.
             - name: RAG_RESEARCH_MODE
@@ -297,6 +324,13 @@ spec:
             - name: RAG_STATE_OF_PLAY
               value: "true"
             {{- end }}
+            {{- with dig "agent" "CHAT_COMPACT_AT_TOKENS" 0 (.Values.tunables | default dict) }}
+            # Chat auto-compact (docs/agent.md#chat-auto-compact): the docs Pipe sends a long chat
+            # whole. The agent's CHAT_COMPACT_AT_TOKENS is the same site tunable, the first model's own
+            # with a models file; RAG_MODELS has the others'.
+            - name: RAG_CHAT_COMPACT_AT_TOKENS
+              value: {{ int64 . | quote }}
+            {{- end }}
             {{- if include "rosetta.toolResearchEntry" . }}
             # Tool-directed research (ADR-0017 D4, D10): the docs Pipe lists its tool-research
             # entry. The agent's TOOL_RESEARCH_ENABLED and tool list come from the same
@@ -304,7 +338,7 @@ spec:
             # Pipe sends as X-Zos-Pipe-Secret on that entry's calls only, in the z/OS
             # read's place.
             - name: RAG_TOOL_RESEARCH
-              value: "true"
+              value: {{ include "rosetta.modelToolEntry" (dict "root" . "own" (dig "agent" "LLM_TOOLS" "" (.Values.tunables | default dict))) | empty | not | toString | quote }}
             - name: RAG_TOOL_RESEARCH_ENTRY_SECRET
               valueFrom:
                 secretKeyRef:
@@ -319,6 +353,31 @@ spec:
                   name: {{ .Values.toolResearch.auditKey.secretName }}
                   key: {{ .Values.toolResearch.auditKey.key }}
             {{- end }}
+            {{- end }}
+            {{- with .Values.models.reasoning.otherModels }}
+            {{- $entries := list }}
+            {{- range .models }}
+            {{- $entry := dict "id" .id "name" .label "images" (eq (toString .settings.CHAT_IMAGES_ENABLED) "true") }}
+            {{- with .settings.CHAT_COMPACT_AT_TOKENS }}
+            {{- $entry = set $entry "compact_at" (int64 .) }}
+            {{- end }}
+            {{- $modes := list }}
+            {{- if and .settings.LLM_MODES (include "rosetta.modelResearchEntry" (dict "root" $ "own" .settings.LLM_MODES)) }}
+            {{- $modes = append $modes "research" }}
+            {{- end }}
+            {{- if and .settings.LLM_TOOLS (include "rosetta.modelToolEntry" (dict "root" $ "own" .settings.LLM_TOOLS)) }}
+            {{- $modes = append $modes "tool_research" }}
+            {{- end }}
+            {{- if $modes }}
+            {{- $entry = set $entry "modes" $modes }}
+            {{- end }}
+            {{- $entries = append $entries $entry }}
+            {{- end }}
+            # The served models after the first: the docs Pipe lists one entry for each, and one
+            # more for each mode its settings name. The agent's LLM_MODELS comes from the same
+            # chart value.
+            - name: RAG_MODELS
+              value: {{ toJson $entries | quote }}
             {{- end }}
             # The docs Pipe's default answer depth (docs_pipe.py DEPTHS, first
             # entry): new chats and chats whose stored model id is gone use it.
@@ -380,6 +439,9 @@ spec:
             {{- end }}
             - name: TOOL_SERVER_CONNECTIONS
               value: {{ include "rosetta.teamToolServerConnections" . | quote }}
+            # Whom tool_grants.py grants each tool server to, by group name.
+            - name: ROSETTA_TOOL_GROUPS
+              value: {{ include "rosetta.teamToolGroups" . | quote }}
             # ADR-0010 TD8: the task model for external connections stays empty too.
             - name: TASK_MODEL_EXTERNAL
               value: ""
@@ -558,6 +620,11 @@ spec:
               mountPath: /etc/rosetta/ca-trust
               readOnly: true
             {{- end }}
+            {{- if include "rosetta.callerModelKeys" . }}
+            - name: service-ca
+              mountPath: /etc/rosetta/service-ca
+              readOnly: true
+            {{- end }}
             {{- if and $teamGateways .Values.gateway.caConfigMapName }}
             - name: gateway-ca
               mountPath: /etc/gateway-ca
@@ -660,6 +727,15 @@ spec:
         - name: pipe
           configMap:
             name: rag-openwebui-pipe
+        {{- if include "rosetta.callerModelKeys" . }}
+        # OpenShift keeps this ConfigMap in every namespace.
+        - name: service-ca
+          configMap:
+            name: openshift-service-ca.crt
+            items:
+              - key: service-ca.crt
+                path: service-ca.crt
+        {{- end }}
         {{- if $idpCA }}
         - name: idp-ca
           configMap:

@@ -36,7 +36,7 @@ Label vocabularies (bounded by construction; anything else never becomes a label
   on `= "accepted"`, never on label presence.
 - `model`: the deployed reasoning-model id (e.g. `Qwen/Qwen2.5-0.5B-Instruct`).
 - `settings_digest`: the running configuration's digest
-  ([settings digest](agent.md#settings-digest)). One series per agent process, fixed for its
+  ([settings digest](agent.md#settings-digest)). One series for each served model of an agent process, fixed for its
   life, and never a label of another series, so request cardinality is unchanged. Join it to a
   request series by `instance` (query M7). It is not in the capture above: the series and its
   exposition are pinned by `tests/test_metrics.py`, and M7 has not run on an engine. Do not

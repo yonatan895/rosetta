@@ -1604,23 +1604,22 @@ def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_che
     assert token not in out.decode()
 
 
-def test_team_tools_reaches_its_phase_with_its_own_paths_intact(tmp_path):
-    """sh has no locals: render_chart's loop must not overwrite team_tools' directory variable."""
+@pytest.mark.parametrize("held, reaches", [("granted", True), ("NOT granted; restart Open WebUI to grant it", False)])
+def test_team_tools_reaches_its_phase_once_the_running_server_grants_the_team_group(tmp_path, held, reaches):
+    """The team group is named, never looked up; the phase starts only after tool_grants.py --check in the
+    running container says that group is granted, whatever its exit code. sh has no locals: render_chart's loop must not overwrite team_tools' directory variable."""
     stub = tmp_path / "kubectl"
     stub.write_text('#!/bin/sh\n[ "$1" = kustomize ] && cat "$2/chart.yaml"\nexit 0\n')
     stub.chmod(0o755)
-    pyh = tmp_path / "pyh"
-    pyh.write_text("echo 0b6f2c1e-1d2a-4c3b-9e8f-1234567890ab\n")
     own_key = "c2stMDEyMzQ1Njc4OWFiY2RlZjAxMjM="  # base64 of a synthetic sk-... value
     script = f"""set -eu
 HERE={DIR}; REPO={ROOT}; STATE={tmp_path}/state; APP_NS=rag-kind-x; POD_CIDR=10.244.0.0/16
 OWUI_HOST=owui.localhost DEX_HOST=dex.localhost OWUI_PORT=8443 DEX_PORT=5556
 OWUI_URL=https://owui.localhost:8443 DEX_ISSUER=https://dex.localhost:5556/dex
 OWUI_IMAGE=example.invalid/owui:v1 NGINX_IMAGE=example.invalid/nginx:v1 HELM=helm PY={sys.executable} KUBECTL={stub}
-PYH="sh {pyh}"
 say() {{ echo "==> $*"; }}; die() {{ echo "ERROR: $*" >&2; exit 1; }}
 . "$HERE/lib.sh"
-eval "$(sed -n '/^team_[a-z_]*() {{/,/^}}$/p; /^check_team_render() {{/,/^}}$/p' "$HERE/acceptance.sh")"
+eval "$(sed -n '/^team_[a-z_]*() {{/,/^}}$/p; /^check_team_render() {{/,/^}}$/p; /^group_statement_secret() {{/,/^}}$/p' "$HERE/acceptance.sh")"
 TEAM_GROUP=internal-team
 prepare_state() {{ mkdir -p "$STATE/logs" "$STATE/render"; }}
 k() {{
@@ -1628,6 +1627,12 @@ k() {{
         *'containers[0].image'*) echo kind-registry:5000/rosetta-agent:0123456789abcdef0123456789abcdef01234567 ;;
         *'get secret test-gateway-keys'*) printf %s {own_key} ;;
         *'get configmap test-gateway-ca'*) cat "$STATE/pki/ca.crt" ;;
+        *'create secret generic rag-group-statement --from-file=statement-key='*) echo created >> "$STATE/order" ;;
+        *'apply -f '*'/render-team/openwebui.yaml') echo deployed >> "$STATE/order" ;;
+        *'exec deploy/rag-openwebui -c openwebui -- python3 /opt/rosetta/openwebui/tool_grants.py --check')
+            echo 'splunk: internal-team: one group, {held}'
+            echo 'splunk: owui-admins: no group has this name, and an admin role needs none'
+            return 1 ;;
     esac
     return 0
 }}
@@ -1636,9 +1641,11 @@ start_forwards() {{ :; }}; wait_health() {{ :; }}; phase() {{ echo "PHASE $1"; }
 prepare_state; pki; team_tools
 """
     proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False, cwd=tmp_path)
-    assert proc.returncode == 0, proc.stderr
-    assert "team render: 10 objects" in proc.stdout
-    assert proc.stdout.rstrip().endswith("PHASE team-tools")
+    assert "team render: 10 objects" in proc.stdout, proc.stderr
+    assert (proc.returncode == 0, "PHASE team-tools" in proc.stdout) == (reaches, reaches), proc.stderr
+    assert (tmp_path / "state" / "order").read_text().split() == ["created", "deployed"]
+    values = json.loads((tmp_path / "state" / "team" / "values.json").read_text())
+    assert values["tunables"] == {"agent": {"SPLUNK_TOOL_GROUPS": "internal-team,owui-admins"}}
     rendered = (tmp_path / "state" / "render" / "splunk.yaml").read_text()
     assert "@" not in "".join(line for line in rendered.splitlines() if not line.lstrip().startswith("#"))
 
@@ -1755,6 +1762,27 @@ def test_the_read_question_without_the_pipes_secret_is_answered_as_with_reads_of
     assert "first_line" not in verdict.detail and verdict.detail["pipe_secret"] == "none"
 
 
+def _refused_line(**over):
+    record = {"request_id": "r1", "action": "tool_permission", "outcome": "refused", "source": "zos",
+              "reason": "not_in_group", "audit_tag": ZOS_TAG}
+    return json.dumps({**record, **over})
+
+
+def test_a_user_outside_the_groups_gets_the_documentation_answer_for_that_reason_alone():
+    """The turn sends the right secret, so only the agent's own line tells a refused group from a statement
+    that was not proven (no_groups): the second would pass for any user."""
+    groups = ["docs-readers"]
+    turn = _bypass("file", groups=groups)
+    log = "\n".join(["not json", _refused_line(), _refused_line(audit_tag="cd" * 32, reason="no_groups")])
+    assert checks.check_zos_outside_groups(turn, groups, log, ZOS_TAG).ok
+    for bad in ({"zos_observation": _zos_obs()}, {"fixture_seen": ["CHECKPOINT MARKER ZOSLANE7Q3"]},
+                {"feedback_suppressed": True}, {"content_chars": 0}, {"pipe_secret": "none"},
+                {"groups": ["internal-team"]}, {"groups": None}):
+        assert not checks.check_zos_outside_groups({**turn, **bad}, groups, log, ZOS_TAG).ok, bad
+    for lines in ("", _refused_line(reason="no_groups"), f"{log}\n{_refused_line(reason='no_groups')}"):
+        assert not checks.check_zos_outside_groups(turn, groups, lines, ZOS_TAG).ok, lines
+
+
 def _audit_line(**over):
     record = {"ts": "t", "level": "INFO", "logger": "agent", "request_id": "r1", "action": "live_fetch",
               "route": "hybrid", "tools": ["dataset_read"], "targets": [ZOS_TARGET], "bytes": 278, "degraded": None,
@@ -1844,12 +1872,17 @@ def test_the_agent_carries_the_charts_zowe_entries_and_reached_the_bridge_at_sta
                                                                               "key": "bridge-token"}}},
                 {"name": "ZOWE_MCP_PIPE_SECRET", "valueFrom": {"secretKeyRef": {"name": "rag-zos-pipe",
                                                                                "key": "pipe-secret"}}},
+                *({"name": name, "valueFrom": {"secretKeyRef": {"name": "rag-group-statement", "key": key}}}
+                  for name, key in (("GROUP_STATEMENT_KEY", "statement-key"),
+                                    ("PREVIOUS_GROUP_STATEMENT_KEY", "statement-key-previous"))),
+                {"name": "ZOS_TOOL_GROUPS", "value": "internal-team,owui-admins"},
                 {"name": "ZOWE_MCP_DRY_RUN", "value": "false"}]
     live = [{"name": "QDRANT_URL", "value": "http://other:6333"}, *rendered[1:]]
     assert checks.check_zos_agent_env(live, rendered, 0).ok
-    # A render without the Pipe's secret is not the chart's reads-on agent
-    without = [e for e in rendered if e["name"] != "ZOWE_MCP_PIPE_SECRET"]
-    assert not checks.check_zos_agent_env(without, without, 0).ok
+    # A render without the Pipe's secret, or without the groups that may read, is not the chart's reads-on agent
+    for name in ("ZOWE_MCP_PIPE_SECRET", "ZOS_TOOL_GROUPS"):
+        without = [e for e in rendered if e["name"] != name]
+        assert not checks.check_zos_agent_env(without, without, 0).ok, name
     assert not checks.check_zos_agent_env([e for e in live if e["name"] != "ZOWE_MCP_PIPE_SECRET"], rendered, 0).ok
     assert not checks.check_zos_agent_env(live, rendered, 1).ok  # zowe_mcp_unreachable at start-up
     assert not checks.check_zos_agent_env(live[:-1], rendered, 0).ok
@@ -1887,20 +1920,27 @@ def test_the_kind_zos_stand_ins_render_every_placeholder_and_are_restricted():
     assert verdict.ok, verdict.detail
     # The Docs-path caller is outside the agent and the bridge: the agent admits it, the bridge must not.
     assert pod["metadata"]["labels"]["app"] not in ("rag-agent", "rag-mcp-ftp")
-    # It holds the Pipe's two secrets as Open WebUI does, each its own Secret's one key: the z/OS
-    # read's (rag-zos-pipe) and tool research's own (rag-tools-pipe), read-only files at
-    # acceptance.py's ZOS_PIPE_SECRET_FILE and TOOLS_PIPE_SECRET_FILE, readable by the pod's group 0
-    # only (no fsGroup, not optional).
+    # It holds the Pipe's two secrets and its statement key as Open WebUI does, each its own Secret's
+    # one key: the z/OS read's (rag-zos-pipe), tool research's own (rag-tools-pipe) and the group
+    # statement's (rag-group-statement), read-only files at acceptance.py's ZOS_PIPE_SECRET_FILE,
+    # TOOLS_PIPE_SECRET_FILE and STATEMENT_KEY_FILE, readable by the pod's group 0 only (no fsGroup,
+    # not optional).
     volumes, mounts = pod["spec"]["volumes"], pod["spec"]["containers"][0]["volumeMounts"]
     assert volumes == [
         {"name": name, "secret": {"secretName": secret, "defaultMode": 0o440,
-                                  "items": [{"key": "pipe-secret", "path": "pipe-secret"}]}}
-        for name, secret in (("zos-pipe", "rag-zos-pipe"), ("tools-pipe", "rag-tools-pipe"))]
-    assert [(m["name"], m["readOnly"]) for m in mounts] == [("zos-pipe", True), ("tools-pipe", True)]
+                                  "items": [{"key": key, "path": key}]}}
+        for name, secret, key in (("zos-pipe", "rag-zos-pipe", "pipe-secret"),
+                                  ("tools-pipe", "rag-tools-pipe", "pipe-secret"),
+                                  ("group-statement", "rag-group-statement", "statement-key"))]
+    assert [(m["name"], m["readOnly"]) for m in mounts] == [("zos-pipe", True), ("tools-pipe", True),
+                                                            ("group-statement", True)]
     acceptance_py = (DIR / "acceptance.py").read_text()
     assert f'ZOS_PIPE_SECRET_FILE = "{mounts[0]["mountPath"]}/pipe-secret"' in acceptance_py
     assert f'TOOLS_PIPE_SECRET_FILE = "{mounts[1]["mountPath"]}/pipe-secret"' in acceptance_py
-    assert mounts[0]["mountPath"] != mounts[1]["mountPath"]
+    assert f'STATEMENT_KEY_FILE = "{mounts[2]["mountPath"]}/statement-key"' in acceptance_py
+    assert len({m["mountPath"] for m in mounts}) == 3
+    # Every turn straight to the agent states groups, z/OS chats and stream probes alike.
+    assert acceptance_py.count('"statement_file": STATEMENT_KEY_FILE') == 2
     # A tool-research turn straight to the agent sends tool research's secret, every z/OS chat the read's.
     assert acceptance_py.count('"secret_file": TOOLS_PIPE_SECRET_FILE') == 1
     assert acceptance_py.count('"secret_file": ZOS_PIPE_SECRET_FILE') == 1
@@ -1954,7 +1994,8 @@ def test_the_lane_fixture_through_the_real_bridge_and_agent_reads_whole_and_deni
 
 def test_zos_read_reaches_its_phase_with_the_charts_objects_and_the_lane_patches(tmp_path):
     """The applied bridge objects are the chart's render without mock mode or secret values;
-    mock mode comes only from the lane's patch; the agent patch has only ZOWE_MCP_* entries."""
+    mock mode comes only from the lane's patch; the agent patch has only the read's entries: the bridge's,
+    the groups that may read and the statement key."""
     stub = tmp_path / "kubectl"
     stub.write_text("#!/bin/sh\nexit 0\n")
     stub.chmod(0o755)
@@ -1973,7 +2014,7 @@ OWUI_URL=https://owui.localhost:8443 DEX_ISSUER=https://dex.localhost:5556/dex
 OWUI_IMAGE=example.invalid/owui:v1 NGINX_IMAGE=example.invalid/nginx:v1 HELM=helm PY={sys.executable} KUBECTL={stub}
 say() {{ echo "==> $*"; }}; die() {{ echo "ERROR: $*" >&2; exit 1; }}
 . "$HERE/lib.sh"
-eval "$(sed -n '/^ZOS_[A-Z_]*=/p; /^zos_[a-z_]*() {{/,/^}}$/p; /^render_zos() {{/,/^}}$/p; /^check_zos_render() {{/,/^}}$/p' "$HERE/acceptance.sh")"
+eval "$(sed -n '/^ZOS_[A-Z_]*=/p; /^zos_[a-z_]*() {{/,/^}}$/p; /^render_zos() {{/,/^}}$/p; /^check_zos_render() {{/,/^}}$/p; /^group_statement_secret() {{/,/^}}$/p' "$HERE/acceptance.sh")"
 prepare_state() {{ mkdir -p "$STATE/logs" "$STATE/render"; }}
 k() {{
     echo "$*" >> "$STATE/k.log"
@@ -2005,8 +2046,8 @@ prepare_state; zos_read
         assert len(value) >= 32 and value not in text and value not in proc.stdout + proc.stderr
         assert re.fullmatch(r"[A-Za-z0-9_-]{32,}", value), name  # the bridge bearer's and the Pipe secrets' shape
     assert (state / "zos" / "pipe-secret").read_text() != (state / "zos" / "tools-pipe-secret").read_text()
-    # The Pipe's two Secrets (each key pipe-secret, from its own file) exist before the client pod that
-    # mounts them is applied.
+    # The Pipe's two Secrets (each key pipe-secret, from its own file) and the group statement's exist
+    # before the client pod that mounts them is applied.
     calls = (state / "k.log").read_text().splitlines()
     pipe = [i for i, c in enumerate(calls) if c.startswith(f"-n rag-kind-x create secret generic rag-zos-pipe "
                                                            f"--from-file={state}/zos/pipe-secret ")]
@@ -2015,6 +2056,12 @@ prepare_state; zos_read
     kind_apply = [i for i, c in enumerate(calls) if c == f"apply -f {state}/render/zos.yaml"]
     assert len(pipe) == 1 and len(kind_apply) == 1 and pipe[0] < kind_apply[0], calls
     assert len(tools_pipe) == 1 and tools_pipe[0] < kind_apply[0], calls
+    statement = [i for i, c in enumerate(calls) if c.startswith(
+        f"-n rag-kind-x create secret generic rag-group-statement --from-file=statement-key={state}/group-statement-key ")]
+    assert len(statement) == 1 and statement[0] < kind_apply[0], calls
+    key = (state / "group-statement-key").read_text()
+    assert re.fullmatch(r"[A-Za-z0-9_-]{32,}", key) and key not in text + proc.stdout + proc.stderr
+    assert (state / "group-statement-key").stat().st_mode & 0o077 == 0
     assert not any(c.startswith("-n rag-kind-x create secret") for c in calls[kind_apply[0]:])
     mock = json.loads((state / "patched-rag-mcp-ftp.json").read_text())
     (container,) = mock["spec"]["template"]["spec"]["containers"]
@@ -2026,6 +2073,11 @@ prepare_state; zos_read
     (pipe_env,) = [e for e in container["env"] if e["name"] == "ZOWE_MCP_PIPE_SECRET"]
     assert pipe_env["valueFrom"]["secretKeyRef"]["name"] == "rag-zos-pipe"
     assert pipe_env["valueFrom"]["secretKeyRef"]["key"] == "pipe-secret" and "value" not in pipe_env
+    # Who may read: the groups the lane names (one sign-in role is outside) and the key that proves them.
+    named = {e["name"]: e for e in container["env"]}
+    assert named["ZOS_TOOL_GROUPS"]["value"] == "internal-team,owui-admins"
+    assert named["GROUP_STATEMENT_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "rag-group-statement",
+                                                                         "key": "statement-key"}
     rendered = json.loads((state / "render-zos" / "agent-env.json").read_text())
     assert container["env"] == rendered
     assert "--patch-file" in (state / "patches.log").read_text()
@@ -2035,15 +2087,20 @@ prepare_state; zos_read
 
 def test_zos_chat_sends_the_mounted_pipe_secret_as_the_pipe_does_and_never_prints_it(tmp_path):
     """file mode sends the mount's stripped value as x-zos-pipe-secret, wrong mode another value,
-    none no header; an unreadable or blank file sends nothing. No value reaches argv or output."""
+    none no header; an unreadable or blank file sends nothing. No value reaches argv or output. With the
+    mounted statement key it states the user's groups as the agent's own check takes them."""
     import http.server
     import threading
 
+    from rosetta.agent.user_groups import GroupStatements
+
     seen: list[dict] = []
+    bodies: list[bytes] = []
 
     class Agent(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
-            question = json.loads(self.rfile.read(int(self.headers["content-length"])))["messages"][-1]["content"]
+            bodies.append(self.rfile.read(int(self.headers["content-length"])))
+            question = json.loads(bodies[-1])["messages"][-1]["content"]
             seen.append({k.lower(): v for k, v in self.headers.items()})
             chunks = [{"choices": [{"delta": {"content": "manuals answer"}}]},
                       {"choices": [{"delta": {}, "finish_reason": "stop", "citations": [{"n": 1}]}]}]
@@ -2114,7 +2171,17 @@ def test_zos_chat_sends_the_mounted_pipe_secret_as_the_pipe_does_and_never_print
                 verdict = check(result)
                 assert not verdict.ok and verdict.detail["error"] == result["error"]
 
-        plain, _ = chat()
+        # Any key of the right shape would do; the pipe's stands in, so chat() checks it is not printed.
+        result, sent = chat(groups=["docs-readers"], statement_file=str(tmp_path / "pipe-secret"))
+        proven = GroupStatements(value).of([(name.encode(), text.encode()) for name, text in sent[0].items()],
+                                           "/v1/chat", bodies[-1])
+        assert (proven.names, proven.cause) == ({"docs-readers"}, None) and result["groups"] == ["docs-readers"]
+        for unread in ("absent", "blank"):
+            result, sent = chat(groups=["docs-readers"], statement_file=str(tmp_path / unread))
+            assert sent == [] and result["error"] == "statement_key_unreadable" and result["groups"] is None
+
+        plain, sent = chat()
+        assert "x-rosetta-groups" not in sent[0] and plain["groups"] is None
         result, _ = chat(question="progress")
         assert result == plain and checks.check_zos_bypass(result, "none").ok
         result, _ = chat(question="fails")
@@ -2397,7 +2464,10 @@ def test_probe_times_a_stream_on_its_own_socket_and_sends_what_the_pipe_sends(tm
     write timed as it arrives, the longest silence measured. A silence longer than the read
     timeout ends the probe with that finding. Tool mode sends the Pipe's body key and its two
     headers, the secret from the mounted file and never in argv or the output; the other modes
-    send neither header."""
+    send neither header. With the mounted statement key any mode states the user's groups as the
+    agent's own check takes them; without it none does."""
+    from rosetta.agent.user_groups import GroupStatements
+
     stream = [(0.0, _stated(1, "search", "started") + b"\n\n"), (0.3, b": keepalive\n\n"), (0.3, b": keepalive\n\n"),
               (0.5, _delta("ZQANSWERCANARY") + b"\n\n"),
               (0.2, _delta("", finish_reason="stop", citations=[]) + b"\n\ndata: [DONE]\n\n")]
@@ -2424,9 +2494,18 @@ def test_probe_times_a_stream_on_its_own_socket_and_sends_what_the_pipe_sends(tm
         turn, _out = _run_probe(server, mode="ordinary")
         headers, body = seen[-1]
         assert set(body) == {"messages", "stream"} and not any(name.startswith("x-zos") for name in headers)
+        assert "x-rosetta-groups" not in headers
+        for mode in ({"mode": "ordinary"},
+                     {"mode": "tool", "tag": TAGS[0], "secret_file": str(tmp_path / "pipe-secret")}):
+            _run_probe(server, **mode, groups=["internal-team"], statement_file=str(tmp_path / "pipe-secret"))
+            headers, body = seen[-1]
+            proven = GroupStatements(value).of([(name.encode(), text.encode()) for name, text in headers.items()],
+                                               "/v1/chat", json.dumps(body).encode())
+            assert (proven.names, proven.cause) == ({"internal-team"}, None)
 
         before = len(seen)
-        for extra in ({"mode": "tool", "tag": TAGS[0], "secret_file": str(tmp_path / "absent")}, {"mode": "other"}):
+        for extra in ({"mode": "tool", "tag": TAGS[0], "secret_file": str(tmp_path / "absent")}, {"mode": "other"},
+                      {"mode": "ordinary", "groups": [], "statement_file": str(tmp_path / "absent")}):
             turn, _out = _run_probe(server, **extra)
             assert turn["status"] is None and "error" in turn and len(seen) == before, turn
         turn, _out = _run_probe(server, mode="ordinary", read_timeout_s=0.25)
@@ -2771,7 +2850,8 @@ def test_tools_env_is_the_site_configuration_for_tool_research_the_product_valid
     assert values["TOOL_RESEARCH_TOOLS"] == ",".join(checks.TOOL_RESEARCH_TOOLS)
     assert (values["ZOS_READ_ENABLED"], values["TOOL_RESEARCH_ENABLED"], values["RESEARCH_MODE_ENABLED"]) == ("true",) * 3
     roles = set(values["OPENWEBUI_OIDC_ALLOWED_ROLES"].split(",")) | set(values["OPENWEBUI_OIDC_ADMIN_ROLES"].split(","))
-    assert set(values["ZOS_READ_APPROVED_ROLES"].split(",")) == roles
+    # Every sign-in role: the phase's docs user reads through Open WebUI, under its own signed statement.
+    assert set(values["ZOS_TOOL_GROUPS"].split(",")) == roles
     assert "REQUEST_DEADLINE_S" not in values and "ZOS_READ_DRY_RUN" not in values
     # The Secrets the keys name are the ones tools-prepare creates, each its own.
     script = (DIR / "acceptance.sh").read_text()
@@ -2789,6 +2869,7 @@ def test_tools_env_is_the_site_configuration_for_tool_research_the_product_valid
     assert model_config.openwebui_config(values)["enabled"] is True
     zos = model_config.zos_read_config(values)
     research = model_config.tool_research_config(values)
+    assert model_config.group_statement(values) == {"secretName": "rag-group-statement"}  # tools-prepare's
     assert zos is not None and research is not None
     assert "LANEZOS.NOTES(OPSNOTE)" in json.dumps(zos) and "manuals_search" in json.dumps(research)
     for broken in ({"ZOS_READ_ENABLED": "false"}, {"TOOL_RESEARCH_TOOLS": "dataset_read,other"}):
@@ -2799,8 +2880,8 @@ def test_tools_env_is_the_site_configuration_for_tool_research_the_product_valid
 
 
 def test_operator_tool_research_prepares_before_the_deploy_and_mocks_the_deployed_bridge_after(tmp_path):
-    """tools-prepare: the five operator Secrets from mode-600 files, then the stand-ins (the
-    client pod mounts the Pipe's two Secrets), the client Ready. paced-tools, after the operator's
+    """tools-prepare: the six operator Secrets from mode-600 files, then the stand-ins (the
+    client pod mounts three of them), the client Ready. paced-tools, after the operator's
     deploy: the deployed bridge Ready, the lane's mock patch (the chart's container plus only
     the mock args and the fixture volume), the bridge Ready again, the agent restarted and
     Ready, the Route admitted, the entry granted, then the phase."""
@@ -2809,7 +2890,7 @@ def test_operator_tool_research_prepares_before_the_deploy_and_mocks_the_deploye
 HERE={DIR}; STATE={tmp_path}/state; APP_NS=rag-kind-x; PY={sys.executable}; PYH=pyh
 say() {{ echo "==> $*"; }}; die() {{ echo "ERROR: $*" >&2; exit 1; }}
 . "$HERE/lib.sh"
-eval "$(sed -n '/^ZOS_[A-Z_]*=/p; /^operator_tools_prepare() {{/,/^}}$/p; /^operator_paced_tools() {{/,/^}}$/p' "$HERE/acceptance.sh")"
+eval "$(sed -n '/^ZOS_[A-Z_]*=/p; /^operator_tools_prepare() {{/,/^}}$/p; /^operator_paced_tools() {{/,/^}}$/p; /^group_statement_secret() {{/,/^}}$/p' "$HERE/acceptance.sh")"
 prepare_state() {{ mkdir -p "$STATE/logs" "$STATE/render"; }}
 require_workspace() {{ :; }}
 k() {{
@@ -2843,7 +2924,7 @@ operator_paced_tools
     expected = [
         f"{ns}get deploy rag-agent -o jsonpath={{.spec.template.spec.containers[0].image}}",
         *(f"{ns}create secret generic {name} " for name in ("rag-mcp-ftp", "rag-zos-bridge", "rag-zos-audit", "rag-zos-pipe",
-                                                            "rag-tools-pipe")),
+                                                            "rag-tools-pipe", "rag-group-statement")),
         f"apply -f {state}/render/zos.yaml",
         f"{ns}wait --for=condition=Ready pod/zos-read-client",
         "DEPLOY",

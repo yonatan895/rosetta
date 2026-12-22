@@ -106,6 +106,7 @@ from rosetta.agent.answer import (
     is_refusal,
     is_spl_request,
 )
+from rosetta.agent.excerpt_numbers import as_written
 from rosetta.config import Settings, load_settings
 from rosetta.eval.citation_classes import CitationCapture
 from rosetta.eval.datasets import (
@@ -1034,10 +1035,10 @@ def chat_answer_body(content: str, terminal: dict[str, Any]) -> str | None:
 
 def chat_model_text(content: str, citations: list[str]) -> str:
     """The model's raw output of a chat stream: its deltas without the validated
-    `**Citations:**` list the agent appends after them."""
-    if not citations:
-        return content
-    return content.removesuffix("\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in citations))
+    `**Citations:**` list the agent appends after them, its excerpt numbers as it wrote them."""
+    if citations:
+        content = content.removesuffix("\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in citations))
+    return as_written(content)
 
 
 def chat_answer_parts(content: str, terminal: dict[str, Any]) -> tuple[str, str | None] | None:
@@ -1168,8 +1169,8 @@ def run_query(
 
             answer_value = outcome.final.get("answer")
             citation_capture.row = capture_row(
-                outcome.content, outcome.final,
-                answer=answer_value if isinstance(answer_value, str) else None)
+                as_written(outcome.content), outcome.final,
+                answer=as_written(answer_value) if isinstance(answer_value, str) else None)
         measured = stream_signals(outcome.final)
         measured["client_first_token_ms"] = outcome.first_token_ms
         if outcome.first_token_ms is not None:
@@ -1260,7 +1261,8 @@ def _judge_response(
     ):
         row.update(verdict="error", failures=["malformed answer response"], elapsed_ms=elapsed_ms)
         return row
-    answer = answer_value
+    # The scorers read the model's own [n] form, as chat rows already do.
+    answer = as_written(answer_value)
     citations = citation_values
     citations_inferred = bool(data.get("citations_inferred", False))
     # A malformed provenance field is a contract violation: fail the row closed, never raise.

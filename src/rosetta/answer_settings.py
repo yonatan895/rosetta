@@ -9,6 +9,7 @@ read per request, and nothing here changes an answer.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from collections.abc import Iterable
@@ -38,9 +39,10 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "rerank_fusion_alpha", "rerank_identifiers_enabled",
     # Selection, expansion, window, lookups, whole reads.
     "answer_select_enabled", "answer_select_candidates", "answer_select_excerpt_chars",
-    "answer_expand_enabled",
+    "answer_select_identifiers_enabled", "answer_expand_enabled",
     "answer_expand_budget", "answer_expand_per_hit", "answer_window_enabled",
     "answer_window_per_side", "answer_window_budget", "answer_window_hits",
+    "answer_document_front_chunks",
     "identifier_lookups_enabled", "identifier_lookups_max",
     "identifier_lookups_packed_excerpts", "read_whole_enabled", "read_whole_token_budget",
     "read_whole_max_documents", "read_whole_max_chunks",
@@ -52,23 +54,26 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "tool_research_enabled", "tool_research_tools", "tool_research_max_steps",
     "tool_research_max_zos_calls", "tool_research_listing_rows", "tool_research_max_searches",
     "tool_research_without_excerpts_enabled",
-    "tool_research_plan_max_tokens", "tool_research_plan_effort",
+    "tool_research_plan_max_tokens", "tool_research_plan_effort", "llm_tools", "llm_modes",
     "tool_research_earlier_reads_enabled", "tool_research_earlier_reads_max",
     "tool_research_reads_per_step", "tool_research_replan_enabled",
     "tool_research_max_splunk_calls", "tool_research_max_gitlab_calls",
-    "zowe_mcp_enabled", "zowe_mcp_max_bytes", "zowe_mcp_dry_run",
+    "zowe_mcp_enabled", "zowe_mcp_max_bytes", "zowe_mcp_dry_run", "zowe_mcp_security_product_decides",
+    # Whose turns may use a live source: they decide what such a turn read.
+    "zos_tool_groups", "splunk_tool_groups", "gitlab_tool_groups",
     # Prompt, packing and the model call.
     "prompt_max_context_chars", "prompt_max_context_chars_complex", "prompt_max_chunk_chars",
     "prompt_max_chunk_chars_complex", "prompt_order", "splunk_context_max_chars",
     "answer_coding_mode_enabled", "answer_spl_mode_enabled", "answer_currency_line_enabled",
-    "answer_observation_evidence_enabled", "llm_reasoning_effort_simple",
-    "llm_reasoning_effort_complex", "llm_reasoning_efforts", "llm_temperature", "llm_extra_body",
+    "answer_observation_evidence_enabled", "answer_excerpt_numbers_enabled",
+    "llm_reasoning_effort_simple", "llm_reasoning_effort_complex", "llm_reasoning_effort_quick",
+    "llm_reasoning_effort_thorough", "llm_reasoning_efforts", "llm_temperature", "llm_extra_body",
     "llm_effort_transport", "llm_max_model_len", "llm_reserved_output_tokens",
     "llm_thinking_reserve_tokens_simple", "llm_thinking_reserve_tokens_complex",
     "llm_answer_output_ceiling", "llm_length_retry_enabled", "llm_token_safety_margin",
-    "llm_max_chunk_tokens_narrative", "llm_token_count_source",
+    "llm_max_chunk_tokens_narrative", "llm_token_count_source", "llm_large_prompt_budget_enabled",
     # Chat history and images.
-    "chat_max_turns", "chat_max_prior_turn_chars", "chat_images_enabled",
+    "chat_max_turns", "chat_max_prior_turn_chars", "chat_compact_at_tokens", "chat_images_enabled",
     "chat_image_read_max_tokens", "chat_image_read_max_chars", "llm_image_token_reserve",
     # Limits an answered turn runs into: the text searched is cut to them (the first two), or a
     # stage or read that reaches one ends and the turn is answered from what it holds by then.
@@ -86,7 +91,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "rerank_batch_size", "rerank_timeout_s", "http_connect_retries", "http_max_connections",
     "http_max_keepalive_connections", "embed_timeout_s", "embed_request_max_chars",
     "embed_request_max_inputs", "embed_request_streams", "llm_stream",
-    "chat_stream_progress_enabled", "representation_cache_ttl_s", "request_max_concurrent",
+    "chat_stream_progress_enabled", "representation_cache_ttl_s", "request_max_concurrent", "llm_max_concurrent",
     "request_queue_max", "request_queue_wait_s", "request_body_budget_bytes",
     "request_max_body_bytes",  # what a body of undeclared length takes of that budget
     # The hash stand-in for a missing reranker, and the alias an answer is retrieved from.
@@ -104,10 +109,13 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "qdrant_url", "qdrant_api_key", "qdrant_peer_urls", "embed_base_url", "embed_api_key",
     "llm_base_url", "llm_api_key", "rerank_base_url", "rerank_api_key", "zowe_mcp_base_url",
     "zowe_mcp_auth_token", "zowe_mcp_pipe_secret", "tool_research_entry_secret",
+    "group_statement_key", "previous_group_statement_key",
     "tool_research_splunk_url", "tool_research_splunk_secret", "tool_research_gitlab_url",
     "tool_research_gitlab_secret", "feedback_url", "feedback_api_key", "feedback_service_token",
     "feedback_store_path", "context_llm_base_url", "context_llm_api_key", "context_cache_path",
     "otel_exporter_otlp_endpoint", "bm25_cache_dir", "ingest_parse_tmp_dir",
+    # Whose key pays for a turn's model calls: the same model answers, or the turn is refused.
+    "caller_model_keys_enabled", "department_key_groups", "department_keys_path",
     # Only refuse the request (422): the image limits.
     "chat_image_max_bytes", "chat_image_max_count", "chat_image_max_pixels", "chat_image_types",
     # Routes no answer passes through: the evidence read and the where-used sweep.
@@ -118,7 +126,7 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "health_qdrant_timeout_s", "health_embed_timeout_s", "health_rerank_timeout_s",
     "health_rerank_ttl_s",
     # Logs, metrics, traces and the feedback record, written about an answer.
-    "log_level", "metrics_enabled", "otel_sample_ratio", "otel_export_queue_size",
+    "llm_model_id", "llm_models", "log_level", "metrics_enabled", "otel_sample_ratio", "otel_export_queue_size",
     "otel_export_timeout_ms", "feedback_enabled", "feedback_queue_size", "feedback_timeout_s",
     "feedback_drain_timeout_s", "feedback_retention_days", "feedback_purge_first_delay_s",
     "feedback_purge_interval_s",
@@ -146,6 +154,9 @@ def answer_settings_digest(settings: Settings) -> str:
     """12 hex characters over the effective values of ANSWER_SETTINGS, defaults included, so a
     release that changes a default or adds a counted Setting gives a new digest too."""
     values = {name: getattr(settings, name) for name in ANSWER_SETTINGS}
+    # One request form has one digest, however the deployment spells its JSON.
+    with contextlib.suppress(ValueError):
+        values["llm_extra_body"] = json.loads(settings.llm_extra_body or "{}")
     text = json.dumps(values, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("ascii")).hexdigest()[:12]
 

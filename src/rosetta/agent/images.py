@@ -512,7 +512,7 @@ async def _read_one(
         async with asyncio.timeout_at(deadline):
             result = await chat(
                 image_read_messages(image),
-                reasoning_effort=settings.reasoning_depth_effort("quick"),
+                reasoning_effort=settings.lowest_effort(),
                 temperature=0.0,
                 max_tokens=settings.chat_image_read_max_tokens,
             )

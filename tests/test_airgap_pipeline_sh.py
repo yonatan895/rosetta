@@ -40,7 +40,7 @@ def pipe_tree(tmp_path):
     return tmp_path
 
 
-def _run_pipeline(pipe_tree, *args, extra_env=None):
+def _run_pipeline(pipe_tree, *args, extra_env=None, script="pipeline.sh"):
     import subprocess as _sp
 
     # An empty regular file (not /dev/null) keeps the env-only shape and ignores ./airgap.env.
@@ -69,7 +69,7 @@ def _run_pipeline(pipe_tree, *args, extra_env=None):
             env[k] = v
     connected_checkout(env, set(extra_env or {}))
     return _sp.run(
-        ["sh", str(pipe_tree / "scripts" / "airgap" / "pipeline.sh"), *args],
+        ["sh", str(pipe_tree / "scripts" / "airgap" / script), *args],
         capture_output=True,
         text=True,
         env=env,
@@ -898,3 +898,80 @@ def test_task_pipeline_runs_a_recorded_promotion_without_the_export(pipe_tree):
     assert moved.returncode != 0
     assert "the gap promotion marker (dist/gap-promotion.txt) does not hold here (namespace differs)" in moved.stderr
     assert copies() == []
+
+
+# --- One models file through every stage -------------------------------------------------------
+
+def _site_with_every_mode(pipe_tree) -> dict[str, str]:
+    from tests.helpers_airgap import set_openwebui_pin
+
+    shutil.copy(REPO / "images.txt", pipe_tree / "images.txt")
+    set_openwebui_pin(pipe_tree, "sha256:" + "b" * 64)
+    ca = pipe_tree / "service-ca.crt"
+    ca.write_text("-----BEGIN CERTIFICATE-----\nU0VSVklDRS1DQQ==\n-----END CERTIFICATE-----\n")
+    return {
+        "OPENWEBUI_ENABLED": "true", "OPENWEBUI_SECRET": "owui-secrets",
+        "OPENWEBUI_HOST": "docs.apps.example.internal",
+        "OPENWEBUI_OIDC_PROVIDER_URL": "https://idp.example.internal/.well-known/openid-configuration",
+        "OPENWEBUI_OIDC_CLIENT_ID": "docs-frontend", "OPENWEBUI_OIDC_ALLOWED_ROLES": "staff",
+        "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins", "OPENWEBUI_IDP_EGRESS_CIDRS": "10.20.0.0/24",
+        "ROUTE_DESTINATION_CA_FILE": str(ca), "CORPUS_PVC": "test-corpus", "LLM_BASE_URL": "http://gateway:4000/v1",
+        "RESEARCH_MODE_ENABLED": "true", "TOOL_RESEARCH_ENABLED": "true",
+        "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe",
+        "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_TOOL_GROUPS": "zos-readers,docs-admins",
+        "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge",
+        "ZOS_READ_PIPE_SECRET": "zos-pipe", "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
+        "ZOS_FTP_HOST": "192.0.2.44", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain",
+        "ZOS_FTP_PLAIN_ACCEPTED": "true", "SITE_EVAL_ENABLED": "true",
+    }
+
+
+# The last thing each stage says when it ran to its end; pack stops at its signing key, long after
+# the operator configuration was loaded.
+@pytest.mark.parametrize(("stage", "end"), [
+    (("validate.sh",), "SUCCESS: Pre-flight validation passed (dry-run mode)."),
+    (("deploy.sh",), "rendered manifest kept at dist/agent-rendered.yaml"),
+    (("ingest.sh",), "rendered manifest kept at dist/ingest-rendered.yaml"),
+    (("generations.sh", "list"), "rendered manifest kept at dist/generations-rendered.yaml"),
+    (("smoke.sh",), "/app/scripts/trace_arrival.py"),
+    (("prove.sh",), "nothing is proved"),
+    (("site_eval.sh", "rehearse"), "create job --from=cronjob/rag-site-eval"),
+    (("rank_sweep.sh", "--generated"), "-m rosetta.eval.rank_sweep"),
+    (("qualify_tools.sh",), "-m rosetta.eval.tool_qualification"),
+    (("read_whole_probe.sh",), "-m rosetta.eval.read_whole_probe"),
+    (("retire_legacy.sh", "--rollback", "--confirm", "mainframe_manuals", "--to", "mainframe_manuals__genA"),
+     "would point alias mainframe_manuals at mainframe_manuals__genA"),
+    (("load.sh",), "Loaded 5 images into"),
+    (("pack.sh",), "SNEAKERNET_SIGNING_KEY is unset"),
+    (("pipeline.sh", "--skip-load"), "PIPELINE DRY-RUN COMPLETE"),
+], ids=lambda value: value[0].removesuffix(".sh") if isinstance(value, tuple) else "ends")
+def test_a_stage_gets_as_far_with_a_models_file_as_without_it(pipe_tree, stage, end):
+    """The file sets every field for two served models and a disabled one, tools included. Some
+    stages switch parts of the site off for their own render: no rule about the file may read that
+    as the site's choice. Without the file the first model's settings are ordinary keys."""
+    import yaml
+    from scripts.airgap.operator_keys import OPERATOR_KEYS_BY_NAME
+    from scripts.airgap.tunables import TUNABLES
+
+    from tests.test_cross_process_contracts import _models_yaml
+    from tests.test_served_models import model
+
+    make_bin_tree(pipe_tree, ["common.sh", stage[0], "generations.sh"])
+    document = yaml.safe_load(_models_yaml(1, 0, 2))
+    assert set(model(1)) == {name for name, key in OPERATOR_KEYS_BY_NAME.items() if key.model_field}
+    document["models"]["m2"].update(enabled=False, description="Not served now")
+    document["models"]["m0"]["tools"] = ["dataset_read", "manuals_search"]
+    file_only = {entry.name for entry in TUNABLES if entry.models_only}
+    first = {key: value for key, value in model(1).items() if key not in file_only}
+    site = {**_site_with_every_mode(pipe_tree), "DOCUMENT": "SITE-PROCLIB", "MEMBER": "IEASYM00"}
+    dist, runs = pipe_tree / "dist", []
+    for own in (first, {"LLM_MODELS_FILE": "models.yaml"}):
+        if "LLM_MODELS_FILE" in own:
+            (pipe_tree / "models.yaml").write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+        shutil.rmtree(dist, ignore_errors=True)
+        done = _run_pipeline(pipe_tree, *stage[1:], extra_env={**site, **own}, script=stage[0])
+        # The two Jobs with no answer path are the same Job.
+        jobs = [path.read_text() for name in ("ingest", "generations") if (path := dist / f"{name}-rendered.yaml").exists()]
+        runs.append((done.returncode, done.stderr, jobs))
+        assert end in done.stdout + done.stderr, done.stderr
+    assert runs[0] == runs[1]

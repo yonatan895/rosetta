@@ -24,6 +24,7 @@ from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.ingest.bounds import EmbedInputTooLarge
 from rosetta.ports import ChatResult, TokenUsage
 from tests.helpers_agent_local import set_agent_env, sse_events
+from tests.helpers_groups import permit_live_sources
 from tests.test_agent_api import FakeLLM, _hit
 
 OVERLOADED = {"code": "overloaded", "message": "the service is at capacity; retry later"}
@@ -1279,6 +1280,7 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
                 env.setattr(app_mod.settings, name, value)
             env.setattr(app_mod, "zowe_mcp", bridge)
             env.setattr(app_mod, "tool_catalogue", ("dataset_read",))
+            permit_live_sources(env)
             body = {**CHAT[1], "stream": True, "tool_research": True}
             call = _Call(CHAT[0], body, framing="length", headers=_TOOL_HEADERS).start()
             await _until(lambda: (planner.plans, bridge.calls) == ((1, 0) if during == "plan" else (1, 1)),
@@ -1654,7 +1656,7 @@ def test_keepalive_interval_is_below_every_hop_idle_limit():
 
 def test_progress_frames_take_only_the_closed_vocabulary():
     # ADR-0017 D6's kinds: a manuals search, planning, answering, and a source read.
-    assert sse_mod.PROGRESS_KINDS == ("search", "planning", "answering", "read")
+    assert sse_mod.PROGRESS_KINDS == ("search", "planning", "answering", "read", "compacting")
     assert sse_mod.PROGRESS_STATES == ("started", "done")
     frame = sse_mod.format_openai_progress("chatcmpl-x", "m", 3, "planning", "started")
     assert json.loads(frame.removeprefix("data: "))["progress"] == {
@@ -1740,6 +1742,7 @@ def _mode_on(env, *, mode_deadline_s: float) -> dict[str, str]:
         env.setattr(app_mod.settings, name, value)
     env.setattr(app_mod, "zowe_mcp", _IdleBridge())
     env.setattr(app_mod, "tool_catalogue", ("dataset_read",))
+    permit_live_sources(env)
     return _TOOL_HEADERS
 
 
@@ -2981,6 +2984,7 @@ def _turn(env, kind: str) -> tuple[tuple[str, dict], dict[str, str] | None]:
     if kind == "read":
         for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": _PIPE_SECRET}.items():
             env.setattr(app_mod.settings, name, value)
+        permit_live_sources(env)
         return ("/v1/chat", {"messages": [{"role": "user", "content": TOOL_QUESTION}],
                              "stream": True}), _PIPE_HEADERS
     assert kind == "ordinary"

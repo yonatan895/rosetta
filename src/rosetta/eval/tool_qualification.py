@@ -9,7 +9,8 @@ reasoning model and fixture sources this command starts.
 It runs in the agent pod (`sh scripts/airgap/qualify_tools.sh` reaches it there). The agent app
 runs in this process over its own lifespan, from the pod's environment with feedback, metrics,
 trace export and every z/OS bridge setting removed (in any letter case), then with tool research switched on for the
-listed tools, an entry secret made for this run and, for a GitLab tool, the fixture gateway's address and a
+listed tools, every live source permitted to one fixed group only, an entry secret and a group statement key made
+for this run (each request states that group, signed; the key never leaves this process) and, for a GitLab tool, the fixture gateway's address and a
 secret made for this run. The model client is the site's own. Every
 source is a fixture this process holds: the manuals search returns the row's synthetic passages
 (no search reaches Qdrant; the agent's start-up makes its one read-only server-version read),
@@ -44,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import contextlib
 import hashlib
 import inspect
@@ -110,11 +112,18 @@ MAX_REPEATS: Final = 20
 # (the Splunk and GitLab gateways' addresses and secrets among them, so a pod's own are never used).
 # The site's other tool-research Settings (stage budget, answer reserve, lowered ceilings, the
 # planning reply cap, the mode deadline) are kept: the qualification runs the site's own bounds.
-DROPPED_FAMILIES: Final = ("FEEDBACK_", "METRICS_", "OTEL_EXPORTER_OTLP_", "ZOWE_MCP_")
+# The run asks for no user, so its agent process keeps the site's model key.
+DROPPED_FAMILIES: Final = ("FEEDBACK_", "METRICS_", "OTEL_EXPORTER_OTLP_", "ZOWE_MCP_",
+                           "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY")
 # The paced check and the deadlines are the pod's own: the run never sets them (ADR-0017 D6).
 SET_BY_RUN: Final = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_ENTRY_SECRET",
                      "TOOL_RESEARCH_SPLUNK_URL", "TOOL_RESEARCH_SPLUNK_SECRET",
-                     "TOOL_RESEARCH_GITLAB_URL", "TOOL_RESEARCH_GITLAB_SECRET")
+                     "TOOL_RESEARCH_GITLAB_URL", "TOOL_RESEARCH_GITLAB_SECRET", "LLM_TOOLS",
+                     "ZOS_TOOL_GROUPS", "SPLUNK_TOOL_GROUPS", "GITLAB_TOOL_GROUPS",
+                     "GROUP_STATEMENT_KEY", "PREVIOUS_GROUP_STATEMENT_KEY")
+# The one group that may use the in-process agent's sources, and the one its requests state. No
+# deployed agent knows it or takes the run's key, so neither lets anyone read there.
+QUALIFICATION_GROUP: Final = "tool-qualification"
 
 
 # ---- thresholds: PROPOSED, PENDING THE MAINTAINER ---------------------------------------------
@@ -1788,8 +1797,8 @@ class FixtureZos:
         return list(self._client.list_tools())
 
     def call_tool(self, name: str, arguments: dict[str, str],
-                  timeout_s: float | None = None) -> dict[str, Any]:
-        return dict(self._client.call_tool(name, arguments, timeout_s))
+                  timeout_s: float | None = None, *, caller: str | None = None) -> dict[str, Any]:
+        return dict(self._client.call_tool(name, arguments, timeout_s, caller=caller))
 
     def close(self) -> None:
         if self._client is not None:
@@ -2060,12 +2069,27 @@ class Refused(Exception):
         self.reason = reason
 
 
+def model_env(pod_env: Mapping[str, str], model_id: str) -> dict[str, str]:
+    """The pod's environment with one served model alone: the first, or the one `model_id` names,
+    whose own keys then stand in the first one's place (agent/served_models.py's rule)."""
+    env = dict(pod_env)
+    others = json.loads(env.pop("LLM_MODELS", "") or '{"keys": [], "models": []}')
+    if model_id in ("", env.get("LLM_MODEL_ID", "")):
+        return env
+    for model in others["models"]:
+        if model["id"] == model_id:
+            kept = {key: value for key, value in env.items() if key not in others["keys"]}
+            return {**kept, **model["settings"], "LLM_MODEL_ID": model_id}
+    raise Refused("model_not_served")
+
+
 def qualification_env(pod_env: Mapping[str, str], catalogue: Sequence[str], *,
-                      entry_secret: str, bridge_token: str, splunk_secret: str = "",
+                      entry_secret: str, bridge_token: str, statement_key: str, splunk_secret: str = "",
                       gitlab_secret: str = "") -> dict[str, str]:
     """The in-process agent's environment: the pod's, less every feedback, metrics, trace-export
     and z/OS bridge variable and the tool-research keys this run sets, then tool research on
-    for `catalogue` with this run's secret, and the bridge, the Splunk gateway and the GitLab
+    for `catalogue` with this run's secret, every source permitted to the qualification group by
+    statements of this run's key, and the bridge, the Splunk gateway and the GitLab
     gateway (when a tool of theirs is listed) at their fixtures."""
     from rosetta.agent.gitlab_tool import TOOLS as GITLAB_TOOLS
 
@@ -2076,6 +2100,8 @@ def qualification_env(pod_env: Mapping[str, str], catalogue: Sequence[str], *,
         "FEEDBACK_ENABLED": "false", "METRICS_ENABLED": "false", "LOG_LEVEL": "WARNING",
         "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": ",".join(catalogue),
         "TOOL_RESEARCH_ENTRY_SECRET": entry_secret, "ZOWE_MCP_ENABLED": "false",
+        "ZOS_TOOL_GROUPS": QUALIFICATION_GROUP, "SPLUNK_TOOL_GROUPS": QUALIFICATION_GROUP,
+        "GITLAB_TOOL_GROUPS": QUALIFICATION_GROUP, "GROUP_STATEMENT_KEY": statement_key,
     })
     if set(ZOS_TOOLS) & set(catalogue):
         env.update({"ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": BRIDGE_URL,
@@ -2086,6 +2112,18 @@ def qualification_env(pod_env: Mapping[str, str], catalogue: Sequence[str], *,
     if set(GITLAB_TOOLS) & set(catalogue):
         env.update({"TOOL_RESEARCH_GITLAB_URL": GITLAB_GATEWAY_URL, "TOOL_RESEARCH_GITLAB_SECRET": gitlab_secret})
     return env
+
+
+def _sign(request: Any, key: str) -> None:
+    """State the qualification group on one request of the client, as the docs Pipe states a user's
+    groups: signed over the route, the audit tag and the exact body."""
+    from rosetta.agent import user_groups
+
+    stamp, nonce = str(int(time.time())), secrets.token_hex(16)
+    stated = base64.urlsafe_b64encode(json.dumps({"groups": [QUALIFICATION_GROUP]}).encode()).decode()
+    mac = user_groups.signature(key.encode(), stamp, nonce, request.url.path, request.headers.get("X-Zos-Audit-Tag", ""),
+                                hashlib.sha256(request.read()).hexdigest(), stated)
+    request.headers[user_groups.HEADER.decode()] = f"{user_groups.VERSION}.{stamp}.{nonce}.{stated}.{mac}"
 
 
 @contextlib.contextmanager
@@ -2153,8 +2191,9 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
     app_mod: Any = app_module   # its published clients are replaced by the fixtures below
 
     entry_secret, token, splunk_secret, gitlab_secret = (secrets.token_hex(32) for _ in range(4))
+    statement_key = secrets.token_urlsafe(32)
     env = qualification_env(pod_env, catalogue, entry_secret=entry_secret, bridge_token=token,
-                            splunk_secret=splunk_secret, gitlab_secret=gitlab_secret)
+                            statement_key=statement_key, splunk_secret=splunk_secret, gitlab_secret=gitlab_secret)
     saved = {name: getattr(app_mod, name)
              for name in ("retrieve_search", "build_zowe_mcp", "build_gitlab_gateway", "serving_gate",
                           "SplunkGateway")}
@@ -2178,6 +2217,7 @@ def started_agent(pod_env: Mapping[str, str], catalogue: Sequence[str], *, llm: 
         app_mod.serving_gate = ServableGate()
         try:
             client = stack.enter_context(TestClient(app_mod.app, raise_server_exceptions=False))
+            client.event_hooks = {"request": [lambda request: _sign(request, statement_key)]}
             if tuple(app_mod.tool_catalogue) != tuple(catalogue):
                 raise Refused("catalogue_refused")
             if llm is not None:
@@ -2373,6 +2413,8 @@ def identity(agent: Agent, pod_env: Mapping[str, str], repeats: int) -> dict[str
     return {
         "release": release if release and SAFE_VALUE_RE.fullmatch(release) else "unknown",
         "model": _digest(settings.llm_model_reasoning or ""),
+        # Its id in the operator's models file, when the deployment has one.
+        **({"model_id": settings.llm_model_id} if settings.llm_model_id else {}),
         "settings": _digest(settings.away_from_default()),
         # The effort every planning call of the run was sent at (TOOL_RESEARCH_PLAN_EFFORT; D8
         # qualifies the model at an effort); not_sent where the transport sends none.
@@ -2496,6 +2538,8 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
                              "(default: %(default)s)")
     parser.add_argument("--rows", default="",
                         help="a comma-separated subset of rows (for calibration); default all")
+    parser.add_argument("--model-id", default="",
+                        help="the model of the operator's models file to qualify; default its first")
     parser.add_argument("--calibration", action="store_true",
                         help="label the receipt as the calibration run (ADR-0017 D8 as amended)")
     args = parser.parse_args(argv)
@@ -2512,7 +2556,10 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
             return _refuse("--rows names rows this catalogue runs: "
                            + ",".join(row.id for row in rows))
         rows = tuple(row for row in rows if row.id in chosen)
-    pod_env = dict(os.environ if environ is None else environ)
+    try:
+        pod_env = model_env(os.environ if environ is None else environ, args.model_id)
+    except Refused as exc:
+        return _refuse(exc.reason)
     stream = out or sys.stdout
     started = time.monotonic()
     result = Run()

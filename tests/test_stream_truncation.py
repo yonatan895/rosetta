@@ -422,7 +422,9 @@ def test_answer_body_state_real_client_all_surfaces(
                              if frame["choices"][0].get("finish_reason")]
                 assert len(terminals) == 1
                 assert terminals[0]["choices"][0]["finish_reason"] == "stop"
-                assert frames[0]["choices"][0]["delta"]["content"] == content
+                # The chat shows a plain excerpt number as [#1], which Open WebUI does not link.
+                shown = content.replace("Sources: [1]", "Sources: [#1]")
+                assert frames[0]["choices"][0]["delta"]["content"] == shown
                 assert response.text.splitlines().count(_DONE_LINE) == 1
                 data = terminals[0]["choices"][0]
             else:

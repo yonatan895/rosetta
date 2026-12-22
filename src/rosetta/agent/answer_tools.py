@@ -673,6 +673,8 @@ def start_catalogue(
 
 # What may touch a name for it to count as named: a letter, a digit or a national character.
 _NAME_EDGE: Final = "A-Za-z0-9#$@"
+_DATASET_EDGE: Final = _NAME_EDGE + r"\-"  # a data set qualifier may hold a hyphen
+DATASET_TOOLS: Final = ("dataset_read", "member_list")
 
 
 def held_text(
@@ -699,6 +701,15 @@ def job_named(tool: str, target: str, held: Sequence[str]) -> bool:
                       re.IGNORECASE | re.ASCII) for text in held)
         for name in job_names(tool, target)
     )
+
+
+def dataset_named(target: str, held: Sequence[str]) -> bool:
+    """Whether the data set or library of a target stands in `held` as a whole name, in any case.
+    Asked only while the bridge has no list of data sets: a name the model wrote from nowhere would
+    be a guess against the site's security product. The member may be the model's own choice."""
+    name = re.escape(target.partition("(")[0])
+    pattern = rf"(?<![{_DATASET_EDGE}.]){name}(?!\.?[{_DATASET_EDGE}])"
+    return any(re.search(pattern, text, re.IGNORECASE | re.ASCII) for text in held)
 
 
 def without_excerpts(settings: Settings, catalogue: Sequence[str]) -> bool:
@@ -1337,8 +1348,10 @@ async def run_tool_research(
             # never repaired, and holds back no other.
             named = action.reads or (action,)
             # A job is named by what the step holds before any of its reads is made.
+            unlisted = (any(name in DATASET_TOOLS for name in catalogue)
+                        and settings.zos_names_unlisted("datasets"))
             holding = (held_text(searched, held, observations)
-                       if any(name in JOB_TOOLS for name in catalogue) else [])
+                       if unlisted or any(name in JOB_TOOLS for name in catalogue) else [])
             admitted: list[_Read] = []
             turned_down: list[ToolStopReason] = []
             ahead: dict[str, int] = {}
@@ -1350,7 +1363,8 @@ async def run_tool_research(
                 else:
                     tool, target = checked
                     source = SOURCE_TOOLS[tool]
-                    if tool in JOB_TOOLS and not job_named(tool, target, holding):
+                    if (tool in JOB_TOOLS and not job_named(tool, target, holding)) or (
+                            unlisted and tool in DATASET_TOOLS and not dataset_named(target, holding)):
                         refusal = "invalid_arguments"
                     elif SOURCES[source].lane == "search":
                         refusal = screen_followup_query(

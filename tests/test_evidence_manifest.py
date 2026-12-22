@@ -495,3 +495,194 @@ def test_shown_answer_property_over_generated_answers():
         section = [rng.choice([_SHOWN_IBM, _SHOWN_STEM, body_line()]) for _ in range(rng.randint(1, 3))]
         header = rng.choice(["Citations:", "**Citations:**"])
         _assert_shown_and_checked(_shown_content(body, section, header), body, evidence)
+
+
+_NUMBERS_ON = {"answer_excerpt_numbers_enabled": True}
+
+
+def test_an_excerpt_number_is_shown_for_what_it_names():
+    from rosetta.agent.excerpt_numbers import ExcerptNumbers, PlainNumbers
+
+    cites = {1: "cite one", 2: "cite two"}
+    written = "Do this [1]. Then [2,1] or [2, 9] or [7]."
+    assert ExcerptNumbers(cites).whole(written) == (
+        "Do this [#1]. Then [#2, #1] or [#2] [9: not a supplied excerpt] or [7: not a supplied excerpt].")
+    assert PlainNumbers(cites).whole(written) == "Do this [#1]. Then [#2,#1] or [2, 9] or [7]."
+
+
+@pytest.mark.parametrize("form", [
+    "Set TBL[1], X(2)[1], A.B[1][1], DSN=[1], Y([1]) and N = [1] <1><1> (<1>).\n<1>, [1a] [1-2] [ 1] [1",
+    "- ~~~\n  [1]\n  ~~~\n\nThen <1>.",
+    "Run this job:\n    ```jcl\n    //A DD DSN=B[1]\n[1]\n    ```\nThen <1>.",
+    "- Set it:\n      ```\n      TBL[1] = 5\n      ```\n- Then <1>.",
+    "> 1. ~~~jcl\n>    [1]\n>    ~~~\n> Then <1>.",
+    "````\n```\n[1]\n~~~~\n[1]\n```` x\n[1]\n````\nThen <1>.",
+    "```A [1]``` and <1>.\nThen <1>.",
+    "Use `A [1]` and ``B ` [1]`` <1>, or ` [1].\nThen <1>.",
+    "Text\n    [1]\n\t[1]\n>     [1]\n  <1>",
+    "```text [1]\r\n[1]\r\n```\r\nThen <1>.",
+    "Open ```jcl\n[1]\n~~~\n[1]",
+], ids=["position", "list item", "indented under text", "indented in an item", "quoted item",
+        "other, shorter or longer run", "opened and closed on a line", "inline", "indented", "carriage returns",
+        "never closed"])
+def test_only_a_marker_that_stands_as_a_reference_changes_in_any_layout(form):
+    """<1> is a reference, [1] is left as written. The whole text and a stream agree, and an earlier
+    answer goes back to the written text, or, with the key on, loses its references."""
+    from rosetta.agent.excerpt_numbers import (
+        ExcerptNumbers,
+        PlainNumbers,
+        bare_numbers,
+        without_numbers,
+    )
+
+    written, shown = form.replace("<1>", "[1]"), form.replace("<1>", "[#1]")
+    for reader in (ExcerptNumbers, PlainNumbers):
+        assert reader({1: "cite one"}).whole(written) == shown
+        stream = reader({1: "cite one"})
+        assert "".join(map(stream.feed, written)) + stream.close() == shown
+        assert reader({1: "cite one"}).finished(written, written, str) == shown
+    assert bare_numbers(shown) == written
+    assert without_numbers(shown) == form.replace(" <1>", "").replace("<1>", "")
+
+
+def test_no_layout_or_split_makes_an_index_a_reference():
+    """Generated texts of code marks, indexes and references: whatever is read as code, nothing but a
+    # is added, only to a marker after a blank, a bracket or another marker, in every split alike."""
+    import random
+    import re
+
+    from rosetta.agent.excerpt_numbers import PlainNumbers, bare_numbers, without_numbers
+
+    pieces = ["TBL[1]", "X(2)[3]", "DSN=[4]", " [2]", " [3, 5]", "[1]", " ([4])", " [9]", "[", "]", "1, " * 40, " ", "\n",
+              "\n- ", "\n> ", "\n    ", "`", "```", "\n```", "\n~~~", "`" * 300, "a", "= "]
+    rng = random.Random(20261222)
+    changed = 0
+    for _ in range(4000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 25)))
+        shown = PlainNumbers({n: "" for n in range(1, 6)}).whole(text)
+        split, parts, at = PlainNumbers({n: "" for n in range(1, 6)}), [], 0
+        while at < len(text):
+            step = rng.randint(1, 6)
+            parts.append(split.feed(text[at:at + step]))
+            at += step
+        assert "".join(parts) + split.close() == shown
+        assert bare_numbers(shown) == text
+        assert re.search(r"[^\s(\]]\[#|[^\s]\(\[#|(?:TBL|\)|=)\[[^#\]]*\]\[#", shown) is None
+        assert "[#" not in without_numbers(shown)
+        changed += shown != text
+    assert changed == 1594
+
+
+class SplitCitingLLM(StreamingCitingLLM):
+    async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+        for at in range(0, len(self.content), 3):
+            yield {"type": "token", "delta": self.content[at:at + 3], "ttft_ms": 1}
+        yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage(), "ttft_ms": 1}
+
+
+@pytest.mark.anyio
+async def test_excerpt_numbers_change_the_shown_text_and_never_the_citations():
+    """One answer, key off and on: the closing list, the state and every rejection count are the
+    same; on, the stream and both finished answers show one text, and only a supplied excerpt
+    is named."""
+    request = AnswerCoreInput(query="IEA500I", hits=[_hit(1, _SUPPLIED_TEXT), _hit(2, _SUPPLIED_TEXT)],
+                              query_kind="identifier")
+    section = f"\n\nCitations:\n{_hit(2).cite}\n{_hit(9).cite}\n[2"  # ends inside a marker, which a stream holds
+    content = "Reissue the command [2]. Then wait [1, 7]." + section
+    off = await execute_answer_core(request, _deps(_settings(), CitingLLM(content)))
+    on = await execute_answer_core(request, _deps(_settings(**_NUMBERS_ON), CitingLLM(content)))
+    items = [item async for item in execute_answer_core_stream(
+        request, _deps(_settings(**_NUMBERS_ON), SplitCitingLLM(content)))]
+    streamed = items[-1]["output"]
+
+    assert off.answer == "Reissue the command [2]. Then wait [1, 7].\n\n[2"
+    assert (off.excerpt_numbers, off.excerpt_numbers_unsupplied) == ((), 0)
+    shown = "Reissue the command [#2]. Then wait [#1] [7: not a supplied excerpt]."
+    assert on.answer == streamed.answer == shown + "\n\n[2"
+    assert "".join(i["delta"] for i in items if i["type"] == "token") == shown + section
+    assert on.excerpt_numbers == streamed.excerpt_numbers == (f"- [#1] {_hit(1).cite}", f"- [#2] {_hit(2).cite}")
+    assert on.excerpt_numbers_unsupplied == streamed.excerpt_numbers_unsupplied == 1
+    assert off.citations == [_hit(2).cite]
+    for field in ("citations", "citations_inferred", "verification_state", "parsed"):
+        assert getattr(on, field) == getattr(streamed, field) == getattr(off, field)
+
+
+@pytest.mark.anyio
+async def test_with_no_key_only_a_chat_answer_shows_its_numbers_differently():
+    """The JSON answer, which no Open WebUI shows, keeps the model's text; a chat answer, streamed
+    or finished, shows its reference as [#2], and its citations and state are the JSON answer's."""
+    content = ("Reissue it [2], then [7].\n\n```\nTBL[1] = 5 [1]\n```\n\nCitations:\n" + _hit(2).cite)
+    fields = {"query": "IEA500I", "query_kind": "identifier",
+              "hits": [_hit(1, _SUPPLIED_TEXT), _hit(2, _SUPPLIED_TEXT)]}
+    chat = AnswerCoreInput(**fields, is_chat=True, messages=[ChatMessage(role="user", content="IEA500I")])
+    plain = await execute_answer_core(AnswerCoreInput(**fields), _deps(_settings(), CitingLLM(content)))
+    finished = await execute_answer_core(chat, _deps(_settings(), CitingLLM(content)))
+    items = [item async for item in execute_answer_core_stream(chat, _deps(_settings(), SplitCitingLLM(content)))]
+    streamed = items[-1]["output"]
+
+    assert plain.answer == "Reissue it [2], then [7].\n\nTBL[1] = 5 [1]"
+    assert finished.answer == streamed.answer == "Reissue it [#2], then [7].\n\nTBL[1] = 5 [1]"
+    assert "".join(i["delta"] for i in items if i["type"] == "token") == (
+        content.replace("[2]", "[#2]"))
+    for output in (finished, streamed):
+        assert (output.excerpt_numbers, output.excerpt_numbers_unsupplied) == ((), 0)
+        for field in ("citations", "citations_inferred", "verification_state", "parsed"):
+            assert getattr(output, field) == getattr(plain, field)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("content", "shown", "listed"), [
+    ("Set the entry [2].\n\n```\nTBL[1] = 5\nrex field=_raw [9]\n```\n",
+     "Set the entry [#2].\n\nTBL[1] = 5\nrex field=_raw [9]", (2,)),
+    ("The supplied excerpts do not contain this. See [1].",
+     "The supplied excerpts do not contain this. See [#1].", ()),
+    ("- ~~~\n  TBL[1] = 5\n  ~~~\n\nRelease the jobs [2].",
+     "- ~~~\n  TBL[1] = 5\n  ~~~\n\nRelease the jobs [#2].", (2,)),
+], ids=["code in a plain fence", "a decline", "code in a list item"])
+async def test_what_is_code_or_a_decline_lists_no_excerpt_number(content, shown, listed):
+    """The finished answer loses a plain fence and keeps its code: the code stays as written, as
+    in the stream, and names no excerpt. A decline names none either."""
+    request = AnswerCoreInput(query="IEA500I", hits=[_hit(1, _SUPPLIED_TEXT), _hit(2, _SUPPLIED_TEXT)],
+                              query_kind="identifier")
+    buffered = await execute_answer_core(request, _deps(_settings(**_NUMBERS_ON), CitingLLM(content)))
+    items = [item async for item in execute_answer_core_stream(
+        request, _deps(_settings(**_NUMBERS_ON), SplitCitingLLM(content)))]
+    for output in (buffered, items[-1]["output"]):
+        assert output.answer == shown
+        assert output.excerpt_numbers == tuple(f"- [#{n}] {_hit(n).cite}" for n in listed)
+        assert output.excerpt_numbers_unsupplied == 0
+    streamed = "".join(i["delta"] for i in items if i["type"] == "token")
+    assert streamed.replace("```\n", "").strip() == shown
+
+
+def test_a_long_run_of_blanks_in_an_earlier_answer_costs_no_more_than_its_length():
+    import time
+
+    from rosetta.agent.excerpt_numbers import without_numbers
+
+    earlier = "Wait" + " " * 128_000 + "here [1]."
+    began = time.perf_counter()
+    assert without_numbers(earlier) == earlier.replace(" [1]", "")
+    assert time.perf_counter() - began < 1.0  # about 9 s where every blank may start a match
+
+
+def test_an_earlier_answer_enters_the_prompt_without_its_excerpt_numbers():
+    """Numbers label the excerpts of one request, so an old one would name another excerpt now."""
+    from rosetta.agent.answer import build_chat_messages
+    from rosetta.agent.excerpt_numbers import numbers_text
+
+    earlier = ("Reissue it [#2] [7: not a supplied excerpt]. Use `A[3]`.\n~~~\nB[3]\n~~~"
+               + numbers_text([f"- [#2] {_hit(2).cite}"]) + f"\n\n**Citations:**\n- {_hit(2).cite}")
+    turns = [ChatMessage(role="user", content="What is IEA500I?"),
+             ChatMessage(role="assistant", content=earlier),
+             ChatMessage(role="user", content="And then?")]
+
+    def history(**on):
+        return build_chat_messages(turns, [_hit(1, _SUPPLIED_TEXT)], settings=_settings(**on)).messages[2].content
+
+    assert history() == earlier
+    # An answer of numbers alone leaves no text, and no message may be empty: it is left out.
+    only = [turns[0], ChatMessage(role="assistant", content="[#2]"), turns[2]]
+    built = build_chat_messages(only, [_hit(1, _SUPPLIED_TEXT)], settings=_settings(**_NUMBERS_ON)).messages
+    assert [m.role for m in built] == ["system", "user", "user"]
+    assert history(**_NUMBERS_ON) == f"Reissue it. Use `A[3]`.\n~~~\nB[3]\n~~~\n\n**Citations:**\n- {_hit(2).cite}"

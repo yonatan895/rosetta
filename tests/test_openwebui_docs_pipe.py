@@ -11,10 +11,12 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import itertools
 import json
 import logging
 import re
 import struct
+import time
 import zlib
 from collections.abc import Callable
 from pathlib import Path
@@ -23,9 +25,10 @@ from typing import Any, get_args
 import httpx
 import pytest
 
+from rosetta.agent import caller_key
 from rosetta.agent.answer import SuppliedExcerpt
 from rosetta.agent.sse import format_openai_chunk, format_openai_done, format_openai_error
-from tests.helpers_openwebui import docs_pipe
+from tests.helpers_openwebui import docs_pipe, fresh_docs_pipe
 
 QUESTION = "How do I recover from IEA500I?"
 CITE_A = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
@@ -1031,6 +1034,39 @@ def test_the_agents_currency_line_before_its_list_is_shown_as_answer_text():
     assert [s["source"]["name"] for s in _sources(events)] == [CITE_A]
 
 
+def test_the_agents_excerpt_numbers_are_shown_and_never_become_a_source():
+    """With ANSWER_EXCERPT_NUMBERS_ENABLED (docs/agent.md#excerpt-numbers) the agent sends its list
+    of numbers before the validated one: it is shown as answer text, no text holds a bare [n] that
+    Open WebUI would link to its own n-th source, and the source panel is the validated list's."""
+    from rosetta.agent.excerpt_numbers import ExcerptNumbers, numbers_text
+
+    numbers = ExcerptNumbers({1: CITE_A, 2: CITE_B})
+    shown = numbers.feed(PROSE + f" [2] [9]\n\nCitations:\n{CITE_A}\n") + numbers.close()
+    block = numbers_text(numbers.lines())
+    content, events = run_pipe(FakeAgent(_frames(shown, block, AGENT_LIST_A)))
+    assert content.startswith(PROSE + " [#2] [9: not a supplied excerpt]")
+    assert content.endswith(block + SHOWN_LIST_A) and f"- [#2] {CITE_B}" in block
+    assert re.search(r"\[\d[\d, ]*\]", content) is None
+    assert [s["source"]["name"] for s in _sources(events)] == [CITE_A]
+
+
+@pytest.mark.parametrize(("reader", "unknown"), [
+    ("ExcerptNumbers", "[9: not a supplied excerpt]"), ("PlainNumbers", "[9]")])
+def test_the_models_own_section_stays_hidden_when_its_lines_open_with_shown_excerpt_numbers(reader, unknown):
+    """The agent shows a leading [1] as [#1], and an unknown [9] in words with the excerpt-number
+    key and as written without it; the section's lines are hidden as they are with the model's own
+    form, the rejected citation among them."""
+    from rosetta.agent import excerpt_numbers
+
+    written = PROSE + f"\n\nCitations:\n[1]\n[9] Some Reference\n{REJECTED}\n{CITE_A}\n"
+    numbers = getattr(excerpt_numbers, reader)({1: CITE_A})
+    shown = numbers.feed(written) + numbers.close()
+    assert f"\n[#1]\n{unknown} Some" in shown
+    for text in (written, shown):
+        content, _events = run_pipe(FakeAgent(_frames(text, AGENT_LIST_A)))
+        assert content.startswith(PROSE) and content[len(PROSE):].strip() == SHOWN_LIST_A.strip()
+
+
 def test_delta_that_differs_from_the_validated_list_still_shows_the_list():
     meta = _final_meta(citations=[CITE_A, CITE_B])
     rendering = docs_pipe._validated_list(meta)
@@ -1138,9 +1174,11 @@ def test_header_and_marker_patterns_equal_the_agents():
     from rosetta.agent import cites
 
     for copied, owner in ((docs_pipe._CITATIONS_HEADER, cites.CITATIONS_HEADER_RE),
-                          (docs_pipe._ALIAS_HEADER, cites._CITATION_ALIAS_HEADER_RE),
-                          (docs_pipe._LIST_MARKER, cites._MARKER_RE)):
+                          (docs_pipe._ALIAS_HEADER, cites._CITATION_ALIAS_HEADER_RE)):
         assert (copied.pattern, copied.flags) == (owner.pattern, owner.flags)
+    # The list marker also takes a number as the agent shows it (rosetta.agent.excerpt_numbers).
+    shown = cites._MARKER_RE.pattern.replace(r"\[\d+\]", r"\[(?:#?\d+|\d+: not a supplied excerpt)\]")
+    assert (docs_pipe._LIST_MARKER.pattern, docs_pipe._LIST_MARKER.flags) == (shown, cites._MARKER_RE.flags)
 
 
 SECTION_CASES = {
@@ -1279,15 +1317,17 @@ def test_open_webui_pin_and_install_header():
     assert fields["title"] == "Rosetta"
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
-    # `os` reads only the chart's switches (research mode, tool research and state of play), the
-    # audit keys, the read secret and the tool-research entry's secret; `hashlib` and `hmac`
-    # compute the audit tag.
-    assert imports <= {"__future__", "collections", "hashlib", "hmac", "json", "os", "re",
-                       "typing", "httpx", "pydantic"}
+    # `os` reads only the chart's switches (research mode, tool research, state of play
+    # and the auto-compact threshold), the audit keys, the read secret, the tool-research entry's secret and the group statement's key;
+    # `hashlib` and `hmac` compute the audit tag, and with the others of the standard library
+    # the group statement.
+    assert imports <= {"__future__", "base64", "collections", "contextlib", "hashlib", "hmac", "json", "os", "re",
+                       "secrets", "ssl", "time", "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
-        "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
+        "MODELS_ENV", "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
-        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV"}
+        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
+        "VALVE_ENCRYPTION_ENV", "COMPACT_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 
 
@@ -1714,6 +1754,56 @@ def test_the_switch_never_changes_another_entrys_request(monkeypatch, model):
     assert sent[0] == sent[1]
 
 
+def test_a_further_models_entry_sends_its_id_and_every_other_entry_sends_what_it_did(monkeypatch, chat_request):
+    """The agent decides what is served: a removed model's id reaches it and gets the fixed text,
+    never another model's answer. Images follow the entry's own model."""
+    monkeypatch.setenv("RAG_MODELS", json.dumps([
+        {"id": "small", "name": "Small", "images": True}, {"id": "plain", "name": "Plain", "images": False}]))
+    fake = FakeAgent()
+    run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.model-small"})
+    (body,) = fake.bodies()
+    assert (body["model_id"], body["reasoning_depth"]) == ("small", "standard")
+    assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
+    image = [_image_turn(_image(PNG_URL))]
+    fake = FakeAgent()
+    run_pipe(fake, messages=image, body_extra={"model": f"{FUNCTION_ID}.model-small"})
+    assert "image_url" in json.dumps(fake.bodies())
+    for model in (f"{FUNCTION_ID}.model-plain", f"{FUNCTION_ID}.standard"):
+        assert run_pipe(None, messages=image, body_extra={"model": model})[0] == IMAGES_OFF_TEXT
+    sent = []
+    for listed in ("[]", "not json", json.dumps([{"id": "small", "name": "Small"}])):
+        monkeypatch.setenv("RAG_MODELS", listed)
+        for model in (f"{FUNCTION_ID}.standard", f"{FUNCTION_ID}.quick", FUNCTION_ID, f"other.{FUNCTION_ID}.model-small"):
+            fake = FakeAgent()
+            run_pipe(fake, body_extra={"model": model})
+            sent.append((model, fake.requests[0].content))
+    assert len(set(sent)) == 4 and not any(b"model_id" in content for _, content in sent)
+    gone = FakeAgent(status=422, body=json.dumps({"code": "model_not_served", "message": UPSTREAM_TEXT}).encode())
+    content, _ = run_pipe(gone, body_extra={"model": f"{FUNCTION_ID}.model-retired"})
+    assert content == "This model is not offered any more. Choose another Rosetta model to go on with this chat."
+    assert gone.bodies()[0]["model_id"] == "retired" and len(gone.requests) == 1
+
+
+def test_a_further_models_mode_entries_ask_that_model_in_that_mode(monkeypatch, chat_request):
+    for name, value in (("RAG_TOOL_RESEARCH", "false"), ("RAG_TOOL_RESEARCH_ENTRY_SECRET", "s" * 32),
+                        ("RAG_TOOL_RESEARCH_AUDIT_KEY", "k" * 32)):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("RAG_MODELS", json.dumps([
+        {"id": "small", "name": "Small", "images": False, "modes": ["tool_research", "research", "other"]}]))
+    assert [entry["id"] for entry in docs_pipe.Pipe().pipes()] == [
+        "standard", "quick", "thorough", "model-small", "model-small_research", "model-small_tool_research"]
+    fake = FakeAgent()
+    run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.model-small_tool_research"}, user={"id": "u1"})
+    (body,) = fake.bodies()
+    assert (body["model_id"], body["reasoning_depth"], body["tool_research"]) == ("small", "standard", True)
+    assert fake.requests[0].headers["x-zos-pipe-secret"] == "s" * 32
+    assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
+    fake = FakeAgent()
+    run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.model-small_research"})
+    (body,) = fake.bodies()
+    assert (body["model_id"], body["research_mode"], "tool_research" in body) == ("small", True, False)
+
+
 def test_switch_off_a_research_id_sends_what_an_unknown_entry_sends(monkeypatch):
     """Off, Open WebUI does not list the entry, so a stored chat falls back to the default
     entry before the Pipe (C28). An id that still arrives is treated like any unlisted one:
@@ -2076,8 +2166,7 @@ def test_image_reads_are_a_collapsed_block_before_the_reference_line(images_on, 
                        + "\n**Image 2**\n\n````\nuse `D A,L` then ```x```\n````\n"
                        + "</details>" + REFERENCE)
     # The rating Action still finds the agent's id on the last line.
-    match = rating_action.REFERENCE_RE.search(content)
-    assert match is not None and match.group(1) == RID
+    assert rating_action.split_reference(content)[1] == RID
     assert _final_status(events) == "Source-matched · 1 citation"
 
 
@@ -3164,6 +3253,7 @@ def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_
     from rosetta.agent import app as app_mod
     from rosetta.agent import live_state
     from rosetta.ports import ChatResult, TokenUsage
+    from tests.helpers_groups import permit_live_sources
 
     catalogue, lowered, replies, made, ledger = CEILING_TURNS[ceiling]
     monkeypatch.setattr(live_state, "_utc_now", lambda: "2026-12-08T10:00:00Z")
@@ -3175,6 +3265,7 @@ def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_
                         "llm_reasoning_effort_complex": "medium", **lowered}.items():
         monkeypatch.setattr(app_mod.settings, name, value)
     monkeypatch.setattr(app_mod, "tool_catalogue", catalogue)
+    permit_live_sources(monkeypatch)
     monkeypatch.setattr(app_mod, "KEEPALIVE_INTERVAL_S", 0.05)
     transport, searches = real_agent
     answering, first_search = app_mod.llm, app_mod.retrieve_search
@@ -3281,7 +3372,7 @@ def test_state_of_play_sends_the_whole_chat_and_passes_the_agents_text_unchanged
     """The field at the standard depth, every turn, no searching status; the label, the
     coverage line and the carried-over block pass the citations filter unchanged, and a draft
     gets no answer reference (it cannot be rated)."""
-    from rosetta.agent import state_of_play
+    from rosetta.agent import chat_compact, state_of_play
 
     monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
     closing = ("Latest state: ok (Noa).\n\nEstablished\n- p. 3 of the listing (Noa)\n\n"
@@ -3294,10 +3385,14 @@ def test_state_of_play_sends_the_whole_chat_and_passes_the_agents_text_unchanged
                                   extra=state_of_play.final_fields()),
               format_openai_done()]
     fake = FakeAgent(frames)
+    # A summary in the chat is left out: this entry reads the messages themselves.
+    monkeypatch.setenv(docs_pipe.COMPACT_ENV, "32000")
     turns = _messages(("user", "Noa: job failed"), ("assistant", "An answer."),
                       ("user", "State of play"))
+    block = chat_compact.render(chat_compact.Block("Goal: SUMMARY", 0, 2, "", 32_000))
+    stored = [turns[0], {**turns[1], "content": turns[1]["content"] + block}, turns[2]]
     # The person asking is not who wrote the earlier messages: no name from __user__ is sent.
-    content, events = run_pipe(fake, messages=turns, body_extra={"model": SOP_MODEL},
+    content, events = run_pipe(fake, messages=stored, body_extra={"model": SOP_MODEL},
                                user={"id": "u2", "name": "Asker Name", "email": "asker@example.invalid"})
     (body,) = fake.bodies()
     assert b"Asker Name" not in fake.requests[0].content and b"asker@" not in fake.requests[0].content
@@ -3369,3 +3464,360 @@ def test_the_agents_cut_off_line_is_shown_as_answer_text_never_as_the_list(cited
     deltas = ("Reissue the command.", CUT_OFF_SUFFIX, *((listed,) if cited else ()))
     content, _ = run_pipe(FakeAgent(_frames(*deltas, finish="length", meta=meta)))
     assert content == "Reissue the command." + CUT_OFF_SUFFIX + (SHOWN_LIST_A if cited else "")
+
+
+# --- Chat auto-compact (docs/agent.md#chat-auto-compact) -------------------------------------------
+
+
+COMPACT_AT = 32_000
+
+
+@pytest.fixture
+def compact_on(monkeypatch):
+    """The threshold on both sides, set before `real_agent` starts the agent, as the chart sets it."""
+    monkeypatch.setenv("CHAT_COMPACT_AT_TOKENS", str(COMPACT_AT))
+    monkeypatch.setenv(docs_pipe.COMPACT_ENV, str(COMPACT_AT))
+    monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
+
+
+def _sent(transport: Any) -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
+    """The transport, and the bodies the Pipe sends through it."""
+    bodies: list[dict[str, Any]] = []
+
+    def capture(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return transport.handle_request(request)
+
+    return httpx.MockTransport(capture), bodies
+
+
+def _summarising_llm(monkeypatch: pytest.MonkeyPatch, prompt_tokens: int) -> Any:
+    """The agent's model with a stated prompt size; its summary calls answer one fixed text."""
+    from rosetta.agent import app as app_mod
+    from rosetta.agent import chat_compact
+    from rosetta.ports import ChatResult, TokenUsage
+
+    class LLM:
+        def __init__(self) -> None:
+            self.size, self.summaries = prompt_tokens, 0
+            self.prompts: list[Any] = []
+            self.asked: list[Any] = []
+
+        async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            assert messages[0].content == chat_compact.SYSTEM_PROMPT
+            self.summaries += 1
+            self.asked.append(messages)
+            return ChatResult(content="Goal: הקמת CICS מחדש, version 3.1 <b>&amp;", finish_reason="stop",
+                              usage=TokenUsage())
+
+        async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+            self.prompts.append(messages)
+            yield {"type": "token", "delta": "Reissue the command.\n\n", "ttft_ms": 3}
+            yield {"type": "token", "delta": f"Citations:\n- {CITE_A}\n"}
+            yield {"type": "done", "finish_reason": "stop", "ttft_ms": 3,
+                   "usage": TokenUsage(prompt_tokens=self.size, completion_tokens=5, total_tokens=5)}
+
+    llm = LLM()
+    monkeypatch.setattr(app_mod, "llm", llm)
+    return llm
+
+
+def _next(messages: list[dict[str, Any]], content: str, question: str = "And then?") -> list[dict[str, Any]]:
+    return [*messages, {"role": "assistant", "content": content}, {"role": "user", "content": question}]
+
+
+def test_round_trip_a_long_chat_goes_on_from_its_summary(compact_on, real_agent, monkeypatch):
+    """A chat over the old body cap is sent whole. The answer that passes the threshold is shown
+    with its sources before the summary starts; the block is stored in it, before the reference.
+    From then on the Pipe sends the block and the newest messages; a second summary extends it. An
+    earlier message edited in place sends the whole chat again; so does a chat with the key off,
+    without any block."""
+    from rosetta.agent import chat_compact
+
+    llm = _summarising_llm(monkeypatch, COMPACT_AT)
+    transport, bodies = _sent(real_agent[0])
+    messages = [*_history(8, 24000), {"role": "user", "content": QUESTION}]
+    content, events = run_pipe(None, transport=transport, messages=messages)
+    assert [m["content"] for m in bodies[0]["messages"]] == [m["content"] for m in messages]
+    shown = [e["data"]["description"] if e["type"] == "status" else e["type"] for e in events]
+    assert shown[-3:] == ["source", f"{SOURCE_MATCHED} · Summarising the earlier part of this chat…",
+                          f"{SOURCE_MATCHED} · Summarised the earlier part of this chat"]
+    assert content.startswith(f"Reissue the command.\n\n**Citations:**\n- {CITE_A}\n\nAnswer reference: `")
+    # The answer, its list, reference, sources and verdict are all out before the summary starts.
+    assert re.search(r"\n\nAnswer reference: `[0-9a-f]{12}`\n\n<details>\n[^<]*<summary>", content)
+    assert "&lt;b&gt;&amp;amp;" in content and content.count("<details>") == 1
+
+    llm.size = 10
+    messages = _next(messages, content)
+    second, _ = run_pipe(None, transport=transport, messages=messages)
+    head, *rest = bodies[1]["messages"]
+    assert head["role"] == "assistant" and chat_compact.take_blocks(head["content"])[0] == ""
+    assert rest[-3:] == [{"role": "user", "content": QUESTION},
+                         {"role": "assistant", "content": f"Reissue the command.\n\n**Citations:**\n- {CITE_A}"},
+                         {"role": "user", "content": "And then?"}]
+    covers = chat_compact.take_blocks(head["content"])[1].covers
+    assert covers + len(rest) == len(messages) and "הקמת CICS מחדש, version 3.1 <b>&amp;" in llm.prompts[-1][-1].content
+
+    llm.size = COMPACT_AT
+    messages = _next(messages, second, "x " * 9000)
+    third, _ = run_pipe(None, transport=transport, messages=messages)
+    messages = _next(messages, third, "y " * 9000)
+    fourth, _ = run_pipe(None, transport=transport, messages=messages)
+    assert llm.summaries >= 2
+    llm.size = 10
+    messages = _next(messages, fourth)
+    run_pipe(None, transport=transport, messages=messages)
+    head, *rest = bodies[-1]["messages"]
+    block = chat_compact.take_blocks(head["content"])[1]
+    assert block.covers > covers and block.covers + len(rest) == len(messages)
+
+    edited = [{**messages[0], "content": "edited"}, *messages[1:]]
+    run_pipe(None, transport=transport, messages=edited)
+    whole = [m["content"] for m in bodies[-1]["messages"]]
+    assert whole[0] == "edited" and len(whole) == len(messages) and not any("<details>" in c for c in whole)
+    monkeypatch.delenv(docs_pipe.COMPACT_ENV)
+    run_pipe(None, transport=transport, messages=messages[-3:])
+    assert not any("<details>" in m["content"] for m in bodies[-1]["messages"])
+
+
+def test_round_trip_a_summary_of_a_larger_window_serves_a_smaller_one(monkeypatch, request):
+    """The chat moves to a model with a quarter of the window. What was kept word for word is by
+    then larger than the new threshold: the turn is answered from the newest messages, and the
+    next summary is written with the earlier one in it."""
+    from rosetta.agent import app as app_mod
+    from rosetta.agent import chat_compact
+
+    monkeypatch.setenv("CHAT_COMPACT_AT_TOKENS", "160000")
+    monkeypatch.setenv(docs_pipe.COMPACT_ENV, "160000")
+    llm = _summarising_llm(monkeypatch, 160_000)
+    real = request.getfixturevalue("real_agent")[0]
+    monkeypatch.setattr(app_mod, "llm", llm)
+    transport, _ = _sent(real)
+    messages = [*_history(8, 60000), {"role": "user", "content": QUESTION}]
+    first, _ = run_pipe(None, transport=transport, messages=messages)
+    calls = llm.summaries
+    messages = [*_next(messages, first, "z " * 9000), *_history(12, 9000), {"role": "user", "content": "And then?"}]
+    llm.size = 10
+    for name, value in (("chat_compact_at_tokens", COMPACT_AT), ("llm_max_model_len", 49_152)):
+        monkeypatch.setattr(app_mod.settings, name, value)
+    second, _ = run_pipe(None, transport=transport, messages=messages)
+    assert second.startswith("Reissue the command.") and llm.summaries > calls
+    block = chat_compact.take_blocks(second)[1]
+    assert block is not None and block.covers > chat_compact.take_blocks(first)[1].covers
+    assert "הקמת CICS" in llm.asked[calls][-1].content
+    assert sum(len(m.content) for m in llm.prompts[-1]) < 4 * 49_152
+
+
+def test_a_connection_lost_during_the_summary_leaves_a_complete_answer(compact_on):
+    """The answer had finished: its list, sources and final status stay, with no failure text. The
+    same break without the key is a cut-off answer, as before."""
+    from rosetta.agent.sse import format_openai_progress
+
+    frames = [*_frames("Answer.", done=False), format_openai_progress("chatcmpl-x", "m", 3, "compacting", "started")]
+    content, events = run_pipe(FakeAgent(frames))
+    assert content == f"Answer.\n\n**Citations:**\n- {CITE_A}"
+    assert _statuses(events)[-1]["description"] == SOURCE_MATCHED and len(_sources(events)) == 1
+
+
+@pytest.mark.parametrize("ends", ["stopped", "failed", "summarised"])
+def test_an_answer_can_be_rated_whatever_becomes_of_its_summary(compact_on, monkeypatch, ends):
+    """Stop during the summary (Open WebUI cancels the consumer and stores what was shown) loses the
+    summary alone: the list, the reference, the sources and the verdict are there. The real Action
+    rates each stored answer, and the next request carries none of the reference."""
+    from rosetta.agent import chat_compact
+    from rosetta.agent.sse import format_openai_progress
+    from tests.test_openwebui_rating_action import FakeAgent as Store
+    from tests.test_openwebui_rating_action import _body, run_action
+
+    block = chat_compact.render(chat_compact.Block("Goal: a <b> restart", 2, 2, "0" * 64, 32_000)) if ends == "summarised" else f"\n\n{chat_compact.FAILED_LINE}"
+    first = "".join([*_frames("Answer.", done=False), format_openai_progress(
+        "chatcmpl-x", "m", 3, "compacting", "started")]).replace("chatcmpl-x", "chatcmpl-0123456789ab").encode()
+    waiting = asyncio.Event()
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield first
+            if ends == "stopped":
+                waiting.set()
+                await asyncio.sleep(60)
+            yield format_openai_chunk("chatcmpl-0123456789ab", "m", delta_content=block).encode()
+            yield b"data: [DONE]\n\n"
+
+    pipe = docs_pipe.Pipe()
+    pipe._transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, stream=Body(), headers={"content-type": "text/event-stream"}))
+    events: list[dict[str, Any]] = []
+    shown: list[str] = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def consume():
+        async for text in await pipe.pipe({"model": "docs", "stream": True, "messages": _messages(("user", QUESTION))},
+                                          __user__={"id": "u1"}, __event_emitter__=emit, __task__=None, __metadata__={}):
+            shown.append(text if isinstance(text, str) else text["choices"][0]["delta"].get("content") or "")
+
+    async def main():
+        task = asyncio.create_task(consume())
+        if ends == "stopped":
+            await waiting.wait()
+            await asyncio.sleep(0.05)
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(main())
+    content = "".join(shown)
+    answer = f"Answer.\n\n**Citations:**\n- {CITE_A}"
+    assert content == f"{answer}\n\nAnswer reference: `0123456789ab`" + ("" if ends == "stopped" else block)
+    last = _statuses(events)[-1]
+    assert len(_sources(events)) == 1 and last["done"] is True
+    assert last["description"] == SOURCE_MATCHED + {
+        "stopped": " · Summarising the earlier part of this chat…", "failed": "",
+        "summarised": " · Summarised the earlier part of this chat"}[ends]
+    assert f"\n\n{chat_compact.FAILED_LINE}" == docs_pipe._COMPACT_FAILED
+    store = Store()
+    run_action(store, "up", _body(content))
+    assert [sent["request_id"] for sent in store.bodies()] == ["0123456789ab"]
+    after = FakeAgent()
+    run_pipe(after, messages=_next(_messages(("user", QUESTION)), content))
+    assert "Answer reference" not in json.dumps(after.bodies()[0]) and answer in after.bodies()[0]["messages"][-2]["content"]
+
+
+@pytest.mark.parametrize("edited", [
+    lambda block: block.replace("- The PTF", "- a < b, the PTF"), lambda block: block.replace("</details>", ""),
+    lambda block: block.lstrip("\n")], ids=["raw-angle-bracket", "no-closing-line", "no-blank-line"])
+def test_an_edited_summary_costs_the_answer_neither_its_rating_nor_its_text(edited):
+    """A person can edit a stored answer: whatever became of the summary, the rating Action finds the
+    reference before it and the reference line is not sent to the model."""
+    from rosetta.agent import chat_compact
+    from tests.helpers_openwebui import rating_action
+
+    block = chat_compact.render(chat_compact.Block("Goal: x\n- The PTF is not applied yet.", 1, 1, "0" * 64, 32_000))
+    content = "Answer." + REFERENCE + edited(block)
+    assert edited(block) != block and rating_action.split_reference(content)[1] == RID
+    agent = FakeAgent()
+    run_pipe(agent, messages=_next(_messages(("user", QUESTION)), content))
+    assert "Answer reference" not in json.dumps(agent.bodies()[0])
+
+
+def test_reading_a_stored_answer_takes_time_in_line_with_its_length():
+    """A stored answer is text a signed-in person can edit, read on Open WebUI's one event loop.
+    Generated from the parts the readers look for: each after each other one, repeated up to 64,000
+    characters. A reader that goes back over its text needs seconds for one of them."""
+    from rosetta.agent import chat_compact
+    from tests.helpers_openwebui import rating_action
+
+    block = chat_compact.render(chat_compact.Block("Goal: x", 1, 1, "0" * 64, 32_000))
+    failed = docs_pipe._COMPACT_FAILED
+    parts = ["", " ", "\t", "\n", " \n", "`", "<", "1", REFERENCE, block, block[:60], failed, failed[:70],
+             chat_compact.CLOSE, "\ncovers=1 kept=1 check=" + "0" * 64 + " at=1"]
+    for head, run in itertools.product(parts, parts[1:]):
+        content = "Answer." + REFERENCE + head + (run * 64_000)[:64_000] + "\nx"
+        started = time.process_time()
+        rating_action.split_reference(content)
+        docs_pipe._stored_answer(content)
+        assert time.process_time() - started < 0.5, (head[:20], run[:20])
+
+
+@pytest.mark.parametrize("tokens, window", [(235_000, 262_144), (400_000, 1_000_000)])
+def test_round_trip_at_the_size_a_site_sets(tokens, window, monkeypatch, request):
+    """A chat of about four characters a token up to the threshold goes through the Pipe and the
+    agent whole and comes back summarised; the next request is a small one."""
+    monkeypatch.setenv("CHAT_COMPACT_AT_TOKENS", str(tokens))
+    monkeypatch.setenv(docs_pipe.COMPACT_ENV, str(tokens))
+    monkeypatch.setenv("LLM_MAX_MODEL_LEN", str(window))
+    real = request.getfixturevalue("real_agent")[0]
+    llm = _summarising_llm(monkeypatch, tokens)
+    transport, bodies = _sent(real)
+    turns = tokens * 4 // 10_000
+    messages = [*_messages(*(
+        ("user" if n % 2 == 0 else "assistant", f"turn {n} " + "the job ended " * 714)
+        for n in range(turns // 2 * 2))), {"role": "user", "content": QUESTION}]
+    size = sum(len(m["content"]) for m in messages)
+    assert size > tokens * 3.9
+    content, _ = run_pipe(None, transport=transport, messages=messages)
+    assert sum(len(m["content"]) for m in bodies[0]["messages"]) == size
+    run_pipe(None, transport=transport, messages=_next(messages, content))
+    assert sum(len(m["content"]) for m in bodies[1]["messages"]) < tokens and llm.summaries >= 1
+    assert "הקמת CICS" in llm.prompts[-1][-1].content
+
+
+# --- The caller's model key (docs/agent.md#caller-model-keys) ---
+
+_KEY = "sk-canary-user-key-Q7xx81"
+_CIPHERTEXT = "gAAAAA" + "x" * 154  # settings Open WebUI stored encrypted
+_AGENT_TLS = "https://rag-agent.docs.svc:8443"
+
+
+@pytest.fixture
+def keys_on(monkeypatch) -> Any:
+    """The Pipe as the chart's switch starts it; the service CA is checked by the TLS test."""
+    monkeypatch.setenv("RAG_AGENT_TLS_URL", _AGENT_TLS)
+    monkeypatch.setenv("ENABLE_VALVE_ENCRYPTION", "true")
+    module = fresh_docs_pipe()
+    monkeypatch.setattr(module.ssl, "create_default_context", lambda cafile: True)
+    return module
+
+
+def _key_user(module: Any, stored: object = _CIPHERTEXT, **valves: Any) -> dict[str, Any]:
+    """__user__ as Open WebUI builds it: the user's row, with the settings form's values."""
+    return {"id": "u1", "valves": module.Pipe.UserValves(**valves),
+            "settings": {"functions": {"valves": {"mainframe_rag_docs": stored}}}}
+
+
+def _ask_with(module: Any, user: dict[str, Any]) -> tuple[FakeAgent, str, str]:
+    fake = FakeAgent()
+    pipe = module.Pipe()
+    pipe.valves.AGENT_URL = "http://elsewhere.example:8080"
+    content, events = run_pipe(fake, pipe=pipe, user=user,
+                               body_extra={"model": "mainframe_rag_docs.standard"})
+    return fake, content, json.dumps(events)
+
+
+def test_the_users_model_key_goes_to_the_charts_tls_address_only(keys_on):
+    """Never to the AGENT_URL valve, and a user without a key is still asked for by group."""
+    fake, content, events = _ask_with(keys_on, _key_user(keys_on, MODEL_KEY=f" {_KEY}\n"))
+    assert [(str(r.url), r.headers.get("x-model-key")) for r in fake.requests] == [
+        (f"{_AGENT_TLS}/v1/chat", _KEY)]
+    assert _KEY not in content + events and _KEY.encode() not in fake.requests[0].content
+    fake, _, _ = _ask_with(keys_on, _key_user(keys_on, stored=None))
+    assert [(str(r.url), r.headers.get("x-model-key")) for r in fake.requests] == [
+        (f"{_AGENT_TLS}/v1/chat", None)]
+
+
+@pytest.mark.parametrize("stored,encryption,valves,text", [
+    ({"MODEL_KEY": _KEY}, "true", {"MODEL_KEY": _KEY}, "KEY_NOT_ENCRYPTED"),
+    (_CIPHERTEXT, "false", {"MODEL_KEY": _KEY}, "KEY_NOT_ENCRYPTED"),
+    (_CIPHERTEXT, "true", {}, "KEY_UNREADABLE"),
+    (_CIPHERTEXT, "true", {"MODEL_KEY": f"{_KEY} two"}, "model_key_rejected"),
+], ids=["stored-in-plain", "encryption-off", "secret-changed", "malformed"])
+def test_a_model_key_that_cannot_be_used_ends_the_turn_and_is_not_shown(
+    keys_on, monkeypatch, stored, encryption, valves, text
+):
+    """No call at all: the department's key would hide the problem from the user."""
+    monkeypatch.setenv("ENABLE_VALVE_ENCRYPTION", encryption)
+    fake, content, events = _ask_with(keys_on, _key_user(keys_on, stored=stored, **valves))
+    assert fake.requests == []
+    assert content == (keys_on.ERROR_MESSAGES.get(text) or getattr(keys_on, text))
+    assert _KEY not in content + events
+
+
+def test_a_model_key_is_not_sent_to_a_plain_http_address(keys_on, monkeypatch):
+    monkeypatch.setenv("RAG_AGENT_TLS_URL", "http://rag-agent.docs.svc:8443")
+    fake, content, events = _ask_with(keys_on, _key_user(keys_on, MODEL_KEY=_KEY))
+    assert fake.requests == [] and keys_on.ERROR_MESSAGES["model_key_insecure"] in content
+    assert _KEY not in content + events
+
+
+def test_the_model_key_field_is_a_password_that_never_raises_or_prints(keys_on):
+    """Open WebUI logs a validation error with the value it refused."""
+    field = keys_on.Pipe.UserValves.model_json_schema()["properties"]["MODEL_KEY"]
+    assert (field["type"], field["input"]) == ("string", {"type": "password"})
+    assert keys_on.Pipe.UserValves(MODEL_KEY=[_KEY]).MODEL_KEY == ""
+    assert _KEY not in repr(keys_on.Pipe.UserValves(MODEL_KEY=_KEY))
+    assert "MODEL_KEY" not in docs_pipe.Pipe.UserValves.model_fields  # the switch off
+
+
+def test_every_model_key_refusal_of_the_agent_has_its_own_text():
+    codes = set(re.findall(r'"((?:model|department)_key_[a-z_]+)"', Path(caller_key.__file__).read_text("utf-8")))
+    assert len(codes) == 7 and codes <= set(docs_pipe.ERROR_MESSAGES)

@@ -34,6 +34,8 @@ _MCP_PATH = "/mcp"
 _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "not_found": ("not_found", "requested z/OS target was not found"),
     "denied": ("denied", "z/OS target is not permitted"),
+    "not_readable": ("not_readable", "z/OS target was not found or is not permitted"),
+    "names_held": ("names_held", "z/OS bridge sends no new name for now"),
     "logon_failed": ("logon_failed", "z/OS FTP authentication failed"),
     "tls_error": ("tls_error", "z/OS FTPS verification failed"),
     "timeout": ("timeout", "z/OS bridge request timed out"),
@@ -128,19 +130,19 @@ class HttpZoweMCP:
         return [n for n in names if isinstance(n, str)]
 
     def call_tool(
-        self, name: str, arguments: dict[str, str], timeout_s: float | None = None
+        self, name: str, arguments: dict[str, str], timeout_s: float | None = None,
+        *, caller: str | None = None,
     ) -> dict:
         """One allowlisted tool call; isError and transport failures raise ZoweMCPError.
-        `timeout_s` can only shorten the configured timeout."""
+        `timeout_s` can only shorten the configured timeout. `caller` is the audit tag the
+        bridge counts refused names by, sent only while it has no list of names of its own."""
         if name not in ALLOWLIST:
             raise ZoweMCPError("invalid_request", "tool is not allowlisted")
+        params: dict[str, object] = {"name": name, "arguments": arguments}
+        if caller is not None:
+            params["_meta"] = {"rosetta/audit-tag": caller}
         result = self._post(
-            {
-                "jsonrpc": "2.0",
-                "id": next(self._ids),
-                "method": "tools/call",
-                "params": {"name": name, "arguments": arguments},
-            },
+            {"jsonrpc": "2.0", "id": next(self._ids), "method": "tools/call", "params": params},
             timeout_s,
         )
         if not isinstance(result, dict) or not isinstance(result.get("content"), list):
