@@ -56,6 +56,8 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
         (None, 'a chart file common.sh names; it runs inside the Open WebUI image, not here'),
     ('charts/rosetta/files/openwebui/docs_pipe.py', 'import pydantic'):
         (None, 'a chart file common.sh names; it runs inside the Open WebUI image, not here'),
+    ('charts/rosetta/files/openwebui/docs_pipe.py', 'import open_webui'):
+        (None, 'a chart file common.sh names; it runs inside the Open WebUI image, not here'),
     ('charts/rosetta/files/openwebui/rating_action.py', 'import httpx'):
         (None, 'a chart file provision_pipe.py reads by name; it runs inside the Open WebUI image, not here'),
     ('charts/rosetta/files/openwebui/rating_action.py', 'import pydantic'):
