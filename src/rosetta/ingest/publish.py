@@ -32,6 +32,7 @@ from rosetta.ingest.catalog import (
     verify_source_catalog,
 )
 from rosetta.ingest.completion import (
+    RetirePlan,
     VerificationSnapshot,
     completion_collection_for,
     completion_collection_name,
@@ -147,7 +148,7 @@ class BuildAttempt:
     # Sticky across attempts of one build (a `--reingest` build never carries).
     forced: bool
     retire_docs: tuple[str, ...] | None
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None
+    retire_plan: RetirePlan | None
     # The build's dense reuse state (docs/ingest.md#dense-reuse): on, revoking or off; None reads as off.
     dense_reuse: str | None
     # A server-side staging copy that is not yet proven (docs/ingest.md#server-side-copy).
@@ -210,7 +211,7 @@ def _publish_state_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _recorded_retirements(state: dict) -> dict[str, dict[str, set[str] | bool]] | None:
+def _recorded_retirements(state: dict) -> RetirePlan | None:
     """The recorded plan, None when absent. It must express exactly the recorded request,
     never widen it; v1 records may omit either field."""
     requests: dict[str, set[str | None]] | None = None
@@ -339,7 +340,7 @@ def read_publish_state(progress: Path, alias: str) -> BuildAttempt | None:
 def commit_retired_inventory(
     progress: Path,
     inventory: dict[str, InventoryRecord],
-    retire_plan: dict[str, dict[str, set[str] | bool]],
+    retire_plan: RetirePlan,
 ) -> int:
     """Append a `retired` record for each upserted/skipped record the plan covers, so
     later runs do not demand its chunks. Returns the count."""
@@ -1246,7 +1247,7 @@ def verify_searchable_coverage(
     src_labels: str,
     *,
     retired: frozenset[str] = frozenset(),
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
+    retire_plan: RetirePlan | None = None,
     pending_removals: frozenset[str] = frozenset(),
     snapshot: VerificationSnapshot | None = None,
 ) -> list[str]:
@@ -1301,7 +1302,7 @@ def verify_all_complete(
     rules_v: str,
     src_labels: str,
     retired: frozenset[str] = frozenset(),
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
+    retire_plan: RetirePlan | None = None,
     *,
     snapshot: VerificationSnapshot | None = None,
 ) -> list[str]:
@@ -1571,7 +1572,7 @@ def _is_point_retired(
     doc_id: str | None,
     source_rev: str | None,
     retired: frozenset[str],
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None,
+    retire_plan: RetirePlan | None,
 ) -> bool:
     if not doc_id or doc_id not in retired:
         return False
@@ -1589,7 +1590,7 @@ def _retired_still_present(
     staging_settings: Settings,
     staging: str,
     doc_id: str,
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None,
+    retire_plan: RetirePlan | None,
     valid_pairs: set[tuple[str, str]] | None = None,
     *,
     remaining_override: set[str | None] | None = None,
@@ -1623,7 +1624,7 @@ def audit_unmarked_residue(
     inventory: dict[str, InventoryRecord],
     rules_v: str,
     retired: frozenset[str] = frozenset(),
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
+    retire_plan: RetirePlan | None = None,
     *,
     pending_removals: frozenset[str] = frozenset(),
     snapshot: VerificationSnapshot | None = None,
@@ -1740,7 +1741,7 @@ def plan_approved_removals(
     flags: tuple[str, ...],
     inventory: dict[str, InventoryRecord],
     catalog_approved: dict[str, set[str]] | None = None,
-) -> tuple[dict[str, dict[str, set[str] | bool]], frozenset[str]]:
+) -> tuple[RetirePlan, frozenset[str]]:
     """Validate --retire-doc flags against the inventory (plus `catalog_approved`, set only
     under `--authorize-from-catalog`). Returns (delete plan, retired doc_ids); anything
     unapproved raises before any mutation."""
@@ -1819,7 +1820,7 @@ def catalog_retirement_approvals(
 def apply_approved_removals(
     client: QdrantPoints,
     staging_settings: StagingSettings,
-    plan: dict[str, dict[str, set[str] | bool]],
+    plan: RetirePlan,
 ) -> dict[str, int]:
     """Delete approved revisions (markers and points) from staging; returns
     {doc_id: revision count} for the run log. The aliases are read once before the first delete:

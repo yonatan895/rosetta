@@ -36,7 +36,7 @@ from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
-from typing import Any, NamedTuple, Self
+from typing import Any, NamedTuple, Self, TypedDict, Unpack
 
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -71,6 +71,7 @@ from rosetta.ingest.chunk import Chunk, index_pages_left_out, make_chunks
 from rosetta.ingest.completion import (
     CompletionRecord,
     CompletionSnapshot,
+    RetirePlan,
     VerificationSnapshot,
     acquire_publish_lock,
     acquire_run_lock,
@@ -380,7 +381,7 @@ class _StagingBuild:
     live: str | None
     prewalked: list[tuple[str, str]]
     pending_removals: frozenset[str]
-    retire_plan: dict[str, dict[str, set[str] | bool]]
+    retire_plan: RetirePlan
     resume_verified: bool
     carry_from: str | None = None
     before_writes: Callable[[], None] | None = None
@@ -2535,17 +2536,26 @@ def _dense_reuse_report(
     )
 
 
+class _BuildChanges(TypedDict, total=False):
+    """What a run changes in its record after the first write."""
+
+    dense_reuse: str
+    server_copy: bool
+    uncopied: bool
+    deferred_optimizers: int | str | None
+
+
 @dataclass
 class _BuildRecord:
     """The running build's record: `state` is what the publish state file holds, and `write`,
-    given a `replace` of it, the one way to change either."""
+    given only the fields that change, the one way to change either."""
 
     progress: Path
     state: BuildAttempt
 
-    def write(self, state: BuildAttempt) -> None:
-        self.state = state
-        write_publish_state(self.progress, state)
+    def write(self, **changes: Unpack[_BuildChanges]) -> None:
+        self.state = replace(self.state, **changes)
+        write_publish_state(self.progress, self.state)
 
 
 def _dense_reuse_attempt(
@@ -2577,12 +2587,12 @@ def _dense_reuse_attempt(
             reason = decision.reason
         if reason is None:
             return decision
-        record.write(replace(record.state, dense_reuse=dense_reuse.STATE_REVOKING))
+        record.write(dense_reuse=dense_reuse.STATE_REVOKING)
         dense_reuse.log_revoked(staging, reason)
     if record.state.dense_reuse == dense_reuse.STATE_REVOKING:
         dropped = delete_bound_completions(client, staging_settings)
         counts_path.unlink(missing_ok=True)
-        record.write(replace(record.state, dense_reuse=dense_reuse.STATE_OFF))
+        record.write(dense_reuse=dense_reuse.STATE_OFF)
         log.info(json.dumps({"action": "dense_reuse_markers_dropped", "staging": staging, "markers": dropped}))
     elif wants_reuse:
         dense_reuse.log_start(dense_reuse.Decision("recorded_off"), live=live)
@@ -2696,7 +2706,7 @@ def _commit_migration_representation(
     inventory: dict[str, InventoryRecord],
     src_labels: str,
     pending_removals: frozenset[str] = frozenset(),
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
+    retire_plan: RetirePlan | None = None,
     include_catalog_fields: bool = False,
     ancestor: str | None = None,
 ) -> VerificationSnapshot:
@@ -2933,7 +2943,7 @@ class _Resolution:
     state: BuildAttempt | None
     live_binding: BuildBinding | None
     observed_aliases: dict[str, str]
-    retire_plan: dict[str, dict[str, set[str] | bool]]
+    retire_plan: RetirePlan
     staging: str
     resumed: bool
     access: AccessLabels
@@ -3457,7 +3467,7 @@ def _build_and_cut_over(
     def defer() -> None:
         """Once per run, when staging exists and before the run writes a point into it."""
         defer_optimizers(client, staging, record.state.deferred_optimizers,
-                         lambda restores: record.write(replace(record.state, deferred_optimizers=restores)))
+                         lambda restores: record.write(deferred_optimizers=restores))
 
     def build_indexes() -> None:
         """Optimizers back on and every peer green; the record then drops the restore value."""
@@ -3471,10 +3481,10 @@ def _build_and_cut_over(
                 restores if restores is not None else OPTIMIZERS_UNSET,
             )
         if restores is not None:
-            record.write(replace(record.state, deferred_optimizers=None))
+            record.write(deferred_optimizers=None)
 
     def mark_server_copy(started: bool) -> None:
-        record.write(replace(record.state, server_copy=started))
+        record.write(server_copy=started)
 
     # Every bulk copy into this staging (the staging copy, its points-API fallbacks, the
     # finishing of an interrupted copy) runs the step before its first write; the build
@@ -3482,7 +3492,7 @@ def _build_and_cut_over(
     # calls come before either, with the staging configured as it was created.
     before_writes = defer if settings.ingest_defer_optimizers and not sealed else None
     before_fill(staging, before_writes)
-    record.write(record.state)
+    record.write()
     if resumed:
         log.info(json.dumps({"action": "publish_resume", "alias": alias, "staging": staging}))
     # A forced build over a live generation of another fingerprint: whether live's points are
@@ -3490,7 +3500,7 @@ def _build_and_cut_over(
     rebuild = None
     if forced and not sealed and live is not None and (res.live_binding is None or res.live_binding.gen_fp != gen_fp):
         rebuild = RebuildCopy(client, staging_settings, live, rules_v,
-                              on_skip=lambda: record.write(replace(record.state, uncopied=True)))
+                              on_skip=lambda: record.write(uncopied=True))
     with stage_timing.stage("copy", collection=staging) as copy_stage:
         server_cloned = server_copied = False
         if record.state.server_copy:
@@ -3532,8 +3542,7 @@ def _build_and_cut_over(
             if reuse_state == dense_reuse.STATE_ON:
                 assert live is not None
                 reuse = DenseReuse(live, counts_path=counts_path, build_id=build_id, staging=staging,
-                                   on_revoke=lambda: record.write(
-                                       replace(record.state, dense_reuse=dense_reuse.STATE_REVOKING)))
+                                   on_revoke=lambda: record.write(dense_reuse=dense_reuse.STATE_REVOKING))
             elif wants_reuse:
                 # Fell back (logged once at the start): nothing taken, the summary line still counts.
                 reuse = DenseReuse(live, counts_path=counts_path, build_id=build_id, staging=staging,
@@ -3732,7 +3741,7 @@ def _build_and_cut_over(
         if record.state.uncopied:
             # Sealed: every served document was walked or retired, and nothing rewrites a sealed
             # candidate, so an earlier release may hold or switch it like one of its own.
-            record.write(replace(record.state, uncopied=False))
+            record.write(uncopied=False)
     elif not verify_build_catalog(
         client,
         controls,
