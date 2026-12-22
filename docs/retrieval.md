@@ -1106,7 +1106,6 @@ reranking runs past it. A pool is no larger than what the two legs return, so a
 narrow filter scores fewer candidates than the key asks for.
 
 <a id="identifier-patterns"></a>
-<a id="identifier-patterns"></a>
 ## Appendix A — Identifier patterns
 
 One shared pattern set (`regexes.py`) feeds both ingest payloads and query

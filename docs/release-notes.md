@@ -2281,9 +2281,29 @@ one whatever it was; a follow-up holding only an identifier and pointing words (
 IEA501I?") gets that search too. A question that names an identifier and asks something of its
 own is searched alone, and so is a complete question that points at nothing earlier and shares
 no word with the earlier one; the rule reads words, so a short new question can still be tied to
-the old topic, as without the key ([agent](agent.md#follow-up-topic)). Unset, every search is as before. To try it, set the key,
+the old topic, as without the key ([agent](agent.md#follow-up-topic)). Unset, a follow-up is anchored on
+the previous message as before (what else changed for searches is in the next entry). Take the key
+out before going back a release. To try it, set the key,
 re-run `airgap:deploy`, ask a question, then "why?", then "can you show an example?", and
 check that the sources of the last answer are about the first question.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 What a chat searches, logs and records changes without a key
+
+- **Machine names are not completion codes.** In a chat follow-up, S390, S370 and S3270 are no longer
+  read as an abend code. "and on S390?" is now a follow-up like any other: the earlier question is
+  searched too, where before the message was searched alone (more Qdrant queries on such a turn).
+- **A Hebrew question beside a long paste stays in the search.** A Hebrew line that asks something and
+  holds a Latin name or message id is searched together with what the paste names; before, only the
+  paste's names were ([agent](agent.md#long-messages)).
+- **Hebrew coding requests**, only where `QUERY_HEBREW_MARKERS_ENABLED=true` is already set: a Hebrew
+  request to write, fix or explain code takes the coding prompt, as the English one does.
+- **Every answer names its configuration.** The answer log line and the feedback record gain
+  `settings_digest` and `corpus_build`, `/metrics` gains `rag_settings_info`, and the feedback report
+  gains a group per digest ([agent](agent.md#settings-digest),
+  [comparing two configurations](install_and_ops.md#compare-configurations)). A digest names no
+  setting's value and holds no secret or address.
 
 Nothing is removed from the extension surface.
 
@@ -2292,7 +2312,7 @@ Nothing is removed from the extension surface.
 Site tunable `PROMPT_ORDER` (`retrieval`, the default, or `stable_cache`) sets the existing
 `prompt_order` setting. `stable_cache` puts an instruction line first and the question after
 the excerpts, just before the closing instructions ([agent](agent.md#4-prompt-assembly-and-budgets)).
-Unset, every prompt keeps its bytes. Which order gives better answers is not measured:
+Unset, every prompt keeps its bytes. Take the key out before going back a release. Which order gives better answers is not measured:
 compare two passes of the same questions per order before keeping a change.
 
 Nothing is removed from the extension surface.
@@ -2317,8 +2337,8 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-22 The free places of an identifier question can be filled, and a comparison merged by evidence, by key
 
-Both keys are off or at today's behaviour by default: a deployment that sets neither sends the
-same requests and returns the same hits, except for the two corrections below.
+Both keys are off or at today's behaviour by default. With neither set, this entry changes only the
+two corrections below; the day's other changes without a key are in the entries above.
 - `RETRIEVE_IDENTIFIER_FILL_ENABLED` (measured, default false): a question that names an
   identifier first keeps, in their order, the hits of the search without the key that carry at
   least one identifier exactly as the question names it. The places they leave free go to the
