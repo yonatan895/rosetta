@@ -132,6 +132,9 @@ class Tunable:
     # The key's field in models.yaml, when its value follows from the served reasoning model
     # (operator_keys.OperatorKey.model_field).
     model_field: str = ""
+    # Such a key that has no meaning outside models.yaml: it is set there and nowhere else, so
+    # the operator file neither lists it nor takes it.
+    models_only: bool = False
 
     @property
     def names_pattern(self) -> str:
@@ -249,6 +252,13 @@ TUNABLES: tuple[Tunable, ...] = (
             unset_means="keeps no bound of its own (the model client's timeout and the request "
                         "deadline, as before)",
             lifecycle="capacity"),
+    # One model's share of REQUEST_MAX_CONCURRENT (docs/agent.md#served-models).
+    Tunable("LLM_MAX_CONCURRENT", "int", 0, _AGENT, "operational",
+            "Requests one agent replica answers with this model at a time, inside REQUEST_MAX_CONCURRENT; "
+            "the model's further requests wait as REQUEST_QUEUE_MAX and REQUEST_QUEUE_WAIT_S say, without "
+            "a place in the total.",
+            minimum=1, maximum=1000, unset_means="leaves only the total",
+            model_field="max_concurrent", models_only=True, lifecycle="capacity"),
     # The final answer call's output cap beside the two reserves (docs/agent.md#answer-output-ceiling).
     Tunable("LLM_ANSWER_OUTPUT_CEILING", "int", 0, _AGENT, "measured",
             "Raises the final answer call's max_tokens from the output reserve plus the thinking reserve "
@@ -331,11 +341,11 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("RESEARCH_PLAN_MAX_EXCERPTS", "int", 16, _AGENT, "measured",
             "Excerpts shown to research mode's planning call.",
             minimum=1, maximum=64,
-            lifecycle="capacity"),
+            model_field="planning.research_excerpts", lifecycle="capacity"),
     Tunable("RESEARCH_PLAN_EXCERPT_CHARS", "int", 2000, _AGENT, "measured",
             "Characters of each excerpt shown to research mode's planning call.",
             minimum=100, maximum=4000,
-            lifecycle="capacity"),
+            model_field="planning.research_excerpt_chars", lifecycle="capacity"),
     Tunable("RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of research mode's planning call.",
             minimum=32, maximum=32768,
@@ -1013,6 +1023,10 @@ def _set(values: Mapping[str, str]) -> dict[str, Value]:
     chosen = {entry.name: entry.parse(values[entry.name], values) for entry in TUNABLES
               if values.get(entry.name, "") != ""}
     for entry in TUNABLES:
+        if entry.models_only and entry.name in chosen and not values.get(MODELS_ENV):
+            raise ValueError(f"{entry.name} is set in the models file only, as {entry.model_field} of a model "
+                             "(LLM_MODELS_FILE, docs/deploy.md#models-file)")
+    for entry in TUNABLES:
         if entry.needs and chosen.get(entry.name) is True and chosen.get(entry.needs, BY_NAME[entry.needs].default) is not True:
             raise ValueError(entry.needs_message())
     return chosen
@@ -1056,6 +1070,9 @@ def describe(values: Mapping[str, str]) -> list[str]:
     return lines
 
 
+# What common.sh exports of the models file, for the stages of one run.
+MODELS_ENV = "AIRGAP_MODELS"
+
 # Operator keys other than tunables that the Task bridge does not carry.
 FILE_ONLY_KEYS: tuple[str, ...] = ("LLM_MODELS_FILE",)
 
@@ -1097,6 +1114,8 @@ def example_block() -> str:
              "# Measured: a value away from the default leaves the configuration the release was",
              "# evaluated with, and validate and deploy name the key. docs/deploy.md#site-tunables"]
     for entry in sorted(TUNABLES, key=lambda item: item.name):
+        if entry.models_only:
+            continue
         measured = " Measured." if entry.klass == "measured" else ""
         lines.append(f"# {entry.description} Pods: {', '.join(entry.pods)}.{measured}")
         lifted = (f"; {shown(entry.minimum)} to {shown(entry.lifted_maximum)} with {entry.lifted_by}=true"  # type: ignore[arg-type]

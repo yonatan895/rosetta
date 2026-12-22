@@ -207,24 +207,26 @@ preflight_models_file() {
     check_served_window
 }
 
-# The window the endpoint reports for the model, asked from the running agent pod: a configured
+# The window the endpoint reports for each model, asked from the running agent pod: a configured
 # window above it refuses; no answer to that question is "NOT verified", never a pass. Sets
-# SERVED_WINDOW to the answer's first word.
+# SERVED_WINDOW to "verified" when that is the answer for every model.
 check_served_window() {
     SERVED_WINDOW=""
-    _sw_line=""
+    _sw_lines=""
     if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         _sw_base=$(printf '%s' "$LLM_BASE_URL" | sha256sum | awk '{print $1}')
-        _sw_line=$($KC -n "$NAMESPACE" exec -i deploy/rag-agent -c agent -- python3 -I - \
-            "$_sw_base" "$LLM_MODEL_REASONING" "$LLM_MAX_MODEL_LEN" < scripts/airgap/served_window.py 2>/dev/null) || _sw_line=""
-        SERVED_WINDOW=${_sw_line%% *}
+        _sw_asked=$(python3 scripts/airgap/models_report.py asked) || exit 1
+        eval "set -- $_sw_asked"
+        _sw_lines=$($KC -n "$NAMESPACE" exec -i deploy/rag-agent -c agent -- python3 -I - \
+            "$_sw_base" "$@" < scripts/airgap/served_window.py 2>/dev/null) || _sw_lines=""
+        [ -z "$_sw_lines" ] || printf '%s\n' "$_sw_lines" | grep -qv '^verified ' || SERVED_WINDOW=verified
     fi
     _sw_rc=0
-    _sw_text=$(python3 scripts/airgap/models_report.py window "$_sw_line" "$LLM_MAX_MODEL_LEN") || _sw_rc=$?
+    _sw_text=$(python3 scripts/airgap/models_report.py window "$_sw_lines") || _sw_rc=$?
     [ "$_sw_rc" != 3 ] || die "$_sw_text"
     [ "$_sw_rc" = 0 ] || exit 1
     echo "    $_sw_text"
-    unset _sw_base _sw_line _sw_rc _sw_text
+    unset _sw_base _sw_asked _sw_lines _sw_rc _sw_text
 }
 
 # Cluster state read after the render: Secret keys, ownership of rendered and disabled

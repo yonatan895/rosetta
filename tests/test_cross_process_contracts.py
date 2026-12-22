@@ -18,6 +18,7 @@ import asyncio
 import inspect
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -27,10 +28,12 @@ from typing import Any
 
 import pytest
 import yaml
-from scripts.airgap import config_tool, model_config, tunables
+from scripts.airgap import config_tool, model_config, models_file, tunables
+from scripts.airgap.operator_keys import OPERATOR_KEYS_BY_NAME
 
 from rosetta.agent import app as agent_app
 from rosetta.agent import evidence, gitlab_tool, live_state, splunk_tool, zowe_mcp
+from rosetta.agent.served_models import other_model_settings
 from rosetta.config import Settings
 from rosetta.gateways import common as gw_common
 from rosetta.gateways import gitlab as gw_gitlab
@@ -49,6 +52,7 @@ from tests.helpers_helm import (
     run_new_template,
 )
 from tests.helpers_openwebui import docs_pipe
+from tests.test_served_models import model as served_model
 
 VALUES_YAML = CHART / "values.yaml"
 MAP_VALUES = REPO / "scripts" / "airgap" / "map_values.py"
@@ -693,6 +697,85 @@ def test_rendered_openwebui_and_agent_wiring_agree_on_url_images_and_secrets() -
         owui_env["RAG_TOOL_RESEARCH_ENTRY_SECRET"]["valueFrom"]
         == agent_env["TOOL_RESEARCH_ENTRY_SECRET"]["valueFrom"]
     )
+
+
+def _models_yaml(*indexes: int) -> str:
+    """A models file of these models of tests/test_served_models.py, every field of the file set."""
+    document: dict[str, Any] = {}
+    for index in indexes:
+        entry: dict[str, Any] = {"label": f"Model: {index}"}
+        for key, text in served_model(index).items():
+            field = OPERATOR_KEYS_BY_NAME[key]
+            *groups, leaf = field.model_field.split(".")
+            place = entry
+            for group in groups:
+                place = place.setdefault(group, {})
+            kind = field.key_type
+            place[leaf] = (json.loads(text) if kind in ("int", "bool") or field.model_form == "mapping" else
+                           text.split(",") if field.model_items else text)
+        document[f"m{index}"] = entry
+    return yaml.safe_dump({"models": document}, sort_keys=False)
+
+
+def _resolved_models(tmp_path: Path) -> dict[str, str]:
+    """What common.sh exports for the models.yaml in this directory."""
+    assigned = models_file.assignments(str(tmp_path / "airgap.env"), "models.yaml", {}, [])
+    return dict(word.split("=", 1) for word in shlex.split(assigned) if "=" in word)
+
+
+def _deployed_models(tmp_path: Path, *indexes: int) -> tuple[dict[str, Settings], dict[str, Any], dict[str, Any]]:
+    """The models file through common.sh's resolver, the mapper and helm: each served model's
+    Settings as the agent builds them, and the two pods' environments."""
+    (tmp_path / "models.yaml").write_text(_models_yaml(*indexes), encoding="utf-8")
+    env = _resolved_models(tmp_path)
+    base = {key: value for key, value in _base_zos_env(tmp_path).items() if not key.startswith("ZOS_")}
+    out = tmp_path / "values.yaml"
+    mapped = _run_mapper({**base, "LLM_BASE_URL": "http://gateway:4000/v1", **env}, out)
+    assert mapped.returncode == 0, mapped.stderr
+    shown = _helm_render(yaml.safe_load(out.read_text(encoding="utf-8")))
+    assert shown.returncode == 0, shown.stderr
+    docs = {(doc["kind"], doc["metadata"]["name"]): doc for doc in yaml.safe_load_all(shown.stdout) if doc}
+    agent_env = env_map(docs["Deployment", "rag-agent"])
+    first = Settings(_env_file=None, **{
+        name.lower(): item["value"] for name, item in agent_env.items()
+        if "value" in item and name.lower() in Settings.model_fields})
+    models = {first.llm_model_id: first.model_copy(update={"llm_models": ""}),
+              **{name: found for name, (_, found) in other_model_settings(first).items()}}
+    return models, agent_env, env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+
+
+def test_each_model_of_the_models_file_is_deployed_as_when_it_is_the_only_one(tmp_path, monkeypatch) -> None:
+    """One to the most models, another order, one taken from the middle: the agent gives each the
+    Settings it has alone, and Open WebUI lists one more entry for each after the first."""
+    alone = {}
+    for index in range(5):
+        models, agent_env, owui_env = _deployed_models(tmp_path, index)
+        assert "LLM_MODELS" not in agent_env and "RAG_MODELS" not in owui_env
+        alone.update(models)
+    monkeypatch.delenv("RAG_MODELS", raising=False)
+    entries = docs_pipe.Pipe().pipes()
+    for served in ((1, 0), (0, 1, 2), (4, 3, 2, 1, 0), (4, 3, 1, 0)):
+        models, _, owui_env = _deployed_models(tmp_path, *served)
+        assert list(models) == [f"m{index}" for index in served]
+        assert models == {name: alone[name] for name in models}
+        monkeypatch.setenv("RAG_MODELS", owui_env["RAG_MODELS"]["value"])
+        assert docs_pipe.Pipe().pipes() == [*entries, *(
+            {"id": f"model-m{index}", "name": f"Rosetta \N{EN DASH} Model: {index}"} for index in served[1:])]
+        # One model that reads images turns Open WebUI's part on; the Pipe judges each entry.
+        assert owui_env["RAG_CHAT_IMAGES"]["value"] == ("true" if served[0] % 2 else "false")
+        assert {name: found["images"] for name, found in docs_pipe.other_models().items()} == {
+            f"m{index}": bool(index % 2) for index in served[1:]}
+
+
+def test_a_rule_between_keys_holds_for_every_model_and_names_the_one_that_breaks_it(tmp_path) -> None:
+    (tmp_path / "models.yaml").write_text(
+        "models:\n  a: {model: x, window: 1048576}\n  b: {model: y, window: 1048576, reasoning: "
+        "{efforts: [low, medium]}, planning: {tool_effort: high}}\n", encoding="utf-8")
+    env = _resolved_models(tmp_path)
+    out = tmp_path / "values.yaml"
+    done = _run_mapper({**_base_zos_env(tmp_path), "LLM_BASE_URL": "http://gateway:4000/v1", **env}, out)
+    assert done.returncode == 1 and done.stderr.startswith("FAIL: models.b: TOOL_RESEARCH_PLAN_EFFORT")
+    assert not out.exists()
 
 
 # ---------------------------------------------------------------------------

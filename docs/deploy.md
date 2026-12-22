@@ -5660,9 +5660,9 @@ Known metadata/publication gaps and broader CI enforcement remain open.
 
 ### Models file
 
-The settings that follow from the served reasoning model (its name, window, reserves, efforts,
+The settings that follow from a served reasoning model (its name, window, reserves, efforts,
 request form, images, and how much text is packed into its window) can live in one YAML file
-instead of `airgap.env`. Copy `models.yaml.example` to `models.yaml` beside the operator file,
+instead of `airgap.env`, for up to five models at once. The first model is the default one. Copy `models.yaml.example` to `models.yaml` beside the operator file,
 set `LLM_MODELS_FILE=models.yaml` there, and take the model settings out of it.
 Without the key nothing here applies.
 
@@ -5699,7 +5699,27 @@ one below `window` is printed for the operator to look at. That, no such field, 
 `Served window: NOT verified` with the reason, never as a pass. A live deploy then asks once more
 from the new pod; a window found too large there fails the deploy after the release is in place.
 
-To change the model, edit the file (or point the key at another one) and run `airgap:validate` and
+**Several models.** One agent serves them all ([agent](agent.md#served-models)); limits towards z/OS,
+Splunk and GitLab stay single. Open WebUI shows the first model under the usual entries, whose ids do
+not change, and one more entry for each further model, "Rosetta – <label>"
+(`mainframe_rag_docs.model-<id>`), at the standard depth. With N models and none of the optional
+modes a user sees 3 + (N - 1) entries.
+
+- An admin must grant each new entry to the docs group once ([answer depth](#owui-answer-depth)); until
+  then only an admin sees it.
+- A model must be in this file **and** allowed by the gateway key. The file says which models Rosetta
+  offers and how each is run; the key decides who may use one. The entries are the same for everyone,
+  so an entry whose model the key does not allow is listed and its answers fail.
+- After a model is removed, Open WebUI opens a chat that used it with the default entry selected. A
+  request that still names the model gets "This model is not offered any more. Choose another Rosetta
+  model to go on with this chat."
+- When the order changes, the usual entries follow the new first model; the deploy shows this as a
+  change of `LLM_MODEL_ID`.
+- Validation checks the rules between keys for each model and names the one that breaks a rule. The
+  gateway probe of `airgap:prove` and the pipeline asks every model for a chat; `--model-id` limits
+  `probe_gateway.py` to one. The smoke test prints what the endpoint lists for each.
+
+To change a model, edit the file (or point the key at another one) and run `airgap:validate` and
 `airgap:deploy`; to go back, restore the former file and deploy again. Nothing of the former
 model stays. A release before this one does not know the key: move the settings back into
 `airgap.env` before returning to it. The agent's logs, answer records and the feedback report
@@ -5736,6 +5756,9 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `evidence.whole_read_tokens` | `READ_WHOLE_TOKEN_BUDGET` | 1024 to 786432 | 65536 |
 | `images.enabled` | `CHAT_IMAGES_ENABLED` | true, false | false |
 | `images.token_reserve` | `LLM_IMAGE_TOKEN_RESERVE` | 256 to 65536 | 6144 |
+| `max_concurrent` | `LLM_MAX_CONCURRENT` | 1 to 1000 | unset leaves only the total |
+| `planning.research_excerpts` | `RESEARCH_PLAN_MAX_EXCERPTS` | 1 to 64 | 16 |
+| `planning.research_excerpt_chars` | `RESEARCH_PLAN_EXCERPT_CHARS` | 100 to 4000 | 2000 |
 | `planning.research_tokens` | `RESEARCH_PLAN_MAX_TOKENS` | 32 to 32768 | 8192 |
 | `planning.tool_tokens` | `TOOL_RESEARCH_PLAN_MAX_TOKENS` | 32 to 32768 | 8192 |
 | `planning.tool_effort` | `TOOL_RESEARCH_PLAN_EFFORT` | lowest, low, medium, high, xhigh | lowest |

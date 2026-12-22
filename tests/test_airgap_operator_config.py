@@ -1422,9 +1422,12 @@ def test_every_field_of_the_models_file_is_one_model_setting(tmp_path):
     # to its default: the values and the types are the registry's.
     text = re.sub(r"(?m)^    # ", "    ", (REPO / "models.yaml.example").read_text(encoding="utf-8"))
     without = re.findall(r"(?m)^ +\w+:   # ([A-Z_]+)", text)
-    [model] = models_file.load(re.sub(r"(?m)^ +\w+:   # .*\n", "", text), schema).values()
-    assert set(model.settings) | set(without) == set(keys)
-    assert {key: value for key, value in model.settings.items()
-            if value != tunables.shown(OPERATOR_KEYS_BY_NAME[key].default)} == {
-        "LLM_MODEL_REASONING": "model-name-in-the-gateway", "LLM_MAX_MODEL_LEN": "1048576", "LLM_EXTRA_BODY": "{}"}
-    assert yaml.safe_load(text)["models"].keys() == {"large"}
+    models = models_file.load(re.sub(r"(?m)^ +\w+:   # .*\n", "", text), schema)
+    assert {name: model.settings.get("LLM_MAX_MODEL_LEN") for name, model in models.items()} == {
+        "large": "1048576", "small": "262144"}
+    for model in models.values():
+        assert set(model.settings) | set(without) == set(keys)
+        assert {key: value for key, value in model.settings.items() if key != "LLM_MAX_MODEL_LEN"
+                and value != tunables.shown(OPERATOR_KEYS_BY_NAME[key].default)} == {
+            "LLM_MODEL_REASONING": "model-name-in-the-gateway", "LLM_EXTRA_BODY": "{}"}
+    assert list(yaml.safe_load(text)["models"]) == ["large", "small"]

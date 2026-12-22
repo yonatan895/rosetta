@@ -519,6 +519,8 @@
       "mainframe-rag:models.reasoning.maxModelLen",
       "mainframe-rag:models.reasoning.model",
       "mainframe-rag:models.reasoning.modelId",
+      "mainframe-rag:models.reasoning.otherModels.keys",
+      "mainframe-rag:models.reasoning.otherModels.models",
       "mainframe-rag:models.reasoning.reasoningEffortComplex",
       "mainframe-rag:models.reasoning.reasoningEffortSimple",
       "mainframe-rag:models.reasoning.reasoningEfforts",

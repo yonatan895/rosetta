@@ -277,7 +277,7 @@ def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: S
         raise ValueError(f"{name}{f' line {exc.line}' if exc.line else ''}: {exc}") from None
     default = next(iter(models.values())).settings
     refuse_other_sources(model_keys(schema), default, name, values, cli_keys)
-    resolved = {"file": name, "digest": hashlib.sha256(data).hexdigest(),
+    resolved = {"file": name, "digest": hashlib.sha256(data).hexdigest(), "keys": model_keys(schema),
                 "models": [{"id": key, "label": model.label, "settings": model.settings}
                            for key, model in models.items()]}
     lines = [f"{key}={shlex.quote(value)}" for key, value in default.items()]

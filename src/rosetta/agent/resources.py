@@ -13,11 +13,13 @@ from dataclasses import dataclass
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.model_adapter import ModelAdapter
+from rosetta.agent.tokenizer import with_credential
 from rosetta.config import Settings
 from rosetta.ports import (
     AsyncQdrantReader,
     Embedder,
     LLMClient,
+    ModelCredential,
     Reranker,
     Tokenizer,
     maybe_await,
@@ -39,6 +41,8 @@ class AgentResources:
     llm: LLMClient
     tokenizer: Tokenizer | None
     search: SearchFn
+    # What this request's reasoning-model calls and prompt counts authenticate with.
+    credential: ModelCredential | None = None
 
     async def retrieve(
         self, query: str, *, product: str | None, version: str | None,
@@ -75,9 +79,10 @@ class AgentResources:
         borrows `llm` and never closes it."""
         return AnswerCoreDeps(
             settings=settings or self.settings,
-            llm=ModelAdapter(self.llm),
+            llm=ModelAdapter(self.llm, self.credential),
             retrieve=self.retrieve,
-            tokenizer=self.tokenizer,
+            tokenizer=(self.tokenizer if self.tokenizer is None or self.credential is None
+                       else with_credential(self.tokenizer, self.credential)),
             neighbours=self.qdrant,
             lookup=self.lookup,
         )

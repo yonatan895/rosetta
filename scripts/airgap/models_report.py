@@ -3,7 +3,10 @@
 
   settings RENDERED        the model settings of the rendered agent pod; with the running
                            Deployment's JSON on stdin (empty: none), what changes against it
-  window LINE WINDOW       served_window.py's line in words; exit 3 when the window is too large
+  asked                    each model's gateway name and window, as shell words: served_window.py's
+                           arguments
+  window LINES             served_window.py's lines in words, one for each model; exit 3 when a
+                           window is too large
 
 Reads the rendered manifest with PyYAML, like the other manifest checks, and the file's name,
 digest and labels from AIRGAP_MODELS (common.sh). Model settings are no secrets (no key with a
@@ -16,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -65,45 +69,96 @@ def _shown(key: str, value: str | None) -> str:
     return "fields " + ", ".join(sorted(fields)) if fields else "{}"
 
 
-def _changed(key: str, old: str | None, new: str | None) -> str:
+def _own(key: str, settings: dict[str, str]) -> str | None:
+    """The key's value, None for its default: the mapper writes some defaults out and some not."""
+    value = settings.get(key)
+    return None if value == str(operator_keys.OPERATOR_KEYS_BY_NAME[key].default) else value
+
+
+def _changed(of: str, key: str, old: str | None, new: str | None) -> str:
     before, after = _shown(key, old), _shown(key, new)
-    return f"    {key}: {before} -> {after}" + (" (another value)" if before == after else "")
+    return f"    {of}{key}: {before} -> {after}" + (" (another value)" if before == after else "")
+
+
+def served_models(env: dict[str, str]) -> dict[str, dict[str, str]]:
+    """Each model of an agent pod by its id, first to last, with the settings the pod names. A pod
+    of a release without a models file has one, under the id ""."""
+    others = json.loads(env.get("LLM_MODELS") or '{"models": []}')["models"]
+    first = {key: value for key, value in env.items() if key in operator_keys.model_keys()}
+    return {env.get("LLM_MODEL_ID", ""): first, **{item["id"]: item["settings"] for item in others}}
 
 
 def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str]:
-    keys = operator_keys.model_keys()
     source = json.loads(os.environ["AIRGAP_MODELS"])
-    [model] = source["models"]
-    lines = [f"From {source['file']} (sha256 {source['digest']}); a model setting not listed keeps its default",
-             f"Model {model['id']}: {model['label']}"]
-    lines += [f"    {key} = {_shown(key, new[key])}" for key in keys if key in new]
+    labels = {model["id"]: model["label"] for model in source["models"]}
+    keys = operator_keys.model_keys()
+    models = served_models(new)
+    lines = [f"From {source['file']} (sha256 {source['digest']}); a model setting not listed keeps its default"]
+    for place, (name, own) in enumerate(models.items()):
+        lines.append(f"Model {name}: {labels[name]}" + (" (the default)" if len(models) > 1 and place == 0 else ""))
+        lines += [f"    {key} = {_shown(key, own[key])}" for key in keys if key in own]
     if live is None:
         return [*lines, "    Against the running release: none is running, or it was not read (dry run)"]
-    changed = [_changed(key, live.get(key), new.get(key))
-               for key in ("LLM_MODEL_ID", *keys) if live.get(key) != new.get(key)]
+    before = served_models(live)
+    changed: list[str] = []
+    first, was_first = next(iter(models)), next(iter(before))
+    if first != was_first:
+        changed.append(f"    LLM_MODEL_ID: {was_first or UNSET} -> {first}")
+    for name, own in models.items():
+        # The first model is compared with the model it takes the place of, when it is a new one.
+        old = before.get(name, before[was_first] if name == first else None)
+        of = "" if name == first else f"{name}: "
+        if old is None:
+            changed.append(f"    {of}a new model")
+            continue
+        changed += [_changed(of, key, old.get(key), own.get(key))
+                    for key in keys if _own(key, old) != _own(key, own)]
+    changed += [f"    {name}: no longer served; a chat that used it is told to choose another model"
+                for name in before if name and name not in models and (name != was_first or first in before)]
     return [*lines, "    Against the running release:" + ("" if changed else " no model setting changes"), *changed]
 
 
-def window_line(line: str, window: str) -> tuple[int, str]:
+def asked_models() -> list[tuple[str, str, str]]:
+    """Each model's id, gateway name and window."""
+    return [(model["id"], model["settings"]["LLM_MODEL_REASONING"], model["settings"]["LLM_MAX_MODEL_LEN"])
+            for model in json.loads(os.environ["AIRGAP_MODELS"])["models"]]
+
+
+def window_line(line: str, window: str, of: str = "") -> tuple[int, str]:
     parts = _LINE.fullmatch(line.strip())
     if parts and parts[1] == "smaller":
-        return 3, (f"LLM_MAX_MODEL_LEN is {window}, above the {parts[2]} tokens the endpoint serves for this model: "
-                   "the longest prompts would be refused. Lower it in the models file")
+        return 3, (f"{f'models.{of}: ' if of else ''}LLM_MAX_MODEL_LEN is {window}, above the {parts[2]} tokens the "
+                   "endpoint serves for this model: the longest prompts would be refused. Lower it in the models file")
+    head = f"Served window{f' of {of}' if of else ''}: "
     if parts and parts[1] == "verified":
-        return 0, f"Served window: verified, {parts[2]} tokens (configured {window})"
+        return 0, f"{head}verified, {parts[2]} tokens (configured {window})"
     word = (parts[3] or "") if parts else ""
     if parts and word == "input-limit" and int(parts[4] or 0) < int(window):
         word = "low-input-limit"
     reason = REASON_TEXT.get(word, "")
     reason = (reason or "the check could not run in the agent pod").format(n=parts[4] if parts else "")
-    return 0, f"Served window: NOT verified, {reason} (configured {window})"
+    return 0, f"{head}NOT verified, {reason} (configured {window})"
+
+
+def window_lines(answer: str) -> tuple[int, list[str]]:
+    asked = asked_models()
+    lines = answer.splitlines()
+    if len(lines) != len(asked):  # no answer, or one line for all of them
+        lines = [answer.strip()] * len(asked)
+    found = [window_line(line, window, name if len(asked) > 1 else "")
+             for line, (name, _, window) in zip(lines, asked)]  # noqa: B905  (Python 3.9 hosts)
+    refused = [text for code, text in found if code]
+    return (3, refused) if refused else (0, [text for _, text in found])
 
 
 def main(argv: list[str]) -> int:
     try:
+        if argv[0] == "asked":
+            print(shlex.join(word for _, model, window in asked_models() for word in (model, window)))
+            return 0
         if argv[0] == "window":
-            code, text = window_line(argv[1], argv[2])
-            print(text)
+            code, texts = window_lines(argv[1])
+            print("\n    ".join(texts))
             return code
         new = rendered_env(argv[1])
         raw = sys.stdin.read()

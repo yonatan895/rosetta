@@ -119,6 +119,17 @@
      ],
      "title": "Product"
     },
+    "model_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Model Id"
+    },
     "reasoning_depth": {
      "anyOf": [
       {

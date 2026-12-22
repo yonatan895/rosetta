@@ -2120,6 +2120,27 @@ def validate_model_config(values: Mapping[str, str]) -> None:
                 raise ValueError(f"{name} is required when CONTEXTUAL_EMBED_ENABLED is set")
 
 
+def other_model_values(values: Mapping[str, str]) -> list[tuple[str, dict[str, str]]]:
+    """Each served model after the first (common.sh resolved the models file), with the operator's
+    keys as they stand for it: the site's, and of the model keys only the ones this model sets."""
+    document = json.loads(values.get(tunables.MODELS_ENV) or '{"keys": [], "models": []}')
+    shared = {key: value for key, value in values.items() if key not in document["keys"]}
+    return [(model["id"], {**shared, **model["settings"]}) for model in document["models"][1:]]
+
+
+def require_every_model_starts(values: Mapping[str, str]) -> None:
+    """The rules between keys, for every served model after the first: the first one's are the
+    ordinary checks. The agent would refuse to start on any of them."""
+    for name, own in other_model_values(values):
+        try:
+            tunables.overrides(own)
+            validate_model_config(own)
+            require_research_mode_starts(own)
+            require_plan_effort_sent(own)
+        except ValueError as exc:
+            raise ValueError(f"models.{name}: {exc}") from None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     try:
@@ -2151,6 +2172,7 @@ def main(argv: list[str] | None = None) -> int:
         # After the owners of the keys it reads, so each keeps its own refusal.
         require_research_mode_starts(os.environ)
         require_plan_effort_sent(os.environ)
+        require_every_model_starts(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)
         agent_resources(os.environ)

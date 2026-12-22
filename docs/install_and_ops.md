@@ -918,8 +918,9 @@ upload it.
 The configuration is whatever `airgap.env` held at the deploy, the same for every user. With
 the feedback service on, each answer's record names the configuration that produced it.
 
-Two models are two configurations: keep one [models file](deploy.md#models-file) for each and
-point `LLM_MODELS_FILE` at the other in step 3. The report then also lists `model_id`.
+Two models are two configurations, each with its own digest. Put both in one
+[models file](deploy.md#models-file) and users choose between them; the report then also lists
+`model_id`, and no second deployment is needed.
 
 1. Deploy configuration A. Read its digest and the keys it stands for from the start-up line,
    and note them beside a copy of that `airgap.env` (a text key is named without its value; once

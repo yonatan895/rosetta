@@ -10,7 +10,7 @@
   "models": {
    "type": "object",
    "minProperties": 1,
-   "maxProperties": 1,
+   "maxProperties": 5,
    "propertyNames": {
     "pattern": "^[a-z0-9][a-z0-9-]{0,31}$"
    },
@@ -278,10 +278,31 @@
        }
       }
      },
+     "max_concurrent": {
+      "x-key": "LLM_MAX_CONCURRENT",
+      "description": "Requests one agent replica answers with this model at a time, inside REQUEST_MAX_CONCURRENT; the model's further requests wait as REQUEST_QUEUE_MAX and REQUEST_QUEUE_WAIT_S say, without a place in the total.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+     },
      "planning": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+       "research_excerpts": {
+        "x-key": "RESEARCH_PLAN_MAX_EXCERPTS",
+        "description": "Excerpts shown to research mode's planning call.",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 64
+       },
+       "research_excerpt_chars": {
+        "x-key": "RESEARCH_PLAN_EXCERPT_CHARS",
+        "description": "Characters of each excerpt shown to research mode's planning call.",
+        "type": "integer",
+        "minimum": 100,
+        "maximum": 4000
+       },
        "research_tokens": {
         "x-key": "RESEARCH_PLAN_MAX_TOKENS",
         "description": "Output tokens of research mode's planning call.",

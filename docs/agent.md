@@ -555,6 +555,7 @@ request and of a chat stream refused before its response starts.
 | `sources_timeout` / `the sources listing timed out` | 504 | Listing exceeded `EVIDENCE_TIMEOUT_S` |
 | `upstream_error` / `sources listing failed` | 502 | Storage fault during a listing (type logged only); `authentication_required` / `access_unavailable` apply to listings as to reads |
 | `invalid_request` / `request exceeds the <N>-character limit` | 422 | Request-size guard, the only length refusal on `/v1/answer` and `/v1/chat*`: the query or chat messages plus `splunk_context` (on `/v1/answer` at most `splunk_context_max_chars` of it), `product` and `version` exceed `chat_max_body_chars`. `<N>` is the configured limit; the message never carries input text. Refused before retrieval or any model call |
+| `model_not_served` / `the model is not served by this deployment` | 422 | `model_id` is not in the operator's [list of models](#served-models) (pre-retrieval) |
 | `invalid_request` / `request body failed validation` | 422 | Pydantic failure, the shared query guard (a `/v1/search` query over `query_max_chars`; on every path a query that is empty after `str.strip()` or contains NUL/C0 controls other than `\t\n\r`; or, when `embed_max_input_chars` is set, a query whose dense text — prefix plus query — exceeds it: refused before any model call, never truncated; an effective query that only grows past the bound after expansion/condensation is refused by the embedder with the same envelope), and a chat active `user` turn that is missing, blank or control-character; `product`/`version` longer than `query_max_chars`, any text field holding an unpaired surrogate (refused at the request model, before retrieval or any model call), and any body Starlette cannot parse, e.g. invalid UTF-8 (never the framework `detail` shape) |
 | `overloaded` / `the service is at capacity; retry later` | 503 + `Retry-After: 1` | Request admission refused: all `request_max_concurrent` slots busy and the bounded wait queue full or its wait expired; only when a limit is selected. Also the request-body budget refused: `request_body_budget_bytes` held by other bodies for the whole `request_queue_wait_s`, before any body byte is read. Raised before the serving gate and any retrieval/model work; on `/v1/chat*` before the body is read or validated, on other routes after framework validation |
 | `invalid_request` / `request body exceeds the <REQUEST_MAX_BODY_BYTES>-byte limit` | 413 | Request body over `request_max_body_bytes`: by `Content-Length` before anything reads it, or by the streaming count once a chunked or understated body passes it. Every route with a body. The connection stays open: the server discards the rest of the body without buffering it, so a client still uploading receives the envelope (a close would reset the socket and lose it) |
@@ -1625,6 +1626,41 @@ included PDF through the whole ingest process tree (peak RSS, IPC bytes) to
 choose `ingest_max_*` and `embed_max_input_chars` (the embedding model's own
 window owns the latter); (4) set the chosen values through the operator keys above (the handoff exists; the values do not).
 
+<a id="served-models"></a>
+## 6b. Several reasoning models
+
+One agent process serves every model of the operator's [models file](deploy.md#models-file)
+([ADR-0025](adr/0025-several-reasoning-models.md), proposed). Owner: `agent/served_models.py`. With
+no file or one model nothing here applies.
+
+- **Which model answers.** `/v1/answer` and `/v1/chat*` take an optional `model_id`, the model's id
+  in the file. Without it the first model answers. Any other id is `422 model_not_served` before any
+  work, never another model's answer; a gateway name or an address is no id.
+- **Own settings.** `LLM_MODELS` (chart, from the file) carries the models after the first. Each gets
+  a complete `Settings`: the process's own, with every model key replaced by the model's value or, for
+  a key it leaves out, the default. Each has its own HTTP client, token counter and
+  [settings digest](#settings-digest). A list the chart did not render stops the start.
+- **Limits.** `REQUEST_MAX_CONCURRENT` stays the total of a replica. `max_concurrent` limits one model
+  inside it. Limits that add up to less than the total leave the rest of it unused; when they add up
+  to more, the total decides. A request that waits for a full model gives its place in the total back,
+  so a full model does not hold up another. Both waits use `REQUEST_QUEUE_MAX` and
+  `REQUEST_QUEUE_WAIT_S`. A request holds its places until its response ends. The z/OS, Splunk and
+  GitLab limits are held once, for all models together.
+- **What the endpoint lists.** With more than one model, each replica asks `GET /v1/models` once a
+  minute, beside the requests, and `/healthz` shows `models`: `available`, `not_listed`,
+  `smaller_window` (the server's own `max_model_len` is below the configured window) or `unknown`. It
+  is a report: it neither refuses a request nor makes the agent unready, because a gateway may leave
+  out a model that answers.
+- **The key.** A model must be in the file and allowed by the key of the call. The credential is an
+  argument of each model call and prompt count (`ports.ModelCredential`), decided in one place,
+  `model_credential` in `agent/app.py`; today it is the agent's own key.
+- **Which settings plain search uses.** `/v1/search` calls no model and uses the first model's
+  `evidence.per_manual`.
+- **What grows with the number of models.** In each replica one HTTP client with its connections and one
+  token counter for each. Searches, embedding, rerank and feedback records grow with the questions
+  asked, not with the models, and the total above bounds the questions answered at a time: lower
+  `REQUEST_MAX_CONCURRENT`, or `max_concurrent` of one model.
+
 ## 7. Settings catalog
 
 Every timeout, retry, batch size, and limit comes from `Settings` with
@@ -1893,7 +1929,7 @@ Setting is classed there by name, so a new one fails `tests/test_config.py` unti
 Defaults are hashed too, so a release that changes a default or adds a counted Setting gives a
 new digest. Two digests can therefore show one `digest_settings` list: a text Setting is named
 without its value, and a release can move a default. Settings are fixed at start, so one pod has
-one digest for its life; there is no per-user or per-request configuration.
+one digest for each [served model](#served-models) for its life; a request can choose only the model.
 
 Every `answer` and `chat` line of a finalized answer, zero-evidence declines included, and its
 [feedback record](#answer-feedback) carry `settings_digest` and `corpus_build`, the build id of

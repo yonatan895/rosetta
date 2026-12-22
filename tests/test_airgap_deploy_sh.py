@@ -368,12 +368,14 @@ def _models_endpoint(card):
         server.server_close()
 
 
-def _models_run(tree, card, *extra, running=True):
+MODEL_B = ("models: {b: {label: Small, model: model-b, window: 262144, evidence: {hits: 12},"
+           " request: {extra_body: {top_k: 20, user: free-text}}}}\n")
+
+
+def _models_run(tree, card, *extra, running=True, models=MODEL_B, live_models=()):
     """A live deploy of a models file with model b (window 262144) over a running release of model a."""
     root, _ = tree
-    (root / "models.yaml").write_text(
-        "models: {b: {label: Small, model: model-b, window: 262144, evidence: {hits: 12},"
-        " request: {extra_body: {top_k: 20, user: free-text}}}}\n")
+    (root / "models.yaml").write_text(models)
     live = root / "live-agent.json"
     live.write_text(json.dumps({"spec": {"template": {"spec": {"containers": [{"name": "agent", "env": [
         {"name": "LLM_API_KEY", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}},
@@ -381,7 +383,9 @@ def _models_run(tree, card, *extra, running=True):
         *({"name": name, "value": value} for name, value in {
             "LLM_MODEL_ID": "a", "LLM_MODEL_REASONING": "model-a", "LLM_MAX_MODEL_LEN": "1048576",
             "LLM_REASONING_EFFORT_SIMPLE": "medium", "LLM_REASONING_EFFORT_COMPLEX": "medium",
-            "LLM_ANSWER_OUTPUT_CEILING": "65536"}.items())]}]}}}}))
+            "LLM_ANSWER_OUTPUT_CEILING": "65536",
+            **({"LLM_MODELS": json.dumps({"keys": [], "models": live_models})} if live_models else {}),
+        }.items())]}]}}}}))
     with _models_endpoint(card) as (url, seen):
         done = _run(tree, ("LLM_MODELS_FILE", "models.yaml"), ("LLM_BASE_URL", url), ("POD_LLM_BASE_URL", url),
                     *([("LIVE_AGENT_FILE", str(live))] if running else []), *extra)
@@ -416,6 +420,30 @@ def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_for
     pod = rendered_env((tree[0] / "dist/agent-rendered.yaml").read_text(), "agent")
     assert (pod["LLM_MODEL_ID"], pod["LLM_MODEL_REASONING"]) == ("b", "model-b")
     assert "LLM_ANSWER_OUTPUT_CEILING" not in pod
+
+
+def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_window(tree):
+    """Of the running a (default), b and c, the file makes b the default, keeps a, drops c and adds d."""
+    done, seen = _models_run(
+        tree, {"max_model_len": 262144},
+        models="models:\n  b: {model: model-b, window: 262144}\n  a: {model: model-a, window: 1024}\n"
+               "  d: {model: model-d, window: 4096}\n",
+        live_models=[{"id": "b", "label": "B", "settings": {"LLM_MODEL_REASONING": "model-b", "LLM_MAX_MODEL_LEN": "8192"}},
+                     {"id": "c", "label": "C", "settings": {"LLM_MODEL_REASONING": "model-c", "LLM_MAX_MODEL_LEN": "8192"}}])
+    shown = done.stdout[done.stdout.index("==> Model settings of this release\n"):].splitlines()
+    assert [line for line in shown if line.startswith("Model ")] == ["Model b: b (the default)", "Model a: a", "Model d: d"]
+    assert shown[shown.index("    Against the running release:") + 1:][:6] == [
+        "    LLM_MODEL_ID: a -> b",
+        "    LLM_MAX_MODEL_LEN: 8192 -> 262144",
+        "    a: LLM_MAX_MODEL_LEN: 1048576 -> 1024",
+        "    a: LLM_ANSWER_OUTPUT_CEILING: 65536 -> (default)",
+        "    d: a new model",
+        "    c: no longer served; a chat that used it is told to choose another model",
+    ]
+    # One list for all three; the one too large window is refused by its model's name.
+    assert done.returncode == 1 and "models.a: LLM_MAX_MODEL_LEN is 1024, above the 512 tokens" in done.stderr
+    assert "models.b" not in done.stderr and "models.d" not in done.stderr
+    assert len(seen) == 1 and _mutations_before_refusal(tree) == []
 
 
 @pytest.mark.parametrize(("card", "says"), [

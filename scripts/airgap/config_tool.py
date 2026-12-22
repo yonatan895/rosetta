@@ -479,6 +479,7 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
 
     try:
         model_config.require_plan_effort_sent(effective)
+        model_config.require_every_model_starts(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
 

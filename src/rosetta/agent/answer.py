@@ -63,6 +63,7 @@ from rosetta.model_args import DEFAULT_MODEL_REQUEST_ARGS, ModelRequestArgs, cha
 from rosetta.ports import (
     ChatMessage,
     ChatResult,
+    ModelCredential,
     Tokenizer,
     TokenUsage,
 )
@@ -2526,6 +2527,8 @@ class HttpxLLMClient:
 
     # ModelAdapter forwards max_tokens only to clients declaring this (duck-typed seam).
     supports_max_tokens = True
+    # The same for the credential of one call.
+    supports_credential = True
 
     def __init__(
         self,
@@ -2538,6 +2541,11 @@ class HttpxLLMClient:
         self._client = client
         self._cached_sync_client: httpx2.Client | None = None
         self._cached_async_client: httpx2.AsyncClient | None = None
+
+    def _auth(self, credential: ModelCredential | None) -> dict[str, str]:
+        """This call's own credential; without one (tools that call the client directly) the
+        configured key."""
+        return bearer_auth_headers(self._settings.llm_api_key if credential is None else credential.key)
 
     def _pool_limits(self) -> httpx2.Limits:
         # On the transport: a client's own limits= is ignored once a transport is given. A call
@@ -2602,16 +2610,17 @@ class HttpxLLMClient:
         reasoning_effort: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        credential: ModelCredential | None = None,
     ) -> ChatResult | Awaitable[ChatResult]:
         if isinstance(self._client, httpx2.AsyncClient):
-            return self.achat(messages, reasoning_effort=reasoning_effort, temperature=temperature, max_tokens=max_tokens)
+            return self.achat(messages, reasoning_effort, temperature, max_tokens, credential)
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             loop = None
         if loop is not None and loop.is_running():
-            return self.achat(messages, reasoning_effort=reasoning_effort, temperature=temperature, max_tokens=max_tokens)
-        return self._chat_sync(messages, reasoning_effort=reasoning_effort, temperature=temperature, max_tokens=max_tokens)
+            return self.achat(messages, reasoning_effort, temperature, max_tokens, credential)
+        return self._chat_sync(messages, reasoning_effort, temperature, max_tokens, credential)
 
     async def _achat_buffered_over_stream(
         self,
@@ -2658,9 +2667,10 @@ class HttpxLLMClient:
         reasoning_effort: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        credential: ModelCredential | None = None,
     ) -> ChatResult:
         base_url, model = assert_reasoning_model(self._settings)
-        headers = bearer_auth_headers(self._settings.llm_api_key)
+        headers = self._auth(credential)
         serialized = wire_messages(messages)
         body = _chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=False)
         if not getattr(self._settings, "llm_stream", False):
@@ -2718,9 +2728,10 @@ class HttpxLLMClient:
         reasoning_effort: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        credential: ModelCredential | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         base_url, model = assert_reasoning_model(self._settings)
-        headers = bearer_auth_headers(self._settings.llm_api_key)
+        headers = self._auth(credential)
         serialized = wire_messages(messages)
         body = _chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=True)
 
@@ -2806,9 +2817,10 @@ class HttpxLLMClient:
         reasoning_effort: str | None = None,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        credential: ModelCredential | None = None,
     ) -> ChatResult:
         base_url, model = assert_reasoning_model(self._settings)
-        headers = bearer_auth_headers(self._settings.llm_api_key)
+        headers = self._auth(credential)
         serialized = wire_messages(messages)
         body = _chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=False)
         if not getattr(self._settings, "llm_stream", False) and hasattr(self._sync_http(), "stream"):

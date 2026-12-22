@@ -100,7 +100,8 @@ MAXIMAL_INPUT = {
     "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "TEAM_MODEL_EGRESS_PORT": "443",
     "TEAM_TOOLS_GROUP_ID": "00000000-0000-4000-8000-000000000000",
     "LLM_BASE_URL": "http://llm.example.invalid/v1", "LLM_MODEL_REASONING": "reasoner",
-    "AIRGAP_MODELS": '{"models": [{"id": "reasoner"}]}',
+    "AIRGAP_MODELS": ('{"keys": ["LLM_MODEL_REASONING"], "models": [{"id": "reasoner", "label": "Reasoner", "settings": {}}, '
+                      '{"id": "second", "label": "Second", "settings": {"LLM_MODEL_REASONING": "second"}}]}'),
     "CHAT_MAX_TURNS": "10", "CHAT_MAX_PRIOR_TURN_CHARS": "1000",
     "CHAT_FOLLOWUP_ANCHOR_ENABLED": "false", "ANSWER_HIT_LIMIT": "8", "RETRIEVE_MAX_CHUNKS_PER_DOC": "3",
     "ANSWER_CODING_MODE_ENABLED": "true", "ANSWER_SPL_MODE_ENABLED": "true", "CHAT_IMAGES_ENABLED": "true", "RESEARCH_MODE_ENABLED": "true", "LLM_IMAGE_TOKEN_RESERVE": "6144",

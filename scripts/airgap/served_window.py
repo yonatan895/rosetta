@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""The context window the reasoning endpoint reports for one model, against the configured one.
+"""The context window the reasoning endpoint reports for each model, against the configured one.
 
 Streamed on stdin into the running agent pod (preflight.sh), because the gateway is reachable
-from there and the key lives there: python3 -I - BASE_URL_SHA256 MODEL WINDOW. Standard library
-only; the pod's own LLM_BASE_URL and LLM_API_KEY, one bounded GET /models, no redirect followed.
+from there and the key lives there: python3 -I - BASE_URL_SHA256 MODEL WINDOW [MODEL WINDOW]...
+Standard library only; the pod's own LLM_BASE_URL and LLM_API_KEY, one bounded GET /models, no redirect followed.
 
-Prints one line of a closed vocabulary, never endpoint text:
+Prints one line of a closed vocabulary for each model, never endpoint text; one line stands for
+all of them when the list itself could not be used:
   verified N           the endpoint reports a window N, not below the configured one
   smaller N            the endpoint reports a window N below the configured one
   unknown REASON [N]   nothing that settles it: other-endpoint, no-answer, not-listed,
@@ -63,7 +64,7 @@ def _too_long(_signal: int, _frame: object) -> None:
 
 
 def main(argv: list[str]) -> int:
-    base, model, window = argv[0], argv[1], int(argv[2])
+    base, asked = argv[0], list(zip(argv[1::2], argv[2::2], strict=False))
     url = os.environ.get("LLM_BASE_URL", "")
     if hashlib.sha256(url.encode()).hexdigest() != base:
         print("unknown other-endpoint")
@@ -84,7 +85,8 @@ def main(argv: list[str]) -> int:
         return 0
     finally:
         signal.alarm(0)
-    print(judge(document, model, window))
+    for model, window in asked:
+        print(judge(document, model, int(window)))
     return 0
 
 

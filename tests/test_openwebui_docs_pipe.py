@@ -1285,7 +1285,7 @@ def test_open_webui_pin_and_install_header():
     assert imports <= {"__future__", "collections", "hashlib", "hmac", "json", "os", "re",
                        "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
-        "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
+        "MODELS_ENV", "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
         "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
@@ -1712,6 +1712,36 @@ def test_the_switch_never_changes_another_entrys_request(monkeypatch, model):
         sent.append(request.content)
         assert "research_mode" not in fake.bodies()[0]
     assert sent[0] == sent[1]
+
+
+def test_a_further_models_entry_sends_its_id_and_every_other_entry_sends_what_it_did(monkeypatch, chat_request):
+    """The agent decides what is served: a removed model's id reaches it and gets the fixed text,
+    never another model's answer. Images follow the entry's own model."""
+    monkeypatch.setenv("RAG_MODELS", json.dumps([
+        {"id": "small", "name": "Small", "images": True}, {"id": "plain", "name": "Plain", "images": False}]))
+    fake = FakeAgent()
+    run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.model-small"})
+    (body,) = fake.bodies()
+    assert (body["model_id"], body["reasoning_depth"]) == ("small", "standard")
+    assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
+    image = [_image_turn(_image(PNG_URL))]
+    fake = FakeAgent()
+    run_pipe(fake, messages=image, body_extra={"model": f"{FUNCTION_ID}.model-small"})
+    assert "image_url" in json.dumps(fake.bodies())
+    for model in (f"{FUNCTION_ID}.model-plain", f"{FUNCTION_ID}.standard"):
+        assert run_pipe(None, messages=image, body_extra={"model": model})[0] == IMAGES_OFF_TEXT
+    sent = []
+    for listed in ("[]", "not json", json.dumps([{"id": "small", "name": "Small"}])):
+        monkeypatch.setenv("RAG_MODELS", listed)
+        for model in (f"{FUNCTION_ID}.standard", f"{FUNCTION_ID}.quick", FUNCTION_ID, f"other.{FUNCTION_ID}.model-small"):
+            fake = FakeAgent()
+            run_pipe(fake, body_extra={"model": model})
+            sent.append((model, fake.requests[0].content))
+    assert len(set(sent)) == 4 and not any(b"model_id" in content for _, content in sent)
+    gone = FakeAgent(status=422, body=json.dumps({"code": "model_not_served", "message": UPSTREAM_TEXT}).encode())
+    content, _ = run_pipe(gone, body_extra={"model": f"{FUNCTION_ID}.model-retired"})
+    assert content == "This model is not offered any more. Choose another Rosetta model to go on with this chat."
+    assert gone.bodies()[0]["model_id"] == "retired" and len(gone.requests) == 1
 
 
 def test_switch_off_a_research_id_sends_what_an_unknown_entry_sends(monkeypatch):

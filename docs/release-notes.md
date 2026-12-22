@@ -2372,10 +2372,12 @@ know either key: take both out before going back.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-22 The model's settings in one file, models.yaml, by key
+## 2026-12-22 Several reasoning models, each with its settings in one file, models.yaml, by key
 
-With `LLM_MODELS_FILE` unset this entry changes one thing: a `models.yaml` that lies beside the
-operator file is refused, because it would not count. The rendered manifests, requests and prompts are the same.
+With `LLM_MODELS_FILE` unset this entry changes two things: a `models.yaml` that lies beside the
+operator file is refused, because it would not count, and an API request that carries the new field
+`model_id` is refused, because no model has an id. The rendered manifests are the same but for the
+source of the Open WebUI Pipe and its digest; the requests to the model and the prompts are the same.
 
 - `LLM_MODELS_FILE` (default unset): the name of a `models*.yaml` file beside `airgap.env` that holds the
   reasoning model's id, readable name, served name, window, reserves, efforts, request form, image
@@ -2388,8 +2390,19 @@ operator file is refused, because it would not count. The rendered manifests, re
   as large as the configured one. A larger configured window stops the deploy; without that report, a
   gateway's own token limits included, the window is shown as not verified.
 - With the key set, answer logs, feedback records and the feedback report carry `model_id`.
+- The file may hold up to five models, and one agent serves them all
+  ([agent](agent.md#served-models), ADR-0025, proposed). The first is the default and keeps the Open WebUI entries of
+  today; each further one adds one entry, "Rosetta – <label>", which an admin must grant to the docs
+  group once. A model must be in the file and allowed by the gateway key.
+- `max_concurrent` of a model limits how many requests a replica answers with it at a time, inside
+  `REQUEST_MAX_CONCURRENT`. The limits towards z/OS, Splunk and GitLab are shared by all models.
+- With more than one model the agent asks the endpoint's model list once a minute, and `/healthz` and
+  the smoke test show what it says of each. The gateway probe asks every model;
+  `probe_gateway.py --model-id` asks one.
+- `/v1/answer` and `/v1/chat*` take `model_id`, a model's id in the file; another id is refused with
+  `model_not_served`.
 
-To try it, copy the example, move the model settings into it, set the key and run
+To try it, copy the example, keep the models you serve, move the model settings into it, set the key and run
 `airgap:validate`. To back it out, move the settings back into `airgap.env`, remove the key and the
 file, and deploy again. A release before this one does not know the key.
 

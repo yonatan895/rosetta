@@ -268,6 +268,9 @@ class Settings(BaseSettings):
     llm_model_reasoning: str | None = None
     # The model's id in the operator's models file: a label in logs and records.
     llm_model_id: str = Field(default="", pattern=r"^(?:[a-z0-9][a-z0-9-]{0,31})?$")
+    # The served models after the first, as the deployment renders them from that file
+    # (agent/served_models.py reads it); empty: the settings above are the only model's.
+    llm_models: str = ""
     # Reasoning gateway key; unset keeps the keyless shape. Never logged.
     llm_api_key: str | None = None
     # Long because /v1/answer never retries.
@@ -623,6 +626,8 @@ class Settings(BaseSettings):
     # Admission and total deadline (docs/agent.md section 6a); 0 = unlimited until site
     # measurements. Overflow is 503 overloaded, expiry 504 deadline_exceeded; probes exempt.
     request_max_concurrent: int = Field(default=0, ge=0, le=1000)
+    # One model's share of those slots (models file); 0 = only the total counts.
+    llm_max_concurrent: int = Field(default=0, ge=0, le=1000)
     request_queue_max: int = Field(default=0, ge=0, le=1000)
     request_queue_wait_s: float = Field(default=5.0, ge=0.0, le=300.0)
     request_deadline_s: float = Field(default=0.0, ge=0.0, le=3600.0)

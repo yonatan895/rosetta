@@ -189,7 +189,13 @@ byte-identical to their blocks in files/openwebui/proxy.nginx.conf (tests pin it
 
 {{/* The one owner of the Open WebUI chat-images switch: the Open WebUI env and the proxy body cap read it. */}}
 {{- define "rosetta.chatImages" -}}
-{{- if and .Values.openwebui.enabled (eq (toString ((.Values.models).reasoning).chatImagesEnabled) "true") -}}
+{{- $reasoning := (.Values.models).reasoning | default dict -}}
+{{- $on := eq (toString $reasoning.chatImagesEnabled) "true" -}}
+{{- /* Several models: on when any reads images; the docs Pipe refuses them for the others. */ -}}
+{{- range (($reasoning.otherModels | default dict).models | default list) -}}
+{{- if eq (toString .settings.CHAT_IMAGES_ENABLED) "true" -}}{{- $on = true -}}{{- end -}}
+{{- end -}}
+{{- if and .Values.openwebui.enabled $on -}}
 true
 {{- end -}}
 {{- end -}}

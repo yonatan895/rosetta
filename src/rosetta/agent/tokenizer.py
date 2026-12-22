@@ -8,19 +8,21 @@ Contract: docs/agent.md#token-count-sources.
 from __future__ import annotations
 
 import contextlib
+import copy
 import logging
 import re
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Self
 
 import httpx2
 
 from rosetta.agent import turn_record
 from rosetta.config import bearer_auth_headers
 from rosetta.model_args import DEFAULT_MODEL_REQUEST_ARGS, ModelRequestArgs, chat_request_body
-from rosetta.ports import ChatMessage
+from rosetta.ports import ChatMessage, ModelCredential
 
 if TYPE_CHECKING:
     from rosetta.config import Settings
@@ -186,12 +188,21 @@ class FallbackTokenizer:
         return sum(estimate_tokens(f"{m.role}\n{m.content}") for m in messages)
 
 
+@dataclass
+class _SourceState:
+    """Whether one count source may be asked, shared by every caller of it."""
+
+    pinned: bool = False
+    retry_at: float | None = None
+
+
 class _RemoteCount:
     """Pin and retry state for one remote count source.
 
     Not served (404/405/501, or 200 without a count) pins the estimator for the
     instance; transient failures wait ``retry_after_s``, other refusals
-    ``refused_retry_after_s``, then one call probes. ``remote_confirmed`` is per thread.
+    ``refused_retry_after_s``, then one call probes. A refusal of one caller's own key
+    (``ModelCredential.callers``) changes none of it. ``remote_confirmed`` is per thread.
     """
 
     _label = "remote token count"
@@ -210,16 +221,37 @@ class _RemoteCount:
     ) -> None:
         self._timeout_s = timeout_s
         self._client = client
-        self._api_key = api_key
+        self._credential = ModelCredential(api_key)
         self._fallback = FallbackTokenizer()
         self._retry_after_s = retry_after_s
         self._refused_retry_after_s = refused_retry_after_s
         self._clock = clock
         # Shared by concurrent turns: the lock guards downgrade state; the flag is per thread.
         self._lock = threading.Lock()
-        self._pinned = False
-        self._retry_at: float | None = None
+        self._state = _SourceState()
         self._local = threading.local()
+
+    @property
+    def _pinned(self) -> bool:
+        return self._state.pinned
+
+    @_pinned.setter
+    def _pinned(self, value: bool) -> None:
+        self._state.pinned = value
+
+    @property
+    def _retry_at(self) -> float | None:
+        return self._state.retry_at
+
+    @_retry_at.setter
+    def _retry_at(self, value: float | None) -> None:
+        self._state.retry_at = value
+
+    def with_credential(self, credential: ModelCredential) -> Self:
+        """This source asked with `credential`: a view that shares the state."""
+        view = copy.copy(self)
+        view._credential = credential
+        return view
 
     @property
     def remote_confirmed(self) -> bool:
@@ -249,7 +281,7 @@ class _RemoteCount:
                     return None
                 # Claim the probe so concurrent counts don't each pay the timeout.
                 self._retry_at = now + self._retry_after_s
-        headers = bearer_auth_headers(self._api_key)
+        headers = bearer_auth_headers(self._credential.key)
         # One prompt count in the turn record (agent/turn_record.py): seconds and outcome only.
         with turn_record.prompt_count(cap=self._count_cap) as call:
             return self._remote_call(url, payload, parse, headers, probing, over_window_check, call)
@@ -292,6 +324,14 @@ class _RemoteCount:
                     raise over_window
             if status in _ABSENT_STATUSES:
                 self._downgrade(url, f"status {status}", mode="absent")
+            elif self._credential.callers and status < 500 and status != 408:
+                # This caller's key was refused (or is over its own limit), not the source: the
+                # others keep counting, and a claimed probe is due again for the next of them.
+                if probing:
+                    with self._lock:
+                        self._retry_at = self._clock()
+                log.warning("%s refused one caller's key (status %s); this prompt is estimated",
+                            self._label, status)
             elif status in (408, 429) or status >= 500:
                 self._downgrade(url, f"status {status}", mode="transient")
             else:
@@ -586,6 +626,9 @@ class AutoTokenizer:
             return "tokenize"
         return "estimate" if self._usage._pinned else "completion_usage"
 
+    def with_credential(self, credential: ModelCredential) -> AutoTokenizer:
+        return AutoTokenizer(self._tokenize.with_credential(credential), self._usage.with_credential(credential))
+
     def count_tokens(self, text: str) -> int:
         count = self._tokenize.count_tokens(text) if not self._tokenize._pinned else estimate_tokens(text)
         self._local.remote = not self._tokenize._pinned and self._tokenize.remote_confirmed
@@ -609,6 +652,12 @@ class AutoTokenizer:
         )
         self._local.remote = self._usage.remote_confirmed
         return count
+
+
+def with_credential(tokenizer: Tokenizer, credential: ModelCredential) -> Tokenizer:
+    """`tokenizer` asking its endpoint with `credential`; one that asks nothing, as it is."""
+    bind = getattr(tokenizer, "with_credential", None)
+    return bind(credential) if callable(bind) else tokenizer
 
 
 def _select_auto(
