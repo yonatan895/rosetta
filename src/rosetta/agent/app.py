@@ -1528,9 +1528,13 @@ async def _stop_task(task: asyncio.Task) -> None:
 
 async def _check_count_sources(models: Sequence[ServedModel]) -> None:
     """The start-up count check of each model after the first, beside the requests: one at a time,
-    so that a silent endpoint holds one worker thread and never the start of the process."""
+    so that a silent endpoint holds one worker thread and never the start of the process. A check
+    that fails is logged and keeps no later model waiting."""
     for model in models:
-        await asyncio.to_thread(check_count_source, model.tokenizer, model.settings)
+        try:
+            await asyncio.to_thread(check_count_source, model.tokenizer, model.settings)
+        except Exception as exc:  # noqa: BLE001 — a warn-only check; the model counts per request
+            log.warning(json_log("lifespan", "token_count_check", model_id=model.id, error=error_type(exc)))
 
 
 @asynccontextmanager

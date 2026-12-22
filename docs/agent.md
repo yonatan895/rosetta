@@ -3178,7 +3178,8 @@ count comes from (`tokenizer.build_tokenizer`):
   synthetic message, warn-only, never a refusal to start) front-loads that
   discovery and logs the source the next count will ask. The first model's check
   runs before the agent listens; those of the [further models](#served-models) run
-  after it, one at a time, and until a model's check has ended its counts are estimates. A `/tokenize` that
+  after it, one at a time, and until a model's check has ended its counts are estimates: a prompt they
+  put too low is then refused by the server (`upstream_error`), as with `estimate`. A `/tokenize` that
   keeps refusing (401/403) is not "not served" and never moves on.
 - **`estimate`:** never asks the server; every count is estimated and never
   verified.

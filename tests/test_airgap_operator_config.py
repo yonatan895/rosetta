@@ -1402,6 +1402,18 @@ def test_a_models_file_counts_only_by_its_key_and_only_beside_the_operator_file(
             }.get(case, "models.yaml is not a readable regular file beside the operator file") in done.stderr
 
 
+def test_config_check_names_what_the_site_does_not_allow_the_first_model(tmp_path):
+    make_bin_tree(tmp_path, ["common.sh", "config.sh"])
+    (tmp_path / "airgap.env").write_text("LLM_MODELS_FILE=models.yaml\n", encoding="utf-8")
+    (tmp_path / "models.yaml").write_text(MODEL_A + "    tools: [manuals_search]\n    modes: [research]\n", encoding="utf-8")
+    done = _run_config_sh(tmp_path, {"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(tmp_path / "airgap.env")},
+                          "check")
+    shown = done.stdout + done.stderr
+    assert done.returncode != 0
+    assert "tools (LLM_TOOLS) names manuals_search, which this site does not allow" in shown
+    assert "modes (LLM_MODES) names research, which this site has off (RESEARCH_MODE_ENABLED)" in shown
+
+
 def test_a_host_without_pyyaml_is_told_so(tmp_path):
     real = shutil.which("python3", path=system_path())
     front = tmp_path / "front"

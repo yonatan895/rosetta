@@ -775,24 +775,31 @@ def test_each_model_of_the_models_file_is_deployed_as_when_it_is_the_only_one(tm
             f"m{index}": bool(index % 2) for index in served[1:]}
 
 
-@pytest.mark.parametrize("own, says", [
-    ("reasoning: {efforts: [low, medium]}, planning: {tool_effort: high}", "TOOL_RESEARCH_PLAN_EFFORT"),
-    ("reasoning: {efforts: [low, medium], thorough: high}",
+@pytest.mark.parametrize("model, own, says", [
+    ("b", "reasoning: {efforts: [low, medium]}, planning: {tool_effort: high}", "TOOL_RESEARCH_PLAN_EFFORT"),
+    ("b", "reasoning: {efforts: [low, medium], thorough: high}",
      "LLM_REASONING_EFFORT_THOROUGH must be one of LLM_REASONING_EFFORTS"),
     # The site allows dataset_read (z/OS reads are on) and lists no tool for tool research.
-    ("modes: [coding, research]", "modes (LLM_MODES) names research, which this site has off (RESEARCH_MODE_ENABLED)"),
+    ("b", "modes: [coding, research]", "modes (LLM_MODES) names research, which this site has off (RESEARCH_MODE_ENABLED)"),
     # A model that is not served is held to the same rules.
-    ("enabled: false, reasoning: {thorough: high}", "LLM_REASONING_EFFORT_THOROUGH must be one of LLM_REASONING_EFFORTS"),
-    ("tools: [dataset_read, splunk_search]", "tools (LLM_TOOLS) names splunk_search, which this site does not allow"),
+    ("b", "enabled: false, reasoning: {thorough: high}",
+     "LLM_REASONING_EFFORT_THOROUGH must be one of LLM_REASONING_EFFORTS"),
+    ("b", "tools: [dataset_read, splunk_search]",
+     "tools (LLM_TOOLS) names splunk_search, which this site does not allow"),
+    # The first model's settings are the ordinary keys, and a deploy may run without validate.
+    ("a", "reasoning: {quick: high}", "LLM_REASONING_EFFORT_QUICK must be one of LLM_REASONING_EFFORTS"),
+    ("a", "modes: [research]", "modes (LLM_MODES) names research, which this site has off (RESEARCH_MODE_ENABLED)"),
+    ("a", "tools: [splunk_search]", "tools (LLM_TOOLS) names splunk_search, which this site does not allow"),
 ])
-def test_a_rule_between_keys_holds_for_every_model_and_names_the_one_that_breaks_it(tmp_path, own, says) -> None:
-    (tmp_path / "models.yaml").write_text(
-        "models:\n  a: {model: x, window: 1048576}\n  b: {model: y, window: 1048576, " + own + "}\n", encoding="utf-8")
+def test_a_rule_between_keys_holds_for_every_model_and_names_the_one_that_breaks_it(tmp_path, model, own, says) -> None:
+    (tmp_path / "models.yaml").write_text("models:\n" + "".join(
+        f"  {name}: {{model: x, window: 1048576{', ' + own if name == model else ''}}}\n" for name in "ab"),
+        encoding="utf-8")
     env = _resolved_models(tmp_path)
     out = tmp_path / "values.yaml"
     done = _run_mapper({**_base_zos_env(tmp_path), "LLM_BASE_URL": "http://gateway:4000/v1", **env}, out,
                        "--without-ingest-job")
-    assert done.returncode == 1 and done.stderr.startswith(f"FAIL: models.b: {says}")
+    assert done.returncode == 1 and done.stderr.startswith("FAIL: " + ("models.b: " if model == "b" else "") + says)
     assert not out.exists()
 
 

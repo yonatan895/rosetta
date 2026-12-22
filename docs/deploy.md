@@ -5792,7 +5792,7 @@ neither. A further model that names `research` has one more entry, "Rosetta – 
 tools are not a mode of this list: `tools: []` is the one way to take them away.
 
 **Tools of a model.** `tools` only narrows what `airgap.env` allows: `TOOL_RESEARCH_TOOLS` with
-`TOOL_RESEARCH_ENABLED=true`, and `dataset_read` with `ZOS_READ_ENABLED=true`. Validate and the deploy refuse a tool that
+`TOOL_RESEARCH_ENABLED=true`, and `dataset_read` with `ZOS_READ_ENABLED=true`. Validate, `airgap:config check` and the deploy refuse a tool that
 is not allowed there; so switching tool research or z/OS reads off also needs the tool taken out of each
 model's list. Ingest and the generations commands do not check it. A further model that names a listed tool has one more entry in Open WebUI,
 "Rosetta – <label> – tool research"; without the field it has the site's tools through the API and

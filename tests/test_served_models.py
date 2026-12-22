@@ -338,6 +338,26 @@ def test_five_waiting_count_checks_hold_up_the_start_as_one_does(
             gate.set()
 
 
+def test_a_count_check_that_raises_is_logged_and_the_later_models_are_checked(monkeypatch):
+    from types import SimpleNamespace
+
+    checked, logged = [], []
+
+    def check(_tokenizer, model_settings):
+        checked.append(model_settings)
+        if model_settings == "one":
+            raise RuntimeError("upstream-text-never-logged")
+
+    monkeypatch.setattr(app_mod, "check_count_source", check)
+    monkeypatch.setattr(app_mod.log, "warning", logged.append)
+    asyncio.run(app_mod._check_count_sources(
+        [SimpleNamespace(id=f"m{n}", tokenizer=None, settings=name) for n, name in ((1, "one"), (2, "two"))]))
+    assert checked == ["one", "two"]
+    lines = [json.loads(line) for line in logged]
+    assert [(line["action"], line["model_id"], line["error"]) for line in lines] == [
+        ("token_count_check", "m1", "RuntimeError")]
+
+
 def test_the_shutdown_leaves_a_task_that_does_not_stop():
     async def scenario() -> None:
         ended = asyncio.Event()

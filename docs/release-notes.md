@@ -2407,7 +2407,7 @@ source of the Open WebUI Pipe and its digest; the requests to the model and the 
   keep the lowest effort the model lists.
 - `tools` of a model limits the live tools it may use, among those the site allows; an empty list gives
   it none. A further model that names a listed tool adds a tool-research entry. A tool the site does not allow is
-  refused by validate and the deploy, not by ingest or the generations commands. The deploy prints for each
+  refused by validate, `airgap:config check` and the deploy, not by ingest or the generations commands. The deploy prints for each
   model how to qualify its tools, and nothing stops a model that has not passed; `qualify_tools.sh` takes `--model-id`, and its receipt names the model.
 - `modes` of a model limits research and coding mode in the same way, `temperature` sets its answer
   temperature, and `enabled: false` keeps its settings in the file without serving it. `description` is a
