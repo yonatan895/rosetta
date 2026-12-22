@@ -240,8 +240,8 @@ def judge(
     failures: list[str] = []
     warns: list[str] = []
     body = answer.strip()
-    abstained = is_abstention(body, supplied=supplied, doc_ids=doc_ids, script_present=bool(script))
-    refuses = abstained or is_refusal(body)
+    refuses = is_refusal(body)
+    abstained = is_abstention(body, supplied=supplied, doc_ids=doc_ids)
     grounded = bool(citations)
 
     if entry["expected_behavior"] == "answer":
@@ -838,8 +838,7 @@ def judge_restate(row: dict[str, Any], entry: dict[str, Any], supplied_evidence:
     gold_n = len(entry.get("gold_must_contain") or [])
     supplied, doc_ids = supplied_sets(supplied_evidence)
     declined = row.get("path") == "zero_hits" or is_abstention(
-        answer, row.get("citations") or [], supplied=supplied, doc_ids=doc_ids,
-        script_present=bool(row.get("script")))
+        answer, row.get("citations") or [], supplied=supplied, doc_ids=doc_ids)
     row.update(
         verdict="fail" if missing or declined else "pass",
         failures=[*missing, *([RESTATE_DECLINED] if declined else [])],
@@ -1382,8 +1381,7 @@ def _judge_response(
         ),
         # Recomputed with the server's is_abstention: cited-then-zeroed differs from never-cited.
         abstention_zeroed=bool(
-            is_abstention(answer, supplied=supplied_cites, doc_ids=supplied_ids,
-                          script_present=bool(data.get("script"))) and not citations),
+            is_abstention(answer, supplied=supplied_cites, doc_ids=supplied_ids) and not citations),
         # Parse-time citation attempt counters (answer log); None without the capture handler.
         inline_bracket_present=signals.get("inline_bracket_present"),
         cites_rejected_shape_bad=signals.get("cites_rejected_shape_bad"),

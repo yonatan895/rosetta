@@ -2093,7 +2093,7 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         "select_timeouts": None if not isinstance(final, dict) else int(final.get("select_fallback") == "timeout"),
         "verdict": row.get("verdict"), "gold_packed": packed, "gold_cited": cited,
         "refused": bool(isinstance(answer, str) and is_abstention(
-            answer, supplied=supplied, doc_ids=doc_ids, script_present=bool(row.get("script")))),
+            answer, supplied=supplied, doc_ids=doc_ids)),
         "finish": row.get("finish_reason"), "state": row.get("verification_state"),
         "prompt_tokens": row.get("prompt_tokens"),
         "completion_tokens": row.get("completion_tokens"),
