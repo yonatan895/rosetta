@@ -2768,3 +2768,43 @@ Nothing is removed from the extension surface.
   stay in Open WebUI's database, encrypted; revoke them in LiteLLM.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 The parts of a message or code entry that say what to do are found by its identifier
+
+This release changes the extraction rules, so the index is built once more. There is no key for
+the corrections; what changes in answers after the rebuild:
+
+- **Continued entries.** A manual prints a message id or completion code once, at the start of its entry.
+  The later parts of a long entry (system action, operator and programmer response, reason codes) now
+  carry the id too. A question that names `ABC123I` or `S0C4` used to leave them out; now it
+  reaches them. Where a passage may belong to another entry it carries no id, as before
+  ([ingest](ingest.md#4-chunking-chunkpy)).
+- **JES3, JES2 and XL C/C++ messages.** `IAT6140`, `$HASP395` (also written `HASP395`) and `CCN3012` are
+  read as message ids, in the manuals and in questions, with or without a severity letter
+  ([patterns](retrieval.md#appendix-a--identifier-patterns)). A question that names one is now answered from
+  the passages that carry it. Give the id as the manual prints it: a severity letter that the manual does not
+  print makes another id.
+- **Page numbers.** Only the page's own number is removed. The numbers of a table at the foot of a page, such
+  as return codes, stay in the text.
+- **Headings.** A topic whose title ends in "index" or "notice", and a topic whose long title wraps on a page
+  shared with others, is stored and cited under its own title, no longer under the one before.
+- **Page breaks inside a line.** The words on both sides of a form feed no longer run together.
+
+What to do: one rebuild with `INGEST_REINGEST=true`
+([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)).
+
+1. To keep most of the embedding work, set `INGEST_DENSE_REUSE=reuse` for this build. Only passages
+   whose text or heading changed are embedded again; the `action: dense_reuse_done` line gives the counts.
+   It needs a serving index that stores the dense-input digest; from an older one the run embeds everything
+   and its first `action: dense_reuse` line says why.
+2. To see the share first, run the rebuild in a test namespace with `INGEST_DENSE_REUSE=report`. It
+   embeds everything, as without the key, and logs what `reuse` would have saved
+   ([dense reuse](deploy.md#dense-reuse)).
+3. Take `INGEST_REINGEST` out again after the switch.
+
+Until the switch the running release answers from its own index as before. An agent never answers from an
+index built by other rules: it does not start on it, or answers with the fixed 503
+`representation_unavailable`. So the new identifiers never filter an old index, and going back means the
+alias first and then the earlier release, as the upgrade guide says.
+
+Nothing is removed from the extension surface.
