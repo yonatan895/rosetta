@@ -2827,3 +2827,21 @@ index built by other rules: it does not start on it, or answers with the fixed 5
 alias first and then the earlier release, as the upgrade guide says.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Every document stores an access label, which protects nothing yet
+
+- Every stored chunk has `access_label`. It is `everyone` unless `access-labels.conf` in the corpus root
+  gives the document's folder another label ([ingest](ingest.md#access-labels),
+  [operator steps](install_and_ops.md#adding-documents)).
+- **No search, answer, page read or listing looks at the label.** Every user still reads every document in
+  the index. Restricted documents stay out of the corpus until a later release limits them.
+- The field changes the extraction rules, so the first ingest of this release is a `--reingest`
+  (`INGEST_REINGEST=true`). With `INGEST_DENSE_REUSE=reuse` the label itself causes no new embedding.
+- Later, a changed label needs an ordinary ingest: a copy of the serving generation, no embedding.
+- A listed folder that is missing or holds no document any more stops the ingest before any write: correct
+  the file when you move documents.
+- There is no operator key. Without the file ingest is as before but for the default label.
+- Going back to the release before: its agent refuses a generation of these rules, so put its own
+  generation back first, as after any rules change.
+
+Nothing is removed from the extension surface.

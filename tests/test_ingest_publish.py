@@ -4389,6 +4389,7 @@ def _publication_typecheck(request, tmp_path_factory):
 import qdrant_client
 
 from rosetta.config import Settings
+from rosetta.ingest.access_labels import AccessLabels
 from rosetta.ingest.publish import (
     audit_unmarked_residue,
     ensure_staging,
@@ -4417,7 +4418,7 @@ def checks(r: QdrantReader, real: qdrant_client.QdrantClient, s: Settings) -> No
                             force_reingest=False, state=None)
     res = _resolve_publication(r, Path("src"), Path("progress"), s, vendor=None, product=None,
                                version=None, force_reingest=False, prewalked=[],
-                               retire_docs=None, rules_v="rules")
+                               retire_docs=None, rules_v="rules", access=AccessLabels())
     _certify_live(res, r, Path("progress"), s, s, prewalked=[], rules_v="rules")
 """)
 
@@ -4430,7 +4431,7 @@ def writes(r: QdrantReader, s: Settings) -> None:
     swap_alias_to(r, s, "staging", None)
     res = _resolve_publication(r, Path("src"), Path("progress"), s, vendor=None, product=None,
                                version=None, force_reingest=False, prewalked=[],
-                               retire_docs=None, rules_v="rules")
+                               retire_docs=None, rules_v="rules", access=AccessLabels())
     _recertify_live(res, r, Path("progress"), s, prewalked=[], rules_v="rules")
     with _placement_clients(s, r) as placement:
         if placement is not None:
@@ -5187,7 +5188,10 @@ def test_build_and_cut_over_single_seal_and_bounded_verification_scans(tmp_path,
 
     # Bounded scroll counts across commit + verify_all_complete + build_source_catalog + seal:
     # No N+1 per-document scrolls.
-    data_scrolls = [c for c in fake.scroll_calls if c[0] == published]
+    # Beside the page scans, the access label step asks one question of one point per label.
+    label_question = [c for c in fake.scroll_calls if c[0] == published and c[2] == 1]
+    assert len(label_question) == 1, label_question
+    data_scrolls = [c for c in fake.scroll_calls if c[0] == published and c[2] != 1]
     assert len(data_scrolls) <= 2, f"expected <=2 data scrolls, got {len(data_scrolls)}: {data_scrolls}"
     assert all(c[2] == 500 for c in data_scrolls), f"expected page_size=500, got {[c[2] for c in data_scrolls]}"
 
@@ -5202,7 +5206,7 @@ def test_build_and_cut_over_single_seal_and_bounded_verification_scans(tmp_path,
     assert fake.aliases[ALIAS] == published
     assert fake.upsert_waits == [], "steady-state rerun must be zero-write"
     assert seal_calls == 1, "steady-state rerun must still independently verify the content seal"
-    steady_data_scrolls = [c for c in fake.scroll_calls if c[0] == published]
+    steady_data_scrolls = [c for c in fake.scroll_calls if c[0] == published and c[2] != 1]
     assert len(steady_data_scrolls) <= 2, f"expected <=2 steady data scrolls, got {len(steady_data_scrolls)}"
     steady_control_scrolls = [c for c in fake.scroll_calls if c[0] == controls]
     assert len(steady_control_scrolls) <= 3, f"expected <=3 steady control scrolls, got {len(steady_control_scrolls)}"
@@ -8833,6 +8837,167 @@ def test_an_unreadable_index_schema_never_starts_a_build(tmp_path, monkeypatch):
     assert fake.aliases[ALIAS] == gen1 and parsed == [] and _gen_collections(fake) == [gen1]
 
 
+# ---------------------------------------------------------------- access label per document
+def _labelled_corpus(tmp_path, monkeypatch, text: str):
+    """doc_a in `first`, doc_b in `first/inner`, doc_c beside them, and the labels file."""
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    (corpus / "first" / "inner").mkdir(parents=True)
+    _build_doc_with_id(corpus / "first", "doc_a", DOC_A)
+    _build_doc_with_id(corpus / "first" / "inner", "doc_b", DOC_B)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    (corpus / "access-labels.conf").write_text(text)
+    return fake, corpus, progress
+
+
+def _labels(fake: PublishFake, physical: str) -> dict[str, str]:
+    """The one label of each document; every chunk must have it."""
+    found: dict[str, set] = {}
+    for p in fake.collections[physical]:
+        found.setdefault(p.payload["doc_id"], set()).add(p.payload["access_label"])
+    assert all(len(labels) == 1 for labels in found.values()), found
+    return {doc: labels.pop() for doc, labels in found.items()}
+
+
+def test_a_changed_access_label_builds_a_carried_generation_that_differs_in_the_label_only(tmp_path, monkeypatch):
+    """The deepest listed folder decides and the rest is `everyone`. A label changed in the file
+    alone publishes a generation with the same ids, vectors and other fields, nothing parsed and
+    live untouched; the next run is steady."""
+    fake, corpus, progress = _labelled_corpus(
+        tmp_path, monkeypatch, "[team-a]\nfirst\n\n# open again\n[everyone]\nfirst/inner/\n")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1 = fake.aliases[ALIAS]
+    assert _labels(fake, gen1) == {DOC_A: "team-a", DOC_B: "everyone", DOC_C: "everyone"}
+
+    def content(physical, *, label=True):
+        rows = [p.model_dump() for p in sorted(fake.collections[physical], key=lambda p: str(p.id))]
+        return rows if label else [
+            {**r, "payload": {k: v for k, v in r["payload"].items() if k != "access_label"}} for r in rows]
+
+    before = content(gen1)
+    parsed = _capture_parses(monkeypatch)
+    (corpus / "access-labels.conf").write_text("[team-b]\nfirst\n")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen2 = fake.aliases[ALIAS]
+    assert gen2 != gen1 and parsed == []
+    assert _labels(fake, gen2) == {DOC_A: "team-b", DOC_B: "team-b", DOC_C: "everyone"}
+    assert content(gen1) == before and content(gen2, label=False) == content(gen1, label=False)
+    for doc in (DOC_A, DOC_B, DOC_C):
+        _assert_carried(fake, gen2, doc, gen1)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == gen2
+
+
+def test_a_lost_labels_file_refuses_and_an_empty_one_opens_every_document(tmp_path, monkeypatch):
+    """A corpus without the file never turns labelled documents into `everyone` in silence."""
+    fake, corpus, progress = _labelled_corpus(tmp_path, monkeypatch, "[team-a]\nfirst\n")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    gen1, names = fake.aliases[ALIAS], sorted(fake.collections)
+    (corpus / "access-labels.conf").unlink()
+    writes = _counting_writes(monkeypatch, fake)
+    for extra in ((), ("--reingest",)):
+        with pytest.raises(RuntimeError, match="is missing from the corpus root"):
+            _run_main(monkeypatch, corpus, progress, *extra)
+    assert writes == [] and fake.aliases[ALIAS] == gen1 and sorted(fake.collections) == names
+
+    (corpus / "access-labels.conf").write_text("")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert set(_labels(fake, fake.aliases[ALIAS]).values()) == {"everyone"}
+
+
+def test_a_build_stopped_while_labelling_publishes_on_the_rerun_with_nothing_parsed(tmp_path, monkeypatch):
+    fake, corpus, progress = _labelled_corpus(
+        tmp_path, monkeypatch, "[team-a]\nfirst\n[team-b]\nfirst/inner\n")
+    real, calls = fake.set_payload, []
+
+    def stops_at_the_second(*args, **kwargs):
+        calls.append(kwargs["payload"])
+        if len(calls) == 2:
+            raise RuntimeError("injected stop")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fake, "set_payload", stops_at_the_second)
+    with pytest.raises(RuntimeError, match="injected stop"):
+        _run_main(monkeypatch, corpus, progress)
+    assert ALIAS not in fake.aliases
+    parsed = _capture_parses(monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert parsed == [] and len(calls) == 3
+    assert _labels(fake, fake.aliases[ALIAS]) == {DOC_A: "team-a", DOC_B: "team-b", DOC_C: "everyone"}
+
+
+def _label_lines(capsys) -> list[dict]:
+    return [row for row in (json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{"))
+            if row.get("action") == "access_labels"]
+
+
+def test_a_listed_folder_whose_documents_moved_away_refuses_before_any_write(tmp_path, monkeypatch, capsys):
+    """Its documents would become `everyone` in silence. An outer folder is not empty while a
+    document lies below it, whoever's line takes it; a dry run of a prefix cannot tell; and the
+    count line names every label of the file."""
+    fake, corpus, progress = _labelled_corpus(
+        tmp_path, monkeypatch, "[team-a]\nfirst\n[team-b]\nfirst/inner\n[team-c]\n")
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--dry-run", "--limit", "1") == 0
+    assert [row["documents"] for row in _label_lines(capsys)] == [
+        {"everyone": 1, "team-a": 0, "team-b": 0, "team-c": 0}]
+    (corpus / "first" / "doc_a.pdf").rename(corpus / "doc_a.pdf")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert [row["documents"] for row in _label_lines(capsys)] == [
+        {"everyone": 2, "team-a": 0, "team-b": 1, "team-c": 0}]
+    live = fake.aliases[ALIAS]
+
+    (corpus / "first" / "inner" / "doc_b.pdf").rename(corpus / "doc_b.pdf")
+    writes = _counting_writes(monkeypatch, fake)
+    for extra in ((), ("--reingest",), ("--dry-run",)):
+        with pytest.raises(RuntimeError, match="line 2: folder first holds no document"):
+            _run_main(monkeypatch, corpus, progress, *extra)
+    assert writes == [] and fake.aliases[ALIAS] == live
+
+
+def test_a_rerun_that_only_finishes_a_switch_says_its_labels_are_outdated(tmp_path, monkeypatch, capsys):
+    """Stopped after the switch, the file edited, run again: that run changes no label, so it
+    says so, and the next one builds the file's labels by carry."""
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _labelled_corpus(tmp_path, monkeypatch, "[team-a]\nfirst\n")
+
+    def stop(*args, **kwargs):
+        raise RuntimeError("injected stop")
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(run_ingest, "clear_publish_state", stop)
+        with pytest.raises(RuntimeError, match="injected stop"):
+            _run_main(stopped, corpus, progress)
+    live = fake.aliases[ALIAS]
+    (corpus / "access-labels.conf").write_text("[team-b]\nfirst\n")
+    parsed = _capture_parses(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    [_, said] = _label_lines(capsys)
+    assert (said["live"], said["result"], said["level"]) == (live, "outdated", "WARNING")
+    assert "next ordinary run" in said["note"]
+    assert fake.aliases[ALIAS] == live and _labels(fake, live)[DOC_A] == "team-a"
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _labels(fake, fake.aliases[ALIAS])[DOC_A] == "team-b" and parsed == []
+
+
+def test_a_held_candidate_switches_with_the_labels_it_was_sealed_with_and_says_so(tmp_path, monkeypatch, capsys):
+    """Nothing rewrites a sealed candidate; the next run builds the file's labels by carry."""
+    fake, corpus, progress = _labelled_corpus(tmp_path, monkeypatch, "[team-a]\nfirst\n")
+    monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert ALIAS not in fake.aliases
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    (corpus / "access-labels.conf").write_text("[team-b]\nfirst\n")
+    parsed = _capture_parses(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert '"result":"outdated"' in capsys.readouterr().err.replace(" ", "")
+    assert _labels(fake, fake.aliases[ALIAS])[DOC_A] == "team-a"
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _labels(fake, fake.aliases[ALIAS])[DOC_A] == "team-b" and parsed == []
+
+
 # ---------------------------------------------------------------- dense reuse, report mode
 def _dense_reuse_lines(capsys) -> list[dict]:
     """The run's dense reuse log lines since the last read, without the stamp fields."""
@@ -9077,7 +9242,7 @@ def test_every_publish_logs_each_stage_and_a_summary_that_adds_up(tmp_path, monk
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _two_doc_corpus(corpus)
     build = ["scan", "identity", "resolve", "copy", "carry_seal", "preflight", "plan"]
-    publish = ["index_build", "gates", "verify", "catalog", "seal"]
+    publish = ["access_labels", "index_build", "gates", "verify", "catalog", "seal"]
     expected = {
         "full_ingest": [*build, "documents", "migration", *publish, "swap"],
         "publish_add_one": [*build, "carry_markers", "documents", *publish, "snapshot", "swap"],

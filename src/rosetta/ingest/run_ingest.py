@@ -44,7 +44,8 @@ from qdrant_client import models
 from qdrant_client.http.exceptions import UnexpectedResponse
 
 from rosetta.config import Settings, load_settings, qdrant_ingest_headers, qdrant_pool_limits
-from rosetta.ingest import dense_reuse, server_copy, stage_timing
+from rosetta.ingest import access_labels, dense_reuse, server_copy, stage_timing
+from rosetta.ingest.access_labels import AccessLabels
 from rosetta.ingest.bounds import require_document_within, require_embed_inputs_within
 from rosetta.ingest.build import (
     BuildBinding,
@@ -1496,6 +1497,8 @@ def _plan(
     if prewalked is None:
         scanned = scan_corpus(src, limit=limit, text=_walked_text(settings))
         walk_entries, unreadable = scanned.entries, scanned.unreadable
+        # A dry run checks the file and logs the counts; the prefix --limit walks proves no folder empty.
+        access_labels.read(src, walk_entries, unread=unreadable, partial=bool(limit))
     else:
         if limit is not None:
             raise RuntimeError("pre-hashed walk and --limit are mutually exclusive.")
@@ -2778,6 +2781,8 @@ def _run_publish(
             "would leave the alias serving an empty generation."
         )
     prewalked = scanned.entries
+    # Before the copies collapse: identical files under two labels refuse.
+    labels = access_labels.read(src, prewalked)
     # Identity gate (issue #361) before the corpus fingerprint and staging:
     # publication certifies the gated corpus — a colliding or duplicated
     # walk must fail here, never after a staging generation was cloned.
@@ -2803,6 +2808,7 @@ def _run_publish(
             prewalked=prewalked,
             retire_docs=retire_docs,
             rules_v=rules_v,
+            access=labels,
             authorize_from_catalog=authorize_from_catalog,
         )
     finally:
@@ -2823,6 +2829,7 @@ def _run_publish_locked(
     prewalked: list[tuple[str, str]],
     retire_docs: tuple[str, ...] | None,
     rules_v: str,
+    access: AccessLabels,
     authorize_from_catalog: bool = False,
 ) -> int:
     """Publication body under the target lock (see _run_publish), in three
@@ -2844,6 +2851,7 @@ def _run_publish_locked(
             prewalked=prewalked,
             retire_docs=retire_docs,
             rules_v=rules_v,
+            access=access,
             authorize_from_catalog=authorize_from_catalog,
         )
     if res.live == res.staging:
@@ -2853,7 +2861,7 @@ def _run_publish_locked(
         )
     if res.forced_published:
         # The re-embed --reingest asked for already serves; the only build left to start here
-        # is the dense quantization key's, which is unforced: clone and carry, nothing embedded.
+        # is an unforced one (dense quantization, phrase index, access labels): clone and carry.
         log.info(json.dumps({"action": "reingest_spent", "alias": settings.qdrant_collection,
                              "live": res.live, "build": res.staging}))
         force_reingest = False
@@ -2896,8 +2904,9 @@ class _Resolution:
     retire_plan: dict[str, dict[str, set[str] | bool]]
     staging: str
     resumed: bool
+    access: AccessLabels
     # --reingest whose forced build of these inputs already serves: spent, so a build this
-    # run starts (only the dense quantization key can) is unforced: clone and carry.
+    # run starts (dense quantization, phrase index, access labels) is unforced: clone and carry.
     forced_published: bool = False
 
 
@@ -2924,6 +2933,7 @@ def _resolve_publication(
     prewalked: list[tuple[str, str]],
     retire_docs: tuple[str, ...] | None,
     rules_v: str,
+    access: AccessLabels,
     authorize_from_catalog: bool = False,
 ) -> _Resolution:
     """Read-only resolution: publish-state format and predecessor binding,
@@ -2990,6 +3000,7 @@ def _resolve_publication(
             live_v = stored_rules_version(client, settings.model_copy(update={"qdrant_collection": live}))
             if live_v and live_v != rules_v:
                 raise RuntimeError(_rules_mismatch(alias, live_v, rules_v))
+        access_labels.require_file(client, live, access)
 
     prior_inventory = load_inventory(progress)
     # Check whether an in-flight publish state binds the authorized removal plan (S424-F2):
@@ -3089,6 +3100,11 @@ def _resolve_publication(
         log.info(json.dumps({
             "action": "text_phrase_index", "alias": alias, "live": live, "index": index_state,
         }))
+    # A label changed in the file without a changed document (docs/ingest.md#access-labels). Live
+    # of other inputs is built anew anyway, so it is not asked.
+    labels_differ = (live is not None and live_binding is not None
+                     and (live_binding.gen_fp, live_binding.corpus_fp) == (gen_fp, corp_fp)
+                     and access_labels.differ(client, live, access))
     forced_record = read_forced_record(progress, alias)
     staging, resumed = resolve_publish_staging(
         client,
@@ -3100,6 +3116,7 @@ def _resolve_publication(
         has_retirements=bool(retire_docs),
         quantization_differs=live_form is not None and live_form != settings.dense_quantization,
         text_index_missing=text_index_missing,
+        labels_differ=labels_differ,
         state=state,
         forced_record=forced_record,
     )
@@ -3118,6 +3135,7 @@ def _resolve_publication(
             forced_record, live=live, gen_fp=gen_fp, corpus_fp=corp_fp, force_reingest=force_reingest,
             has_retirements=bool(retire_docs),
         ),
+        access=access,
     )
 
 
@@ -3271,6 +3289,10 @@ def _recertify_live(
         assert live is not None
         returned = _say_returned(client, settings, progress, prewalked, published=live,
                                  previous=state.get("previous"))
+        if access_labels.differ(client, live, res.access):
+            # The file changed after that build was sealed. This run only finishes the switch.
+            log.warning(json.dumps({"action": "access_labels", "live": live, "result": "outdated",
+                                    "note": "the next ordinary run builds the labels of the file"}))
     if state and state.get("retire_plan"):
         commit_retired_inventory(progress, load_inventory(progress), state["retire_plan"])
     if not force_reingest:
@@ -3573,6 +3595,10 @@ def _build_and_cut_over(
                     }
                 )
             )
+        # Fresh, carried and resumed documents alike, after the last document write and before
+        # the seal: the one place a label other than the default is written.
+        with stage_timing.stage("access_labels", collection=staging) as label_stage:
+            label_stage.count(relabelled=access_labels.apply(client, staging, res.access))
         if deferred_mark is not None:
             # The build's writes are over. Whatever the key says now, a staging a run ever
             # turned off is restored and fully built on every peer before anything certifies it.
@@ -3723,6 +3749,10 @@ def _build_and_cut_over(
         # restores before its gates); one found so is restored and built before it is held
         # or switched to, never refused and never served as it is.
         build_indexes()
+    if sealed and access_labels.differ(client, staging, res.access):
+        # Sealed before the labels file changed: it keeps its labels, and the next run builds the
+        # new ones by clone and carry, as for a changed dense quantization key.
+        log.warning(json.dumps({"action": "access_labels", "candidate": staging, "result": "outdated"}))
     if settings.ingest_hold_before_switch or (
         candidate_form is not None and candidate_form != settings.dense_quantization
     ):

@@ -178,6 +178,15 @@ class QdrantPoints(QdrantReader, Protocol):
         wait: bool = True,
     ) -> models.UpdateResult: ...
 
+    def set_payload(
+        self,
+        collection_name: str,
+        *,
+        payload: dict[str, Any],
+        points: models.Filter,
+        wait: bool = True,
+    ) -> models.UpdateResult: ...
+
 
 @runtime_checkable
 class QdrantShardRecovery(Protocol):

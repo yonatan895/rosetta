@@ -886,6 +886,7 @@ def resolve_publish_staging(
     has_retirements: bool = False,
     quantization_differs: bool = False,
     text_index_missing: bool = False,
+    labels_differ: bool = False,
     state: dict | None,
     forced_record: dict | None = None,
 ) -> tuple[str, bool]:
@@ -908,7 +909,8 @@ def resolve_publish_staging(
        repair generation (live is never built into); otherwise a known live form that
        differs from the key builds a separate generation by clone and carry (live itself is
        never re-quantized), and so does a live without the full-text phrase index while that
-       key is on (`text_index_missing`; live itself is never indexed in place); otherwise
+       key is on (`text_index_missing`; live itself is never indexed in place), and a live
+       that holds another access label for a walked document (`labels_differ`); otherwise
        live is re-certified read-only."""
     base = staging_name_for(settings.qdrant_collection, gen_fp, corpus_fp)
     matched = (
@@ -970,7 +972,7 @@ def resolve_publish_staging(
         )
         if is_live_steady:
             forced = force_reingest and not published_forced
-            if forced or has_retirements or quantization_differs or text_index_missing:
+            if forced or has_retirements or quantization_differs or text_index_missing or labels_differ:
                 return _fresh_staging_candidate(client, base, live), False
             return live, False
     if client.collection_exists(base) or client.collection_exists(completion_collection_for(base)):
