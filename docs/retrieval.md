@@ -976,8 +976,8 @@ trap:
    search with the key off whose stored identifiers hold at least one exactly as the question
    names it (for a form number, a chunk of that manual), in that search's order. The rule is the
    same when no chunk carries every named identifier and the relaxed filter answered (§2): "What
-   does SC23-1003 say about IEASYS03?" keeps the hits of that manual and the hits that carry the
-   member.
+   does SC23-1003 say about IEASYS03?" keeps, of the hits it has without the key, those of that
+   manual and those that carry the member.
 2. **Then the documented form of a numbered member.** Manuals document `IEASYS00` as `IEASYSxx`.
    When a named member ends in two digits, one more prefetch per leg asks for its `xx` form in
    place of the name (the other identifiers and the scope unchanged, chunks that carry the name
@@ -986,10 +986,9 @@ trap:
    else one more prefetch per leg under that filter (`build_fallback_filter`, §2). A chunk
    annotated only with other message ids or completion codes is never admitted.
 
-Groups 2 and 3 take only places the group before leaves free, with one exception: when group 1
-fills every place, group 2 replaces its last hits, at most a quarter of the hits asked for,
-rounded down (1 of 4, 2 of 8, 4 of 16, none below 4). No other hit of group 1 is left out of the
-search's result. The rule holds for one search: an anchored follow-up interleaves this list with
+Groups 2 and 3 take only the places the group before leaves free, and no hit of group 1 is left
+out of the search's result. When group 1 fills every place, the result is the one without the key
+and no further prefetch runs. The rule holds for one search: an anchored follow-up interleaves this list with
 that of its own words ([agent](agent.md#candidate-selection)), so near the end of the merged list
 a chunk that carries the identifier can still give way.
 
@@ -998,8 +997,7 @@ a chunk that carries the identifier can still give way.
   the hits already placed. The caller's product and version stay exact. The requests also read
   the `members` and `system_codes` payload.
 - **Candidate selection** runs when group 1 left places free and they were filled, with group 1
-  pinned ([agent](agent.md#candidate-selection)); any other list bypasses it as before, the one
-  whose last places the `xx` form took included.
+  pinned ([agent](agent.md#candidate-selection)); any other list bypasses it as before.
 - **Rerank:** §6. **Reported:** `identifier_filled`, the hits placed after group 1, beside the
   search's times and as `rag.identifier_filled` on `retrieve.search`.
 

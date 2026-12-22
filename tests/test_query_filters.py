@@ -1508,13 +1508,10 @@ def test_the_places_an_identifier_leaves_free_are_filled_after_its_own_hits(ques
 @pytest.mark.parametrize(("question", "named", "general", "limit", "kept", "forms"), [
     ("What does P do in IEASYS00?", 3, 1, 8, 3, 1),        # free places: the general form, then the relaxed fill
     ("What does P do in IEASYS00?", 1, 60, 8, 1, 7),       # many general chunks never crowd out the one that carries the name
-    ("What does P do in IEASYS00?", 12, 5, 8, 6, 2),       # no free place: a quarter of them, from the end
-    ("What does P do in IEASYS00?", 12, 1, 8, 7, 1),
-    ("What does P do in IEASYS00?", 5, 5, 3, 3, 0),
+    ("What does P do in IEASYS00?", 12, 5, 8, 8, 0),       # no free place: the result without the key
     # No chunk of the manual carries the name: the relaxed filter answers, and what carries either stays.
-    ("Does SC23-1003 say when IEASYS00 is read at start?", 1, 20, 8, 6, 2),
-], ids=["free places", "one named, many general", "no free place", "one general", "a quarter is none",
-        "a manual without the name"])
+    ("Does SC23-1003 say when IEASYS00 is read at start?", 1, 20, 8, 8, 0),
+], ids=["free places", "one named, many general", "no free place", "a manual without the name"])
 def test_a_numbered_members_documented_form_never_costs_a_chunk_that_carries_the_name(
         question, named, general, limit, kept, forms):
     class PrefersGeneral:

@@ -2235,8 +2235,8 @@ same requests and returns the same hits, except for the two corrections below.
   identifier first keeps, in their order, the hits of the search without the key that carry at
   least one identifier exactly as the question names it. The places they leave free go to the
   documented form of a numbered member (`IEASYSxx` for `IEASYS00`), then to the relaxed filter that
-  already answers an empty exact search. Only when those first hits fill every place does the
-  documented form take some of them: at most a quarter of the hits asked for, from the end. A chunk
+  already answers an empty exact search. When those first hits fill every place, the result is the
+  one without the key. A chunk
   annotated only with other codes is never admitted, and a trap question is never filled. A list
   whose free places were filled goes through candidate selection with those first hits kept, which
   adds one search and one selection call to such a turn

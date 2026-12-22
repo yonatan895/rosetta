@@ -684,33 +684,6 @@ def _phrase_candidates(
     return head + [hit for hit in ordinary if hit.chunk_id not in taken]
 
 
-def _identifier_places(
-    exact: list[SearchHit],
-    forms: list[SearchHit],
-    relaxed: list[SearchHit],
-    limit: int,
-    max_per_page: int,
-    max_per_doc: int,
-) -> list[SearchHit]:
-    """An identifier question's result with RETRIEVE_IDENTIFIER_FILL_ENABLED (docs/retrieval.md
-    section 7e). `exact`, the hits of the result with the key off that carry a named identifier,
-    come first in their own order. The places they leave free go to the `forms` hits (a numbered
-    member's documented form), then to the `relaxed` ones. When they leave none, `forms` hits
-    replace their last ones, a quarter of `limit` at most; those are not marked, so nothing else
-    is offered their places."""
-    free = limit - len(exact)
-    lead = exact if free else exact[: limit - limit // 4]
-    placed = diversify_hits(forms, limit, max_per_page, max_per_doc, kept=lead)[len(lead):]
-    if not free:
-        return exact[: limit - len(placed)] + placed
-    held = {hit.chunk_id for hit in exact + placed}
-    filled = diversify_hits(
-        [hit for hit in relaxed if hit.chunk_id not in held], limit, max_per_page, max_per_doc,
-        kept=exact + placed,
-    )
-    return exact + [hit.as_fill() for hit in filled[len(exact):]]
-
-
 _memoized_reranker: tuple[tuple[object, ...], Reranker | None] | None = None
 
 
@@ -1536,22 +1509,29 @@ async def async_search(
                 return await _ranked([dense for dense, _, _ in pools], [sparse for _, sparse, _ in pools])
 
             # Section 7e. One rule whichever filter answered: the hits so far that carry a named
-            # identifier, then the documented form, then the relaxed filter's (its rest when it answered).
+            # identifier stay, in their order; the documented form, then the relaxed filter's hits
+            # (its rest when it answered), take only the places they leave free.
             pools = [*zip(leg_dense_points, leg_sparse_points, strict=True), *(phrase_prefetched or ())]
             carrying = {
                 str(p.id) for dense, sparse in pools for p in (*dense, *sparse)
                 if carries_identifier(p.payload or {}, identifiers)
             }
             exact = [hit for hit in hits if hit.chunk_id in carrying]
-            exact_ids = {hit.chunk_id for hit in exact}
-            relaxed = fused if filter_fallback else []
+
+            def _after(kept: list[SearchHit], more: list[SearchHit]) -> list[SearchHit]:
+                held = {hit.chunk_id for hit in kept}
+                return diversify_hits(
+                    [hit for hit in more if hit.chunk_id not in held], limit, max_per_page, max_per_doc, kept=kept
+                )
+
+            hits = exact
             form_flt = documented_form_filter(identifiers, product, version)
-            forms = await _further(form_flt) if form_flt is not None else []
-            forms = [hit for hit in forms if hit.chunk_id not in exact_ids]
-            if not filter_fallback and len(exact) + len(forms) < limit:
-                relaxed = await _further(fallback_flt)
-            hits = _identifier_places(exact, forms, relaxed, limit, max_per_page, max_per_doc)
-            if count := sum(hit.chunk_id not in exact_ids for hit in hits):
+            if form_flt is not None and len(hits) < limit:
+                hits = _after(hits, await _further(form_flt))
+            if len(hits) < limit:
+                hits = _after(hits, fused if filter_fallback else await _further(fallback_flt))
+            hits = exact + [hit.as_fill() for hit in hits[len(exact):]]
+            if count := len(hits) - len(exact):
                 timings["identifier_filled"] = count
             span.set_attribute("rag.identifier_filled", count)
         if phrase_flt is not None:
