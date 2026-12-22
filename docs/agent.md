@@ -3887,7 +3887,8 @@ trap queries stay on the manuals path.
   refused one (`logon_failed`): one logon is under way at a time however many calls arrive at once,
   and after a refusal later callers are refused without contacting the server until an operator acts
   ([a new pod or `POST /admin/reset-logon-breaker`](deploy.md#zos-logon-stop)); time never starts them
-  again, and `GET /readyz` answers 503 meanwhile. Only session setup is bounded, reads
+  again, and `GET /readyz` answers 503 meanwhile. Each logon is counted before it is sent and the count cleared by
+  a good one; two in a row without a recorded answer, or a count that cannot be written, stop them too. Only session setup is bounded, reads
   run concurrently. `MCP_FTP_MAX_SESSIONS` (site key `ZOS_FTP_MAX_SESSIONS`;
   unset or 0: no limit and nothing changes) caps the FTP sessions the HTTP
   bridge process has open at once (`bridge.SessionCap`): a call takes a slot

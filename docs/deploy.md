@@ -5226,34 +5226,41 @@ with the permitted set, fix the set or the pin, and only then let logons start a
 **A refused logon stops all logons (D9).** Security products suspend a user after a few refused passwords in a
 row, and everybody reads with this one user. So the bridge sends no logon after a refused one, however long it
 waits, until an operator acts. Every reply to the user name or password other than success counts as a refusal,
-an address that is not permitted included; only `421` (service not available) does not. A password that got no
-reply at all may have been counted, so the second in a row stops the logons too.
+an address that is not permitted included; only `421` (service not available) does not. The security product may
+also have counted a logon whose answer the bridge did not record: the server did not reply, or the container or the site
+probe was stopped during it. So the bridge counts each logon before it sends it, and the second in a row without
+an answer stops the logons too. Only a good logon or an operator clears the count.
 
-*What you see.* The pod `rag-mcp-ftp` is running and not Ready (`0/1`), its log has one line that starts
-`mcp bridge: the z/OS FTP logon was refused`, and `GET /healthz` answers `"logon_breaker_open": true`. Users read
-"the z/OS logon is blocked" and get the documentation answer. `airgap:deploy` reports the bridge as not
-Ready if it did not replace the pod.
+*What you see.* The pod `rag-mcp-ftp` is running and not Ready (`0/1`), and `GET /healthz` answers
+`"logon_breaker_open": true`. Users read "the z/OS logon is blocked" and get the documentation answer.
+`airgap:deploy` reports the bridge as not Ready if it did not replace the pod. At the latest at the next
+read, the pod's log says which of three it is:
+
+| The line starts | Check |
+|---|---|
+| `mcp bridge: the z/OS FTP logon was refused` | The password and the user, as below |
+| `mcp bridge: two z/OS FTP logons in a row ended without a recorded answer` | Why the container restarted (`oc describe pod`), whether a site probe was cut off, whether the FTP server answers; then as below, since either logon may have been refused |
+| `mcp bridge: the count of z/OS FTP logons cannot be read or written` | The pod's `/tmp` volume: full or read-only. Nothing was refused; once it can be written, the next read logs on again |
 
 *What to do.* Do not restart the pod to try again: each new pod sends the password once more. Ask the
-security team why the logon was refused and whether the user is suspended. Then:
+security team whether a logon was refused, why, and whether the user is suspended. Then:
 1. correct the Secret in `ZOS_READ_SECRET` if the password was wrong or had expired;
 2. `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`, which also reads the new Secret;
 3. run the site probe once, at once (step 4 below). Its one logon is the test of the password. The probe and the bridge in
-   that pod keep one count: a refusal stops both.
+   that pod keep one count and log on one at a time: a refusal stops both.
 
 Do the same after every password change, and before you turn `ZOS_READ_DRY_RUN` off for the first time.
 Change the password in the Secret at the same time as on z/OS, and before it expires.
 
 *How many refused passwords there can be.* Ask the security team for the limit of this user and what resets its count.
-What this release sends must stay fewer than that limit:
+What this release sends without a good logon in between must stay fewer than that limit. One pod sends two at most:
 
 | Event | Passwords sent |
 |---|---|
-| Bridge pod with a refused password, whatever users ask and however often the container restarts | 1 |
-| The same after one logon that got no reply | 2 |
-| Each new pod with the same password: a restart, a deploy that changes the pod, a drained node | 1 more, at the first read |
-| `POST /admin/reset-logon-breaker` | 1 more, at the next read |
-| The site probe run in the same moment as a user's first read | 1 more |
+| Bridge pod with a refused password, whatever users ask, however often the container restarts, a site probe in the same moment included | 1 |
+| The same after one logon without a recorded answer: no reply, or the container or the probe was stopped during it | 2 |
+| Each new pod with the same password: a restart, a deploy that changes the pod, a drained node | Starts at zero: 1 more at the first read, 2 at most |
+| `POST /admin/reset-logon-breaker` (503 `not_reset`: a logon is under way or the count cannot be written; nothing changed) | As a new pod |
 | `--probe`, start-up, validate, deploy, the tool qualification, the other name forms of one read | 0 |
 
 A second release that uses the same z/OS user counts for itself. If the pod can move to another node by itself

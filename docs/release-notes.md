@@ -2648,7 +2648,8 @@ you deploy ([who may use a live tool](deploy.md#tool-groups)):
   its meaning. Without a data set list the bridge stops sending new names after repeated refusals.
 - **A refused z/OS logon stops all logons.** The bridge used to try again every 15 minutes, which could
   get the shared user suspended. Now it sends none until an operator corrects the Secret and replaces the pod; the pod
-  shows not Ready meanwhile ([what to do](deploy.md#zos-logon-stop)). `MCP_FTP_LOGON_COOLDOWN_S` is gone; the chart never set it.
+  shows not Ready meanwhile ([what to do](deploy.md#zos-logon-stop)). Each logon is counted before it is sent, so
+  a container stopped during one keeps the count; two such logons in a row also stop, and the log line says which it was. `MCP_FTP_LOGON_COOLDOWN_S` is gone; the chart never set it.
 - **`/v1/answer` no longer reads z/OS.** It has no signed-in user. The chat routes keep the read.
 
 Going back to a release before this one: first take the three `*_TOOL_GROUPS` keys and the word
