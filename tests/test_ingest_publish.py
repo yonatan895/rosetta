@@ -7035,6 +7035,73 @@ def test_a_rebuild_without_a_copy_keeps_each_guard_field_for_its_own_time(tmp_pa
     assert fake.aliases[ALIAS] == gen_a and fields() == (2, None, None)
 
 
+# What a rebuild's record holds beside its fixed fields after each write of it, in order.
+_REBUILD_RECORD: dict[str, dict[str, object]] = {
+    "started": {"version": 2},
+    "copy_skipped": {"version": 3, "uncopied": True},
+    "optimizers_off": {"version": 3, "uncopied": True, "deferred_optimizers": "auto"},
+    "optimizers_on": {"version": 3, "uncopied": True},
+    "sealed": {"version": 2},
+}
+
+
+@pytest.mark.parametrize("killed_after", list(_REBUILD_RECORD))
+def test_a_rebuild_killed_after_any_write_of_its_record_is_finished_by_the_same_command(
+        tmp_path, monkeypatch, killed_after):
+    """Each write of a rebuild's record holds every field of the one before, but for the field
+    whose time begins or ends. A run killed right after any of them leaves the served generation
+    alone; the same command finishes that build in that staging, and the ordinary run after it
+    publishes a new document."""
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    path, real = publish_state_path(progress, ALIAS), run_ingest.write_publish_state
+    expected = list(_REBUILD_RECORD.values())[:list(_REBUILD_RECORD).index(killed_after) + 1]
+    written: list[dict] = []
+
+    def killed(*args, **kwargs):
+        real(*args, **kwargs)
+        written.append(json.loads(path.read_text()))
+        if len(written) == len(expected):
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(run_ingest, "write_publish_state", killed)
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+    named = {key: written[0][key] for key in ("build_id", "staging", "gen_fp", "corpus_fp")}
+    assert written == [{"alias": ALIAS, "previous": gen_a, "forced": True, "retire_docs": [], "retire_plan": {},
+                        **named, **fields} for fields in expected]
+    assert fake.aliases[ALIAS] == gen_a
+
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == named["staging"] and _live_doc_ids(fake) == {DOC_A, DOC_B}
+    assert not path.exists() and fake.optimization_threads == {}
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, DOC_B, DOC_C}
+
+
+def test_a_record_with_a_field_this_release_does_not_know_still_resumes_its_build(tmp_path, monkeypatch):
+    """A field that must not be ignored comes with the guarded version; any other unknown field
+    of a recorded build is ignored, and the next run finishes that build."""
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    with monkeypatch.context() as patched:
+        _crash_before(patched, run_ingest, "ensure_staging")
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress)
+    path = publish_state_path(progress, ALIAS)
+    record = json.loads(path.read_text())
+    path.write_text(json.dumps({**record, "a_later_field": {"any": 1}}))
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == record["staging"] and _live_doc_ids(fake) == {DOC_A, DOC_B}
+
+
 def test_the_server_side_copy_runs_with_the_staging_optimizers_as_created(tmp_path, monkeypatch):
     """The server-side copy creates the staging, compares its configuration with the serving
     generation's and has every peer recover its shards before any optimizer request: at each
