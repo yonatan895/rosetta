@@ -428,7 +428,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "LLM_MODELS_FILE", _SEC_INFERENCE, "str", "",
-        "Name of the YAML file beside the operator file that holds the model settings (models.yaml).",
+        "Name of the models*.yaml file beside the operator file that holds the model settings.",
         frozenset({"shell_snapshot", "example", "preflight"}),
         lifecycle="site-fact",
     ),

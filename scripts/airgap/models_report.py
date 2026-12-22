@@ -7,7 +7,8 @@
 
 Reads the rendered manifest with PyYAML, like the other manifest checks, and the file's name,
 digest and labels from AIRGAP_MODELS (common.sh). Model settings are no secrets (no key with a
-model_field is one), so their values are shown.
+model_field is one), so their values are shown. LLM_EXTRA_BODY takes free fields, so only their
+names are.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ REASON_TEXT = {
     "not-listed": "the endpoint does not list the model for this key",
     "not-reported": "the endpoint reports no window",
     "input-limit": "the endpoint reports only an input limit of {n} tokens",
+    "low-input-limit": "the endpoint reports only an input limit of {n} tokens, below the configured window: a "
+                       "gateway can take that number from its table of public models, so look at the model server",
 }
 _LINE = re.compile(r"(verified|smaller) ([0-9]{1,12})|unknown ([a-z-]+)(?: ([0-9]{1,12}))?")
 
@@ -55,16 +58,28 @@ def rendered_env(path: str) -> dict[str, str]:
     raise ValueError("the rendered release has no agent Deployment")
 
 
+def _shown(key: str, value: str | None) -> str:
+    if value is None or key != "LLM_EXTRA_BODY":
+        return UNSET if value is None else value
+    fields = json.loads(value)
+    return "fields " + ", ".join(sorted(fields)) if fields else "{}"
+
+
+def _changed(key: str, old: str | None, new: str | None) -> str:
+    before, after = _shown(key, old), _shown(key, new)
+    return f"    {key}: {before} -> {after}" + (" (another value)" if before == after else "")
+
+
 def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str]:
     keys = operator_keys.model_keys()
     source = json.loads(os.environ["AIRGAP_MODELS"])
     [model] = source["models"]
     lines = [f"From {source['file']} (sha256 {source['digest']}); a model setting not listed keeps its default",
              f"Model {model['id']}: {model['label']}"]
-    lines += [f"    {key} = {new[key]}" for key in keys if key in new]
+    lines += [f"    {key} = {_shown(key, new[key])}" for key in keys if key in new]
     if live is None:
         return [*lines, "    Against the running release: none is running, or it was not read (dry run)"]
-    changed = [f"    {key}: {live.get(key, UNSET)} -> {new.get(key, UNSET)}"
+    changed = [_changed(key, live.get(key), new.get(key))
                for key in ("LLM_MODEL_ID", *keys) if live.get(key) != new.get(key)]
     return [*lines, "    Against the running release:" + ("" if changed else " no model setting changes"), *changed]
 
@@ -76,7 +91,10 @@ def window_line(line: str, window: str) -> tuple[int, str]:
                    "the longest prompts would be refused. Lower it in the models file")
     if parts and parts[1] == "verified":
         return 0, f"Served window: verified, {parts[2]} tokens (configured {window})"
-    reason = REASON_TEXT.get(parts[3] or "", "") if parts else ""
+    word = (parts[3] or "") if parts else ""
+    if parts and word == "input-limit" and int(parts[4] or 0) < int(window):
+        word = "low-input-limit"
+    reason = REASON_TEXT.get(word, "")
     reason = (reason or "the check could not run in the agent pod").format(n=parts[4] if parts else "")
     return 0, f"Served window: NOT verified, {reason} (configured {window})"
 

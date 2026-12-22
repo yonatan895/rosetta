@@ -5658,7 +5658,6 @@ real trust/identity/model readiness still needs the application-pod gateway prob
 and release acceptance. `/healthz` plus search does not prove reasoning readiness.
 Known metadata/publication gaps and broader CI enforcement remain open.
 
-<a id="scheduled-site-evaluation"></a>
 ### Models file
 
 The settings that follow from the served reasoning model (its name, window, reserves, efforts,
@@ -5672,9 +5671,9 @@ Without the key nothing here applies.
   environment only the file's own value passes, because a stage started by a stage inherits it.
   Site settings are refused in the file: Secret names, addresses, storage, ingest, limits and
   the switches of whole features stay in `airgap.env`.
-- **Never by accident.** The key names a file beside the operator file, not a path. A missing file
-  is refused, and so is a `models.yaml` that lies there while the key is unset. The deploy prints
-  the file's name and SHA-256.
+- **Never by accident.** The key names a `models*.yaml` file beside the operator file, not a
+  path. A missing file is refused, and so is a `models.yaml` that lies there while the key is
+  unset. The deploy prints the file's name and SHA-256.
 - **One dictionary.** Each field sets one operator key. `scripts/airgap/operator_keys.py --write`
   generates `scripts/airgap/models.schema.json`, the example and the table from the registry's
   `model_field`; `models_file.py` enforces that schema, and an editor can check the file against it.
@@ -5691,11 +5690,13 @@ Without the key nothing here applies.
   ingest, generations, smoke, the evaluations and the retirement job. A per-user install does not count.
 
 `airgap:validate` and `airgap:deploy` print the model's settings and what they change against
-the running agent, and check the window. A script run in the agent pod asks the endpoint's
-`GET /v1/models` for the model: `max_model_len` below `window` stops the deploy before any change,
-and so does `max_input_tokens` plus `max_output_tokens` below it. Anything else (no such field, no
-answer, another endpoint than the running agent's, no agent yet, a dry run) is reported as
-`Served window: NOT verified` with its reason, never as a pass. A live deploy then asks once more
+the running agent (of `extra_body` only the field names, since it takes free text), and check the
+window. A script run in the agent pod asks the endpoint's `GET /v1/models` for the model. Only `max_model_len`, which a vLLM server reports about itself,
+decides: below `window` it stops the deploy before any change. LiteLLM's `max_input_tokens` never
+does, because LiteLLM can fill it from its table of public models when the alias has a public name;
+one below `window` is printed for the operator to look at. That, no such field, no answer within
+10 seconds, another endpoint than the running agent's, no agent yet and a dry run are reported as
+`Served window: NOT verified` with the reason, never as a pass. A live deploy then asks once more
 from the new pod; a window found too large there fails the deploy after the release is in place.
 
 To change the model, edit the file (or point the key at another one) and run `airgap:validate` and
@@ -5741,6 +5742,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 
 <!-- end of the models.yaml fields -->
 
+<a id="scheduled-site-evaluation"></a>
 ### Scheduled site evaluation (default OFF)
 
 The chart can run the evaluation of [docs/eval.md](eval.md#scheduled-evaluation-at-a-site)

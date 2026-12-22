@@ -96,6 +96,7 @@ def test_audit_repo_coverage_passes_on_this_checkout():
     "deploy/workspace/bastion.template.yaml",
     "deploy/workspace/contract.json",
     "airgap.env.example",
+    "models.yaml.example",
     "Taskfile.yml",
     "taskfiles/airgap.yml",
     "tests/test_gap_allowlist.py",

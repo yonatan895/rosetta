@@ -11,8 +11,11 @@ import json
 import re
 import shlex
 import shutil
+import socket
 import subprocess
+import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -335,7 +338,8 @@ def test_model_budget_operator_precedence_reaches_rendered_pod(tree, source):
 
 @contextlib.contextmanager
 def _models_endpoint(card):
-    """A gateway whose /v1/models lists model-b with `card`'s fields (a string: a redirect there)."""
+    """A gateway whose /v1/models lists model-b with `card`'s fields (a list: one entry for each; a
+    string: a redirect there)."""
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -343,7 +347,8 @@ def _models_endpoint(card):
             seen.append((self.path, self.headers.get("authorization")))
             moved = isinstance(card, str)
             body = b"" if moved else json.dumps({"object": "list", "data": [
-                {"id": "model-a", "max_model_len": 512}, {"id": "model-b", **card}]}).encode()
+                {"id": "model-a", "max_model_len": 512},
+                *({"id": "model-b", **fields} for fields in (card if isinstance(card, list) else [card]))]}).encode()
             self.send_response(302 if moved else 200)
             if moved:
                 self.send_header("location", card)
@@ -367,7 +372,8 @@ def _models_run(tree, card, *extra, running=True):
     """A live deploy of a models file with model b (window 262144) over a running release of model a."""
     root, _ = tree
     (root / "models.yaml").write_text(
-        "models: {b: {label: Small, model: model-b, window: 262144, evidence: {hits: 12}}}\n")
+        "models: {b: {label: Small, model: model-b, window: 262144, evidence: {hits: 12},"
+        " request: {extra_body: {top_k: 20, user: free-text}}}}\n")
     live = root / "live-agent.json"
     live.write_text(json.dumps({"spec": {"template": {"spec": {"containers": [{"name": "agent", "env": [
         {"name": "LLM_API_KEY", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}},
@@ -395,12 +401,14 @@ def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_for
         "    LLM_MAX_MODEL_LEN = 262144",
         "    LLM_REASONING_EFFORT_SIMPLE = medium",
         "    LLM_REASONING_EFFORT_COMPLEX = medium",
+        "    LLM_EXTRA_BODY = fields top_k, user",
         "    ANSWER_HIT_LIMIT = 12",
         "    Against the running release:",
         "    LLM_MODEL_ID: a -> b",
         "    LLM_MODEL_REASONING: model-a -> model-b",
         "    LLM_MAX_MODEL_LEN: 1048576 -> 262144",
         "    LLM_ANSWER_OUTPUT_CEILING: 65536 -> (default)",
+        "    LLM_EXTRA_BODY: (default) -> fields top_k, user",
         "    ANSWER_HIT_LIMIT: (default) -> 12",
         "    Served window: verified, 262144 tokens (configured 262144)",
     ]
@@ -412,7 +420,7 @@ def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_for
 
 @pytest.mark.parametrize(("card", "says"), [
     ({"max_model_len": 262143}, "LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens"),
-    ({"max_input_tokens": 200000, "max_output_tokens": 8192}, "LLM_MAX_MODEL_LEN is 262144, above the 208192 tokens"),
+    ([{"max_model_len": 262144}, {"max_model_len": 2048}], "LLM_MAX_MODEL_LEN is 262144, above the 2048 tokens"),
 ])
 def test_a_window_above_the_served_one_is_refused_before_any_change(tree, card, says):
     done, _ = _models_run(tree, card)
@@ -423,6 +431,10 @@ def test_a_window_above_the_served_one_is_refused_before_any_change(tree, card, 
 @pytest.mark.parametrize(("card", "extra", "says"), [
     ({}, (), "the endpoint reports no window"),
     ({"max_model_len": None, "max_input_tokens": 300000}, (), "the endpoint reports only an input limit of 300000 tokens"),
+    # A gateway's figures for a public model of the same name; the output figure caps one answer.
+    ({"max_input_tokens": 131072, "max_output_tokens": 8192}, (),
+     ("the endpoint reports only an input limit of 131072 tokens, below the configured window: a gateway can take "
+      "that number from its table of public models, so look at the model server")),
     ({"id": "model-c"}, (), "the endpoint does not list the model for this key"),
     ("http://127.0.0.1:9/elsewhere", (), "the endpoint did not answer the model list"),
     ({"max_model_len": 512}, (("POD_LLM_BASE_URL", "http://127.0.0.1:9/v1"),), "the running agent uses another endpoint"),
@@ -433,6 +445,27 @@ def test_an_unsettled_window_is_reported_as_not_verified(tree, card, extra, says
     # Before the change and again from the new pod; never a pass.
     assert done.stdout.count(f"Served window: NOT verified, {says} (configured 262144)") == 2
     assert "Served window: verified" not in done.stdout
+
+
+def test_an_endpoint_that_only_drips_is_given_up_after_one_time_limit():
+    """The limit is on the whole question: each read of this answer comes well inside it."""
+    script = (REPO / "scripts/airgap/served_window.py").read_text().replace("TIMEOUT_S = 10 ", "TIMEOUT_S = 1 ")
+    assert "TIMEOUT_S = 1 " in script
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        def drip():
+            connection, _ = server.accept()
+            with connection, contextlib.suppress(OSError):
+                connection.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\n")
+                for _ in range(100):
+                    connection.sendall(b" ")
+                    time.sleep(0.1)
+
+        threading.Thread(target=drip, daemon=True).start()
+        url = f"http://127.0.0.1:{server.getsockname()[1]}/v1"
+        done = subprocess.run([sys.executable, "-I", "-", hashlib.sha256(url.encode()).hexdigest(), "model-b", "4096"],
+                              input=script, env={"LLM_BASE_URL": url}, capture_output=True, text=True, timeout=5,
+                              check=False)
+    assert (done.returncode, done.stdout) == (0, "unknown no-answer\n"), done.stderr
 
 
 def test_a_first_install_checks_the_window_from_its_own_pod(tree):

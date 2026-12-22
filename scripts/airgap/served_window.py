@@ -11,9 +11,10 @@ Prints one line of a closed vocabulary, never endpoint text:
   unknown REASON [N]   nothing that settles it: other-endpoint, no-answer, not-listed,
                        not-reported or input-limit (models_report.py puts each in words)
 
-vLLM reports the window as max_model_len. LiteLLM (v1.90.0 on) reports max_input_tokens and
-max_output_tokens: together an upper bound of the window, so they can refute a larger one but
-never verify one.
+Only max_model_len, which a vLLM server reports about itself, settles the window. LiteLLM's
+max_input_tokens can come from its table of public models, by the alias alone, and its
+max_output_tokens caps one answer: neither is the window, nor are both together. The input limit
+is passed on as a number to look at.
 """
 
 from __future__ import annotations
@@ -21,11 +22,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import sys
 import urllib.error
 import urllib.request
 
-TIMEOUT_S = 10
+TIMEOUT_S = 10  # the whole question, not one read of it
 MAX_BYTES = 1048576
 
 
@@ -41,19 +43,23 @@ def judge(document: object, model: str, window: int) -> str:
     if not cards:
         return "unknown not-listed"
 
-    def tokens(field: str) -> int | None:
-        value = cards[0].get(field)
-        return value if type(value) is int and 0 < value < 10**12 else None
+    def least(field: str) -> tuple[int, bool]:
+        """The smallest number the model's cards give, 0 for none, and whether every card gives one."""
+        values = [card.get(field) for card in cards]
+        good = [value for value in values if type(value) is int and 0 < value < 10**12]
+        return min(good, default=0), len(good) == len(cards)
 
-    served = tokens("max_model_len")
-    if served is not None:
-        return f"{'smaller' if served < window else 'verified'} {served}"
-    most, output = tokens("max_input_tokens"), tokens("max_output_tokens")
-    if most is None:
-        return "unknown not-reported"
-    if output is not None and most + output < window:
-        return f"smaller {most + output}"
-    return f"unknown input-limit {most}"
+    served, everywhere = least("max_model_len")
+    if served and served < window:
+        return f"smaller {served}"
+    if served and everywhere:
+        return f"verified {served}"
+    most, _ = least("max_input_tokens")
+    return f"unknown input-limit {most}" if most else "unknown not-reported"
+
+
+def _too_long(_signal: int, _frame: object) -> None:
+    raise TimeoutError
 
 
 def main(argv: list[str]) -> int:
@@ -66,6 +72,8 @@ def main(argv: list[str]) -> int:
     if os.environ.get("LLM_API_KEY"):
         headers["Authorization"] = "Bearer " + os.environ["LLM_API_KEY"]
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+    signal.signal(signal.SIGALRM, _too_long)
+    signal.alarm(TIMEOUT_S)
     try:
         request = urllib.request.Request(url.rstrip("/") + "/models", headers=headers)
         with opener.open(request, timeout=TIMEOUT_S) as response:
@@ -74,6 +82,8 @@ def main(argv: list[str]) -> int:
     except (OSError, ValueError, urllib.error.URLError):
         print("unknown no-answer")
         return 0
+    finally:
+        signal.alarm(0)
     print(judge(document, model, window))
     return 0
 

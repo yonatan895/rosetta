@@ -30,8 +30,8 @@ from pathlib import Path
 
 SELECT_KEY = "LLM_MODELS_FILE"
 MAX_BYTES, MAX_DEPTH = 65536, 12
-# No slash and no leading dot: a name cannot spell a path.
-FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,58}\.yaml")
+# No slash: a name cannot spell a path. One form, so that .gitignore covers every such file.
+FILE_NAME = re.compile(r"models[A-Za-z0-9._-]{0,53}\.yaml")
 SCHEMA = Path(__file__).resolve().with_name("models.schema.json")
 
 _WHOLE = re.compile(r"-?(?:0|[1-9][0-9]{0,17})")
@@ -238,7 +238,7 @@ def load(text: str, schema: Mapping[str, object]) -> dict[str, Model]:
 
 def read_bytes(directory: Path, name: str) -> bytes:
     if FILE_NAME.fullmatch(name) is None:
-        raise ValueError(f"{SELECT_KEY} must be the name of a .yaml file beside the operator file, not a path")
+        raise ValueError(f"{SELECT_KEY} must be the name of a models*.yaml file beside the operator file, not a path")
     try:
         real = (directory / name).resolve(strict=True)
         if real.parent != directory.resolve(strict=True) or not real.is_file():
@@ -261,7 +261,7 @@ def refuse_other_sources(keys: Sequence[str], settings: Mapping[str, str], name:
     value passes: a stage started by a stage inherits it."""
     for key in keys:
         if values.get(key) and not (key in cli_keys and values[key] == settings.get(key)):
-            source = "the environment" if key in cli_keys else "the operator file"
+            source = "the environment (or the file changed while a stage ran)" if key in cli_keys else "the operator file"
             raise ValueError(f"{key} is set in {source} while {SELECT_KEY} selects {name}, the one place for "
                              "model settings. Move it into that file, or remove it")
 

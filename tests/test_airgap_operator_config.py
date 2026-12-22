@@ -1365,7 +1365,7 @@ def test_a_model_setting_outside_the_models_file_is_refused(tmp_path, operator, 
     assert says in done.stderr and "Move it into that file, or remove it" in done.stderr
 
 
-@pytest.mark.parametrize("case", ["stray", "missing", "directory", "link out", "path"])
+@pytest.mark.parametrize("case", ["stray", "broken link", "missing", "directory", "link out", "path", "other name"])
 def test_a_models_file_counts_only_by_its_key_and_only_beside_the_operator_file(tmp_path, case):
     site = tmp_path / "site"
     site.mkdir()
@@ -1374,11 +1374,14 @@ def test_a_models_file_counts_only_by_its_key_and_only_beside_the_operator_file(
         (site / "models.yaml").mkdir()
     elif case == "link out":
         (site / "models.yaml").symlink_to(tmp_path / "outside.yaml")
-    name = {"stray": "", "path": "../outside.yaml"}.get(case, "models.yaml")
+    elif case == "broken link":
+        (site / "models.yaml").symlink_to(tmp_path / "gone.yaml")
+    name = {"stray": "", "broken link": "", "path": "../outside.yaml", "other name": "site.yaml"}.get(case, "models.yaml")
     done = _models_show(tmp_path, f"LLM_MODELS_FILE={name}\n", MODEL_A if case == "stray" else None)
     assert (done.returncode, done.stdout) == (1, "")
-    assert {"stray": "models.yaml is beside the operator file but LLM_MODELS_FILE is not set",
-            "path": "LLM_MODELS_FILE must be the name of a .yaml file beside the operator file, not a path",
+    stray = "models.yaml is beside the operator file but LLM_MODELS_FILE is not set"
+    form = "LLM_MODELS_FILE must be the name of a models*.yaml file beside the operator file, not a path"
+    assert {"stray": stray, "broken link": stray, "path": form, "other name": form,
             }.get(case, "models.yaml is not a readable regular file beside the operator file") in done.stderr
 
 

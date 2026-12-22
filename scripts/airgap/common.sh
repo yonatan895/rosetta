@@ -203,7 +203,7 @@ if [ -n "${LLM_MODELS_FILE:-}" ]; then
     eval "$_models"
 else
     case $_AIRGAP_ENV_FILE in */*) _models=${_AIRGAP_ENV_FILE%/*}/models.yaml ;; *) _models=models.yaml ;; esac
-    [ ! -e "$_models" ] ||
+    { [ ! -e "$_models" ] && [ ! -L "$_models" ]; } ||
         die "models.yaml is beside the operator file but LLM_MODELS_FILE is not set, so it would not count: set LLM_MODELS_FILE=models.yaml in the operator file, or move the file away"
 fi
 unset _models
