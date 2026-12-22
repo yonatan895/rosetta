@@ -138,8 +138,15 @@ so lexical and semantic candidates are scoped identically before any fusion.
   `rules_version` and ingest are unaffected.
  - Empty-filtered recovery: when a filter was applied and both prefetch legs
   return zero points (multi-identifier AND with no co-carrying chunk, or a
-  filter with no match in this corpus), the retrieval path retries once
-  at the same prefetch depth with doc/member predicates relaxed. Caller
+  filter with no match in this corpus), the retrieval path retries at the
+  same prefetch depth. When the question names identifiers of two or more
+  kinds (message ids, members with their documented `xx` form, completion
+  codes), the first retry asks for each kind by itself, in one request
+  (`build_alternative_filters`), ranks each kind's chunks apart and takes from
+  them in turn: a pasted `ABC123I ... ABEND=SB37` reaches the
+  message's entry and the code's, however many chunks name the message. A form
+  number says where to look and is no kind here. When the question names one kind, or no chunk carries any, the
+  retry has the doc/member predicates relaxed. Caller
   product/version scope remains exact. For each requested message/system-code
   field, the fallback admits missing/null/empty metadata or any matching code;
   chunks annotated solely with different codes are excluded in both prefetch
@@ -147,7 +154,7 @@ so lexical and semantic candidates are scoped identically before any fusion.
   admitting a known wrong-code sibling after an empty exact lookup. Matching
   chunks may carry additional codes; metadata is not proof of answer relevance.
   Non-empty
-  filtered results never pay the second call, unless the identifier fill is on (§7e). The retry lands on the trace
+  filtered results never pay a further call, unless the identifier fill is on (§7e). The retry lands on the trace
   as boolean `rag.filter_fallback` (bounded, never free text).
 - Every dense request (first attempt, empty-filtered retry, each split leg,
   pool capture) carries `SearchParams` from `_dense_search_params`:
@@ -976,7 +983,7 @@ fails it. It has not run (no containers on the build host). The index's memory a
 
 The identifier filter ANDs the families a question names (§2), so one chunk that carries them
 all is the whole result, and naming more can leave the answer with less: `IEC030I B37-04 abend
-SB37` returns only chunks that carry both the message and the code, and a word shaped like a member
+SB37` returns only chunks that carry both the message and the code when there is one, and a word shaped like a member
 (`base64`) filters the topic's own chunks out. With `RETRIEVE_IDENTIFIER_FILL_ENABLED=true`
 (`retrieve_identifier_fill_enabled`), for a question that names an identifier and is not a
 trap:
@@ -984,7 +991,7 @@ trap:
 1. **First, what the key-off search returned and carries a named identifier:** the hits of the
    search with the key off whose stored identifiers hold at least one exactly as the question
    names it (for a form number, a chunk of that manual), in that search's order. The rule is the
-   same when no chunk carries every named identifier and the relaxed filter answered (§2): "What
+   same when no chunk carries every named identifier and a retry answered (§2): "What
    does SC23-1003 say about IEASYS03?" keeps, of the hits it has without the key, those of that
    manual and those that carry the member.
 2. **Then the documented form of a numbered member.** Manuals document `IEASYS00` as `IEASYSxx`.

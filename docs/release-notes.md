@@ -2784,6 +2784,11 @@ the corrections; what changes in answers after the rebuild:
   ([patterns](retrieval.md#appendix-a--identifier-patterns)). A question that names one is now answered from
   the passages that carry it. Give the id as the manual prints it: a severity letter that the manual does not
   print makes another id.
+- **A message and a completion code in one question.** For a pasted line such as `ABC450I PAYROLL STEP1 -
+  ABEND=SB37`, the passages of the message and those of the code are now both found when no passage carries
+  both. The same holds for a parmlib member beside a message or a code. This one is in the search, so it
+  works from the deployment on, without the rebuild. A question that names identifiers of one kind finds what it found before
+  ([filters](retrieval.md#2-prefetch-and-filters)).
 - **Page numbers.** Only the page's own number is removed. The numbers of a table at the foot of a page, such
   as return codes, stay in the text.
 - **Headings.** A topic whose title ends in "index" or "notice", and a topic whose long title wraps on a page

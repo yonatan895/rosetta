@@ -565,6 +565,55 @@ def test_code_fallback_retains_matching_and_multi_code_context(query, field, wan
     assert not check_filter(fallback, payload, "p", {})
 
 
+_NAMED_THINGS = {
+    # Each entry mentions an identifier of the other kind that the question does not name.
+    "message": {"message_ids": ["ABC450I"], "system_codes": ["0C7"]},
+    "dollar message": {"message_ids": ["HASP395"]},
+    "code": {"message_ids": ["ABC030I"], "system_codes": ["B37"]},
+    "member": {"members": ["IEASYSxx"], "message_ids": ["ABC030I"]},
+    "other message": {"message_ids": ["ABC451I"]},
+    "other code": {"system_codes": ["0C7"]},
+    "chapter": {},
+}
+
+
+@pytest.mark.parametrize("query,both,found", [
+    ("ABC450I PAYROLL STEP1 - ABEND=SB37", False, {"message", "code"}),
+    ("$HASP395 PAYROLL ENDED - ABEND=SB37", False, {"dollar message", "code"}),
+    # The member's documented form counts as the member, as the manuals write it.
+    ("ABC450I after a change of IEASYS00", False, {"message", "member"}),
+    # A chunk that carries both kinds answers alone, as before.
+    ("ABC450I PAYROLL STEP1 - ABEND=SB37", True, {"both"}),
+    # No chunk carries any of them: unannotated context, as before.
+    ("ABC999I and SB38", False, {"chapter"}),
+    # One kind, and a manual's number beside a message: as before.
+    ("ABC450I or ABC451I", False, {"message", "other message"}),
+    ("abend SB37", False, {"code"}),
+    ("ABC450I in SA00-9999-99", False, {"message", "chapter", "other code"}),
+])
+def test_identifiers_of_different_kinds_each_reach_their_own_entry(embedder, query, both, found):
+    points = []
+    for name, carried in {**_NAMED_THINGS, **({"both": {"message_ids": ["ABC450I"], "system_codes": ["B37"]}} if both else {})}.items():
+        point = _point(name)
+        point.payload.update({"doc_id": f"sample-{name}", "page_label": name, "message_ids": [], "system_codes": [], "members": [], **carried})
+        points.append(point)
+    hits, kind, _ = search(ScopedFilterAwareFakeQdrant(points), embedder, "scratch", query, limit=8)
+    assert kind == "identifier"
+    assert {h.chunk_id for h in hits} == found
+
+
+def test_a_message_that_many_chunks_name_leaves_the_completion_code_its_place(embedder):
+    carried = [("ABC450I", {"message_ids": ["ABC450I"], "system_codes": []})] * 60 + [("B37", {"message_ids": [], "system_codes": ["B37"]})]
+    points = []
+    for n, (name, lists) in enumerate(carried):
+        point = _point(f"{name}-{n}")
+        point.payload.update({"doc_id": f"sample-{n}", "page_label": str(n), "members": [], **lists})
+        points.append(point)
+    hits, _, _ = search(ScopedFilterAwareFakeQdrant(points), embedder, "scratch", "ABC450I PAYROLL STEP1 - ABEND=SB37", limit=8)
+    assert len(hits) == 8
+    assert "B37-60" in {h.chunk_id for h in hits[:2]}
+
+
 @pytest.mark.parametrize("messages,codes,eligible", [
     (["IEC072I"], ["0C4"], True),
     (["IEC070I"], ["0C4"], False),
