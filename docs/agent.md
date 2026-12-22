@@ -3313,8 +3313,8 @@ events as documented.
 <a id="user-groups"></a>
 ## User groups
 
-**Status:** built, off by default, proposed ([ADR-0017](adr/0017-tool-directed-research.md),
-"the docs Pipe states the user's groups"). **Decision owner:** `src/rosetta/agent/user_groups.py`;
+**Status:** built, off by default ([ADR-0017](adr/0017-tool-directed-research.md), "Amendment: the
+docs Pipe states the user's groups"). **Decision owner:** `src/rosetta/agent/user_groups.py`;
 the Pipe's side is `_group_headers` in `docs_pipe.py`. **Evidence:** the group tests in
 [the cross-process contracts](../tests/test_cross_process_contracts.py).
 
