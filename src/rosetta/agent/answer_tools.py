@@ -800,6 +800,13 @@ def build_plan_messages(
     ]
 
 
+# The rule `InFlight.would_skip` counts for and nothing applies: reads in a row, and seconds.
+SKIP_AFTER_FAULTS: Final = 3
+SKIP_FOR_S: Final = 30.0
+SOURCE_UNAVAILABLE: Final = "upstream_unavailable"
+SOURCE_ANSWERED: Final = frozenset({"not_found", "binary_content", "search_refused", "upstream_too_large"})
+
+
 class InFlight:
     """The further reads of the loop's steps in flight, held per source for every turn that is
     given this object (the agent process holds one, so the bound is the process's, whatever the
@@ -813,6 +820,24 @@ class InFlight:
         self._most = {source: lane.in_flight(settings) for source, lane in SOURCES.items()}
         self._slots = {source: asyncio.Semaphore(most) for source, most in self._most.items()}
         self._outliving = dict.fromkeys(SOURCES, 0)
+        self._faults = dict.fromkeys(SOURCES, 0)
+        self._last_fault = dict.fromkeys(SOURCES, float("-inf"))
+
+    def would_skip(self, source: str) -> bool:
+        """Whether a rule that skipped a dead source would have skipped a read of `source` now:
+        its last `SKIP_AFTER_FAULTS` reads that say anything of the source found it unavailable,
+        the last within `SKIP_FOR_S`. Every read is still made; the turn record counts them."""
+        return (self._faults[source] >= SKIP_AFTER_FAULTS
+                and time.monotonic() - self._last_fault[source] < SKIP_FOR_S)
+
+    def ended(self, source: str, code: str | None) -> None:
+        """What a read of `source` that ended with `code` says of the source: unavailable, or
+        that it answered. A busy or rate answer, a refusal and a timeout say neither."""
+        if code == SOURCE_UNAVAILABLE:
+            self._faults[source] += 1
+            self._last_fault[source] = time.monotonic()
+        elif code is None or code in SOURCE_ANSWERED:
+            self._faults[source] = 0
 
     def slot(self, source: str) -> asyncio.Semaphore:
         return self._slots[source]
@@ -1157,6 +1182,8 @@ async def run_tool_research(
             notes.started("read")
         observation: Observation
         with tool_call(one.tool, step=step) as recorded:
+            if in_flight is not None and in_flight.would_skip(one.source):
+                recorded.set(would_skip=True)
             try:
                 async with asyncio.timeout(bound):
                     observation = await read(one.tool, one.target, step, own)
@@ -1168,6 +1195,8 @@ async def run_tool_research(
                 notes.ended()
             observation = lane.numbered(observation, one.number)
             recorded.observed(observation)
+            if in_flight is not None:
+                in_flight.ended(one.source, observation.code)
         return observation
 
     lanes: Mapping[str, Callable[[_Read, int, bool], Awaitable[Observation | _Searched]]] = {

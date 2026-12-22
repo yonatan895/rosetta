@@ -21,6 +21,8 @@ from rosetta.agent.gitlab_tool import (
 from rosetta.agent.splunk_tool import utc_now
 
 AUDIT_TAG_HEADER: Final = "X-Rag-Audit-Tag"
+# The longest wait for a connection to the gateway, which is on the cluster's own network.
+CONNECT_TIMEOUT_S: Final = 5.0
 # How long this client still waits: the gateway fits its queue and the call into it.
 TIME_LEFT_HEADER: Final = "X-Rag-Time-Left-Ms"
 
@@ -54,9 +56,12 @@ class GitLabGateway:
             headers[TIME_LEFT_HEADER] = str(max(1, int(timeout_s * 1000)))
         payload = {"jsonrpc": "2.0", "id": self._ids, "method": method, "params": dict(params)}
         try:
-            async with httpx2.AsyncClient(transport=self._transport, timeout=timeout_s,
+            limits = httpx2.Timeout(timeout_s, connect=min(CONNECT_TIMEOUT_S, timeout_s))
+            async with httpx2.AsyncClient(transport=self._transport, timeout=limits,
                                           follow_redirects=False, trust_env=False) as client:
                 reply = await client.post(self._url, json=payload, headers=headers)
+        except httpx2.ConnectTimeout:  # no connection was made, so nothing was asked of GitLab
+            raise GitLabToolError("upstream_error") from None
         except httpx2.TimeoutException:
             raise GitLabToolError("timeout") from None
         except httpx2.HTTPError:

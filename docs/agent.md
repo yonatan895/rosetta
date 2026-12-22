@@ -2145,6 +2145,11 @@ bound, so concurrent turns never share one.
   members, or 1 for a text), `chars` of the text held, `bytes` read when the source states
   them, and `kept_chars`, what the answer prompt kept of a text it was given. A name outside
   this list is recorded as `other`.
+- `would_skip`, present and true only on a Splunk or GitLab read of the tool loop that a rule
+  skipping a dead source would have skipped: the pod's last three reads of the source that say
+  anything of it found it unavailable, the last under 30 seconds before. No read is skipped; an
+  `ok` beside the mark is an answer such a rule would have lost. A busy or rate answer and a
+  timeout count neither way.
 - `outcome`: `ok`, `empty` (completed with nothing of the source's own), `refused` (a rule
   denied it), `unavailable`, `timeout` (its own timeout or the answer reserve), `cancelled`
   (the stage budget or the turn stopped it), `error`, `fallback`, and `unfinished` for a call

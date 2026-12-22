@@ -950,6 +950,18 @@ def _log_call(
 
 _NEVER_METHODS: Final = frozenset({"PUT", "PATCH"})
 
+# The longest wait for a new connection to a backend, and as much again for its TLS handshake:
+# the HTTP client applies one limit to the name lookup with the TCP connection, and to the
+# handshake after it. An address that never answers costs this and not the whole call's time.
+CONNECT_TIMEOUT_S: Final = 5.0
+
+
+def _unanswered(exc: httpx2.HTTPError) -> GatewayError:
+    """No connection was made: the backend is unavailable. One was made and the answer did not
+    come in time: the call timed out."""
+    slow = isinstance(exc, httpx2.TimeoutException) and not isinstance(exc, httpx2.ConnectTimeout)
+    return GatewayError("upstream_timeout" if slow else "upstream_unavailable")
+
 
 @dataclass(frozen=True)
 class UpstreamResponse:
@@ -1014,13 +1026,13 @@ class UpstreamClient:
         ):
             raise ValueError("allowed_methods must be GET, POST or DELETE")
         self._base = httpx2.URL(base_url.rstrip("/") + "/")
-        self._timeout = timeout_s
+        self._timeout = httpx2.Timeout(timeout_s, connect=min(CONNECT_TIMEOUT_S, timeout_s))
         self._max_bytes = max_bytes
         self._methods = allowed_methods
         verify: str | bool = ca_file if ca_file else True
         self._client = httpx2.AsyncClient(
             verify=verify,
-            timeout=timeout_s,
+            timeout=self._timeout,
             follow_redirects=False,
             trust_env=False,
             headers=dict(headers or {}),
@@ -1087,10 +1099,8 @@ class UpstreamClient:
                         raise GatewayError("upstream_too_large")
                 content_type = response.headers.get("content-type", "")
                 kept = {k.lower(): v for k, v in response.headers.items()}
-        except httpx2.TimeoutException:
-            raise GatewayError("upstream_timeout") from None
-        except httpx2.HTTPError:
-            raise GatewayError("upstream_unavailable") from None
+        except httpx2.HTTPError as exc:
+            raise _unanswered(exc) from None
         return UpstreamResponse(status, bytes(body), content_type, kept)
 
     async def request_until(
@@ -1137,10 +1147,8 @@ class UpstreamClient:
                             break
         except TimeoutError:
             raise GatewayError("upstream_timeout") from None
-        except httpx2.TimeoutException:
-            raise GatewayError("upstream_timeout") from None
-        except httpx2.HTTPError:
-            raise GatewayError("upstream_unavailable") from None
+        except httpx2.HTTPError as exc:
+            raise _unanswered(exc) from None
         return UpstreamResponse(status, bytes(body), content_type, kept)
 
     async def stream_tail(
@@ -1201,10 +1209,8 @@ class UpstreamClient:
             # is a timeout, never an empty success.
             if not reading:
                 raise GatewayError("upstream_timeout") from None
-        except httpx2.TimeoutException:
-            raise GatewayError("upstream_timeout") from None
-        except httpx2.HTTPError:
-            raise GatewayError("upstream_unavailable") from None
+        except httpx2.HTTPError as exc:
+            raise _unanswered(exc) from None
         return UpstreamTail(bytes(tail), total, complete)
 
     async def aclose(self) -> None:

@@ -1730,6 +1730,27 @@ def test_upstream_body_cap_and_timeout_are_fixed_codes():
                                                           headers={"Authorization": "Bearer " + CANARY}))
 
 
+def test_a_new_connection_has_five_seconds_or_the_whole_time_when_that_is_less():
+    seen: list[tuple[float, float]] = []
+
+    def no_connection(request: httpx2.Request) -> httpx2.Response:
+        limits = request.extensions["timeout"]
+        seen.append((limits["connect"], limits["read"]))
+        raise httpx2.ConnectTimeout("no connection", request=request)
+
+    transport = httpx2.MockTransport(no_connection)
+    for timeout_s in (50.0, 2.0):
+        for call in (lambda client: client.request("GET", "/x"),
+                     lambda client: client.request_until("POST", "/x", until=lambda _: False, deadline_s=1),
+                     lambda client: client.stream_tail("GET", "/x", keep_bytes=1, max_read_bytes=1, deadline_s=1)):
+            client = gw.UpstreamClient("https://splunk.example.test", timeout_s=timeout_s, max_bytes=1,
+                                       allowed_methods=frozenset({"GET", "POST"}), transport=transport)
+            with pytest.raises(gw.GatewayError) as caught:
+                _within(3.0, call(client))
+            assert caught.value.code == "upstream_unavailable"
+    assert seen == [(5.0, 50.0)] * 3 + [(2.0, 2.0)] * 3
+
+
 def _stream_tail(transport: httpx2.AsyncBaseTransport, timeout_s: float = 2.0, **options: object) -> gw.UpstreamTail:
     kwargs: dict[str, object] = {"keep_bytes": 4096, "max_read_bytes": 64 * 1024 * 1024, "deadline_s": 30.0}
     kwargs.update(options)

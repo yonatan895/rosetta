@@ -37,6 +37,7 @@ from rosetta.agent import (
     live_state,
     splunk_gateway,
     splunk_tool,
+    turn_record,
 )
 from rosetta.agent.answer import build_chat_messages
 from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, SearchPlan
@@ -2568,6 +2569,10 @@ async def test_rows_past_the_agents_byte_ceiling_are_cut_and_stated(tmp_path: Pa
     (lambda smf: setattr(smf.client, "_secret", "b" * 40), "unavailable", "unauthorized"),
     # The gateway does not answer in time: the client's timeout, at once.
     (lambda smf: setattr(smf.client, "_transport", httpx2.MockTransport(_timeout)), "unavailable", "timeout"),
+    # No connection to the gateway within the client's connection limit: no search ran, so the
+    # call failed; it did not time out.
+    (lambda smf: setattr(smf.client, "_transport", httpx2.MockTransport(_no_connection)), "unavailable",
+     "upstream_error"),
     # The gateway's answer limit: a result too large to use has its own outcome code and text.
     (lambda smf: setattr(smf.client, "_transport", httpx2.MockTransport(_too_large)), "unavailable",
      "upstream_too_large"),
@@ -2586,6 +2591,12 @@ async def test_a_failed_search_is_its_fixed_outcome_with_no_rows_and_no_upstream
 
 def _timeout(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ReadTimeout("timed out", request=request)
+
+
+def _no_connection(request: httpx2.Request) -> httpx2.Response:
+    """A gateway that never accepts the connection, whose caller gives up on it after 5 s."""
+    assert request.extensions["timeout"]["connect"] == 5.0
+    raise httpx2.ConnectTimeout("no connection", request=request)
 
 
 def _too_large(request: httpx2.Request) -> httpx2.Response:
@@ -2609,6 +2620,38 @@ async def test_a_search_the_stage_stops_waiting_for_is_a_timeout_that_counts():
     (cut,) = ledger.observations
     assert (cut.source, cut.target, cut.outcome, cut.code) == ("splunk", "failed-steps days=1", "unavailable", "timeout")
     assert ledger.summary()["source_calls"] == 1
+
+
+async def test_the_record_marks_each_read_a_skip_of_a_dead_source_would_have_lost(monkeypatch):
+    """No read is ever skipped: the record marks the reads made within 30 seconds after three in
+    a row that found the source unavailable, with what they brought, so a marked read that
+    answered is one a skip would have lost. Busy, the rate limit and our own timeout count
+    neither for the source nor against it, and an answer starts the count again."""
+    now = [100.0]
+    monkeypatch.setattr(answer_tools.time, "monotonic", lambda: now[0])
+    settings = _splunk_settings()
+    offers = splunk_tool.offers_from_registered({"smf_failed_steps": {"properties": {"days": {"maximum": 30}}}})
+    shared = answer_tools.InFlight(settings)
+
+    async def read(code: str | None, later_s: float = 1.0) -> tuple[str, bool]:
+        now[0] += later_s
+        found = (splunk_tool.failed("failed-steps days=1", 1, code) if code else
+                 splunk_tool.SplunkObservation("failed-steps days=1", 1, "complete", body="{}", rows=1))
+        model = ScriptedModel(_splunk_ask("failed-steps", days=1), '{"done": true}')
+        with turn_record.bound("rid", now[0]) as record:
+            await _run(model, Reads({"failed-steps days=1": found}), settings=settings,
+                       catalogue=("splunk_search",), splunk_offers=offers, in_flight=shared)
+            (call,) = [e.fields for e in record.entries if e.fields.get("tool") == "splunk_search"]
+        return call["outcome"], call.get("would_skip", False)
+
+    down = "upstream_unavailable"
+    assert [await read(code) for code in (down, "busy", down, "rate_limited", "timeout", down)] == [
+        (outcome, False) for outcome in ("unavailable",) * 4 + ("timeout", "unavailable")]
+    assert await read(down) == ("unavailable", True)
+    assert await read(None) == ("ok", True)
+    assert await read(down) == ("unavailable", False)
+    assert [await read(code) for code in (down, down)] == [("unavailable", False)] * 2
+    assert await read(None, later_s=30.0) == ("ok", False)
 
 
 async def test_the_splunk_ceiling_is_two_and_each_source_keeps_its_ceiling_beside_another():
@@ -3200,6 +3243,7 @@ def _gitlab_error(code: str) -> Callable[[httpx2.Request], httpx2.Response]:
     (lambda gl: setattr(gl.client, "_secret", "q" * 40), "unauthorized", "the GitLab gateway refused the agent"),
     # The gateway does not answer in time: the client's timeout, at once.
     (lambda gl: _gitlab_mock(gl, _timeout), "timeout", "the GitLab read timed out"),
+    (lambda gl: _gitlab_mock(gl, _no_connection), "upstream_error", "the GitLab gateway call failed"),
     # The gateway's own upstream timeout reads as this client's.
     (lambda gl: _gitlab_mock(gl, _gitlab_error("upstream_timeout")), "timeout", "the GitLab read timed out"),
     (lambda gl: _gitlab_mock(gl, _gitlab_error("upstream_too_large")), "upstream_too_large",
