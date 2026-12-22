@@ -49,6 +49,7 @@ from rosetta.mcp.backend import (
     ZosBackendError,
     parse_zos_backend,
 )
+from rosetta.mcp.logon_screen import open_at_line_end, redact_logons
 from rosetta.mcp.name_forms import (
     DATASET_FORM_ENV,
     DEFAULT_DATASET_FORM,
@@ -163,6 +164,7 @@ _PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 _PASSWORD_WORDS = (
     r"new(?:password|passwd|passphrase|phrase|pass|pw)|"
     r"password|passwd|passphrase|phrase|pass|pwd|pw|"
+    r"(?:master|control|update|read)pw|"  # VSAM passwords (IDCAMS)
     r"keymasked|keyencrypted|sesskey"
 )
 # Operand form: PASSWORD(x), PHRASE('a b c'), PW (x), quoted or bare; the closing ) or
@@ -200,6 +202,9 @@ _KEY_SEARCH_CHARS = 64
 # The word run at a tail ring's start, which may be the end of a key cut by the
 # receive (U+FFFD: a multibyte character split there).
 _LEAD_RUN_RE = re.compile(r"[\w#$@\ufffd-]*")
+
+# Up to three lines from a tail ring's start that a comma or a continuation hyphen leaves open.
+_OPEN_LIST_RE = re.compile(r"[ \t]{0,80}\n?(?:[^\n]{0,1000}[,-][ \t]{0,80}\n){1,3}")
 
 # Compatibility aliases pointing to the typed backend errors in `backend.py`.
 _JesUnavailable = JesUnavailable
@@ -727,11 +732,13 @@ def current_call_deadline() -> CallDeadline | None:
     return _CALL_DEADLINE.get()
 
 
-def screen_zos_text(text: str) -> str:
+def screen_zos_text(text: str, *, cut: bool = False) -> str:
     """Screen raw z/OS text before returning it (ADR-0012 D6): normalize line ends, drop
     control and format characters but newline and tab, and redact PEM keys, RACF/TSO/JCL
-    password operands, TSO LOGON, secret key-values and Bearer/Basic values."""
-    return _redact_zos_text(_normalize_zos_text(text))
+    password operands, TSO LOGON, secret key-values, Bearer/Basic values and the logon secrets
+    batch input writes without a keyword (`logon_screen`). `cut`: the text ends before its
+    file does."""
+    return _redact_zos_text(_normalize_zos_text(text), cut=cut)
 
 
 def _normalize_zos_text(text: str) -> str:
@@ -749,11 +756,13 @@ def _normalize_zos_text(text: str) -> str:
     )
 
 
-def _redact_zos_text(cleaned: str) -> str:
-    """The `screen_zos_text` redactions over already-normalized text."""
+def _redact_zos_text(cleaned: str, *, leading: bool = False, cut: bool = False) -> str:
+    """The `screen_zos_text` redactions over already-normalized text; `leading` and `cut` say
+    that the file goes on before the text's start or after its end."""
     cleaned = _PEM_PRIVATE_KEY_RE.sub("[REDACTED]", cleaned)
     cleaned = _PEM_OPEN_BEGIN_RE.sub("[REDACTED]", cleaned)
     cleaned = _PEM_OPEN_END_RE.sub("[REDACTED]", cleaned)
+    cleaned = redact_logons(cleaned, leading=leading, cut=cut)
     cleaned = _OPERAND_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
     cleaned = _TSO_LOGON_RE.sub(r"\1/[REDACTED]", cleaned)
     cleaned = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
@@ -890,7 +899,7 @@ def _screen_part(raw: bytes, encoding: str, *, final: bool) -> str:
     """Decode one window part once (an incomplete trailing character is held
     back unless `final`), screen it, and neutralize lookalikes (`_neutralized_part`)."""
     text = codecs.getincrementaldecoder(encoding)(errors="replace").decode(raw, final=final)
-    return _neutralized_part(screen_zos_text(text))
+    return _neutralized_part(screen_zos_text(text, cut=not final))
 
 
 def _keep_first_lines(text: str, budget: int) -> str:
@@ -934,6 +943,8 @@ def _keep_last_lines(text: str, budget: int) -> str:
 def _may_carry_a_key(text: str, end: int, lead_run: int) -> bool:
     """Whether the text ending at `end` is a key plus at most one `=`/`:`/`(` and whitespace,
     so a redaction match could span the next line start; `lead_run` may be a cut key too."""
+    if open_at_line_end(text, end):
+        return True
     if end > 0 and text[end - 1] in "=:(":
         end -= 1
         while end > 0 and text[end - 1].isspace():
@@ -951,6 +962,13 @@ def _tail_start(text: str) -> int:
     end = 0
     unsafe: bool | None = None
     line_start = 0
+    # The first line is cut: an operand list it leaves open, or a last word or two on it, may
+    # have lost the keyword that makes the next line a secret.
+    open_list = _OPEN_LIST_RE.match(text)
+    listed = open_list.end() if open_list else 0
+    first_end = text.find("\n") + 1
+    if len(text[:first_end].split(None, 2)) <= 2:
+        listed = max(listed, first_end)
     while (line_end := text.find("\n", line_start)) >= 0:
         content = len(text[line_start:line_end].rstrip())
         if content:
@@ -958,7 +976,7 @@ def _tail_start(text: str) -> int:
         line_start = line_end + 1
         if unsafe is None:
             unsafe = _may_carry_a_key(text, end, lead_run)
-        if not unsafe:
+        if not unsafe and line_start > listed:
             return line_start
     return len(text)
 
@@ -979,7 +997,7 @@ def _screen_tail(raw: bytes, encoding: str, keys: _OpenKey | None = None) -> str
         if keys.open:
             end = _PEM_END_RE.search(rest)
             lead, rest = "[REDACTED]", rest[end.end() :] if end else ""
-    return _neutralized_part(lead + _redact_zos_text(rest))
+    return _neutralized_part(lead + _redact_zos_text(rest, leading=True))
 
 
 def _join_window(head: str, marker: str, tail: str) -> str:
@@ -1052,7 +1070,8 @@ def _tool_result(
     frame_tool: str | None = None,
     frame_target: str | None = None,
 ) -> dict[str, Any]:
-    screened = screen_zos_text(text)
+    # Job rows are typed fields, not the start of a file: a cut there hides no logon context.
+    screened = screen_zos_text(text, cut=truncated and frame_tool != "job_status")
     if truncated:
         screened += TRUNCATION_SUFFIX
     if frame_tool is not None and frame_target is not None:

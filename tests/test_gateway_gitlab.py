@@ -1259,6 +1259,8 @@ def test_whole_text_screen_covers_these_secret_shapes() -> None:
         "space_form_next_line": "",
         "bearer": "LWR",
         "bearer_next_line": "LWR",
+        "ftp_input": "",
+        "node_id_next_line": "",
         "url_credentials": "LWR",
     }
 

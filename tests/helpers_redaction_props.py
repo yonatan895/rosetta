@@ -51,6 +51,10 @@ FAMILIES: dict[str, Family] = {
     "space_form_next_line": Family(b"PASSPHRASE\n\n  {v}", True),
     "bearer": Family(b"Authorization: Bearer {v}", False),
     "bearer_next_line": Family(b"HDR Bearer\n  {v}", True),
+    "ftp_input": Family(
+        b"//T EXEC PGM=FTP,PARM='(EXIT'\n//INPUT DD *\nftp.example.test\nBOB\n{v}\nPUT A B\nQUIT\n/*", True
+    ),
+    "node_id_next_line": Family(b" SIGNON USERID=(BOB, -\n  {v})", True),
     "url_credentials": Family(b"git clone https://deploy:{v}@gitlab.example.test/x.git", False),
 }
 SAME_LINE = tuple(name for name, family in FAMILIES.items() if not family.spans_lines)
