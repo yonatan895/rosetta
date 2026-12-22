@@ -52,6 +52,10 @@
   named to the planner, under D1's "What a planning call reads"; built
   behind a site key that is off by default, and D1 stands as written until
   he accepts the wording and the prompt bytes.
+  **Amended 2026-12-22 (maintainer):** "Amendment: the docs Pipe states the
+  user's groups" at the end of this record. It reverses two rejected
+  alternatives of the role-tier amendment, on one condition on the identity
+  provider.
   **Amended 2026-12-08 (maintainer):** D4's entry is the mode's own
   Pipe-held secret, not the z/OS read's, and that secret admits a read made
   in the mode; it is marked "Decided 2026-12-08" in D4. The build's
@@ -1843,3 +1847,72 @@ compared with one with it off before any default decision.
   such text. For the name and owner form the check is weaker still (two
   short names, often ordinary words of a question or an excerpt): there the
   bridge's prefix lists are the guard.
+
+## Amendment: the docs Pipe states the user's groups
+
+- **Status:** accepted by the maintainer on 2026-12-22 (in session, relayed by the coordinating
+  session: "yes, accept the signed group approach", confirmed the same day with the condition
+  below). Accepted are the signed statement of groups, the reversal of the two alternatives, and the
+  condition that the identity provider always sends at least one group value. Accepting it enables
+  nothing: no request has groups until an operator names the statement key's Secret, and the
+  statement by itself permits nothing. What a group permits is decided elsewhere. The contract is
+  [user groups](../agent.md#user-groups).
+- **What it reverses.** The role-tier amendment, accepted 2026-12-03, rejected two
+  alternatives, and this uses a form of both:
+  1. "A user or role header signed by Open WebUI".
+  2. "Deriving the tier in the Pipe from `__user__` groups".
+- **Why now.** The tiers give each group its own Pipe entry (T1). Three things changed:
+  several reasoning models are offered, so one entry per group would multiply with the list;
+  a department's model key is to be chosen by group; and each tool is to be permitted
+  explicitly per group. All three ask one question, which groups is this user in, and
+  should get one answer.
+
+### Decision
+
+1. **The Pipe states facts, not a tier.** It reads the user's direct groups from Open WebUI's
+   group table for the user the server signed in, and sends all of them. It selects nothing. The
+   operator's mapping from a group to a permission is configuration of the agent.
+2. **The statement is signed for one request.** The key is its own Secret, held by the two pods.
+   The signature covers the route, the exact body, a time and a nonce.
+3. **Deny is the default.** No statement, an unproven one, a failed table read, two groups of one
+   name or a list too long to send all give no groups, with a fixed cause in the agent's log.
+4. **One resolver.** Consumers read `request.state.user_groups`. The user's own verified token
+   (T9) replaces what fills it, and changes no consumer.
+
+### The rejection's reasons, answered
+
+| Reason given on 2026-12-03 | Answer |
+|---|---|
+| The agent would act on claims it cannot verify against the identity provider | Still true. What is proven is that the Pipe read this from Open WebUI for this request. T1 already accepts Open WebUI's stored grant as the control on this path; this rests on the stored membership in the same database |
+| A signing key every admin can use | Still true, and the trust T6 already states: an admin can add any user to any group without the key. The new part is that a use of the key itself leaves no membership row to audit |
+| The code would look like authentication and survive as one | It names no person, is called a statement, and sits behind the one resolver T9 replaces |
+| The Pipe would assert a role, and a Pipe change could move a user with no stored grant to audit | The Pipe chooses nothing. The state to audit is the membership table, and the installed Pipe's hash is checked by the installer |
+
+### Guarantee
+
+| Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
+|---|---|---|---|---|
+| G10. A request has a group only if the Pipe read that membership for its signed-in user when it was sent | The membership row; the statement key; the signature over route, body, time and nonce | Open WebUI admins (memberships, group names, Functions); the identity provider (sync at sign-in); whoever can read the namespace's Secrets | 60 s on the agent's clock, once per agent process | The checks in `user_groups.py` and their tests. **Not forbidden, and accepted in T6:** an admin changing a membership or installing a Function |
+
+- **Once per process, not once.** With several agent replicas, or after a restart, the same bytes
+  can be accepted once more by each process inside the 60 s. That repeats the same question with
+  the same groups; it cannot carry another question or another group. Whoever repeats it must
+  already hold the full request. It costs one more answer and returns that answer.
+- **When a membership ends (T11).** Two of T11's build checks were run on the pinned image. A
+  removal in the group table applies to the next question of an open session, because the
+  Pipe reads the table each time. A sign-in whose claim names other values removes the groups it no
+  longer names, also when only a baseline value is left.
+- **The condition this rests on.** The identity provider must always send at least one group value. A
+  returning user whose group claim is missing or an empty list still signs in, and **keeps** every stored
+  group with no time limit. AD FS Token-Groups meets the condition: it always holds the primary group
+  ([deploy](../deploy.md#user-group-names)). The product cannot check it: such a sign-in leaves no
+  trace in Open WebUI, and a required baseline group would stay stored like the others.
+
+### Alternatives
+
+- **The user's own login token.** Still T9's target, and still blocked: the access token carries no
+  group claims. The ID token carries them, but its audience is Open WebUI.
+- **A plain group list beside a static secret.** Rejected: one captured request would let its
+  holder state any group for as long as the secret lives.
+- **One entry per group (T1, T2).** Works for one model. Rejected for the reasons above; T1 and
+  T2 stay as written for the tiers.

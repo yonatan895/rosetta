@@ -408,6 +408,8 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_enabled": False,
     "tool_research_tools": "",
     "tool_research_entry_secret": None,
+    "group_statement_key": None,
+    "previous_group_statement_key": None,
     "tool_research_max_steps": 6,
     "tool_research_max_zos_calls": 2,
     "tool_research_listing_rows": 50,

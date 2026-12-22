@@ -2875,6 +2875,22 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
   guarantee above still holds without a
   baseline. The chart's refusal of `*` and `signed-in` stays. A group literally named `*` cannot
   be configured, and a claim value `*` matches nothing (only a configured `*` is a wildcard).
+- <a id="user-group-names"></a>**Groups that permit something** ([user groups](agent.md#user-groups)), in
+  either form of the claim rules:
+  - *Names.* A group name in the operator's configuration is compared exactly with the group's name in
+    Open WebUI, which must be the claim's value. Use domain-qualified names where the forest has several
+    domains or a trust, for the reason above. A name with a backslash is single-quoted in `airgap.env`.
+  - *Condition.* The identity provider must always send at least one group value. A sign-in with a
+    missing or empty group claim succeeds for a returning user and keeps every stored group, also those
+    the person has lost (run on the pinned image). Token-Groups meets the condition through the
+    primary group, in both forms above. Another identity provider needs a rule that adds a constant value.
+  - *Prove it at the site* before the first group permits anything: put a test account in the group at the
+    identity provider, sign in, and see the group on the account in Admin > Users. Remove the account
+    from that group at the identity provider, sign out and in again, and see that Open WebUI no longer
+    lists it. Repeat after every change of the claim rules.
+  - *Cut access at once.* Remove the person from the group at the identity provider first, or the next
+    sign-in adds it back. Then an admin removes them from the group in Open WebUI, which applies to their
+    next question, and ends their sessions ("Sign out all devices").
 - **Token size.** Every group of the user is in the ID token. By default Open WebUI v0.13.4
   also sets the raw ID token as the `oauth_id_token` browser cookie on the sign-in callback
   (`utils/oauth.py` `handle_callback`). The pod's allow-list proxy reads that response header into

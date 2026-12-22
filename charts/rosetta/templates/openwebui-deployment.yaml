@@ -261,6 +261,15 @@ spec:
                   name: {{ .Values.zosRead.pipeSecret.secretName }}
                   key: pipe-secret
             {{- end }}
+            {{- with (.Values.groupStatement | default dict).secretName }}
+            # The docs Pipe states the user's Open WebUI groups to the agent, signed
+            # with this key (the same Secret the agent references).
+            - name: RAG_GROUP_STATEMENT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: statement-key
+            {{- end }}
             {{- if include "rosetta.chatImages" . }}
             # Pasted images in temporary chats (V1/V2): inline data URLs, nothing stored,
             # forwarded by the Pipe. Caps equal the agent's Settings defaults (a chart

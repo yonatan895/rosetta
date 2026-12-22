@@ -2476,3 +2476,15 @@ To back the key out, remove its line and re-run `airgap:deploy`. A release befor
 know it: take it out before going back.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 The docs Pipe can state a user's groups to the agent, off by default
+
+- With the chart value `groupStatement.secretName` set, the docs Pipe sends the names of the user's
+  Open WebUI groups with each question, signed for that question, and the agent checks them
+  ([user groups](agent.md#user-groups)). By itself this permits nothing and changes no answer.
+- With the value empty, the default, both pods and every request are as before. The installed docs
+  Pipe is a new file, so `airgap:deploy` installs it again.
+- Going back to a release before this one: remove `groupStatement` from your values first; that
+  release's chart does not know it.
+
+Nothing is removed from the extension surface.
