@@ -2561,7 +2561,12 @@ protection remains the platform's responsibility.
 
 Preserve separate CI/prod Qdrant values and sizing. CI synthetic hash jobs never become
 prod ingest; production has no EMBED_MODE key, RWO block data/work storage,
-read-only caller corpus and three agent replicas. Qdrant chart IDs are explicitly
+read-only caller corpus and three agent replicas. Every data claim the chart keeps
+(`helm.sh/resource-policy: keep`) also carries
+`argocd.argoproj.io/sync-options: Prune=false,Delete=false`: Argo CD honours the keep
+policy when an Application is deleted, not when a sync prunes
+([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D3). Without Argo CD nothing
+reads it. Qdrant chart IDs are explicitly
 null; OpenObserve uses project-assigned IDs and `Recreate` for its single local-mode writer.
 Agent and ingest image roots (source and baked BM25 snapshot included) are
 read-only; only `/tmp` and ingest's existing `/work` mount accept writes.

@@ -1702,7 +1702,7 @@ def test_openwebui_claim_is_kept_rwo_on_the_block_class(owui_chart):
     docs = _owui(owui_chart, {"storage": {"className": "fast-block"},
                               "openwebui": {**OWUI_ON["openwebui"], "storageSize": "25Gi"}})
     pvc = docs["PersistentVolumeClaim", "rag-openwebui-data"]
-    assert pvc["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"}
+    assert pvc["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
     assert pvc["spec"] == {"accessModes": ["ReadWriteOnce"], "storageClassName": "fast-block",
                            "resources": {"requests": {"storage": "25Gi"}}}
     values = _owui_values()
@@ -5420,6 +5420,24 @@ def test_site_eval_on_adds_one_cronjob_and_one_claim_and_changes_nothing_else(zo
                 assert selector and any(pod_labels.get(k) != v for k, v in selector.items()), key
 
 
+def test_every_kept_claim_and_no_other_carries_the_argo_cd_prune_and_delete_guard(zos_chart):
+    """Argo CD does not read Helm's keep policy when it prunes (ADR-0016 D3): each claim the
+    chart keeps also carries the Argo CD guard, and a claim Helm may delete does not. The kept
+    claims are counted in the template sources, so one this render leaves out fails here."""
+    values = merge_values(_every_agent_env_values(enabled=True),
+                          {"ingest": {"enabled": True, "corpusPVC": "corpus-pvc"}})
+    notes = {name: doc["metadata"].get("annotations") or {}
+             for (kind, name), doc in run_new_template(values, chart=zos_chart).items()
+             if kind == "PersistentVolumeClaim"}
+    kept = {name for name, found in notes.items() if found.get("helm.sh/resource-policy") == "keep"}
+    sources = "".join(path.read_text() for path in (CHART / "templates").rglob("*.yaml"))
+    assert len(kept) == len(re.findall(r"helm\.sh/resource-policy['\"]?:", sources)) > 0
+    assert set(notes) - kept, "a claim without the policy is rendered too"
+    guard = "argocd.argoproj.io/sync-options"
+    assert {name: found[guard] for name, found in notes.items() if guard in found} == dict.fromkeys(
+        kept, "Prune=false,Delete=false")
+
+
 # The Secret references the evaluation pod may hold: the read-only Qdrant key and the gateway's
 # model keys, the ones its own agent process calls with. Any other is refused by name.
 SITE_EVAL_SECRET_ENV = {"QDRANT_API_KEY", "LLM_API_KEY", "EMBED_API_KEY", "RERANK_API_KEY"}
@@ -5700,7 +5718,7 @@ def test_site_eval_claim_is_kept_rwo_1gi_on_the_data_class():
     and keeps the claim: helm.sh/resource-policy keep, like the chart's other data claims."""
     on = run_new_template({"siteEval": {"enabled": True}, "storage": {"className": "block-rwo"}})
     claim = on["PersistentVolumeClaim", "rag-site-eval"]
-    assert claim["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"}
+    assert claim["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
     assert claim["metadata"]["labels"] == {"app": "rag-site-eval"}
     assert claim["spec"] == {"accessModes": ["ReadWriteOnce"], "storageClassName": "block-rwo",
                              "resources": {"requests": {"storage": "1Gi"}}}

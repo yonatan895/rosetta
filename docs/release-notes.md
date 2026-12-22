@@ -2768,3 +2768,13 @@ Nothing is removed from the extension surface.
   stay in Open WebUI's database, encrypted; revoke them in LiteLLM.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Kept data claims tell Argo CD not to prune or delete them
+
+The claims the chart keeps across an uninstall (`rag-feedback-data`, `openobserve-data`,
+`rag-openwebui-data`, `rag-site-eval`) gain the annotation
+`argocd.argoproj.io/sync-options: Prune=false,Delete=false` ([deploy](deploy.md#deployment-policy)).
+The next deploy adds it to each existing claim in place: no pod restarts, and no claim's size, class,
+binding or data changes. Without Argo CD nothing reads it. There is nothing to set.
+
+Nothing is removed from the extension surface.
