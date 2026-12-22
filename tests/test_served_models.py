@@ -5,6 +5,8 @@ one model is sent can be compared with what it is sent when it is the only model
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import threading
 import time
@@ -77,6 +79,7 @@ class Gateway:
         self.held: set[str] = set()
         self.cards: list[dict] | None = []
         self.refuse: dict[str, int] = {}  # bearer key -> the status its counts get
+        self.count_gates: dict[str, threading.Event] = {}  # model -> until when its counts wait
         gateway = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -102,8 +105,13 @@ class Gateway:
             def do_POST(self) -> None:
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])))
                 key = (self.headers.get("authorization") or "").removeprefix("Bearer ")
+                if self.path.endswith("/tokenize"):  # a gateway without that route
+                    self.reply(404, b"{}")
+                    return
                 gateway.calls.append({"path": self.path, "key": key, "body": body})
                 if body.get("max_tokens") == 1:
+                    if body["model"] in gateway.count_gates:
+                        gateway.count_gates[body["model"]].wait(10)
                     status = gateway.refuse.get(key, 200)
                     self.reply(status, json.dumps({"usage": {"prompt_tokens": 50}}).encode())
                     return
@@ -158,6 +166,7 @@ HISTORY = [turn for n in range(8) for turn in (
 ASK = {"role": "user", "content": "Compare IEA500I with its earlier form and explain why"}
 REQUESTS = {
     "answer": ("/v1/answer", {"query": "What is IEA500I?"}),
+    "selected": ("/v1/answer", {"query": "How does an operator route console output to another system?"}),
     "answer-stream": ("/v1/answer", {"query": "What is IEA500I?", "stream": True}),
     "chat": ("/v1/chat", {"messages": [*HISTORY, ASK]}),
     "chat-stream": ("/v1/chat", {"messages": [*HISTORY, ASK], "stream": True}),
@@ -224,6 +233,8 @@ def test_a_model_is_sent_exactly_what_it_is_sent_when_it_is_the_only_one(
         monkeypatch.setattr(app_mod, "settings", refusing.real)
     assert refusing.read == []
     assert shared == alone
+    # That question names no identifier: the selection call, then the answer.
+    assert len([body for body in shared["selected"][1] if body.get("max_tokens") != 1]) == 2
     images_off = name % 2 == 0
     assert {mode for mode, (status, _) in shared.items() if status != 200} == ({"image"} if images_off else set())
 
@@ -271,6 +282,62 @@ def test_requests_at_the_same_time_keep_their_models_apart(monkeypatch, gateway,
     for index in range(5):
         for body in gateway.bodies(f"gateway-{index}"):
             assert body["top_k"] == 10 + index
+
+
+def test_five_waiting_count_checks_hold_up_the_start_as_one_does(
+    monkeypatch, gateway, servable_representation_gate
+):
+    """The first model's check ends after a moment, the others' stay open: the agent listens,
+    searches and answers with every model, on estimates; each count is asked for once its own
+    model's check has ended."""
+    gates = gateway.count_gates = {f"gateway-{index}": threading.Event() for index in range(5)}
+    document = json.loads(catalogue_env(0, 1, 2, 3, 4)["LLM_MODELS"])
+    for entry in document["models"]:
+        entry["settings"]["LLM_TOKEN_COUNT_SOURCE"] = "auto"
+    moment = threading.Timer(0.3, gates["gateway-0"].set)
+    moment.start()
+    try:
+        with agent(monkeypatch, gateway, 0, 1, 2, 3, 4, LLM_TOKEN_COUNT_SOURCE="auto",
+                   LLM_MODELS=json.dumps(document)) as client:
+            waiting = [gates[f"gateway-{index}"] for index in range(1, 5)]
+            assert client.get("/livez").status_code == 200
+            assert client.post("/v1/search", json={"query": "IEA500I"}).status_code == 200
+            assert all(ask(client, "answer", model_id=f"m{index}").status_code == 200 for index in range(5))
+            counted = {call["body"]["model"] for call in gateway.calls if call["body"].get("max_tokens") == 1}
+            assert "gateway-0" in counted and not counted & {"gateway-2", "gateway-3", "gateway-4"}
+            assert not any(item.tokenizer._start.done for item in app_mod.other_models.values())
+            for gate in waiting:
+                gate.set()
+            deadline = time.monotonic() + 10
+            while (not all(item.tokenizer._start.done for item in app_mod.other_models.values())
+                   and time.monotonic() < deadline):
+                time.sleep(0.01)
+            gateway.calls.clear()
+            assert ask(client, "answer", model_id="m4").status_code == 200
+            assert [body for body in gateway.bodies("gateway-4") if body.get("max_tokens") == 1]
+    finally:
+        moment.cancel()
+        for gate in gates.values():
+            gate.set()
+
+
+def test_the_shutdown_leaves_a_task_that_does_not_stop():
+    async def scenario() -> None:
+        ended = asyncio.Event()
+
+        async def goes_on() -> None:
+            while not ended.is_set():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await ended.wait()
+
+        task = asyncio.create_task(goes_on())
+        await asyncio.sleep(0)
+        await asyncio.wait_for(app_mod._stop_task(task), 5)
+        assert not task.done()
+        ended.set()
+        await task
+
+    asyncio.run(scenario())
 
 
 def test_an_id_that_is_not_served_is_one_fixed_refusal_before_any_work(

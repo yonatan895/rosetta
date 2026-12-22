@@ -9,6 +9,7 @@ read per request, and nothing here changes an answer.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from collections.abc import Iterable
@@ -147,6 +148,9 @@ def answer_settings_digest(settings: Settings) -> str:
     """12 hex characters over the effective values of ANSWER_SETTINGS, defaults included, so a
     release that changes a default or adds a counted Setting gives a new digest too."""
     values = {name: getattr(settings, name) for name in ANSWER_SETTINGS}
+    # One request form has one digest, however the deployment spells its JSON.
+    with contextlib.suppress(ValueError):
+        values["llm_extra_body"] = json.loads(settings.llm_extra_body or "{}")
     text = json.dumps(values, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("ascii")).hexdigest()[:12]
 

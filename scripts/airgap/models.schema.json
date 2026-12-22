@@ -319,7 +319,7 @@
      },
      "max_concurrent": {
       "x-key": "LLM_MAX_CONCURRENT",
-      "description": "Requests one agent replica answers with this model at a time, inside REQUEST_MAX_CONCURRENT; the model's further requests wait as REQUEST_QUEUE_MAX and REQUEST_QUEUE_WAIT_S say, without a place in the total.",
+      "description": "Requests one agent replica answers with this model at a time, inside REQUEST_MAX_CONCURRENT; the model's further requests wait as REQUEST_QUEUE_MAX and REQUEST_QUEUE_WAIT_S say, without a place in the total, and are refused at once where REQUEST_QUEUE_MAX is 0.",
       "type": "integer",
       "minimum": 1,
       "maximum": 1000

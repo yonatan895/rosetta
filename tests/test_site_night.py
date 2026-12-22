@@ -1257,6 +1257,8 @@ SERVING_SWITCHES = {
                   "ZOWE_MCP_AUTH_TOKEN": "t", "ZOWE_MCP_PIPE_SECRET": "p", "ZOWE_MCP_DRY_RUN": "false"},
     "tool_research": {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search",
                       "TOOL_RESEARCH_MAX_STEPS": "4"},
+    # The models after the first: the night asks the first, and a start counts one call.
+    "models": {"LLM_MODELS": '{"keys": [], "models": [{"id": "small", "label": "Small", "settings": {}}]}'},
 }
 SERVING_BASE = {"ANSWER_HIT_LIMIT": "20", "REQUEST_DEADLINE_S": "270", "RESEARCH_MODE_ENABLED": "true",
                 "SITE_EVAL_ROWS": "200", "PATH": os.environ.get("PATH", "")}

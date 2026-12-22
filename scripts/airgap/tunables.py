@@ -262,7 +262,7 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("LLM_MAX_CONCURRENT", "int", 0, _AGENT, "operational",
             "Requests one agent replica answers with this model at a time, inside REQUEST_MAX_CONCURRENT; "
             "the model's further requests wait as REQUEST_QUEUE_MAX and REQUEST_QUEUE_WAIT_S say, without "
-            "a place in the total.",
+            "a place in the total, and are refused at once where REQUEST_QUEUE_MAX is 0.",
             minimum=1, maximum=1000, unset_means="leaves only the total",
             model_field="max_concurrent", models_only=True, lifecycle="capacity"),
     # A model's answer depths (Settings.reasoning_depth_effort); the standard one keeps its two keys.

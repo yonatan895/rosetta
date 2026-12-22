@@ -294,6 +294,11 @@ def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: S
     served = {key: model for key, model in models.items() if model.enabled}
     if not served:
         raise ValueError(f"{name}: every model has enabled: false, so none would be served")
+    labels: dict[str, str] = {}
+    for key, model in served.items():
+        if labels.setdefault(model.label, key) != key:
+            raise ValueError(f"{name}: models.{labels[model.label]} and models.{key} have the same label: users "
+                             "could not tell their entries apart")
     default = next(iter(served.values())).settings
     refuse_other_sources(model_keys(schema), default, name, values, cli_keys)
     # A disabled model stays out of `models`, which every reader takes for the served ones.

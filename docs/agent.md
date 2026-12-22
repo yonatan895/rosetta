@@ -1659,7 +1659,9 @@ no file or one model nothing here applies.
   inside it. Limits that add up to less than the total leave the rest of it unused; when they add up
   to more, the total decides. A request that waits for a full model gives its place in the total back,
   so a full model does not hold up another. Both waits use `REQUEST_QUEUE_MAX` and
-  `REQUEST_QUEUE_WAIT_S`. A request holds its places until its response ends. The z/OS, Splunk and
+  `REQUEST_QUEUE_WAIT_S`, one after the other: such a request joins the total's queue at its end, can
+  wait `REQUEST_QUEUE_WAIT_S` twice, and is refused when that queue is full. With `REQUEST_QUEUE_MAX` 0
+  nothing waits: a full model refuses at once. A request holds its places until its response ends. The z/OS, Splunk and
   GitLab limits are held once, for all models together.
 - **What the endpoint lists.** With more than one model, each replica asks `GET /v1/models` once a
   minute, beside the requests, and `/healthz` shows `models`: `available`, `not_listed`,
@@ -3174,7 +3176,9 @@ count comes from (`tokenizer.build_tokenizer`):
   a gateway that was down at startup cannot leave the process estimating for
   life. A startup check in the lifespan (off the event loop, one fixed
   synthetic message, warn-only, never a refusal to start) front-loads that
-  discovery and logs the source the next count will ask. A `/tokenize` that
+  discovery and logs the source the next count will ask. The first model's check
+  runs before the agent listens; those of the [further models](#served-models) run
+  after it, one at a time, and until a model's check has ended its counts are estimates. A `/tokenize` that
   keeps refusing (401/403) is not "not served" and never moves on.
 - **`estimate`:** never asks the server; every count is estimated and never
   verified.

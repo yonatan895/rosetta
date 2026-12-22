@@ -195,7 +195,7 @@ from rosetta.agent.sse import (
     format_sse_event,
     output_final_payload,
 )
-from rosetta.agent.tokenizer import build_tokenizer
+from rosetta.agent.tokenizer import build_tokenizer, check_count_source
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.agent.where_used import WhereUsedRequest, WhereUsedResponse
 from rosetta.agent.zowe_mcp import build_zowe_mcp, probe_zowe_mcp
@@ -1517,9 +1517,20 @@ def _model_slots(model_settings: Settings) -> AdmissionController:
 
 
 async def _stop_task(task: asyncio.Task) -> None:
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
+    """Stop a lifespan task and wait (bounded) for it: a cancel that meets an opening connection
+    can be lost, so a task that goes on is cancelled once more and then left."""
+    task.add_done_callback(_retrieve_exception)
+    for _ in range(2):
+        await _stop_ticker(task)
+        if task.done():
+            return
+
+
+async def _check_count_sources(models: Sequence[ServedModel]) -> None:
+    """The start-up count check of each model after the first, beside the requests: one at a time,
+    so that a silent endpoint holds one worker thread and never the start of the process."""
+    for model in models:
+        await asyncio.to_thread(check_count_source, model.tokenizer, model.settings)
 
 
 @asynccontextmanager
@@ -1632,7 +1643,7 @@ async def lifespan(_app: FastAPI):
             owned.push_async_callback(_close_client, client)
             others[name] = ServedModel(
                 id=name, label=label, settings=model_settings, llm=client,
-                tokenizer=await asyncio.to_thread(build_tokenizer, model_settings, http_sync),
+                tokenizer=build_tokenizer(model_settings, http_sync, check=False),
                 settings_digest=answer_settings_digest(model_settings),
                 tool_catalogue=tool_catalogue, admission=_model_slots(model_settings),
             )
@@ -1641,6 +1652,7 @@ async def lifespan(_app: FastAPI):
         if others:
             model_discovery = ModelDiscovery(http_client, [settings, *(item.settings for item in others.values())])
             owned.push_async_callback(_stop_task, asyncio.create_task(model_discovery.run()))
+            owned.push_async_callback(_stop_task, asyncio.create_task(_check_count_sources([*others.values()])))
 
         # No runtime class sniffing: a swapped test double is used as-is (sync via maybe_await).
         import qdrant_client

@@ -944,6 +944,11 @@ def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
     digest = answer_settings_digest(plain)
     assert re.fullmatch(r"[0-9a-f]{12}", digest)
     assert answer_settings_digest(Settings(_env_file=None)) == digest
+    # One request form has one digest, as the chart and a further model of the models file spell it.
+    escaped = '{"b": 1, "a": "' + "\\" + 'u003c"}'
+    empty, no_fields, one, same = (answer_settings_digest(Settings(_env_file=None, llm_extra_body=form))
+                                   for form in ("", "{}", '{"a":"<","b":1}', escaped))
+    assert empty == no_fields == digest and one == same != digest
     moved = {name for name in Settings.model_fields
              if answer_settings_digest(plain.model_copy(update={name: "another value"})) != digest}
     assert moved == ANSWER_SETTINGS

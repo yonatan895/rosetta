@@ -72,7 +72,7 @@ ERROR_MESSAGES: dict[str, str] = {
     # secret and the tag not accepted (the agent gives one refusal for all three).
     "tool_research_disabled": "Tool research is not available in this deployment. "
                               "Choose another Rosetta model and retry.",
-    # A chat whose model the operator took away, or a Pipe ahead of its agent.
+    # A chat whose model the operator took away.
     "model_not_served": "This model is not offered any more. Choose another Rosetta model to go on "
                         "with this chat.",
     # The state-of-play entry (its two refusals that can reach it; it always streams).

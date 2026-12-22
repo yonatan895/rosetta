@@ -1343,6 +1343,7 @@ models:
     ("    temperature: 1e-1", "must be a number from 0 to 2, written in digits without quotes"),
     ("    enabled: no", "line 5: models.big.enabled must be true or false"),
     ("    enabled: false", "every model has enabled: false"),
+    ("  other: {model: m, window: 4096, label: big}", "models.big and models.other have the same label"),
     (f"    description: <b>{SUPPLIED}</b>", "line 5: models.big.description must be plain text"),
     ("    modes: [live_tools]", "must be one of research, coding"),
     ("    tools: manuals_search", "line 5: models.big.tools (LLM_TOOLS) must be a list"),

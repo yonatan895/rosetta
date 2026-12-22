@@ -2374,9 +2374,10 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-22 Several reasoning models, each with its settings in one file, models.yaml, by key
 
-With `LLM_MODELS_FILE` unset this entry changes two things: a `models.yaml` that lies beside the
-operator file is refused, because it would not count, and an API request that carries the new field
-`model_id` is refused, because no model has an id. The rendered manifests are the same but for the
+With `LLM_MODELS_FILE` unset this entry changes three things: a `models.yaml` that lies beside the
+operator file is refused, because it would not count; an API request that carries the new field
+`model_id` is refused, because no model has an id; and every `settings_digest` is a new value, because
+more settings are counted, so digests from before this release match none after it. The rendered manifests are the same but for the
 source of the Open WebUI Pipe and its digest; the requests to the model and the prompts are the same.
 
 - `LLM_MODELS_FILE` (default unset): the name of a `models*.yaml` file beside `airgap.env` that holds the
@@ -2396,6 +2397,9 @@ source of the Open WebUI Pipe and its digest; the requests to the model and the 
   research that its settings name. An admin must grant each new entry to the docs group once. A model must be in the file and allowed by the gateway key.
 - `max_concurrent` of a model limits how many requests a replica answers with it at a time, inside
   `REQUEST_MAX_CONCURRENT`. The limits towards z/OS, Splunk and GitLab are shared by all models.
+- Two served models with the same label are refused. The agent listens before the token count checks of
+  the models after the first have ended, and estimates their counts until then. The scheduled site
+  evaluation starts its agent with the first model only.
 - With more than one model the agent asks the endpoint's model list once a minute, and `/healthz` and
   the smoke test show what it says of each. The gateway probe asks every model;
   `probe_gateway.py --model-id` asks one.

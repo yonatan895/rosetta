@@ -99,6 +99,7 @@ class ModelDiscovery:
         self._http = http
         self._models = tuple(models)
         self.states: Mapping[str, str] = {item.llm_model_id: UNKNOWN for item in self._models}
+        self._failed = False
 
     async def refresh(self) -> None:
         # One endpoint and one key serve every model of the file.
@@ -112,8 +113,11 @@ class ModelDiscovery:
                 )
             response.raise_for_status()
             document = response.json()
+            self._failed = False
         except Exception as exc:  # noqa: BLE001 — a report; the endpoint's state stays unknown
-            log.warning(json_log("models", "model_list", error=error_type(exc)))
+            if not self._failed:  # once, not every minute
+                log.warning(json_log("models", "model_list", error=error_type(exc)))
+            self._failed = True
         states = {item.llm_model_id: listed_state(document, item.llm_model_reasoning or "", item.llm_max_model_len)
                   for item in self._models}
         if states != self.states:

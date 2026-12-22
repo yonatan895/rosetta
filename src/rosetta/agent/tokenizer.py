@@ -602,17 +602,27 @@ def _vllm_tokenizer(
     )
 
 
+@dataclass
+class _StartCheck:
+    """Whether the `auto` start-up check has ended, shared by every view of one counter."""
+
+    done: bool = True
+
+
 class AutoTokenizer:
     """`LLM_TOKEN_COUNT_SOURCE=auto`: /tokenize until pinned as not served, then completion usage.
 
-    Chosen per count, so a gateway down at startup cannot pin the estimator for life.
+    Chosen per count, so a gateway down at startup cannot pin the estimator for life. While its
+    start-up check has not ended, every count is the estimate: no request waits beside the check.
     """
 
     counts_request_temperature = True
 
-    def __init__(self, tokenize: VllmTokenizer, usage: CompletionUsageTokenizer) -> None:
+    def __init__(self, tokenize: VllmTokenizer, usage: CompletionUsageTokenizer,
+                 start: _StartCheck | None = None) -> None:
         self._tokenize = tokenize
         self._usage = usage
+        self._start = start or _StartCheck()
         self._local = threading.local()
 
     @property
@@ -627,9 +637,13 @@ class AutoTokenizer:
         return "estimate" if self._usage._pinned else "completion_usage"
 
     def with_credential(self, credential: ModelCredential) -> AutoTokenizer:
-        return AutoTokenizer(self._tokenize.with_credential(credential), self._usage.with_credential(credential))
+        return AutoTokenizer(self._tokenize.with_credential(credential), self._usage.with_credential(credential),
+                             self._start)
 
     def count_tokens(self, text: str) -> int:
+        if not self._start.done:
+            self._local.remote = False
+            return estimate_tokens(text)
         count = self._tokenize.count_tokens(text) if not self._tokenize._pinned else estimate_tokens(text)
         self._local.remote = not self._tokenize._pinned and self._tokenize.remote_confirmed
         return count
@@ -642,6 +656,11 @@ class AutoTokenizer:
         temperature: float | None = None,
     ) -> int:
         self._local.remote = False
+        if not self._start.done:
+            return FallbackTokenizer().count_messages(messages, reasoning_effort=reasoning_effort)
+        return self._ask(messages, reasoning_effort, temperature)
+
+    def _ask(self, messages: list[ChatMessage], reasoning_effort: str | None, temperature: float | None) -> int:
         if not self._tokenize._pinned:
             count = self._tokenize.count_messages(messages, reasoning_effort=reasoning_effort)
             if self._tokenize.remote_confirmed or not self._tokenize._pinned:
@@ -660,47 +679,64 @@ def with_credential(tokenizer: Tokenizer, credential: ModelCredential) -> Tokeni
     return bind(credential) if callable(bind) else tokenizer
 
 
-def _select_auto(
-    settings: Settings, client: httpx2.Client | None, clock: Callable[[], float] = time.monotonic
-) -> AutoTokenizer:
-    """One warn-only startup count on a fixed message; logs the selected source."""
-    auto = AutoTokenizer(
-        _vllm_tokenizer(settings, client, clock),
-        CompletionUsageTokenizer.from_settings(settings, client, clock),
-    )
-    with contextlib.suppress(PromptWindowExceededError):
-        auto.count_messages(
-            _STARTUP_CHECK_MESSAGES, reasoning_effort=settings.llm_reasoning_effort_simple
-        )
+def _of_model(settings: Settings) -> str:
+    """Which of the operator's models a log line is about; nothing without a models file."""
+    return f" of model {settings.llm_model_id}" if settings.llm_model_id else ""
+
+
+def _named[Counter: _RemoteCount](counter: Counter, settings: Settings) -> Counter:
+    counter._label += _of_model(settings)
+    return counter
+
+
+def check_count_source(auto: Tokenizer, settings: Settings) -> None:
+    """The start-up check of `auto`, nothing for another source: one warn-only count on a fixed
+    message; logs the selected source. Sends a request: call it off the event loop."""
+    if not isinstance(auto, AutoTokenizer):
+        return
+    try:
+        with contextlib.suppress(PromptWindowExceededError):
+            auto._ask(_STARTUP_CHECK_MESSAGES, settings.llm_reasoning_effort_simple, None)
+    finally:
+        auto._start.done = True
+    of = _of_model(settings)
     confirmed = auto.remote_confirmed
     # The check's own thread must not read as a confirmed request count.
     auto._local.remote = False
     source = auto.source()
     if source == "estimate":
-        log.warning("token count source: estimator (neither /tokenize nor completion usage counts)")
+        log.warning("token count source%s: estimator (neither /tokenize nor completion usage counts)", of)
     else:
         log.info(
-            "token count source: %s (%s at startup)",
+            "token count source%s: %s (%s at startup)",
+            of,
             source,
             "confirmed" if confirmed else "retry window",
         )
-    return auto
 
 
 def build_tokenizer(
     settings: Settings,
     client: httpx2.Client | None = None,
     clock: Callable[[], float] = time.monotonic,
+    *,
+    check: bool = True,
 ) -> Tokenizer:
     """The counter LLM_TOKEN_COUNT_SOURCE selects, else the estimator.
 
-    Only `auto` sends a request here; call it off the event loop.
+    Only `auto` sends a request here; call it off the event loop. Without `check` it sends none:
+    the caller owes `check_count_source`, and the counter estimates until then.
     """
     source = settings.llm_token_count_source
     if source == "estimate" or not (settings.llm_base_url and settings.llm_model_reasoning):
         return FallbackTokenizer()
     if source == "completion_usage":
-        return CompletionUsageTokenizer.from_settings(settings, client, clock)
+        return _named(CompletionUsageTokenizer.from_settings(settings, client, clock), settings)
     if source == "auto":
-        return _select_auto(settings, client, clock)
-    return _vllm_tokenizer(settings, client, clock)
+        auto = AutoTokenizer(_named(_vllm_tokenizer(settings, client, clock), settings),
+                             _named(CompletionUsageTokenizer.from_settings(settings, client, clock), settings),
+                             _StartCheck(done=False))
+        if check:
+            check_count_source(auto, settings)
+        return auto
+    return _named(_vllm_tokenizer(settings, client, clock), settings)
