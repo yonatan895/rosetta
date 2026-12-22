@@ -337,25 +337,26 @@ async def _stated_groups(user: object) -> dict[str, Any]:
     return {"groups": sorted(mine)}
 
 
-def group_statement(key: bytes, stated: dict[str, Any], path: str, body: bytes, *, now: float,
-                    nonce: str) -> str:
+def group_statement(key: bytes, stated: dict[str, Any], path: str, audit: str, body: bytes, *,
+                    now: float, nonce: str) -> str:
     """The signed header value for one request: version, time, nonce, statement, HMAC-SHA256 over
-    these with the route and the body's SHA-256 (the agent's `user_groups.signature`)."""
+    these with the route, the audit tag ("" without one) and the body's SHA-256 (the agent's
+    `user_groups.signature`)."""
     text = base64.urlsafe_b64encode(json.dumps(stated, ensure_ascii=False).encode("utf-8")).decode("ascii")
     stamp = str(int(now))
-    signed = "\n".join((_GROUPS_VERSION, stamp, nonce, path, hashlib.sha256(body).hexdigest(), text))
+    signed = "\n".join((_GROUPS_VERSION, stamp, nonce, path, audit, hashlib.sha256(body).hexdigest(), text))
     mac = hmac.new(key, signed.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{_GROUPS_VERSION}.{stamp}.{nonce}.{text}.{mac}"
 
 
-async def _group_headers(user: object, path: str, body: bytes) -> dict[str, str]:
+async def _group_headers(user: object, path: str, audit: str, body: bytes) -> dict[str, str]:
     """The groups header of one call; {} while the pod holds no usable key."""
     key = os.environ.get(GROUP_KEY_ENV, "").strip()
     if not _PIPE_SECRET.fullmatch(key):
         return {}
 
     def signed(stated: dict[str, Any]) -> str:
-        return group_statement(key.encode("ascii"), stated, path, body, now=time.time(),
+        return group_statement(key.encode("ascii"), stated, path, audit, body, now=time.time(),
                                nonce=secrets.token_hex(16))
 
     stated = await _stated_groups(user)
@@ -926,8 +927,9 @@ class _CitationsFilter:
 
 @asynccontextmanager
 async def _sent(client: httpx.AsyncClient, call: httpx.Request, user: object) -> AsyncIterator[httpx.Response]:
-    """`call` as `client.stream` sends it, with the user's groups signed over its exact bytes."""
-    call.headers.update(await _group_headers(user, CHAT_PATH, call.content))
+    """`call` as `client.stream` sends it, with the user's groups signed over its audit tag and
+    exact bytes."""
+    call.headers.update(await _group_headers(user, CHAT_PATH, call.headers.get(ZOS_AUDIT_HEADER, ""), call.content))
     response = await client.send(call, stream=True)
     try:
         yield response

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import json
 import logging
 import re
@@ -1053,6 +1055,39 @@ def test_the_agent_logs_its_changed_settings_once_at_start_and_none_of_their_tex
     assert "QDRANT_API_KEY" not in counted
     blob = "\n".join(lines)
     assert lines and not any(canary in blob for canary in CANARIES)
+
+
+@pytest.mark.parametrize("asked_at,signed_for,names", [
+    ("/v1/chat", "/v1/chat", {"Storage"}),
+    ("/v1/chat/completions", "/v1/chat/completions", {"Storage"}),
+    ("/v1/chat/completions", "/v1/chat", set()),
+], ids=["chat", "alias", "signed-for-the-other-route"])
+def test_a_chat_request_holds_the_groups_signed_for_it(
+    monkeypatch, servable_representation_gate, asked_at, signed_for, names
+):
+    """docs/agent.md#user-groups through the served routes: what a consumer finds on the request,
+    also when it waited longer than a statement's 60 s for its slot."""
+    key, held = "k" * 40, []
+    keep = app_mod._keep_user_groups
+
+    def after_a_wait(request, body):
+        request.state.started -= 100.0
+        keep(request, body)
+        held.append(request.state.user_groups)
+
+    monkeypatch.setattr(app_mod, "_keep_user_groups", after_a_wait)
+    body = json.dumps({"messages": [{"role": "user", "content": "What is IEA500I?"}]}).encode()
+    stamp, stated = str(int(time.time()) - 100), base64.urlsafe_b64encode(b'{"groups": ["Storage"]}').decode()
+    # The contract's own words (docs/agent.md), not the code's function.
+    text = "\n".join(("v1", stamp, "n", signed_for, "", hashlib.sha256(body).hexdigest(), stated))
+    mac = hmac.new(key.encode(), text.encode(), hashlib.sha256).hexdigest()
+    with agent_client(monkeypatch, llm=FakeLLM(), search=MagicSearch(), env={
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "", "GROUP_STATEMENT_KEY": key,
+    }) as c:
+        resp = c.post(asked_at, content=body, headers={
+            "Content-Type": "application/json", "X-Rosetta-Groups": f"v1.{stamp}.n.{stated}.{mac}"})
+    assert resp.status_code == 200
+    assert [(set(found.names), bool(found)) for found in held] == [(names, bool(names))]
 
 
 def test_an_unproven_group_statement_leaves_the_turn_as_it_was_and_logs_only_its_cause(
