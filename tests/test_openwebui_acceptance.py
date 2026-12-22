@@ -1607,8 +1607,7 @@ def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_che
 @pytest.mark.parametrize("held, reaches", [("granted", True), ("NOT granted; restart Open WebUI to grant it", False)])
 def test_team_tools_reaches_its_phase_once_the_running_server_grants_the_team_group(tmp_path, held, reaches):
     """The team group is named, never looked up; the phase starts only after tool_grants.py --check in the
-    running container says that group is granted (an admin role with no group makes the check exit 1 either
-    way). sh has no locals: render_chart's loop must not overwrite team_tools' directory variable."""
+    running container says that group is granted, whatever its exit code. sh has no locals: render_chart's loop must not overwrite team_tools' directory variable."""
     stub = tmp_path / "kubectl"
     stub.write_text('#!/bin/sh\n[ "$1" = kustomize ] && cat "$2/chart.yaml"\nexit 0\n')
     stub.chmod(0o755)
@@ -1632,7 +1631,7 @@ k() {{
         *'apply -f '*'/render-team/openwebui.yaml') echo deployed >> "$STATE/order" ;;
         *'exec deploy/rag-openwebui -c openwebui -- python3 /opt/rosetta/openwebui/tool_grants.py --check')
             echo 'splunk: internal-team: one group, {held}'
-            echo 'splunk: owui-admins: no group has this name, NOT granted'
+            echo 'splunk: owui-admins: no group has this name, and an admin role needs none'
             return 1 ;;
     esac
     return 0

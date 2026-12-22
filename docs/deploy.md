@@ -4227,7 +4227,10 @@ what they read: no setting prevents that. An Open WebUI admin can read the datab
 **Site procedure.** Do it before you open sign-in to people outside the group.
 1. *Name the groups.* Take the group names from the identity team and prove the group claim with a test
    account, as [group names](#user-group-names) says. The identity provider must always send at least
-   one group.
+   one group. Then, as an Open WebUI admin, create each group in Admin > Users > Groups, with exactly
+   the name that the claim sends and the key will hold. Sign-in never creates a group, and it puts a member
+   into one only at their next sign-in after the group exists. While the group does not exist, its
+   members are refused like everybody else.
 2. *Create the Secret.*
 
    ```sh
@@ -4239,16 +4242,17 @@ what they read: no setting prevents that. An Open WebUI admin can read the datab
 4. *Remove earlier shares.* If chat sharing was ever on, have each member delete their shared links
    in Open WebUI, or delete the shared chats. The proxy closes the share
    routes, but a chat that was shared for joint use stays open to its grantee under the chat's own address.
-5. *With a Team model*, sign in once as a member, so that Open WebUI creates the group, restart
-   `deploy/rag-openwebui`, and check the names:
+5. *With a Team model*, restart `deploy/rag-openwebui` if a group of step 1 was created after the pod
+   started, and check the names:
 
    ```sh
    oc -n "$NAMESPACE" exec deploy/rag-openwebui -c openwebui -- python3 /opt/rosetta/openwebui/tool_grants.py --check
    ```
 
-   Every group must say `one group, granted` (exit 0 when all names do). A name with no group, or with two, grants nothing. A
-   group created, renamed or replaced later counts from the next restart, which the check says. An
-   admin role that is no group is listed as `no group has this name`; that line is expected.
+   Every group must say `one group, granted`. An admin role that is no group says `no group has this name, and
+   an admin role needs none`, which is as good. The command exits 0 when every name says one of the two, else 1. Any
+   other name with no group, or with two, grants nothing. A
+   group created, renamed or replaced later counts from the next restart, which the check says.
 6. *Test with two accounts*, neither an admin.
    - Inside the group: the tool-research entry shows its tool calls, and a question naming a data set
      starts with the `z/OS read of` line.
@@ -5279,7 +5283,9 @@ addresses and paths are never shown):
   generation), a library entry that names a member, `ZOS_READ_ENABLED_TOOLS`
   outside `dataset_read`, `job_status`, `jes_spool_read` and `member_list`
   (`uss_read` stays unapproved), JES tools without a jobname or owner prefix,
-  and `member_list` without `ZOS_READ_LIBRARY_ALLOWLIST`. The name, prefix and tool rules are the bridge's
+  and `member_list` without `ZOS_READ_LIBRARY_ALLOWLIST`. The word [`security-product`](#zos-no-lists)
+  satisfies the last two as well: in `ZOS_READ_JES_JOBNAME_PREFIXES` for the JES tools, in
+  `ZOS_READ_DATASET_ALLOWLIST` for `member_list`. The name, prefix and tool rules are the bridge's
   own, pinned against `rosetta.mcp.bridge` in `tests/test_map_values.py`. With tool research
   on, `TOOL_RESEARCH_TOOLS` may name only z/OS tools this list holds (its default set when unset);
   any other is refused ([tool-directed research](#owui-tool-research)).
