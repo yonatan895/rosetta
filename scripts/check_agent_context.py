@@ -248,10 +248,21 @@ def check(root: Path, client_limit: int | None = None) -> tuple[list[str], list[
                     errors.append(f"{record}: allowlisted skill {name} missing from {SKILLS}")
                 elif provider in ENTRY_POINT_PROVIDERS:
                     links(skill, read(skill))
+        index = root/SKILLS/"index.md"
+        # Skills written here have no upstream pin, notice or licence: the index lists them.
+        block = ALLOWLIST.search(read(index)) if index.is_file() else None
+        own = {line[2:].strip() for line in block[1].splitlines() if line.startswith("- ")} if block else set()
+        for name in sorted(own & allowed):
+            errors.append(f"{SKILLS/name}: skill claimed by multiple provider allowlists")
+        for name in sorted(own):
+            if (skill := root/SKILLS/name/"SKILL.md").is_file():
+                links(skill, read(skill))
+            else:
+                errors.append(f"{index.relative_to(root)}: allowlisted skill {name} missing from {SKILLS}")
+        allowed.update(own)
         present = {path.name for path in (root/SKILLS).iterdir() if path.is_dir()}
         for name in sorted(present - allowed):
             errors.append(f"{SKILLS/name}: skill not in provider allowlists")
-        index = root/SKILLS/"index.md"
         if not index.is_file():
             errors.append(f"{SKILLS}/index.md: repository-owned index missing")
         else:
