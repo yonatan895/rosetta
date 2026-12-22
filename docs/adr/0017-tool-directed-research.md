@@ -1873,7 +1873,7 @@ compared with one with it off before any default decision.
    group table for the user the server signed in, and sends all of them. It selects nothing. The
    operator's mapping from a group to a permission is configuration of the agent.
 2. **The statement is signed for one request.** The key is its own Secret, held by the two pods.
-   The signature covers the route, the exact body, a time and a nonce.
+   The signature covers the route, the audit tag, the exact body, a time and a nonce.
 3. **Deny is the default.** No statement, an unproven one, a failed table read, two groups of one
    name or a list too long to send all give no groups, with a fixed cause in the agent's log.
 4. **One resolver.** Consumers read `request.state.user_groups`. The user's own verified token

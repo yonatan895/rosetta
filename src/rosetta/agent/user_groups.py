@@ -3,7 +3,7 @@
 
 The docs Pipe reads them from Open WebUI's group table for the user the server signed in, and
 states them in one header signed with a key only the Pipe and the agent hold. The signature covers
-the route, the exact body, a time and a nonce, so it serves one request. This module checks it and
+the route, the audit tag, the exact body, a time and a nonce, so it serves one request. This module checks it and
 decides nothing: a consumer looks the names up in the operator's configuration.
 
 Everything but a proven statement is no groups. The cause is one fixed word; a group name is never
@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Final
 
-from rosetta.agent.live_state import usable_pipe_secret
+from rosetta.agent.live_state import AUDIT_TAG_HEADER, usable_pipe_secret
 
 HEADER: Final = b"x-rosetta-groups"
 VERSION: Final = "v1"
@@ -43,15 +43,22 @@ _STATED_CAUSES: Final = frozenset({"lookup_failed", "ambiguous_name", "too_long"
 
 @dataclass(frozen=True)
 class UserGroups:
-    """The proven group names; else none, and `cause` says why in one fixed word."""
+    """The proven group names; else none, and `cause` says why in one fixed word. True only with a
+    name, so `if user_groups` never passes for a user in no group."""
 
     names: frozenset[str] = frozenset()
     cause: str | None = None
 
+    def __bool__(self) -> bool:
+        return bool(self.names)
 
-def signature(key: bytes, stamp: str, nonce: str, path: str, body_sha256: str, statement: str) -> str:
-    """HMAC-SHA256 over every part, one per line; no part can hold a line end."""
-    text = f"{VERSION}\n{stamp}\n{nonce}\n{path}\n{body_sha256}\n{statement}"
+
+def signature(
+    key: bytes, stamp: str, nonce: str, path: str, audit_tag: str, body_sha256: str, statement: str
+) -> str:
+    """HMAC-SHA256 over every part, one per line; no part can hold a line end. The audit tag is ""
+    on a call without one."""
+    text = f"{VERSION}\n{stamp}\n{nonce}\n{path}\n{audit_tag}\n{body_sha256}\n{statement}"
     return hmac.new(key, text.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
@@ -75,7 +82,8 @@ class GroupStatements:
         """The groups stated for the request with this path and body, which arrived `waited_s` ago."""
         if not self._keys:
             return UserGroups(cause="not_configured")
-        values = [value for name, value in headers if name.lower() == HEADER]
+        sent = [(name.lower(), value) for name, value in headers]
+        values = [value for name, value in sent if name == HEADER]
         if not values:
             return UserGroups(cause="absent")
         if len(values) != 1 or len(values[0]) > HEADER_MAX:
@@ -84,10 +92,11 @@ class GroupStatements:
         if len(parts) != 5 or parts[0] != VERSION:
             return UserGroups(cause="malformed")
         _, stamp, nonce, statement, presented = parts
+        tag = b",".join(value for name, value in sent if name == AUDIT_TAG_HEADER).decode("latin-1")
         digest = hashlib.sha256(body).hexdigest()
         # Every key is compared (no early exit), before any part is read.
         matches = [hmac.compare_digest(
-            signature(key, stamp, nonce, path, digest, statement).encode(), presented.encode("latin-1"))
+            signature(key, stamp, nonce, path, tag, digest, statement).encode(), presented.encode("latin-1"))
             for key in self._keys]
         if not any(matches):
             return UserGroups(cause="signature")

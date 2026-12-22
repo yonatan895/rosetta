@@ -942,3 +942,14 @@ def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
     moved = {name for name in Settings.model_fields
              if answer_settings_digest(plain.model_copy(update={name: "another value"})) != digest}
     assert moved == ANSWER_SETTINGS
+
+
+@pytest.mark.parametrize("held", ["GROUP_STATEMENT_KEY", "PREVIOUS_GROUP_STATEMENT_KEY"])
+@pytest.mark.parametrize("other", ["ZOWE_MCP_PIPE_SECRET", "TOOL_RESEARCH_ENTRY_SECRET"])
+def test_a_group_statement_key_that_is_another_pipe_secret_stops_the_agent(monkeypatch, held, other):
+    """One value with two uses would let one request pass as the other (docs/agent.md#user-groups)."""
+    monkeypatch.setenv(held, "k" * 40)
+    monkeypatch.setenv(other, "k" * 40 + " ")
+    with pytest.raises(ValidationError, match="must not hold the value of another secret") as refused:
+        Settings()
+    assert "k" * 40 not in str(refused.value).split("input_value")[0]
