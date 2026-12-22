@@ -253,7 +253,8 @@ documentation.
     gateway defaults them to 3 calls in flight and 60 a minute in both modes.
     A call over a cap gets the existing `busy` or `rate_limited` code, and a
     refused call counts against no rate. *(Amended 2026-12-22, ADR-0017 S15: a call
-    over the calls in flight first waits for a slot, for at most half its time.)* The caps are per process, which
+    over the calls in flight first waits for a slot, for at most half its time; S17: a
+    search Splunk surely did not run is asked again, each try counted under the rates.)* The caps are per process, which
     means per pod: run one replica, or divide the caps by the replica count.
 
 ## Shared credentials (amends ADR-0011's table)

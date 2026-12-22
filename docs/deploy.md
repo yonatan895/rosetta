@@ -3981,6 +3981,18 @@ line shows several tool entries with the same `step`, and its planning entries a
 reads ([turn record](agent.md#turn-record)). Turn it off: remove the line and re-run
 `airgap:deploy`; the in-flight keys then do nothing.
 
+<a id="source-call-times"></a>
+**Where the time of the live reads goes.** One line per source, over whatever log you give it: the calls, the median
+and the slowest time, and the part that took most of it. Numbers and fixed words only:
+
+```sh
+oc logs deploy/rag-agent --since=24h | oc exec -i deploy/rag-agent -- python3 -m rosetta.agent.turn_record
+```
+
+`oc logs deploy/...` reads one pod; with several, read them with the pods' label. "Not stated" is time no part
+covers. A search that was refused and asked again shows as pauses; its `cause` is in the gateway's log
+([logs](team-tools.md)).
+
 <a id="tool-research-replan"></a>
 **A tool-research step that made no call is planned again.** Off by default. One optional
 `airgap.env` key, a [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_REPLAN_ENABLED`

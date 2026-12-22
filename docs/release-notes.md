@@ -2799,3 +2799,20 @@ Nothing is removed from the extension surface.
 - To go back, deploy the release before; set the key to 1 or 2 first, because it refuses 3 and 4.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk searches are asked again when Splunk is full, and the log says where the time went
+
+- **A Splunk search that Splunk did not take is asked again** by the Splunk gateway: when no connection was
+  made, Splunk said it was overloaded, or its limit of searches at once was reached. Up to three more tries with
+  growing random pauses, inside the time the search has anyway. A search that timed out or may have run is
+  never repeated. z/OS and GitLab reads are not repeated ([Splunk gateway](team-tools.md#splunk-gateway)).
+- The gateway's log line of a failed call names the reason in one word (`cause`), for example
+  `search_quota` or `disk_quota`. The texts users read are unchanged.
+- **The turn's log line splits the time of each live read** into waiting, connection and logon, the source's work and
+  transfer, with Splunk's own run time when its server returns it ([turn record](agent.md#turn-record)). One command
+  sums it up per source ([deploy](deploy.md#source-call-times)).
+- To try it: ask a question that needs a Splunk search, then run that command.
+- There is no new key. The agent, the gateways and the bridge can be of different releases: the times are then
+  missing, nothing else. To go back, deploy the release before.
+
+Nothing is removed from the extension surface.

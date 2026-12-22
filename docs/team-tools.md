@@ -303,7 +303,10 @@ name keys and never values. Secrets never appear in the file.
 **Logs.** One line per `tools/call` on logger `gateway`: `{"action":
 "gateway_call", "gateway", "request_id", "sub", "sub_hash", "tool", "decision",
 "rows", "bytes_out", "truncated", "elapsed_ms"}`, at INFO for `ok` and WARNING
-otherwise. A call naming an unknown tool logs `{"action": "gateway_call",
+otherwise. A failed backend call adds `cause`, one word: `not_connected`, `rate` (429), `overloaded` (503),
+`search_quota` or `disk_quota` (Splunk's limits), `timeout`, `broken` (the connection broke after the request was
+sent), `status` (any other status that means unavailable), `rpc_error` or `search_error` (an error in no known form).
+A search that was asked more than once adds `tries` and `pause_ms`. A call naming an unknown tool logs `{"action": "gateway_call",
 "gateway", "sub", "tool": null, "decision": "unknown_tool"}`. A handler fault adds `{"action": "gateway_fault", "gateway",
 "request_id", "tool", "error_type"}`. Arguments, results, tokens and exception
 text are never logged; the HTTP client loggers (`httpx`, `httpx2`, `httpcore`) are
@@ -688,8 +691,15 @@ caller's own token is never forwarded.
   session, is `upstream_protocol`.
 - `tools/list` follows `nextCursor` for at most 10 pages.
 - A JSON-RPC error answer is `upstream_error`; other statuses map as in the
-  backend client above. Every request of one call shares one deadline,
+  backend client above. Every request of one try shares one deadline,
   `backend.timeout_s`.
+- A search that surely did not run is asked again: no connection was made, a 429, a 503, or
+  Splunk's text for its limit of searches at once. At most three more tries, after a random
+  pause of up to 1, 2 and 4 seconds plus a stated `Retry-After` in seconds, none after half of the call's
+  time, each counted under the rates, and at most 20 a minute for all callers. A full
+  disk quota, a timeout, a broken connection, a refusal and any other error are answered at once
+  ([ADR-0017](adr/0017-tool-directed-research.md) S17). A search that ran out of time is called off with
+  `notifications/cancelled`; whether the server stops it is not known.
 
 **Start-up check.** `check_backend` initializes, lists the tools and refuses
 with a fixed reason:

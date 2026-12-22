@@ -2097,6 +2097,34 @@ connection held a call for the call's whole time.
   marked: the bridge's logon stop is its only breaker, and nothing here adds a
   logon or repeats a call.
 
+- **S17. A Splunk search that surely did not run is asked again** (approved in
+  outcome 2026-12-22: "robust timeouts, retrying and exponential backoffs"; the
+  values are proposed). The Splunk gateway is the one place that repeats, and only it.
+  - *What:* a connection that was not made, a 429, a 503, and Splunk's own text for a
+    full quota of searches ("maximum number of concurrent"), as a 503 or in a tool error.
+    Nothing else: a timeout or a connection that broke after the request was sent may have
+    left the search running; a full disk ("maximum disk usage quota", "minimum free disk
+    space") is no passing load, though its text names the same concurrency fields; a
+    refused argument or permission and an error of an unknown form would fail again.
+  - *When:* at most three more tries, after a random pause of up to 1, 2 and 4 seconds
+    (`RETRY_PAUSES_S`), a stated `Retry-After` added to it. None starts after half of the
+    call's time, or once its caller has left. Each counts under the per-minute rates, and
+    all callers together get 20 a minute (`AGAIN_PER_MINUTE`), a third of the default rate.
+  - *Its slot:* a call keeps it while it pauses. The slot stands for room at Splunk, which
+    has just said there is none; given back, it would only bring the next waiting call to the same refusal.
+  - *A search out of time* is called off with MCP's cancel notice, sent once and within two seconds
+    (`CANCEL_NOTICE_S`). Nothing rests on it: whether the server then stops the search is not known.
+    None is sent when only the caller left, because a server that obeys sends no answer and the slot would wait for one.
+  - *What is seen:* codes and sentences are unchanged. The decision line names the class of a
+    failure in one word (`cause`) and the `tries`; Splunk's text goes nowhere.
+  - z/OS calls are never repeated. GitLab reads are not repeated either.
+- **S18. The turn record says where the time of a source call went** (approved 2026-12-22).
+  The gateway or the bridge that serves a call measures the one part the call is in, so the parts do not
+  overlap, and states them in the result's `_meta` (`rosetta/call-parts`): whole numbers under
+  closed names. A gateway sends them to the agent's caller only. An older peer ignores them,
+  and a call without them has none in the record. No prompt, answer or ledger holds them
+  ([turn record](../agent.md#turn-record)).
+
 ### The time a Splunk search has
 
 At the defaults the agent waits 60 s for a search, the gateway ends a call at
