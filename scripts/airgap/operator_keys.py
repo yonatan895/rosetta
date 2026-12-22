@@ -640,6 +640,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="interlock",
     ),
     OperatorKey(
+        "OPENOBSERVE_RETENTION_DAYS", _SEC_TRACING, "int", 14,
+        "Days the bundled OpenObserve keeps traces and metrics; older ones are deleted (3..3650).",
+        frozenset({"shell_snapshot", "example", "preflight", "mapper"}),
+        helm_path="openobserve.retentionDays", min_value=3, max_value=3650,
+        lifecycle="capacity",
+    ),
+    OperatorKey(
         "OTEL_DEPLOYMENT_ENVIRONMENT", _SEC_TRACING, "str", "",
         "OpenTelemetry deployment.environment resource attribute on emitted spans.",
         _EX_CHART, helm_path="tracing.deploymentEnvironment",

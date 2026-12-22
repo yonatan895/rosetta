@@ -1228,7 +1228,7 @@ def test_openobserve_and_otelcol_images_follow_tracing(monkeypatch, mapper_env, 
         "pullPolicy": "IfNotPresent"}
 
 
-def test_openobserve_run_as_id_maps_only_when_set_and_bundled(monkeypatch, mapper_env):
+def test_openobserve_keys_map_only_when_set_and_bundled(monkeypatch, mapper_env):
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     assert "runAsId" not in load_values(out).get("openobserve", {})
@@ -1240,7 +1240,20 @@ def test_openobserve_run_as_id_maps_only_when_set_and_bundled(monkeypatch, mappe
     monkeypatch.setenv("OPENOBSERVE_RUN_AS_ID", "10001")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.platform:4318")
     r, _ = mapper_env()
-    assert r.returncode != 0 and "requires the bundled OpenObserve" in r.stderr
+    assert r.returncode != 0 and "OPENOBSERVE_RUN_AS_ID requires the bundled OpenObserve" in r.stderr
+    # The retention: beside the id, inside the bounds the chart schema has, and bundled only.
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+    monkeypatch.setenv("OPENOBSERVE_RETENTION_DAYS", "3650")
+    assert mapped(mapper_env)["openobserve"] == {"runAsId": 10001, "retentionDays": 3650}
+    for bad in ("0", "2", "3651", "14d"):
+        monkeypatch.setenv("OPENOBSERVE_RETENTION_DAYS", bad)
+        r, _ = mapper_env()
+        assert r.returncode != 0 and "OPENOBSERVE_RETENTION_DAYS must be an integer from 3 to 3650" in r.stderr, bad
+    monkeypatch.delenv("OPENOBSERVE_RUN_AS_ID")
+    monkeypatch.setenv("OPENOBSERVE_RETENTION_DAYS", "30")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "off")
+    r, _ = mapper_env()
+    assert r.returncode != 0 and "OPENOBSERVE_RETENTION_DAYS requires the bundled OpenObserve" in r.stderr
 
 
 def test_mapper_to_helm_round_trip_decoupled(mapper_env, tmp_path):
