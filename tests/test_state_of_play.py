@@ -274,6 +274,8 @@ def test_an_earlier_answer_enters_without_its_excerpt_numbers_only_with_their_ke
 
     assert "slot [2] failed" in framed() and "Reissue it [#2]. Use `A[2]`." in framed()
     assert framed(drop_excerpt_numbers=True) == framed().replace("it [#2]", "it")
+    chat[1] = ChatMessage(role="assistant", content="[#2]")  # nothing else: it keeps its place and text
+    assert framed(drop_excerpt_numbers=True) == framed()
 
 
 def test_a_source_frame_listed_later_is_refused_with_no_second_edit(monkeypatch):

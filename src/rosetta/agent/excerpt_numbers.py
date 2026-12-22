@@ -3,9 +3,10 @@
 ANSWER_EXCERPT_NUMBERS_ENABLED: the model writes [n] after a statement, and this module decides
 what the reader sees of it. A number that labels a supplied excerpt is shown as [#n]; any other
 number says in words that it names none. The form has a # because a chat front end may read a
-bare [n] as the n-th entry of its own source list, which is another source. Backtick code and
-fenced code (backticks or tildes) are never touched. Which excerpt a number names is checked;
-whether that excerpt supports the statement is not.
+bare [n] as the n-th entry of its own source list, which is another source. Code is never
+touched: what is code has one owner here, `_Blocks` for fences and indented blocks and `_ticks` for
+inline spans, whether the text is a stream, a finished answer or an earlier one. Which excerpt a
+number names is checked; whether that excerpt supports the statement is not.
 """
 
 from __future__ import annotations
@@ -19,38 +20,139 @@ NUMBERS_HEADING = "**Excerpt numbers in the text** (placed by the model, not che
 
 # A marker or a code span longer than this is ordinary text, so what a stream holds is bounded.
 _HOLD_MAX_CHARS = 256
-_SPECIAL_RE = re.compile(r"[\[`~]")
+_SPECIAL_RE = re.compile(r"[\[`]")
 _TICKS_RE = re.compile("`+")
-_RUN_RE = re.compile("`+|~+")
-_NUMBERS = r"#?\d+(?:[ \t]*,[ \t]*#?\d+)*"
+_NUMBERS = r"#?[0-9]+(?:[ \t]*,[ \t]*#?[0-9]+)*"
 _MARKER_RE = re.compile(rf"\[[ \t]*{_NUMBERS}[ \t]*\]")
 # What may still become a marker: the characters one is made of.
 _MARKER_START_RE = re.compile(r"\[[0-9#, \t]*")
 _SHOWN_RE = re.compile(rf"\[({_NUMBERS})\]")
-_SHOWN_OTHER_RE = re.compile(rf"\[(\d+): {NOT_SUPPLIED}\]")
+_SHOWN_OTHER_RE = re.compile(rf"\[([0-9]+): {NOT_SUPPLIED}\]")
+_ANY_SHOWN_RE = re.compile(rf"\[[ \t]*(?:{_NUMBERS}[ \t]*|[0-9]+: {NOT_SUPPLIED})\]")
 _LIST_RE = re.compile(rf"\n\n{re.escape(NUMBERS_HEADING)}(?:\n- \[{_NUMBERS}\] [^\n]*)+")
-# A marker's leading blanks match from the first blank of their run only: from any of them, a long
-# run would cost the square of its length.
-_CODE_OR_MARKER_RE = re.compile(
-    r"((?P<ticks>`{3,16}).*?(?:(?P=ticks)|\Z)|`[^`\n]+`|^[ \t>]*~~~.*?(?:~~~|\Z))"
-    rf"|(?<![ \t])[ \t]*\[[ \t]*(?:{_NUMBERS}[ \t]*|\d+: {NOT_SUPPLIED})\]", re.DOTALL | re.MULTILINE)
 # The digits of a marker between the two steps of `finished`: decimal digits, so that a reader of
 # list markers takes the line as before, of a script no model output here is written in.
 _STAND_INS = "".join(chr(0x1E950 + n) for n in range(10))
 _STAND_IN_RE = re.compile(rf"\[[#, \t]*[{_STAND_INS}][{_STAND_INS}#, \t]*\]")
 _AS_DIGITS = str.maketrans(_STAND_INS, "0123456789")
+_TO_STAND_INS = str.maketrans("0123456789", _STAND_INS)
+
+# CommonMark's block marks, on a line whose tabs are blanks. A line is known by its first characters.
+_LINE_MAX_CHARS = 256
+_QUOTE_RE = re.compile(r" {0,3}> ?")
+_ITEM_RE = re.compile(r"( {0,3}(?:[-+*]|([0-9]{1,9})[.)]))( +|$)")
+_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)", re.DOTALL)
+_RULE_RE = re.compile(r" {0,3}([-*_])(?: *\1){2,} *")
+_HEADING_RE = re.compile(r" {0,3}#{1,6}(?: .*)?")
+_UNDERLINE_RE = re.compile(r" {0,3}(?:=+|-+) *")
+
+
+class _Blocks:
+    """Which lines of a text, read in pieces, are code by CommonMark's block rules: in a fence, on
+    the line that opens one, or indented by four or more with no paragraph going on. A fence ends
+    at its closing line or with the list item or quote it stands in. A line whose marks alone are
+    longer than `_LINE_MAX_CHARS` cannot be told and counts as code."""
+
+    def __init__(self) -> None:
+        self._line = ""  # the first characters of the current line
+        self._tick_after = False  # a backtick stands after those
+        self._open: list[int] = []  # the open containers: a quote as 0, a list item as its width
+        self._fence = ""  # the run that opened the fence
+        self._paragraph = False
+
+    def add(self, text: str) -> None:
+        first, *lines = text.split("\n")
+        self._add(first)
+        for line in lines:
+            self._read(end=True)
+            self._line, self._tick_after = "", False
+            self._add(line)
+
+    def _add(self, part: str) -> None:
+        room = _LINE_MAX_CHARS - len(self._line)
+        self._line += part[:room]
+        self._tick_after = self._tick_after or "`" in part[room:]
+
+    def code(self) -> bool:
+        """Whether what comes next on the current line, which is no blank, is code."""
+        return self._read(end=False)
+
+    def _read(self, *, end: bool) -> bool:
+        """Whether the line so far is code; at its `end`, the next line starts from it."""
+        line = self._line.rstrip("\r").expandtabs(4)
+        text = line if end else line + "x"
+        depth = at = 0
+        for width in self._open:
+            if width == 0:
+                quote = _QUOTE_RE.match(text, at)
+                if quote is None:
+                    break
+                at = quote.end()
+            elif text[at:].strip():
+                if text[at:at + width].strip():
+                    break
+                at += width
+            depth += 1
+        opened, fence, paragraph = self._open[:depth], self._fence, self._paragraph
+        rest = text[at:]
+        if depth < len(self._open):
+            fence = ""
+        code = bool(fence)
+        if fence:
+            closing = _FENCE_RE.fullmatch(rest)
+            if closing is not None and closing[1].startswith(fence) and not closing[2].strip():
+                fence = "" if len(self._line) < _LINE_MAX_CHARS else fence
+            paragraph = False
+        else:
+            lazy = paragraph and depth < len(self._open)
+            inside = paragraph and not lazy
+            while True:
+                if not rest.strip():
+                    paragraph = lazy = False
+                    break
+                if rest.startswith("    "):
+                    code = not paragraph
+                    break
+                quote, item = _QUOTE_RE.match(rest), _ITEM_RE.match(rest)
+                if quote is not None:
+                    opened, rest = [*opened, 0], rest[quote.end():]
+                elif item is not None and not _RULE_RE.fullmatch(rest) and not (
+                        inside and (not rest[item.end():].strip() or item[2] not in (None, "1"))):
+                    # Five blanks or more after the mark, or none of the text: one belongs to it.
+                    blanks = len(item[3]) if len(item[3]) < 5 and rest[item.end():].strip() else 1
+                    opened, rest = [*opened, len(item[1]) + blanks], rest[len(item[1]) + blanks:]
+                else:
+                    break
+                paragraph = lazy = inside = False
+            opening = _FENCE_RE.fullmatch(rest)
+            if not code and opening is not None and (
+                    opening[1][0] == "~" or not ("`" in opening[2] or self._tick_after)):
+                code, fence, paragraph, lazy = True, opening[1], False, False
+            elif rest.strip() and not code:
+                paragraph = not (_HEADING_RE.fullmatch(rest) or _RULE_RE.fullmatch(rest)
+                                 or (inside and _UNDERLINE_RE.fullmatch(rest)))
+                lazy = lazy and paragraph
+            if lazy:
+                opened = self._open
+        if end:
+            self._open, self._fence, self._paragraph = opened, fence, paragraph
+        elif len(self._line) == _LINE_MAX_CHARS and not self._line.strip(" \t>-+*.)0123456789"):
+            return True
+        return code
 
 
 class ExcerptNumbers:
     """Rewrites the markers of one answer, in any split of its text: feed() returns what is
     decided, close() the rest. `cites` maps each supplied excerpt's label to its citation."""
 
-    def __init__(self, cites: Mapping[int, str]) -> None:
+    _MARKER = _MARKER_RE
+
+    def __init__(self, cites: Mapping[int, str], *, only_mark: bool = False) -> None:
         self._cites = cites
+        self._only_mark = only_mark  # give each marker's digits their stand-ins, nothing else
         self._held = ""
-        self._fence: tuple[str, int] | None = None  # the open fence's character and length
-        self._long_run = ""  # the character of a run that was decided before its end
-        self._line_blank = True  # nothing but blanks and quote marks on this line so far
+        self._blocks = _Blocks()
+        self._long_run = False  # the run of backticks at the end was decided before its own end
         self._used: set[int] = set()
         self.unsupplied = 0  # numbers that label no supplied excerpt
 
@@ -60,16 +162,19 @@ class ExcerptNumbers:
     def close(self) -> str:
         return self._scan("", end=True)
 
+    def whole(self, text: str) -> str:
+        return self._scan(text, end=True)
+
     def finished(self, content: str, body: str, body_of: Callable[[str], str]) -> str:
         """`body`, which `body_of` reads from the model's whole text, with the numbers a stream
         of that text shows. Which markers stand in code is decided in the whole text: `body` may
         have lost the fence around a block it keeps."""
-        marked = _marked(content)
+        marked = type(self)(self._cites, only_mark=True).whole(content)
         if marked == content:
             return body
         marked_body = body_of(marked)
         if marked_body.translate(_AS_DIGITS) != body:
-            marked_body = _marked(body)
+            marked_body = type(self)(self._cites, only_mark=True).whole(body)
         return _STAND_IN_RE.sub(lambda m: self._show(m[0]), marked_body)
 
     def lines(self) -> tuple[str, ...]:
@@ -84,46 +189,39 @@ class ExcerptNumbers:
         out: list[str] = []
         at = 0
         if self._long_run and source:
-            at = len(source) - len(source.lstrip(self._long_run))
-            out.append(source[:at])
-            if at < len(source):
-                self._long_run = ""
+            at = len(source) - len(source.lstrip("`"))
+            out.append(self._passed(source[:at]))
+            self._long_run = at == len(source)
         while (special := _SPECIAL_RE.search(source, at)) is not None:
             start = special.start()
             out.append(self._passed(source[at:start]))
-            step = self._marker(source, start, end) if source[start] == "[" else self._run(source, start, end)
+            step = self._marker(source, start, end) if source[start] == "[" else self._ticks(source, start, end)
             if step is None:
                 self._held = source[start:]
                 return "".join(out)
             shown, at = step
+            if not shown:  # taken out, with the blanks before it
+                while out and not (last := out.pop().rstrip(" \t")):
+                    pass
+                out.append(last)
             out.append(self._passed(shown))
         out.append(self._passed(source[at:]))
         return "".join(out)
 
     def _passed(self, text: str) -> str:
-        _, line_end, last = text.rpartition("\n")
-        self._line_blank = (bool(line_end) or self._line_blank) and not last.strip(" \t>")
+        self._blocks.add(text)
         return text
 
-    def _run(self, source: str, start: int, end: bool) -> tuple[str, int] | None:
-        """(text, next position) of a run of backticks or tildes: a fence edge, a whole code span,
-        or the run itself; None while that is open. Tildes fence only at the start of a line; a
-        fence ends at a run of its character that is no shorter."""
-        run = _RUN_RE.match(source, start)
+    def _ticks(self, source: str, start: int, end: bool) -> tuple[str, int] | None:
+        """(text, next position) of a run of backticks: a whole code span, or the run itself; None
+        while that is open."""
+        run = _TICKS_RE.match(source, start)
         assert run is not None
-        char, size = run[0][0], min(len(run[0]), _HOLD_MAX_CHARS)
-        if char == "~" and not self._line_blank:
-            return run[0], run.end()
         if run.end() == len(source) and not end:
-            if size < _HOLD_MAX_CHARS:
+            if len(run[0]) < _HOLD_MAX_CHARS:
                 return None
-            self._long_run = char
-        if self._fence is not None:
-            if char == self._fence[0] and size >= self._fence[1]:
-                self._fence = None
-        elif size >= 3:
-            self._fence = (char, size)
-        elif char == "`":
+            self._long_run = True
+        if len(run[0]) < _HOLD_MAX_CHARS and not self._blocks.code():
             limit = run.end() + _HOLD_MAX_CHARS
             line_end = source.find("\n", run.end(), limit)
             stop = line_end if line_end >= 0 else min(limit, len(source))
@@ -137,23 +235,24 @@ class ExcerptNumbers:
         return run[0], run.end()
 
     def _marker(self, source: str, start: int, end: bool) -> tuple[str, int] | None:
-        if self._fence is not None:
-            return "[", start + 1
         limit = start + _HOLD_MAX_CHARS
-        marker = _MARKER_RE.match(source, start, limit)
+        marker = self._MARKER.match(source, start, limit)
         if marker is None:
             begun = _MARKER_START_RE.match(source, start, limit)
             assert begun is not None
             if begun.end() == len(source) and len(source) < limit and not end:
                 return None
             return "[", start + 1
+        if self._blocks.code():
+            return marker[0], marker.end()
+        if self._only_mark:
+            return marker[0].translate(_TO_STAND_INS), marker.end()
         return self._show(marker[0]), marker.end()
 
     def _show(self, marker: str) -> str:
         supplied: list[int] = []
         parts: list[str] = []
-        for written in re.findall(r"\d+", marker):
-            digits = "".join(str(int(digit)) for digit in written)
+        for digits in re.findall(r"[0-9]+", marker.translate(_AS_DIGITS)):
             # A longer run labels nothing and is never read as an integer.
             number = int(digits) if len(digits) <= 9 else -1
             if number in self._cites:
@@ -167,16 +266,13 @@ class ExcerptNumbers:
         return " ".join(parts)
 
 
-class _Marked(ExcerptNumbers):
-    """The same reader, which only gives each marker's digits their stand-ins."""
+class _WithoutNumbers(ExcerptNumbers):
+    """Takes every shown marker out."""
+
+    _MARKER = _ANY_SHOWN_RE
 
     def _show(self, marker: str) -> str:
-        return re.sub(r"\d", lambda digit: _STAND_INS[int(digit[0])], marker)
-
-
-def _marked(text: str) -> str:
-    reader = _Marked({})
-    return reader.feed(text) + reader.close()
+        return ""
 
 
 def _shown(numbers: Iterable[int]) -> str:
@@ -192,8 +288,10 @@ def numbers_text(lines: Iterable[str]) -> str:
 
 def without_numbers(text: str) -> str:
     """An earlier answer as history: numbers label the excerpts of one request only, so an old
-    one would name another excerpt of this one. Code is kept."""
-    return _CODE_OR_MARKER_RE.sub(lambda m: m[1] or "", _LIST_RE.sub("", text))
+    one would name another excerpt of this one. Code is kept. A text of numbers alone leaves "",
+    which no message may hold."""
+    left = _WithoutNumbers({}).whole(_LIST_RE.sub("", text))
+    return left if left.strip() else ""
 
 
 def as_written(shown: str) -> str:

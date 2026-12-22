@@ -506,14 +506,41 @@ _NUMBERS_ON = {"answer_excerpt_numbers_enabled": True}
     ("Long [12345678901].", "Long [12345678901: not a supplied excerpt]."),
     ("Use `A[9]` and ``B`[9]`` [1].", "Use `A[9]` and ``B`[9]`` [#1]."),
     ("```jcl\n//A DD DSN=B[9]\n```\nDone [9].", "```jcl\n//A DD DSN=B[9]\n```\nDone [9: not a supplied excerpt]."),
-    ("````\n```\nA[1]\n```\nB[1]\n````\nDone [1].", "````\n```\nA[1]\n```\nB[1]\n````\nDone [#1]."),
-    ("About ~~~ [1].\n~~~\nA[1] ```\n~~~\nDone [1].", "About ~~~ [#1].\n~~~\nA[1] ```\n~~~\nDone [#1]."),
-], ids=["supplied", "one of two", "a long number", "inline code", "a code block", "a fence in a fence", "tildes"])
+], ids=["supplied", "one of two", "a long number", "inline code", "a code block"])
 def test_an_excerpt_number_is_shown_for_what_it_names(written, shown):
     from rosetta.agent.excerpt_numbers import ExcerptNumbers
 
     numbers = ExcerptNumbers({1: "cite one", 2: "cite two"})
     assert numbers.feed(written) + numbers.close() == shown
+
+
+@pytest.mark.parametrize("form", [
+    "- ~~~\n  A[1]\n  ~~~\n\nThen <1>.",
+    "1. ~~~jcl\n   A[1]\n   ~~~\n2. Then <1>.",
+    "> ```\n> A[1]\n> ```\n> Then <1>.",
+    "> - ~~~\n>   A[1]\n\nThen <1>.",
+    "* ```\n  A[1]\nThen <1>.",
+    "About ~~~ <1>.\n~~~\nA[1]\n```\nA[1]\n~~~~\nThen <1>.",
+    "````\n```\nA[1]\n```\nA[1]\n```` x\nA[1]\n````\nThen <1>.",
+    "```\nA[1]\n- ```\nA[1]",
+    "  ~~~\nA[1]\n    ~~~\nA[1]\n   ~~~\nThen <1>.",
+    "```A[1]``` and <1>.",
+    "Text\n    goes on <1>.\n\n    A[1]\n\nThen <1>.",
+    "- Text\n\n    goes on <1>.\n\n      A[1]",
+    "```text A[1]\r\nA[1]\r\n```\r\nThen <1>.",
+], ids=["list item", "numbered item", "quote", "ends with its quote", "ends with its item", "other character",
+        "shorter run or text after it", "open at the end", "indented too far to close", "inline, not a fence",
+        "indented block", "indented block in an item", "carriage returns"])
+def test_what_is_code_by_commonmark_keeps_its_numbers_in_every_reader(form):
+    """Expected by hand from CommonMark's rules: A[1] stands in code, <1> marks a number in text. A
+    stream, the whole text and an earlier answer all read the same lines as code."""
+    from rosetta.agent.excerpt_numbers import ExcerptNumbers, without_numbers
+
+    written, shown = form.replace("<1>", "[1]"), form.replace("<1>", "[#1]")
+    assert ExcerptNumbers({1: "cite one"}).whole(written) == shown
+    stream = ExcerptNumbers({1: "cite one"})
+    assert "".join(map(stream.feed, written)) + stream.close() == shown
+    assert without_numbers(shown) == form.replace(" <1>", "")
 
 
 def test_no_split_of_a_streamed_answer_changes_its_excerpt_numbers():
@@ -525,7 +552,7 @@ def test_no_split_of_a_streamed_answer_changes_its_excerpt_numbers():
     from rosetta.agent.excerpt_numbers import ExcerptNumbers
 
     cites = {n: f"cite {n}" for n in range(1, 6)}
-    pieces = ["[", "]", "1", "7", ",", " ", "\n", "`", "```", "~~~", "`" * 300, "a", "[2]", "[3, 8]", "[4", "x" * 90, "1, " * 40]
+    pieces = ["[", "]", "1", "7", ",", " ", "\n", "`", "```", "~~~", "`" * 300, "\n- ", "\n> ", "\n    ", "a", "[2]", "[3, 8]", "[4", "x" * 90, "1, " * 40]
     rng = random.Random(20261222)
 
     def by_regex(marker):
@@ -546,10 +573,10 @@ def test_no_split_of_a_streamed_answer_changes_its_excerpt_numbers():
             at += step
         assert "".join(parts) + split.close() == shown
         assert (split.lines(), split.unsupplied) == (whole.lines(), whole.unsupplied)
-        if "`" not in text and "~" not in text and not re.search(r"\[[\d, ]{200}", text):
+        if not re.search(r"[`~]|\n    |^ {4}", text) and not re.search(r"\[[\d, ]{200}", text):
             assert shown == re.sub(r"\[ *\d+(?: *, *\d+)* *\]", by_regex, text)
             without_code += 1
-    assert without_code == 535
+    assert without_code == 479
 
 
 class SplitCitingLLM(StreamingCitingLLM):
@@ -592,7 +619,9 @@ async def test_excerpt_numbers_change_the_shown_text_and_never_the_citations():
      "Set the entry [#2].\n\nTBL[1] = 5\nrex field=_raw [9]", (2,)),
     ("The supplied excerpts do not contain this. See [1].",
      "The supplied excerpts do not contain this. See [#1].", ()),
-], ids=["code in a plain fence", "a decline"])
+    ("- ~~~\n  TBL[1] = 5\n  ~~~\n\nRelease the jobs [2].",
+     "- ~~~\n  TBL[1] = 5\n  ~~~\n\nRelease the jobs [#2].", (2,)),
+], ids=["code in a plain fence", "a decline", "code in a list item"])
 async def test_what_is_code_or_a_decline_lists_no_excerpt_number(content, shown, listed):
     """The finished answer loses a plain fence and keeps its code: the code stays as written, as
     in the stream, and names no excerpt. A decline names none either."""
@@ -635,4 +664,8 @@ def test_an_earlier_answer_enters_the_prompt_without_its_excerpt_numbers():
         return build_chat_messages(turns, [_hit(1, _SUPPLIED_TEXT)], settings=_settings(**on)).messages[2].content
 
     assert history() == earlier
+    # An answer of numbers alone leaves no text, and no message may be empty: it is left out.
+    only = [turns[0], ChatMessage(role="assistant", content="[#2]"), turns[2]]
+    built = build_chat_messages(only, [_hit(1, _SUPPLIED_TEXT)], settings=_settings(**_NUMBERS_ON)).messages
+    assert [m.role for m in built] == ["system", "user", "user"]
     assert history(**_NUMBERS_ON) == f"Reissue it. Use `A[3]`.\n~~~\nB[3]\n~~~\n\n**Citations:**\n- {_hit(2).cite}"

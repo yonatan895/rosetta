@@ -1329,9 +1329,11 @@ wrote it, so they are what they would be with the key off for the same text. Onl
 supplied excerpt is checked; that the excerpt supports the statement is not. Numbers label the
 excerpts of one request, so they are taken out of earlier answers before those enter a chat prompt
 or a [state of play](#state-of-play).
-Inline backtick code and fenced code (backticks or tildes, any language or none) are never changed;
-what is code is decided in the model's whole text, so a plain fence that the finished answer loses
-still protects its code. A range (`[3-5]`) or `[Excerpt 3]` is ordinary text, and so is a
+Code is never changed: inline backtick code, and fenced (backticks or tildes, any language or none)
+and indented blocks by CommonMark's rules, list items and quotes included. One rule decides it for the
+shown text, the list and earlier answers, in the model's whole text, so a plain fence that the finished
+answer loses still protects its code. An earlier answer that held only numbers is left out of the
+prompt; a state of play keeps it. A range (`[3-5]`) or `[Excerpt 3]` is ordinary text, and so is a
 marker over 256 characters; a bracketed number that is no reference (`[3]` in a sentence about an
 array) is read as one, so `TBL[3]` outside code is shown as `TBL[#3]` and enters the next prompt
 as `TBL`.

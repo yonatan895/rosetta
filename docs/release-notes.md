@@ -2386,7 +2386,8 @@ the agent
   `[17: not a supplied excerpt]` and counted in the answer log (`excerpt_numbers_unsupplied`).
 - A chat answer lists what its numbers name, marked as not checked, before the `Citations:` list.
 - The numbers are taken out of earlier answers in a chat prompt and in a state of play.
-- Code, inline or in a fence of any kind, stays as the model wrote it.
+- Code stays as the model wrote it: inline, in a fence of any kind, or an indented block.
+- An earlier answer that held nothing but numbers is left out of the next prompt.
 
 To try it, set it in a development deployment and ask the same questions with and without it, or
 list `ANSWER_EXCERPT_NUMBERS_ENABLED:true` in `SITE_EVAL_ARMS`; that comparison shows whether citing

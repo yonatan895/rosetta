@@ -437,7 +437,7 @@ def plan(messages: Sequence[ChatMessage], *, strip_zos: bool, room_tokens: int,
         if number in drafts:
             continue
         if drop_excerpt_numbers and message.role == "assistant":
-            content = without_numbers(content)
+            content = without_numbers(content) or content  # a message keeps its place in the chat
         kept.append((number, ChatMessage(role=message.role, content=content)))
         replaced.append(count)
         if message.role == "assistant" and not count:

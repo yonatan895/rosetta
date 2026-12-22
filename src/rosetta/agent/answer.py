@@ -3105,6 +3105,8 @@ def build_chat_messages(
             text = parts[0].strip()
         if m.role == "assistant" and settings is not None and settings.answer_excerpt_numbers_enabled:
             text = without_numbers(text)
+            if not text.strip():
+                continue  # it held nothing else
         if len(text) > max_prior_chars:
             text = text[:max_prior_chars] + " ... [history truncated]"
         prior_messages.append(ChatMessage(role=m.role, content=text))
