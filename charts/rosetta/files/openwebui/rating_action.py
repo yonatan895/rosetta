@@ -39,9 +39,13 @@ ERROR_BODY_MAX_BYTES = 65536
 
 Emitter = Callable[[dict[str, Any]], Awaitable[Any]]
 
-# The docs Pipe ends a rateable answer with this line (docs_pipe.py
-# REFERENCE_LINE); a test pins the two patterns equal.
-REFERENCE_RE = re.compile(r"\n\nAnswer reference: `([0-9a-f]{12})`[ \t\r\n]*\Z")
+# The docs Pipe ends a rateable answer with this line (docs_pipe.py REFERENCE_LINE), after which
+# only a chat summary or its failure line stands (its text holds no "<"); a test pins the two
+# patterns equal.
+REFERENCE_RE = re.compile(
+    r"\n\nAnswer reference: `([0-9a-f]{12})`"
+    r"((?:\n\n<details>\n<summary>Earlier messages in this chat were summarised [^<\n]*</summary>\n[^<]*</details>"
+    r"|\n\nThe earlier part of this chat could not be summarised\.[^\n]*)?)[ \t\r\n]*\Z")
 # Sub-action id -> the feedback store's rating vocabulary.
 RATINGS: dict[str, str] = {"up": "good", "down": "bad"}
 REASON_MAX_CHARS = 2000  # the store's COMMENT_MAX_CHARS; a test pins it

@@ -267,13 +267,16 @@ def uncounted_prompt_tokens(texts: Iterable[str]) -> int:
     """The price of a prompt no server has counted: the upper bound of each message, also as a
     tokenizer that composes text first (NFC, which can lengthen it) reads it, its template
     overhead, and a margin."""
-    total = 0
-    for text in texts:
-        price = conservative_tokens(text)
-        if not unicodedata.is_normalized("NFC", text):
-            price = max(price, conservative_tokens(unicodedata.normalize("NFC", text)))
-        total += price + 8
+    total = sum(bound_tokens(text) + 8 for text in texts)
     return total + int(total * UNCOUNTED_MARGIN)
+
+
+def bound_tokens(text: str) -> int:
+    """The upper bound of one text, as written and as composed."""
+    price = conservative_tokens(text)
+    if not unicodedata.is_normalized("NFC", text):
+        price = max(price, conservative_tokens(unicodedata.normalize("NFC", text)))
+    return price
 
 
 def fit_message(

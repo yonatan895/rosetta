@@ -6,6 +6,7 @@ import asyncio
 import itertools
 import json
 import re
+import time
 from collections.abc import AsyncIterator
 
 import httpx2
@@ -14,7 +15,7 @@ import pytest
 from rosetta.agent import app as app_mod
 from rosetta.agent import chat_compact
 from rosetta.agent.answer import build_chat_messages
-from rosetta.agent.answer_core import CUT_OFF_LINE, CUT_OFF_SUFFIX
+from rosetta.agent.answer_core import CUT_OFF_LINE, CUT_OFF_SUFFIX, SUMMARY_CUT_LINE
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
 from tests.helpers_agent_local import (
@@ -5044,9 +5045,10 @@ def test_a_summary_counts_only_for_the_messages_it_was_written_from(compacting, 
 @pytest.mark.parametrize("outcome", [
     RuntimeError("upstream text"), "", "hang",
     ChatResult(content="Goal: half a sen", finish_reason="length", usage=TokenUsage())])
-def test_a_failed_summary_costs_the_answer_nothing_and_the_user_is_told(compacting, outcome, stream):
+def test_a_failed_summary_costs_the_answer_nothing_and_the_user_is_told(compacting, monkeypatch, outcome, stream):
     """Whatever the summary call does, the answer is complete and the chat goes on whole; the next
     turns neither show the line to the model nor try again at once."""
+    monkeypatch.setattr(app_mod, "COMPACT_MIN_S", 0.0)  # the hanging call has under 3 s, not 30
     chat = compacting(outcome, REQUEST_DEADLINE_S="3" if outcome == "hang" else "30")
     content = chat.ask("at the threshold", at=AT, stream=stream)
     assert content.startswith("Answer 1.") and "**Citations:**" not in content
@@ -5105,7 +5107,8 @@ def test_a_summary_is_framed_data_that_can_neither_close_its_frame_nor_be_cited(
         {"type": "done", "finish_reason": "stop", "usage": TokenUsage(), "ttft_ms": 1})).chat_stream
     sent = app_mod.ChatRequest.model_validate(
         {"messages": [{"role": r, "content": c} for r, c in [*chat.messages, ("user", "next")]]})
-    entry = chat_compact.prompt_entry(sent.history.summary, AT)
+    entry, cut = chat_compact.prompt_entry(sent.history.summary, AT)
+    assert cut is False
     assert entry.startswith(chat_compact.PROMPT_HEAD) and entry.count("<<<CHAT END>>>") == 1
     assert entry.endswith("<<<CHAT END>>>")
     assert [m.content for m in sent.messages] == ["q", "a", "next"]
@@ -5174,6 +5177,62 @@ def test_a_prompt_the_endpoint_refuses_is_asked_again_without_the_older_chat(com
     alone.llm.refuse = [refusal]
     res = alone.client.post("/v1/chat", json={"messages": [{"role": "user", "content": "q"}], "stream": stream})
     assert "upstream_error" in res.text and "upstream text" not in res.text and alone.llm.answers == []
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_a_question_and_a_read_that_fill_the_window_shorten_the_summary_and_are_answered(
+        compacting, monkeypatch, stream):
+    """A window the question, a live read and the last exchange fill: the answer comes, as with the
+    key off, from the summary's first lines, and says so. That line reaches no prompt, and the
+    next ordinary question is answered with the whole summary again."""
+    from rosetta.agent.live_state import ZosObservation
+
+    jcl = "//STEP1 EXEC PGM=IEFBR14,COND=(0,NE) RC=0008\n"
+    first = _long("Goal: SUMMARY-LINE", 60) + "\n" + "\n".join(
+        f"- PARM X'1F' DSN=A.B.C(D{n})" for n in range(520))
+    chat = compacting(first, turns=[(r, _long(f"{r}{n}", 1500)) for n in range(8) for r in ("user", "assistant")],
+                      LLM_MAX_MODEL_LEN="70880", CHAT_COMPACT_AT_TOKENS="60000")
+    assert chat_compact.take_blocks(chat.ask("at the threshold", at=60_000, stream=stream))[1] is not None
+    chat.messages += [("user", (jcl * 600)[:25000]), ("assistant", (jcl * 600)[:25000])]
+    attach = app_mod._attach_zos_observation
+
+    async def read(owner, core_input, *args, **kwargs):
+        await attach(owner, core_input, *args, **kwargs)
+        core_input.zos = ZosObservation(target="A.B(C)", outcome="complete", acquired_at="2026-12-10T02:15:00Z",
+                                        body=(jcl * 2000)[:65536])
+
+    monkeypatch.setattr(app_mod, "_attach_zos_observation", read)
+    content = chat.ask((jcl * 900)[:30000], stream=stream)
+    assert "Answer 2." in content and SUMMARY_CUT_LINE in content
+    assert "SUMMARY-LINE" in chat.prompt() and "A.B.C(D519)" not in chat.prompt()
+    monkeypatch.setattr(app_mod, "_attach_zos_observation", attach)
+    content = chat.ask("and now", stream=stream)
+    assert "A.B.C(D519)" in chat.prompt() and SUMMARY_CUT_LINE not in chat.prompt() + content
+
+
+def test_a_tool_research_turn_keeps_its_summary_inside_its_own_deadline(tools, monkeypatch):
+    """ADR-0017 D6: with too little of the operation deadline left no summary is started and
+    nothing is said; the chat goes on without one for as long as that lasts, and a later turn of
+    the same entry writes it, still inside that deadline."""
+    for name, value in (("chat_compact_at_tokens", AT), ("tool_research_deadline_s", 270.0),
+                        ("chat_max_body_chars", 8 * AT), ("llm_max_model_len", 49_152)):
+        monkeypatch.setattr(app_mod.settings, name, value)
+    given = []
+
+    async def write(owner, due, deps, until):
+        given.append((owner.deadline_s, owner.remaining() - (until - time.monotonic())))
+        return chat_compact.Outcome("\n\nBLOCK", 1, 1)
+
+    monkeypatch.setattr(app_mod, "_write_summary", write)
+    history = [{"role": r, "content": _long(f"{r}{n}", 1500)} for n in range(14) for r in ("user", "assistant")]
+    for least, written in ((1000.0, 0), (1000.0, 0), (30.0, 1)):
+        monkeypatch.setattr(app_mod, "COMPACT_MIN_S", least)
+        tools.plan('{"done": true}')
+        text, final = _ask(tools, "What does IEASYS00 hold?", True, history=history, tool_research=True)
+        assert final["finish_reason"] == (None if written else "stop") and len(given) == written
+        assert text.endswith("BLOCK") == bool(written) and chat_compact.FAILED_LINE not in text
+    (deadline, margin), = given
+    assert deadline == 270.0 and margin == pytest.approx(app_mod.COMPACT_SEND_MARGIN_S, abs=0.5)
 
 
 def test_a_chat_larger_than_one_call_is_summarised_in_parts_that_each_fit(compacting):

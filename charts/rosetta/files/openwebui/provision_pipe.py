@@ -19,7 +19,7 @@ ACTION_ID = "mainframe_rag_rating"
 ACTION_NAME = "Rosetta rating"
 ACTION_DESCRIPTION = "Rate a Rosetta answer; stored by the agent's feedback store only"
 # sha256 of rating_action.py (a test pins it): deploy.sh passes only the Pipe's hash.
-ACTION_SHA256 = "8501750e13bc631ea7c1f95fe102909c603cec60a1a0066a9db0da3c831bf58b"
+ACTION_SHA256 = "9b26a5a537b88e6635fb092c4a5935a927eaa305ef271507924510dd1e073d7c"
 MOUNT = Path("/opt/rosetta/openwebui")
 CERT = Path("/etc/tls/private/tls.crt")
 HOST = "127.0.0.1"

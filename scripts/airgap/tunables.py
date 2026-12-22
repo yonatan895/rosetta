@@ -481,7 +481,8 @@ TUNABLES: tuple[Tunable, ...] = (
             "A chat is sent whole until an answer's prompt (system text, chat, question, excerpts and live "
             "reads) reaches this many tokens; the model then writes a summary of the older part after that "
             "answer, and the newest messages stay word for word. While set, CHAT_MAX_TURNS and "
-            "CHAT_MAX_PRIOR_TURN_CHARS have no effect. With LLM_RESERVED_OUTPUT_TOKENS, the larger thinking "
+            "CHAT_MAX_PRIOR_TURN_CHARS have no effect. The summary holds its request slot for up to one more "
+            "REQUEST_DEADLINE_S. With LLM_RESERVED_OUTPUT_TOKENS, the larger thinking "
             "reserve and the 128-token margin it must fit LLM_MAX_MODEL_LEN (docs/agent.md#chat-auto-compact).",
             minimum=32000, maximum=1000000,
             unset_means="keeps the last CHAT_MAX_TURNS messages, each cut to CHAT_MAX_PRIOR_TURN_CHARS",

@@ -486,7 +486,9 @@ Work down the list and stop at the first home that fits:
 - **What it changes here.** V2: agent requests still equal user turns; one turn may
   now hold more than one model call, all in the agent. V3: the Pipe stays
   stateless and writes no summary; choosing the block whose digest fits the chat is
-  a request-shape step, like its history trim.
+  a request-shape step, like its history trim. The answer reference is no longer
+  always the last line of an answer: a summary, or the line that it failed, stands
+  after it, so that stopping a summary never costs the answer its reference.
 - **What it does not change.** The summary is stored only in the user's Open WebUI
   chat, under S1 to S4: no new store (ADR-0005). An answer that used a z/OS, Splunk
   or GitLab read is not given to the summary call; its notice line, with the marker,

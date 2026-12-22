@@ -45,6 +45,7 @@ from rosetta.agent.prompt_frames import (
 )
 from rosetta.agent.user_message import (
     UNCOUNTED_MARGIN,
+    bound_tokens,
     conservative_tokens,
     fit_message,
     pasted_identifiers,
@@ -242,7 +243,9 @@ def read_history(messages: Sequence[ChatMessage], *, enabled: bool) -> History:
                 start, used = end, block
                 break
     live = bare[start:]
-    shown = [m for m in (_without_failure(m) for m in live) if m.content.strip()]
+    shown = [_without_failure(m) for m in live]
+    # The newest message stays whatever it holds: a blank one is refused, never passed over.
+    shown = [m for i, m in enumerate(shown) if m.content.strip() or i == len(shown) - 1]
     if used is None:
         return History(shown, tuple(live))
     return History(shown, tuple(live), used.text, used.covers, used.check)
@@ -262,11 +265,28 @@ def _without_failure(message: ChatMessage) -> ChatMessage:
         "content": message.content.replace(f"\n\n{FAILED_LINE}", "").replace(FAILED_LINE, "")})
 
 
-def prompt_entry(summary: str, threshold: int) -> str:
-    """The summary as the answer prompt holds it: data in the chat frame, which it cannot close, and
-    at most a share of this agent's threshold (another model may have written it)."""
-    text = neutralize_chat(neutralize_frames(fit_message(summary.strip(), threshold // SUMMARY_SHARE)[0]))
-    return f"{PROMPT_HEAD}\n{CHAT_START}\n{text}\n{CHAT_END}"
+def prompt_entry(summary: str, budget: int) -> tuple[str, bool]:
+    """The summary as the answer prompt holds it, data in the chat frame, which it cannot close; and
+    whether some of the model's text is not in it. Over `budget` tokens it ends at an earlier line
+    (the carried lines, which stand last, go first); with no room for a usable part it is ""."""
+    text = _framed(summary.strip())
+    left = budget - bound_tokens(f"{PROMPT_HEAD}\n{CHAT_START}\n\n{CHAT_END}\n\n")
+    lines = text.split("\n")
+    fit = 0
+    for line in lines:
+        left -= bound_tokens(line) + 1
+        if left < 0:
+            break
+        fit += 1
+    text = "\n".join(lines[:fit]).rstrip()
+    if len(text) < min(MIN_SUMMARY_CHARS, len(summary.strip())):
+        return "", True
+    written = len(_framed(split_text(summary.strip())[0].rstrip()).split("\n"))
+    return f"{PROMPT_HEAD}\n{CHAT_START}\n{text}\n{CHAT_END}", fit < written
+
+
+def _framed(text: str) -> str:
+    return neutralize_chat(neutralize_frames(text))
 
 
 # --- What the code carries over -------------------------------------------------------------------
@@ -522,7 +542,7 @@ async def write_summary(
     if not at or previous is None:
         return Outcome(f"\n\n{FAILED_LINE}", parts, 0, error)
     covered = due.covered[:at]
-    carried = await asyncio.to_thread(carry, carried, covered, shown[:at])
+    carried = await asyncio.to_thread(carry, carried, [_without_failure(m) for m in covered], shown[:at])
     check = due.check
     for message in covered:
         check = chain(check, message)

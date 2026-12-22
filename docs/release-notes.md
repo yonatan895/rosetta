@@ -2385,6 +2385,14 @@ a summary of the older messages, the newest stay word for word, and the chat goe
   and thinking reserves and names the highest that fits.
 - The summary is stored in the chat, folded under one line at the end of the answer that caused it.
   It is never a citation source. If it cannot be written, the answer stands and one line says so.
+- No question that is answered with the key unset is refused with it set. When a long question and
+  live reads fill the window, the last exchange is shortened first, then the summary; an answer
+  written without the whole summary says so in one line.
+- In Open WebUI the answer, its sources, verdict and reference are shown before the summary starts,
+  so Stop during the summary loses the summary only. The rating Action finds the reference before a
+  summary too, so `airgap:deploy` installs a changed Action.
+- A tool-research answer and a buffered one write the summary only in the time their own deadline has
+  left; with under 30 seconds left a later answer writes it.
 - A stream client sees, after the finish chunk of such an answer, `compacting` progress frames and one
   more content delta before `[DONE]`. An answer that is followed by a summary holds its admission slot
   until the summary is written.
@@ -2393,7 +2401,8 @@ a summary of the older messages, the newest stay word for word, and the chat goe
   summaries keep a real chat's facts is not measured.
 
 With the key unset, prompts, requests, responses and stream frames are unchanged, with one exception:
-a chat that already holds such a summary has it taken out before the answer is built.
+a chat that already holds such a summary, or a line about one, has it taken out before the answer is
+built.
 
 To back it out, remove the line and re-run `airgap:deploy`. A release before this one does not know the
 key, so take it out before going back, and its Pipe sends stored summaries as chat text.

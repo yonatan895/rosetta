@@ -76,6 +76,7 @@ from rosetta.agent.answer import (
 )
 from rosetta.agent.answer_core import (
     CUT_OFF_SUFFIX,
+    SUMMARY_CUT_LINE,
     AnswerCoreDeps,
     AnswerCoreInput,
     AnswerCoreOutput,
@@ -941,10 +942,12 @@ def _output_log_fields(
 
 
 def _cut_off_text(output: AnswerCoreOutput) -> str:
-    """The fixed line that ends an answer's shown text when it ended on the length limit
-    (docs/agent.md#length-recovery), else nothing. Added where the response is written, never
+    """The fixed lines that end an answer's shown text: that it ended on the length limit
+    (docs/agent.md#length-recovery), that the chat's summary was shortened for it
+    (docs/agent.md#chat-auto-compact); else nothing. Added where the response is written, never
     to the parsed answer, its citations or the feedback record."""
-    return CUT_OFF_SUFFIX if output.cut_off else ""
+    return (CUT_OFF_SUFFIX if output.cut_off else "") + (
+        f"\n\n{SUMMARY_CUT_LINE}" if output.summary_cut else "")
 
 
 def _start_tool_catalogue(
@@ -3428,8 +3431,7 @@ async def _prepare_chat_remote(
         reasoning_effort=reasoning_effort,
         research_mode=research_mode,
         tool_research=tool_research,
-        earlier_chat=None if summary is None else chat_compact.prompt_entry(
-            summary, settings.chat_compact_at_tokens),
+        earlier_chat=summary,
     )
     # An image turn searches typed text plus image reads, as the active message, so
     # condensation, anchoring and the identifier bypass see it.
@@ -3724,9 +3726,11 @@ async def _chat_stream(
     )
     try:
         async for frame in answer:
-            if frame == done and answered and (due := _compaction_due(req, answered[0])) is not None:
+            if (frame == done and answered and (due := _compaction_due(req, answered[0])) is not None
+                    and (seconds := _summary_seconds(owner, own_period=not tool_research)) is not None):
                 # The answer's own finish frame is out: what follows can only add to it.
-                added = _summary_frames(owner, due, deps, chat_id, llm_model, steps.next())
+                added = _summary_frames(
+                    owner, due, deps, chat_id, llm_model, steps.next(), seconds)
                 try:
                     async for extra in added:
                         yield extra
@@ -3737,8 +3741,26 @@ async def _chat_stream(
         await answer.aclose()
 
 
-# What a buffered answer keeps of its deadline, after a summary, to be sent.
+# What an answer keeps of its deadline, after a summary, to be sent.
 COMPACT_SEND_MARGIN_S = 2.0
+# With less than this left of a turn's own deadline no summary is started: a later turn writes it.
+COMPACT_MIN_S = 30.0
+
+
+def _summary_seconds(owner: _RequestSpan, *, own_period: bool) -> float | None:
+    """How long a summary may take; None: not on this turn. An ordinary stream gives it a period
+    of its own, as long as the turn's. A buffered answer is not sent before it, and a tool-research
+    turn's operation deadline holds the whole turn (ADR-0017 D6): both have what is left."""
+    left = owner.remaining()
+    if left is None:
+        return settings.answer_timeout_s
+    if own_period:
+        # The delivery of its frames is bounded by the same new period, plus the time to send them.
+        budget = owner.deadline_s or settings.answer_timeout_s
+        owner.rebound(time.monotonic() - owner.started + budget + COMPACT_SEND_MARGIN_S)
+        return budget
+    left -= COMPACT_SEND_MARGIN_S
+    return left if left >= COMPACT_MIN_S else None
 
 
 def _compaction_due(req: ChatRequest, output: AnswerCoreOutput) -> chat_compact.Plan | None:
@@ -3769,17 +3791,13 @@ async def _write_summary(
 
 async def _summary_frames(
     owner: _RequestSpan, due: chat_compact.Plan, deps: AnswerCoreDeps, chat_id: str,
-    llm_model: str, step: int,
+    llm_model: str, step: int, seconds: float,
 ) -> AsyncGenerator[str]:
     """The frames between a finished answer and [DONE] while its chat is summarised: one step, the
-    keepalive, and the block (or the failure line) as one content delta. The summary gets one
-    deadline of its own, as long as the turn's. A client that leaves cancels it."""
-    budget = owner.deadline_s or settings.answer_timeout_s
-    if owner.deadline_s is not None:
-        # The delivery of these frames is bounded by the same new period, plus the time to send them.
-        owner.rebound(time.monotonic() - owner.started + budget + COMPACT_SEND_MARGIN_S)
+    keepalive, and the block (or the failure line) as one content delta. A client that leaves
+    cancels it."""
     yield format_openai_progress(chat_id, llm_model, step, "compacting", "started")
-    work = asyncio.ensure_future(_write_summary(owner, due, deps, time.monotonic() + budget))
+    work = asyncio.ensure_future(_write_summary(owner, due, deps, time.monotonic() + seconds))
     try:
         while not (await asyncio.wait({work}, timeout=KEEPALIVE_INTERVAL_S))[0]:
             yield KEEPALIVE_FRAME
@@ -3885,12 +3903,9 @@ async def _chat_response(req, response, owner):
         log.info(json_log(request_id, "chat", **fields))
         _record_feedback(owner.request, "chat", output, fields)
     _record_answered(owner, "chat", kind, output, llm_model)
-    if (due := _compaction_due(req, output)) is not None:
-        # The answer is written; only the time the request has left is spent, less what sends it.
-        left = owner.remaining()
-        until = time.monotonic() + (
-            settings.answer_timeout_s if left is None else left - COMPACT_SEND_MARGIN_S)
-        content += (await _write_summary(owner, due, deps, until)).text
+    if ((due := _compaction_due(req, output)) is not None
+            and (seconds := _summary_seconds(owner, own_period=False)) is not None):
+        content += (await _write_summary(owner, due, deps, time.monotonic() + seconds)).text
 
     return _chat_json(images, ChatCompletionsResponse(
         id=f"chatcmpl-{request_id}",

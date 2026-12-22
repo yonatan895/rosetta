@@ -159,6 +159,9 @@ COMPACT_BLOCKS_TRIED = 4
 _COMPACT_OPEN = ("<details>\n<summary>Earlier messages in this chat were summarised to make room. "
                  "The newest messages are kept word for word.</summary>\n\n")
 _COMPACT_CLOSE = "\n</details>"
+# The agent's chat_compact.FAILED_LINE, as it ends an answer (a test pins the two).
+_COMPACT_FAILED = ("\n\nThe earlier part of this chat could not be summarised. The chat goes on; when it no "
+                   "longer fits, the oldest messages are left out.")
 _COMPACT_COVERS = re.compile(
     r"\ncovers=([1-9][0-9]{0,6}) kept=([1-9][0-9]{0,6}) check=([0-9a-f]{64})\n(`{3,})\n\Z", re.ASCII)
 
@@ -214,10 +217,14 @@ INFERRED = "Inferred citations — bracket provenance, not grounding"
 SCRIPT_REVIEW = "Human review required — draft script, not certified executable"
 
 # Open WebUI gives a rating Action only the message content, so with RAG_ANSWER_REFERENCE=true
-# an answer ends with this request-id line; rating_action.py reads it back (a test pins both).
+# an answer ends with this request-id line; rating_action.py reads it back (a test pins both). Only
+# what chat auto-compact adds stands after it (group 2), as it is written after the answer is done.
 REFERENCE_ENV = "RAG_ANSWER_REFERENCE"
 REFERENCE_LINE = "\n\nAnswer reference: `{request_id}`"
-REFERENCE_RE = re.compile(r"\n\nAnswer reference: `([0-9a-f]{12})`[ \t\r\n]*\Z")
+REFERENCE_RE = re.compile(
+    r"\n\nAnswer reference: `([0-9a-f]{12})`"
+    r"((?:\n\n<details>\n<summary>Earlier messages in this chat were summarised [^<\n]*</summary>\n[^<]*</details>"
+    r"|\n\nThe earlier part of this chat could not be summarised\.[^\n]*)?)[ \t\r\n]*\Z")
 _CHUNK_ID = re.compile(r"chatcmpl-([0-9a-f]{12})\Z")
 _REQUEST_ID_KEY = "__request_id"  # set on `final` by _deltas, never by the agent
 
@@ -483,6 +490,16 @@ def _take_compact(text: str) -> tuple[str, str]:
     return text[:stop] + "".join(reversed(kept)), block
 
 
+def _stored_answer(text: str) -> tuple[str, str, str]:
+    """A stored answer without its reference line and its summary blocks; the last block; and the
+    line that a summary failed, which stands last and stays in the chat the agent reads."""
+    text, block = _take_compact(REFERENCE_RE.sub(r"\2", text))
+    body = text.rstrip()
+    if body.endswith(_COMPACT_FAILED):
+        return body.removesuffix(_COMPACT_FAILED), block, _COMPACT_FAILED
+    return text, block, ""
+
+
 def _compact_covers(block: str) -> re.Match[str] | None:
     return _COMPACT_COVERS.search(block.removesuffix(_COMPACT_CLOSE))
 
@@ -549,15 +566,15 @@ def _build(messages: object, user_valves: object, *, images_on: bool, max_images
     for i, message in enumerate(items[:-1]):
         role, text, block = message.get("role"), _text(message.get("content")), ""
         if role == "assistant":
-            text, block = _take_compact(REFERENCE_RE.sub("", text))
+            text, block, failed = _stored_answer(text)
             if i and items[i - 1].get("role") == "user" and _image_urls(
                     items[i - 1].get("content")):
                 text = _split_reads(text)[0]
+            text += failed
         elif role == "user" and (count := len(_image_urls(message.get("content")))):
             # Never re-send an earlier image: its carried transcript takes its place.
             following = items[i + 1]
-            reads = (_split_reads(_take_compact(
-                         REFERENCE_RE.sub("", _text(following.get("content"))))[0])[1]
+            reads = (_split_reads(_stored_answer(_text(following.get("content")))[0])[1]
                      if following.get("role") == "assistant" else [])
             dropped = dropped or not set(range(1, count + 1)) <= {n for n, _ in reads}
             carried = [IMAGE_CARRIED.format(index=n, text=t) for n, t in reads]
@@ -1119,6 +1136,34 @@ class Pipe:
             return _chunks(answer)
         return "".join([text async for text in answer])
 
+    @staticmethod
+    def _ending(final: dict[str, Any], agent_list: list[str], images_on: bool,
+                shown: _CitationsFilter) -> str:
+        """What follows the model's text: the validated list, the image reads, and the reference
+        line last (the rating Action reads it there). They replace pending line ends."""
+        request_id = final.get(_REQUEST_ID_KEY)
+        # No reference on a turn kept out of the feedback store (ADR-0012 D6): it cannot be rated.
+        reference = (REFERENCE_LINE.format(request_id=request_id)
+                     if os.environ.get(REFERENCE_ENV) == "true" and isinstance(request_id, str)
+                     and final.get("feedback_suppressed") is not True
+                     else "")
+        reads = _image_reads_block(final) if images_on else ""
+        pending = "" if reference or reads else shown.newlines()
+        return (agent_list[0] if agent_list else pending) + reads + reference
+
+    @staticmethod
+    def _verdict(final: dict[str, Any], images_on: bool, research: bool, earlier_dropped: bool,
+                 trimmed: bool) -> str:
+        omitted = final.get("message_omitted_chars")
+        shortened = type(omitted) is int and omitted > 0
+        read_failed = images_on and final.get("image_read_failed") is True
+        return (_status_text(final)
+                + (f" · {_research_note(final)}" if research else "")
+                + (f" · {SHORTENED}" if shortened else "")
+                + (f" · {IMAGE_READ_FAILED}" if read_failed else "")
+                + (f" · {EARLIER_IMAGE}" if earlier_dropped else "")
+                + (f" · {TRIMMED}" if trimmed else ""))
+
     async def _answer(self, request: dict[str, Any], emit: Emitter | None,
                       trimmed: bool = False, *, earlier_dropped: bool = False,
                       images_on: bool = False,
@@ -1147,7 +1192,7 @@ class Pipe:
                 await status(text, False)
 
         shown = _CitationsFilter()
-        shown_whole = False
+        verdict: str | None = None  # stated already, before the wait for a summary
         try:
             if trimmed:
                 await status(TRIMMED, False)
@@ -1181,40 +1226,34 @@ class Pipe:
                 async for delta in _deltas(response.aiter_lines(), final, agent_list,
                                            step if tools else None, added if compact else None):
                     if delta is SUMMARISING:
-                        # The answer is complete: show all of it before the wait for the summary.
-                        yield (shown.close() + (agent_list[0] if agent_list else shown.newlines())
-                               + (_image_reads_block(final) if images_on else ""))
-                        shown_whole = True
-                        await status(PROGRESS_TEXTS[("compacting", "started")], False)
+                        # The answer is complete: all of it, its sources and its verdict are shown
+                        # before the wait, so stopping that loses the summary alone.
+                        verdict = self._verdict(final, images_on, research, earlier_dropped, trimmed)
+                        yield shown.close() + self._ending(final, agent_list, images_on, shown)
+                        for source in _source_events(final):
+                            await event(source)
+                        await status(f"{verdict} · {PROGRESS_TEXTS[('compacting', 'started')]}", True)
                     elif text := shown.feed(delta):
                         yield text
+            if verdict is not None:
+                if text := "".join(added):
+                    yield text
+                summarised = any(_COMPACT_OPEN in text for text in added)
+                await status(verdict + (f" · {PROGRESS_TEXTS[('compacting', 'done')]}" if summarised else ""),
+                             True)
+                return
             if text := shown.close():
                 yield text
-            # These replace pending line ends; the reference line stays last (the rating Action reads it there).
-            request_id = final.get(_REQUEST_ID_KEY)
-            # No reference on a turn kept out of the feedback store (ADR-0012 D6): it cannot be rated.
-            reference = (REFERENCE_LINE.format(request_id=request_id)
-                         if os.environ.get(REFERENCE_ENV) == "true" and isinstance(request_id, str)
-                         and final.get("feedback_suppressed") is not True
-                         else "")
-            reads = _image_reads_block(final) if images_on else ""
-            pending = "" if reference or reads or added else shown.newlines()
-            whole = "" if shown_whole else (agent_list[0] if agent_list else pending) + reads
-            # The summary block stands before the reference line, which stays last.
-            if text := whole + "".join(added) + reference:
+            if text := self._ending(final, agent_list, images_on, shown):
                 yield text
             for source in _source_events(final):
                 await event(source)
-            omitted = final.get("message_omitted_chars")
-            shortened = type(omitted) is int and omitted > 0
-            read_failed = images_on and final.get("image_read_failed") is True
-            await status(_status_text(final)
-                         + (f" · {_research_note(final)}" if research else "")
-                         + (f" · {SHORTENED}" if shortened else "")
-                         + (f" · {IMAGE_READ_FAILED}" if read_failed else "")
-                         + (f" · {EARLIER_IMAGE}" if earlier_dropped else "")
-                         + (f" · {TRIMMED}" if trimmed else ""), True)
+            await status(self._verdict(final, images_on, research, earlier_dropped, trimmed), True)
         except _Failure as failure:
+            if verdict is not None:
+                # Only the summary was lost: the answer is on show with its verdict.
+                await status(verdict, True)
+                return
             text = shown.close() + shown.newlines()
             yield text + ("\n\n" if shown.emitted else "") + failure.text
             # "Cut off" only when some answer text was shown before the failure; a stream

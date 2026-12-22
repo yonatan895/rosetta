@@ -3449,9 +3449,11 @@ def test_round_trip_a_long_chat_goes_on_from_its_summary(compact_on, real_agent,
     content, events = run_pipe(None, transport=transport, messages=messages)
     assert [m["content"] for m in bodies[0]["messages"]] == [m["content"] for m in messages]
     shown = [e["data"]["description"] if e["type"] == "status" else e["type"] for e in events]
-    assert "Summarising the earlier part of this chat…" in shown and TRIM_NOTE not in shown[-1]
-    assert content.startswith(f"Reissue the command.\n\n**Citations:**\n- {CITE_A}\n\n<details>\n")
-    assert re.search(r"</details>\n\nAnswer reference: `[0-9a-f]{12}`\Z", content)
+    assert shown[-3:] == ["source", f"{SOURCE_MATCHED} · Summarising the earlier part of this chat…",
+                          f"{SOURCE_MATCHED} · Summarised the earlier part of this chat"]
+    assert content.startswith(f"Reissue the command.\n\n**Citations:**\n- {CITE_A}\n\nAnswer reference: `")
+    # The answer, its list, reference, sources and verdict are all out before the summary starts.
+    assert re.search(r"\n\nAnswer reference: `[0-9a-f]{12}`\n\n<details>\n[^<]*<summary>", content)
     assert "&lt;b&gt;&amp;amp;" in content and content.count("<details>") == 1
 
     llm.size = 10
@@ -3524,6 +3526,70 @@ def test_a_connection_lost_during_the_summary_leaves_a_complete_answer(compact_o
     content, events = run_pipe(FakeAgent(frames))
     assert content == f"Answer.\n\n**Citations:**\n- {CITE_A}"
     assert _statuses(events)[-1]["description"] == SOURCE_MATCHED and len(_sources(events)) == 1
+
+
+@pytest.mark.parametrize("ends", ["stopped", "failed", "summarised"])
+def test_an_answer_can_be_rated_whatever_becomes_of_its_summary(compact_on, monkeypatch, ends):
+    """Stop during the summary (Open WebUI cancels the consumer and stores what was shown) loses the
+    summary alone: the list, the reference, the sources and the verdict are there. The real Action
+    rates each stored answer, and the next request carries none of the reference."""
+    from rosetta.agent import chat_compact
+    from rosetta.agent.sse import format_openai_progress
+    from tests.test_openwebui_rating_action import FakeAgent as Store
+    from tests.test_openwebui_rating_action import _body, run_action
+
+    block = chat_compact.render(chat_compact.Block("Goal: a <b> restart", 2, 2, "0" * 64)) if ends == "summarised" else f"\n\n{chat_compact.FAILED_LINE}"
+    first = "".join([*_frames("Answer.", done=False), format_openai_progress(
+        "chatcmpl-x", "m", 3, "compacting", "started")]).replace("chatcmpl-x", "chatcmpl-0123456789ab").encode()
+    waiting = asyncio.Event()
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield first
+            if ends == "stopped":
+                waiting.set()
+                await asyncio.sleep(60)
+            yield format_openai_chunk("chatcmpl-0123456789ab", "m", delta_content=block).encode()
+            yield b"data: [DONE]\n\n"
+
+    pipe = docs_pipe.Pipe()
+    pipe._transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, stream=Body(), headers={"content-type": "text/event-stream"}))
+    events: list[dict[str, Any]] = []
+    shown: list[str] = []
+
+    async def emit(event):
+        events.append(event)
+
+    async def consume():
+        async for text in await pipe.pipe({"model": "docs", "stream": True, "messages": _messages(("user", QUESTION))},
+                                          __user__={"id": "u1"}, __event_emitter__=emit, __task__=None, __metadata__={}):
+            shown.append(text if isinstance(text, str) else text["choices"][0]["delta"].get("content") or "")
+
+    async def main():
+        task = asyncio.create_task(consume())
+        if ends == "stopped":
+            await waiting.wait()
+            await asyncio.sleep(0.05)
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(main())
+    content = "".join(shown)
+    answer = f"Answer.\n\n**Citations:**\n- {CITE_A}"
+    assert content == f"{answer}\n\nAnswer reference: `0123456789ab`" + ("" if ends == "stopped" else block)
+    last = _statuses(events)[-1]
+    assert len(_sources(events)) == 1 and last["done"] is True
+    assert last["description"] == SOURCE_MATCHED + {
+        "stopped": " · Summarising the earlier part of this chat…", "failed": "",
+        "summarised": " · Summarised the earlier part of this chat"}[ends]
+    assert f"\n\n{chat_compact.FAILED_LINE}" == docs_pipe._COMPACT_FAILED
+    store = Store()
+    run_action(store, "up", _body(content))
+    assert [sent["request_id"] for sent in store.bodies()] == ["0123456789ab"]
+    after = FakeAgent()
+    run_pipe(after, messages=_next(_messages(("user", QUESTION)), content))
+    assert "Answer reference" not in json.dumps(after.bodies()[0]) and answer in after.bodies()[0]["messages"][-2]["content"]
 
 
 @pytest.mark.parametrize("tokens, window", [(235_000, 262_144), (400_000, 1_000_000)])
