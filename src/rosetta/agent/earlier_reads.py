@@ -93,9 +93,10 @@ _SPLUNK_LAG: Final = re.escape(splunk_tool.SITE_LAG_LINE).replace(re.escape("{la
 _SPLUNK_READ: Final = re.compile(
     rf"{re.escape(splunk_tool.SPLUNK_OBSERVATION_MARKER)} (?P<target>[^:]+): searched Splunk over "
     rf"(?P<window>{_SPLUNK_WINDOW}){_WHEN}, outcome: (?P<outcome>complete|truncated)"
-    r"(?:: not seen in the window\.|(?P<rows> \(rows: [0-9]+(?: of [0-9]+ received)?\)\.)"
+    rf"(?:: not seen in the window\.(?: {re.escape(splunk_tool.GATEWAY_STEP_ENDS_LINE)})?"
+    r"|(?P<rows> \(rows: [0-9]+(?: of [0-9]+ received)?\)\.)"
     r"(?P<cut> Only part of the result was used\.)?)"
-    rf"(?: {_SPLUNK_LAG})?",
+    rf"(?: {_SPLUNK_LAG})?(?P<counted> {re.escape(splunk_tool.SITE_COUNT_LINE)})?",
     re.ASCII,
 )
 _SPLUNK_FAILED: Final = re.compile(
@@ -158,9 +159,11 @@ def _cut_matches(match: re.Match[str]) -> bool:
     return (match.group("cut") is not None) == (match.group("outcome") == "truncated")
 
 
-def _splunk_ok(target: str, window: str | None, lag: str | None, offers: Sequence[SplunkOffer]) -> bool:
+def _splunk_ok(
+    target: str, window: str | None, lag: str | None, counted: bool, offers: Sequence[SplunkOffer]
+) -> bool:
     """A target one of the request's offered templates accepts unchanged, with the window and
-    lag line its writer states for it (`window` None: a search that gave no answer states
+    lag and counting lines its writer states for it (`window` None: a search that gave no answer states
     neither). An SMF target re-validates as a canonical target (splunk_tool.parse_target); a
     site template's shown target names an offered site template and a window it admits."""
     if not (target.isascii() and target.isprintable()):
@@ -174,8 +177,9 @@ def _splunk_ok(target: str, window: str | None, lag: str | None, offers: Sequenc
         if not splunk_tool.window_fits(earliest, latest, offer.max_window_s):
             return False
         stated_lag = str(offer.lag_s) if offer.lags_into(latest) else None
-        return window is None or (window == f"the window from {earliest} to {latest}" and lag == stated_lag)
-    if offer is None or lag is not None:
+        return window is None or (window == f"the window from {earliest} to {latest}" and lag == stated_lag
+                                  and counted == offer.counts_indexed)
+    if offer is None or lag is not None or counted:
         return False
     days_key, _, days = parts[-1].partition("=")
     if days_key != "days" or _DAYS.fullmatch(days) is None:
@@ -247,7 +251,8 @@ def parse_line(
         return _shown(EarlierRead("zos", tool, match.group("target"), match.group("outcome"), match.group("at")))
     match = _SPLUNK_READ.fullmatch(line)
     if match is not None:
-        if not _splunk_ok(match.group("target"), match.group("window"), match.group("lag"), splunk_offers):
+        if not _splunk_ok(match.group("target"), match.group("window"), match.group("lag"),
+                          match.group("counted") is not None, splunk_offers):
             return None
         if match.group("rows") is not None and not _cut_matches(match):
             return None
@@ -256,7 +261,7 @@ def parse_line(
     match = _SPLUNK_FAILED.fullmatch(line)
     if match is not None:
         target = match.group("target")
-        if not _splunk_ok(target, None, None, splunk_offers) or not _failed_ok(match, splunk_tool._OUTCOMES):
+        if not _splunk_ok(target, None, None, False, splunk_offers) or not _failed_ok(match, splunk_tool._OUTCOMES):
             return None
         return _shown(EarlierRead("splunk", splunk_tool.TOOL, target, match.group("outcome"), match.group("at")))
     match = _GITLAB_READ.fullmatch(line)

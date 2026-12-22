@@ -379,9 +379,60 @@ defaults: keep it at the site.
   the agent's listing and every Team-model listing and call are byte-identical
   to the build before it.
 
+## Proposed amendment: templates written and checked at the site
+
+- **Status:** proposed 2026-12-22, pending the maintainer.
+- Every template may take the two z/OS name kinds the repository's SMF templates already use (a member-style
+  name, a full data set name): anchored patterns with no quote, backslash, pipe or wildcard, inside double quotes
+  as before (D3). They are refused as macro arguments, because their `$` could meet D9's `$arg$`.
+- The gateway's module checks candidate templates offline with the same loader and composer, and on request runs
+  each example, and a slow form beside it, through the deployed configuration. It prints searches and rows to its
+  terminal only. Whoever may exec into the gateway pod could already read its token, so it opens no new way in.
+- One wrong template still stops the start. *Alternative considered:* skip it and serve the rest (rejected:
+  the loss would show only as a question answered worse).
+
+## Amendment: counting templates, a restricted tstats
+
+- **Status:** accepted for exactly this form (approved by the maintainer 2026-12-22); it needs its own security
+  review before it ships. Anything wider is a new decision.
+- D3 refuses `tstats` because its text can name an index, a time range or a data model of its own. A site
+  that holds the data still needs it: it counts from the index without reading events.
+- **The form.** A second, explicit kind of template carries a `tstats` object of two lists. The gateway writes
+  the command, its one option (`fillnull_value`), the function (`count`), the index clause, the time range
+  and the row limit. The template gives only:
+  - filters, all of which must hold: a field equal to one of a few fixed values of a closed character set, or to a
+    typed parameter, or the reverse, for which the field must also be there (`FIELD=*`, written by the gateway);
+  - one to four fields to count by.
+- **Bounds.** No SPL text in the object. No index, time, `datamodel`, `from`, `prestats`, `append`, `summariesonly`,
+  `allow_old_summaries`, `include_reduced_buckets`, `span`, `PREFIX`, `TERM`, wildcard, subsearch or macro; field names by the strict
+  rule (letters, digits, `_`), never a word of the command. What follows is a pipeline of the commands
+  ordinary templates may use. `tstats` stays in the refused list for every search text and macro.
+  The index allowlist, groups, caps, timeout, pacing and audit are unchanged.
+- **Honesty.** A bare `NOT` keeps every event without the field, so over a field that is not indexed it would
+  count good runs as failed. The gateway therefore requires the field beside it, and any filter over a
+  field that is not indexed finds nothing, with no error. The price: an event that holds no such field is
+  not counted. A row's `no_indexed_value` stands for a `by` field without an indexed value. The tool
+  description and every observation say that no row is no proof, the agent offers no such template
+  unless the gateway marks it, and the check command tests each field in each index on the events the template is about.
+- *Alternatives considered:* taking `tstats` off the refused list (rejected: a lint over its options is what D3
+  avoids); a gateway check of the fields at every start (rejected: a start must not depend on the data of the day).
+
 ## Proposed amendment: guard (b) reads SPLUNK_TOOL_GROUPS
 
 - **Status:** proposed 2026-12-22, pending the maintainer; decided in [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).
 - `SPLUNK_TOOL_GROUPS` replaces `SPLUNK_GATEWAY_APPROVED_ROLES` in D7: it is required in either caller mode and
   holds every Open WebUI admin role. Sign-in may be wider.
 - E1 is confirmed for every member of these groups before a site lists them.
+
+## Proposed amendment: an empty search for step ends is checked once
+
+- **Status:** proposed 2026-12-22; the behaviour is approved by the maintainer, the fixed line's wording is pending.
+- A tool call runs one composed search (D2). This adds one exception, for the agent's caller only: when a
+  repository template over SMF 30 returns no row, the gateway runs one more search it composes itself
+  (one step end of any job, the last day, one row), inside the time the caller still waits. With none
+  found the result ends with a fixed line saying that it does not show that nothing ran or failed.
+- Why: a wrong field name, a wrong step-end value or a dead feed answers every question with "not
+  seen", which a reader takes for "nothing failed".
+- *Alternatives considered:* counting step ends in the same search (rejected: it must read every
+  step end, which is the cost the good-code filter removes); refusing to start without a step end
+  (rejected: a gateway's start must not depend on the data of the day).
