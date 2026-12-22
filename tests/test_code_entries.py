@@ -274,10 +274,13 @@ _CAUSES = "\n".join(f"The invented step {i} of the program check names what the 
         # The family's own text again, after its last member.
         ("System completion codes", f"0Cx\nExplanation:\nA program check.\n0C4\n{_CAUSES}\nSystem action:\nThe step ends.",
          "0D3", []),
+        # Its reason codes, in a table headed Code and Explanation and with labels of their own.
+        ("System completion codes",
+         f"0C4\nExplanation:\nA program check.\nCode\nExplanation:\n10\nExplanation: A loop.\n00000011\nExplanation: {_CAUSES}", "0C5", ["0C4"]),
         # A labelled value under a heading that names no completion codes is a return code.
         ("Service return codes", f"104\nExplanation:\n{_CAUSES}", "108", []),
     ],
-    ids=["entry", "family member", "wait state", "family text", "return codes"],
+    ids=["entry", "family member", "wait state", "family text", "reason codes", "return codes"],
 )
 def test_the_part_that_says_what_to_do_carries_its_own_completion_code(heading, first, last, stored):
     from rosetta.ingest.chunk import make_chunks

@@ -1007,7 +1007,9 @@ for citations and filters.
   completion-code entry starts at a code line directly followed by
   `Explanation:` in a code section whose heading names abends, wait states or
   completion, system or user codes; the members of a family (`0C4` in `0Cx`)
-  start at their own line and end at the family's next label. An entry ends where the next begins, at any outline title, and wherever the
+  start at their own line and end at the family's next label. A reason code with an
+  explanation of its own (two or eight digits, or in a table headed `Code` and
+  `Explanation:`) stays part of the entry. An entry ends where the next begins, at any outline title, and wherever the
   text may no longer be its own: another message named by its book's title
   (`ABC123I (Messages and Codes)`), a second opening label under a first line the
   patterns do not read, an unlabelled identifier at a line start that no

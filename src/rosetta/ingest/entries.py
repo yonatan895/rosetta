@@ -33,9 +33,13 @@ _FIELD_RE = re.compile(
 )
 # Shaped like an identifier of any vendor's message family, recognised or not.
 _ID_SHAPE_RE = re.compile(r"\$?[A-Z]{3,8}\d{2,5}[A-Z]{0,2}(?!\w)")
-# A value line directly above an opening label inside a message entry: a return or reason code's
-# own explanation, not a new entry.
-_VALUE_LINE_RE = re.compile(r"^[0-9A-F]{1,3}$")
+# A line directly above an opening label that explains a part of the running entry, not a new one:
+# a return or reason code's value. A completion code has three digits itself, so in a code entry
+# the value has one, two or eight, or the label is the head of the reason codes' table.
+_PART_LINE_RE = {
+    "message": re.compile(r"[0-9A-F]{1,3}$"),
+    "code": re.compile(r"(?:[0-9A-F]{1,2}|[0-9A-F]{8}|(?:(?:Reason|Return) [Cc]|C)ode)$"),
+}
 # An identifier at the start of a line because the sentence wrapped there.
 _BEFORE_MENTION_RE = re.compile(
     r"(?:[,(/]|\b(?:message|(?:see|or|and|the|of|by|with|following) messages"
@@ -191,12 +195,8 @@ def _read_lines(
                     labelled = bool(events) and events[-1].line == number - 1 and events[-1].kind in ("code", "family")
                     if labelled:
                         events[-1] = events[-1]._replace(value="labelled")
-                    value = (
-                        "labelled" if labelled
-                        else "value" if _VALUE_LINE_RE.match(previous)
-                        else ""
-                    )
-                    events.append(_Event(number, section, "open", value=value))
+                    above = [kind for kind, part in _PART_LINE_RE.items() if part.match(previous)]
+                    events.append(_Event(number, section, "open", value="labelled" if labelled else " ".join(above)))
                 elif field := _FIELD_RE.match(line):
                     events.append(_Event(number, section, "field", value=field.group(1).casefold()))
                 elif head := MSG_RE.match(line, line.startswith("$")):  # "$HASP395" is stored without the "$"
@@ -216,7 +216,7 @@ def _read_lines(
 def _play(offsets: list[int], events: list[_Event]) -> tuple[list[int], list[Entry | None]]:
     """The places where the running entry changes, and the entry that runs from each."""
     labels = {n: _next_label(events, n) for n, event in enumerate(events) if event.kind == "head"}
-    opening = {n for n, label in labels.items() if label is not None and label.kind == "open" and not label.value}
+    opening = {n for n, label in labels.items() if label is not None and label.kind == "open" and label.value in ("", "code")}
     # One labelled message alone under its heading is an example or a citation as often as an
     # entry; a list of entries has at least two. Nor are the messages of a command's examples
     # entries, though each is explained: a list of entries also says what to do.
@@ -269,7 +269,7 @@ def _play(offsets: list[int], events: list[_Event]) -> tuple[list[int], list[Ent
                 change(event.line, None)
         elif event.kind == "open":
             if now is not None and opened and not (
-                event.value == "labelled" or (event.value == "value" and now.kind == "message")
+                event.value == "labelled" or now.kind in event.value.split()
             ):
                 # A second opening label with no recognised first line above it: another entry
                 # began, at the last line shaped like an identifier or somewhere after the last

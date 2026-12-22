@@ -1569,7 +1569,7 @@ def make_chunks(
             filled.append((section, paras, _is_code_section(paras)))
     running = _entry_marks(parsed, page_texts, filled)
     for number, (section, paras, code_section) in enumerate(filled):
-        # Issue #591: a wait-state section's bare 3-hex entries canonicalize
+        # A wait-state section's bare 3-hex entries canonicalize
         # to the W-form the query parser emits for them, so both sides agree.
         wait_state = bool(_WAITSTATE_HEADING_RE.search(section.heading_path))
         fresh: list[int] = []
