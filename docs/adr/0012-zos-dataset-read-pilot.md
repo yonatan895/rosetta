@@ -691,7 +691,7 @@ above with no open point remaining. The maintainer accepted this record on
   address exists. On a multi-homed node the site confirms the address the
   z/OS side records at the first logon. A node missing from the permitted
   set shows as one refused logon, which opens the bridge's logon breaker
-  (D9) for its cool-down; every read until then reports the logon failure.
+  (D9) until an operator acts; every read until then reports the logon failure.
   With `ZOS_BRIDGE_NODES` set and every named node drained, tainted or
   removed, the bridge pod stays Pending and reads are unavailable until a
   named node returns or the key changes.
@@ -883,14 +883,20 @@ above with no open point remaining. The maintainer accepted this record on
   1. After one refused logon the bridge sends none until an operator acts. Time never starts them again.
   2. Any reply to the user name or password other than success is a refusal, except `421`. The replies do not
      tell a wrong password from an address that is not permitted, so both stop.
-  3. A password that went out and got no reply counts half: the second in a row stops. One alone
-     does not, so a single lost connection does not switch the reads off.
-  4. The count is on the pod's own `/tmp` volume, so a container restart keeps it, and the site probe in
-     that pod reads and writes the same count.
-  5. The stop is visible: the pod is not Ready (`GET /readyz`), and the log has one fixed line. The Service
+  3. A logon whose answer was not recorded counts half: the second in a row stops. That is a password without
+     a reply, and a logon during which the container or the probe was stopped. One alone does not stop, so a
+     single lost connection or restart does not switch the reads off.
+  4. Each logon is counted, as one without an answer, before it starts; the answer then corrects the count, and a
+     good logon clears it. The count is on the pod's own `/tmp` volume, so a container restart keeps it whenever
+     it comes. The site probe in that pod uses the same count, and a lock beside it lets one of the two
+     log on at a time. While the count cannot be written, no logon is sent.
+  5. The stop is visible: the pod is not Ready (`GET /readyz`), and the log has a fixed line that names the cause. The Service
      keeps the address, so the agent still gets the code `logon_failed` and the user the same text as before.
-- **Guarantee.** One pod sends a refused password once; twice when a logon without a reply came before it. Who
+- **Guarantee.** Without a good logon in between, one pod, its site probe included, sends the password twice at most, and once
+  when the first answer is recorded as a refusal. The count written before each logon establishes it. Who
   can change that: an operator, with a new pod or `POST /admin/reset-logon-breaker`, which needs the bridge's bearer.
+- **Cost.** Two stops of the container in a row, each during a logon, stop the reads although nothing was refused; an
+  operator then acts as after a refusal.
 - **Limits.** A new pod starts at zero, so each replacement with the same password adds one at the first
   read. Keeping the count beyond the pod needs a volume or a cluster API permission, and the bridge has neither by
   design. The [procedure](../deploy.md#zos-logon-stop) has the operator ask for the user's limit and correct the password before a new pod.

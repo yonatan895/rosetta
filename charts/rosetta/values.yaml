@@ -310,7 +310,7 @@ teamTools:
 
 # Read-only z/OS dataset reads (pilot, ADR-0012); see docs/deploy.md
 # (Read-only z/OS dataset reads). Off: nothing renders. One bridge replica: its
-# logon breaker is per process and the z/OS side permits the ID from one source
+# logon breaker is per pod and the z/OS side permits the ID from one source
 # address: the EgressIP cluster-admin scopes to app: rag-mcp-ftp (the chart never
 # renders one) or, under ADR-0012's proposed amendment, the addresses of the nodes
 # the bridge may run on (nodeNames narrows them). Refused at render: no
