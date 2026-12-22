@@ -3108,6 +3108,7 @@ _RERANK_ON = {"RERANK_ENABLED": "true"}
     ("ANSWER_SELECT_TIMEOUT_S:5", {}, (("select_timeout", 1),), "answer", False),
     ("ANSWER_SELECT_TIMEOUT_S:60", {"ANSWER_SELECT_TIMEOUT_S": "30"}, (("select_timeout", -1),), "answer", False),
     ("ANSWER_SELECT_EXCERPT_CHARS:4000", {}, (), "answer", False),
+    ("ANSWER_EXCERPT_NUMBERS_ENABLED:true", {}, (), "answer", False),
     ("RERANK_CANDIDATES:200", _RERANK_ON, (("rerank_depth", 1),), "answer", False),
     ("RERANK_CANDIDATES:20+RERANK_ENABLED:true", {}, (("rerank_depth", -1), ("reranked", 1)), "answer", False),
     ("RERANK_IDENTIFIERS_ENABLED:true", _RERANK_ON, (("reranked_identifiers", 1),), "answer", False),
@@ -3116,7 +3117,8 @@ _RERANK_ON = {"RERANK_ENABLED": "true"}
 ], ids=["more candidates", "fewer candidates", "window on", "window wider", "window opposite ways",
         "window on with its sizes", "whole reading", "research keeps selection",
         "research on keeping selection", "candidates on research turns that keep selection",
-        "a selection bound where none was", "a looser selection bound", "longer candidate excerpts", "deeper rerank",
+        "a selection bound where none was", "a looser selection bound", "longer candidate excerpts",
+        "excerpt numbers", "deeper rerank",
         "rerank on, shallower", "identifier questions reranked", "more chunks per page",
         "identifier places filled"])
 def test_each_new_arm_key_is_shown_by_its_own_kind(

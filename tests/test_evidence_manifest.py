@@ -495,3 +495,108 @@ def test_shown_answer_property_over_generated_answers():
         section = [rng.choice([_SHOWN_IBM, _SHOWN_STEM, body_line()]) for _ in range(rng.randint(1, 3))]
         header = rng.choice(["Citations:", "**Citations:**"])
         _assert_shown_and_checked(_shown_content(body, section, header), body, evidence)
+
+
+_NUMBERS_ON = {"answer_excerpt_numbers_enabled": True}
+
+
+@pytest.mark.parametrize(("written", "shown"), [
+    ("Do this [1]. Then [ 2, 1 ].", "Do this [#1]. Then [#2, #1]."),
+    ("Do this [2, 9].", "Do this [#2] [9: not a supplied excerpt]."),
+    ("Long [12345678901].", "Long [12345678901: not a supplied excerpt]."),
+    ("Use `A[9]` and ``B`[9]`` [1].", "Use `A[9]` and ``B`[9]`` [#1]."),
+    ("```jcl\n//A DD DSN=B[9]\n```\nDone [9].", "```jcl\n//A DD DSN=B[9]\n```\nDone [9: not a supplied excerpt]."),
+], ids=["supplied", "one of two", "a long number", "inline code", "a code block"])
+def test_an_excerpt_number_is_shown_for_what_it_names(written, shown):
+    from rosetta.agent.excerpt_numbers import ExcerptNumbers
+
+    numbers = ExcerptNumbers({1: "cite one", 2: "cite two"})
+    assert numbers.feed(written) + numbers.close() == shown
+
+
+def test_no_split_of_a_streamed_answer_changes_its_excerpt_numbers():
+    """Generated texts of markers, near-markers and backticks: any split shows what the whole text
+    shows, and a text without code shows what one regular expression over the whole text gives."""
+    import random
+    import re
+
+    from rosetta.agent.excerpt_numbers import ExcerptNumbers
+
+    cites = {n: f"cite {n}" for n in range(1, 6)}
+    pieces = ["[", "]", "1", "7", ",", " ", "\n", "`", "```", "a", "[2]", "[3, 8]", "[4", "x" * 90, "1, " * 40]
+    rng = random.Random(20261222)
+
+    def by_regex(marker):
+        digits = re.findall(r"\d+", marker[0])
+        supplied = [d for d in digits if len(d) < 10 and int(d) in cites]
+        shown = ["[" + ", ".join(f"#{int(d)}" for d in supplied) + "]"] if supplied else []
+        return " ".join(shown + [f"[{d}: not a supplied excerpt]" for d in digits if d not in supplied])
+
+    without_code = 0
+    for _ in range(4000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 25)))
+        whole = ExcerptNumbers(cites)
+        shown = whole.feed(text) + whole.close()
+        split, parts, at = ExcerptNumbers(cites), [], 0
+        while at < len(text):
+            step = rng.randint(1, 6)
+            parts.append(split.feed(text[at:at + step]))
+            at += step
+        assert "".join(parts) + split.close() == shown
+        assert (split.lines(), split.unsupplied) == (whole.lines(), whole.unsupplied)
+        if "`" not in text and not re.search(r"\[[\d, ]{200}", text):
+            assert shown == re.sub(r"\[ *\d+(?: *, *\d+)* *\]", by_regex, text)
+            without_code += 1
+    assert without_code == 991
+
+
+class SplitCitingLLM(StreamingCitingLLM):
+    async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+        for at in range(0, len(self.content), 3):
+            yield {"type": "token", "delta": self.content[at:at + 3], "ttft_ms": 1}
+        yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage(), "ttft_ms": 1}
+
+
+@pytest.mark.anyio
+async def test_excerpt_numbers_change_the_shown_text_and_never_the_citations():
+    """One answer, key off and on: the closing list, the state and every rejection count are the
+    same; on, the stream and both finished answers show one text, and only a supplied excerpt
+    is named."""
+    request = AnswerCoreInput(query="IEA500I", hits=[_hit(1, _SUPPLIED_TEXT), _hit(2, _SUPPLIED_TEXT)],
+                              query_kind="identifier")
+    section = f"\n\nCitations:\n{_hit(2).cite}\n{_hit(9).cite}\n[2"  # ends inside a marker, which a stream holds
+    content = "Reissue the command [2]. Then wait [1, 7]." + section
+    off = await execute_answer_core(request, _deps(_settings(), CitingLLM(content)))
+    on = await execute_answer_core(request, _deps(_settings(**_NUMBERS_ON), CitingLLM(content)))
+    items = [item async for item in execute_answer_core_stream(
+        request, _deps(_settings(**_NUMBERS_ON), SplitCitingLLM(content)))]
+    streamed = items[-1]["output"]
+
+    assert off.answer == "Reissue the command [2]. Then wait [1, 7].\n\n[2"
+    assert (off.excerpt_numbers, off.excerpt_numbers_unsupplied) == ((), 0)
+    shown = "Reissue the command [#2]. Then wait [#1] [7: not a supplied excerpt]."
+    assert on.answer == streamed.answer == shown + "\n\n[2"
+    assert "".join(i["delta"] for i in items if i["type"] == "token") == shown + section
+    assert on.excerpt_numbers == streamed.excerpt_numbers == (f"- [#1] {_hit(1).cite}", f"- [#2] {_hit(2).cite}")
+    assert on.excerpt_numbers_unsupplied == streamed.excerpt_numbers_unsupplied == 1
+    assert off.citations == [_hit(2).cite]
+    for field in ("citations", "citations_inferred", "verification_state", "parsed"):
+        assert getattr(on, field) == getattr(streamed, field) == getattr(off, field)
+
+
+def test_an_earlier_answer_enters_the_prompt_without_its_excerpt_numbers():
+    """Numbers label the excerpts of one request, so an old one would name another excerpt now."""
+    from rosetta.agent.answer import build_chat_messages
+    from rosetta.agent.excerpt_numbers import numbers_text
+
+    earlier = ("Reissue it [#2] [7: not a supplied excerpt]. Use `A[3]`."
+               + numbers_text([f"- [#2] {_hit(2).cite}"]) + f"\n\n**Citations:**\n- {_hit(2).cite}")
+    turns = [ChatMessage(role="user", content="What is IEA500I?"),
+             ChatMessage(role="assistant", content=earlier),
+             ChatMessage(role="user", content="And then?")]
+
+    def history(**on):
+        return build_chat_messages(turns, [_hit(1, _SUPPLIED_TEXT)], settings=_settings(**on)).messages[2].content
+
+    assert history() == earlier
+    assert history(**_NUMBERS_ON) == f"Reissue it. Use `A[3]`.\n\n**Citations:**\n- {_hit(2).cite}"

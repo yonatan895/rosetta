@@ -1031,6 +1031,22 @@ def test_the_agents_currency_line_before_its_list_is_shown_as_answer_text():
     assert [s["source"]["name"] for s in _sources(events)] == [CITE_A]
 
 
+def test_the_agents_excerpt_numbers_are_shown_and_never_become_a_source():
+    """With ANSWER_EXCERPT_NUMBERS_ENABLED (docs/agent.md#excerpt-numbers) the agent sends its list
+    of numbers before the validated one: it is shown as answer text, no text holds a bare [n] that
+    Open WebUI would link to its own n-th source, and the source panel is the validated list's."""
+    from rosetta.agent.excerpt_numbers import ExcerptNumbers, numbers_text
+
+    numbers = ExcerptNumbers({1: CITE_A, 2: CITE_B})
+    shown = numbers.feed(PROSE + f" [2] [9]\n\nCitations:\n{CITE_A}\n") + numbers.close()
+    block = numbers_text(numbers.lines())
+    content, events = run_pipe(FakeAgent(_frames(shown, block, AGENT_LIST_A)))
+    assert content.startswith(PROSE + " [#2] [9: not a supplied excerpt]")
+    assert content.endswith(block + SHOWN_LIST_A) and f"- [#2] {CITE_B}" in block
+    assert re.search(r"\[\d[\d, ]*\]", content) is None
+    assert [s["source"]["name"] for s in _sources(events)] == [CITE_A]
+
+
 def test_delta_that_differs_from_the_validated_list_still_shows_the_list():
     meta = _final_meta(citations=[CITE_A, CITE_B])
     rendering = docs_pipe._validated_list(meta)

@@ -1474,7 +1474,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
   operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual and per page,
-  selection, its candidate count and its call bound, neighbour expansion, the reading window and its sizes,
+  selection, its candidate count and its call bound, the excerpt numbers, neighbour expansion, the reading window and its sizes,
   whole reading, reasoning effort, thinking reserve, rerank, its depth and its identifier key, research mode, its limits and its
   selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
@@ -1597,9 +1597,15 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   research limits, the research packed cap) an arm that changes nothing still moves past
   both baselines by chance in about a third of comparisons, so the gate voids little there:
   the verdict rule, not this gate, carries the false-recommendation rate. Selection, the
-  selection call's excerpt length and the thinking reserve have no row field: an arm of only those keys
+  selection call's excerpt length, the thinking reserve and the excerpt numbers have no row field: an arm of only those keys
   is recommended on the process read-back alone (its start-up list shows the value took),
   and the page says so.
+- <a id="excerpt-number-arm"></a>**Excerpt numbers as an arm** (`ANSWER_EXCERPT_NUMBERS_ENABLED:true`).
+  The verdict reads whether the passage a question was made from is cited, so the arm can show that
+  citing does not suffer. It does not show whether a number stands beside the statement its excerpt
+  supports: read a sample for that. Scorers read an answer's numbers as the model wrote them
+  (`[n]`), not in the shown form. The key does not bring back citing by number in place of the
+  closing list, which was tried and not adopted: here the list and its validation stay.
 - <a id="rerank-depth-arms"></a>**Example: rerank depth with serving unchanged.** Set the reranker's
   endpoint and leave `RERANK_ENABLED` unset, so users' answers are not reranked:
   `RERANK_BASE_URL`, `RERANK_MODEL`, the rerank key in the gateway Secret, then

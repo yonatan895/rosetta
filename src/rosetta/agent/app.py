@@ -122,6 +122,7 @@ from rosetta.agent.evidence import (
     SharedCorpusAccess,
     TrustedCaller,
 )
+from rosetta.agent.excerpt_numbers import numbers_text
 from rosetta.agent.gitlab_gateway import GitLabGateway, GitLabToolError
 from rosetta.agent.gitlab_gateway import read as gitlab_read
 from rosetta.agent.gitlab_tool import GitLabObservation
@@ -937,6 +938,8 @@ def _output_log_fields(
         fields["length_retry"] = True
     if output.parsed.cites_repaired:
         fields["cites_repaired"] = output.parsed.cites_repaired
+    if output.excerpt_numbers_unsupplied:
+        fields["excerpt_numbers_unsupplied"] = output.excerpt_numbers_unsupplied
     return fields | _identity_fields(request)
 
 
@@ -3300,6 +3303,8 @@ def _chat_final_frames(
     if cut_off := _cut_off_text(output):
         # After the model's text and before the citations, so the last delta stays the list.
         yield format_openai_chunk(chat_id, llm_model, delta_content=cut_off)
+    if output.excerpt_numbers:
+        yield format_openai_chunk(chat_id, llm_model, delta_content=numbers_text(output.excerpt_numbers))
     if output.citations:
         if settings.answer_currency_line_enabled and (
                 lines := currency_lines(output.citations, output.hits)):
@@ -3779,7 +3784,7 @@ async def _chat_response(req, response, owner):
     # so the script returns as one language-tagged fence. Streams keep raw deltas.
     if output.script is not None:
         content += f"\n\n```{output.script_lang or ''}\n{output.script}\n```"
-    content += _cut_off_text(output)
+    content += _cut_off_text(output) + numbers_text(output.excerpt_numbers)
     if output.citations:
         if settings.answer_currency_line_enabled:
             content += currency_text(currency_lines(output.citations, output.hits))

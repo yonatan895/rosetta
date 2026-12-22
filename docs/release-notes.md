@@ -2371,3 +2371,28 @@ To back a key out, remove its line and re-run `airgap:deploy`. A release before 
 know either key: take both out before going back.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Excerpt numbers in the answer text, off by default
+
+With the key unset, prompts, answers, streams and logs are unchanged.
+`ANSWER_EXCERPT_NUMBERS_ENABLED` (new, measured, `true`/`false`, default false) is a site tunable of
+the agent; its prompt wording awaits the maintainer's approval
+([agent](agent.md#excerpt-numbers), [deploy](deploy.md#excerpt-numbers)). With it on:
+
+- The closing block of the answer prompt asks for the excerpt's number after each statement and
+  still asks for the `Citations:` section, which is made and validated as before.
+- A reader sees `[#3]`. A number that names no supplied excerpt is shown as
+  `[17: not a supplied excerpt]` and counted in the answer log (`excerpt_numbers_unsupplied`).
+- A chat answer lists what its numbers name, marked as not checked, before the `Citations:` list.
+- The numbers are taken out of earlier answers in a chat prompt.
+
+To try it, set it in a development deployment and ask the same questions with and without it, or
+list `ANSWER_EXCERPT_NUMBERS_ENABLED:true` in `SITE_EVAL_ARMS`; that comparison shows whether citing
+suffers, not whether the numbers are right ([eval](eval.md#excerpt-number-arm)). To back it out,
+remove the line and re-run `airgap:deploy`. A release before this one does not know the key: take
+it out before going back.
+
+The answer evaluation now reads `[#3]` in an answer as `[3]`; only an answer that holds the shown
+form with the key off is read differently than before.
+
+Nothing is removed from the extension surface.

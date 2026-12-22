@@ -63,6 +63,7 @@ from rosetta.agent.core_ports import (
     Retriever,
     StoredChunkReader,
 )
+from rosetta.agent.excerpt_numbers import ExcerptNumbers
 from rosetta.agent.images import TurnImages, image_count
 from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.user_message import derive_retrieval_query
@@ -553,6 +554,10 @@ class AnswerCoreOutput:
     # The answer ended on the length limit after model text reached the client: the transports
     # end what they show with CUT_OFF_LINE (always; docs/agent.md#length-recovery). Never parsed or stored.
     cut_off: bool = False
+    # With ANSWER_EXCERPT_NUMBERS_ENABLED: what each number shown in `answer` names, one line per
+    # citation, and how many numbers named no supplied excerpt (docs/agent.md#excerpt-numbers).
+    excerpt_numbers: tuple[str, ...] = ()
+    excerpt_numbers_unsupplied: int = 0
 
 
 class CoreToken(TypedDict):
@@ -787,11 +792,15 @@ def _finalize_answer(
     ttft_ms: int | None,
     reasoning_effort: str | None = None,
     observations_only: bool = False,
+    numbers: ExcerptNumbers | None = None,
 ) -> AnswerCoreOutput:
-    """One finalize owner for both executors: citation parsing and the verification state."""
+    """One finalize owner for both executors: citation parsing and the verification state, both
+    from the text as the model wrote it; `numbers` (its key on) then decides how the shown
+    answer spells its excerpt numbers."""
     parsed = parse_answer(content, prepared.evidence)
+    shown = parsed.answer if numbers is None else numbers.feed(parsed.answer) + numbers.close()
     return AnswerCoreOutput(
-        answer=parsed.answer,
+        answer=shown,
         citations=parsed.citations,
         citations_inferred=parsed.citations_inferred,
         inferred_indices=parsed.inferred_indices,
@@ -824,7 +833,25 @@ def _finalize_answer(
         reasoning_effort=reasoning_effort,
         message_omitted_chars=prepared.message_omitted_chars,
         observations_only=observations_only,
+        # A decline cites nothing, so it lists nothing either.
+        excerpt_numbers=() if numbers is None or parsed.abstained else numbers.lines(),
+        excerpt_numbers_unsupplied=0 if numbers is None else numbers.unsupplied,
     )
+
+
+def _excerpt_numbers(settings: Settings, prepared: PreparedPrompt) -> ExcerptNumbers | None:
+    """A fresh reader of the markers in one text, or None with the key off."""
+    if not settings.answer_excerpt_numbers_enabled:
+        return None
+    return ExcerptNumbers({entry.prompt_index: entry.cite for entry in prepared.evidence.entries})
+
+
+def _shown_event(event: CoreEvent, numbers: ExcerptNumbers | None) -> CoreEvent:
+    """A token event with its excerpt numbers as the reader sees them; an undecided end is held
+    for the next one, so an event may carry no text and still report the first token's time."""
+    if numbers is None or event["type"] != "token":
+        return event
+    return {"type": "token", "delta": numbers.feed(event["delta"]), "ttft_ms": event["ttft_ms"]}
 
 
 def _join_notice(first: str | None, second: str | None) -> str | None:
@@ -1266,6 +1293,7 @@ async def execute_answer_core(
         llm_ms=llm_ms,
         ttft_ms=chat_res.ttft_ms,
         observations_only=observed,
+        numbers=_excerpt_numbers(settings, prepared),
     )
     if retry or _cut_off(output):
         output = replace(output, length_retry=retry, cut_off=_cut_off(output))
@@ -1343,6 +1371,7 @@ async def execute_answer_core_stream(
     t0 = time.monotonic()
     cap = _output_cap(settings, complexity, prepared)
     call = _StreamCall()
+    streamed = _excerpt_numbers(settings, prepared)
 
     if on_answer is not None:
         on_answer()
@@ -1350,7 +1379,7 @@ async def execute_answer_core_stream(
     async with aclosing(_stream_call(deps, prepared, effort, temperature, cap, llm_model,
                                      root_ctx, t0, call)) as first_events:
         async for event in first_events:
-            yield event
+            yield _shown_event(event, streamed)
     finish_reason = call.finish_reason
     # Only a call that ended on length before any of its text reached the client is asked again;
     # blank deltas are no text, as for the buffered answer.
@@ -1376,7 +1405,7 @@ async def execute_answer_core_stream(
                             event = await anext(events)
                     except StopAsyncIteration:
                         break
-                    yield event
+                    yield _shown_event(event, streamed)
         except Exception as exc:  # noqa: BLE001 — any retry failure leaves the first answer
             # A failed or cut-short retry never leaves less than the first call: what it showed
             # ends as a cut answer; with nothing shown the first call's answer stands.
@@ -1390,6 +1419,8 @@ async def execute_answer_core_stream(
     if call.finish_reason is None:
         raise TruncatedStreamError(len(call.content_parts), REASON_MISSING_FINISH)
 
+    if streamed is not None and (rest := streamed.close()):
+        yield {"type": "token", "delta": rest, "ttft_ms": None}
     full_content = "".join(call.content_parts)
     llm_ms = int((time.monotonic() - t0) * 1000)
     output = _finalize_answer(
@@ -1405,6 +1436,7 @@ async def execute_answer_core_stream(
         llm_ms=llm_ms,
         ttft_ms=call.ttft_ms,
         observations_only=observed,
+        numbers=_excerpt_numbers(settings, prepared),
     )
     if retry or _cut_off(output):
         output = replace(output, length_retry=retry, cut_off=_cut_off(output))

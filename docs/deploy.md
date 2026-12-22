@@ -3276,6 +3276,23 @@ line is only as good as the header: run the book check before ingest
 ([install and ops](install_and_ops.md), "The site book check"). Going back:
 remove the line and re-run `airgap:deploy`.
 
+<a id="excerpt-numbers"></a>
+**Excerpt numbers in the answer text.** Off by default. One optional `airgap.env` key, a
+[site tunable](#site-tunables) of the agent: `ANSWER_EXCERPT_NUMBERS_ENABLED` (`true`/`false`). Unset
+renders no variable: manifests, release values, the output of validate and deploy, every prompt
+and every answer are unchanged. With it on, the answer prompt asks for the excerpt's number after
+each statement. The reader sees `[#3]`, or `[17: not a supplied excerpt]` for a number that names
+none, and a chat answer lists what the numbers name before its `Citations:` list, which is made and
+checked as before. Nothing checks that the numbered excerpt supports the statement
+([agent contract](agent.md#excerpt-numbers)).
+- **Trying it.** Set it in a development deployment, re-run `airgap:validate` and
+  `airgap:deploy`, and ask the same questions with and without it. Does each number lead to a page
+  that says what the sentence says, and does every answer still end in its `Citations:` list? A
+  model that leaves the list out gives an unverified draft. It may also be listed in
+  `SITE_EVAL_ARMS`; [what that comparison cannot show](eval.md#excerpt-number-arm).
+- **Going back.** Remove the line and re-run `airgap:deploy`. Earlier chat answers keep the numbers
+  they were shown with.
+
 <a id="read-whole"></a>
 **Read whole.** Off by default. Eight optional `airgap.env` keys, all [site
 tunables](#site-tunables) of the agent. Unset (the default) renders no variable: manifests,

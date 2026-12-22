@@ -2307,3 +2307,19 @@ def test_only_neighbour_hits_show_that_expansion_ran() -> None:
     assert expanded_response_hits({"hits": [*retrieved, {**neighbour, "neighbour_of": None}]}) is None
     assert expanded_response_hits({"hits": [*retrieved, {"neighbour_of": "c1"}]}) is None
     assert expanded_response_hits({"hits": [*retrieved, neighbour]}) == [*retrieved, neighbour]
+
+
+def test_an_answer_with_excerpt_numbers_is_scored_as_the_model_wrote_it():
+    """The scorers know the model's [n]; the shown form and the chat's list of numbers
+    (docs/agent.md#excerpt-numbers) never reach a score, on either endpoint."""
+    from rosetta.agent.excerpt_numbers import numbers_text
+    from rosetta.eval.answers import chat_answer_parts
+
+    cite = "SA23-1380-70 ref, p. 1"
+    written, shown = "Do it [1]. Wait [9].", "Do it [#1]. Wait [9: not a supplied excerpt]."
+    section, listed = f"\n\nCitations:\n{cite}", f"\n\n**Citations:**\n- {cite}"
+    terminal = {"citations": [cite], "supplied_evidence": [{"index": 1, "citation": cite, "doc_id": "SA23-1380-70"}]}
+    assert chat_answer_parts(
+        shown + section + numbers_text([f"- [#1] {cite}"]) + listed, terminal) == (written, None)
+    row = run_query(_StubClient(_answer_payload(answer=shown)), _entry())
+    assert row["answer"] == written
