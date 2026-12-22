@@ -701,7 +701,8 @@ def is_coding_request(query: str, hebrew_prefixes: tuple[str, ...] = ()) -> bool
 def coding_mode_applies(message: str, settings: Settings) -> bool:
     """The setting is on and the user's own message is a coding request; the searched text would
     carry an earlier coding turn into a plain lookup."""
-    return settings.answer_coding_mode_enabled and is_coding_request(message, marker_prefixes(settings))
+    return (settings.answer_coding_mode_enabled and settings.offers_mode("coding")
+            and is_coding_request(message, marker_prefixes(settings)))
 
 
 # SPL mode (deterministic, no model call): pasted Splunk results (a `_time` table with a data

@@ -1744,20 +1744,24 @@ def test_a_further_models_entry_sends_its_id_and_every_other_entry_sends_what_it
     assert gone.bodies()[0]["model_id"] == "retired" and len(gone.requests) == 1
 
 
-def test_a_further_models_tool_research_entry_asks_that_model_in_that_mode(monkeypatch, chat_request):
+def test_a_further_models_mode_entries_ask_that_model_in_that_mode(monkeypatch, chat_request):
     for name, value in (("RAG_TOOL_RESEARCH", "false"), ("RAG_TOOL_RESEARCH_ENTRY_SECRET", "s" * 32),
                         ("RAG_TOOL_RESEARCH_AUDIT_KEY", "k" * 32)):
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("RAG_MODELS", json.dumps([
-        {"id": "small", "name": "Small", "images": False, "modes": ["tool_research", "other"]}]))
+        {"id": "small", "name": "Small", "images": False, "modes": ["tool_research", "research", "other"]}]))
     assert [entry["id"] for entry in docs_pipe.Pipe().pipes()] == [
-        "standard", "quick", "thorough", "model-small", "model-small_tool_research"]
+        "standard", "quick", "thorough", "model-small", "model-small_research", "model-small_tool_research"]
     fake = FakeAgent()
     run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.model-small_tool_research"}, user={"id": "u1"})
     (body,) = fake.bodies()
     assert (body["model_id"], body["reasoning_depth"], body["tool_research"]) == ("small", "standard", True)
     assert fake.requests[0].headers["x-zos-pipe-secret"] == "s" * 32
     assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
+    fake = FakeAgent()
+    run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.model-small_research"})
+    (body,) = fake.bodies()
+    assert (body["model_id"], body["research_mode"], "tool_research" in body) == ("small", True, False)
 
 
 def test_switch_off_a_research_id_sends_what_an_unknown_entry_sends(monkeypatch):

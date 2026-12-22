@@ -28,6 +28,17 @@
       "maxLength": 60,
       "description": "The model's readable name; its id when left out."
      },
+     "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^<>\\[\\]`*|\\\\]*$",
+      "description": "One plain line about the model, shown by the deployment."
+     },
+     "enabled": {
+      "type": "boolean",
+      "description": "false keeps the settings, checked, and serves nothing; default true."
+     },
      "model": {
       "x-key": "LLM_MODEL_REASONING",
       "description": "Designated reasoning model alias (empty keeps answers/chat disabled).",
@@ -332,6 +343,27 @@
         "jes_spool_read"
        ]
       }
+     },
+     "modes": {
+      "x-key": "LLM_MODES",
+      "description": "Modes this model answers in, of those the site has on: research (RESEARCH_MODE_ENABLED) and coding (ANSWER_CODING_MODE_ENABLED); an empty list gives it neither. Live tools are not a mode here: an empty list of tools (LLM_TOOLS) takes them away.",
+      "type": "array",
+      "minItems": 0,
+      "uniqueItems": true,
+      "items": {
+       "type": "string",
+       "enum": [
+        "research",
+        "coding"
+       ]
+      }
+     },
+     "temperature": {
+      "x-key": "LLM_TEMPERATURE",
+      "description": "Sampling temperature of this model's answers. A request's own temperature comes first, and the calls that fix theirs (selection, planning, image reading) keep it.",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 2
      },
      "planning": {
       "type": "object",

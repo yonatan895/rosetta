@@ -1650,6 +1650,11 @@ no file or one model nothing here applies.
   narrows: a turn is offered, and runs, what both the site and the model allow. Without the field the
   model has the site's tools; an empty list gives it none, and tool research is then refused for it.
   `dataset_read` also decides the ordinary read of a data set that a question names.
+- **Modes and temperature.** `modes` names research and coding mode for the model; like `tools` it only
+  narrows what the site has on. Research mode is refused (`research_mode_disabled`) for a model that does not
+  name it, and a coding request to a model without `coding` is answered as an ordinary one. `temperature`
+  is the model's answer temperature; a request's own comes first, and selection, planning and image
+  reading keep their fixed one.
 - **Limits.** `REQUEST_MAX_CONCURRENT` stays the total of a replica. `max_concurrent` limits one model
   inside it. Limits that add up to less than the total leave the rest of it unused; when they add up
   to more, the total decides. A request that waits for a full model gives its place in the total back,

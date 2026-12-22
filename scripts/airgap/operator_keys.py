@@ -1826,8 +1826,9 @@ def _model_leaf(entry: OperatorKey) -> dict[str, object]:
         return {**spec, "type": "object"}
     if entry.key_type == "bool":
         return {**spec, "type": "boolean"}
-    if entry.key_type == "int":
-        return {**spec, "type": "integer", "minimum": entry.min_value, "maximum": entry.max_value}
+    if entry.key_type in ("int", "float"):
+        return {**spec, "type": "integer" if entry.key_type == "int" else "number",
+                "minimum": entry.min_value, "maximum": entry.max_value}
     if entry.allowed_values:
         return {**spec, "type": "string", "enum": list(entry.allowed_values)}
     return {**spec, "type": "string", "minLength": 1, "maxLength": 256}
@@ -1839,7 +1840,11 @@ def models_schema() -> str:
         "type": "object", "additionalProperties": False,
         "required": [entry.model_field for entry in model_entries() if entry.name in _MODEL_REQUIRED],
         "properties": {"label": {"type": "string", "minLength": 1, "maxLength": 60,
-                                 "description": "The model's readable name; its id when left out."}},
+                                 "description": "The model's readable name; its id when left out."},
+                       "description": {"type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^<>\\[\\]`*|\\\\]*$",
+                                       "description": "One plain line about the model, shown by the deployment."},
+                       "enabled": {"type": "boolean",
+                                   "description": "false keeps the settings, checked, and serves nothing; default true."}},
     }
     for entry in model_entries():
         *groups, leaf = entry.model_field.split(".")
@@ -1872,7 +1877,8 @@ def models_example() -> str:
              "# model is the default one; remove what you do not serve. A field left out keeps its default.",
              "# The site's addresses, Secrets and limits stay in airgap.env.", "models:"]
     for key, label, window in _EXAMPLE_MODELS:
-        lines += [f"  {key}:", f"    label: {label}"]
+        lines += [f"  {key}:", f"    label: {label}", "    # description:   # one plain line, shown by the deployment",
+                  "    # enabled: true  # false keeps the settings and serves nothing"]
         shown: list[str] = []
         for entry in model_entries():
             *groups, leaf = entry.model_field.split(".")
@@ -1896,7 +1902,9 @@ def _shown_default(entry: OperatorKey) -> str:
 
 def models_doc() -> str:
     lines = [MODELS_DOC_BEGIN, "", "| Field | Sets | Values | Default |", "|---|---|---|---|",
-             "| `label` | the model's readable name | text | its id |"]
+             "| `label` | the model's readable name | text | its id |",
+             "| `description` | one plain line about the model, shown by the deployment | text | none |",
+             "| `enabled` | `false`: the settings are kept and checked, and the model is not served | true, false | true |"]
     lines += [f"| `{entry.model_field}` | `{entry.name}` | {_model_values(entry)} | "
               f"{'required' if entry.name in _MODEL_REQUIRED else _model_default(entry)} |" for entry in model_entries()]
     return "\n".join([*lines, "", MODELS_DOC_END])

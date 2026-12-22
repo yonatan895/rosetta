@@ -16,6 +16,7 @@ from scripts.airgap import operator_keys, served_window
 
 from rosetta.agent import answer_research, answer_tools
 from rosetta.agent import app as app_mod
+from rosetta.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION
 from rosetta.agent.served_models import listed_state, other_model_settings
 from rosetta.answer_settings import answer_settings_digest
 from rosetta.config import Settings
@@ -53,6 +54,8 @@ def model(index: int) -> dict[str, str]:
         # The two depths the other way round, so that neither is the list's end; the site lists one tool.
         "LLM_REASONING_EFFORT_QUICK": efforts[1], "LLM_REASONING_EFFORT_THOROUGH": efforts[0],
         "LLM_TOOLS": "manuals_search" if index < 3 else "none",
+        "LLM_MODES": ("research", "research,coding", "research", "coding", "none")[index],
+        "LLM_TEMPERATURE": ("0", "0.35", "0.7", "1.5", "2")[index],
     }
 
 
@@ -236,6 +239,20 @@ def test_each_depth_is_asked_at_the_models_own_effort_and_every_auxiliary_call_a
             sent = [body.get("reasoning_effort") or body["chat_template_kwargs"]["reasoning_effort"]
                     for body in gateway.bodies("gateway-2") if body.get("max_tokens") != 1]
             assert sent == ["high", answer]  # the planning call, then the answer
+
+
+def test_a_model_answers_only_in_the_modes_it_names(monkeypatch, gateway, servable_representation_gate):
+    """The site has research mode on and coding mode by default; m0 names research, m3 coding."""
+    coding = {"messages": [{"role": "user", "content": "Write a JCL job that copies a data set with IEBGENER"}],
+              "stream": True}
+    with agent(monkeypatch, gateway, 0, 3) as client:
+        refused = ask(client, "research", model_id="m3")
+        assert (refused.status_code, refused.json()["code"], gateway.calls) == (422, "research_mode_disabled", [])
+        assert ask(client, "research", model_id="m0").status_code == 200
+        for name in ("m0", "m3"):
+            assert client.post("/v1/chat", json={**coding, "model_id": name}).status_code == 200
+    systems = [str(gateway.bodies(f"gateway-{index}")[-1]["messages"][0]["content"]) for index in (0, 3)]
+    assert [SYSTEM_PROMPT_CODING_EXTENSION in text for text in systems] == [False, True]
 
 
 def test_requests_at_the_same_time_keep_their_models_apart(monkeypatch, gateway, servable_representation_gate):

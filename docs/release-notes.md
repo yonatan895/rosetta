@@ -2390,10 +2390,10 @@ source of the Open WebUI Pipe and its digest; the requests to the model and the 
   as large as the configured one. A larger configured window stops the deploy; without that report, a
   gateway's own token limits included, the window is shown as not verified.
 - With the key set, answer logs, feedback records and the feedback report carry `model_id`.
-- The file may hold up to five models, and one agent serves them all
+- The file may hold up to five models, and one agent serves the enabled ones
   ([agent](agent.md#served-models), ADR-0025, proposed). The first is the default and keeps the Open WebUI entries of
-  today; each further one adds one entry, "Rosetta – <label>", which an admin must grant to the docs
-  group once. A model must be in the file and allowed by the gateway key.
+  today; each further one adds one entry, "Rosetta – <label>", and one for each of research and tool
+  research that its settings name. An admin must grant each new entry to the docs group once. A model must be in the file and allowed by the gateway key.
 - `max_concurrent` of a model limits how many requests a replica answers with it at a time, inside
   `REQUEST_MAX_CONCURRENT`. The limits towards z/OS, Splunk and GitLab are shared by all models.
 - With more than one model the agent asks the endpoint's model list once a minute, and `/healthz` and
@@ -2404,6 +2404,9 @@ source of the Open WebUI Pipe and its digest; the requests to the model and the 
 - `tools` of a model limits the live tools it may use, among those the site allows; an empty list gives
   it none. A further model that names a listed tool adds a tool-research entry. The deploy prints for each
   model how to qualify its tools; `qualify_tools.sh` takes `--model-id`, and its receipt names the model.
+- `modes` of a model limits research and coding mode in the same way, `temperature` sets its answer
+  temperature, and `enabled: false` keeps its settings in the file without serving it. `description` is a
+  line that the deployment prints; Open WebUI does not show it.
 - `/v1/answer` and `/v1/chat*` take `model_id`, a model's id in the file; another id is refused with
   `model_not_served`.
 

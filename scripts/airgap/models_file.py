@@ -35,6 +35,7 @@ FILE_NAME = re.compile(r"models[A-Za-z0-9._-]{0,53}\.yaml")
 SCHEMA = Path(__file__).resolve().with_name("models.schema.json")
 
 _WHOLE = re.compile(r"-?(?:0|[1-9][0-9]{0,17})")
+_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,18})?")
 _DECIMAL = re.compile(r"-?(?:0|[1-9][0-9]{0,17})(?:\.[0-9]{1,18})?(?:[eE][-+]?[0-9]{1,3})?")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -61,6 +62,8 @@ class Node:
 class Model:
     label: str
     settings: dict[str, str]
+    description: str = ""
+    enabled: bool = True
 
 
 def tree(text: str) -> Node:
@@ -171,6 +174,11 @@ def _leaf(node: Node, spec: Mapping[str, object], where: str) -> str:
             raise Refused(node.line, f"{where} must be a whole number from {low} to {high}, written in digits "
                                      "without quotes")
         return node.text
+    if kind == "number":
+        low, high = spec["minimum"], spec["maximum"]
+        if not node.plain or _NUMBER.fullmatch(node.text) is None or not low <= float(node.text) <= high:  # type: ignore[operator]
+            raise Refused(node.line, f"{where} must be a number from {low} to {high}, written in digits without quotes")
+        return node.text
     if kind == "boolean":
         if not node.plain or node.text not in ("true", "false"):
             raise Refused(node.line, f"{where} must be true or false, without quotes")
@@ -182,11 +190,13 @@ def _leaf(node: Node, spec: Mapping[str, object], where: str) -> str:
         raise Refused(node.line, f"{where} must be one of {', '.join(choices)}")  # type: ignore[arg-type]
     if not 0 < len(node.text) <= int(spec.get("maxLength", 256)) or _CONTROL.search(node.text):  # type: ignore[call-overload]
         raise Refused(node.line, f"{where} must be one line of 1 to {spec.get('maxLength', 256)} characters")
+    if re.search(str(spec.get("pattern", "")), node.text) is None:
+        raise Refused(node.line, f"{where} must be plain text, without < > [ ] ` * | and \\")
     return node.text
 
 
 def _group(node: Node, spec: Mapping[str, object], where: str, out: dict[str, str]) -> None:
-    """A model's fields, or a group of them, into `out` by operator key (`label`: no key)."""
+    """A model's fields, or a group of them, into `out` by operator key (`label`, `description` and `enabled`: no key)."""
     if node.kind != "mapping":
         raise Refused(node.line, f"{where} must be a mapping of fields")
     properties: Mapping[str, Mapping[str, object]] = spec["properties"]  # type: ignore[assignment]
@@ -219,7 +229,7 @@ def model_keys(schema: Mapping[str, object]) -> list[str]:
 
 
 def load(text: str, schema: Mapping[str, object]) -> dict[str, Model]:
-    """Each model's settings by operator key, in the file's order; the first is the default."""
+    """Each model's settings by operator key, in the file's order; the first enabled one is the default."""
     models: Mapping[str, object] = schema["properties"]["models"]  # type: ignore[index]
     root = tree(text)
     if root.kind != "mapping" or [key.text for key, _ in _fields(root, "the file")] != ["models"]:
@@ -237,7 +247,8 @@ def load(text: str, schema: Mapping[str, object]) -> dict[str, Model]:
             raise Refused(key.line, "a model's id must be 1 to 32 of a-z 0-9 and -, starting with a letter or digit")
         settings: dict[str, str] = {}
         _group(value, models["additionalProperties"], f"models.{key.text}", settings)  # type: ignore[arg-type]
-        found[key.text] = Model(settings.pop("label", key.text), settings)
+        found[key.text] = Model(settings.pop("label", key.text), settings, settings.pop("description", ""),
+                                settings.pop("enabled", "true") == "true")
     return found
 
 
@@ -280,11 +291,17 @@ def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: S
         raise ValueError(f"{name}: not UTF-8 text") from None
     except Refused as exc:
         raise ValueError(f"{name}{f' line {exc.line}' if exc.line else ''}: {exc}") from None
-    default = next(iter(models.values())).settings
+    served = {key: model for key, model in models.items() if model.enabled}
+    if not served:
+        raise ValueError(f"{name}: every model has enabled: false, so none would be served")
+    default = next(iter(served.values())).settings
     refuse_other_sources(model_keys(schema), default, name, values, cli_keys)
+    # A disabled model stays out of `models`, which every reader takes for the served ones.
+    listed = {on: [{"id": key, "label": model.label, "settings": model.settings}
+                   for key, model in models.items() if model.enabled is on] for on in (True, False)}
     resolved = {"file": name, "digest": hashlib.sha256(data).hexdigest(), "keys": model_keys(schema),
-                "models": [{"id": key, "label": model.label, "settings": model.settings}
-                           for key, model in models.items()]}
+                "models": listed[True], "disabled": listed[False], "first": next(iter(models)),
+                "descriptions": {key: model.description for key, model in models.items() if model.description}}
     lines = [f"{key}={shlex.quote(value)}" for key, value in default.items()]
     lines += [f"_AIRGAP_ENV_MODEL_KEYS={shlex.quote(' '.join(default))}",
               f"AIRGAP_MODELS={shlex.quote(json.dumps(resolved, separators=(',', ':')))}", "export AIRGAP_MODELS"]

@@ -286,6 +286,19 @@ TUNABLES: tuple[Tunable, ...] = (
             pattern="|".join(("none", *QUALIFIED_TOOLS)), most=len(QUALIFIED_TOOLS),
             shape="none, or tool names, comma-separated", example="manuals_search",
             model_field="tools", items=QUALIFIED_TOOLS, models_only=True, lifecycle="switch"),
+    Tunable("LLM_MODES", "str", "", _AGENT, "measured",
+            "Modes this model answers in, of those the site has on: research (RESEARCH_MODE_ENABLED) and coding "
+            "(ANSWER_CODING_MODE_ENABLED); an empty list gives it neither. Live tools are not a mode here: "
+            "an empty list of tools (LLM_TOOLS) takes them away.",
+            unset_means="gives the model every mode the site has on",
+            pattern="none|research|coding", most=2, shape="none, or research and coding, comma-separated",
+            example="research",
+            model_field="modes", items=("research", "coding"), models_only=True, lifecycle="switch"),
+    Tunable("LLM_TEMPERATURE", "float", 0.2, _AGENT, "measured",
+            "Sampling temperature of this model's answers. A request's own temperature comes first, and the "
+            "calls that fix theirs (selection, planning, image reading) keep it.",
+            minimum=0, maximum=2,
+            model_field="temperature", models_only=True, lifecycle="capacity"),
     # The final answer call's output cap beside the two reserves (docs/agent.md#answer-output-ceiling).
     Tunable("LLM_ANSWER_OUTPUT_CEILING", "int", 0, _AGENT, "measured",
             "Raises the final answer call's max_tokens from the output reserve plus the thinking reserve "

@@ -711,7 +711,7 @@ def _models_yaml(*indexes: int) -> str:
             for group in groups:
                 place = place.setdefault(group, {})
             kind = field.key_type
-            place[leaf] = (json.loads(text) if kind in ("int", "bool") or field.model_form == "mapping" else
+            place[leaf] = (json.loads(text) if kind in ("int", "bool", "float") or field.model_form == "mapping" else
                            [name for name in text.split(",") if name != "none"] if field.model_items else text)
         document[f"m{index}"] = entry
     return yaml.safe_dump({"models": document}, sort_keys=False)
@@ -732,7 +732,7 @@ def _deployed_models(tmp_path: Path, *indexes: int) -> tuple[dict[str, Settings]
     out = tmp_path / "values.yaml"
     mapped = _run_mapper({**base, "LLM_BASE_URL": "http://gateway:4000/v1", "TOOL_RESEARCH_ENABLED": "true",
                           "TOOL_RESEARCH_TOOLS": "manuals_search", "TOOL_RESEARCH_PIPE_SECRET": "mode-secret",
-                          "TOOL_RESEARCH_AUDIT_SECRET": "mode-audit", **env}, out)
+                          "TOOL_RESEARCH_AUDIT_SECRET": "mode-audit", "RESEARCH_MODE_ENABLED": "true", **env}, out)
     assert mapped.returncode == 0, mapped.stderr
     shown = _helm_render(yaml.safe_load(out.read_text(encoding="utf-8")))
     assert shown.returncode == 0, shown.stderr
@@ -761,11 +761,13 @@ def test_each_model_of_the_models_file_is_deployed_as_when_it_is_the_only_one(tm
         assert list(models) == [f"m{index}" for index in served]
         assert models == {name: alone[name] for name in models}
         monkeypatch.setenv("RAG_MODELS", owui_env["RAG_MODELS"]["value"])
-        # A model that names a tool the site allows has an entry for tool research too.
+        # A model that names research, or a tool the site allows, has an entry for that too.
         assert docs_pipe.Pipe().pipes() == [*entries, *(
             {"id": f"model-m{index}{mode}", "name": f"Rosetta \N{EN DASH} Model: {index}{name}"}
             for index in served[1:] for mode, name in (
-                ("", ""), *([("_tool_research", " \N{EN DASH} tool research")] if index < 3 else [])))]
+                ("", ""), *([("_research", " \N{EN DASH} research"),
+                             ("_tool_research", " \N{EN DASH} tool research")] if index < 3 else [])))]
+        assert ("RAG_RESEARCH_MODE" in owui_env) is (served[0] < 3)
         assert owui_env["RAG_TOOL_RESEARCH"]["value"] == ("true" if served[0] < 3 else "false")
         # One model that reads images turns Open WebUI's part on; the Pipe judges each entry.
         assert owui_env["RAG_CHAT_IMAGES"]["value"] == ("true" if served[0] % 2 else "false")
@@ -778,6 +780,9 @@ def test_each_model_of_the_models_file_is_deployed_as_when_it_is_the_only_one(tm
     ("reasoning: {efforts: [low, medium], thorough: high}",
      "LLM_REASONING_EFFORT_THOROUGH must be one of LLM_REASONING_EFFORTS"),
     # The site allows dataset_read (z/OS reads are on) and lists no tool for tool research.
+    ("modes: [coding, research]", "modes (LLM_MODES) names research, which this site has off (RESEARCH_MODE_ENABLED)"),
+    # A model that is not served is held to the same rules.
+    ("enabled: false, reasoning: {thorough: high}", "LLM_REASONING_EFFORT_THOROUGH must be one of LLM_REASONING_EFFORTS"),
     ("tools: [dataset_read, splunk_search]", "tools (LLM_TOOLS) names splunk_search, which this site does not allow"),
 ])
 def test_a_rule_between_keys_holds_for_every_model_and_names_the_one_that_breaks_it(tmp_path, own, says) -> None:

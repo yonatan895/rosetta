@@ -2793,10 +2793,11 @@ def require_offered_effort(effort: ReasoningEffort | None, model_settings: Setti
         )
 
 
-def require_research_mode(requested: bool | None) -> None:
-    """Refuse `research_mode` while RESEARCH_MODE_ENABLED is off (ADR-0013), before any
-    retrieval or model call."""
-    if requested is not None and not settings.research_mode_enabled:
+def require_research_mode(requested: bool | None, model_settings: Settings) -> None:
+    """Refuse `research_mode` while RESEARCH_MODE_ENABLED is off (ADR-0013) or the request's
+    model does not answer in it, before any retrieval or model call."""
+    if requested is not None and not (
+            model_settings.research_mode_enabled and model_settings.offers_mode("research")):
         raise AppError(
             422, "research_mode_disabled", "research mode is not enabled on this deployment"
         )
@@ -3856,7 +3857,7 @@ async def _chat_response(req, response, owner):
     require_offered_effort(effort, settings)
     if require_state_of_play(req):
         return _state_of_play_response(req, owner, effort)
-    require_research_mode(req.research_mode)
+    require_research_mode(req.research_mode, settings)
     tool_research = require_tool_research(owner.request, req)
     if tool_research and settings.tool_research_deadline_s > 0:
         # The mode's own operation deadline (ADR-0017 D6) bounds the turn from here on.

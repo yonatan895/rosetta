@@ -463,6 +463,8 @@ class Settings(BaseSettings):
     # The tools this model may use of those the site allows; empty: all of them, "none": none.
     # Set in the models file only.
     llm_tools: str = Field(default="", pattern=MODEL_TOOLS_PATTERN)
+    # The modes it answers in, of those the site has on; empty: all of them, "none": none. The same.
+    llm_modes: str = Field(default="", pattern=r"^(?:|none|(?:research|coding)(?:,(?:research|coding))*)$")
     # The secret of the docs Pipe's tool-research entry (ADR-0017 D4): a mode request needs it
     # (32+ of A-Za-z0-9_-) plus an audit tag, whether or not z/OS reads are on. Never logged.
     tool_research_entry_secret: str | None = None
@@ -976,6 +978,10 @@ class Settings(BaseSettings):
         if named in ("lowest", "highest"):
             return self.reasoning_efforts()[0 if named == "lowest" else -1]
         return cast(ReasoningEffort, named)
+
+    def offers_mode(self, name: Literal["research", "coding"]) -> bool:
+        """Whether this model answers in a mode the site has on: LLM_MODES only narrows."""
+        return not self.llm_modes or name in self.llm_modes.split(",")
 
     def offers_tool(self, name: str) -> bool:
         """Whether this model may use a tool the site allows: LLM_TOOLS only narrows."""

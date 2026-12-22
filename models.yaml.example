@@ -7,6 +7,8 @@
 models:
   large:
     label: Large window
+    # description:   # one plain line, shown by the deployment
+    # enabled: true  # false keeps the settings and serves nothing
     model: model-name-in-the-gateway  # LLM_MODEL_REASONING
     window: 1048576  # LLM_MAX_MODEL_LEN
     # output:
@@ -45,6 +47,8 @@ models:
     #   token_reserve: 6144  # LLM_IMAGE_TOKEN_RESERVE: 256 to 65536
     # max_concurrent:   # LLM_MAX_CONCURRENT: 1 to 1000
     # tools:   # LLM_TOOLS: list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read
+    # modes:   # LLM_MODES: list of research, coding
+    # temperature: 0.2  # LLM_TEMPERATURE: 0 to 2
     # planning:
     #   research_excerpts: 16  # RESEARCH_PLAN_MAX_EXCERPTS: 1 to 64
     #   research_excerpt_chars: 2000  # RESEARCH_PLAN_EXCERPT_CHARS: 100 to 4000
@@ -53,6 +57,8 @@ models:
     #   tool_effort: lowest  # TOOL_RESEARCH_PLAN_EFFORT: lowest, low, medium, high, xhigh
   small:
     label: Small window
+    # description:   # one plain line, shown by the deployment
+    # enabled: true  # false keeps the settings and serves nothing
     model: model-name-in-the-gateway  # LLM_MODEL_REASONING
     window: 262144  # LLM_MAX_MODEL_LEN
     # output:
@@ -91,6 +97,8 @@ models:
     #   token_reserve: 6144  # LLM_IMAGE_TOKEN_RESERVE: 256 to 65536
     # max_concurrent:   # LLM_MAX_CONCURRENT: 1 to 1000
     # tools:   # LLM_TOOLS: list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read
+    # modes:   # LLM_MODES: list of research, coding
+    # temperature: 0.2  # LLM_TEMPERATURE: 0 to 2
     # planning:
     #   research_excerpts: 16  # RESEARCH_PLAN_MAX_EXCERPTS: 1 to 64
     #   research_excerpt_chars: 2000  # RESEARCH_PLAN_EXCERPT_CHARS: 100 to 4000

@@ -2116,8 +2116,17 @@ def require_model_tools_allowed(values: Mapping[str, str]) -> None:
                          "allows dataset_read. Add it there, or take it out of the model's list")
 
 
+def require_model_modes_on(values: Mapping[str, str]) -> None:
+    """A model's modes only narrow the site's, as its tools do."""
+    for mode, key, default in (("research", RESEARCH_MODE_KEY, False), ("coding", CODING_MODE_KEY, True)):
+        if mode in values.get("LLM_MODES", "").split(",") and not parse_strict_bool(key, values.get(key, ""), default):
+            raise ValueError(f"modes (LLM_MODES) names {mode}, which this site has off ({key}): switch it on "
+                             "there, or take it out of the model's list")
+
+
 def validate_model_config(values: Mapping[str, str]) -> None:
     require_model_tools_allowed(values)
+    require_model_modes_on(values)
     reasoning_overrides(values)
     request_overrides(values)
     ingest_overrides(values)
@@ -2139,16 +2148,17 @@ def validate_model_config(values: Mapping[str, str]) -> None:
 
 
 def other_model_values(values: Mapping[str, str]) -> list[tuple[str, dict[str, str]]]:
-    """Each served model after the first (common.sh resolved the models file), with the operator's
+    """Each model after the first served one, a disabled one too (common.sh resolved the models file), with the operator's
     keys as they stand for it: the site's, and of the model keys only the ones this model sets."""
     document = json.loads(values.get(tunables.MODELS_ENV) or '{"keys": [], "models": []}')
     shared = {key: value for key, value in values.items() if key not in document["keys"]}
-    return [(model["id"], {**shared, **model["settings"]}) for model in document["models"][1:]]
+    return [(model["id"], {**shared, **model["settings"]})
+            for model in (*document["models"][1:], *document.get("disabled", ()))]
 
 
 def require_every_model_starts(values: Mapping[str, str]) -> None:
-    """The rules between keys, for every served model after the first: the first one's are the
-    ordinary checks. The agent would refuse to start on any of them."""
+    """The rules between keys, for every model after the first served one, whose checks are the
+    ordinary ones; a disabled model's too, so that it can be enabled as it stands. The agent would refuse to start on any of them."""
     for name, own in other_model_values(values):
         try:
             tunables.overrides(own)

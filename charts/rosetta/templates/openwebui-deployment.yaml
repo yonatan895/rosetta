@@ -285,7 +285,7 @@ spec:
             - name: DEFAULT_MODEL_METADATA
               value: {{ dict "capabilities" (dict "vision" false) | toJson | quote }}
             {{- end }}
-            {{- if include "rosetta.researchMode" . }}
+            {{- if include "rosetta.modelResearchEntry" (dict "root" . "own" (dig "agent" "LLM_MODES" "" (.Values.tunables | default dict))) }}
             # Research mode (ADR-0013 D5): the docs Pipe lists its research entry. The
             # agent's RESEARCH_MODE_ENABLED comes from the same chart value.
             - name: RAG_RESEARCH_MODE
@@ -324,8 +324,15 @@ spec:
             {{- $entries := list }}
             {{- range .models }}
             {{- $entry := dict "id" .id "name" .label "images" (eq (toString .settings.CHAT_IMAGES_ENABLED) "true") }}
+            {{- $modes := list }}
+            {{- if and .settings.LLM_MODES (include "rosetta.modelResearchEntry" (dict "root" $ "own" .settings.LLM_MODES)) }}
+            {{- $modes = append $modes "research" }}
+            {{- end }}
             {{- if and .settings.LLM_TOOLS (include "rosetta.modelToolEntry" (dict "root" $ "own" .settings.LLM_TOOLS)) }}
-            {{- $entry = set $entry "modes" (list "tool_research") }}
+            {{- $modes = append $modes "tool_research" }}
+            {{- end }}
+            {{- if $modes }}
+            {{- $entry = set $entry "modes" $modes }}
             {{- end }}
             {{- $entries = append $entries $entry }}
             {{- end }}

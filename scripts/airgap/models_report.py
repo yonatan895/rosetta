@@ -104,10 +104,15 @@ def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str
     lines = [f"From {source['file']} (sha256 {source['digest']}); a model setting not listed keeps its default"]
     for place, (name, own) in enumerate(models.items()):
         lines.append(f"Model {name}: {labels[name]}" + (" (the default)" if len(models) > 1 and place == 0 else ""))
+        if name in source.get("descriptions", {}):
+            lines.append(f"    {source['descriptions'][name]}")
         lines += [f"    {key} = {_shown(key, own[key])}" for key in keys if key in own]
         if tools := live_tools(new, own):
             lines.append(f"    Reads live sources with {', '.join(tools)}. A tool qualification holds for one model and "
                          f"is not recorded here: qualify_tools.sh --model-id {name} --tools {','.join(tools)}")
+    for model in source.get("disabled", ()):
+        lines.append(f"Model {model['id']}: {model['label']} (enabled: false; its settings are checked and it is not served"
+                     + (f"; the default is {next(iter(models))} instead)" if model["id"] == source["first"] else ")"))
     if live is None:
         return [*lines, "    Against the running release: none is running, or it was not read (dry run)"]
     before = served_models(live)

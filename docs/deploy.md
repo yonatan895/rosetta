@@ -5730,6 +5730,8 @@ name the model by its id in the file (`model_id`), never by its served name.
 | Field | Sets | Values | Default |
 |---|---|---|---|
 | `label` | the model's readable name | text | its id |
+| `description` | one plain line about the model, shown by the deployment | text | none |
+| `enabled` | `false`: the settings are kept and checked, and the model is not served | true, false | true |
 | `model` | `LLM_MODEL_REASONING` | text | required |
 | `window` | `LLM_MAX_MODEL_LEN` | 512 to 1048576 | required |
 | `output.reserve` | `LLM_RESERVED_OUTPUT_TOKENS` | 128 to 65536 | 2560 |
@@ -5760,6 +5762,8 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `images.token_reserve` | `LLM_IMAGE_TOKEN_RESERVE` | 256 to 65536 | 6144 |
 | `max_concurrent` | `LLM_MAX_CONCURRENT` | 1 to 1000 | unset leaves only the total |
 | `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read | unset gives the model every tool the site allows |
+| `modes` | `LLM_MODES` | list of research, coding | unset gives the model every mode the site has on |
+| `temperature` | `LLM_TEMPERATURE` | 0 to 2 | 0.2 |
 | `planning.research_excerpts` | `RESEARCH_PLAN_MAX_EXCERPTS` | 1 to 64 | 16 |
 | `planning.research_excerpt_chars` | `RESEARCH_PLAN_EXCERPT_CHARS` | 100 to 4000 | 2000 |
 | `planning.research_tokens` | `RESEARCH_PLAN_MAX_TOKENS` | 32 to 32768 | 8192 |
@@ -5769,6 +5773,21 @@ name the model by its id in the file (`model_id`), never by its served name.
 <!-- end of the models.yaml fields -->
 
 `reasoning.standard: medium` is short for the same effort on a simple and on a complex question.
+
+**A model that is not served.** `enabled: false` keeps a model in the file: its settings are checked like
+the others', and it has no Open WebUI entry, no client in the agent and no probe. The first enabled model
+is the default; the deployment names the disabled ones and says when that changes the default. A chat
+that used the model is told to choose another one, as after its removal. A file in which every model is
+disabled is refused.
+
+**Description.** The deployment prints `description` beside the model. Open WebUI does not show it by
+itself: a Pipe can give an entry a name only, and the text under a model there comes from the model's own
+row, which an administrator edits. Copy it there if you want users to see it.
+
+**Modes.** `modes` only narrows what `airgap.env` has on: `research` (`RESEARCH_MODE_ENABLED`) and `coding`
+(`ANSWER_CODING_MODE_ENABLED`). Without the field the model has the site's modes; an empty list gives it
+neither. A further model that names `research` has one more entry, "Rosetta – <label> – research". Live
+tools are not a mode of this list: `tools: []` is the one way to take them away.
 
 **Tools of a model.** `tools` only narrows what `airgap.env` allows: `TOOL_RESEARCH_TOOLS` with
 `TOOL_RESEARCH_ENABLED=true`, and `dataset_read` with `ZOS_READ_ENABLED=true`. Validate refuses a tool that

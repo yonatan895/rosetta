@@ -423,15 +423,20 @@ def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_for
 
 
 def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_window(tree):
-    """Of the running a (default), b and c, the file makes b the default, keeps a, drops c and adds d."""
+    """Of the running a (default), b and c, the file makes b the default, keeps a, drops c and adds d;
+    e comes first in it and is disabled."""
     done, seen = _models_run(
         tree, {"max_model_len": 262144},
-        models="models:\n  b: {model: model-b, window: 262144}\n  a: {model: model-a, window: 1024}\n"
+        models="models:\n  e: {model: model-e, window: 1024, label: E, enabled: false}\n"
+               "  b: {model: model-b, window: 262144, description: For long questions}\n  a: {model: model-a, window: 1024}\n"
                "  d: {model: model-d, window: 4096}\n",
         live_models=[{"id": "b", "label": "B", "settings": {"LLM_MODEL_REASONING": "model-b", "LLM_MAX_MODEL_LEN": "8192"}},
                      {"id": "c", "label": "C", "settings": {"LLM_MODEL_REASONING": "model-c", "LLM_MAX_MODEL_LEN": "8192"}}])
     shown = done.stdout[done.stdout.index("==> Model settings of this release\n"):].splitlines()
-    assert [line for line in shown if line.startswith("Model ")] == ["Model b: b (the default)", "Model a: a", "Model d: d"]
+    assert [line for line in shown if line.startswith("Model ")] == [
+        "Model b: b (the default)", "Model a: a", "Model d: d",
+        "Model e: E (enabled: false; its settings are checked and it is not served; the default is b instead)"]
+    assert "    For long questions" in shown
     assert shown[shown.index("    Against the running release:") + 1:][:6] == [
         "    LLM_MODEL_ID: a -> b",
         "    LLM_MAX_MODEL_LEN: 8192 -> 262144",

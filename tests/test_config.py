@@ -330,6 +330,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_reasoning_effort_quick": "lowest",
     "llm_reasoning_effort_thorough": "highest",
     "llm_tools": "",
+    "llm_modes": "",
     "llm_api_key": None,
     "answer_timeout_s": 300.0,
     "prompt_max_context_chars": 32000,

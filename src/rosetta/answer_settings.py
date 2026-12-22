@@ -52,7 +52,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "tool_research_enabled", "tool_research_tools", "tool_research_max_steps",
     "tool_research_max_zos_calls", "tool_research_listing_rows", "tool_research_max_searches",
     "tool_research_without_excerpts_enabled",
-    "tool_research_plan_max_tokens", "tool_research_plan_effort", "llm_tools",
+    "tool_research_plan_max_tokens", "tool_research_plan_effort", "llm_tools", "llm_modes",
     "tool_research_earlier_reads_enabled", "tool_research_earlier_reads_max",
     "tool_research_reads_per_step", "tool_research_replan_enabled",
     "tool_research_max_splunk_calls", "tool_research_max_gitlab_calls",

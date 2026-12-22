@@ -21,7 +21,7 @@
 | D5 | The endpoint's `GET /v1/models` is a report. Only `max_model_len`, which the serving process states about itself, may refuse a deployment; nothing in the list adds a model, changes a setting or refuses a request |
 | D6 | Every answer line, record and settings digest names the model that answered |
 | D7 | A model must be in the list **and** allowed by the gateway key of the call. The list says what Rosetta offers and how each model is run; the key decides who may use it. There is no second list of people or groups in the file |
-| D8 | A model's tools only narrow what the site allows, when a tool is offered and when it runs. A tool qualification holds for one model; the deployment shows how to run it and never claims it |
+| D8 | A model's tools and modes only narrow what the site allows, when a tool is offered and when it runs. A tool qualification holds for one model; the deployment shows how to run it and never claims it |
 | D9 | Search still never calls an LLM. Clients that have one model of their own (the team gateways) keep the first one |
 
 ## Rejected
@@ -43,6 +43,7 @@ operator's list designates". The maintainer applies it.
 ## Consequences
 
 With no file or one model, manifests, requests and prompts are the same as before. Each further model
-adds one entry in Open WebUI, which an admin must grant, one HTTP client and one token counter in
+adds one entry in Open WebUI, and one for each of research and tool research that its settings name (an
+admin must grant each), one HTTP client and one token counter in
 each agent replica. The behaviour is owned by [agent](../agent.md#served-models) and the file by
 [deploy](../deploy.md#models-file).

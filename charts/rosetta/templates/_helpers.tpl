@@ -208,6 +208,14 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/* Whether a model answers in research mode: the site's switch, narrowed by the model's
+     LLM_MODES (`own`; "" narrows nothing). */}}
+{{- define "rosetta.modelResearchEntry" -}}
+{{- if and (include "rosetta.researchMode" .root) (or (not .own) (has "research" (splitList "," .own))) -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "rosetta.openwebuiChatImagesLocation" -}}
 {{- print `
         # Pasted images (#1287), rendered only while chat images are on. The
