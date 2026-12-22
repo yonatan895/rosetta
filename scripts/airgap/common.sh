@@ -923,6 +923,10 @@ layout_exec() {
     cat - scripts/airgap/legacy_layout.py |
         $KC -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 -c "$LAYOUT_BOOT" "$@"
 }
+# $1 = a release name. Prints what records that it was deployed here before (Helm's own Secrets), nothing when nothing does.
+recorded_release() {
+    $KC -n "$NAMESPACE" get secret -l "owner=helm,name=$1" -o name
+}
 # Fail closed before any change: a fresh install (no Qdrant StatefulSet) and an
 # alias-published, build-bound corpus pass; the d53595e plain collection, an
 # unbound publication, a generation without a readable manifest, and anything
@@ -943,7 +947,7 @@ check_stored_layout() {
     if [ -z "$_sts" ]; then
         # Fresh only when no Helm release exists either (as in the volume-size
         # check): a release without its StatefulSet refuses.
-        _rel=$($KC -n "$NAMESPACE" get secret -l "owner=helm,name=$QDRANT_RELEASE" -o name 2>/dev/null) ||
+        _rel=$(recorded_release "$QDRANT_RELEASE" 2>/dev/null) ||
             die "E_LAYOUT_UNVERIFIED: cannot verify the stored Qdrant layout: the Helm release records in namespace $NAMESPACE are unreadable. Nothing was changed."
         [ -z "$_rel" ] ||
             die "E_LAYOUT_UNVERIFIED: the Qdrant release exists but its StatefulSet was not found; cannot verify the stored layout. Nothing was changed."

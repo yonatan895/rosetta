@@ -204,7 +204,7 @@ check_qdrant_volume_sizes() {
         die "cannot read the existing Qdrant StatefulSet"
     if [ -z "$_live" ]; then
         # No StatefulSet is fine only on a fresh install, never with an existing release.
-        _rel=$($KC -n "$NAMESPACE" get secret -l "owner=helm,name=$QDRANT_RELEASE" -o name) ||
+        _rel=$(recorded_release "$QDRANT_RELEASE") ||
             die "cannot check for an existing Qdrant release"
         [ -z "$_rel" ] || die "the Qdrant release exists but its StatefulSet was not found; refusing to guess its volume sizes"
     fi
