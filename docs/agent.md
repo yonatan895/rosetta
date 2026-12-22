@@ -2145,6 +2145,17 @@ bound, so concurrent turns never share one.
   members, or 1 for a text), `chars` of the text held, `bytes` read when the source states
   them, and `kept_chars`, what the answer prompt kept of a text it was given. A name outside
   this list is recorded as `other`.
+- `legs` of a source read: the milliseconds of its `ms` by the one part the read was in, as the gateway or
+  the z/OS bridge that served it measured them. `queue_ms`: waiting for a slot there (at the bridge the
+  logon slot too). `session_ms`: connection, logon and end of the z/OS session, or the MCP session with
+  Splunk when the call opened it. `source_ms`: the source at work, up to the first byte of its answer.
+  `transfer_ms`: the rest of the answer arriving. `pause_ms`: pauses before a further try. They add up to
+  `ms` less the way between the pods and the service's own screening of the text, normally under 50 ms. A part the
+  call was never in is absent, and all are when the service sent none (an older one, or no answer in time).
+  `tries` counts the asks of the source (Splunk). `run_ms`, `scanned` and `events` are Splunk's own run time and its
+  counts of events scanned and matched, only when its server returns them (`run_duration`, taken as seconds;
+  `scan_count`, `event_count`). `slot_ms`, on a further read of a step only, is the wait for the agent's own slot
+  before the read began; it is not in `ms`.
 - `would_skip`, present and true only on a Splunk or GitLab read of the tool loop that a rule
   skipping a dead source would have skipped: the pod's last three reads of the source that say
   anything of it found it unavailable, the last under 30 seconds before. No read is skipped; an

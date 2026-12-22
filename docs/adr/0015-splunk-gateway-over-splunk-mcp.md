@@ -36,7 +36,7 @@
   D7: B2's secret is still held only by Open WebUI; the agent's ingress rule
   is a second, rendered only while the tool is on. D10: the gateway-wide caps
   and the Splunk user's search quota now cover both callers (ADR-0017 G8);
-  the agent's own per-caller limits are 3 in flight and 60 a minute. With
+  the agent's own per-caller limits are 3 in flight (D10, amended 2026-12-22) and 60 a minute. With
   the agent's Secret unset the gateway is unchanged. The other decisions
   stand.
   **Proposed amendment (pending the maintainer):** see "Proposed amendment:
@@ -253,8 +253,15 @@ documentation.
     gateway defaults them to 3 calls in flight and 60 a minute in both modes.
     A call over a cap gets the existing `busy` or `rate_limited` code, and a
     refused call counts against no rate. *(Amended 2026-12-22, ADR-0017 S15: a call
-    over the calls in flight first waits for a slot, for at most half its time.)* The caps are per process, which
-    means per pod: run one replica, or divide the caps by the replica count.
+    over the calls in flight first waits for a slot, for at most half its time; S17: a
+    search Splunk surely did not run is asked again, each try counted under the rates.)* The caps are per process, which
+    means per pod: run one replica, or divide the caps by the replica count. *(Amended 2026-12-22,
+    maintainer: the agent's own calls in flight, 3, are the site's `max_concurrent_total` when it
+    is written, so one key raises or lowers both and the agent is never offered more than the total. The
+    bearer caller keeps its 3 unless the site sets `max_concurrent_per_user`. A freed slot goes to the caller
+    with fewer calls running, so a larger total does not let the agent keep Open WebUI's searches
+    out of the slots. The rate can: the agent's 60 a minute is the whole default total, so
+    a site that raises the one raises `rate_per_minute_total` too.)*
 
 ## Shared credentials (amends ADR-0011's table)
 
@@ -422,7 +429,7 @@ defaults: keep it at the site.
 - **Status:** proposed 2026-12-22; the behaviour is approved by the maintainer, the fixed line's wording is pending.
 - A tool call runs one composed search (D2). This adds one exception, for the agent's caller only: when a
   repository template over SMF 30 returns no row, the gateway runs one more search it composes itself
-  (one step end of any job, the last day, one row), inside the same call's backend time and the caller's own. With none
+  (one step end of any job, the last day, one row), inside the time the caller still waits. With none
   found the result ends with a fixed line saying that it does not show that nothing ran or failed.
 - Why: a wrong field name, a wrong step-end value or a dead feed answers every question with "not
   seen", which a reader takes for "nothing failed".

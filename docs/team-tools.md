@@ -303,7 +303,10 @@ name keys and never values. Secrets never appear in the file.
 **Logs.** One line per `tools/call` on logger `gateway`: `{"action":
 "gateway_call", "gateway", "request_id", "sub", "sub_hash", "tool", "decision",
 "rows", "bytes_out", "truncated", "elapsed_ms"}`, at INFO for `ok` and WARNING
-otherwise. A call naming an unknown tool logs `{"action": "gateway_call",
+otherwise. A failed backend call adds `cause`, one word: `not_connected`, `rate` (429), `overloaded` (503),
+`search_quota` or `disk_quota` (Splunk's limits), `timeout`, `broken` (the connection broke after the request was
+sent), `status` (any other status that means unavailable), `rpc_error` or `search_error` (an error in no known form).
+A search that was asked more than once adds `tries` and `pause_ms`. A call naming an unknown tool logs `{"action": "gateway_call",
 "gateway", "sub", "tool": null, "decision": "unknown_tool"}`. A handler fault adds `{"action": "gateway_fault", "gateway",
 "request_id", "tool", "error_type"}`. Arguments, results, tokens and exception
 text are never logged; the HTTP client loggers (`httpx`, `httpx2`, `httpcore`) are
@@ -603,8 +606,9 @@ see the SMF tools, and see every configured template, marked or not, as before. 
 be exactly one 64-hex value (else `401`), and a tool call without one is refused
 (`an audit tag is required`) before any search; listing needs none. The search's
 `sub_hash` is the tag's first 16 characters, so each search is attributable per
-person. Its limits are its own (3 in flight, 60 a minute) under the shared
-gateway-wide caps, which now count both callers. The start line adds
+person. Its limits are its own: 60 a minute, and 3 in flight or, when the site writes
+`limits.max_concurrent_total`, that number, higher or lower. The shared gateway-wide caps
+count both callers, and `max_concurrent_per_user` in the file is not the agent's. The start line adds
 `agent_tools` (the tools served to it: the SMF tools and any marked template) only while the caller is configured.
 
 **SMF templates.** `gateways/smf_templates.json` holds the four templates' SPL
@@ -650,7 +654,7 @@ missing. `smf_jobs_by_dataset` has no job number.
 <a id="splunk-step-ends"></a>
 **No step end at all.** When a search over SMF 30 returns no row, the gateway asks once for one step
 end of any job over the last day, whatever the call's own window (a quiet hour is no fault), within
-what is left of `backend.timeout_s` and of the time the caller still waits, less a second, and at most 10 seconds;
+the time the caller still waits, less a second, and at most 10 seconds;
 with under a second left it does not ask, so an answer known to be empty is never a timeout. One found stands for ten minutes, so later empty searches do
 not ask again. With none, the empty result ends with the fixed line `smf.STEP_ENDS_LINE`, which the agent
 repeats in the observation and in the answer's list of searches: the empty result then says nothing
@@ -728,8 +732,16 @@ caller's own token is never forwarded.
   session, is `upstream_protocol`.
 - `tools/list` follows `nextCursor` for at most 10 pages.
 - A JSON-RPC error answer is `upstream_error`; other statuses map as in the
-  backend client above. Every request of one call shares one deadline,
+  backend client above. Every request of one try shares one deadline,
   `backend.timeout_s`.
+- A search that surely did not run is asked again: a 429, Splunk's text for its limit of
+  searches at once, or, when it came within a second of the request, any other 503 or a refused connection.
+  At most three more tries, after a random pause between half and the whole of 2, 4 and 8 seconds plus a
+  stated `Retry-After` in seconds, none with under 10 seconds of the call's time left, each ended with the call and
+  counted under the rates, and at most 20 a minute for all callers. A later 503, an address that does not answer, a full
+  disk quota, a timeout, a broken connection, a refusal and any other error end the call
+  ([ADR-0017](adr/0017-tool-directed-research.md) S17). A search that ran out of time is called off with
+  `notifications/cancelled`; whether the server stops it is not known.
 
 **Start-up check.** `check_backend` initializes, lists the tools and refuses
 with a fixed reason:

@@ -451,7 +451,8 @@
    three of them plus the planning calls that start them, under an operation
    deadline that holds it (at the ceiling above 713 s: the 232 s reserve, its
    1 s guard and 480 s). *What guards the shared quota (G8):* the gateway,
-   not this ceiling. It still holds the agent to 3 searches at once and 60 a
+   not this ceiling. It still holds the agent to 3 searches at once (or the site's
+   `max_concurrent_total`, amended 2026-12-22, ADR-0015 D10) and 60 a
    minute for all its users together, so a fourth search of one step waits
    for a slot there and fifteen turns a minute at four searches reach the
    rate. The shared Splunk user's own quota is the site's: 3 or 4 is set only
@@ -1660,7 +1661,7 @@ It changes these and no other, and only with the key above 1:
   session of the bridge's one user (the bridge opens one logon at a time and,
   unless `ZOS_FTP_MAX_SESSIONS` is set, holds no session limit of its own;
   the site's FTP server does); the Splunk
-  gateway holds the agent to 3 searches in flight and the GitLab gateway to 4
+  gateway holds the agent to 3 searches in flight (or the site's total, ADR-0015 D10 as amended 2026-12-22) and the GitLab gateway to 4
   calls in flight, for all its users together (ADR-0015 D10, ADR-0014 D4 as
   amended), and a call over either waits there for a short time (S15) and is
   then an `unavailable` observation that counts and is not retried; a manuals search is an embedding and a Qdrant
@@ -2054,9 +2055,9 @@ then the keys are site facts with no default, so none graduates to a default val
   every read, with a short wait in place of an immediate refusal (S15); and a
   five-second connection limit in place of a rule that skips a dead source
   (S16: "yes, approve both the connection limit and the time range line").
-  Approved the same day: the two texts of S14 and S15's `QUEUE_WAIT_SHARE` and
-  `QUEUE_PER_SLOT`. The build's own, no ruling: S15's `ANSWER_MARGIN_S` and its
-  rule for a full queue, and the two values of S16's count.
+  Approved the same day: the two texts of S14, S15's `QUEUE_WAIT_SHARE` and
+  `QUEUE_PER_SLOT`, and its rule for a full queue ("Yes, I approve that"). The build's
+  own, no ruling: S15's `ANSWER_MARGIN_S` and the two values of S16's count.
 
 ### Why
 
@@ -2124,6 +2125,40 @@ connection held a call for the call's whole time.
   with what they brought, so that one can be judged later. A z/OS read is never
   marked: the bridge's logon stop is its only breaker, and nothing here adds a
   logon or repeats a call.
+
+- **S17. A Splunk search that surely did not run is asked again** (approved in
+  outcome 2026-12-22: "robust timeouts, retrying and exponential backoffs"; the
+  values are proposed). The Splunk gateway is the one place that repeats, and only it.
+  - *What:* a 429, Splunk's own text for a full quota of searches ("maximum number of
+    concurrent"), as a 503 or in a tool error, and, when it came within a second of the
+    request (`AT_ONCE_S = 1`), a 503 without that text or a refused connection. A later 503 may
+    come from a proxy whose Splunk went away under the search. A connection that timed out is
+    not tried again: S16's five seconds are its whole cost.
+    Nothing else: a timeout or a connection that broke after the request was sent may have
+    left the search running; a full disk ("maximum disk usage quota", "minimum free disk
+    space") is no passing load, though its text names the same concurrency fields; a
+    refused argument or permission and an error of an unknown form would fail again.
+  - *When:* at most three more tries, after a random pause between half and the whole of 2, 4 and
+    8 seconds (`RETRY_PAUSES_S`), a stated `Retry-After` added to it in full. None starts
+    with under 10 seconds of the call's time left (`LEAST_TRY_S`: after the longest wait in line and
+    the longest pauses 16 are left, so it stops only a try after a long `Retry-After` or in a call
+    given little time), or once its caller has left. A further try ends with its call, and the slot is
+    then free. The refusal's text is read for a second at most (`REFUSAL_TEXT_S`). Each counts under the per-minute rates, and
+    all callers together get 20 a minute (`AGAIN_PER_MINUTE`), a third of the default rate.
+  - *Its slot:* a call keeps it while it pauses. The slot stands for room at Splunk, which
+    has just said there is none; given back, it would only bring the next waiting call to the same refusal.
+  - *A search out of time* is called off with MCP's cancel notice, sent once and within two seconds
+    (`CANCEL_NOTICE_S`). Nothing rests on it: whether the server then stops the search is not known.
+    None is sent when only the caller left, because a server that obeys sends no answer and the slot would wait for one.
+  - *What is seen:* codes and sentences are unchanged. The decision line names the class of a
+    failure in one word (`cause`) and the `tries`; Splunk's text goes nowhere.
+  - z/OS calls are never repeated. GitLab reads are not repeated either.
+- **S18. The turn record says where the time of a source call went** (approved 2026-12-22).
+  The gateway or the bridge that serves a call measures the one part the call is in, so the parts do not
+  overlap, and states them in the result's `_meta` (`rosetta/call-parts`): whole numbers under
+  closed names. A gateway sends them to the agent's caller only. An older peer ignores them,
+  and a call without them has none in the record. No prompt, answer or ledger holds them
+  ([turn record](../agent.md#turn-record)).
 
 ### The time a Splunk search has
 

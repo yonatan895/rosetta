@@ -34,6 +34,7 @@ from rosetta.gateways.splunk import (
     Template,
     compose_spl,
     result_output,
+    run_search,
     template_from_doc,
 )
 
@@ -343,19 +344,16 @@ def smf_tools(client: SplunkMcpClient, tools: Sequence[SmfTool]) -> list[Tool]:
             spl, rows = compose_spl(
                 backend, variant, {**values, "earliest": f"-{args['days']}d", "latest": "now"}, ctx
             )
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + backend.timeout_s
-            try:
-                async with asyncio.timeout_at(deadline):
-                    result = await client.run_query(spl, deadline)
-            except TimeoutError:
-                raise GatewayError("upstream_timeout") from None
+            result = await run_search(client, spl, ctx)
             output = result_output(backend, result, rows)
             if output.rows is not None and len(output.rows) >= rows:
                 return ToolOutput(rows=output.rows, continuation=lambda _shown: ROW_CAP_LINE)
             if output.rows is not None and not output.rows and built.step_end is not None:
-                ends_at = deadline if ctx.ends_at is None else min(deadline, ctx.ends_at - STEP_ENDS_MARGIN_S)
-                left_s = ends_at - loop.time()
+                left_s = backend.timeout_s
+                if ctx.ends_at is not None:
+                    left_s = min(left_s, ctx.ends_at - asyncio.get_running_loop().time() - STEP_ENDS_MARGIN_S)
+                if ctx.abandoned.is_set():
+                    left_s = 0.0   # nobody waits: no search is started
                 if left_s >= STEP_ENDS_LEAST_S and await step_ends.none(built.step_end, ctx, left_s):
                     return ToolOutput(rows=[], continuation=lambda _shown: STEP_ENDS_LINE)
             return output

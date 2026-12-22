@@ -19,6 +19,7 @@ from rosetta.agent.gitlab_tool import (
     validated_target,
 )
 from rosetta.agent.splunk_tool import utc_now
+from rosetta.agent.turn_record import note_parts
 
 AUDIT_TAG_HEADER: Final = "X-Rag-Audit-Tag"
 # The longest wait for a connection to the gateway, which is on the cluster's own network.
@@ -88,6 +89,7 @@ class GitLabGateway:
     async def call(self, tool: str, arguments: Mapping[str, Any], tag: str, timeout_s: float) -> Mapping[str, Any]:
         """One tool call; an `isError` answer raises its fixed gateway code."""
         result = await self._rpc("tools/call", {"name": tool, "arguments": dict(arguments)}, tag, timeout_s)
+        note_parts(result)
         if not isinstance(result, dict):
             raise GitLabToolError("upstream_error")
         if result.get("isError"):

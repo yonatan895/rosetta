@@ -21,6 +21,7 @@ from rosetta.agent.splunk_tool import (
     target_days,
     utc_now,
 )
+from rosetta.agent.turn_record import note_parts
 
 
 class SplunkToolError(Exception):
@@ -100,6 +101,7 @@ class SplunkGateway:
     ) -> Mapping[str, Any]:
         """One tool call; an `isError` answer raises its fixed gateway code."""
         result = await self._rpc("tools/call", {"name": tool, "arguments": dict(arguments)}, tag, timeout_s)
+        note_parts(result)
         if not isinstance(result, dict):
             raise SplunkToolError("upstream_error")
         if result.get("isError"):
