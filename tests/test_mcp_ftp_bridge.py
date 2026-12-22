@@ -1028,6 +1028,15 @@ _FTP_STEP = "//T EXEC PGM=FTP,PARM='ftp.example.test (EXIT'\n//INPUT DD *\n"
             "//T EXEC ACCT=A,".ljust(72) + "00010000\n//   PGM=FTP,PARM='h'   the host\n//SYSIN DD *,DLM=@@\nftp.example.test 21\nBOB\nQXJZ0\nQXJZ1\n@@",
             ["\nftp.example.test [REDACTED]\n[REDACTED]\n[REDACTED]\n[REDACTED]\n"],
         ),
+        # A card number or a comment stands between PGM= and a PARM= that opens the next card.
+        (
+            "//T EXEC PGM=FTP,".ljust(72) + "00010000\n//   PARM='h (EXIT'\n//INPUT DD *\nBOB\nQXJZ1\nPUT A B",
+            ["\nBOB\n[REDACTED]\nPUT A B"],
+        ),
+        (
+            "//T EXEC PGM=FTP,   nightly copy\n//   PARM='h (EXIT'\n//INPUT DD *\nBOB\nQXJZ1\nPUT A B",
+            ["\nBOB\n[REDACTED]\nPUT A B"],
+        ),
         (
             "//T EXEC PGM=FTP,PARM=&P\n//INPUT DD *\nSYSTEM QXJZ1\nQUIT",  # a user id may be one too
             ["SYSTEM [REDACTED]\nQUIT"],

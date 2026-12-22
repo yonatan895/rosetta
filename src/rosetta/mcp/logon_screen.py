@@ -202,7 +202,8 @@ def _marks(value: str) -> str:
 
 # In a repository password(x) is mostly a call, so there the operand needs a statement that takes
 # one: a RACF, ACF2, Top Secret, TSO or IDCAMS command, a JCL PARM or a CLIST PROC. A statement
-# goes on over a line that ends in - or +, or in a comma (REXX).
+# goes on over a line that ends in - or +, or in a comma (REXX), and to a JCL card that is blank
+# up to column 16, as the rest of a quoted PARM is.
 _COMMAND_STEP_RE = re.compile(
     rf"(?i){_OPERAND_OPEN}"
     r"|(?P<command>(?<![\w#$@.-])(?:"
@@ -213,7 +214,7 @@ _COMMAND_STEP_RE = re.compile(
     r"|TSS[ \t]{1,40}[A-Z]{2,12}(?=\()"
     r"|(?-i:CHANGE|INSERT)[ \t]{1,40}(?!INTO\b)(?=(?-i:[A-Z0-9#$@*]{1,8}[ \t]|(?:USING|LIKE)\())"
     r"|PARM(?:\.\w{1,8})?=|PROC[ \t]{1,40}\d{1,2}[ \t]))"
-    rf"|[-+,]{_CARD_END}"
+    rf"|[-+,]{_CARD_END}|\n(?=// {{13,80}}\S)"
     r"|(?P<end>[;\n])"
 )
 # Without that statement in view: an upper-case operand on a line that starts with operands.
