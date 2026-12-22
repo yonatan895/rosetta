@@ -2593,8 +2593,11 @@ read-only caller corpus and three agent replicas. Every data claim the chart kee
 (`helm.sh/resource-policy: keep`) also carries
 `argocd.argoproj.io/sync-options: Prune=false,Delete=false`: Argo CD honours the keep
 policy when an Application is deleted, not when a sync prunes
-([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D3). Without Argo CD nothing
-reads it. Qdrant chart IDs are explicitly
+([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D3); and
+`argocd.argoproj.io/compare-options: IgnoreExtraneous`, so a kept claim whose feature is off
+does not hold the Application OutOfSync. The evaluation claim is also out of the health check
+(`argocd.argoproj.io/ignore-healthcheck: "true"`): on a class that binds at first use it stays
+Pending until the first night. Without Argo CD nothing reads them. Qdrant chart IDs are explicitly
 null; OpenObserve uses project-assigned IDs and `Recreate` for its single local-mode writer.
 Agent and ingest image roots (source and baked BM25 snapshot included) are
 read-only; only `/tmp` and ingest's existing `/work` mount accept writes.
