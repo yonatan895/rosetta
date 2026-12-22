@@ -1923,14 +1923,18 @@ def test_coding_request_classifier_leaves_lookups_and_diagnostics_alone(query):
     "show " + " " * 120000,
     "draft " + " \t" * 60000,
     "מה " * 40000,
+    pytest.param("$" * 16000 + " מה זה ?", id="one-line-of-signs"),
 ])
 def test_coding_classifier_is_linear_on_a_maximal_message(message):
-    """The classifier reads the whole message (up to the 131072-char body cap)."""
+    """The classifier and the prose rule read the whole message (up to the 131072-char body cap),
+    which can be one line."""
     from rosetta.agent.answer import is_coding_request
+    from rosetta.agent.user_message import is_prose_line
     from rosetta.retrieve.hebrew import DEFAULT_PREFIXES
 
     started = time.process_time()  # CPU time: linear-time is the property, not the runner's load
     is_coding_request(message, DEFAULT_PREFIXES)
+    is_prose_line(message)
     assert time.process_time() - started < 1.0
 
 

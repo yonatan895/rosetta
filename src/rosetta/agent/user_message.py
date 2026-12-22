@@ -42,9 +42,10 @@ _ASKS_RE = re.compile(
     r"|(?<!אי )אפשר|הסבר|הסבירי|תסביר|תסבירי|תבדוק|תבדקי|תעזור|תעזרי|עזרה|תראה|תראי|תן|תני)(?!\w)"
 )
 # How a line of code or output opens: a comment, JCL, a REXX instruction or assignment, a time
-# stamp or date, the system log's record type, a job or message id.
+# stamp or date, the system log's record type, a job or message id. The leading signs are taken
+# once and never given back (the possessive "*+"), so a line of signs is read in linear time.
 _PASTED_OPENING_RE = re.compile(
-    r"[-+*$@.\[(<\s]*(?://|/\*|(?<=[*])|(?<=--)|#"
+    r"(?:[+$@.\[(<\s]|-(?!-))*+(?://|/\*|\*|--|#"
     r"|(?:say|call|exit|return|queue|push|parse|pull|address|trace)\b|[a-z][\w.$#@]*\s*="
     r"|\d{1,2}[:.]\d{2}[:.]\d{2}|\d{4}[-./]\d{2}|[a-z]{1,2}\s+\d{7}"
     r"|(?:\d{1,4}\s+)?[a-z$#@]{2}[a-z0-9$#@]*(?:\d{3}|\d{2}[a-z]\b))",
