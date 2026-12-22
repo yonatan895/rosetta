@@ -5,14 +5,19 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import random
 from collections.abc import Coroutine
 from typing import Any
 
 
 class VirtualLoop(asyncio.SelectorEventLoop):
-    def __init__(self) -> None:
+    """With `busy`, the clock may also run on to a timer up to 50 ms away while work is ready, as on
+    a busy machine: only so do a result and the end of the wait for it meet."""
+
+    def __init__(self, busy: random.Random | None = None) -> None:
         super().__init__()
         self._now = 0.0
+        self._busy = busy
 
     def time(self) -> float:
         return self._now
@@ -23,12 +28,13 @@ class VirtualLoop(asyncio.SelectorEventLoop):
         while timers and timers[0]._cancelled:
             heapq.heappop(timers)._scheduled = False
             loop._timer_cancelled_count -= 1
-        if timers and not loop._ready:
+        late = self._busy is not None and timers and timers[0]._when - self._now <= 0.05 and self._busy.random() < 0.5
+        if timers and (late or not loop._ready):
             self._now = max(self._now, timers[0]._when)
         super()._run_once()  # type: ignore[misc]
 
 
-def run_virtual[T](main: Coroutine[object, object, T]) -> T:
+def run_virtual[T](main: Coroutine[object, object, T], busy: random.Random | None = None) -> T:
     """`asyncio.run` on that loop."""
-    with asyncio.Runner(loop_factory=VirtualLoop) as runner:
+    with asyncio.Runner(loop_factory=lambda: VirtualLoop(busy)) as runner:
         return runner.run(main)
