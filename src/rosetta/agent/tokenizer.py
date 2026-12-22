@@ -17,8 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx2
 
-from rosetta.agent import turn_record
-from rosetta.config import bearer_auth_headers
+from rosetta.agent import caller_key, turn_record
 from rosetta.model_args import DEFAULT_MODEL_REQUEST_ARGS, ModelRequestArgs, chat_request_body
 from rosetta.ports import ChatMessage
 
@@ -236,30 +235,35 @@ class _RemoteCount:
     ) -> int | None:
         """One count, or None to use the estimator (pinned, in a window, or failed).
 
-        Raises PromptWindowExceededError when ``over_window_check`` matches an HTTP 400.
+        Raises PromptWindowExceededError when ``over_window_check`` matches an HTTP 400. A
+        caller's key (agent/caller_key.py) the gateway refuses, or that its turn has already lost,
+        leaves this count to the estimator and the shared pin and window as they were.
         """
+        try:
+            headers = caller_key.headers(self._api_key)
+        except caller_key.ModelKeyRefused:
+            return None
         with self._lock:
             if self._pinned:
                 return None
             retry_at = self._retry_at
-            probing = retry_at is not None
             if retry_at is not None:
                 now = self._clock()
                 if now < retry_at:
                     return None
                 # Claim the probe so concurrent counts don't each pay the timeout.
                 self._retry_at = now + self._retry_after_s
-        headers = bearer_auth_headers(self._api_key)
         # One prompt count in the turn record (agent/turn_record.py): seconds and outcome only.
         with turn_record.prompt_count(cap=self._count_cap) as call:
-            return self._remote_call(url, payload, parse, headers, probing, over_window_check, call)
+            return self._remote_call(url, payload, parse, headers, retry_at, over_window_check, call)
 
     def _remote_call(
         self, url: str, payload: dict[str, Any], parse: Callable[[Any], int | None],
-        headers: dict[str, str], probing: bool,
+        headers: dict[str, str], retry_at: float | None,
         over_window_check: Callable[[Any], PromptWindowExceededError | None] | None,
         call: turn_record.ModelCall | None,
     ) -> int | None:
+        probing = retry_at is not None
         try:
             if self._client is not None:
                 resp = self._client.post(url, json=payload, timeout=self._timeout_s, headers=headers)
@@ -290,6 +294,15 @@ class _RemoteCount:
                     )
                     turn_record.ended(call, "refused")
                     raise over_window
+            if self._callers_own(status, resp):
+                # One caller's key, not the service: hand a claimed probe back to the next count.
+                if probing:
+                    with self._lock:
+                        self._retry_at = retry_at
+                log.info("%s refused this caller's key (status %s); in-process token estimation "
+                         "for this count", self._label, status)
+                turn_record.ended(call, "refused")
+                return None
             if status in _ABSENT_STATUSES:
                 self._downgrade(url, f"status {status}", mode="absent")
             elif status in (408, 429) or status >= 500:
@@ -301,6 +314,11 @@ class _RemoteCount:
         except Exception as exc:  # noqa: BLE001
             self._downgrade(url, type(exc).__name__, mode="transient")
         return None
+
+    def _callers_own(self, status: int, resp: Any) -> bool:
+        """Whether a failed count says something about the caller's key alone. Never with the
+        site's key."""
+        return caller_key.callers() and caller_key.refusal(status, resp.content) is not None
 
     def _recovered(self, url: str, probing: bool) -> None:
         with self._lock:
@@ -462,6 +480,11 @@ class CompletionUsageTokenizer(_RemoteCount):
     _count_cap: int | None = COUNT_MAX_TOKENS
     # Duck-typed capability: the builder passes the request's temperature.
     counts_request_temperature = True
+
+    def _callers_own(self, status: int, resp: Any) -> bool:
+        # The answers' own route: "not found" on it is about the model this key asked for.
+        return super()._callers_own(status, resp) or (
+            status == 404 and caller_key.callers())
 
     def __init__(
         self,

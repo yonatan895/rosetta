@@ -36,9 +36,18 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+          {{- if include "rosetta.callerModelKeys" . }}
+          # The image's plain listener plus TLS on 8443 for requests that carry a model key.
+          command: [python3, -m, rosetta.agent.serve]
+          args: [--tls-dir, /etc/rosetta/tls]
+          {{- end }}
           ports:
             - containerPort: 8080
               name: http
+            {{- if include "rosetta.callerModelKeys" . }}
+            - containerPort: 8443
+              name: https
+            {{- end }}
           env:
             {{- include "rosetta.agentEnv" . | nindent 12 }}
           readinessProbe:
@@ -67,6 +76,16 @@ spec:
               mountPath: /etc/gateway-ca
               readOnly: true
             {{- end }}
+            {{- if include "rosetta.callerModelKeys" . }}
+            - name: serving-cert
+              mountPath: /etc/rosetta/tls
+              readOnly: true
+            {{- end }}
+            {{- if include "rosetta.departmentKeys" . }}
+            - name: department-keys
+              mountPath: /etc/rosetta/department-keys
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
@@ -77,4 +96,15 @@ spec:
             items:
               - key: ca-bundle.crt
                 path: ca-bundle.crt
+        {{- end }}
+        {{- if include "rosetta.callerModelKeys" . }}
+        - name: serving-cert
+          secret:
+            secretName: rag-agent-serving-cert
+        {{- end }}
+        {{- if include "rosetta.departmentKeys" . }}
+        # Department model keys, one data key per entry: this pod only, never Open WebUI's.
+        - name: department-keys
+          secret:
+            secretName: rag-department-keys
         {{- end }}

@@ -154,6 +154,10 @@
 - name: ZOWE_MCP_DRY_RUN
   value: {{ .Values.zosRead.dryRun | default false | toString | quote }}
 {{- end }}
+{{- if include "rosetta.departmentKeys" . }}
+- name: DEPARTMENT_KEYS_PATH
+  value: /etc/rosetta/department-keys
+{{- end }}
 {{- with (.Values.groupStatement | default dict).secretName }}
 # The key the docs Pipe signs a user's Open WebUI groups with, and the key it
 # replaces while a rotation runs (docs/agent.md#user-groups).

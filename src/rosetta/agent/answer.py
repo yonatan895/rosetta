@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 log = logging.getLogger(__name__)
 
-from rosetta.agent import turn_record
+from rosetta.agent import caller_key, turn_record
 from rosetta.agent.chat_turn import prepare_chat_turn
 from rosetta.agent.gitlab_tool import SYSTEM_PROMPT_GITLAB_EXTENSION, GitLabObservation
 from rosetta.agent.images import (
@@ -51,7 +51,7 @@ from rosetta.agent.user_message import (
     derive_retrieval_query,
     fit_message,
 )
-from rosetta.config import Settings, bearer_auth_headers
+from rosetta.config import Settings
 from rosetta.ingest.chunk import (
     UNIT_ATOMIC,
     UNIT_PROSE,
@@ -2636,6 +2636,7 @@ class HttpxLLMClient:
                     headers=headers,
                 ) as stream_resp,
             ):
+                await caller_key.acheck(stream_resp)
                 stream_resp.raise_for_status()
                 if _is_json_response(stream_resp):
                     json_body = await stream_resp.aread()
@@ -2660,7 +2661,7 @@ class HttpxLLMClient:
         max_tokens: int | None = None,
     ) -> ChatResult:
         base_url, model = assert_reasoning_model(self._settings)
-        headers = bearer_auth_headers(self._settings.llm_api_key)
+        headers = caller_key.headers(self._settings.llm_api_key)
         serialized = wire_messages(messages)
         body = _chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=False)
         if not getattr(self._settings, "llm_stream", False):
@@ -2679,6 +2680,7 @@ class HttpxLLMClient:
                 json=body_stream,
                 headers=headers,
             ) as stream_resp:
+                await caller_key.acheck(stream_resp)
                 stream_resp.raise_for_status()
                 async for line in stream_resp.aiter_lines():
                     _feed_sse_line(state, line, t0)
@@ -2709,6 +2711,7 @@ class HttpxLLMClient:
             json=body,
             headers=headers,
         )
+        await caller_key.acheck(resp)
         resp.raise_for_status()
         return _chat_result_from_response(resp.json())
 
@@ -2720,7 +2723,7 @@ class HttpxLLMClient:
         max_tokens: int | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         base_url, model = assert_reasoning_model(self._settings)
-        headers = bearer_auth_headers(self._settings.llm_api_key)
+        headers = caller_key.headers(self._settings.llm_api_key)
         serialized = wire_messages(messages)
         body = _chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=True)
 
@@ -2734,6 +2737,7 @@ class HttpxLLMClient:
             json=body,
             headers=headers,
         ) as stream_resp:
+            await caller_key.acheck(stream_resp)
             stream_resp.raise_for_status()
             async for line in stream_resp.aiter_lines():
                 delta = _feed_sse_line(state, line, t0)
@@ -2774,6 +2778,7 @@ class HttpxLLMClient:
                 json=fallback_body,
                 headers=headers,
             )
+            await caller_key.acheck(resp)
             resp.raise_for_status()
             result = _chat_result_from_response(resp.json())
             if not result.content:
@@ -2808,7 +2813,7 @@ class HttpxLLMClient:
         max_tokens: int | None = None,
     ) -> ChatResult:
         base_url, model = assert_reasoning_model(self._settings)
-        headers = bearer_auth_headers(self._settings.llm_api_key)
+        headers = caller_key.headers(self._settings.llm_api_key)
         serialized = wire_messages(messages)
         body = _chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=False)
         if not getattr(self._settings, "llm_stream", False) and hasattr(self._sync_http(), "stream"):
@@ -2823,6 +2828,7 @@ class HttpxLLMClient:
                 json=_chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=True),
                 headers=headers,
             ) as stream_resp:
+                caller_key.check(stream_resp)
                 stream_resp.raise_for_status()
                 if _is_json_response(stream_resp):
                     json_body = stream_resp.read()
@@ -2849,6 +2855,7 @@ class HttpxLLMClient:
                     json=body_stream,
                     headers=headers,
                 ) as stream_resp:
+                    caller_key.check(stream_resp)
                     stream_resp.raise_for_status()
                     for line in stream_resp.iter_lines():
                         _feed_sse_line(state, line, t0)
@@ -2877,6 +2884,7 @@ class HttpxLLMClient:
             json=body,
             headers=headers,
         )
+        caller_key.check(resp)
         resp.raise_for_status()
         return _chat_result_from_response(resp.json())
 

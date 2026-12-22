@@ -165,6 +165,13 @@ def available_cpus(cgroup_root: Path | None = None, proc_cgroup: Path | None = N
     return max(1, cpus)
 
 
+# "Group name=entry" pairs. A name holds no comma, equals sign, quote, "$" or backtick; an entry is a
+# data key of the department Secret, so it can be no path.
+_GROUP_NAME = r"[^ ,=\"'`$\x00-\x1f\x7f](?:[^,=\"'`$\x00-\x1f\x7f]{0,78}[^ ,=\"'`$\x00-\x1f\x7f])?"
+_GROUP_ENTRY = _GROUP_NAME + r"=[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?"
+DEPARTMENT_KEY_GROUPS_PATTERN = rf"^(?:|(?:{_GROUP_ENTRY})(?:,(?:{_GROUP_ENTRY})){{0,11}})$"
+
+
 def bearer_auth_headers(api_key: str | None) -> dict[str, str]:
     """Outbound model headers: Bearer key (stripped; none when blank) plus W3C trace
     context from the active span, injected fail-open. Values must never reach logs."""
@@ -268,6 +275,15 @@ class Settings(BaseSettings):
     llm_model_reasoning: str | None = None
     # Reasoning gateway key; unset keeps the keyless shape. Never logged.
     llm_api_key: str | None = None
+    # A user's reasoning-model calls carry the caller's own or a department's key instead of
+    # llm_api_key, never both (agent/caller_key.py, docs/agent.md#caller-model-keys).
+    caller_model_keys_enabled: bool = False
+    # "Group name=entry" pairs, comma-separated: the Open WebUI groups that have a department key, and
+    # which entry of the mounted Secret it is. A user in two of them gets the first one listed. The
+    # pattern is the registry's (scripts/airgap/tunables.py).
+    department_key_groups: str = Field(default="", pattern=DEPARTMENT_KEY_GROUPS_PATTERN)
+    # The mounted Secret of department keys (one file per entry); set by the chart.
+    department_keys_path: str = ""
     # Long because /v1/answer never retries.
     answer_timeout_s: float = 300.0
     # Excerpt caps fit one whole chunk (3500 + <=500 prefix), so a higher excerpt cap changes
@@ -810,6 +826,11 @@ class Settings(BaseSettings):
                 "RESEARCH_MODE_ENABLED requires ANSWER_HIT_LIMIT below RESEARCH_MAX_PACKED_EXCERPTS"
             )
         return self
+
+    def department_key_entries(self) -> list[tuple[str, str]]:
+        """(group name, Secret entry) of DEPARTMENT_KEY_GROUPS, in its order."""
+        pairs = (pair.rpartition("=") for pair in self.department_key_groups.split(",") if pair)
+        return [(group, entry) for group, _, entry in pairs]
 
     @field_validator("tool_research_deadline_s", mode="wrap")
     @classmethod

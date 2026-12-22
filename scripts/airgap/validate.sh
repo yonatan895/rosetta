@@ -353,6 +353,16 @@ if [ "$TOOL_RESEARCH_ENABLED" = "true" ] && [ -n "${TOOL_RESEARCH_PIPE_SECRET:-}
     esac
 fi
 
+if [ -n "${DEPARTMENT_KEY_GROUPS:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+    probe $KC -n "$NAMESPACE" get secret rag-department-keys
+    case "$PROBE" in
+        ok) require_department_keys ;;
+        notfound) die "Secret 'rag-department-keys' not found in namespace '$NAMESPACE' — create it with one data key per entry of DEPARTMENT_KEY_GROUPS (docs/deploy.md#caller-model-keys)" ;;
+        forbidden) die "this identity may not read Secret 'rag-department-keys' in namespace '$NAMESPACE' (Forbidden); grant namespace-scoped get on secrets, not cluster-admin" ;;
+        *) die "cannot read Secret 'rag-department-keys' in namespace '$NAMESPACE' (unexpected client error)" ;;
+    esac
+fi
+
 echo "==> 4b. Retired console Route leftovers (ADR-0018)"
 check_retired_console_cookie
 if [ "$RETIRED_COOKIE_IN_USE" = "1" ]; then

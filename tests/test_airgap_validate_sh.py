@@ -3068,6 +3068,26 @@ def test_validate_dry_run_route_render_uses_the_stand_in_ca_unless_one_is_given(
     assert "stand-in CA" not in r.stdout
 
 
+# --- Department model keys (docs/agent.md#caller-model-keys) ---
+
+
+def test_validate_reads_every_department_key_and_refuses_a_group_name_sh_would_change(tree):
+    """The agent pod cannot start without the Secret, and a wrong name matches no group. Neither
+    refusal shows a group."""
+    write_stub(tree / "bin" / "kubectl", ZOS_KUBECTL)
+    groups = tree / "groups.env"
+    groups.write_text("DEPARTMENT_KEY_GROUPS='CORP\\Storage Team=storage,CORP\\Network=network'\n")
+    env = {"AIRGAP_ENV": str(groups), "AIRGAP_DRYRUN": "0"}
+    r = _run(tree, {**env, "MISSING_KEY": "network"})
+    assert r.returncode != 0
+    assert "required Secret key is missing or empty: network" in r.stderr and "CORP" not in r.stderr
+    groups.write_text("DEPARTMENT_KEY_GROUPS=CORP\\Storage=storage\n")
+    r = _run(tree, env)
+    assert r.returncode != 0
+    assert "DEPARTMENT_KEY_GROUPS in " in r.stderr and "has a backslash outside single quotes" in r.stderr
+    assert "CORP" not in r.stderr
+
+
 # --- Tool-directed research (ADR-0017 D10): default off ---
 
 # The mode with one tool listed, as an operator selects it: the entry has its own Secret.

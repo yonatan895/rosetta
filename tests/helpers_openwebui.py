@@ -25,5 +25,17 @@ def _load(name: str) -> ModuleType:
     return module
 
 
+def fresh_docs_pipe() -> ModuleType:
+    """The Pipe loaded anew under the environment of now, as a pod loads it at start: its settings
+    form holds the model-key field only while the chart's switch is on."""
+    spec = importlib.util.spec_from_file_location("rosetta_chart_openwebui_docs_pipe_fresh",
+                                                  OPENWEBUI_FILES / "docs_pipe.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module.__name__] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 docs_pipe = _load("docs_pipe")
 rating_action = _load("rating_action")

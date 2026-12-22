@@ -109,6 +109,8 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "tool_research_gitlab_secret", "feedback_url", "feedback_api_key", "feedback_service_token",
     "feedback_store_path", "context_llm_base_url", "context_llm_api_key", "context_cache_path",
     "otel_exporter_otlp_endpoint", "bm25_cache_dir", "ingest_parse_tmp_dir",
+    # Whose key pays for a turn's model calls: the same model answers, or the turn is refused.
+    "caller_model_keys_enabled", "department_key_groups", "department_keys_path",
     # Only refuse the request (422): the image limits.
     "chat_image_max_bytes", "chat_image_max_count", "chat_image_max_pixels", "chat_image_types",
     # Routes no answer passes through: the evidence read and the where-used sweep.

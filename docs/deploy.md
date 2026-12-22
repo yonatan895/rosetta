@@ -3197,6 +3197,49 @@ and every Pipe request are unchanged; `false` renders the agent variable as `"fa
   the separate chart value `openwebui.chats.share` ("Share links and temporary chats" above),
   off by default.
 
+<a id="caller-model-keys"></a>
+**Model keys of users and departments.** Off by default; proposed
+([ADR-0026](adr/0026-callers-model-key.md)). With `CALLER_MODEL_KEYS_ENABLED=true` in `airgap.env`
+(a [site tunable](#site-tunables)) a question's reasoning-model calls carry the user's own LiteLLM
+key, else their department's, never the site's; a user with neither gets a text that says how to enter
+a key ([contract](agent.md#caller-model-keys)). The one key also gives the agent a TLS port, sends Open
+WebUI's calls there and makes Open WebUI encrypt stored Function settings. Unset, no pod or request
+changes. It needs OpenShift's service CA; without Open WebUI the agent refuses every question.
+- **Before you turn it on.**
+  - In LiteLLM give every key a budget and an expiry, and allow it the Rosetta model. The key alone
+    decides what its holder may use.
+  - Back up the Secret key `webui-secret-key` with Open WebUI's database: it decrypts the stored settings.
+  - For department keys, turn the [group statement](agent.md#user-groups) on and prove the
+    [group condition](#user-group-names) first. The render refuses `DEPARTMENT_KEY_GROUPS` without it.
+- **Department keys.** Put each key in a file and create the Secret, one data key per department:
+  `oc create secret generic rag-department-keys --from-file=storage=./storage.key`. Then map the
+  groups, in single quotes: `DEPARTMENT_KEY_GROUPS='CORP\storage-team=storage,CORP\network=network'`.
+  A user in two listed groups gets the first one. The agent alone mounts the Secret. `airgap:validate`
+  and `airgap:deploy` refuse a mapped entry that is absent or empty. To replace a key, update the
+  Secret: the next questions use it once the kubelet has refreshed the mount, without a restart. A new
+  entry also needs its pair in the mapping and a deploy. A renamed group matches nobody until the
+  mapping follows.
+- **A user's own key.** In a chat: Controls, Valves, type Functions, Rosetta, field *Model Key*, save.
+  Entering another key replaces it, and clearing the field removes it; the department key is then used.
+  A key that LiteLLM refuses is reported to the user and is not replaced by the department's. Users
+  need Open WebUI's chat controls and chat valves permissions, which are on by default.
+- **A changed `webui-secret-key`** makes every stored Function setting unreadable: each user who saved a
+  key is told that it is lost and enters it again, and the Pipe's own valves return to their defaults.
+- **The certificate.** The agent reads its serving certificate at start. After the platform has replaced
+  it, run `oc rollout restart deployment/rag-agent` before the old one expires; past that, every question
+  ends with the "could not be reached" text. Open WebUI reads the service CA for each call.
+- **What does not change.** Open WebUI shows one model list to everybody, whatever a key allows; a user
+  whose key does not allow the model is told so. Team models, chat titles and tags use Open WebUI's own
+  connection and the site's key. The scheduled site evaluation, search and ingest use the site's keys.
+  A client that asks the agent directly, such as the `answer` command of the operations CLI or an
+  acceptance check's direct turn, brings no key and gets `model_key_missing`.
+- **Back out.** Remove both keys and re-run `airgap:deploy`; do this before going back to an earlier
+  release, which does not know them. Answers then use the site's key again. Stored keys stay in Open
+  WebUI's database, encrypted, until the user saves the Rosetta settings again; to end their use
+  for certain, revoke them in LiteLLM. Settings that were encrypted stay readable with the
+  switch off and in the earlier release while `webui-secret-key` is the same. Delete the Secret
+  `rag-department-keys` by hand.
+
 <a id="research-packed-cap"></a>
 **Packed-excerpt cap of research mode and tool research (ADR-0013 D4; ADR-0017 D2).** One
 optional `airgap.env` key, `RESEARCH_MAX_PACKED_EXCERPTS` (an integer from 1 to 256; a

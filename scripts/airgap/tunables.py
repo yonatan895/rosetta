@@ -476,6 +476,23 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="the maintainer's decision on progress frames for direct SSE clients (on is a default change)",
             review_by="2027-02-01"),
+    # The caller's model key (docs/agent.md#caller-model-keys); the chart also serves the agent on
+    # TLS and turns on Open WebUI's encryption of stored settings from the switch.
+    Tunable("CALLER_MODEL_KEYS_ENABLED", "bool", False, _AGENT, "operational",
+            "Each question's reasoning-model calls carry the user's own LiteLLM key, else their "
+            "department's, never the site's; a user with neither is refused.",
+            lifecycle="switch"),
+    Tunable("DEPARTMENT_KEY_GROUPS", "str", "", _AGENT, "operational",
+            "Open WebUI groups with a department key: \"Group name=entry\" pairs, comma-separated, an entry "
+            "being a data key of Secret rag-department-keys. A user in two groups gets the first one listed. In "
+            "single quotes when a name holds a backslash or a blank.",
+            unset_means="gives no department a key",
+            pattern=r"""[^ ,=\"'`$\x00-\x1f\x7f](?:[^,=\"'`$\x00-\x1f\x7f]{0,78}[^ ,=\"'`$\x00-\x1f\x7f])?=[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?""", most=12,
+            shape="at most 12 pairs \"Group name=entry\", comma-separated; a name of at most 80 characters "
+                  "without comma, equals sign, quote, dollar sign or backtick; an entry of at most 40 "
+                  "lower-case letters, digits and hyphens",
+            example="CORP\\storage-team=storage",
+            lifecycle="site-fact"),
     # State of play (docs/agent.md#state-of-play); the chart also lists the Open WebUI entry
     # from the switch.
     Tunable("STATE_OF_PLAY_ENABLED", "bool", False, _AGENT, "operational",

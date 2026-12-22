@@ -13,7 +13,9 @@ description: The documentation corpus through the agent's /v1/chat, with its val
 # Open WebUI would pip-install at load time. Contract: docs/agent.md#openwebui-docs-pipe.
 # The tool-research entry sends the same keyed hash, with z/OS reads on or off, plus the
 # mode's secret in the read secret's place. With the group statement key set, each call also
-# carries the names of the user's Open WebUI groups, signed, and no user.
+# carries the names of the user's Open WebUI groups, signed, and no user. With AGENT_TLS_URL_ENV set
+# (docs/agent.md#caller-model-keys) every call goes to that address over TLS, with the user's own
+# model key when one is entered; the key is in no text, status, event or repr.
 
 from __future__ import annotations
 
@@ -24,13 +26,14 @@ import json
 import os
 import re
 import secrets
+import ssl
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any, NamedTuple
+from typing import Annotated, Any, NamedTuple
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 OPEN_WEBUI_VERSION = "0.13.4"
 CHAT_PATH = "/v1/chat"
@@ -84,6 +87,26 @@ ERROR_MESSAGES: dict[str, str] = {
                                       "reading as if it were still true. Look at the system "
                                       "again instead.",
 }
+_ENTER_KEY = ("Open Controls in this chat, then Valves, choose Functions and Rosetta, enter your key under "
+              "Model Key and save.")
+# The caller's model key: the agent's refusals and the Pipe's own.
+ERROR_MESSAGES |= {
+    "model_key_missing": f"Rosetta needs a model key to answer. {_ENTER_KEY} If your department has a shared "
+                         "key, ask an administrator to add you to its group.",
+    "model_key_rejected": "Your model key was not accepted. It may be mistyped, expired or revoked. "
+                          f"{_ENTER_KEY} To use your department's key instead, clear the field.",
+    "model_key_not_allowed": "Your key does not allow this model. Choose another Rosetta model, or ask for "
+                             "access to this one.",
+    "model_key_budget_exceeded": "The budget of the model key is used up. Ask its owner to raise it, or use "
+                                 "another key.",
+    "model_key_rate_limited": "The model key has reached its rate limit. Retry in a moment.",
+    "department_key_unavailable": "Your department's model key cannot be used right now. Contact the "
+                                  f"operators, or use your own key. {_ENTER_KEY}",
+    "model_key_insecure": _REJECTED,
+}
+KEY_UNREADABLE = f"Your saved Rosetta settings can no longer be read, so your model key is lost. {_ENTER_KEY}"
+KEY_NOT_ENCRYPTED = ("Model keys cannot be used, because this service does not store them encrypted. "
+                     "Contact the operators.")
 UNREACHABLE = ("The documentation service could not be reached. Retry; if it persists, "
                "contact the operators.")
 TRUNCATED = ("The answer stream ended before it completed. "
@@ -365,6 +388,64 @@ async def _group_headers(user: object, path: str, audit: str, body: bytes) -> di
     except ValueError:  # a name that is no encodable text
         value = signed({"cause": "lookup_failed"})
     return {GROUPS_HEADER: value if len(value) <= GROUPS_HEADER_MAX else signed({"cause": "too_long"})}
+
+
+# The caller's model key (docs/agent.md#caller-model-keys). The chart sets the address, with the
+# service CA, only while CALLER_MODEL_KEYS_ENABLED is on; the AGENT_URL valve is then not used, so an
+# edit of it cannot send a key elsewhere.
+AGENT_TLS_URL_ENV = "RAG_AGENT_TLS_URL"
+SERVICE_CA = "/etc/rosetta/service-ca/service-ca.crt"
+VALVE_ENCRYPTION_ENV = "ENABLE_VALVE_ENCRYPTION"
+MODEL_KEY_HEADER = "X-Model-Key"
+_MODEL_KEY = re.compile(r"[A-Za-z0-9._~+/=-]{16,512}")  # the agent's own check
+_KEYS_ON = bool(os.environ.get(AGENT_TLS_URL_ENV))
+# Open WebUI's ciphertext of settings that hold nothing is exactly this long.
+_EMPTY_VALVES_LEN = 100
+
+
+def _as_text(value: object) -> str:
+    """Never raises: Open WebUI logs a validation error with the value it refused."""
+    return value if isinstance(value, str) else ""
+
+
+def _stored_valves(user: object, function_id: str) -> object:
+    """The user's settings for this Function as Open WebUI's database holds them."""
+    node: object = user
+    for name in ("settings", "functions", "valves", function_id):
+        node = node.get(name) if isinstance(node, dict) else getattr(node, name, None)
+    return node
+
+
+def _model_key(user: object, model: object) -> tuple[dict[str, str], str | None]:
+    """The key header for this user's call, or the fixed text that ends the turn. A key that is
+    entered but unusable never falls to the department's: the user would not learn of it."""
+    valves = user.get("valves") if isinstance(user, dict) else None
+    stored = _stored_valves(user, str(model).partition(".")[0])
+    if isinstance(stored, str) and len(stored) > _EMPTY_VALVES_LEN and not getattr(
+            valves, "model_fields_set", None):
+        return {}, KEY_UNREADABLE  # webui-secret-key changed since the user saved them
+    key = _valve(valves, "MODEL_KEY")
+    if not key:
+        return {}, None
+    if os.environ.get(VALVE_ENCRYPTION_ENV, "").lower() != "true" or not isinstance(stored, str):
+        return {}, KEY_NOT_ENCRYPTED
+    if not _MODEL_KEY.fullmatch(key):
+        return {}, ERROR_MESSAGES["model_key_rejected"]
+    return {MODEL_KEY_HEADER: key}, None
+
+
+def _agent_client(valve_url: str, timeout: httpx.Timeout,
+                  transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
+    """The one client of the agent. Its certificate is checked against the service CA alone, read
+    for each call, so a rotated CA is used without a restart."""
+    if url := os.environ.get(AGENT_TLS_URL_ENV, ""):
+        if not url.startswith("https://"):
+            raise _Failure(_REJECTED, incomplete=False)
+        return httpx.AsyncClient(
+            base_url=url, timeout=timeout, transport=transport, trust_env=False,
+            follow_redirects=False, verify=ssl.create_default_context(cafile=SERVICE_CA))
+    return httpx.AsyncClient(base_url=valve_url.rstrip("/"), timeout=timeout, transport=transport,
+                             trust_env=False, follow_redirects=False)
 
 
 class _Failure(Exception):
@@ -974,6 +1055,11 @@ class Pipe:
     class UserValves(BaseModel):
         product: str = Field(default="", description="Restrict answers to this product.")
         version: str = Field(default="", description="Restrict answers to this version.")
+        if _KEYS_ON:
+            MODEL_KEY: Annotated[str, BeforeValidator(_as_text)] = Field(
+                default="", repr=False, json_schema_extra={"input": {"type": "password"}},
+                description="Your own LiteLLM key. Rosetta's reasoning model is then called with it. "
+                            "Clear it to use your department's key.")
 
     def __init__(self) -> None:
         self.valves = self.Valves()
@@ -1039,6 +1125,11 @@ class Pipe:
             if audit is None:
                 # Never an unattributed mode request: the agent would refuse it with this code.
                 return ERROR_MESSAGES["tool_research_disabled"]
+        if _KEYS_ON:
+            key, refused = _model_key(__user__, body.get("model"))
+            if refused is not None:
+                return refused
+            audit = {**audit, **key}
         answer = self._answer(request, __event_emitter__, trimmed,
                               earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
                               research=research, tools=tools, draft=draft, user=__user__)
@@ -1087,10 +1178,7 @@ class Pipe:
             final: dict[str, Any] = {}
             timeout = httpx.Timeout(self.valves.TIMEOUT_S, connect=10.0)
             async with (
-                httpx.AsyncClient(
-                    base_url=self.valves.AGENT_URL.rstrip("/"), timeout=timeout,
-                    transport=self._transport, trust_env=False, follow_redirects=False,
-                ) as client,
+                _agent_client(self.valves.AGENT_URL, timeout, self._transport) as client,
                 _sent(client, client.build_request(
                     "POST", CHAT_PATH, json=request,
                     headers={"accept": "text/event-stream", **(audit or {})}), user) as response,

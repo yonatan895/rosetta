@@ -74,6 +74,7 @@ preflight_cluster_inputs() {
     require_gitlab_gateway_secrets
     require_zos_read_secrets
     require_tool_research_secrets
+    require_department_keys
     check_retired_console_cookie
     mkdir -p "$1"
     if [ "$OPENWEBUI_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then

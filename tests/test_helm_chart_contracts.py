@@ -2287,6 +2287,61 @@ def test_both_pods_reference_one_group_statement_key_only_when_it_is_named(owui_
     assert set(pipe) - set(env_map(default["Deployment", "rag-openwebui"], "openwebui")) == {"RAG_GROUP_STATEMENT_KEY"}
 
 
+_KEYS = {"CALLER_MODEL_KEYS_ENABLED": True}
+_DEPARTMENTS = {**_KEYS, "DEPARTMENT_KEY_GROUPS": "CORP\\Storage Team=storage"}
+_STATEMENT = {"groupStatement": {"secretName": "rag-group-statement"}}
+
+
+def test_the_model_key_switch_renders_tls_encryption_and_the_agents_department_mount(owui_chart):
+    """docs/agent.md#caller-model-keys. The agent keeps its plain port for probes and the scrape;
+    the TLS port admits Open WebUI only, and no reference to a department key is in its pod."""
+    default = _owui(owui_chart, _STATEMENT)
+    assert _owui(owui_chart, {**_STATEMENT, "tunables": {"agent": {"CALLER_MODEL_KEYS_ENABLED": False}}}
+                 )["Deployment", "rag-openwebui"] == default["Deployment", "rag-openwebui"]
+    on = _owui(owui_chart, {**_STATEMENT, "tunables": {"agent": _DEPARTMENTS}})
+    agent, front = on["Deployment", "rag-agent"], on["Deployment", "rag-openwebui"]
+    service = on["Service", "rag-agent"]
+    certificate = service["metadata"]["annotations"]["service.beta.openshift.io/serving-cert-secret-name"]
+    volumes = {v["name"]: v for v in agent["spec"]["template"]["spec"]["volumes"]}
+    assert volumes["serving-cert"]["secret"]["secretName"] == certificate != "rag-agent-tls"
+    assert volumes["department-keys"]["secret"]["secretName"] == "rag-department-keys"
+    container = container_map(agent)["agent"]
+    mounts = {m["name"]: m["mountPath"] for m in container["volumeMounts"]}
+    assert container["command"] == ["python3", "-m", "rosetta.agent.serve"]
+    assert container["args"] == ["--tls-dir", mounts["serving-cert"]]
+    env = env_map(agent)
+    assert env["DEPARTMENT_KEYS_PATH"]["value"] == mounts["department-keys"]
+    assert env["DEPARTMENT_KEY_GROUPS"]["value"] == _DEPARTMENTS["DEPARTMENT_KEY_GROUPS"]
+    assert container["readinessProbe"] == container_map(default["Deployment", "rag-agent"])["agent"]["readinessProbe"]
+    pipe = env_map(front, "openwebui")
+    assert pipe["ENABLE_VALVE_ENCRYPTION"]["value"] == "true"
+    host, _, port = pipe["RAG_AGENT_TLS_URL"]["value"].removeprefix("https://").partition(":")
+    assert host == f"rag-agent.{service['metadata']['namespace']}.svc"
+    assert {p["port"]: p["targetPort"] for p in service["spec"]["ports"]} == {8080: "http", int(port): "https"}
+    ca = {v["name"]: v for v in front["spec"]["template"]["spec"]["volumes"]}["service-ca"]["configMap"]
+    assert ca["name"] == "openshift-service-ca.crt"
+    assert "rag-department-keys" not in json.dumps(front)
+    tls_peers = [rule["from"] for rule in on["NetworkPolicy", "rag-agent-ingress"]["spec"]["ingress"]
+                 if {"protocol": "TCP", "port": 8443} in rule["ports"]]
+    assert tls_peers == [[{"podSelector": {"matchLabels": {"app": "rag-openwebui"}}}]]
+    egress = [rule for rule in on["NetworkPolicy", "rag-openwebui"]["spec"]["egress"]
+              if rule["to"] == [{"podSelector": {"matchLabels": {"app": "rag-agent"}}}]]
+    assert [p["port"] for p in egress[0]["ports"]] == [8080, 8443]
+
+
+@pytest.mark.parametrize("extra,message", [
+    ({"tunables": {"agent": _DEPARTMENTS}}, "DEPARTMENT_KEY_GROUPS needs groupStatement.secretName"),
+    ({**_STATEMENT, "tunables": {"agent": {"DEPARTMENT_KEY_GROUPS": "A=a"}}},
+     "DEPARTMENT_KEY_GROUPS needs CALLER_MODEL_KEYS_ENABLED=true"),
+], ids=["unsigned-groups", "switch-off"])
+def test_a_model_key_setting_that_could_serve_nobody_is_refused_at_render(owui_chart, extra, message):
+    values = base_values()
+    values.update(json.loads(json.dumps(OWUI_ON)))
+    values.update(extra)
+    r = _helm_template_with_values(values, chart=owui_chart)
+    assert r.returncode != 0 and message in r.stderr
+
+
 def test_openwebui_retention_defaults_to_30_days_and_cannot_be_unset(owui_chart):
     """A 30-day window, enforced by the purge
     sidecar. Omitting it keeps 30; an explicit null fails the render."""
@@ -4503,13 +4558,14 @@ def test_zos_reads_off_keep_the_platform_scrape_exactly(zos_chart, metrics):
         assert peers == [] and ("ServiceMonitor", "rag-agent") not in off
 
 
-def test_agent_ingress_rule_sources_are_the_three_known_ones():
+def test_agent_ingress_rule_sources_are_the_four_known_ones():
     """Enumerates every ingress rule source in the agent policy template, so a new
     one must be classified against the z/OS guard below before it can land."""
     text = (CHART / "templates" / "networkpolicy.yaml").read_text(encoding="utf-8")
-    assert text.count("- from:") == 3
+    assert text.count("- from:") == 4
     guards = re.findall(r"\{\{-\s*(?:if|with)\s+([^}]*?)\s*\}\}", text)
     assert guards == [".Values.networkPolicy.enabled",  # the policy itself (refused off with reads on)
+                      'include "rosetta.callerModelKeys" .',  # Open WebUI's own pod, one more port
                       'include "rosetta.agentPlatformScrape" .',  # monitoring (off with reads on)
                       ".Values.networkPolicy.allowedNamespaces"]  # extra namespaces (refused with reads on)
 
