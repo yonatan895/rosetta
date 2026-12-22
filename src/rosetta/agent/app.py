@@ -3010,8 +3010,7 @@ def _answer_final_frames(
     log.info(json_log(request_id, "answer", **fields))
     _record_feedback(owner.request, "answer_stream", output, fields)
 
-    final = {**output_final_payload(request_id, output, kind),
-             **_zos_fields(owner.request, output), **_stage_fields(owner.request)}
+    final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner.request)}
     if cut_off := _cut_off_text(output):
         final["answer"] += cut_off
     root_span.set_attributes(
@@ -3147,7 +3146,7 @@ async def _answer_response(req, response, is_stream, owner):
             request_id=request_id,
             answer=output.answer + _cut_off_text(output),
             **_answer_metadata(output),
-        ), {**_zos_fields(request, output), **_stage_fields(request)})
+        ), _stage_fields(request))
 
     headers = {
         "Cache-Control": "no-cache",

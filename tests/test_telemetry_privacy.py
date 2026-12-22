@@ -29,6 +29,7 @@ from rosetta.agent import metrics as metrics_mod
 from rosetta.logs import JsonFormatter, error_type
 from rosetta.ports import ChatResult, TokenUsage
 from tests.helpers_agent_local import agent_client, agent_hit
+from tests.helpers_groups import permit_live_sources
 from tests.test_metrics import _points
 
 CANARY_QUERY = "canary-query-ZK7xq Kostenstelle"
@@ -560,6 +561,7 @@ def _tool_setup(monkeypatch, exporter_tracer, replies):
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", True)
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", _TOOL_SECRET)
     monkeypatch.setattr(app_mod.settings, "tool_research_entry_secret", _ENTRY_SECRET)
+    permit_live_sources(monkeypatch)
     monkeypatch.setattr(answer_tools, "tracer", exporter_tracer)
     monkeypatch.setattr(live_state, "tracer", exporter_tracer)
     return bridge

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import itertools
 import json
 import re
@@ -11,6 +13,7 @@ from collections.abc import AsyncIterator
 import pytest
 
 from rosetta.agent import app as app_mod
+from rosetta.agent import user_groups
 from rosetta.agent.answer import build_chat_messages
 from rosetta.agent.answer_core import CUT_OFF_LINE, CUT_OFF_SUFFIX
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
@@ -22,6 +25,7 @@ from tests.helpers_agent_local import (
     chat_frames,
     sse_events,
 )
+from tests.helpers_groups import permit_live_sources
 
 _FIXED_422 = {"code": "invalid_request", "message": "request body failed validation"}
 
@@ -1189,6 +1193,7 @@ def zos(chat_client, monkeypatch):
     monkeypatch.setattr(live_state, "_utc_now", lambda: _ZOS_NOW)
     feedback = _Recording()
     monkeypatch.setattr(app_mod, "feedback", feedback)
+    permit_live_sources(monkeypatch)
     chat_client.ftp = ftp  # type: ignore[attr-defined]
     chat_client.feedback = feedback  # type: ignore[attr-defined]
     return chat_client
@@ -1207,6 +1212,10 @@ def _ask(client, question: str, stream: bool, history: list | None = None, *,
         headers = _TOOL_HEADERS if "tool_research" in body else _PIPE_HEADERS
     res = client.post("/v1/chat", json=payload, headers=headers)
     assert res.status_code == 200, res.text
+    return _shown(res, stream)
+
+
+def _shown(res, stream: bool) -> tuple[str, dict]:
     if not stream:
         data = res.json()
         return data["choices"][0]["message"]["content"], data
@@ -1631,7 +1640,8 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
 @pytest.mark.parametrize("route", ["/v1/chat", "/v1/answer"])
 def test_zos_audit_tag_authorizes_nothing(zos, monkeypatch, route, caplog):
     """ADR-0012 D3(d), D3(e): the tag is logged, never compared or trusted. A missing or
-    malformed tag (the Pipe's form is lower-case 64 hex) never reads; nor does the secret alone."""
+    malformed tag (the Pipe's form is lower-case 64 hex) never reads; nor does the secret alone.
+    On /v1/answer, which reads nothing live, no tag changes anything."""
     import logging
 
     caplog.set_level(logging.INFO)
@@ -1654,39 +1664,22 @@ def test_zos_audit_tag_authorizes_nothing(zos, monkeypatch, route, caplog):
 
     tags = ("ab" * 32, "c826ae5169c6643170d2455138adba002d0d18320f068e029b497e18ab6b475a")
     malformed = (None, "AB" * 32, "ab" * 31, "admin", "", "ab" * 32 + " ")
-    for question, retrs in ((_ZOS_QUESTION, ["RETR 'SYS1.PARMLIB(IEASYS00)'"]),
+    reads = route == "/v1/chat"
+    for question, retrs in ((_ZOS_QUESTION, ["RETR 'SYS1.PARMLIB(IEASYS00)'"] if reads else []),
                             ("Explain SYS1.SECRET.DATA(KEYS) to me", [])):
         baseline = turn(question, tags[0])
-        assert baseline[2] == retrs and baseline[3] == 1
+        assert baseline[2] == retrs and baseline[3] == (1 if reads else 0)
         for header in tags[1:]:
             assert turn(question, header) == baseline, header
         monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", False)
         off = turn(question, None)
         monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", True)
         assert off[2] == [] and off[3] == 0
+        assert reads or baseline == off
         for header in malformed:
             assert turn(question, header) == off, header
     # Only the turns that read nothing are recorded, as with reads off (Option 7A).
-    assert len(zos.feedback.records) == 2 * (1 + len(malformed))
-
-
-@pytest.mark.parametrize("stream", [False, True])
-def test_zos_read_on_the_answer_route(zos, stream):
-    res = zos.post("/v1/answer", json={"query": _ZOS_QUESTION, "stream": stream}, headers=_PIPE_HEADERS)
-    assert res.status_code == 200
-    if stream:
-        from tests.helpers_agent_local import sse_events
-
-        events = sse_events(res.text)
-        tokens = "".join(data["delta"] for name, data in events if name == "token")
-        (final,) = [data for name, data in events if name == "final"]
-        assert tokens.startswith(_ZOS_NOTICE + "\n\n")
-    else:
-        final = res.json()
-    assert final["answer"].startswith(_ZOS_NOTICE + "\n\n")
-    assert final["zos_observation"]["outcome"] == "complete" and final["feedback_suppressed"] is True
-    assert final["citations"] == [_MANUAL_CITE]
-    assert _retrs(zos) == ["RETR 'SYS1.PARMLIB(IEASYS00)'"] and zos.feedback.records == []
+    assert len(zos.feedback.records) == 2 * (1 + len(malformed) + (0 if reads else len(tags)))
 
 
 def test_zos_library_entry_reads_a_named_member_and_never_the_bare_library(zos, monkeypatch):
@@ -1899,10 +1892,14 @@ def test_zos_request_without_the_pipe_secret_is_byte_identical_to_reads_off(
             assert _PIPE_SECRET not in seen and "w" * 40 not in seen, name
             assert "zos_observation" not in seen and "feedback_suppressed" not in seen, name
     assert zos.ftp.logons == 0
-    # The same process still reads for the Pipe (the next ordinary operation).
+    # The same process still reads for the Pipe (the next ordinary operation), on the chat routes.
     authorized = _docs_turn(zos, caplog, exporter, route, stream, _ZOS_QUESTION, None,
                             [(k.lower().encode(), v.encode()) for k, v in _PIPE_HEADERS.items()])
-    assert _ZOS_NOTICE in authorized[2] and zos.ftp.logons == 1
+    if route == "/v1/answer":  # reads nothing for anyone: one refusal line more in the log
+        logged = [line for line in authorized[4] if '"tool_permission"' not in line]
+        assert (*authorized[:4], logged, authorized[5]) == baseline and zos.ftp.logons == 0
+    else:
+        assert _ZOS_NOTICE in authorized[2] and zos.ftp.logons == 1
     assert _PIPE_SECRET not in json.dumps(authorized, default=str)
 
 
@@ -4662,6 +4659,234 @@ def test_a_listing_only_turn_names_no_read_and_stays_a_live_zos_turn(listing, ca
         " · Includes a z/OS observation — live text, not a manual citation")
     assert final["feedback_suppressed"] is True and listing.feedback.records == []
 
+
+
+# --- who may use a live source (docs/agent.md#tool-groups) ----------------------------------
+# Real signed statements through the HTTP handler, checked by the agent's own check with a test key.
+
+_STATEMENT_KEY = "lane-statement-key_1357913579-acegikmoqsuwy"
+_STATED_AT = 1_790_000_000.0
+# Every group name here holds this word, so a log line that names one shows it.
+_GROUP_CANARY = "CANARY-GROUP"
+_ZOS_READERS = f"CORP\\{_GROUP_CANARY} zos readers"
+_SEARCHERS = f"CORP\\{_GROUP_CANARY} splunk"
+_OTHERS = f"{_GROUP_CANARY}-others"
+_NOT_PERMITTED = "Live tools are not permitted for your account. This answer uses the documentation only.\n\n"
+_NONCES = itertools.count()
+
+
+def _permit(monkeypatch, zos: str = "", splunk: str = "") -> None:
+    """The operator's group keys as given, and the real check of the Pipe's statements."""
+    monkeypatch.setattr(app_mod, "group_statements",
+                        user_groups.GroupStatements(_STATEMENT_KEY, clock=lambda: _STATED_AT))
+    for source, names in {"zos": zos, "splunk": splunk, "gitlab": ""}.items():
+        monkeypatch.setattr(app_mod.settings, f"{source}_tool_groups", names)
+
+
+def _post_as(client, groups: list[str] | None, payload: dict, *, path: str = "/v1/chat",
+             signed_body: bytes | None = None):
+    """(response, every prompt it sent to the model) of a request the Pipe makes for a user in
+    `groups` (None: no statement); `signed_body` signs another body than the one sent."""
+    body = json.dumps(payload).encode()
+    headers = {"Content-Type": "application/json",
+               **(_TOOL_HEADERS if "tool_research" in payload else _PIPE_HEADERS)}
+    if groups is not None:
+        stamp, nonce = str(int(_STATED_AT)), f"nonce-{next(_NONCES)}"
+        stated = base64.urlsafe_b64encode(json.dumps({"groups": groups}).encode()).decode()
+        digest = hashlib.sha256(body if signed_body is None else signed_body).hexdigest()
+        mac = user_groups.signature(_STATEMENT_KEY.encode(), stamp, nonce, path, digest, stated)
+        headers[user_groups.HEADER.decode()] = f"{user_groups.VERSION}.{stamp}.{nonce}.{stated}.{mac}"
+    llm = client.fake_llm
+    chats, streams, plans = len(llm.chat_calls), len(llm.stream_calls), len(getattr(client, "plans", []))
+    res = client.post(path, content=body, headers=headers)
+    assert res.status_code == 200, res.text
+    prompts = [*getattr(client, "plans", [])[plans:],
+               *(call["messages"] for call in [*llm.chat_calls[chats:], *llm.stream_calls[streams:]])]
+    return res, [[(m.role, m.content) for m in prompt] for prompt in prompts]
+
+
+def _chat_payload(question: str, stream: bool = True, history: list | None = None, **body) -> dict:
+    return {"messages": [*(history or []), {"role": "user", "content": question}], "stream": stream, **body}
+
+
+def _permission_lines(caplog) -> list[dict]:
+    lines = [json.loads(r.getMessage()) for r in caplog.records if '"tool_permission"' in r.getMessage()]
+    return [{k: v for k, v in line.items() if k != "request_id"} for line in lines]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("key", "user", "signed_body"), [
+    (_ZOS_READERS, [_OTHERS], None),
+    (_ZOS_READERS, None, None),
+    (_ZOS_READERS, [_ZOS_READERS], b'{"messages": []}'),
+    ("", [_ZOS_READERS], None),
+], ids=["in-another-group", "no-statement", "statement-of-another-body", "no-group-named-by-the-operator"])
+def test_an_ordinary_chat_reads_a_named_data_set_for_a_group_member_and_is_the_reads_off_turn_for_others(
+    zos, monkeypatch, caplog, stream, key, user, signed_body,
+):
+    """The refused turn says nothing about tools: status, headers, body, prompts and log are those
+    of the same request with z/OS reads off, but for the one line that states the refusal."""
+    import logging
+    import time
+    import uuid
+
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=7))
+    monkeypatch.setattr(time, "time", lambda: _STATED_AT)
+    payload = _chat_payload(_ZOS_QUESTION, stream)
+
+    def turn(reads_on: bool) -> tuple:
+        monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", reads_on)
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG):
+            res, prompts = _post_as(zos, user, payload, signed_body=signed_body)
+        lines = [_pinned(r.getMessage()) for r in caplog.records]
+        return (sorted((k, _pinned(v)) for k, v in res.headers.items()), _pinned(res.text), prompts,
+                [line for line in lines if '"tool_permission"' not in line]), len(_permission_lines(caplog))
+
+    _permit(monkeypatch, zos=key)
+    (off, unsaid), (refused, said) = turn(False), turn(True)
+    assert refused == off and (unsaid, said) == (0, 1)
+    assert zos.ftp.logons == 0 and zos.ftp.sessions == []
+    assert len(refused[2]) == 1 and "Live tools" not in refused[1]
+    assert [r.query for r in zos.feedback.records] == [_ZOS_QUESTION] * 2
+
+    _permit(monkeypatch, zos=_ZOS_READERS)
+    text, final = _shown(_post_as(zos, [_OTHERS, _ZOS_READERS], payload)[0], stream)
+    assert text.startswith(_ZOS_NOTICE + "\n\n") and final["zos_observation"]["outcome"] == "complete"
+    assert _retrs(zos) == ["RETR 'SYS1.PARMLIB(IEASYS00)'"]
+
+
+@pytest.mark.parametrize(("key", "user", "reads"), [
+    ("CORP\\zOS Storage Team", ["CORP\\zOS Storage Team"], True),
+    (" storage , CORP\\ops ", ["CORP\\ops"], True),
+    ("CORP\\ops", ["CORP\\OPS", "corp\\ops"], False),
+    ("ops", ["ops-admins", "zos ops", "op", "CORP\\ops"], False),
+    ("storage,ops", ["storage,ops", "storage,", ",ops"], False),
+], ids=["backslash-and-blanks", "one-of-a-list", "other-case", "longer-and-shorter", "the-list-itself"])
+def test_only_the_exact_name_of_a_group_permits(zos, monkeypatch, key, user, reads):
+    _permit(monkeypatch, zos=key)
+    text, _ = _shown(_post_as(zos, user, _chat_payload(_ZOS_QUESTION, False))[0], False)
+    assert _retrs(zos) == (["RETR 'SYS1.PARMLIB(IEASYS00)'"] if reads else [])
+    assert text.startswith(_ZOS_NOTICE if reads else "Follow the recovery procedure")
+
+
+@pytest.mark.parametrize(("tool", "reply"), [
+    ("dataset_read", _tool_ask("BIG.DATA.SET")),
+    ("member_list", _list_ask("USER.JCL")),
+    ("job_status", json.dumps({"tool": "job_status", "args": {"job_id": "JOB00123"}})),
+], ids=["read", "listing", "job"])
+def test_tool_research_of_a_user_outside_the_group_is_a_documentation_answer_that_says_so(
+    tools, monkeypatch, tool, reply,
+):
+    """Whichever z/OS tool is offered: nothing is planned or called, and but for its opening line
+    the answer is the ordinary one with z/OS reads off. For a member the same request calls it."""
+    calls: list[str] = []
+
+    def call_tool(name, arguments, **_options):
+        calls.append(name)
+        return {"content": [{"type": "text", "text": "PARM=1\n"}], "isError": False}
+
+    monkeypatch.setattr(app_mod.zowe_mcp, "call_tool", call_tool)
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", tool)
+    monkeypatch.setattr(app_mod, "tool_catalogue", (tool,))
+    _permit(monkeypatch, zos=_ZOS_READERS)
+    question = f"What does LFAREA in {_MEMBER} mean for JOB00123?"
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", False)
+    ordinary, ordinary_prompts = _post_as(tools, [_OTHERS], _chat_payload(question))
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", True)
+    tools.plan(reply, '{"done": true}')
+    refused, prompts = _post_as(tools, [_OTHERS], _chat_payload(question, tool_research=True))
+    (plain, plain_final), (text, final) = _shown(ordinary, True), _shown(refused, True)
+    assert text == _NOT_PERMITTED + plain and plain.startswith("Follow the recovery procedure")
+    assert set(final) == set(plain_final) and final["citations"] == [_MANUAL_CITE]
+    assert prompts == ordinary_prompts and len(prompts) == 1
+    assert calls == [] and tools.plans == []
+
+    text, _ = _shown(_post_as(tools, [_ZOS_READERS], _chat_payload(question, tool_research=True))[0], True)
+    assert calls[-1] == tool and _NOT_PERMITTED not in text
+
+
+def test_tool_research_offers_and_calls_only_the_sources_of_the_users_groups(splunking, monkeypatch):
+    """A member of the z/OS group alone: the planner is not told of the Splunk search, and a reply
+    that names it all the same reaches no gateway."""
+    _permit(monkeypatch, zos=_ZOS_READERS, splunk=_SEARCHERS)
+    asked: list[str] = []
+    monkeypatch.setattr(app_mod.splunk_gateway, "call", lambda *args, **kwargs: asked.append("call"))
+    ask = json.dumps({"tool": "splunk_search", "args": {
+        "template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}})
+    splunking.plan(ask)
+    res, prompts = _post_as(splunking, [_ZOS_READERS], _chat_payload(_ZOS_QUESTION, tool_research=True))
+    text, final = _shown(res, True)
+    (planned, _answered) = prompts
+    assert "dataset_read" in planned[1][1] and "splunk" not in str(planned).lower()
+    assert asked == [] and splunking.splunk.queries == []
+    assert _retrs(splunking) == ["RETR 'SYS1.PARMLIB(IEASYS00)'"]
+    assert final["tool_research"]["stop_reason"] == "unknown_tool"
+    assert text.startswith(f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n") and "Live tools" not in text
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_answer_route_reads_no_live_source_whatever_the_request_proves(zos, monkeypatch, stream):
+    """The Pipe's secret, its tag and a statement signed for this very route and body: the answer
+    and its prompt are those of z/OS reads off."""
+    _permit(monkeypatch, zos=_ZOS_READERS)
+    payload = {"query": _ZOS_QUESTION, "stream": stream}
+
+    def turn(reads_on: bool) -> tuple:
+        monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", reads_on)
+        res, prompts = _post_as(zos, [_ZOS_READERS], payload, path="/v1/answer")
+        final = res.json() if not stream else next(d for name, d in sse_events(res.text) if name == "final")
+        return final["answer"], final["citations"], sorted(final), prompts
+
+    off, on = turn(False), turn(True)
+    assert on == off and on[0].startswith("Follow the recovery procedure")
+    assert not {"zos_observation", "observations", "feedback_suppressed"} & set(on[2])
+    assert zos.ftp.logons == 0 and [r.query for r in zos.feedback.records] == [_ZOS_QUESTION] * 2
+
+
+@pytest.mark.parametrize(("user", "refused"), [
+    (None, {"zos": "no_groups", "splunk": "no_groups"}),
+    ([_OTHERS], {"zos": "not_in_group", "splunk": "not_in_group"}),
+    ([_ZOS_READERS], {"splunk": "not_in_group"}),
+    ([_ZOS_READERS, _SEARCHERS], {}),
+], ids=["no-statement", "another-group", "one-group", "both-groups"])
+def test_each_refused_source_is_logged_once_a_request_and_no_group_is_named(
+    splunking, monkeypatch, caplog, user, refused,
+):
+    import logging
+
+    _permit(monkeypatch, zos=_ZOS_READERS, splunk=_SEARCHERS)
+
+    def line(source: str) -> dict:
+        return {"action": "tool_permission", "outcome": "refused", "source": source,
+                "reason": refused[source], "audit_tag": _PIPE_TAG}
+
+    splunking.plan('{"done": true}')
+    with caplog.at_level(logging.DEBUG):
+        _post_as(splunking, user, _chat_payload(_ZOS_QUESTION, tool_research=True))
+        assert _permission_lines(caplog) == [line(source) for source in refused]
+        assert _GROUP_CANARY not in caplog.text
+        caplog.clear()
+        # An ordinary chat asks for the z/OS read alone.
+        _post_as(splunking, user, _chat_payload(_ZOS_QUESTION))
+    assert _permission_lines(caplog) == ([line("zos")] if "zos" in refused else [])
+    assert _GROUP_CANARY not in caplog.text
+
+
+@pytest.mark.parametrize("mode", [{}, {"tool_research": True}], ids=["ordinary", "tool-research"])
+def test_a_chat_that_read_z_os_goes_on_without_a_new_read_once_its_user_left_the_group(tools, monkeypatch, mode):
+    _permit(monkeypatch, zos=_ZOS_READERS)
+    tools.plan('{"done": true}')
+    first, _ = _shown(_post_as(tools, [_ZOS_READERS], _chat_payload(_ZOS_QUESTION, **mode))[0], True)
+    assert _ZOS_NOTICE in first and len(_retrs(tools)) == 1
+    planned = len(tools.plans)
+    history = [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": first}]
+    again, final = _shown(_post_as(
+        tools, [_OTHERS], _chat_payload(f"And MAXUSER in {_MEMBER}?", history=history, **mode))[0], True)
+    assert again.startswith((_NOT_PERMITTED if mode else "") + "Follow the recovery procedure")
+    assert not {"zos_observation", "observations", "tool_research"} & set(final)
+    assert len(_retrs(tools)) == tools.ftp.logons == 1 and len(tools.plans) == planned
+    assert tools.feedback.records == []  # the chat still holds text read from z/OS
 
 
 # ---------------------------------------------------------------- length recovery (transports)

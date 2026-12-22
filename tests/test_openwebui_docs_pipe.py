@@ -3165,6 +3165,7 @@ def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_
     from rosetta.agent import app as app_mod
     from rosetta.agent import live_state
     from rosetta.ports import ChatResult, TokenUsage
+    from tests.helpers_groups import permit_live_sources
 
     catalogue, lowered, replies, made, ledger = CEILING_TURNS[ceiling]
     monkeypatch.setattr(live_state, "_utc_now", lambda: "2026-12-08T10:00:00Z")
@@ -3176,6 +3177,7 @@ def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_
                         "llm_reasoning_effort_complex": "medium", **lowered}.items():
         monkeypatch.setattr(app_mod.settings, name, value)
     monkeypatch.setattr(app_mod, "tool_catalogue", catalogue)
+    permit_live_sources(monkeypatch)
     monkeypatch.setattr(app_mod, "KEEPALIVE_INTERVAL_S", 0.05)
     transport, searches = real_agent
     answering, first_search = app_mod.llm, app_mod.retrieve_search
