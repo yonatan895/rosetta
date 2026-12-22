@@ -682,13 +682,13 @@ def test_completion_count_without_a_request_temperature_sends_the_configured_one
     assert json.loads(calls[0].content)["temperature"] == 0.7
 
 
-# Large prompts (LLM_LARGE_PROMPT_BUDGET_ENABLED).
+# Large prompts: a timed-out count, with no key set.
 
 _LARGE = [ChatMessage(role="user", content="word " * (LARGE_PROMPT_BYTES // 5))]
 _ORDINARY = [ChatMessage(role="user", content="IEA500I?")]
 
 
-def _sized_endpoint(source, slow, **settings):
+def _sized_endpoint(source, slow):
     """An endpoint whose count of `slow` sizes fails as told; (tokenizer, clock, sizes asked, client)."""
     clock, asked = _Clock(), []
 
@@ -706,29 +706,27 @@ def _sized_endpoint(source, slow, **settings):
 
     client = httpx2.Client(transport=httpx2.MockTransport(respond))
     tokenizer = build_tokenizer(
-        Settings(_env_file=None, **{**_COUNT_SETTINGS, "llm_token_count_source": source, **settings}),
+        Settings(_env_file=None, **{**_COUNT_SETTINGS, "llm_token_count_source": source}),
         client, clock)
     return tokenizer, clock, asked, client
 
 
-@pytest.mark.parametrize(("source", "slow", "key"), [
-    ("tokenize", httpx2.ReadTimeout("slow"), True),
-    ("completion_usage", httpx2.ReadTimeout("slow"), True),
-    ("completion_usage", httpx2.Response(504), True),
-    ("completion_usage", httpx2.ReadTimeout("slow"), False),
-], ids=["tokenize", "completion", "completion-504", "key-off"])
-def test_a_slow_count_of_a_large_prompt_stops_ordinary_counts_only_with_the_key_off(source, slow, key):
-    tokenizer, clock, asked, client = _sized_endpoint(
-        source, {"large": slow}, llm_large_prompt_budget_enabled=key)
+@pytest.mark.parametrize(("source", "slow"), [
+    ("tokenize", httpx2.ReadTimeout("slow")),
+    ("completion_usage", httpx2.ReadTimeout("slow")),
+    ("completion_usage", httpx2.Response(504)),
+], ids=["tokenize", "completion", "completion-504"])
+def test_a_slow_count_of_a_large_prompt_leaves_ordinary_prompts_counted(source, slow):
+    tokenizer, clock, asked, client = _sized_endpoint(source, {"large": slow})
     with client:
         tokenizer.count_messages(_LARGE)
         tokenizer.count_messages(_ORDINARY)
-        assert tokenizer.remote_confirmed is key
-        tokenizer.count_messages(_LARGE)  # its own window is open either way
-        assert asked == ["large", "ordinary"][: 1 + key]
+        assert tokenizer.remote_confirmed
+        tokenizer.count_messages(_LARGE)  # its own window is open
+        assert asked == ["large", "ordinary"]
         clock.now += TOKENIZE_RETRY_AFTER_S
         tokenizer.count_messages(_LARGE)
-    assert asked[1 + key:] == ["large"]
+    assert asked[2:] == ["large"]
 
 
 @pytest.mark.parametrize(("failure", "per_window"), [
@@ -738,7 +736,7 @@ def test_a_slow_count_of_a_large_prompt_stops_ordinary_counts_only_with_the_key_
 def test_a_down_endpoint_is_asked_at_most_once_per_size_class_in_a_window(failure, per_window):
     """The second round starts with a large prompt as the probe of both windows."""
     tokenizer, clock, asked, client = _sized_endpoint(
-        "completion_usage", {"large": failure, "ordinary": failure}, llm_large_prompt_budget_enabled=True)
+        "completion_usage", {"large": failure, "ordinary": failure})
     with client:
         for _ in range(2):
             for messages in (_LARGE, _ORDINARY, _LARGE, _ORDINARY):

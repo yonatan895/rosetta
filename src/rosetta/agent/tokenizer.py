@@ -35,8 +35,8 @@ _TOKEN_PATTERN = re.compile(r"\w+|[^\w\s]", re.UNICODE)
 TOKENIZE_RETRY_AFTER_S = 60.0
 # Window after a refusal (not permanent: a key may rotate).
 TOKENIZE_REFUSED_RETRY_AFTER_S = 600.0
-# With LLM_LARGE_PROMPT_BUDGET_ENABLED, a prompt whose byte bound is at least this (about 32k
-# tokens of ordinary text) is large: its slow count closes counting for large prompts only.
+# A prompt whose byte bound is at least this (about 32k tokens of ordinary text) is large: its
+# timed-out count closes counting for large prompts only (docs/agent.md#large-prompt-budget).
 LARGE_PROMPT_BYTES = 128 * 1024
 # The endpoint answered but is not served: no window can make it usable.
 _ABSENT_STATUSES = frozenset({404, 405, 501})
@@ -178,7 +178,8 @@ def prompt_token_upper_bound(messages: list[ChatMessage]) -> int:
     plus chat-template overhead); the estimator can undercount dense text several-fold."""
     return (
         sum(
-            len(message.role.encode("utf-8")) + len(message.content.encode("utf-8"))
+            len(message.role.encode("utf-8", "surrogatepass"))
+            + len(message.content.encode("utf-8", "surrogatepass"))
             for message in messages
         )
         + 8 * len(messages)
@@ -223,8 +224,8 @@ class _RemoteCount:
     Not served (404/405/501, or 200 without a count) pins the estimator for the
     instance; transient failures wait ``retry_after_s``, other refusals
     ``refused_retry_after_s``, then one call probes. ``remote_confirmed`` is per thread.
-    With ``split_large`` a large prompt's timeout opens a window for large prompts only, so an
-    endpoint that hangs is asked at most twice per window: once by each size class.
+    A large prompt's timeout opens a window for large prompts only, so an endpoint that hangs is
+    asked at most twice per window: once by each size class.
     """
 
     _label = "remote token count"
@@ -240,9 +241,7 @@ class _RemoteCount:
         retry_after_s: float,
         refused_retry_after_s: float,
         clock: Callable[[], float],
-        split_large: bool = False,
     ) -> None:
-        self._split_large = split_large
         self._timeout_s = timeout_s
         self._client = client
         self._api_key = api_key
@@ -268,15 +267,15 @@ class _RemoteCount:
         payload: dict[str, Any],
         parse: Callable[[Any], int | None],
         *,
-        size: Callable[[], int],
+        size: int,
         over_window_check: Callable[[Any], PromptWindowExceededError | None] | None = None,
     ) -> int | None:
         """One count, or None to use the estimator (pinned, in a window, or failed).
 
-        ``size`` gives the text's byte bound. Raises PromptWindowExceededError when
+        ``size`` is the text's byte bound. Raises PromptWindowExceededError when
         ``over_window_check`` matches an HTTP 400.
         """
-        large = self._split_large and size() >= LARGE_PROMPT_BYTES
+        large = size >= LARGE_PROMPT_BYTES
         with self._lock:
             if self._pinned:
                 return None
@@ -368,8 +367,7 @@ class _RemoteCount:
                 # It says nothing about ordinary prompts: the next of them is their probe.
                 self._retry_at = now
         log.warning(
-            "%s failed at %s (%s) for a large prompt; in-process token estimation of large "
-            "prompts for %.0f s",
+            "%s failed at %s (%s); in-process token estimation for %.0f s (large prompts only)",
             self._label,
             url,
             reason,
@@ -452,7 +450,6 @@ class VllmTokenizer(_RemoteCount):
         refused_retry_after_s: float = TOKENIZE_REFUSED_RETRY_AFTER_S,
         clock: Callable[[], float] = time.monotonic,
         request_args: ModelRequestArgs = DEFAULT_MODEL_REQUEST_ARGS,
-        large_prompt_budget: bool = False,
     ) -> None:
         super().__init__(
             timeout_s=timeout_s,
@@ -461,7 +458,6 @@ class VllmTokenizer(_RemoteCount):
             retry_after_s=retry_after_s,
             refused_retry_after_s=refused_retry_after_s,
             clock=clock,
-            split_large=large_prompt_budget,
         )
         self._base_url = base_url.rstrip("/")
         # vLLM serves /tokenize at the server root; /v1/tokenize is a 404.
@@ -476,7 +472,7 @@ class VllmTokenizer(_RemoteCount):
             return 0
         count = self._remote_count(
             f"{self._origin}/tokenize", {"model": self._model, "prompt": text}, _tokenize_count,
-            size=lambda: len(text.encode("utf-8", "surrogatepass")),
+            size=len(text.encode("utf-8", "surrogatepass")),
         )
         if count is not None:
             return count
@@ -502,7 +498,7 @@ class VllmTokenizer(_RemoteCount):
             payload["chat_template_kwargs"] = template_kwargs
         count = self._remote_count(
             f"{self._origin}/tokenize", payload, _tokenize_count,
-            size=lambda: prompt_token_upper_bound(messages),
+            size=prompt_token_upper_bound(messages),
         )
         if count is not None:
             return count
@@ -560,11 +556,12 @@ class CompletionUsageTokenizer(_RemoteCount):
             retry_after_s=retry_after_s,
             refused_retry_after_s=refused_retry_after_s,
             clock=clock,
-            split_large=large_prompt_budget,
         )
         self._url = f"{base_url.rstrip('/')}/chat/completions"
         self._model = model
         self._request_args = request_args
+        # LLM_LARGE_PROMPT_BUDGET_ENABLED: no count of a large prompt proven to fit.
+        self._large_prompt_budget = large_prompt_budget
         # LLM_TEMPERATURE: sent when the request names none.
         self._temperature = temperature
 
@@ -596,7 +593,9 @@ class CompletionUsageTokenizer(_RemoteCount):
 
     def proven_count(self, messages: list[ChatMessage], limit: int) -> int | None:
         """See the module's `proven_count`; None with the key off."""
-        if not self._split_large or not LARGE_PROMPT_BYTES <= prompt_token_upper_bound(messages) <= limit:
+        if not self._large_prompt_budget:
+            return None
+        if not LARGE_PROMPT_BYTES <= prompt_token_upper_bound(messages) <= limit:
             return None
         self._local.remote = False
         return self._fallback.count_messages(messages)
@@ -622,7 +621,7 @@ class CompletionUsageTokenizer(_RemoteCount):
             self._url,
             body,
             usage_prompt_tokens,
-            size=lambda: prompt_token_upper_bound(messages),
+            size=prompt_token_upper_bound(messages),
             over_window_check=_over_window_from_response,
         )
         if count is not None:
@@ -646,7 +645,6 @@ def _vllm_tokenizer(
         api_key=settings.llm_api_key,
         clock=clock,
         request_args=settings.model_request_args(),
-        large_prompt_budget=settings.llm_large_prompt_budget_enabled,
     )
 
 

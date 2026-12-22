@@ -571,9 +571,9 @@ class Settings(BaseSettings):
     # Prompt-count source (docs/agent.md#token-count-sources); each count is bounded by
     # LLM_TOKENIZE_TIMEOUT_S.
     llm_token_count_source: TokenCountSource = Field(default="auto")
-    # Large prompts (docs/agent.md#large-prompt-budget): a slow count stops counting for large
-    # prompts only, a completion never counts a large prompt its byte bound proves to fit, and an
-    # unverified one is sent with the cap that bound allows when it is at least half the full cap.
+    # Large prompts (docs/agent.md#large-prompt-budget): a completion never counts a large prompt
+    # its byte bound proves to fit, and an uncounted answer prompt is sent with the cap that bound
+    # allows when it is at least half the full cap.
     llm_large_prompt_budget_enabled: bool = False
     llm_stream: bool = Field(default=False, description="Stream chat completions to measure TTFT")
 

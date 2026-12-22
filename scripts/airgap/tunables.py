@@ -260,9 +260,8 @@ TUNABLES: tuple[Tunable, ...] = (
             unset_means="keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve",
             lifecycle="capacity"),
     Tunable("LLM_LARGE_PROMPT_BUDGET_ENABLED", "bool", False, _AGENT, "measured",
-            "Large prompts (128 KiB of text and more): a slow token count stops counting for large prompts "
-            "only, not for every request of the next minute; a gateway without /tokenize is not asked to "
-            "count one whose size in bytes proves that it fits. An answer prompt of any size that was not "
+            "A gateway without /tokenize is not asked to count a large prompt (128 KiB of text and more) "
+            "whose size in bytes proves that it fits. An answer prompt of any size that was not "
             "counted and whose size in bytes leaves less room than the full output cap, but at least half "
             "of it, is sent with that room as its cap instead of none. LLM_MAX_MODEL_LEN must not exceed the "
             "window the endpoint serves (docs/agent.md#large-prompt-budget).",
