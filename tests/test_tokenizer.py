@@ -340,7 +340,11 @@ def test_a_later_estimated_count_clears_this_threads_confirmation(count):
         assert tok.remote_confirmed is False
 
 
-def test_concurrent_counts_at_expiry_share_one_probe():
+@pytest.mark.parametrize(("failure", "text"), [
+    (httpx2.Response(503), "synthetic text"),
+    (httpx2.ReadTimeout("slow"), "word " * (LARGE_PROMPT_BYTES // 5 + 1)),
+], ids=["ordinary", "large"])
+def test_concurrent_counts_at_expiry_share_one_probe(failure, text):
     """Other threads keep the estimator instead of each paying the timeout."""
     release = threading.Event()
     entered = threading.Event()
@@ -349,7 +353,9 @@ def test_concurrent_counts_at_expiry_share_one_probe():
     def respond(request):
         calls.append(request)
         if len(calls) == 1:
-            return httpx2.Response(503)
+            if isinstance(failure, Exception):
+                raise failure
+            return failure
         entered.set()
         release.wait(5)
         return httpx2.Response(200, json={"count": 9})
@@ -357,12 +363,12 @@ def test_concurrent_counts_at_expiry_share_one_probe():
     clock = _Clock()
     with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
         tok = VllmTokenizer("http://synthetic/v1", "reasoning", client=client, clock=clock)
-        tok.count_tokens("synthetic text")
+        tok.count_tokens(text)
         clock.now += TOKENIZE_RETRY_AFTER_S
-        worker = threading.Thread(target=tok.count_tokens, args=("synthetic text",))
+        worker = threading.Thread(target=tok.count_tokens, args=(text,))
         worker.start()
         assert entered.wait(5)
-        assert tok.count_tokens("synthetic text") == estimate_tokens("synthetic text")
+        assert tok.count_tokens(text) == estimate_tokens(text)
         assert tok.remote_confirmed is False
         release.set()
         worker.join()
@@ -716,17 +722,31 @@ def _sized_endpoint(source, slow):
     ("completion_usage", httpx2.ReadTimeout("slow")),
     ("completion_usage", httpx2.Response(504)),
 ], ids=["tokenize", "completion", "completion-504"])
-def test_a_slow_count_of_a_large_prompt_leaves_ordinary_prompts_counted(source, slow):
-    tokenizer, clock, asked, client = _sized_endpoint(source, {"large": slow})
-    with client:
+def test_a_slow_count_of_a_large_prompt_leaves_ordinary_prompts_counted(source, slow, caplog):
+    replies = {"large": slow}
+    tokenizer, clock, asked, client = _sized_endpoint(source, replies)
+    with client, caplog.at_level(logging.WARNING, logger="agent.tokenizer"):
+        caplog.clear()  # `/tokenize` not served is its own warning
         tokenizer.count_messages(_LARGE)
         tokenizer.count_messages(_ORDINARY)
         assert tokenizer.remote_confirmed
         tokenizer.count_messages(_LARGE)  # its own window is open
         assert asked == ["large", "ordinary"]
+        # Saved searches match the whole line.
+        where = {"tokenize": "vLLM /tokenize failed at http://synthetic/tokenize",
+                 "completion_usage": "completion usage count failed at http://synthetic/v1/chat/completions"}
+        reason = "ReadTimeout" if isinstance(slow, Exception) else "status 504"
+        assert [record.getMessage() for record in caplog.records] == [
+            f"{where[source]} ({reason}); in-process token estimation for 60 s"]
         clock.now += TOKENIZE_RETRY_AFTER_S
         tokenizer.count_messages(_LARGE)
-    assert asked[2:] == ["large"]
+        assert asked[2:] == ["large"]
+        replies.clear()
+        clock.now += TOKENIZE_RETRY_AFTER_S
+        for _ in range(2):  # the probe that succeeds reopens counting for the next one
+            tokenizer.count_messages(_LARGE)
+            assert tokenizer.remote_confirmed
+    assert asked[3:] == ["large", "large"]
 
 
 @pytest.mark.parametrize(("failure", "per_window"), [

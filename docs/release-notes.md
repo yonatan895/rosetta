@@ -2383,14 +2383,16 @@ requests for smaller prompts that it did not get before, and such a prompt can n
 its `budget_verified` can be `true`, excerpts or older turns can be trimmed because the measured
 count is higher than the estimate (or the prompt refused with `422` when nothing can be trimmed), and
 its output cap follows the measured count. The agent's
-warning for such a timeout ends with `(large prompts only)`. A timeout on a smaller prompt, and any
+warning for such a timeout keeps its text, so it does not say that only large prompts are estimated
+in that minute. A timeout on a smaller prompt, and any
 other failure, still stops counting for all, so an endpoint that hangs is asked at most twice in a
 window instead of once. No timeout, window length, default or prompt wording changes, and until a
 large prompt's count has timed out every request is as before.
 
 Two changes need `LLM_LARGE_PROMPT_BUDGET_ENABLED` (new, measured, default false):
-- On an endpoint without `/tokenize`, a large prompt is not counted by a completion when its size
-  in bytes proves that it fits with its output cap. The answer request is the one a count would
+- Where a completion counts prompts (an endpoint without `/tokenize`, or
+  `LLM_TOKEN_COUNT_SOURCE=completion_usage`), a large prompt is not counted when its size in bytes
+  proves that it fits with its output cap. The answer request is the one a count would
   have led to; its `budget_verified` is `false`, because no server measured it.
 - An answer prompt of any size that was not counted, and whose size in bytes leaves less room than
   the full output cap but at least half of it, is sent with that room as `max_tokens`; without the

@@ -3169,8 +3169,8 @@ smaller ones are still counted. The same failure on a smaller prompt, and any
 other failure on either (no connection, 429, another 5xx, a refusal), closes
 counting for both. So an endpoint that hangs is probed at most twice per window,
 once by each size, and one that cannot be reached once. Counts already in flight
-when a window opens are not stopped. The warning is the ordinary one with
-`(large prompts only)` at its end.
+when a window opens are not stopped. The warning has the same text for both
+sizes, so it does not say which one it was.
 
 *With `LLM_LARGE_PROMPT_BUDGET_ENABLED`* (a measured
 [site tunable](deploy.md#site-tunables) of the agent, off by default) two more

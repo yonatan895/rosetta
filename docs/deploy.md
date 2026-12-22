@@ -347,8 +347,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   A site whose large prompts are slow to count (the agent's warnings
   `completion usage count failed` or `vLLM /tokenize failed` with `ReadTimeout`,
   `budget_verified: false`) can set the measured tunable
-  `LLM_LARGE_PROMPT_BUDGET_ENABLED=true`: an endpoint without `/tokenize` is then not asked to
-  count a large prompt that provably fits, and an uncounted answer prompt gets an output cap in
+  `LLM_LARGE_PROMPT_BUDGET_ENABLED=true`: where a completion counts prompts, a large
+  prompt that provably fits is then not counted, and an uncounted answer prompt gets an output cap in
   more cases ([large prompts](agent.md#large-prompt-budget)).
   The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
   the Settings 0 = unbounded) takes the same path through `model_config.embedding_overrides` into

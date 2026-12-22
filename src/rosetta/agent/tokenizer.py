@@ -366,8 +366,12 @@ class _RemoteCount:
             if ask.probing:
                 # It says nothing about ordinary prompts: the next of them is their probe.
                 self._retry_at = now
+        self._warn_failed(url, reason)
+
+    def _warn_failed(self, url: str, reason: str) -> None:
+        """One text for both sizes: saved log searches match it whole."""
         log.warning(
-            "%s failed at %s (%s); in-process token estimation for %.0f s (large prompts only)",
+            "%s failed at %s (%s); in-process token estimation for %.0f s",
             self._label,
             url,
             reason,
@@ -406,13 +410,7 @@ class _RemoteCount:
             return
         with self._lock:
             self._retry_at = self._clock() + self._retry_after_s
-        log.warning(
-            "%s failed at %s (%s); in-process token estimation for %.0f s",
-            self._label,
-            url,
-            reason,
-            self._retry_after_s,
-        )
+        self._warn_failed(url, reason)
 
 
 def _tokenize_count(data: Any) -> int | None:
