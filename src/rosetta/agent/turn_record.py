@@ -407,7 +407,7 @@ class ToolCall:
 
     def set(self, *, outcome: str | None = None, items: object = None, chars: object = None,
             byte_count: object = None, new_items: object = None,
-            legs: Mapping[str, object] | None = None) -> None:
+            legs: Mapping[str, object] | None = None, would_skip: bool = False) -> None:
         try:
             if outcome is not None:
                 self.fields["outcome"] = _word(outcome, OUTCOMES, "error")
@@ -415,6 +415,8 @@ class ToolCall:
                                ("new_items", new_items)):
                 if _count(value) is not None:
                     self.fields[key] = value
+            if would_skip:
+                self.fields["would_skip"] = True
             if legs:
                 self.fields["legs"] = {
                     key: value for key, value in legs.items()

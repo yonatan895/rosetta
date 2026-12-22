@@ -112,6 +112,9 @@ class HttpZoweMCP:
             data = resp.json()
         except ZoweMCPError:
             raise
+        except httpx2.ReadTimeout as exc:
+            # The request was sent and no answer came in time: the bridge's own word for it.
+            raise ZoweMCPError(*_BRIDGE_ERROR_MAP["timeout"]) from exc
         except (httpx2.HTTPStatusError, httpx2.RequestError, ValueError) as exc:
             raise ZoweMCPError("upstream_error", "live state request failed") from exc
         if not isinstance(data, dict) or "result" not in data:

@@ -2000,13 +2000,15 @@ def build_gateway(
         secret = env.get(BEARER_SECRET_ENV, "")
         if not secret:
             raise GatewayConfigError(f"{BEARER_SECRET_ENV} is required in bearer mode")
-        app = create_gateway_app(config, tools, bearer_secret=secret, **agent)
+        app = create_gateway_app(config, tools, bearer_secret=secret, finish_abandoned=True, **agent)
     else:
         if config.auth is None:  # load_config requires it in this mode
             raise GatewayConfigError("auth is required in oidc mode")
         # ADR-0010 TD6: exactly this gateway's audience, fixed here.
         fixed = dataclasses.replace(config.auth, require_single_audience=True)
-        app = create_gateway_app(dataclasses.replace(config, auth=fixed), tools, jwks=jwks, **agent)
+        app = create_gateway_app(
+            dataclasses.replace(config, auth=fixed), tools, jwks=jwks, finish_abandoned=True, **agent
+        )
     return Gateway(
         app=app, client=client, mode=mode, limits=config.limits, backend=backend,
         agent_tools=len(agent.get("agent_tools", ())) if agent else None,

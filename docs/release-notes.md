@@ -2919,3 +2919,34 @@ Nothing is removed from the extension surface.
 There is no key for the sentence: to go back, deploy the release before this one.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Tool research keeps its answer when a search fails, and waits its turn at a full source
+
+- **A follow-up search of the manuals that fails no longer ends the answer.** The reads beside it are kept,
+  the ledger says "the search failed", and the answer is written from what was found. It is not tried again
+  in that answer; when nothing else is left to do, the last line says "a follow-up search of the manuals failed". When the first search of a question fails, the question still fails as before.
+- **A Splunk or GitLab call over the gateway's limit of calls at once waits for a free slot** instead of
+  being refused at once, for at most half of its own time. Users of Open WebUI and the agent take turns, and a
+  user whose many reads fill the queue gives up the newest of them to a user who has none. The
+  limits themselves and the calls per minute are unchanged. An answer can take longer where a read was
+  refused before ([limits](team-tools.md)).
+- A call whose user has left no longer holds its place in the GitLab gateway. A Splunk search that is
+  already running holds it until it has ended.
+- **A Splunk, GitLab or gateway address that does not answer fails in about five seconds** (ten when it accepts the
+  connection and stalls later), not after the whole time of the call. It now reads "Splunk is unavailable", "GitLab is
+  unavailable" or "the Splunk gateway call failed" ("the GitLab gateway call failed") where it read "timed out"; in
+  Open WebUI's own tools "the backend is unavailable" where it read "the backend did not answer in time". The turn's log line marks reads made while
+  a source looked dead (`would_skip`, [turn record](agent.md#turn-record)); no read is skipped.
+- **A z/OS host that does not answer is reported as "the z/OS bridge timed out"**, in ordinary answers too. At the
+  shipped limits it mostly read "the z/OS bridge call failed", which now means that the bridge itself could
+  not be reached or answered with an error. Nothing is asked of z/OS that was not asked before.
+- `TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (before: 1 to 2; default 2). To use 3 or 4, look at the
+  search quota of the shared Splunk user first ([deploy](deploy.md#splunk-searches-per-turn)), set the key and run
+  `airgap:deploy`. To have the searches of one step run together, set `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` too.
+- `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` and `TOOL_RESEARCH_GITLAB_IN_FLIGHT` work as before. They no longer have to
+  keep the pods together under the gateway's limit, because the gateway lets a call wait.
+- The agent and the two gateways come from one image and are deployed together. With an older one beside a newer
+  one, calls work as before without the stated time, but a short call that waits ends as timed out, not as busy.
+- To go back, deploy the release before; set the key to 1 or 2 first, because it refuses 3 and 4.
+
+Nothing is removed from the extension surface.
