@@ -3310,6 +3310,59 @@ Assumptions still to prove on the pinned image: `httpx` ships in it,
 and v0.13.4 passes `__task__`/`__metadata__` and renders `source` and `status`
 events as documented.
 
+<a id="user-groups"></a>
+## User groups
+
+**Status:** built, off by default, proposed ([ADR-0017](adr/0017-tool-directed-research.md),
+"the docs Pipe states the user's groups"). **Decision owner:** `src/rosetta/agent/user_groups.py`;
+the Pipe's side is `_group_headers` in `docs_pipe.py`. **Evidence:** the group tests in
+[the cross-process contracts](../tests/test_cross_process_contracts.py).
+
+Which Open WebUI groups is the user behind this request in? A consumer reads
+`request.state.user_groups` of a `/v1/chat*` request: `names`, empty unless proven, and `cause`.
+The statement permits nothing by itself, and every other route and client has no groups.
+
+- **On** when the chart value `groupStatement.secretName` names a Secret with the data key
+  `statement-key` (at least 32 characters of `A-Za-z0-9_-`, the value of no other Secret). Both
+  pods reference it (`GROUP_STATEMENT_KEY`, `RAG_GROUP_STATEMENT_KEY`). Unset, neither pod nor
+  any request changes. The agent refuses to start when the value equals one of the Pipe's two entry
+  secrets it holds.
+- **Read.** For every call the Pipe reads the direct members' table of Open WebUI for the user
+  the server signed in: never the request body, a valve or a user setting. A parent group is not
+  stated for a member of its child.
+- **Sent** as `X-Rosetta-Groups: v1.<unix seconds>.<nonce>.<statement>.<HMAC-SHA256>`. The statement is
+  base64url JSON: `{"groups": [...]}` or `{"cause": "..."}`. The signature covers the version, time,
+  nonce, route, SHA-256 of the exact body and the statement. The Pipe signs each call anew. No user id is
+  sent.
+- **Names** are compared exactly, in any script, with commas and blanks. Open WebUI itself trims
+  the ends of a name when a group is created.
+- **Fails closed.** Every cause below gives no groups and no error; the turn goes on without them.
+  The agent logs `"action":"user_groups","outcome":"refused"` with the cause as `reason`, except for
+  the first two, and never a name.
+
+| Cause | Meaning |
+|---|---|
+| `not_configured`, `absent` | no key on the agent; no header (any client but the Pipe) |
+| `malformed`, `signature` | not one well-formed header; not signed for this route and body with a key held here |
+| `clock` | stated more than 60 s before or after the request arrived, on this pod's clock: check the nodes' time |
+| `late` | the request waited more than 600 s before the check |
+| `used` | this process already took it |
+| `store_full` | 20,000 used statements are remembered; new ones are refused until the oldest expire (11 minutes at most) and none is forgotten early |
+| `lookup_failed` | the Pipe could not read the group table |
+| `ambiguous_name` | another group in Open WebUI has the name of one of the user's groups |
+| `too_long` | the header would pass 8,192 characters; the list is never cut |
+
+**Rotation without an outage:** copy the current value to the data key `statement-key-previous` and put
+a new one in `statement-key`; restart `rag-agent`, then Open WebUI; remove
+`statement-key-previous` and restart `rag-agent`.
+
+**How long a removed person keeps a group.** Open WebUI copies the group claim at sign-in only, so
+a change at the identity provider applies at the next sign-in, at most 8 hours later for an open
+session (`JWT_EXPIRES_IN`). A sign-in whose claim is missing or empty keeps the stored groups: the
+identity provider must always send at least one value. To cut access at once, an admin removes the person
+from the group in Open WebUI, which applies to their next question, and the identity provider
+removes them too, or the next sign-in adds them back.
+
 <a id="openwebui-ratings"></a>
 ## Open WebUI ratings
 

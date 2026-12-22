@@ -6,9 +6,11 @@ every telemetry surface while safe context remains, asserted through the real SD
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import re
+import time
 
 import pytest
 from opentelemetry import trace
@@ -1051,3 +1053,23 @@ def test_the_agent_logs_its_changed_settings_once_at_start_and_none_of_their_tex
     assert "QDRANT_API_KEY" not in counted
     blob = "\n".join(lines)
     assert lines and not any(canary in blob for canary in CANARIES)
+
+
+def test_an_unproven_group_statement_leaves_the_turn_as_it_was_and_logs_only_its_cause(
+    monkeypatch, servable_representation_gate, capsys
+):
+    """docs/agent.md#user-groups: nothing is permitted by it, nothing else depends on it, and the
+    names a client claimed are not logged."""
+    stated = base64.urlsafe_b64encode(json.dumps({"groups": [CANARY_HEADER]}).encode()).decode()
+    asked = {"messages": [{"role": "user", "content": "What is IEA500I?"}]}
+    with agent_client(monkeypatch, llm=FakeLLM(), search=MagicSearch(), env={
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "", "GROUP_STATEMENT_KEY": "k" * 40,
+    }) as c:
+        claimed = c.post("/v1/chat", json=asked, headers={
+            "X-Rosetta-Groups": f"v1.{int(time.time())}.n.{stated}.{'0' * 64}"})
+        plain = c.post("/v1/chat", json=asked)
+    logs = capsys.readouterr().err
+    assert claimed.status_code == plain.status_code == 200
+    assert claimed.json()["choices"] == plain.json()["choices"]
+    assert logs.count('"action":"user_groups","outcome":"refused","reason":"signature"') == 1
+    assert stated not in logs and CANARY_HEADER not in logs

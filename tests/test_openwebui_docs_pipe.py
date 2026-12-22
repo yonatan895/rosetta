@@ -1280,14 +1280,15 @@ def test_open_webui_pin_and_install_header():
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
     # `os` reads only the chart's switches (research mode, tool research and state of play), the
-    # audit keys, the read secret and the tool-research entry's secret; `hashlib` and `hmac`
-    # compute the audit tag.
-    assert imports <= {"__future__", "collections", "hashlib", "hmac", "json", "os", "re",
-                       "typing", "httpx", "pydantic"}
+    # audit keys, the read secret, the tool-research entry's secret and the group statement's key;
+    # `hashlib` and `hmac` compute the audit tag, and with the others of the standard library
+    # the group statement.
+    assert imports <= {"__future__", "base64", "collections", "contextlib", "hashlib", "hmac", "json", "os", "re",
+                       "secrets", "time", "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
-        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV"}
+        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "GROUP_KEY_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 
 

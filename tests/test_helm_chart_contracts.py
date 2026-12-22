@@ -2273,6 +2273,20 @@ def test_openwebui_state_of_play_entry_follows_the_agents_tunable(owui_chart):
     assert env_map(on["Deployment", "rag-agent"])["STATE_OF_PLAY_ENABLED"]["value"] == "true"
 
 
+def test_both_pods_reference_one_group_statement_key_only_when_it_is_named(owui_chart):
+    """docs/agent.md#user-groups. Unset renders every object as before; the old key of a rotation
+    may be missing, so its reference is optional and the agent's alone."""
+    default = _owui(owui_chart)
+    assert _owui(owui_chart, {"groupStatement": {"secretName": ""}}) == default
+    on = _owui(owui_chart, {"groupStatement": {"secretName": "rag-group-statement"}})
+    agent = env_map(on["Deployment", "rag-agent"])
+    pipe = env_map(on["Deployment", "rag-openwebui"], "openwebui")
+    reference = {"secretKeyRef": {"name": "rag-group-statement", "key": "statement-key"}}
+    assert agent["GROUP_STATEMENT_KEY"]["valueFrom"] == pipe["RAG_GROUP_STATEMENT_KEY"]["valueFrom"] == reference
+    assert agent["PREVIOUS_GROUP_STATEMENT_KEY"]["valueFrom"]["secretKeyRef"]["optional"] is True
+    assert set(pipe) - set(env_map(default["Deployment", "rag-openwebui"], "openwebui")) == {"RAG_GROUP_STATEMENT_KEY"}
+
+
 def test_openwebui_retention_defaults_to_30_days_and_cannot_be_unset(owui_chart):
     """A 30-day window, enforced by the purge
     sidecar. Omitting it keeps 30; an explicit null fails the render."""
