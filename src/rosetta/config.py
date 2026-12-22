@@ -459,6 +459,10 @@ class Settings(BaseSettings):
     zos_tool_groups: str = ""
     splunk_tool_groups: str = ""
     gitlab_tool_groups: str = ""
+    # The key the docs Pipe signs a user's Open WebUI groups with (agent/user_groups.py), and the one
+    # it replaces during a rotation. Unset: no request has groups. Never logged.
+    group_statement_key: str | None = None
+    previous_group_statement_key: str | None = None
     tool_research_max_steps: int = Field(default=6, ge=1, le=12)
     tool_research_max_zos_calls: int = Field(default=2, ge=1, le=6)
     # Member rows one member_list observation keeps, newest first; the planning prompt's head of
@@ -750,6 +754,15 @@ class Settings(BaseSettings):
     def _body_budget_holds_one_body(self) -> Settings:
         if self.request_body_budget_bytes < self.request_max_body_bytes:
             raise ValueError("REQUEST_BODY_BUDGET_BYTES must be at least REQUEST_MAX_BODY_BYTES")
+        return self
+
+    @model_validator(mode="after")
+    def _group_statement_key_is_its_own(self) -> Settings:
+        """A secret with two uses would let one request pass as the other."""
+        others = {(secret or "").strip() for secret in (self.zowe_mcp_pipe_secret, self.tool_research_entry_secret)}
+        for key in (self.group_statement_key, self.previous_group_statement_key):
+            if key and key.strip() in others - {""}:
+                raise ValueError("GROUP_STATEMENT_KEY must not hold the value of another secret of the docs Pipe")
         return self
 
     @model_validator(mode="after")

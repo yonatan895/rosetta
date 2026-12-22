@@ -23,14 +23,16 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 from scripts.airgap import config_tool, model_config, tunables
 
 from rosetta.agent import app as agent_app
-from rosetta.agent import evidence, gitlab_tool, live_state, splunk_tool, zowe_mcp
+from rosetta.agent import evidence, gitlab_tool, live_state, splunk_tool, user_groups, zowe_mcp
 from rosetta.config import Settings
 from rosetta.gateways import common as gw_common
 from rosetta.gateways import gitlab as gw_gitlab
@@ -49,6 +51,7 @@ from tests.helpers_helm import (
     run_new_template,
 )
 from tests.helpers_openwebui import docs_pipe
+from tests.test_openwebui_docs_pipe import FakeAgent, run_pipe
 
 VALUES_YAML = CHART / "values.yaml"
 MAP_VALUES = REPO / "scripts" / "airgap" / "map_values.py"
@@ -693,6 +696,117 @@ def test_rendered_openwebui_and_agent_wiring_agree_on_url_images_and_secrets() -
         owui_env["RAG_TOOL_RESEARCH_ENTRY_SECRET"]["valueFrom"]
         == agent_env["TOOL_RESEARCH_ENTRY_SECRET"]["valueFrom"]
     )
+
+
+# --- A user's groups, from Open WebUI's table to the agent (docs/agent.md#user-groups) ---
+
+STATEMENT_KEY = "statement_key_0123456789abcdef0123456789"
+NOW = 1_800_000_000.0
+
+
+class _GroupTable:
+    """Open WebUI v0.13.4's `models.groups.Groups` as the Pipe reads it: who is in what."""
+
+    def __init__(self, members: dict[str, list[str]], *, other: tuple[str, ...] = (),
+                 fails: Exception | None = None) -> None:
+        self.members, self.other, self.fails = members, other, fails
+
+    async def get_groups_by_member_id(self, user_id: str) -> list[Any]:
+        if self.fails is not None:
+            raise self.fails
+        return [SimpleNamespace(name=name) for name in self.members.get(user_id, [])]
+
+    async def get_all_groups(self) -> list[Any]:
+        names = [name for groups in self.members.values() for name in groups]
+        return [SimpleNamespace(name=name) for name in (*dict.fromkeys(names), *self.other)]
+
+
+def _stated(monkeypatch: pytest.MonkeyPatch, table: _GroupTable, *, at: float = NOW,
+            key: str = STATEMENT_KEY, user: object = None) -> httpx.Request:
+    """The request the docs Pipe sends for the signed-in user u1, made at `at` on its own clock."""
+    module = ModuleType("open_webui.models.groups")
+    module.Groups = table  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "open_webui", ModuleType("open_webui"))
+    monkeypatch.setitem(sys.modules, "open_webui.models", ModuleType("open_webui.models"))
+    monkeypatch.setitem(sys.modules, "open_webui.models.groups", module)
+    monkeypatch.setenv(docs_pipe.GROUP_KEY_ENV, key)
+    monkeypatch.setattr(docs_pipe.time, "time", lambda: at)
+    fake = FakeAgent()
+    run_pipe(fake, user=user or {"id": "u1", "groups": ["claimed"]},
+             metadata={"groups": ["claimed"]}, body_extra={"groups": ["claimed"]})
+    return fake.requests[0]
+
+
+def _checked(statements: user_groups.GroupStatements, request: httpx.Request, *,
+             path: str | None = None, body: bytes | None = None, waited_s: float = 0.0,
+             copies: int = 1) -> user_groups.UserGroups:
+    return statements.of(request.headers.raw * copies, path or request.url.path,
+                         request.content if body is None else body, waited_s=waited_s)
+
+
+def _statements(at: float = NOW, **keys: str) -> user_groups.GroupStatements:
+    return user_groups.GroupStatements(**{"key": STATEMENT_KEY, **keys}, clock=lambda: at)
+
+
+def test_the_signed_in_users_groups_reach_the_agent_exactly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Names keep their script, commas and blanks; the same question asked twice is stated twice.
+    What the user can write (body, metadata) states nothing."""
+    names = ["צוות אחסון", "Storage, East = 2", " two  blanks ", "Équipe Réseau"]
+    table = _GroupTable({"u1": names, "u2": ["Someone else's"]})
+    statements = _statements()
+    for _ in range(2):
+        request = _stated(monkeypatch, table)
+        assert _checked(statements, request) == user_groups.UserGroups(frozenset(names))
+    assert "u1" not in str(request.headers)
+
+
+@pytest.mark.parametrize("table,cause", [
+    (_GroupTable({}, fails=RuntimeError("database is locked")), "lookup_failed"),
+    (_GroupTable({"u1": ["Storage"]}, other=("Storage",)), "ambiguous_name"),
+    (_GroupTable({"u1": [f"צוות {n:04}" for n in range(500)]}), "too_long"),
+], ids=["database-error", "two-groups-of-one-name", "list-over-the-header"])
+def test_groups_the_pipe_cannot_state_whole_are_none_with_a_cause(
+    monkeypatch: pytest.MonkeyPatch, table: _GroupTable, cause: str
+) -> None:
+    assert _checked(_statements(), _stated(monkeypatch, table)) == user_groups.UserGroups(cause=cause)
+
+
+@pytest.mark.parametrize("agent,seen,cause", [
+    ({}, {"path": "/v1/chat/completions"}, "signature"),
+    ({}, {"body": b"{}"}, "signature"),
+    ({"key": STATEMENT_KEY[::-1]}, {}, "signature"),
+    ({}, {"copies": 2}, "malformed"),
+    # The Pipe's clock behind and ahead of the agent's: 60 s either way.
+    ({"at": NOW + 61}, {}, "clock"),
+    ({"at": NOW - 61}, {}, "clock"),
+    ({"at": NOW - 60}, {}, None),
+    # Waiting for a slot does not age a statement; an endless wait does.
+    ({"at": NOW + 130}, {"waited_s": 100.0}, None),
+    ({"at": NOW + 700}, {"waited_s": 700.0}, "late"),
+    # A rotation: the agent already holds the new key and still takes the old.
+    ({"key": STATEMENT_KEY[::-1], "previous": STATEMENT_KEY}, {}, None),
+], ids=["other-route", "other-body", "other-key", "two-headers", "pipe-behind", "pipe-ahead", "pipe-ahead-within",
+        "queued", "queued-too-long", "previous-key"])
+def test_a_group_statement_serves_its_own_request_only(
+    monkeypatch: pytest.MonkeyPatch, agent: dict[str, Any], seen: dict[str, Any], cause: str | None
+) -> None:
+    found = _checked(_statements(**agent), _stated(monkeypatch, _GroupTable({"u1": ["Storage"]})), **seen)
+    assert found == user_groups.UserGroups(frozenset() if cause else frozenset({"Storage"}), cause)
+
+
+def test_a_used_group_statement_is_refused_until_it_has_expired(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also when the store is full: a new statement is then refused, and no used one is forgotten."""
+    monkeypatch.setattr(user_groups, "USED_MAX", 1)
+    clock = [NOW]
+    statements = user_groups.GroupStatements(STATEMENT_KEY, clock=lambda: clock[0])
+    table = _GroupTable({"u1": ["Storage"]})
+    first, second = _stated(monkeypatch, table), _stated(monkeypatch, table)
+    assert _checked(statements, first).names
+    assert _checked(statements, second).cause == "store_full"
+    clock[0] = NOW + 600  # a copy that arrived in time and waited for a slot
+    assert _checked(statements, first, waited_s=590.0).cause == "used"
+    clock[0] = NOW + 661
+    assert _checked(statements, _stated(monkeypatch, table, at=clock[0])).names
 
 
 # ---------------------------------------------------------------------------

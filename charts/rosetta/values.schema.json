@@ -753,6 +753,14 @@
         }
       }
     },
+    "groupStatement": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Which Open WebUI groups a user is in, stated by the docs Pipe to the agent under a signature (docs/agent.md#user-groups); permits nothing by itself.",
+      "properties": {
+        "secretName": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }
+      }
+    },
     "toolResearch": {
       "type": "object",
       "additionalProperties": false,

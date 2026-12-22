@@ -12,16 +12,21 @@ description: The documentation corpus through the agent's /v1/chat, with its val
 # only a keyed hash of the user id does (ZOS_AUDIT_ENV), plus the read secret. The frontmatter has no `requirements:` line:
 # Open WebUI would pip-install at load time. Contract: docs/agent.md#openwebui-docs-pipe.
 # The tool-research entry sends the same keyed hash, with z/OS reads on or off, plus the
-# mode's secret in the read secret's place.
+# mode's secret in the read secret's place. With the group statement key set, each call also
+# carries the names of the user's Open WebUI groups, signed, and no user.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 import os
 import re
+import secrets
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any, NamedTuple
 
 import httpx
@@ -304,6 +309,61 @@ def _tool_research_headers(user: object, audit: dict[str, str]) -> dict[str, str
         return None
     headers[ZOS_PIPE_SECRET_HEADER] = secret
     return headers
+
+
+# A user's groups (docs/agent.md#user-groups): stated to the agent in one signed header while the
+# Open WebUI pod holds the statement key, for whatever the agent permits per group. Read from Open
+# WebUI's group table for the signed-in user, never from the body, a valve or a setting. All of
+# them are stated and none is judged here; a list that cannot be stated whole is a stated cause.
+GROUP_KEY_ENV = "RAG_GROUP_STATEMENT_KEY"
+GROUPS_HEADER = "X-Rosetta-Groups"
+GROUPS_HEADER_MAX = 8192  # the agent's own bound (HEADER_MAX)
+_GROUPS_VERSION = "v1"
+
+
+async def _stated_groups(user: object) -> dict[str, Any]:
+    """The user's direct groups by name. Open WebUI allows two groups of one name: a user in
+    either would pass for a member of both, so the statement is then a cause. So is any failure
+    to read the table."""
+    try:
+        from open_webui.models.groups import Groups  # type: ignore[import-not-found]
+
+        mine = [group.name for group in await Groups.get_groups_by_member_id(user["id"])]  # type: ignore[index]
+        every = [group.name for group in await Groups.get_all_groups()]
+    except Exception:  # noqa: BLE001 - Open WebUI's database or a changed interface: no groups
+        return {"cause": "lookup_failed"}
+    if any(every.count(name) != 1 for name in mine):
+        return {"cause": "ambiguous_name"}
+    return {"groups": sorted(mine)}
+
+
+def group_statement(key: bytes, stated: dict[str, Any], path: str, body: bytes, *, now: float,
+                    nonce: str) -> str:
+    """The signed header value for one request: version, time, nonce, statement, HMAC-SHA256 over
+    these with the route and the body's SHA-256 (the agent's `user_groups.signature`)."""
+    text = base64.urlsafe_b64encode(json.dumps(stated, ensure_ascii=False).encode("utf-8")).decode("ascii")
+    stamp = str(int(now))
+    signed = "\n".join((_GROUPS_VERSION, stamp, nonce, path, hashlib.sha256(body).hexdigest(), text))
+    mac = hmac.new(key, signed.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{_GROUPS_VERSION}.{stamp}.{nonce}.{text}.{mac}"
+
+
+async def _group_headers(user: object, path: str, body: bytes) -> dict[str, str]:
+    """The groups header of one call; {} while the pod holds no usable key."""
+    key = os.environ.get(GROUP_KEY_ENV, "").strip()
+    if not _PIPE_SECRET.fullmatch(key):
+        return {}
+
+    def signed(stated: dict[str, Any]) -> str:
+        return group_statement(key.encode("ascii"), stated, path, body, now=time.time(),
+                               nonce=secrets.token_hex(16))
+
+    stated = await _stated_groups(user)
+    try:
+        value = signed(stated)
+    except ValueError:  # a name that is no encodable text
+        value = signed({"cause": "lookup_failed"})
+    return {GROUPS_HEADER: value if len(value) <= GROUPS_HEADER_MAX else signed({"cause": "too_long"})}
 
 
 class _Failure(Exception):
@@ -864,6 +924,17 @@ class _CitationsFilter:
             self._newlines += 1
 
 
+@asynccontextmanager
+async def _sent(client: httpx.AsyncClient, call: httpx.Request, user: object) -> AsyncIterator[httpx.Response]:
+    """`call` as `client.stream` sends it, with the user's groups signed over its exact bytes."""
+    call.headers.update(await _group_headers(user, CHAT_PATH, call.content))
+    response = await client.send(call, stream=True)
+    try:
+        yield response
+    finally:
+        await response.aclose()
+
+
 async def _chunks(texts: AsyncIterator[str]) -> AsyncIterator[dict[str, Any]]:
     """Each text as an OpenAI chunk dict: Open WebUI forwards a yielded `data:` string as a
     raw SSE frame, so a model delta as a string could forge an event."""
@@ -968,7 +1039,7 @@ class Pipe:
                 return ERROR_MESSAGES["tool_research_disabled"]
         answer = self._answer(request, __event_emitter__, trimmed,
                               earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
-                              research=research, tools=tools, draft=draft)
+                              research=research, tools=tools, draft=draft, user=__user__)
         if body.get("stream") is True:
             return _chunks(answer)
         return "".join([text async for text in answer])
@@ -978,7 +1049,7 @@ class Pipe:
                       images_on: bool = False,
                       audit: dict[str, str] | None = None,
                       research: bool = False, tools: bool = False,
-                      draft: bool = False) -> AsyncIterator[str]:
+                      draft: bool = False, user: object = None) -> AsyncIterator[str]:
         async def event(payload: dict[str, Any]) -> None:
             if emit is None:
                 return
@@ -1018,9 +1089,9 @@ class Pipe:
                     base_url=self.valves.AGENT_URL.rstrip("/"), timeout=timeout,
                     transport=self._transport, trust_env=False, follow_redirects=False,
                 ) as client,
-                client.stream("POST", CHAT_PATH, json=request,
-                              headers={"accept": "text/event-stream", **(audit or {})},
-                              ) as response,
+                _sent(client, client.build_request(
+                    "POST", CHAT_PATH, json=request,
+                    headers={"accept": "text/event-stream", **(audit or {})}), user) as response,
             ):
                 if response.status_code != 200:
                     raw = b""

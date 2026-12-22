@@ -106,6 +106,7 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "qdrant_url", "qdrant_api_key", "qdrant_peer_urls", "embed_base_url", "embed_api_key",
     "llm_base_url", "llm_api_key", "rerank_base_url", "rerank_api_key", "zowe_mcp_base_url",
     "zowe_mcp_auth_token", "zowe_mcp_pipe_secret", "tool_research_entry_secret",
+    "group_statement_key", "previous_group_statement_key",
     "tool_research_splunk_url", "tool_research_splunk_secret", "tool_research_gitlab_url",
     "tool_research_gitlab_secret", "feedback_url", "feedback_api_key", "feedback_service_token",
     "feedback_store_path", "context_llm_base_url", "context_llm_api_key", "context_cache_path",

@@ -191,6 +191,7 @@ from rosetta.agent.sse import (
 )
 from rosetta.agent.tokenizer import build_tokenizer
 from rosetta.agent.tool_groups import LIVE_SOURCES, NOT_PERMITTED_NOTICE, refusal
+from rosetta.agent.user_groups import GroupStatements
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.agent.where_used import WhereUsedRequest, WhereUsedResponse
 from rosetta.agent.zowe_mcp import build_zowe_mcp, probe_zowe_mcp
@@ -268,6 +269,9 @@ gitlab_schemas: dict | None = None
 # (ADR-0017, the proposed amendment of 2026-12-17): made in lifespan, used only above one read
 # per step.
 tool_reads_in_flight: InFlight | None = None
+# Checks the docs Pipe's statement of a user's groups (agent/user_groups.py); made in lifespan with
+# its key. Without one no request has groups.
+group_statements: GroupStatements = GroupStatements(None)
 # Digest of the answer-shaping Settings, fixed in lifespan with them (rosetta.answer_settings).
 settings_digest: str | None = None
 # Built in lifespan only when FEEDBACK_ENABLED; None means no record on any path.
@@ -1454,7 +1458,7 @@ async def lifespan(_app: FastAPI):
     global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
     global tool_catalogue, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas
     global tool_reads_in_flight
-    global rerank_health
+    global rerank_health, group_statements
     global serving_gate, admission, body_budget, feedback, settings_digest
     settings = load_settings()
     configure_logging(settings.log_level)
@@ -1541,6 +1545,7 @@ async def lifespan(_app: FastAPI):
             _start_tool_catalogue, zowe_mcp, offers, gitlab_schemas
         )
         tool_reads_in_flight = InFlight(settings) if settings.tool_research_enabled else None
+        group_statements = GroupStatements(settings.group_statement_key, settings.previous_group_statement_key)
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that
         # later replaced a published name.
         llm_client = HttpxLLMClient(settings)
@@ -3254,7 +3259,20 @@ async def _read_chat_request(request: Request, owner: _RequestSpan) -> ChatReque
     except ClientDisconnect:
         owner.abort()
         raise AppError(422, "invalid_request", "request body failed validation") from None
+    _keep_user_groups(request, body)
     return await asyncio.to_thread(_parse_chat_body, body, request.headers.get("content-type"))
+
+
+def _keep_user_groups(request: Request, body: bytearray) -> None:
+    """`request.state.user_groups` of a chat request, for whatever is permitted per group: checked
+    here because the statement covers the exact body bytes, which are dropped after this."""
+    started = getattr(request.state, "started", None)
+    waited_s = time.monotonic() - started if started is not None else 0.0
+    found = group_statements.of(request.headers.raw, request.url.path, body, waited_s=waited_s)
+    request.state.user_groups = found
+    if found.cause not in (None, "not_configured", "absent"):
+        log.warning(json_log(getattr(request.state, "request_id", "unknown"), "user_groups",
+                             outcome="refused", reason=found.cause))
 
 
 def _is_json_content_type(value: str | None) -> bool:

@@ -460,6 +460,14 @@ toolResearch:
     # both pods.
     secretName: ""
 
+# Which Open WebUI groups a user is in (docs/agent.md#user-groups): with a Secret named, the
+# docs Pipe states them to the agent under a signature. It permits nothing by itself.
+groupStatement:
+  # Operator-created Secret, data key statement-key (>= 32 chars of A-Za-z0-9_-), the value of
+  # no other Secret. Rotation without an outage: move the old value to statement-key-previous
+  # and set a new statement-key, restart rag-agent, then Open WebUI, then drop the old one.
+  secretName: ""
+
 # RWO block storage class for OpenObserve, ingest scratch, feedback and the Open
 # WebUI SQLite claim; NFS is refused by preflight and schema.
 storage:
