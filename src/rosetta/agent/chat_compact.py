@@ -517,6 +517,7 @@ def without_credentials(text: str) -> str:
 
 def _line_without_credentials(line: str, *, hanging: bool, block: bool, logon: bool) -> str:
     known = {name.upper(): member for name, member in _line_names(line)}
+    signs_on = hanging or _SIGN_ON.search(line) is not None  # once a line, not once a match
 
     def likely(value: str, *, name: bool = True) -> bool:
         """The look of a password: one word of letters with a digit or a special character, four
@@ -539,7 +540,7 @@ def _line_without_credentials(line: str, *, hanging: bool, block: bool, logon: b
         if word in ("key", "token"):
             return any(_KEY_SHAPE.fullmatch(part) or (word == "token" and _TOKEN_WORD.fullmatch(part))
                        for part in re.split(r"[\s,]+", value))
-        if word == "ps" and not (hanging or _SIGN_ON.search(line)):
+        if word == "ps" and not signs_on:
             return False
         # "The first pass (SORTWK01)", PASS=2.
         if word == "pass" and ((sep == "(" and match["gap"] and match["plain"] != "PASS") or (value.isdigit() and len(value) < 4)):
