@@ -108,22 +108,31 @@ def _key(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+# A title wraps because its first line is full; shorter ones are the cells of a table heading.
+_WRAP_MIN = 20
+
+
 def title_lines(keys: Sequence[str], title: str, start: int = 0) -> tuple[int, int] | None:
     """The first lines at or after `start` that print `title`, as (first, end): one line that is
-    the title or opens with it, or consecutive lines a long title wraps over. Whole words;
-    `keys` are the page's lines, blanks collapsed and case folded."""
+    the title or opens with it, or, on a page with no such line, the one place where consecutive
+    lines are the title and nothing more (a long title wraps; table headings may read alike).
+    Whole words; `keys` are the page's lines, blanks collapsed and case folded."""
     want = _key(title)
     if not want:
         return None
-    for first in range(start, len(keys)):
-        rest, at = want, first
-        while at < len(keys) and (have := keys[at]):
-            if have == rest or have.startswith(rest + " "):
-                return first, at + 1
-            if not rest.startswith(have + " "):
-                break
-            rest, at = rest[len(have) + 1:], at + 1
-    return None
+    printed = [n for n, key in enumerate(keys) if key == want or key.startswith(want + " ")]
+    if printed:
+        return next(((n, n + 1) for n in printed if n >= start), None)
+    wrapped = [span for first in range(len(keys)) if (span := _wrapped(keys, want, first))]
+    return wrapped[0] if len(wrapped) == 1 and wrapped[0][0] >= start else None
+
+
+def _wrapped(keys: Sequence[str], want: str, first: int) -> tuple[int, int] | None:
+    """The lines from `first` on that together are exactly the title `want`, as (first, end)."""
+    rest, at = want, first
+    while at < len(keys) and rest.startswith(keys[at] + " ") and (at > first or len(keys[at]) >= _WRAP_MIN):
+        rest, at = rest[len(keys[at]) + 1:], at + 1
+    return (first, at + 1) if at > first and at < len(keys) and keys[at] == rest else None
 
 
 def _placed_titles(

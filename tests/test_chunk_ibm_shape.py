@@ -1994,6 +1994,27 @@ def test_a_bookmark_title_wrapped_over_lines_still_cuts_its_page():
     assert [s.heading_path for s in bare] == ["WID101E", "WID103E"]
 
 
+@pytest.mark.parametrize(
+    "above, title, cut",
+    [
+        # A table's heading cells read as the title, which stands below on a line of its own.
+        ("Return\ncode\n0\nGood.", "Return code", True),
+        ("The name of a widget\nserver\nis free.", "The name of a widget server", True),
+        # Only such cells, or two places that could be the wrapped title: the page stays whole.
+        ("Return\ncode\n0\nGood.", "", False),
+        ("The name of a widget\nserver\nis free.", "The name of a widget\nserver", False),
+    ],
+    ids=["cells above", "sentence above", "cells only", "two places"],
+)
+def test_lines_that_only_read_like_a_wrapped_title_cut_no_page(above, title, cut):
+    name = " ".join((title or above).split()[:6 if len(above) > 30 else 2])
+    page = f"WID101E\nA.\n{above}\n{title}\nB.\n"
+    sections = outline_sections(_parsed_doc([[1, "WID101E", 1], [1, name, 1]], 1), [page])
+    assert [s.heading_path for s in sections] == (["WID101E", name] if cut else [name])
+    if cut:
+        assert page[sections[1].start_char : sections[1].end_char] == f"{title}\nB.\n"
+
+
 def test_same_page_split_needs_page_text_and_distinct_headings():
     toc = [[1, "WID101E", 1], [1, "WID102E", 1]]
     page = "WID101E\nA.\nWID102E\nB.\n"

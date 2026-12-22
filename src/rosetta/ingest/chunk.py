@@ -467,13 +467,14 @@ def _title_span(text: str, title: str, start: int = 0) -> tuple[int, int] | None
     (entries.title_lines: whitespace-collapsed, case-insensitive, whole words)."""
     lines: list[tuple[int, int]] = []
     keys: list[str] = []
-    offset = 0
+    offset = above = 0
     for line in text.splitlines(keepends=True):
-        if offset >= start and (key := _title_key(line)):
+        if key := _title_key(line):
+            above += offset < start
             lines.append((offset, offset + len(line)))
             keys.append(key)
         offset += len(line)
-    found = title_lines(keys, title)
+    found = title_lines(keys, title, above)
     return (lines[found[0]][0], lines[found[1] - 1][1]) if found else None
 
 

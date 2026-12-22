@@ -2793,7 +2793,8 @@ the corrections; what changes in answers after the rebuild:
 - **Page numbers.** Only the page's own number is removed. The numbers of a table at the foot of a page, such
   as return codes, stay in the text.
 - **Headings.** A topic whose title ends in "index" or "notice", and a topic whose long title wraps on a page
-  shared with others, is stored and cited under its own title, no longer under the one before.
+  shared with others, is stored and cited under its own title, no longer under the one before. When the page
+  does not show clearly where the title stands, the page stays whole, as before.
 - **Page breaks inside a line.** The words on both sides of a form feed no longer run together.
 
 What to do: one rebuild with `INGEST_REINGEST=true`
