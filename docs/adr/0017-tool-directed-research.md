@@ -2026,9 +2026,9 @@ then the keys are site facts with no default, so none graduates to a default val
   every read, with a short wait in place of an immediate refusal (S15); and a
   five-second connection limit in place of a rule that skips a dead source
   (S16: "yes, approve both the connection limit and the time range line").
-  Approved the same day: the two texts of S14 and S15's `QUEUE_WAIT_SHARE` and
-  `QUEUE_PER_SLOT`. The build's own, no ruling: S15's `ANSWER_MARGIN_S` and its
-  rule for a full queue, and the two values of S16's count.
+  Approved the same day: the two texts of S14, S15's `QUEUE_WAIT_SHARE` and
+  `QUEUE_PER_SLOT`, and its rule for a full queue ("Yes, I approve that"). The build's
+  own, no ruling: S15's `ANSWER_MARGIN_S` and the two values of S16's count.
 
 ### Why
 
