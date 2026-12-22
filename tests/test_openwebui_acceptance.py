@@ -2268,13 +2268,12 @@ def _embed_status(url, text):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_slow_model_stand_in_plans_a_marked_turn_briefly_and_writes_the_search_the_lane_fails(stream):
+def test_slow_model_stand_in_plans_a_marked_turn_briefly_and_refuses_the_lanes_failing_question(stream):
     """The agent's own planning prompts for the lane's question. Marked: the stand-in waits its
     planning time, not the answer's, and its reply is one the agent's strict parser accepts:
     a manuals search first (a query the agent's screen lets through and that names no dataset),
-    done once the prompt lists a search; research mode: done. With the second marker in the
-    question the query holds the token the embedder refuses, which the question itself does
-    not. Unmarked, or with no marker set, a planning call gets the ordinary reply."""
+    done once the prompt lists a search; research mode: done. A question with the second
+    marker is refused by the embedder, any case. Unmarked, or with no marker set, a planning call gets the ordinary reply."""
     import urllib.request
 
     from rosetta.agent import answer_research, answer_tools, live_state
@@ -2286,7 +2285,7 @@ def test_slow_model_stand_in_plans_a_marked_turn_briefly_and_writes_the_search_t
                                           "MOCK_PACED_STREAM_MS": "60000", "MOCK_PACED_PLAN_MS": "300",
                                           "MOCK_PACED_FAULT_MARKER": "ZQFAILSEARCH"})
     plain, plain_url = _mock(f"plan-off{stream}", {})
-    token = _mock_names(paced)["EMBED_FAULT_TOKEN"]
+    token = "ZQFAILSEARCH"
     catalogue = checks.TOOL_RESEARCH_TOOLS
 
     def tool_prompt(question, searches=()):
@@ -2309,13 +2308,10 @@ def test_slow_model_stand_in_plans_a_marked_turn_briefly_and_writes_the_search_t
         made = [answer_tools.ManualsSearch(after=1, outcome="complete", hits=3, new_hits=1)]
         assert answer_tools.parse_action(_plan_call(url, tool_prompt(LANE_QUESTION, made), stream)[0]).kind == "done"
 
-        failing = f"{LANE_QUESTION} ZQFAILSEARCH"
+        failing = f"{LANE_QUESTION} {token}"
         for asked in (LANE_QUESTION, failing, "Explain the IEA500I operator message. ZQPACEDSTANDIN"):
             assert answer_research.screen_query(asked) != "trap", "a trap question gets no planning call"
-        action = answer_tools.parse_action(_plan_call(url, tool_prompt(failing), stream)[0])
-        assert action.kind == "tool" and token in action.args["query"]
-        assert answer_research.screen_followup_query(action.args["query"], searched, settings) is None
-        assert embed(action.args["query"]) == 503 and embed(failing) == 200 and token not in failing
+        assert embed(LANE_QUESTION) == 200 and embed(failing) == embed(failing.lower()) == 503
 
         research = answer_research.build_plan_messages(query=LANE_QUESTION, anchor=None, prior_followups=[],
                                                        hits=[], settings=settings)
@@ -2327,7 +2323,6 @@ def test_slow_model_stand_in_plans_a_marked_turn_briefly_and_writes_the_search_t
         assert took < 0.3 and answer_tools.parse_action(ordinary).kind == "malformed"
         for prompt in (unmarked, tool_prompt(LANE_QUESTION), research):
             assert _plan_call(plain_url, prompt, stream)[0] == ordinary  # every other lane: as before
-        assert embed(f"{query} {token}") == 503 and embed(f"{query} {token.lower()}") == 503
         health = json.loads(urllib.request.urlopen(url + "/healthz", timeout=5).read())
         assert (health["paced_plan_ms"], health["paced_fault_marker"]) == (300.0, "ZQFAILSEARCH")
     finally:
@@ -2692,20 +2687,20 @@ def test_open_webui_shows_each_step_of_the_tool_turn_as_it_happens_then_the_whol
         assert not checks.check_owui_steps(_saved(**over), polls, *args).ok, over
 
 
-def test_open_webui_shows_the_fixed_text_and_request_failed_for_the_failed_search():
+def test_open_webui_shows_the_fixed_text_and_request_failed_for_the_failed_retrieval():
     import hashlib
 
     fixed = hashlib.sha256(checks.PIPE_FAILURE_TEXT.encode()).hexdigest()
     shown = [*checks.pipe_step_texts(checks.TOOL_FAILED_STEPS), "Request failed"]
-    assert len(shown) == 8 and shown[-2] == "Step 4: Searching the documentation\N{HORIZONTAL ELLIPSIS}"
+    assert shown[:-1] == ["Step 1: Searching the documentation\N{HORIZONTAL ELLIPSIS}"]
     saved = _saved(source_chips=0, source_documents=0, done_s=6.0)
-    good = checks.check_owui_failed(saved, [(3.0, shown[:5]), (6.0, shown)], fixed)
+    good = checks.check_owui_failed(saved, [(3.0, shown[:1]), (6.0, shown)], fixed)
     assert good.ok and good.detail["fixed_text"] is True and "Step" not in json.dumps(good.detail)
     other = hashlib.sha256(b"qdrant said no").hexdigest()
     for polls, digest, result in (
             ([(6.0, shown)], other, saved), ([(6.0, shown)], None, saved), ([(6.0, shown[:-1])], fixed, saved),
             ([(6.0, [*shown[:-1], "Sources: 1"])], fixed, saved), ([(6.0, [*shown, "Request failed"])], fixed, saved),
-            ([(6.0, [*shown[:-1], "Step 4: Searched the documentation", "Request failed"])], fixed, saved),
+            ([(6.0, [*shown[:-1], "Step 1: Searched the documentation", "Request failed"])], fixed, saved),
             ([(6.0, _statuses())], fixed, saved), ([(6.0, shown)], fixed, {**saved, "done": False}),
             ([(6.0, shown)], fixed, {**saved, "source_chips": 1})):
         assert not checks.check_owui_failed(result, polls, digest).ok
@@ -2756,18 +2751,17 @@ def _search_audit(tag, degraded=None, **over):
 
 
 def test_each_tool_turn_made_its_model_written_search_once_and_nothing_was_sent_twice():
-    """One complete search under the direct probe's tag, one failed under the failed probe's,
-    and one of each under the one other tag (the Open WebUI user's). A read's audit line is
-    not a search. Not passed: a search repeated after its failure, a turn that made none, a
-    third tag, or the Open WebUI turns missing."""
+    """One complete search under the direct probe's tag, none under the failed probe's, and one
+    under the one other tag (the Open WebUI user's). A read's audit line is not a search. Not
+    passed: a repeated search, one under the failed probe's tag, a turn that made none, a
+    third tag, or the Open WebUI turn missing."""
     good, failed, user = TAGS
     read = _search_audit(user, tools=["dataset_read"], targets=["LANEZOS.NOTES(OPSNOTE)"], bytes=140, source="zos")
-    lines = [_search_audit(good), _search_audit(failed, "upstream_error"), read, "not json",
-             _search_audit(user, "upstream_error"), _search_audit(user)]
+    lines = [_search_audit(good), read, "not json", _search_audit(user)]
     verdict = checks.check_search_audit("\n".join(lines), good, failed)
-    assert verdict.ok and verdict.detail["tags"] == 3 and user not in json.dumps(verdict.detail)
-    for bad in ([*lines, _search_audit(user, "upstream_error")], [*lines, _search_audit(failed, "upstream_error")],
-                [*lines, _search_audit(good)], lines[1:], [lines[0], *lines[2:]], lines[:4], lines[:5],
+    assert verdict.ok and verdict.detail["tags"] == 2 and user not in json.dumps(verdict.detail)
+    for bad in ([*lines, _search_audit(user)], [*lines, _search_audit(failed, "upstream_error")],
+                [*lines, _search_audit(good)], lines[1:], lines[:3],
                 [*lines, _search_audit("4d" * 32)], [_search_audit(good, "timeout"), *lines[1:]]):
         assert not checks.check_search_audit("\n".join(bad), good, failed).ok, bad
 

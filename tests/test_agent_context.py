@@ -284,6 +284,23 @@ class VendoredSkillsTests(TestCase):
         self.assertTrue(any("allowlisted skill qdrant-sizing missing" in e for e in errors))
         self.assertTrue(any("broken local reference" in e for e in errors))
 
+    def test_a_skill_written_here_is_listed_in_the_index_and_needs_no_pin(self):
+        own = self.root/".agents/skills/tutor/SKILL.md"
+        own.parent.mkdir()
+        own.write_text("---\nname: tutor\ndescription: Teach it.\n---\n")
+        self.register("tutor", "Teach it.")
+        self.assertTrue(any("tutor: skill not in provider allowlists" in e for e in check(self.root)[0]))
+        index = self.root/".agents/skills/index.md"
+        listed = "<!-- skills-allowlist:start -->\n- {}\n<!-- skills-allowlist:end -->\n[s](qdrant-sizing/SKILL.md)\n"
+        index.write_text(listed.format("tutor"))
+        self.assertEqual(check(self.root)[0], [])
+        own.write_text("---\nname: tutor\ndescription: Teach it.\n---\n[gone](missing.md)\n")
+        self.assertTrue(any("broken local reference" in e for e in check(self.root)[0]))
+        index.write_text(listed.format("tutor\n- qdrant-sizing"))
+        self.assertTrue(any("claimed by multiple" in e for e in check(self.root)[0]))
+        index.write_text(listed.format("tutor\n- absent"))
+        self.assertTrue(any("allowlisted skill absent missing" in e for e in check(self.root)[0]))
+
     def test_pin_notice_and_license_must_agree(self):
         (self.root/"NOTICE.qdrant-skills").write_text("commit "+"b"*40+"\n")
         self.assertTrue(any("same pinned SHA" in e for e in check(self.root)[0]))

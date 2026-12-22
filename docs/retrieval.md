@@ -122,7 +122,9 @@ so lexical and semantic candidates are scoped identically before any fusion.
   `members`, `system_codes`). Empty input yields no filter rather than a
   match-nothing. Ingest reads `message_ids` and `members` from a chunk's
   text and from its own outline leaf (in a text document without one, its
-  file name) when that names exactly one identifier ([ingest §4](ingest.md#4-chunking-chunkpy)), so a member
+  file name) when that names exactly one identifier, and gives a chunk that continues a message or
+  completion-code entry that entry's identifier ([ingest §4](ingest.md#4-chunking-chunkpy)), so the part of
+  an entry that says what to do passes the filter on the entry's identifier, and a member
   library's chunk passes the filter on its own name although its text does not
   repeat it, also when a manual chunk that names the member keeps the filter
   non-empty; a range heading (`ID - ID`) marks none of its chunks.
@@ -136,8 +138,16 @@ so lexical and semantic candidates are scoped identically before any fusion.
   `rules_version` and ingest are unaffected.
  - Empty-filtered recovery: when a filter was applied and both prefetch legs
   return zero points (multi-identifier AND with no co-carrying chunk, or a
-  filter with no match in this corpus), the retrieval path retries once
-  at the same prefetch depth with doc/member predicates relaxed. Caller
+  filter with no match in this corpus), the retrieval path retries at the
+  same prefetch depth. When the question names a message id and a completion
+  code, the first retry asks for each of the two by itself, in one request
+  (`build_alternative_filters`), ranks the message's chunks and the code's
+  apart and takes from them in turn: a pasted `ABC123I ... ABEND=SB37` reaches
+  the message's entry and the code's, however many chunks name the message.
+  Members and form numbers play no part in those two filters: a job step or
+  data set name in the pasted line is often shaped like a member (`STEP01`).
+  For every other question, and when no chunk carries the message or the
+  code, the retry has the doc/member predicates relaxed. Caller
   product/version scope remains exact. For each requested message/system-code
   field, the fallback admits missing/null/empty metadata or any matching code;
   chunks annotated solely with different codes are excluded in both prefetch
@@ -145,7 +155,7 @@ so lexical and semantic candidates are scoped identically before any fusion.
   admitting a known wrong-code sibling after an empty exact lookup. Matching
   chunks may carry additional codes; metadata is not proof of answer relevance.
   Non-empty
-  filtered results never pay the second call, unless the identifier fill is on (§7e). The retry lands on the trace
+  filtered results never pay a further call, unless the identifier fill is on (§7e). The retry lands on the trace
   as boolean `rag.filter_fallback` (bounded, never free text).
 - Every dense request (first attempt, empty-filtered retry, each split leg,
   pool capture) carries `SearchParams` from `_dense_search_params`:
@@ -974,7 +984,7 @@ fails it. It has not run (no containers on the build host). The index's memory a
 
 The identifier filter ANDs the families a question names (§2), so one chunk that carries them
 all is the whole result, and naming more can leave the answer with less: `IEC030I B37-04 abend
-SB37` returns only chunks that carry both the message and the code, and a word shaped like a member
+SB37` returns only chunks that carry both the message and the code when there is one, and a word shaped like a member
 (`base64`) filters the topic's own chunks out. With `RETRIEVE_IDENTIFIER_FILL_ENABLED=true`
 (`retrieve_identifier_fill_enabled`), for a question that names an identifier and is not a
 trap:
@@ -982,7 +992,7 @@ trap:
 1. **First, what the key-off search returned and carries a named identifier:** the hits of the
    search with the key off whose stored identifiers hold at least one exactly as the question
    names it (for a form number, a chunk of that manual), in that search's order. The rule is the
-   same when no chunk carries every named identifier and the relaxed filter answered (§2): "What
+   same when no chunk carries every named identifier and a retry answered (§2): "What
    does SC23-1003 say about IEASYS03?" keeps, of the hits it has without the key, those of that
    manual and those that carry the member.
 2. **Then the documented form of a numbered member.** Manuals document `IEASYS00` as `IEASYSxx`.
@@ -1144,7 +1154,13 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   families it misses, added from real-corpus measurement — CICS `DFH` cards
   with 0–2 middle letters and no trailing severity (`DFHAC2006`,
   `DFHSI1579`), IMS `DFS` codes with optional severity (`DFS058` alongside
-  `DFS058I`), and 4-letter-prefix codes (`DSNA670I`, `TSSC001E`).
+  `DFS058I`), and 4-letter-prefix codes (`DSNA670I`, `TSSC001E`). JES3 `IAT` and
+  XL C/C++ `CCN` ids have four digits and an optional severity (`IAT6140`,
+  `IAT8337L`, `CCN3012`); JES2 `HASP` ids have three or four digits and an
+  optional severity, `HASPH` ones three and a severity. The `$` of `$HASP395` is
+  no part of the identifier: `$HASP395` and `HASP395` are both read and stored as
+  `HASP395`. Module and member names of these products have letters where the
+  digits stand (`IATUX29`) and are not read.
 - **Members** `MEMBER_RE`: 3–8 uppercase letters ending in `xx` (PARMLIB
   convention: `IEASYSxx`) or 2 digits. Case-sensitive by design at ingest.
   Query-side only (`filters.MEMBER_QUERY_RE`): the same shape
@@ -1191,5 +1207,6 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   Ingest records the canonical form per entry of a code section (`docs/ingest.md`) in `system_codes`; a bare entry
   takes the `W`-prefix only inside a wait-state section, so both sides agree.
 - **Front/back-matter titles** `SKIP_ALWAYS_RE`: notices, trademarks,
-  reader comments, bibliography, copyright, index — matched at title end
-  because IBM titles carry prefixes ("Appendix A. Notices").
+  reader comments, bibliography, copyright, index — the whole title, alone or
+  after an appendix or chapter number ("Appendix A. Notices"). A longer title
+  that ends with one of the words ("Defining an alternate index") is a topic.

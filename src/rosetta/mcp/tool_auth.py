@@ -614,15 +614,28 @@ def audit_tag_from_scope(scope: MutableMapping[str, Any]) -> str | None:
     return tag if isinstance(tag, str) else None
 
 
+# How long the agent still waits for its answer, in milliseconds.
+TIME_LEFT_HEADER: Final = b"x-rag-time-left-ms"
+TIME_LEFT_SCOPE_KEY: Final = "tool_auth.time_left_s"
+_TIME_LEFT_RE: Final = re.compile(rb"[1-9][0-9]{0,6}")
+
+
+def time_left_from_scope(scope: MutableMapping[str, Any]) -> float | None:
+    """The seconds `AgentCallerMiddleware` read for this request, None when the agent stated
+    none or not one plain number, and for every other caller."""
+    left = scope.get(TIME_LEFT_SCOPE_KEY)
+    return left if isinstance(left, float) else None
+
+
 class AgentCallerMiddleware:
     """The agent as a second caller service of a gateway (ADR-0017 D4): its own bearer secret,
     checked before the gateway's caller mode, which it never replaces. A request whose single
     bearer token equals the agent's secret is the caller `service:<caller>`, served by
     `agent_app` (that caller's own tools). An audit tag (`X-Rag-Audit-Tag`, 64 lower-case hex)
     it carries must be exactly one well-formed value, else the request is refused here; the app
-    reads it from the scope to attribute the call and refuses a tool call without one. Any other
-    request goes to
-    `other_app` (the caller-mode middleware) with the tag header removed, so a user token is
+    reads it from the scope to attribute the call and refuses a tool call without one. The time
+    the agent still waits (`X-Rag-Time-Left-Ms`) goes to the scope too. Any other request goes to
+    `other_app` (the caller-mode middleware) with both headers removed, so a user token is
     never taken as the agent and the agent's secret is never offered to the caller mode as a
     user token. `X-OpenWebUI-*` headers are stripped on the agent path too."""
 
@@ -664,7 +677,8 @@ class AgentCallerMiddleware:
             token = _bearer(headers)
         if token is None or not hmac.compare_digest(token.encode("utf-8"), self._secret):
             if kind != "lifespan":
-                scope = {**scope, "headers": [(n, v) for n, v in headers if n.lower() != AUDIT_TAG_HEADER]}
+                scope = {**scope, "headers": [(n, v) for n, v in headers
+                                              if n.lower() not in (AUDIT_TAG_HEADER, TIME_LEFT_HEADER)]}
             await self.other_app(scope, receive, send)
             return
         tags = [value for name, value in headers if name.lower() == AUDIT_TAG_HEADER]
@@ -675,10 +689,14 @@ class AgentCallerMiddleware:
         _log_decision(self.gateway, self.principal.sub, "allow")
         forwarded = [
             (n, v) for n, v in headers
-            if not n.lower().startswith(_OPENWEBUI_PREFIX) and n.lower() != AUDIT_TAG_HEADER
+            if not n.lower().startswith(_OPENWEBUI_PREFIX)
+            and n.lower() not in (AUDIT_TAG_HEADER, TIME_LEFT_HEADER)
         ]
+        left = [value for name, value in headers if name.lower() == TIME_LEFT_HEADER]
+        stated = len(left) == 1 and _TIME_LEFT_RE.fullmatch(left[0]) is not None
         await self.agent_app(
             {**scope, "headers": forwarded, _SCOPE_KEY: self.principal,
-             AUDIT_TAG_SCOPE_KEY: tags[0].decode("ascii") if tags else None},
+             AUDIT_TAG_SCOPE_KEY: tags[0].decode("ascii") if tags else None,
+             TIME_LEFT_SCOPE_KEY: int(left[0]) / 1000 if stated else None},
             receive, send,
         )

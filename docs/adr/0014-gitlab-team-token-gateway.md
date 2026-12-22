@@ -100,7 +100,8 @@
      rate and concurrency limits and the decision log cover the whole
      instance, and per-user attribution exists only in Open WebUI's chat
      history. In this mode the defaults are 4 calls in flight and 120 calls a
-     minute for the instance, unless the configuration sets them. `oidc` mode
+     minute for the instance, unless the configuration sets them (since
+     2026-12-22 a call over the first waits for a slot for a short time, ADR-0017 S15). `oidc` mode
      keeps the runtime's per-user defaults. Required guards, which the deployment pull request enforces at
      render and deploy:
      - (a) an ingress NetworkPolicy admitting only `app: rag-openwebui` pods;

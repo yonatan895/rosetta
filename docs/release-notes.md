@@ -2769,6 +2769,118 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-22 Passages stay with their own section and identifier; one rebuild of the index
+
+This release changes the extraction rules, so the index is built once more. There is no key for
+the corrections; what changes in answers after the rebuild:
+
+- **Continued entries.** A manual prints a message id or completion code once, at the start of its entry.
+  The later parts of a long entry (system action, operator and programmer response, reason codes) now
+  carry the id too. A question that names `ABC123I` or `S0C4` used to leave them out; now it
+  reaches them. This holds for PDF manuals with an outline. Where a passage may belong to another entry
+  or subject, and in text documents, it carries no id, as before
+  ([ingest](ingest.md#4-chunking-chunkpy)).
+- **JES3, JES2 and XL C/C++ messages.** `IAT6140`, `$HASP395` (also written `HASP395`) and `CCN3012` are
+  read as message ids, in the manuals and in questions, with or without a severity letter
+  ([patterns](retrieval.md#appendix-a--identifier-patterns)). A question that names one is now answered from
+  the passages that carry it. Give the id as the manual prints it: a severity letter that the manual does not
+  print makes another id.
+- **A message and a completion code in one question.** For a pasted line such as `ABC450I PAYROLL STEP1 -
+  ABEND=SB37`, the passages of the message and those of the code are now both found when no passage carries
+  both. A job, step or data set name in the line (`STEP01`) changes nothing in that. This one is in the
+  search, not in the index; it still starts with the rebuilt index, because the new release answers from no
+  other. Every other question, also one that names a parmlib member beside a message or a code, is searched
+  as before
+  ([filters](retrieval.md#2-prefetch-and-filters)).
+- **Text above a heading.** When a section ends on the page where the next one starts, its last lines were stored
+  and cited under the next heading: the operator response of one message under the message after it. They now
+  stay with their own section. Citations change with it: such a passage names its own section, and its page
+  range includes the shared page. Where the page does not print the next title clearly, the page stays as it was
+  ([ingest](ingest.md#4-chunking-chunkpy)).
+- **Index pages.** The printed index of a book (words with page numbers) is no longer stored, so a search no
+  longer finds it and it takes no place among the results. This needs an `Index` bookmark with at least three
+  letter headings below it, and pages that read as an index. Notices, comment forms and an appendix behind the
+  index are stored, under the index's heading when they have no bookmark, and so is every page in doubt. Still
+  not stored, as before: contents pages and other skipped front matter, running heads and feet, page numbers.
+  Text documents have no index rule ([the exact rule](ingest.md#4-chunking-chunkpy)). The ingest log has a line
+  `"action":"index_pages_left_out"` per manual with the number of pages and the first and last of them; the
+  `done` line has the total.
+- **Page numbers.** Only the page's own number is removed. The numbers of a table at the foot of a page, such
+  as return codes, stay in the text.
+- **Headings.** A topic whose title ends in "index" or "notice", and a topic whose long title wraps on a page
+  shared with others, is stored and cited under its own title, no longer under the one before. When the page
+  does not show clearly where the title stands, the page stays whole, as before.
+- **Page breaks inside a line.** The words on both sides of a form feed no longer run together.
+
+What to do: one rebuild with `INGEST_REINGEST=true`
+([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)).
+
+1. To keep the embedding work that can be kept, set `INGEST_DENSE_REUSE=reuse` for this build. Expect that about
+   half of the passages are embedded again: those whose text or heading changed, or that got a new chunk id.
+   Without the key all of them are; the `action: dense_reuse_done` line gives the counts.
+   It needs a serving index that stores the dense-input digest; from an older one the run embeds everything
+   and its first `action: dense_reuse` line says why.
+2. To see the share for your own manuals first, run the rebuild in a test namespace with
+   `INGEST_DENSE_REUSE=report`. That run costs a full embed, as without the key, and logs what `reuse` would have saved
+   ([dense reuse](deploy.md#dense-reuse)).
+3. Take `INGEST_REINGEST` out again after the switch.
+4. Do not use chunk ids that were saved from an earlier index, in notes or as `gold_chunk_ids` of evaluation
+   questions. An id is made from the source, the heading, the page and the position, so most saved ids still exist,
+   but many now name another text: a list of expected ids then scores against the wrong passages, without an
+   error. Generate or mark those questions again on the rebuilt index before comparing a night's rows with an
+   earlier one.
+
+Until the switch the running release answers from its own index as before. An agent never answers from an
+index built by other rules: it does not start on it, or answers with the fixed 503
+`representation_unavailable`. So the new identifiers never filter an old index, and going back means the
+alias first and then the earlier release, as the upgrade guide says.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Every document stores an access label, which protects nothing yet
+
+- Every stored chunk has `access_label`. It is `everyone` unless `access-labels.conf` in the corpus root
+  gives the document's folder another label ([ingest](ingest.md#access-labels),
+  [operator steps](install_and_ops.md#adding-documents)).
+- **No search, answer, page read or listing looks at the label.** Every user still reads every document in
+  the index. Restricted documents stay out of the corpus until a later release limits them.
+- The field changes the extraction rules, so the first ingest of this release is a `--reingest`
+  (`INGEST_REINGEST=true`). With `INGEST_DENSE_REUSE=reuse` the label itself causes no new embedding.
+- Later, a changed label needs an ordinary ingest: a copy of the serving generation, no embedding.
+- A listed folder that is missing or holds no document any more stops the ingest before any write: correct
+  the file when you move documents.
+- There is no operator key. Without the file ingest is as before but for the default label.
+- Going back to the release before: its agent refuses a generation of these rules, so put its own
+  generation back first, as after any rules change.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Qdrant's ports are closed to every pod that is not a client or a peer
+
+- `airgap:deploy` now also creates `NetworkPolicy/rag-qdrant-ingress`, on by default with the agent's
+  policy (`AGENT_NETWORK_POLICY`). Qdrant's 6333 and 6334 answer only the agent, ingest, generations and
+  site evaluation pods of the release's namespace, and the peer port 6335, which asks for no key, only
+  the other Qdrant peers ([rules](deploy.md#qdrant-networkpolicy)).
+- Before you deploy, look for anything else that connects to Qdrant directly: a platform scrape of its
+  `/metrics`, a tool in another namespace, a maintenance pod of your own. Give a maintenance pod the
+  label `app: ingest`, and the others a policy of the site's own; the section above has the text of one.
+- Port-forwards, `oc exec` into an agent pod, ingest, the generations commands and a rolling restart of
+  Qdrant work as before. No pod restarts because of the policy.
+- To back it out: deploy the previous bundle, or set `AGENT_NETWORK_POLICY=false`, which also removes
+  the agent's policy and is refused with the feedback service, z/OS reads or live tool research on.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The scheduled site evaluation can be deployed
+
+- With `SITE_EVAL_ENABLED=true` the API server refused the `rag-site-eval` CronJob, because one condition of its
+  pod failure policy had no `status`. `airgap:deploy` then stopped halfway: the agent already had its new settings,
+  and the steps after the Helm release did not run. The chart now states the value.
+- With the key off, its default, nothing changes. After a deploy that stopped this way, deploy this release, or
+  take the key out and deploy again.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-22 A site template's default_earliest is shown to the agent's planner
 
 - When a template marked `offer_to_agent` has `default_earliest` in the gateway configuration, the planning
@@ -2872,5 +2984,34 @@ Nothing is removed from the extension surface.
   the field name is wrong.
 
 To go back, remove the name before deploying the release before this one: it refuses a name it does not know.
+
+## 2026-12-22 Tool research keeps its answer when a search fails, and waits its turn at a full source
+
+- **A follow-up search of the manuals that fails no longer ends the answer.** The reads beside it are kept,
+  the ledger says "the search failed", and the answer is written from what was found. It is not tried again
+  in that answer; when nothing else is left to do, the last line says "a follow-up search of the manuals failed". When the first search of a question fails, the question still fails as before.
+- **A Splunk or GitLab call over the gateway's limit of calls at once waits for a free slot** instead of
+  being refused at once, for at most half of its own time. Users of Open WebUI and the agent take turns, and a
+  user whose many reads fill the queue gives up the newest of them to a user who has none. The
+  limits themselves and the calls per minute are unchanged. An answer can take longer where a read was
+  refused before ([limits](team-tools.md)).
+- A call whose user has left no longer holds its place in the GitLab gateway. A Splunk search that is
+  already running holds it until it has ended.
+- **A Splunk, GitLab or gateway address that does not answer fails in about five seconds** (ten when it accepts the
+  connection and stalls later), not after the whole time of the call. It now reads "Splunk is unavailable", "GitLab is
+  unavailable" or "the Splunk gateway call failed" ("the GitLab gateway call failed") where it read "timed out"; in
+  Open WebUI's own tools "the backend is unavailable" where it read "the backend did not answer in time". The turn's log line marks reads made while
+  a source looked dead (`would_skip`, [turn record](agent.md#turn-record)); no read is skipped.
+- **A z/OS host that does not answer is reported as "the z/OS bridge timed out"**, in ordinary answers too. At the
+  shipped limits it mostly read "the z/OS bridge call failed", which now means that the bridge itself could
+  not be reached or answered with an error. Nothing is asked of z/OS that was not asked before.
+- `TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (before: 1 to 2; default 2). To use 3 or 4, look at the
+  search quota of the shared Splunk user first ([deploy](deploy.md#splunk-searches-per-turn)), set the key and run
+  `airgap:deploy`. To have the searches of one step run together, set `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` too.
+- `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` and `TOOL_RESEARCH_GITLAB_IN_FLIGHT` work as before. They no longer have to
+  keep the pods together under the gateway's limit, because the gateway lets a call wait.
+- The agent and the two gateways come from one image and are deployed together. With an older one beside a newer
+  one, calls work as before without the stated time, but a short call that waits ends as timed out, not as busy.
+- To go back, deploy the release before; set the key to 1 or 2 first, because it refuses 3 and 4.
 
 Nothing is removed from the extension surface.

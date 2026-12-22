@@ -555,8 +555,9 @@ class Settings(BaseSettings):
     # steps (every read of a step after its first, which takes no slot) run at once
     # (answer_tools.InFlight); they bind only above 1. Step 0 and the ordinary read are outside
     # them. A further z/OS read keeps its slot until its bridge request has ended in its worker
-    # thread, whatever ended the step's wait (answer_tools.to_its_end). Splunk and GitLab are 1: their gateways hold the agent to 3 and 4 calls in flight,
-    # and the chart runs 3 agent pods.
+    # thread, whatever ended the step's wait (answer_tools.to_its_end). Splunk and GitLab are 1:
+    # their gateways hold the agent's calls of every pod to 3 and 4 in flight and let a call
+    # over that wait for a short time (ADR-0017 S15), so a pod queues few of them there.
     tool_research_reads_per_step: int = Field(default=1, ge=1, le=8)
     tool_research_zos_in_flight: int = Field(default=2, ge=1, le=8)
     tool_research_splunk_in_flight: int = Field(default=1, ge=1, le=8)
@@ -572,7 +573,7 @@ class Settings(BaseSettings):
     # search at most this long. Both are required while splunk_search is listed; never logged.
     tool_research_splunk_url: str | None = None
     tool_research_splunk_secret: str | None = None
-    tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=2)
+    tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=4)
     tool_research_splunk_timeout_s: float = Field(default=60.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # ADR-0017 D6: "no Splunk tool is offered before that check" (the paced slow-model check: a
     # paced stream with keepalives outlives the site router's idle limit, recorded with the

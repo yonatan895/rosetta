@@ -41,6 +41,7 @@ command -v helm >/dev/null 2>&1 || die "helm is required on the air-gap bastion"
 # Optional components: the resolve_* calls above select them; map_values.py
 # refuses invalid selections before any mutation.
 echo "==> NetworkPolicy $(describe_network_policy)"
+echo "==> Qdrant NetworkPolicy $(describe_qdrant_policy)"
 echo "==> Feedback service $(describe_feedback)"
 if [ "$OPENWEBUI_ENABLED" = "true" ]; then
     require_openwebui_pin

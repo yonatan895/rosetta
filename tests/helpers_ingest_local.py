@@ -73,6 +73,17 @@ def filter_match_any(filter_obj, key: str) -> set[str] | None:
     return None
 
 
+def _holds(payload: dict, cond) -> bool:
+    """One keyword condition as the server decides it: a missing key matches nothing, a list
+    matches by any element. Other conditions stay unmodelled and hold."""
+    match = getattr(cond, "match", None)
+    wanted = getattr(match, "any", None) or [getattr(match, "value", None)]
+    if getattr(cond, "key", None) is None or wanted == [None]:
+        return True
+    stored = payload.get(cond.key)
+    return any(v in wanted for v in (stored if isinstance(stored, list) else [stored]) if v is not None)
+
+
 class PointStore:
     """Collection-keyed QdrantPoints double: aliases resolve first, pagination as the server.
     `exists=False` mirrors a server that answers every collection lookup."""
@@ -103,11 +114,20 @@ class PointStore:
         return self.aliases.get(name, name)
 
     def _filtered(self, name: str, scroll_filter) -> list:
-        doc_id = filter_doc_id(scroll_filter)
-        rev = filter_match_value(scroll_filter, "source_rev")
-        any_doc = filter_match_any(scroll_filter, "doc_id")
-        return [p for p in self.points_for(name, doc_id=doc_id, source_rev=rev)
-                if any_doc is None or str((p.payload or {}).get("doc_id")) in any_doc]
+        must = getattr(scroll_filter, "must", None) or []
+        must_not = getattr(scroll_filter, "must_not", None) or []
+        return [p for p in self.points_for(name)
+                if all(_holds(p.payload or {}, c) for c in must)
+                and not any(_holds(p.payload or {}, c) for c in must_not)]
+
+    def set_payload(self, collection, *, payload, points, wait=True):
+        """As the server: the given keys only, on the points the filter names. The stored points
+        are replaced, since a copied generation shares its point objects with its source."""
+        chosen = {id(p) for p in self._filtered(collection, points)}
+        stored = self.collections[self._physical(collection)]
+        stored[:] = [p.model_copy(update={"payload": {**(p.payload or {}), **payload}}) if id(p) in chosen else p
+                     for p in stored]
+        return SimpleNamespace()
 
     def points_for(self, name: str, *, doc_id=None, source_rev=None) -> list:
         return [

@@ -288,7 +288,7 @@ def capture_query(
 
     identifiers = parse_query(query)
     kind = query_kind(identifiers)
-    flt, fallback_flt = _query_filters(identifiers, None, None)
+    flt, retry_flts = _query_filters(identifiers, None, None)
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
         settings, reranker, query, identifiers.has_identifiers
     )
@@ -302,12 +302,12 @@ def capture_query(
         sparse_idx, sparse_val = embedder.sparse_query([sparse_query_text(settings, eq)])[0]
         leg_vecs.append((dense_vec, sparse_idx, sparse_val))
     prefetched = asyncio.run(_prefetch_leg_points(
-        AsyncReaderAdapter(client), collection, leg_vecs, flt, fallback_flt, prefetch_limit,
+        AsyncReaderAdapter(client), collection, leg_vecs, flt, retry_flts, prefetch_limit,
         _dense_search_params(settings),
     ))
     legs: list[dict[str, Any]] = [
-        {"effective_text": eq, "filter_fallback": retried, "dense": dense, "sparse": sparse}
-        for eq, (dense, sparse, retried) in zip(eff_legs, prefetched, strict=False)
+        {"effective_text": eq, "filter_fallback": bool(pool.retries), "dense": pool.dense, "sparse": pool.sparse}
+        for eq, pool in zip(eff_legs, prefetched, strict=False)
     ]
 
     ce_by_id: dict[str, float] = {}

@@ -46,9 +46,9 @@ _DECIMAL_PAGE_RE = re.compile(r"[0-9]+(?:-[0-9]+)?[-.]?")
 # range, not content. Entries are completion codes ("805 • 806"), message IDs
 # ("ICH408I • ICH409I", "U901 • U902") or a family with a lowercase
 # placeholder ("0BB • 0Cx", "EC7 • FFx"). A token is either hex (an x
-# placeholder may follow) or letters then a digit; case-sensitive, which keeps
+# placeholder may follow) or letters then a digit ("$HASP458"); case-sensitive, which keeps
 # ordinary words out ("Yes • No", "TSO • ISPF").
-_ENTRY_TOKEN = r"(?:[0-9A-F][0-9A-Fx]{1,7}|[A-Z]{1,8}[0-9][0-9A-Zx]{0,10})"
+_ENTRY_TOKEN = r"(?:[0-9A-F][0-9A-Fx]{1,7}|\$?[A-Z]{1,8}[0-9][0-9A-Zx]{0,10})"
 _ENTRY_RANGE_RE = re.compile(rf"{_ENTRY_TOKEN} \u2022 {_ENTRY_TOKEN}")
 # A copyright notice line: an optional sign ("\u00a9", "(c)" or the private-use
 # glyph some fonts map it to), "copyright", then a year. Chapter-opening pages
@@ -114,9 +114,12 @@ def strip_page(text: str, chrome: set[str]) -> str:
     kept = []
     lines = text.splitlines()
     top, bottom = _edges(lines)
-    # A page has one folio. A footer folio means the top edge carries none, so
-    # a bare number there is content (an entry's code line starting the page).
-    footer_folio = any(_is_page_number(lines[i]) or _is_entry_range(lines[i]) for i in bottom)
+    # A page has one folio, the number nearest the page's edge: any other bare number in the
+    # edge lines is content (a table's value). A footer folio means the top edge carries none,
+    # so a number there is content too (an entry's code line starting the page).
+    folio = max((i for i in bottom if _is_page_number(lines[i])), default=None)
+    if folio is None and not any(_is_entry_range(lines[i]) for i in bottom):
+        folio = min((i for i in top if _is_page_number(lines[i])), default=None)
     for i, line in enumerate(lines):
         norm = _normalize(line)
         if not norm:
@@ -124,7 +127,7 @@ def strip_page(text: str, chrome: set[str]) -> str:
             continue
         if (i in top or i in bottom) and norm in chrome:
             continue
-        if _is_page_number(line) and (i in bottom or (i in top and not footer_folio)):
+        if i == folio:
             continue
         # An entry range is never body text, so unlike a bare number it goes
         # at either edge: message manuals put it in the header above a footer

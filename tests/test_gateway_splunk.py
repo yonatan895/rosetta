@@ -1251,9 +1251,8 @@ def test_the_shared_token_quota_is_a_gateway_wide_cap_across_callers(tmp_path: P
                      for sub in ("user-a", "user-b")]
             return await asyncio.wait_for(asyncio.gather(*posts), 20)
 
-    codes = sorted(json.loads(r.json()["result"]["content"][0]["text"]).get("code", "ok")
-                   if r.json()["result"]["isError"] else "ok" for r in asyncio.run(run()))
-    assert codes == ["busy", "ok"]
+    assert [r.json()["result"]["isError"] for r in asyncio.run(run())] == [False, False]
+    assert fake.peak == 1
 
 
 def test_splunk_gateway_wide_defaults_and_the_total_rate(tmp_path: Path):
@@ -1721,27 +1720,31 @@ def test_the_agent_caller_configuration_fails_closed(tmp_path: Path, change: dic
         splunk.build_gateway({**_agent_env(tmp_path), **change}, transport=FakeSplunkMcp().transport())
 
 
-def test_the_agent_and_the_team_caller_share_the_gateway_wide_cap(tmp_path: Path):
-    """Kills: the agent counted apart from the shared token quota (ADR-0015 D10, ADR-0017 G8)."""
+def test_a_search_the_agent_gave_up_keeps_its_slot_from_the_team_caller_until_it_ended(tmp_path: Path):
+    """The agent's own client states how long it waits, the gateway answers it in that time, and
+    the search it left behind still counts against the shared token quota (ADR-0015 D10,
+    ADR-0017 G8): the team caller's search starts once it ended. Kills: the agent counted apart
+    from the quota; a slot freed over a search that may still run in Splunk."""
+    from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
+
     fake = FakeSplunkMcp()
-    fake.call_delay = 0.2
+    fake.call_delay = 0.6
     gateway = splunk.build_gateway(_agent_env(tmp_path, limits={"max_concurrent_total": 1}),
                                    transport=fake.transport())
 
-    async def both() -> list[dict[str, Any]]:
+    async def both() -> dict[str, Any]:
         transport = httpx2.ASGITransport(app=gateway.app)  # type: ignore[arg-type]
+        agent = SplunkGateway("http://gw", AGENT_SECRET, transport=transport)
+        with pytest.raises(SplunkToolError, match="^timeout$"):
+            await agent.call("smf_failed_steps", {"days": 1}, TAG, 0.6)
+        assert fake.running == 1
         async with httpx2.AsyncClient(transport=transport, base_url="http://gw") as client:
-            team = client.post("/mcp", headers={"Authorization": f"Bearer {BEARER}"},
-                               content=json.dumps(_call("errors_by_host", host="web-01")).encode())
-            agent = client.post("/mcp", headers={"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG},
-                                content=json.dumps(_call("smf_failed_steps", days=1)).encode())
-            replies = await asyncio.gather(team, agent)
-        return [r.json()["result"] for r in replies]
+            reply = await client.post("/mcp", headers={"Authorization": f"Bearer {BEARER}"},
+                                      content=json.dumps(_call("errors_by_host", host="web-01")).encode())
+        return reply.json()["result"]
 
-    results = asyncio.run(both())
-    assert sorted(r["isError"] for r in results) == [False, True]
-    assert [_error(r)["code"] for r in results if r["isError"]] == ["busy"]
-
+    assert asyncio.run(both())["isError"] is False
+    assert fake.peak == 1 and len(fake.queries) == 2
 
 
 # --- site search templates offered to the agent's caller (ADR-0017 S13, proposed) -------------------
