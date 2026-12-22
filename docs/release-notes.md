@@ -2371,3 +2371,31 @@ To back a key out, remove its line and re-run `airgap:deploy`. A release before 
 know either key: take both out before going back.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 A long chat is summarised instead of cut, by key
+
+`CHAT_COMPACT_AT_TOKENS` (32000 to 1000000, unset: off), a new measured site tunable: a chat is kept
+whole until an answer's prompt reaches that many tokens. After that answer the reasoning model writes
+a summary of the older messages, the newest stay word for word, and the chat goes on
+([agent](agent.md#chat-auto-compact)).
+
+- One key sets both sides: while it is set, `CHAT_MAX_TURNS` and `CHAT_MAX_PRIOR_TURN_CHARS` have no
+  effect, and the size limit of a chat in the agent and in the docs Pipe rises to 8 characters a
+  token. `airgap:validate` refuses a threshold that `LLM_MAX_MODEL_LEN` cannot hold beside the output
+  and thinking reserves and names the highest that fits.
+- The summary is stored in the chat, folded under one line at the end of the answer that caused it.
+  It is never a citation source. If it cannot be written, the answer stands and one line says so.
+- A stream client sees, after the finish chunk of such an answer, `compacting` progress frames and one
+  more content delta before `[DONE]`. An answer that is followed by a summary holds its admission slot
+  until the summary is written.
+- To try it, set a low value (32000) in a development deployment, hold a long chat and watch for the
+  line; the `chat_compact` log line has the counts. No arm of the site night can show the key. How well
+  summaries keep a real chat's facts is not measured.
+
+With the key unset, prompts, requests, responses and stream frames are unchanged, with one exception:
+a chat that already holds such a summary has it taken out before the answer is built.
+
+To back it out, remove the line and re-run `airgap:deploy`. A release before this one does not know the
+key, so take it out before going back, and its Pipe sends stored summaries as chat text.
+
+Nothing is removed from the extension surface.

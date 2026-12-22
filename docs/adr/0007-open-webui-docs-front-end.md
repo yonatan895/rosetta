@@ -20,6 +20,9 @@
   the front end that remains after a no-go; there is no UI fallback, K1
   yields an API-only deployment, and the ADR-0004 amendments below lapse
   with ADR-0004.
+  **Amendment PROPOSED 2026-12-22, not accepted:** the docs Pipe sends a
+  chat's summary in place of the messages it covers (V2, V3); see "Amendment
+  (proposed 2026-12-22)" at the end.
   Accepting this record does not enable anything: the chart component stays
   off by default (superseded by ADR-0008: default on), and a site enables it only after every condition below
   passes. Amends [ADR-0004](0004-operator-console-htmx.md) and
@@ -467,3 +470,33 @@ Work down the list and stop at the first home that fits:
 - Enabling the pilot takes the packaging/deploy, HTTP/lifecycle and release
   rows of [live-stack](../live-stack.md#verification-minimums), plus a Kind
   front-end lane.
+
+## Amendment (proposed 2026-12-22): a long chat continues from a summary
+
+- **Status:** PROPOSED. Not accepted; the maintainer accepts or rejects it. Built
+  and off: nothing changes until a site sets `CHAT_COMPACT_AT_TOKENS`.
+- **Context:** a chat longer than the caps loses its oldest text without a trace.
+  Models that serve large windows can hold it whole for much longer, and need a
+  way to go on when it is full.
+- **Decision (proposed):** when an answer's prompt reaches the threshold, the agent
+  makes further calls to the same reasoning model, after the answer and in the same
+  request, and appends a summary of the older messages to that answer
+  ([contract](../agent.md#chat-auto-compact)). The Pipe then sends that block and
+  the messages after it instead of the whole chat.
+- **What it changes here.** V2: agent requests still equal user turns; one turn may
+  now hold more than one model call, all in the agent. V3: the Pipe stays
+  stateless and writes no summary; choosing the block whose digest fits the chat is
+  a request-shape step, like its history trim.
+- **What it does not change.** The summary is stored only in the user's Open WebUI
+  chat, under S1 to S4: no new store (ADR-0005). An answer that used a z/OS, Splunk
+  or GitLab read is not given to the summary call; its notice line, with the marker,
+  is carried in the summary, so the feedback rule of ADR-0012 D6 and ADR-0017 and
+  the state-of-play refusal hold as before. Text that a later answer quoted from a
+  read can be in the summary: it goes to the model and the chat that already
+  hold it.
+- **Rejected.** A cache in the agent's memory: replicas do not share it and a
+  restart loses it, so a long chat would be summarised again and again. A store of
+  the agent's own: a second home for chat text. Summarising before the answer: the
+  reading time of a full window would come out of the answer's deadline. Open
+  WebUI's own summaries: they need a task model (V2 keeps those off) and are not
+  held to the read rules above.
