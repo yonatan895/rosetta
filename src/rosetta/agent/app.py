@@ -3849,6 +3849,7 @@ def _state_of_play_response(req: ChatRequest, owner: _RequestSpan, effort):
         draft = state_of_play.plan(
             req.messages, strip_zos=settings.state_of_play_zos_strip_enabled,
             room_tokens=settings.llm_max_model_len - cap - settings.llm_token_safety_margin,
+            drop_excerpt_numbers=settings.answer_excerpt_numbers_enabled,
         )
     except state_of_play.ObservationChat:
         raise AppError(422, *state_of_play.OBSERVATION_CHAT) from None

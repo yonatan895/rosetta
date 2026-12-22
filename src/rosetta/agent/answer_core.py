@@ -798,7 +798,8 @@ def _finalize_answer(
     from the text as the model wrote it; `numbers` (its key on) then decides how the shown
     answer spells its excerpt numbers."""
     parsed = parse_answer(content, prepared.evidence)
-    shown = parsed.answer if numbers is None else numbers.feed(parsed.answer) + numbers.close()
+    shown = parsed.answer if numbers is None else numbers.finished(
+        content, parsed.answer, lambda text: parse_answer(text, prepared.evidence).answer)
     return AnswerCoreOutput(
         answer=shown,
         citations=parsed.citations,

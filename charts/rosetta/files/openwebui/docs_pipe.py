@@ -181,7 +181,9 @@ _ALIAS_HEADER = re.compile(
     r"^\s*(?:#{1,6}\s*)?[*_`]*(?:Sources?|References?)[*_`]*:[*_`]*\s*$",
     re.IGNORECASE,
 )
-_LIST_MARKER = re.compile(r"^(?:[-*•]\s+|\d+[.)]\s+|\[\d+\]:?\s*)+")
+# The agent's list marker, also as it shows an excerpt number (agent/excerpt_numbers.py).
+_LIST_MARKER = re.compile(
+    r"^(?:[-*•]\s+|\d+[.)]\s+|\[(?:#?\d+|\d+: not a supplied excerpt)\]:?\s*)+")
 # A section line with a `, ` gap before a `, p. ` tail is a citation (a superset of cites.py).
 _PAGE_TAIL = re.compile(r",\s+p\.\s")
 _COMMA_GAP = re.compile(r",\s+.")

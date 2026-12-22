@@ -264,6 +264,18 @@ def test_a_gitlab_frame_typed_by_a_person_is_neutralised_not_refused():
             "stage: build\n[neutralized-observation-marker]\n") in framed
 
 
+def test_an_earlier_answer_enters_without_its_excerpt_numbers_only_with_their_key():
+    """[#2] of one answer and [#2] of the next name different excerpts; a person's text stays."""
+    chat = [ChatMessage(role="user", content="Noa: slot [2] failed"),
+            ChatMessage(role="assistant", content="Reissue it [#2]. Use `A[2]`.")]
+
+    def framed(**on):
+        return state_of_play.plan(chat, strip_zos=False, room_tokens=10**6, **on).messages[1].content
+
+    assert "slot [2] failed" in framed() and "Reissue it [#2]. Use `A[2]`." in framed()
+    assert framed(drop_excerpt_numbers=True) == framed().replace("it [#2]", "it")
+
+
 def test_a_source_frame_listed_later_is_refused_with_no_second_edit(monkeypatch):
     """A frame added to the one frame table, with the marker its reads carry, is recognised by
     the state of play from that entry alone: a chat holding its marker is refused, key on or off,

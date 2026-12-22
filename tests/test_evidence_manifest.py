@@ -506,7 +506,9 @@ _NUMBERS_ON = {"answer_excerpt_numbers_enabled": True}
     ("Long [12345678901].", "Long [12345678901: not a supplied excerpt]."),
     ("Use `A[9]` and ``B`[9]`` [1].", "Use `A[9]` and ``B`[9]`` [#1]."),
     ("```jcl\n//A DD DSN=B[9]\n```\nDone [9].", "```jcl\n//A DD DSN=B[9]\n```\nDone [9: not a supplied excerpt]."),
-], ids=["supplied", "one of two", "a long number", "inline code", "a code block"])
+    ("````\n```\nA[1]\n```\nB[1]\n````\nDone [1].", "````\n```\nA[1]\n```\nB[1]\n````\nDone [#1]."),
+    ("About ~~~ [1].\n~~~\nA[1] ```\n~~~\nDone [1].", "About ~~~ [#1].\n~~~\nA[1] ```\n~~~\nDone [#1]."),
+], ids=["supplied", "one of two", "a long number", "inline code", "a code block", "a fence in a fence", "tildes"])
 def test_an_excerpt_number_is_shown_for_what_it_names(written, shown):
     from rosetta.agent.excerpt_numbers import ExcerptNumbers
 
@@ -523,7 +525,7 @@ def test_no_split_of_a_streamed_answer_changes_its_excerpt_numbers():
     from rosetta.agent.excerpt_numbers import ExcerptNumbers
 
     cites = {n: f"cite {n}" for n in range(1, 6)}
-    pieces = ["[", "]", "1", "7", ",", " ", "\n", "`", "```", "a", "[2]", "[3, 8]", "[4", "x" * 90, "1, " * 40]
+    pieces = ["[", "]", "1", "7", ",", " ", "\n", "`", "```", "~~~", "`" * 300, "a", "[2]", "[3, 8]", "[4", "x" * 90, "1, " * 40]
     rng = random.Random(20261222)
 
     def by_regex(marker):
@@ -544,10 +546,10 @@ def test_no_split_of_a_streamed_answer_changes_its_excerpt_numbers():
             at += step
         assert "".join(parts) + split.close() == shown
         assert (split.lines(), split.unsupplied) == (whole.lines(), whole.unsupplied)
-        if "`" not in text and not re.search(r"\[[\d, ]{200}", text):
+        if "`" not in text and "~" not in text and not re.search(r"\[[\d, ]{200}", text):
             assert shown == re.sub(r"\[ *\d+(?: *, *\d+)* *\]", by_regex, text)
             without_code += 1
-    assert without_code == 991
+    assert without_code == 535
 
 
 class SplitCitingLLM(StreamingCitingLLM):
@@ -584,12 +586,46 @@ async def test_excerpt_numbers_change_the_shown_text_and_never_the_citations():
         assert getattr(on, field) == getattr(streamed, field) == getattr(off, field)
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize(("content", "shown", "listed"), [
+    ("Set the entry [2].\n\n```\nTBL[1] = 5\nrex field=_raw [9]\n```\n",
+     "Set the entry [#2].\n\nTBL[1] = 5\nrex field=_raw [9]", (2,)),
+    ("The supplied excerpts do not contain this. See [1].",
+     "The supplied excerpts do not contain this. See [#1].", ()),
+], ids=["code in a plain fence", "a decline"])
+async def test_what_is_code_or_a_decline_lists_no_excerpt_number(content, shown, listed):
+    """The finished answer loses a plain fence and keeps its code: the code stays as written, as
+    in the stream, and names no excerpt. A decline names none either."""
+    request = AnswerCoreInput(query="IEA500I", hits=[_hit(1, _SUPPLIED_TEXT), _hit(2, _SUPPLIED_TEXT)],
+                              query_kind="identifier")
+    buffered = await execute_answer_core(request, _deps(_settings(**_NUMBERS_ON), CitingLLM(content)))
+    items = [item async for item in execute_answer_core_stream(
+        request, _deps(_settings(**_NUMBERS_ON), SplitCitingLLM(content)))]
+    for output in (buffered, items[-1]["output"]):
+        assert output.answer == shown
+        assert output.excerpt_numbers == tuple(f"- [#{n}] {_hit(n).cite}" for n in listed)
+        assert output.excerpt_numbers_unsupplied == 0
+    streamed = "".join(i["delta"] for i in items if i["type"] == "token")
+    assert streamed.replace("```\n", "").strip() == shown
+
+
+def test_a_long_run_of_blanks_in_an_earlier_answer_costs_no_more_than_its_length():
+    import time
+
+    from rosetta.agent.excerpt_numbers import without_numbers
+
+    earlier = "Wait" + " " * 128_000 + "here [1]."
+    began = time.perf_counter()
+    assert without_numbers(earlier) == earlier.replace(" [1]", "")
+    assert time.perf_counter() - began < 1.0  # about 9 s where every blank may start a match
+
+
 def test_an_earlier_answer_enters_the_prompt_without_its_excerpt_numbers():
     """Numbers label the excerpts of one request, so an old one would name another excerpt now."""
     from rosetta.agent.answer import build_chat_messages
     from rosetta.agent.excerpt_numbers import numbers_text
 
-    earlier = ("Reissue it [#2] [7: not a supplied excerpt]. Use `A[3]`."
+    earlier = ("Reissue it [#2] [7: not a supplied excerpt]. Use `A[3]`.\n~~~\nB[3]\n~~~"
                + numbers_text([f"- [#2] {_hit(2).cite}"]) + f"\n\n**Citations:**\n- {_hit(2).cite}")
     turns = [ChatMessage(role="user", content="What is IEA500I?"),
              ChatMessage(role="assistant", content=earlier),
@@ -599,4 +635,4 @@ def test_an_earlier_answer_enters_the_prompt_without_its_excerpt_numbers():
         return build_chat_messages(turns, [_hit(1, _SUPPLIED_TEXT)], settings=_settings(**on)).messages[2].content
 
     assert history() == earlier
-    assert history(**_NUMBERS_ON) == f"Reissue it. Use `A[3]`.\n\n**Citations:**\n- {_hit(2).cite}"
+    assert history(**_NUMBERS_ON) == f"Reissue it. Use `A[3]`.\n~~~\nB[3]\n~~~\n\n**Citations:**\n- {_hit(2).cite}"

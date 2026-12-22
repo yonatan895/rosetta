@@ -1308,8 +1308,8 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
 
 <a id="excerpt-numbers"></a>
 **Excerpt numbers** (off by default; `answer_excerpt_numbers_enabled`, a
-[site tunable](deploy.md#excerpt-numbers); `agent/excerpt_numbers.py`; proposed wording, pending the
-maintainer). With it on, one fixed text (`TAIL_EXCERPT_NUMBERS`) stands at the start of the closing
+[site tunable](deploy.md#excerpt-numbers); `agent/excerpt_numbers.py`; prompt wording
+approved by the maintainer on 2026-12-22). With it on, one fixed text (`TAIL_EXCERPT_NUMBERS`) stands at the start of the closing
 block, the last thing the model reads in both block orders, whenever retrieval returned a hit: write
 the excerpt's number, `[n]`, after each statement taken from it, and still write the `Citations:`
 section. It is priced with that block, is the same for ordinary, coding and SPL turns and for every
@@ -1327,10 +1327,14 @@ same in a stream, a buffered chat and `/v1/answer`:
 Citations, `verification_state` and the rejection counts are computed from the text as the model
 wrote it, so they are what they would be with the key off for the same text. Only that a number names a
 supplied excerpt is checked; that the excerpt supports the statement is not. Numbers label the
-excerpts of one request, so they are taken out of earlier answers before those enter a chat prompt.
-Backtick code is never changed. A range (`[3-5]`) or `[Excerpt 3]` is ordinary text, and so is a
+excerpts of one request, so they are taken out of earlier answers before those enter a chat prompt
+or a [state of play](#state-of-play).
+Inline backtick code and fenced code (backticks or tildes, any language or none) are never changed;
+what is code is decided in the model's whole text, so a plain fence that the finished answer loses
+still protects its code. A range (`[3-5]`) or `[Excerpt 3]` is ordinary text, and so is a
 marker over 256 characters; a bracketed number that is no reference (`[3]` in a sentence about an
-array) is read as one.
+array) is read as one, so `TBL[3]` outside code is shown as `TBL[#3]` and enters the next prompt
+as `TBL`.
 
 <a id="the-currency-line"></a>
 **The currency line** (off by default; `answer_currency_line_enabled`, a

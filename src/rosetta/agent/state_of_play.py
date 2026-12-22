@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from rosetta.agent.answer_tools import LEDGER_HEADER, carries_source_observation
 from rosetta.agent.cites import extract_body_and_citations, is_citation_shaped
+from rosetta.agent.excerpt_numbers import without_numbers
 from rosetta.agent.live_state import ZOS_HISTORY_NOTICE, ZOS_OBSERVATION_MARKER
 from rosetta.agent.prompt_frames import CHAT_END, CHAT_START, message_header, neutralize_chat
 from rosetta.agent.user_message import conservative_tokens
@@ -411,13 +412,15 @@ def _block(number: int, message: ChatMessage) -> str:
     return f"{message_header(number, role)}\n{neutralize_chat(message.content)}"
 
 
-def plan(messages: Sequence[ChatMessage], *, strip_zos: bool, room_tokens: int) -> Draft:
+def plan(messages: Sequence[ChatMessage], *, strip_zos: bool, room_tokens: int,
+         drop_excerpt_numbers: bool = False) -> Draft:
     """The framed chat and its counts. Every non-system message, in order and whole, keeps its
     number in the chat; earlier drafts are left out and counted. When the system text and the
     framed chat exceed `room_tokens` (an upper-bound price), the oldest whole messages are left
     out until they fit. Raises ObservationChat or TooLargeForWindow. A Splunk or GitLab
     observation, found as the request path finds it, is refused with the strip key on or off:
-    there is no line to replace a search or a GitLab read with."""
+    there is no line to replace a search or a GitLab read with. With `drop_excerpt_numbers`
+    (the excerpt-number key) an answer enters without them: each names an excerpt of its own turn."""
     if carries_source_observation(messages):
         raise ObservationChat
     marked = [m for m in messages if ZOS_OBSERVATION_MARKER in m.content]
@@ -433,6 +436,8 @@ def plan(messages: Sequence[ChatMessage], *, strip_zos: bool, room_tokens: int) 
         content, count = _stripped(message)
         if number in drafts:
             continue
+        if drop_excerpt_numbers and message.role == "assistant":
+            content = without_numbers(content)
         kept.append((number, ChatMessage(role=message.role, content=content)))
         replaced.append(count)
         if message.role == "assistant" and not count:
