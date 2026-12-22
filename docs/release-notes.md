@@ -2793,3 +2793,17 @@ Nothing is removed from the extension surface.
 - Going back: remove the key and deploy; the keys stay ([deploy](deploy.md#qdrant-operator-secret)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 A development namespace can be deployed through the platform's Argo CD, off by default
+
+- `ARGOCD_PROJECT` (rollout, unset by default; `airgap.env` or the environment, not the task command line): with the
+  platform's project name, `airgap:deploy` hands both charts to Argo CD as the Application `rosetta` in place of the
+  two Helm upgrades. The command, its checks and its waits stay the same. A first version, for a new development
+  namespace only; it needs `QDRANT_OPERATOR_SECRET_ENABLED=true`.
+- Each bundle gains `charts-image.tar` (about 0.5 MB): the charts of that commit as one OCI artifact, in the signed
+  MANIFEST (`charts_digest`, `charts_config_digest`). `airgap:load` pushes it, to the new registry repository
+  `rosetta-charts`, only while the key is set.
+- With the key unset nothing changes: the same render, the same Helm commands, the same images loaded.
+- To try it, and the way back to Helm: [deploy](deploy.md#argo-cd).
+
+Nothing is removed from the extension surface.

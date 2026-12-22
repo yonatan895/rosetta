@@ -123,6 +123,9 @@ Five checks run in this order and the first failure stops the run:
   3600` on a projected service-account token (the lifetime when none is given); and an empty
   value (`""`, `false`, `[]`) equals an absent one, since the API server does not store it.
   The list is `CLUSTER_ADDED` in `check_agent_rollout.py`.
+  With [`ARGOCD_PROJECT`](#argo-cd) there is no Helm record. The Application `rosetta` must then be
+  in sync at the signed charts digest, and the same comparison runs for every Deployment and
+  StatefulSet against the manifest Argo CD recorded on it.
 - **A check that cannot run fails.** No packed MANIFEST, no agent pod, a listing that is cut
   short, a Helm record that cannot be read and a smoke that skipped its search (nothing
   ingested yet) each end the run non-zero.
@@ -857,6 +860,59 @@ release like `airgap:deploy`.
   `oc -n $NAMESPACE label secret <release>-apikey app.kubernetes.io/managed-by=Helm` and
   `oc -n $NAMESPACE annotate secret <release>-apikey meta.helm.sh/release-name=<release> meta.helm.sh/release-namespace=$NAMESPACE`.
   Do not use `helm rollback` after a rotation: a revision in the chart's form stores the keys of its time.
+
+<a id="argo-cd"></a>
+**Apply through the platform's Argo CD (`ARGOCD_PROJECT`, unset by default).** A first version, for a new development
+namespace only ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md), amendment of 2026-12-22). With the
+project's name set, `airgap:deploy` stays the one command. It makes every check and both renders as before; in
+place of the two `helm upgrade` commands it applies the Application `rosetta` in `NAMESPACE`, asks Argo CD for
+one sync with prune, and waits at most 600 s for the answer. Rollout waits, image checks, provisioning and smoke
+follow unchanged. You get one view of every deployed object and of any difference from the release; no step of
+the deploy goes away. Unset, nothing differs: the same Helm commands and no new registry repository.
+
+- **What is applied.** Both charts come from `<INTERNAL_REGISTRY>/rosetta-charts` at the digest the signed MANIFEST
+  records. The artifact (`charts-image.tar`, about 0.5 MB) is built from the committed charts when a release is
+  packed, and `airgap:load` pushes it only while the key is set. The values file goes into the Application as text
+  and each Helm flag as the field of the same meaning.
+- **Way in, a new namespace:** `sh scripts/airgap/qdrant_keys.sh create`; set `QDRANT_OPERATOR_SECRET_ENABLED=true` and
+  `ARGOCD_PROJECT` in `airgap.env` and leave them there; then `airgap:load`, `airgap:validate`, `airgap:deploy`.
+- **It refuses,** before any change: a render in which the chart makes the Qdrant keys (`E_ARGOCD_KEYS`), a namespace
+  name over 55 characters (`E_ARGOCD_NAMESPACE`), Applications it cannot read (`E_ARGOCD_UNREADABLE`), a checkout
+  that is no packed release (`E_ARGOCD_RELEASE`), an Application `rosetta` that deploys something else, and one whose
+  sync still runs. A deploy without the key refuses a namespace whose objects Argo CD deploys.
+- **When the sync fails** (`E_ARGOCD_SYNC`) or does not end (`E_ARGOCD_TIMEOUT`), the message names the failing objects
+  in Argo CD's words. "Argo CD has not started this sync" means that it does not watch the namespace, or that the
+  project does not allow it.
+- **Between deploys** nothing syncs by itself. Argo CD shows a changed or deleted object as out of sync; the next
+  deploy repairs it. It does not show an environment variable that was only added: `prove.sh` finds that, on every
+  workload. Whoever may edit Applications in the namespace can point this one at other charts until the next
+  deploy; Argo CD checks no signature here. Limit that right to the operators.
+- **Switching a feature off** removes its objects; a kept data claim stays.
+- **Rollback:** the previous release's own `airgap:deploy`, with the same two keys. A release that does not know
+  `ARGOCD_PROJECT` needs the way back first.
+- **Way back to Helm.** The pods keep running, and volumes and keys stay. If the first command prints a finalizer,
+  stop: with one, a deletion can take the objects with it.
+
+  ```sh
+  K="oc -n $NAMESPACE"; mine="app.kubernetes.io/instance=${NAMESPACE}_rosetta"
+  kinds=networkpolicy,service,configmap,serviceaccount,persistentvolumeclaim,deployment,statefulset,cronjob,poddisruptionbudget,route
+  $K get applications.argoproj.io/rosetta -o 'jsonpath={.metadata.finalizers}'
+  $K delete applications.argoproj.io/rosetta --cascade=orphan
+  $K annotate $kinds -l "$mine,helm.sh/chart" --overwrite \
+    "meta.helm.sh/release-name=$QDRANT_RELEASE" "meta.helm.sh/release-namespace=$NAMESPACE"
+  $K label $kinds -l "$mine" app.kubernetes.io/instance-
+  # Only when `helm -n $NAMESPACE list` does not show the Qdrant release (Helm never installed it here):
+  $K delete "statefulset/$QDRANT_RELEASE" --cascade=orphan
+  ```
+
+  With `METRICS_ENABLED=true` add `servicemonitor` to the kinds. Then remove `ARGOCD_PROJECT`, keep
+  `QDRANT_OPERATOR_SECRET_ENABLED=true`, and run `airgap:deploy`. The last command deletes only the StatefulSet
+  object: Helm cannot take it over from Argo CD, creates it again, and it adopts the running pods.
+
+Questions for the platform team before the first use: does the instance watch Applications in this namespace,
+and under which project; does the project allow `oci://` sources from the site registry, and with which credential
+and CA; does it add automated sync, self-heal or a finalizer; may its ServiceAccount in the namespace update and
+delete every kind the charts render; who else may edit Applications there.
 
 The published-bundle Kind lifecycle lane uses the same chart and values
 mapper for A/A/B/failed rollout/recovery A/B/redeploy A. It checks admitted
