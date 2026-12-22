@@ -266,6 +266,8 @@ class Settings(BaseSettings):
     # Reasoning LLM (LiteLLM / vLLM)
     llm_base_url: str | None = None
     llm_model_reasoning: str | None = None
+    # The model's id in the operator's models file: a label in logs and records.
+    llm_model_id: str = Field(default="", pattern=r"^(?:[a-z0-9][a-z0-9-]{0,31})?$")
     # Reasoning gateway key; unset keeps the keyless shape. Never logged.
     llm_api_key: str | None = None
     # Long because /v1/answer never retries.

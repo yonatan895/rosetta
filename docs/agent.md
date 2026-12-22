@@ -1905,7 +1905,9 @@ one digest for its life; there is no per-user or per-request configuration.
 Every `answer` and `chat` line of a finalized answer, zero-evidence declines included, and its
 [feedback record](#answer-feedback) carry `settings_digest` and `corpus_build`, the build id of
 the published corpus the answer was retrieved from (null for a store with no build binding). A
-[state-of-play](#state-of-play) draft is not an answer and carries neither. `rag_settings_info`
+[state-of-play](#state-of-play) draft is not an answer and carries neither. With a
+[models file](deploy.md#models-file) both also carry `model_id`, the model's id in that file; it
+is a label, not a counted Setting. `rag_settings_info`
 ([metric contract](metric-contract.md)) names the digest on `/metrics`. Comparing two
 configurations: [install and operations](install_and_ops.md#compare-configurations).
 

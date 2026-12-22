@@ -133,6 +133,14 @@ done' "$1/scripts/airgap/gap-rehearsal" "$1/scripts/airgap/common.sh" "$SETTING_
         die "the settings of $1 could not be resolved by its own common.sh"
 }
 
+# models_file <workspace>: the installed release's models files, which its airgap.env may name
+# (LLM_MODELS_FILE), beside that workspace's own airgap.env.
+models_file() {
+    for _gr_models in "$INSTALLED"/models*.yaml; do
+        [ ! -f "$_gr_models" ] || cp "$_gr_models" "$1/"
+    done
+}
+
 # field <prefix> <n> <file>: field n of the one line that starts with prefix.
 field() {
     awk -v prefix="$1" -v n="$2" '$1 == prefix { print $n; found++ } END { exit found == 1 ? 0 : 1 }' "$3"
@@ -472,6 +480,7 @@ cmd_rehearse() {
         echo "NAMESPACE=$REHEARSAL_NS"
         echo "IMAGE_SHA=$FORK_SHA"
     } > "$WORKSPACE/airgap.env"
+    models_file "$WORKSPACE"
     settings "$WORKSPACE" "$STATE/settings-rehearsal"
     { [ "$(check setting --settings "$STATE/settings-rehearsal" --key NAMESPACE)" = "$REHEARSAL_NS" ] &&
         [ "$(check setting --settings "$STATE/settings-rehearsal" --key IMAGE_SHA)" = "$FORK_SHA" ]; } ||
@@ -573,6 +582,7 @@ cmd_rehearse() {
         echo "# gap rehearsal: this workspace's own commit (the last assignment wins)"
         echo "IMAGE_SHA=$FORK_SHA"
     } > "$PROMOTED/airgap.env"
+    models_file "$PROMOTED"
     settings "$PROMOTED" "$STATE/settings-promoted"
     { [ "$(check setting --settings "$STATE/settings-promoted" --key NAMESPACE)" = "$INSTALLED_NS" ] &&
         [ "$(check setting --settings "$STATE/settings-promoted" --key INTERNAL_REGISTRY)" = "$REGISTRY" ] &&

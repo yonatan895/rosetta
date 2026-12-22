@@ -129,6 +129,9 @@ class Tunable:
     # Live Evidence Protocol). True without it is refused with needs_message(), here and by the
     # agent's Settings; false, or unset, needs nothing.
     needs: str = ""
+    # The key's field in models.yaml, when its value follows from the served reasoning model
+    # (operator_keys.OperatorKey.model_field).
+    model_field: str = ""
 
     @property
     def names_pattern(self) -> str:
@@ -229,13 +232,13 @@ TUNABLES: tuple[Tunable, ...] = (
             "Hits one retrieval offers candidate selection; at or below ANSWER_HIT_LIMIT selection "
             "makes no call.",
             minimum=2, maximum=100,
-            lifecycle="capacity"),
+            model_field="evidence.select_candidates", lifecycle="capacity"),
     Tunable("ANSWER_SELECT_EXCERPT_CHARS", "int", 600, _AGENT, "measured",
             "Characters of each candidate's text the candidate-selection call reads; 8192 covers any "
             "whole chunk. Above 600 a prompt past the model window makes no call and the turn packs the "
             "retrieval order (docs/agent.md#candidate-selection).",
             minimum=100, maximum=8192,
-            lifecycle="rollout",
+            model_field="evidence.select_excerpt_chars", lifecycle="rollout",
             exit_evidence="the site night's ANSWER_SELECT_EXCERPT_CHARS arm result",
             review_by="2027-02-01"),
     Tunable("ANSWER_SELECT_IDENTIFIERS_ENABLED", "bool", False, _AGENT, "measured",
@@ -268,7 +271,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "The answer call's timeouts still bound how long it may run (docs/agent.md#answer-output-ceiling).",
             minimum=1, maximum=131072,
             unset_means="keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve",
-            lifecycle="capacity"),
+            model_field="output.ceiling", lifecycle="capacity"),
     Tunable("LLM_LARGE_PROMPT_BUDGET_ENABLED", "bool", False, _AGENT, "measured",
             "Where a completion counts prompts (a gateway without /tokenize, or "
             "LLM_TOKEN_COUNT_SOURCE=completion_usage), a large prompt (128 KiB of text and more) is not "
@@ -293,7 +296,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "Reading-order neighbours neighbour expansion adds per turn; ANSWER_EXPAND_ENABLED=false "
             "adds none.",
             minimum=1, maximum=128,
-            lifecycle="capacity"),
+            model_field="evidence.expand_budget", lifecycle="capacity"),
     Tunable("ANSWER_EXPAND_PER_HIT", "int", 4, _AGENT, "measured",
             "Reading-order neighbours neighbour expansion adds per hit.",
             minimum=1, maximum=16,
@@ -317,7 +320,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "Reading-window chunks one answer adds, nearest first and then by hit rank; when the prompt "
             "is full the farthest go first and a retrieved hit is never displaced. 0 adds none.",
             minimum=0, maximum=1024,
-            lifecycle="rollout",
+            model_field="evidence.window_budget", lifecycle="rollout",
             exit_evidence="the site night's ANSWER_WINDOW_ENABLED arm result (goes or stays with that key)",
             review_by="2027-02-01"),
     Tunable("ANSWER_WINDOW_HITS", "int", 8, _AGENT, "measured",
@@ -355,7 +358,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "Retrieved excerpts a research-mode or tool-research turn holds after its follow-up "
             "searches; the first search's are never dropped (docs/deploy.md#research-packed-cap).",
             minimum=1, maximum=256,
-            lifecycle="capacity"),
+            model_field="evidence.research_excerpts", lifecycle="capacity"),
     Tunable("RESEARCH_PLAN_MAX_EXCERPTS", "int", 16, _AGENT, "measured",
             "Excerpts shown to research mode's planning call.",
             minimum=1, maximum=64,
@@ -367,7 +370,7 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of research mode's planning call.",
             minimum=32, maximum=32768,
-            lifecycle="capacity"),
+            model_field="planning.research_tokens", lifecycle="capacity"),
     Tunable("RESEARCH_SELECT_ENABLED", "bool", False, _AGENT, "measured",
             "With ANSWER_SELECT_ENABLED on, a research-mode turn keeps candidate selection: its first "
             "search is the selected list and the follow-up hits append after it. The selection call "
@@ -443,7 +446,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "Retrieved excerpts a turn holds once identifier lookups have added theirs; the ordinary "
             "retrieval's are never dropped.",
             minimum=1, maximum=64,
-            lifecycle="rollout",
+            model_field="evidence.identifier_excerpts", lifecycle="rollout",
             exit_evidence="a site trial of identifier lookups on a pasted log (goes or stays with IDENTIFIER_LOOKUPS_ENABLED)",
             review_by="2027-02-01"),
     # Read whole (docs/deploy.md#read-whole). The name patterns restate config.READ_WHOLE_NAME_RULES.
@@ -459,7 +462,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "quarters of the largest model window, so the question, the other excerpts and the output "
             "reserves keep room.",
             minimum=1024, maximum=786432,
-            lifecycle="capacity"),
+            model_field="evidence.whole_read_tokens", lifecycle="capacity"),
     Tunable("READ_WHOLE_MAX_DOCUMENTS", "int", 4, _AGENT, "measured",
             "Documents or members among an answer's hits it tries to read whole, companions apart; each "
             "tried is counted, and fetched only when its count is within READ_WHOLE_MAX_CHUNKS, so this "
@@ -517,7 +520,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "Output tokens of a state of play beyond the thinking reserve; it stops a runaway draft "
             "and does not make it shorter.",
             minimum=200, maximum=4000,
-            lifecycle="capacity"),
+            model_field="output.state_of_play", lifecycle="capacity"),
     Tunable("STATE_OF_PLAY_ZOS_STRIP_ENABLED", "bool", False, _AGENT, "measured",
             "A chat that read from z/OS gets a state of play: each answer that read is replaced by a "
             "line naming what was read and when, and what later answers quoted stays. Premise: every "
@@ -583,7 +586,7 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("TOOL_RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
             "Output tokens of each tool-research planning call.",
             minimum=32, maximum=32768,
-            lifecycle="capacity"),
+            model_field="planning.tool_tokens", lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_PLAN_EFFORT", "enum", "lowest", _AGENT, "measured",
             "Reasoning effort of every tool-research planning call (the first attempt and its length "
             "retry), at which its prompt-fit count and retry cap are taken too: lowest is the lowest "
@@ -596,7 +599,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "No existing key does this: LLM_REASONING_EFFORTS also moves the quick answer depth and "
             "every other auxiliary call.",
             choices=("lowest", "low", "medium", "high", "xhigh"),
-            lifecycle="rollout",
+            model_field="planning.tool_effort", lifecycle="rollout",
             exit_evidence="a paired tool-qualification run (planning at lowest against the set effort, same "
                           "scenarios) and the maintainer's choice of the value that stays; the value then "
                           "becomes fixed or follows another key",
@@ -1084,14 +1087,22 @@ def describe(values: Mapping[str, str]) -> list[str]:
     return lines
 
 
+# Operator keys other than tunables that the Task bridge does not carry.
+FILE_ONLY_KEYS: tuple[str, ...] = ("LLM_MODELS_FILE",)
+
+
 def refuse_task_variables(names: str) -> None:
-    """Refuse a tunable given as KEY=value on the task command line: the Task bridge does
+    """Refuse a tunable or a file-only key given as KEY=value on the task command line: the Task bridge does
     not carry it, so it would be dropped without a word. `names` is the wrapper's
     blank-separated list; the message names a registry key, never caller text."""
     given = set(names.split())
     for entry in TUNABLES:
         if entry.name in given:
             raise ValueError(f"{entry.name} is a site tunable, which the task command line does not carry: "
+                             "set it in the operator file (airgap.env) or the environment")
+    for name in FILE_ONLY_KEYS:
+        if name in given:
+            raise ValueError(f"{name} is not carried by the task command line: "
                              "set it in the operator file (airgap.env) or the environment")
 
 

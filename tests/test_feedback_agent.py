@@ -123,11 +123,22 @@ def test_every_finalized_answer_is_recorded_exactly_once(feedback_client, monkey
     # The configuration and the corpus build that produced this answer.
     assert telemetry["settings_digest"] == answer_settings_digest(app_mod.settings)
     assert telemetry["corpus_build"] == BUILD_ID
+    assert "model_id" not in telemetry  # no models file: the record is as before
     if endpoint == "answer":
         assert record.request_id == response.json()["request_id"]
     if endpoint == "answer_stream":
         [final] = [p for n, p in _parse_sse_events(response.text) if n == "final"]
         assert record.request_id == final["request_id"]
+
+
+def test_the_record_names_the_model_of_the_models_file(feedback_client, monkeypatch):
+    """The id is a label: it is in the record and changes no digest."""
+    digest = answer_settings_digest(app_mod.settings)
+    monkeypatch.setattr(app_mod.settings, "llm_model_id", "large")
+    assert feedback_client.post("/v1/answer", json={"query": QUERY}).status_code == 200
+    [record] = _records()
+    assert record.telemetry["model_id"] == "large"
+    assert record.telemetry["settings_digest"] == digest == answer_settings_digest(app_mod.settings)
 
 
 def test_disabled_feedback_builds_no_client_and_records_nothing(monkeypatch, synthetic_pdf,

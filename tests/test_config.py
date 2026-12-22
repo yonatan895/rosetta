@@ -324,6 +324,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "embed_model_revision": "",
     "llm_base_url": None,
     "llm_model_reasoning": None,
+    "llm_model_id": "",
     "llm_api_key": None,
     "answer_timeout_s": 300.0,
     "prompt_max_context_chars": 32000,
@@ -926,6 +927,8 @@ def test_every_setting_is_classed_as_shaping_answers_or_not():
         # other routes, a start-up check, telemetry
         "evidence_max_bytes", "name_sweep_enabled", "name_sweep_max_chunks", "name_sweep_timeout_s",
         "tool_research_splunk_paced_check", "log_level", "metrics_enabled",
+        # the operator's name for the settings; the settings themselves are in the digest
+        "llm_model_id",
         # ingest
         "qdrant_ingest_timeout_s", "qdrant_shard_number", "qdrant_replication_factor",
         "qdrant_write_consistency_factor", "batch_size", "dense_quantization",

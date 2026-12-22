@@ -8,6 +8,7 @@ Fail-closed with "FAIL: ..." on invalid selected input; never prints secrets."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -482,6 +483,8 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
 
     reasoning_model = env("LLM_MODEL_REASONING")
     reasoning_base = env("LLM_BASE_URL") if reasoning_model else ""
+    # common.sh resolved the models file: the default model's settings are the ordinary keys.
+    models = json.loads(os.environ.get("AIRGAP_MODELS") or '{"models": []}')["models"]
 
     try:
         # Site sizing keys AGENT_*: unset keeps the chart default.
@@ -572,6 +575,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
                 **embedding_overrides(model_config),
             },
             "reasoning": {"baseUrl": reasoning_base, "model": reasoning_model,
+                          **({"modelId": models[0]["id"]} if models else {}),
                           **reasoning_overrides(model_config)},
             "rerank": {
                 "enabled": rerank_enabled,

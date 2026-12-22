@@ -120,7 +120,7 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "health_qdrant_timeout_s", "health_embed_timeout_s", "health_rerank_timeout_s",
     "health_rerank_ttl_s",
     # Logs, metrics, traces and the feedback record, written about an answer.
-    "log_level", "metrics_enabled", "otel_sample_ratio", "otel_export_queue_size",
+    "llm_model_id", "log_level", "metrics_enabled", "otel_sample_ratio", "otel_export_queue_size",
     "otel_export_timeout_ms", "feedback_enabled", "feedback_queue_size", "feedback_timeout_s",
     "feedback_drain_timeout_s", "feedback_retention_days", "feedback_purge_first_delay_s",
     "feedback_purge_interval_s",

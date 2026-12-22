@@ -115,6 +115,7 @@
           "properties": {
             "baseUrl": { "type": "string" },
             "model": { "type": "string" },
+            "modelId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$" },
             "chatMaxTurns": { "type": "integer", "minimum": 1, "maximum": 200 },
             "chatMaxPriorTurnChars": { "type": "integer", "minimum": 200, "maximum": 200000 },
             "answerHitLimit": { "type": "integer", "minimum": 1, "maximum": 100 },

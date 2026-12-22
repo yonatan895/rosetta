@@ -2488,3 +2488,26 @@ Nothing is removed from the extension surface.
   release's chart does not know it.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 The model's settings in one file, models.yaml, by key
+
+With `LLM_MODELS_FILE` unset this entry changes one thing: a `models.yaml` that lies beside the
+operator file is refused, because it would not count. The rendered manifests, requests and prompts are the same.
+
+- `LLM_MODELS_FILE` (default unset): the name of a `models*.yaml` file beside `airgap.env` that holds the
+  reasoning model's id, readable name, served name, window, reserves, efforts, request form, image
+  support and evidence depth ([models file](deploy.md#models-file)). Start from
+  `models.yaml.example`. While it is set those settings are refused in `airgap.env`, and every stage
+  that reads the operator configuration needs PyYAML on the host.
+- The task command line does not carry the key: set it in `airgap.env` or the environment.
+- With the key set, `airgap:validate` and `airgap:deploy` print the model's settings, what changes
+  against the running agent, and whether the model server reports a window (`max_model_len`) at least
+  as large as the configured one. A larger configured window stops the deploy; without that report, a
+  gateway's own token limits included, the window is shown as not verified.
+- With the key set, answer logs, feedback records and the feedback report carry `model_id`.
+
+To try it, copy the example, move the model settings into it, set the key and run
+`airgap:validate`. To back it out, move the settings back into `airgap.env`, remove the key and the
+file, and deploy again. A release before this one does not know the key.
+
+Nothing is removed from the extension surface.

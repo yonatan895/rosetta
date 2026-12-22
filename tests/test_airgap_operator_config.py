@@ -132,6 +132,7 @@ def test_registry_entries_are_complete_and_well_typed():
         OPERATOR_KEYS_BY_NAME,
         VALID_SURFACES,
     )
+    from scripts.airgap.tunables import FILE_ONLY_KEYS
 
     assert len(OPERATOR_KEYS) >= 128
     assert len(OPERATOR_KEYS_BY_NAME) == len(OPERATOR_KEYS), "duplicate key name in registry"
@@ -142,8 +143,10 @@ def test_registry_entries_are_complete_and_well_typed():
         assert entry.description.strip(), entry.name
         assert entry.surfaces and entry.surfaces <= VALID_SURFACES, (entry.name, entry.surfaces)
         assert "shell_snapshot" in entry.surfaces, entry.name
-        # A site tunable is set in the operator file or the environment; the Task bridge does not carry it.
-        assert ("task_bridge" in entry.surfaces) != ("tunable" in entry.surfaces), entry.name
+        # The Task bridge does not carry a site tunable or a file-only key: one named on the task
+        # command line is refused (tunables.refuse_task_variables), never dropped.
+        file_only = "tunable" in entry.surfaces or entry.name in FILE_ONLY_KEYS
+        assert ("task_bridge" in entry.surfaces) != file_only, entry.name
         if entry.key_type == "enum":
             assert entry.allowed_values, f"enum key {entry.name} must declare allowed_values"
         if "mapper" in entry.surfaces:
@@ -213,7 +216,8 @@ def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and
 
     make_bin_tree(tmp_path, ["common.sh"])
     write_stub(tmp_path / "bin" / "helm", "#!/bin/sh\necho v4.3.0+g0000000\n")
-    keys = list(operator_env_keys())
+    # The models file is a file to read, not a value to pass on (its own tests below).
+    keys = [key for key in operator_env_keys() if key != "LLM_MODELS_FILE"]
 
     map_log = tmp_path / "map_env.json"
     mc_log = tmp_path / "mc_env.json"
@@ -537,6 +541,9 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
         "airgap.env.example",
         "tests/fixtures/extension-surface.json",
         "charts/rosetta/values.schema.json",
+        "scripts/airgap/models.schema.json",
+        "models.yaml.example",
+        "docs/deploy.md",
     ):
         dst = tmp_path / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -598,7 +605,8 @@ def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):
     from scripts.airgap.operator_keys import check_sync
 
     for rel in ("scripts/airgap/common.sh", "taskfiles/airgap.yml", "airgap.env.example",
-                "tests/fixtures/extension-surface.json"):
+                "tests/fixtures/extension-surface.json",
+                "scripts/airgap/models.schema.json", "models.yaml.example", "docs/deploy.md"):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / rel, tmp_path / rel)
     schema_rel = "charts/rosetta/values.schema.json"
@@ -1231,3 +1239,193 @@ def test_the_tool_list_help_and_the_example_catalogue_name_every_declared_tool()
     assert _copies_not_naming(TOOL_RESEARCH_TOOL_NAMES) == []
     assert _copies_not_naming((*TOOL_RESEARCH_TOOL_NAMES, "splunk_stub")) == [
         "operator_keys: TOOL_RESEARCH_TOOLS help", "airgap.env.example: the tool-research catalogue comment"]
+
+
+# ------------------------------------------------------------------ Models file (models.yaml)
+
+SUPPLIED = "supplied-text-never-shown"
+MODEL_A = "models:\n  big:\n    model: model-a\n    window: 1048576\n"
+
+
+def _models_show(tmp_path: Path, operator: str, text: str | bytes | None, *, name: str = "models.yaml",
+                 **env: str) -> subprocess.CompletedProcess[str]:
+    """airgap:config show over an operator file with a models file beside it, outside the checkout."""
+    tree = tmp_path / "tree"
+    if not tree.exists():
+        tree.mkdir()
+        make_bin_tree(tree, ["common.sh", "config.sh"])
+    site = tmp_path / "site"
+    site.mkdir(exist_ok=True)
+    (site / "airgap.env").write_text(operator, encoding="utf-8")
+    if text is not None:
+        (site / name).write_bytes(text.encode() if isinstance(text, str) else text)
+    return _run_config_sh(tree, {"PATH": system_path(tree / "bin"), "AIRGAP_ENV": str(site / "airgap.env"), **env},
+                          "show")
+
+
+def test_the_models_file_is_the_one_source_of_the_model_settings(tmp_path):
+    """The file's values are the effective ones, byte for byte; another file leaves nothing of the
+    first; the operator file's own keys stay its own."""
+    big = """\
+models:
+  big:
+    label: 'Deep: analysis'
+    model: "model $HOME $(id) 'a'"   # a comment
+    window: 1048576
+    output: {ceiling: 65536}
+    reasoning:
+      efforts: [high, low]
+      standard: {simple: low, complex: high}
+    request:
+      extra_body:
+        chat_template_kwargs: {enable_thinking: true}
+        stop: ["on", plain text]
+        top_p: 0.95
+        seed: null
+""".replace("\n", "\r\n")
+    site = "NAMESPACE=site-ns\nREQUEST_MAX_CONCURRENT=2\nLLM_MODELS_FILE=models.yaml\n"
+    first = _models_show(tmp_path, site, big)
+    assert first.returncode == 0, first.stderr
+    body = '{"chat_template_kwargs":{"enable_thinking":true},"stop":["on","plain text"],"top_p":0.95,"seed":null}'
+    for line in ("LLM_MODEL_REASONING = model $HOME $(id) 'a'", "LLM_MAX_MODEL_LEN = 1048576",
+                 "LLM_ANSWER_OUTPUT_CEILING = 65536", "LLM_REASONING_EFFORTS = high,low",
+                 "LLM_REASONING_EFFORT_COMPLEX = high", f"LLM_EXTRA_BODY = {body}"):
+        assert f"  {line}  [set (models.yaml)]\n" in first.stdout
+    assert "  REQUEST_MAX_CONCURRENT = 2  [set (file)]\n" in first.stdout
+    second = _models_show(tmp_path, site, "models: {small: {model: model-b, window: 262144}}\n")
+    assert second.returncode == 0, second.stderr
+    assert "  LLM_MODEL_REASONING = model-b  [set (models.yaml)]\n" in second.stdout
+    assert re.search(r"LLM_ANSWER_OUTPUT_CEILING = \S+  \[default\]\n", second.stdout)
+    assert "  LLM_REASONING_EFFORT_COMPLEX = medium  [default]\n" in second.stdout
+    # A stage started by a stage inherits the resolved keys, and resolves to the same.
+    inherited = _models_show(tmp_path, site, None, LLM_MODEL_REASONING="model-b", LLM_MAX_MODEL_LEN="262144")
+    assert inherited.returncode == 0, inherited.stderr
+
+
+@pytest.mark.parametrize(("line", "says"), [
+    # What the file does not take: site keys, unknown and repeated fields.
+    (f"    api_key: {SUPPLIED}", "line 5: a field that models.big does not take"),
+    (f"    LLM_BASE_URL: https://user:{SUPPLIED}@gw.example/v1", "line 5: a field that models.big does not take"),
+    (f"    output: {{{SUPPLIED}: 1}}", "line 5: a field that models.big.output does not take"),
+    ("    window: 4096", "line 5: a field of models.big is written twice"),
+    ("    request: {extra_body: {a: 1, a: 2}}", "line 5: a field of models.big.request.extra_body (LLM_EXTRA_BODY) is written twice"),
+    # YAML beyond plain mappings, lists and scalars.
+    ("    label: &a text", "line 5: an anchor or alias"),
+    ("    label: *a", "line 5: an anchor or alias"),
+    ("    <<: {window: 4096}", "line 5: a field name under models.big must be plain text"),
+    (f"    label: !!python/name:os.{SUPPLIED} ''", "line 5: a YAML tag"),
+    (f"---\nmodels: {SUPPLIED}", "line 5: a second document"),
+    (f"    label: [{SUPPLIED}", "not valid YAML"),
+    ("    label: " + "[" * 40 + "]" * 40, "line 5: nested too deeply"),
+    # A value whose type is not the field's, or that the text only suggests.
+    ("    output: {ceiling: 1e5}", "line 5: models.big.output.ceiling (LLM_ANSWER_OUTPUT_CEILING) must be a whole number from 1 to 131072"),
+    ("    output: {ceiling: 0100}", "must be a whole number from 1 to 131072"),
+    ('    output: {ceiling: "100"}', "must be a whole number from 1 to 131072"),
+    ("    output: {ceiling: 131073}", "must be a whole number from 1 to 131072"),
+    ("    output: {ceiling: }", "has no value: remove the line to keep the default"),
+    ("    images: {enabled: on}", "line 5: models.big.images.enabled (CHAT_IMAGES_ENABLED) must be true or false"),
+    ("    label: no", "line 5: models.big.label must be text: put it in quotes"),
+    ("    label: 1e6", "line 5: models.big.label must be text: put it in quotes"),
+    ('    label: "a\\nb"', "line 5: models.big.label must be one line of 1 to 60 characters"),
+    ("    request: {extra_body: {stop: off}}", "write true, false, null or a plain decimal number, or quote the text"),
+    ("    reasoning: {efforts: low}", "models.big.reasoning.efforts (LLM_REASONING_EFFORTS) must be a list"),
+    ("    reasoning: {efforts: [low, low]}", "(LLM_REASONING_EFFORTS) repeats an entry"),
+    (f"    reasoning: {{efforts: [{SUPPLIED}]}}", "must be one of low, medium, high, xhigh"),
+    ("    reasoning: low", "line 5: models.big.reasoning must be a mapping of fields"),
+    ("#" + "x" * 65536, "larger than 65536 bytes"),
+])
+def test_a_models_file_that_is_not_plain_settings_is_refused(tmp_path, line, says):
+    done = _models_show(tmp_path, "LLM_MODELS_FILE=models.yaml\n", f"{MODEL_A}{line}\n")
+    assert (done.returncode, done.stdout) == (1, "")
+    assert done.stderr.startswith("FAIL: models.yaml") and done.stderr.count("\n") == 1
+    assert says in done.stderr and SUPPLIED not in done.stderr
+
+
+@pytest.mark.parametrize(("text", "says"), [
+    ("", "the file is empty"),
+    ("models: {}\n", "line 1: models must map each model's id to its settings"),
+    ("models: {a: {model: m, window: 4096}}\nsite: {}\n", "line 1: the file must hold one field, models"),
+    ("models: {../a: {model: m, window: 4096}}\n", "line 1: a model's id must be 1 to 32 of a-z 0-9 and -"),
+    ("models: {a: {model: m}}\n", "line 1: models.a must set window"),
+    (b"models: \xff\n", "not UTF-8 text"),
+])
+def test_a_models_file_without_one_complete_model_is_refused(tmp_path, text, says):
+    done = _models_show(tmp_path, "LLM_MODELS_FILE=models.yaml\n", text)
+    assert (done.returncode, done.stdout) == (1, "") and says in done.stderr
+
+
+@pytest.mark.parametrize(("operator", "env", "says"), [
+    # A setting left from the former model, which the file does not set.
+    ("LLM_ANSWER_OUTPUT_CEILING=9000\n", {}, "LLM_ANSWER_OUTPUT_CEILING is set in the operator file"),
+    ("LLM_MODEL_REASONING=model-a\n", {}, "LLM_MODEL_REASONING is set in the operator file"),
+    ("", {"LLM_MAX_MODEL_LEN": "4096"}, "LLM_MAX_MODEL_LEN is set in the environment"),
+])
+def test_a_model_setting_outside_the_models_file_is_refused(tmp_path, operator, env, says):
+    done = _models_show(tmp_path, f"LLM_MODELS_FILE=models.yaml\n{operator}", MODEL_A, **env)
+    assert (done.returncode, done.stdout) == (1, "")
+    assert says in done.stderr and "Move it into that file, or remove it" in done.stderr
+
+
+@pytest.mark.parametrize("case", ["stray", "broken link", "missing", "directory", "link out", "path", "other name"])
+def test_a_models_file_counts_only_by_its_key_and_only_beside_the_operator_file(tmp_path, case):
+    site = tmp_path / "site"
+    site.mkdir()
+    (tmp_path / "outside.yaml").write_text(MODEL_A, encoding="utf-8")
+    if case == "directory":
+        (site / "models.yaml").mkdir()
+    elif case == "link out":
+        (site / "models.yaml").symlink_to(tmp_path / "outside.yaml")
+    elif case == "broken link":
+        (site / "models.yaml").symlink_to(tmp_path / "gone.yaml")
+    name = {"stray": "", "broken link": "", "path": "../outside.yaml", "other name": "site.yaml"}.get(case, "models.yaml")
+    done = _models_show(tmp_path, f"LLM_MODELS_FILE={name}\n", MODEL_A if case == "stray" else None)
+    assert (done.returncode, done.stdout) == (1, "")
+    stray = "models.yaml is beside the operator file but LLM_MODELS_FILE is not set"
+    form = "LLM_MODELS_FILE must be the name of a models*.yaml file beside the operator file, not a path"
+    assert {"stray": stray, "broken link": stray, "path": form, "other name": form,
+            }.get(case, "models.yaml is not a readable regular file beside the operator file") in done.stderr
+
+
+def test_a_host_without_pyyaml_is_told_so(tmp_path):
+    real = shutil.which("python3", path=system_path())
+    front = tmp_path / "front"
+    front.mkdir()
+    (front / "python3").write_text(f'#!/bin/sh\nexec {real} -S "$@"\n', encoding="utf-8")  # no site-packages
+    (front / "python3").chmod(0o755)
+    done = _models_show(tmp_path, "LLM_MODELS_FILE=models.yaml\n", MODEL_A, PATH=system_path(front))
+    assert (done.returncode, done.stdout) == (1, "")
+    assert done.stderr == ("FAIL: LLM_MODELS_FILE needs PyYAML (the yaml module) installed for this host's python3; "
+                           "a per-user install does not count (docs/install_and_ops.md)\n")
+
+
+def test_every_field_of_the_models_file_is_one_model_setting(tmp_path):
+    """One dictionary: each registry entry with a field is reachable in the file and no other key
+    is; none is a secret, an address, a path or a key of another pod; the example offers them all."""
+    import yaml
+    from scripts.airgap import models_file, tunables
+    from scripts.airgap.operator_keys import OPERATOR_KEYS_BY_NAME, model_keys
+
+    schema = json.loads((REPO / "scripts/airgap/models.schema.json").read_text(encoding="utf-8"))
+    keys = model_keys()
+    assert sorted(models_file.model_keys(schema)) == sorted(keys)
+    # The settings an operator must change by hand from one model to the next.
+    assert {"LLM_MODEL_REASONING", "LLM_MAX_MODEL_LEN", "LLM_RESERVED_OUTPUT_TOKENS",
+            "LLM_THINKING_RESERVE_TOKENS_SIMPLE", "LLM_THINKING_RESERVE_TOKENS_COMPLEX", "LLM_ANSWER_OUTPUT_CEILING",
+            "LLM_REASONING_EFFORTS", "LLM_REASONING_EFFORT_SIMPLE", "LLM_REASONING_EFFORT_COMPLEX",
+            "LLM_EFFORT_TRANSPORT", "LLM_EXTRA_BODY", "LLM_TOKEN_COUNT_SOURCE", "CHAT_IMAGES_ENABLED",
+            "LLM_IMAGE_TOKEN_RESERVE", "ANSWER_HIT_LIMIT"} <= set(keys)
+    for name in keys:
+        entry = OPERATOR_KEYS_BY_NAME[name]
+        assert not entry.sensitive and entry.key_type not in ("secret-ref", "path"), name
+        assert not re.search(r"URL|KEY|SECRET|TOKEN$|PASSWORD|HOST|CIDR|INGEST|QDRANT|EMBED|ZOS|STORAGE", name), name
+        assert name not in tunables.BY_NAME or tunables.BY_NAME[name].pods == ("agent",), name
+    # Uncommented, less the fields that have no default to show, the example sets every other key
+    # to its default: the values and the types are the registry's.
+    text = re.sub(r"(?m)^    # ", "    ", (REPO / "models.yaml.example").read_text(encoding="utf-8"))
+    without = re.findall(r"(?m)^ +\w+:   # ([A-Z_]+)", text)
+    [model] = models_file.load(re.sub(r"(?m)^ +\w+:   # .*\n", "", text), schema).values()
+    assert set(model.settings) | set(without) == set(keys)
+    assert {key: value for key, value in model.settings.items()
+            if value != tunables.shown(OPERATOR_KEYS_BY_NAME[key].default)} == {
+        "LLM_MODEL_REASONING": "model-name-in-the-gateway", "LLM_MAX_MODEL_LEN": "1048576", "LLM_EXTRA_BODY": "{}"}
+    assert yaml.safe_load(text)["models"].keys() == {"large"}
