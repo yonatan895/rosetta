@@ -1421,10 +1421,11 @@ SMF_NAMES: dict[str, Any] = {
 _STEPS = ('| sort 0 - _time | eval ended=strftime(_time, "%Y-%m-%dT%H:%M:%S%z") | rename F_JOB AS job, '
           'F_STEP AS step, F_PSTEP AS proc_step, F_PGM AS program, F_CC AS completion_code, F_ABEND AS abend_code '
           '| table ended, job, step, proc_step, program, completion_code, abend_code')
-# What the two row templates put before their sort: only the shown columns, then (failed steps) the
-# filter, then the row cap.
+# The two row templates: only the shown columns, then (failed steps) the filter, then _STEPS with the
+# row cap as its sort's count.
 _COLUMNS = '| fields _time, F_JOB, F_STEP, F_PSTEP, F_PGM, F_CC, F_ABEND | fields - _raw'
 _FAILED = '| eval mfr_cc=tonumber(F_CC) | where (isnotnull(F_ABEND) AND F_ABEND!="") OR mfr_cc>0'
+_CAPPED = _STEPS.replace("| sort 0 - _time", "| sort 100 - _time")
 _SEEN = ('| eval first_seen=strftime(first_seen, "%Y-%m-%dT%H:%M:%S%z"), '
          'last_seen=strftime(last_seen, "%Y-%m-%dT%H:%M:%S%z")')
 
@@ -1461,11 +1462,11 @@ def _listed(app: object, headers: dict[str, str]) -> list[str]:
       f'max(_time) AS last_seen BY F_JOB | rename F_JOB AS job | sort 0 - last_seen {_SEEN} '
       '| table job, steps, first_seen, last_seen')),
     ("smf_job_steps", {"job": "PAY#01", "days": 30}, 'index="smf_a"',
-     f'(sourcetype="st:a" F_SUB="4" F_JOB="PAY#01") {_COLUMNS} | head 100 {_STEPS}'),
+     f'(sourcetype="st:a" F_SUB="4" F_JOB="PAY#01") {_COLUMNS} {_CAPPED}'),
     ("smf_failed_steps", {"days": 2}, 'index="smf_a"',
-     f'(sourcetype="st:a" F_SUB="4") {_COLUMNS} {_FAILED} | head 100 {_STEPS}'),
+     f'(sourcetype="st:a" F_SUB="4") {_COLUMNS} {_FAILED} {_CAPPED}'),
     ("smf_failed_steps", {"job": "@NIGHT", "days": 2}, 'index="smf_a"',
-     f'(sourcetype="st:a" F_SUB="4" F_JOB="@NIGHT") {_COLUMNS} {_FAILED} | head 100 {_STEPS}'),
+     f'(sourcetype="st:a" F_SUB="4" F_JOB="@NIGHT") {_COLUMNS} {_FAILED} {_CAPPED}'),
     ("smf_jobs_by_dataset", {"dataset": "SYS1.A-B.C$#@", "days": 14}, '(index="smf_b" OR index="smf_a")',
      ('((sourcetype="st:b" G_DSN="SYS1.A-B.C$#@") OR (sourcetype="st:c" H_DSN="SYS1.A-B.C$#@")) '
       '| eval job=coalesce(G_JOB, H_JOB), mfr_type=tonumber(coalesce(G_RTY, H_RTY)) '
@@ -1489,9 +1490,10 @@ def test_each_smf_template_sends_exactly_its_search_attributed_by_the_forwarded_
 
 def _play(pipeline: str, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The rows of `pipeline` over `events` in arrival order, for just the commands the row templates
-    use, as Splunk's search reference states them (head: the first N in arrival order; sort 0: every
-    row; rename: a missing source empties its target; table: exactly the named columns). The
-    reference does not say how sort orders equal times: here they keep their arrival order."""
+    use, as Splunk's search reference states them (head: the first N in arrival order; sort <n>: at most
+    n of the sorted rows, 0 for every row; rename: a missing source empties its target; table: exactly
+    the named columns). The reference does not say how sort orders equal times: here they keep their
+    arrival order, under every count."""
     rows = [dict(event) for event in events]
     for stage in pipeline.removeprefix("| ").split(" | "):
         command, _, rest = stage.strip().partition(" ")
@@ -1502,8 +1504,8 @@ def _play(pipeline: str, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             rows = [{k: v for k, v in row.items() if k in names or k.startswith("_")} for row in rows]
         elif command == "head":
             rows = rows[:int(rest)]
-        elif stage == "sort 0 - _time":
-            rows.sort(key=lambda row: -row["_time"])
+        elif capped := re.fullmatch(r"sort (\d+) - _time", stage):
+            rows = sorted(rows, key=lambda row: -row["_time"])[:int(capped[1]) or None]
         elif stage == "eval mfr_cc=tonumber(F_CC)":
             rows = [{**r, "mfr_cc": int(r["F_CC"]) if str(r.get("F_CC")).isdigit() else None} for r in rows]
         elif f"| {stage}" == _FAILED[_FAILED.index("| where"):]:
@@ -1521,10 +1523,14 @@ def _play(pipeline: str, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows
 
 
-def _arrivals(rng: random.Random) -> list[dict[str, Any]]:
-    """One window's step ends as they reach the search head: one to three indexers, each newest first,
-    merged by time; few distinct times, so many are equal; absent, empty and multi-value fields; and
-    the event's own fields under names the template assigns."""
+_ORDERS = ("newest first", "bucket by bucket", "indexer by indexer")
+
+
+def _arrivals(rng: random.Random, order: str) -> list[dict[str, Any]]:
+    """One window's step ends as they reach the search head from one to three indexers: merged newest
+    first; or, as Splunk's batch mode may read, one indexer's time bucket after another in any order; or
+    one indexer after another. Few distinct times, so many are equal; absent, empty and multi-value
+    fields; and the event's own fields under names the template assigns."""
     def event(number: int) -> dict[str, Any]:
         found = {"_time": 1_700_000_000 + rng.randrange(40) / 4, "_raw": f"raw {number}", "F_STEP": f"S{number}",
                  "F_JOB": "PAY#01", "F_PSTEP": rng.choice(["P1", None]), "F_PGM": rng.choice(["IEFBR14", ("A", "B")]),
@@ -1533,32 +1539,39 @@ def _arrivals(rng: random.Random) -> list[dict[str, Any]]:
         return {k: v for k, v in found.items() if v is not None}
 
     total, peers = rng.randrange(120), rng.randint(1, 3)
-    parts = [[event(n) for n in range(peer, total, peers)] for peer in range(peers)]
-    return list(heapq.merge(*(sorted(part, key=lambda e: -e["_time"]) for part in parts), key=lambda e: -e["_time"]))
+    parts = [sorted((event(n) for n in range(peer, total, peers)), key=lambda e: -e["_time"]) for peer in range(peers)]
+    if order == "newest first":
+        return list(heapq.merge(*parts, key=lambda e: -e["_time"]))
+    if order == "bucket by bucket":  # four buckets of ten quarter seconds in each indexer
+        parts = [[e for e in part if (e["_time"] - 1_700_000_000) // 2.5 == bucket]
+                 for part in parts for bucket in range(4)]
+        rng.shuffle(parts)
+    return [event for part in parts for event in part]
 
 
 @pytest.mark.parametrize(("tool", "arguments", "sorted_first"), [
     ("smf_job_steps", {"job": "PAY#01", "days": 1}, _STEPS),
     ("smf_failed_steps", {"days": 1}, f"{_FAILED} {_STEPS}"),
 ], ids=["job_steps", "failed_steps"])
-def test_a_row_template_cut_before_its_sort_returns_the_rows_of_the_whole_sorted_window(
+def test_a_row_template_capped_early_returns_the_rows_of_the_whole_sorted_window_in_any_arrival_order(
         tmp_path: Path, tool: str, arguments: dict[str, Any], sorted_first: str):
-    """Kills: the cut placed before a filter, at fewer rows than the cap, or on another order than newest
-    first; a shown column dropped early. The oracle is the text that sorts the whole window and leaves
-    the cut to the gateway's last `head`."""
+    """Kills: a cut that trusts the order of arrival (`head` before the sort), placed before a filter or
+    at fewer rows than the cap; a shown column dropped early. The oracle is the text that sorts the whole
+    window and leaves the cut to the gateway's last `head`."""
     fake = FakeSplunkMcp()
     gateway = splunk.build_gateway(_agent_env(tmp_path, max_rows=20), transport=fake.transport())
     _agent_run(gateway, tool, **arguments)
     sent = fake.queries[-1].split(" ```")[0].partition(") | ")[2]
-    rng, played, cut_among_equals = random.Random(20), 0, 0
-    for _ in range(300):
-        events = _arrivals(rng)
+    rng, played, cut_among_equals = random.Random(20), dict.fromkeys(_ORDERS, 0), 0
+    for number in range(300):
+        order = _ORDERS[number % 3]
+        events = _arrivals(rng, order)
         expected = _play(f"{sorted_first} | head 20", events)
-        assert _play(sent, events) == expected
+        assert _play(sent, events) == expected, order
         everything = _play(sorted_first, events)
-        played += 1
+        played[order] += 1
         cut_among_equals += len(everything) > 20 and everything[19]["ended"] == everything[20]["ended"]
-    assert played == 300 and cut_among_equals > 50
+    assert set(played.values()) == {100} and cut_among_equals > 50
 
 
 def test_the_agent_caller_is_served_only_its_own_tools_and_the_team_caller_none_of_them(tmp_path: Path):
@@ -1645,13 +1658,13 @@ def test_a_template_whose_sources_are_not_named_is_not_listed(tmp_path: Path):
 
 
 def test_an_empty_window_and_a_row_cap_are_told_apart(tmp_path: Path):
-    """Kills: a capped result read as complete, or an empty one as an error; a row template that cuts
-    before its sort at another count than the gateway's own cap."""
+    """Kills: a capped result read as complete, or an empty one as an error; a row template that
+    sorts to another count than the gateway's own cap."""
     fake = FakeSplunkMcp()
     gateway = splunk.build_gateway(_agent_env(tmp_path, max_rows=20), transport=fake.transport())
     fake.result = lambda query: {"content": [], "structuredContent": {"results": _rows(25)}, "isError": False}
     capped = _agent_run(gateway, "smf_failed_steps", days=1)["content"][0]["text"]
-    assert re.findall(r"\| head \d+", fake.queries[-1]) == ["| head 20"] * 2
+    assert re.findall(r"\| (?:head|sort) \d+", fake.queries[-1]) == ["| sort 20", "| head 20"]
     assert capped.endswith("\nThe search reached its row cap: more rows may match than are shown.")
     fake.result = lambda query: {"content": [], "structuredContent": {"results": []}, "isError": False}
     assert _body(_agent_run(gateway, "smf_failed_steps", days=1), "smf_failed_steps") == {

@@ -617,57 +617,43 @@ the fixed line "The search reached its row cap: more rows may match than are
 shown." after the frame.
 
 <a id="splunk-row-templates"></a>
-**Row templates cut, then sort.** `job-steps` and `failed-steps` list step ends. They
-drop the raw text and the columns not shown (`fields`), apply their filter, keep the
-first `backend.max_rows` events (`head`), and only then sort; so with more matches
-than rows Splunk can stop before it has read the whole window. With fewer matches the
-whole window is read as before. `jobs-by-program` and `jobs-by-dataset` end in `stats`,
-which needs every event: a cut before it would change their counts, so they have none.
-A row template returns the rows, order and columns of the same text without the early
-cut when two things hold in Splunk, which no test here can show:
+**Row templates.** `job-steps` and `failed-steps` list step ends. They keep only the shown
+columns (`fields`), apply their filter, and give their sort the row cap
+(`sort <backend.max_rows> - _time`); times and names are then written for at most that many
+rows. The sort still reads every matching event, so the scan is as long as the window
+needs: a shorter window is what shortens it. No `head` stands before the sort, because
+Splunk's pages do not settle that a distributed search delivers events newest first
+(batch mode reads bucket by bucket). `jobs-by-program` and `jobs-by-dataset` end in
+`stats`, which needs every event, and keep `sort 0`.
 
-- *Events reach `head` newest first.* Splunk's reference says that of a historical
-  search (`head` returns the most recent N events). Its page on batch mode leaves a
-  doubt: a distributed search with a transforming command, as `table` is, may read
-  bucket by bucket. Were it so here, newer rows could be missing.
-- *`sort` keeps events of equal `_time` in their order of arrival.* The reference does
-  not say. Were it not so, the row count and every row newer than the last one shown
-  are still the same; only which events of that last time are shown, and the order
-  among equal times, can differ.
+Against the same text with `sort 0 - _time` and only the gateway's last `head`, whatever
+order the events arrive in, Splunk's reference for `sort` (a count returns that many of the
+sorted results) gives:
+
+- *The same:* the number of rows, their times in order, the columns, the row-cap line, and
+  every row newer than the last time shown.
+- *Not promised:* which rows are shown of those that share exactly the last time shown, when
+  the cap falls among them, and the order of rows with equal times. The reference does not
+  say how `sort` orders equal times, for either text; if a sort with a count orders them as
+  `sort 0` does, all rows are the same.
 
 <a id="splunk-row-template-check"></a>
-**Check at the site** *(not yet run at a site)*. Do it on Splunk's search page before the
-first deploy of a release with the early cut, as a user who may read the SMF index.
+**Check at the site (optional, not yet run at a site).** It answers the two open points: the
+rows of equal times, and whether the text is faster at all. No deploy waits for it. On
+Splunk's search page, over a fixed window that ended at least a day ago and holds more failed
+steps than `backend.max_rows`, fill the `<...>` from the SMF 30 block and the row cap:
 
-1. Take a fixed window that ended at least a day ago, so that no late event arrives
-   between runs, with more failed steps in it than `backend.max_rows` (with fewer, both
-   texts read everything and the check shows nothing).
-2. Fill the `<...>` from the SMF 30 block and the row cap. A sorts the whole window, B
-   cuts first:
+```text
+index="<index>" earliest="12/01/2026:00:00:00" latest="12/02/2026:00:00:00" (sourcetype="<sourcetype>" <subtype>="4") | fields _time, <job>, <step>, <procstep>, <program>, <completion>, <abend> | fields - _raw | eval mfr_cc=tonumber(<completion>) | where (isnotnull(<abend>) AND <abend>!="") OR mfr_cc>0 | sort <cap> - _time | eval ended=strftime(_time, "%Y-%m-%dT%H:%M:%S%z") | rename <job> AS job, <step> AS step, <procstep> AS proc_step, <program> AS program, <completion> AS completion_code, <abend> AS abend_code | table ended, job, step, proc_step, program, completion_code, abend_code | head <cap>
+```
 
-   ```text
-   A: index="<index>" earliest="12/01/2026:00:00:00" latest="12/02/2026:00:00:00" (sourcetype="<sourcetype>" <subtype>="4") | eval mfr_cc=tonumber(<completion>) | where (isnotnull(<abend>) AND <abend>!="") OR mfr_cc>0 | sort 0 - _time | eval ended=strftime(_time, "%Y-%m-%dT%H:%M:%S%z") | rename <job> AS job, <step> AS step, <procstep> AS proc_step, <program> AS program, <completion> AS completion_code, <abend> AS abend_code | table ended, job, step, proc_step, program, completion_code, abend_code | head <cap>
-   B: index="<index>" earliest="12/01/2026:00:00:00" latest="12/02/2026:00:00:00" (sourcetype="<sourcetype>" <subtype>="4") | fields _time, <job>, <step>, <procstep>, <program>, <completion>, <abend> | fields - _raw | eval mfr_cc=tonumber(<completion>) | where (isnotnull(<abend>) AND <abend>!="") OR mfr_cc>0 | head <cap> | sort 0 - _time | eval ended=strftime(_time, "%Y-%m-%dT%H:%M:%S%z") | rename <job> AS job, <step> AS step, <procstep> AS proc_step, <program> AS program, <completion> AS completion_code, <abend> AS abend_code | table ended, job, step, proc_step, program, completion_code, abend_code | head <cap>
-   ```
-
-   For `job-steps`, use both texts without `| eval mfr_cc=... | where ... mfr_cc>0` and
-   with `<job>="<job name>"` inside the parentheses, for a job with more steps than the cap.
-3. Run A, B, A, B, ... one at a time in one search mode until each has 5 runs. After each,
-   export the rows as CSV and note `scanCount`, `eventCount`, `runDuration` and
-   `isBatchMode` from Job > Inspect Job.
-4. Compare the files, then the median durations:
-   - *All files equal:* both properties hold on this window. A lower `scanCount` for B is
-     the early stop; an equal one means Splunk read on, and only the smaller sort is saved.
-   - *Rows differ only among those with the `ended` time of another row* (the last one
-     shown included): the order of equal times. If the A files differ from each other in
-     the same way, Splunk's own order is not fixed and the early cut is not the cause;
-     otherwise report it, since the early cut then changes which of those rows are shown.
-   - *Any other difference:* events do not reach `head` newest first there. Do not deploy
-     the release with `splunk_search` in `TOOL_RESEARCH_TOOLS` (where it is deployed, take
-     the name out and deploy again), and report the counts and `isBatchMode`, never rows.
-     No key brings the old text back. The correction is a release in which
-     `sort <cap> - _time` replaces `head <cap> | sort 0 - _time`: it needs no order of
-     arrival, and gives up the early stop.
+The text to compare with is the same without the two `fields` stages and with `sort 0` for
+`sort <cap>`. Run the two in turn, one at a time in one search mode, 5 times each; export the
+rows as CSV and note `scanCount`, `eventCount` and `runDuration` from Job > Inspect Job.
+`scanCount` and `eventCount` should be equal. Differences among rows of equal time are the
+open point above; if the `sort 0` files also differ from each other, Splunk does not fix that
+order at all. Report any other difference, as counts and never as rows. Compare the median
+`runDuration`; if it is no lower, the text brings no speed there.
 
 <a id="splunk-agent-templates"></a>
 **Site templates for the agent (ADR-0017 S13, proposed).** Default off: a configured
