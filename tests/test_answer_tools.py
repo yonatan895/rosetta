@@ -1049,6 +1049,7 @@ def test_the_ledger_lists_every_call_in_order_and_states_an_early_stop():
         "search_limit": "the limit on follow-up searches of the manuals was reached",
         "packed_cap": "the limit on excerpts that follow-up searches of the manuals can add was reached",
         "no_new_hits": "a follow-up search of the manuals found no new excerpts",
+        "search_failed": "a follow-up search of the manuals failed",
         "screen_unsearchable": refused_query,
         "screen_trap": refused_query,
         "screen_too_long": refused_query,
@@ -4600,12 +4601,20 @@ async def test_cancelling_a_step_cancels_every_read_in_flight():
     assert sorted(cancelled) == ["A.B(ONE)", "A.B(TWO)"]
 
 
-@pytest.mark.parametrize("error", [RuntimeError("qdrant"), TimeoutError()], ids=["it raises", "its own timeout"])
-async def test_a_failed_search_is_stated_and_withdrawn_and_the_reads_beside_it_are_kept(error: BaseException):
+_SEARCH_FAILED = "Follow-up search of the manuals not used, outcome: unavailable: the search failed."
+
+
+@pytest.mark.parametrize(("error", "line"), [
+    (RuntimeError("qdrant"), _SEARCH_FAILED), (TimeoutError(), _SEARCH_CUT),
+    (httpx2.ReadTimeout("embed"), _SEARCH_CUT),
+], ids=["it raises", "its own timeout", "the embedder's timeout"])
+async def test_a_failed_search_is_stated_and_withdrawn_and_the_reads_beside_it_are_kept(
+    error: BaseException, line: str,
+):
     """A manuals search that fails while the reads beside it still run: they finish and are held,
-    the search is one ledger line in its place under the fixed words of a search that is not
-    used, the next planning call sees both and is not offered the search again, and a model that
-    asks for it anyway makes no second one."""
+    the search is one ledger line in its place that says whether it failed or ran out of time,
+    the next planning call sees both and is not offered the search again, and a model that
+    asks for it anyway makes no second one. Nothing says that a search found nothing new."""
     async def slower_than_the_failure() -> None:
         await asyncio.sleep(0.05)
 
@@ -4616,13 +4625,22 @@ async def test_a_failed_search_is_stated_and_withdrawn_and_the_reads_beside_it_a
     assert [obs.outcome for obs in ledger.observations] == ["complete"] * 3
     assert failing.calls == [("IEA111I", 1)]
     assert [(made.after, made.outcome) for made in ledger.searches] == [(1, "unavailable")]
-    stated = ("2. Follow-up search of the manuals not used, outcome: unavailable (timeout): the search "
-              "did not finish in the time allowed.")
-    assert stated in (ledger.text() or "").splitlines()
+    stated = f"2. {line}"
+    lines = (ledger.text() or "").splitlines()
+    assert lines[2] == stated
+    assert lines[-1] == "The investigation ended early: a follow-up search of the manuals failed."
     planned = model.calls[1]["messages"]
     assert stated in str(planned[1].content).splitlines()  # type: ignore[index]
     assert "- manuals_search" not in _tools_section(planned)
-    assert (ledger.stop_reason, ledger.steps) == ("no_new_hits", 3)
+    assert (ledger.stop_reason, ledger.steps) == ("search_failed", 3)
+
+
+async def test_a_failed_search_that_leaves_no_tool_ends_the_loop_as_failed():
+    model = ScriptedModel(_search_ask("IEA111I"), AssertionError("a second planning call"))
+    ledger = await _run_search(model, Searches(error=RuntimeError("qdrant")), catalogue=("manuals_search",),
+                               settings=_search_settings(tool_research_tools="manuals_search"))
+    assert ledger.text() == (f"Live reads for this answer:\n1. {_SEARCH_FAILED}\n"
+                             "The investigation ended early: a follow-up search of the manuals failed.")
 
 
 async def test_a_step_of_several_reads_has_one_span_and_one_call_entry_per_read_and_counts_the_refused(

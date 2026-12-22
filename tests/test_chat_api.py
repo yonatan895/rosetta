@@ -4347,8 +4347,7 @@ def test_tool_research_a_failed_first_retrieval_fails_the_turn_and_a_failed_sear
     caplog.clear()
     with caplog.at_level(logging.DEBUG):
         text, final = _ask(searching, "What is IEA500I?", True, headers=_TOOL_HEADERS, tool_research=True)
-    unused = ("1. Follow-up search of the manuals not used, outcome: unavailable (timeout): the search "
-              "did not finish in the time allowed.")
+    unused = "1. Follow-up search of the manuals not used, outcome: unavailable: the search failed."
     assert text.startswith(f"{_TOOL_HEADER}\n{unused}\n\n") and "Follow the recovery procedure" in text
     assert final["tool_research"] == {"stop_reason": "model_done", "steps": 2, "source_calls": 0, "searches": 1}
     assert unused in str(searching.plans[-1])

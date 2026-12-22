@@ -218,7 +218,9 @@ all callers together, for a gateway whose backend credential is shared (the
 Splunk gateway sets them). Over a rate a call is `rate_limited` at once. Over a
 concurrency cap it waits for a slot, at most half of its time; `busy` is the answer when
 none came free, or when three calls per slot of the caller's cap (six per slot of the
-gateway-wide one) already wait. A free slot goes to the caller with the fewest calls
+gateway-wide one) already wait. A full queue still takes the call of a user who holds at least two
+fewer than the one with the most, running and waiting: that one's newest waiting call is then
+`busy`. A free slot goes to the caller with the fewest calls
 running, then to the audit tag with the fewest, then to the longest wait
 ([ADR-0017](adr/0017-tool-directed-research.md) S15). The agent states how long it still waits in
 `X-Rag-Time-Left-Ms`; the header is removed from any other caller's request. A call whose client has left

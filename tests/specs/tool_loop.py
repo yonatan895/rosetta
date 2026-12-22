@@ -71,9 +71,10 @@ STOPS: dict[str, tuple[str, bool]] = {
     "screen_too_long": ("reply", True),
     "duplicate_query": ("reply", True),
     "no_new_hits": ("made", True),
+    "search_failed": ("top", True),
 }
 # With the site key, one step that made no call for one of these reasons is followed by another
-# planning call; a trap among a step's refusals, a withdrawn fruitless search and a failed
+# planning call; a trap among a step's refusals, a withdrawn search and a failed
 # planning call end the loop as before.
 REPLANNED = frozenset({"malformed_reply", "unknown_tool", "invalid_arguments", "path_with_space",
                        "repeated_action", "duplicate_query", "screen_unsearchable", "screen_too_long",
@@ -124,7 +125,7 @@ class State:
     asked_g: int = 0
     searches: int = 0  # follow-up queries 1..n were searched (0 is the user's own)
     added: int = 0
-    fruitless: bool = False  # the search was withdrawn: it failed, or added nothing (unseeded turns)
+    withdrawn: str | None = None  # why the search is over: it failed, or added nothing (unseeded turns)
     last: tuple[str, ...] = ()  # the tools the last step called
     late: bool = False  # the stage's time is spent
     strike: bool = False  # the step before made no call and the loop planned again
@@ -147,8 +148,8 @@ def ceiling(cfg: Config, s: State, tool: str, ahead: dict[str, int] | None = Non
     """The ceiling that leaves `tool` no further call, None while it may be called."""
     ahead = ahead or {}
     if SOURCE[tool] == "manuals":
-        if s.fruitless:
-            return "no_new_hits"
+        if s.withdrawn is not None:
+            return s.withdrawn
         if s.searches + ahead.get("manuals", 0) >= cfg.max_searches:
             return "search_limit"
         return "packed_cap" if cfg.room - s.added <= 0 else None
@@ -261,7 +262,8 @@ def step(cfg: Config, s: State, reply: tuple) -> tuple[State, Effect]:
             failed = item[2] == "failed"
             # No room left by a search named before it is the cap, not a search without news.
             no_new = no_new or (room > 0 and new == 0 and not failed)
-            s = replace(s, searches=s.searches + 1, added=s.added + new, fruitless=s.fruitless or failed)
+            s = replace(s, searches=s.searches + 1, added=s.added + new,
+                        withdrawn="search_failed" if failed else s.withdrawn)
             searches.append((item[1], new))
         else:
             _, tool, target, slow = item
@@ -277,7 +279,7 @@ def step(cfg: Config, s: State, reply: tuple) -> tuple[State, Effect]:
         sources_left = any(ceiling(cfg, s, tool) is None for tool in cfg.tools if SOURCE[tool] != "manuals")
         if not cfg.unseeded or not sources_left:
             return replace(s, stop="no_new_hits"), effect
-        s = replace(s, fruitless=True)
+        s = replace(s, withdrawn=s.withdrawn or "no_new_hits")
     return settle(cfg, s), effect
 
 
@@ -483,6 +485,6 @@ WITNESSES: dict[str, tuple[str, ...]] = {
     "nothing-to-offer-search-first": ("packed_cap",),
     "two-calls-reach-two-ceilings": ("search_limit", "source_call_limit", "step_limit"),
     "three-reads-in-one-reply": ("step_limit", "unknown_tool"),
-    "a-search-fails": ("no_new_hits", "step_limit", "model_done"),
-    "the-only-tool-fails": ("no_new_hits",),
+    "a-search-fails": ("search_failed", "no_new_hits", "step_limit", "model_done"),
+    "the-only-tool-fails": ("search_failed",),
 }
