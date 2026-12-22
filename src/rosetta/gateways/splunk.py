@@ -66,7 +66,8 @@ LIMIT_DEFAULTS: Final = {"tool_timeout_s": 60.0, "max_concurrent_total": 3, "rat
 # per-caller limits are instance-wide, sized to the same quota.
 BEARER_LIMIT_DEFAULTS: Final = {"max_concurrent_per_user": 3, "rate_per_minute": 60}
 # The agent as a second caller (ADR-0017 D4): its own secret, its own SMF tools and, for itself,
-# the same instance-wide sizing; the gateway-wide caps above count it with the other caller.
+# the same instance-wide sizing; the gateway-wide caps above count it with the other caller. Its
+# searches at once are the site's `max_concurrent_total` when that is written (`_agent_caller`).
 AGENT_SECRET_ENV: Final = "SPLUNK_GATEWAY_AGENT_SECRET"
 AGENT_LIMITS: Final = {"max_concurrent_per_user": 3, "rate_per_minute": 60}
 
@@ -2160,10 +2161,13 @@ def _agent_caller(env: Mapping[str, str], client: SplunkMcpClient, limits: Limit
     sources, templates = smf.load_templates()
     names = smf.site_names_from_doc(doc, sources, client.backend.allowed_indexes)
     built = smf.build_smf_tools(names, client.backend, templates)
+    own = {**AGENT_LIMITS}
+    if limits.max_concurrent_total is not None:  # its default is the agent's own
+        own["max_concurrent_per_user"] = limits.max_concurrent_total
     return {
         "agent_secret": secret,
         "agent_tools": [*smf.smf_tools(client, built), *agent_template_tools(client)],
-        "agent_limits": dataclasses.replace(limits, **AGENT_LIMITS),
+        "agent_limits": dataclasses.replace(limits, **own),
     }
 
 

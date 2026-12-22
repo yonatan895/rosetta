@@ -3612,7 +3612,8 @@ release value or script output changes, whatever the keys below hold.
   Before setting 3 or 4, look at the shared Splunk user's own search quota: its role's
   `srchJobsQuota` and disk quota hold every caller's searches together, and dashboards or
   alerts running as that user count too. The gateway starts at most 3 searches at once for the
-  agent whatever this key says; a further one waits for a slot. ADR-0017 D6 offers no Splunk tool before the paced
+  agent, or the site's `limits.max_concurrent_total` ([Splunk side](#splunk-gateway-deploy)), whatever this key says; a
+  further one waits for a slot. ADR-0017 D6 offers no Splunk tool before the paced
   check and an approved operation deadline, and validate, deploy, the chart and the agent's
   start-up refuse `splunk_search` until both hold: `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (chart
   `toolResearch.splunk.pacedCheck`, the operator's record that the paced check passed at the site)
@@ -3965,7 +3966,7 @@ until its request ends: they wait, are not made when their stage's time runs out
 under the site FTP server's sessions for one user, with headroom: on a stalled server a session
   outlives its request, and the further reads' sessions were measured at about twice the key,
   briefly three times in one run; the Splunk gateway holds the agent to 3 searches in
-  flight and the GitLab gateway to 4 calls, for all pods and every read, first or further. A call
+  flight (or the site's `max_concurrent_total`) and the GitLab gateway to 4 calls, for all pods and every read, first or further. A call
   over that waits at the gateway for at most half its time and then comes back as a
   `busy` observation that counts and is not retried. So these two keys no longer keep the
   gateways under their limits; they say how much of a queue one pod may build. Keep each at
@@ -4479,8 +4480,13 @@ is the site procedure for the service-account role.
      The token is read only at start, and a Secret change does not roll the pod.
    - Search quota: the role's `srchJobsQuota` (Splunk's default 3) covers every
      caller together, because every search runs as this one user. The gateway-wide
-     cap `limits.max_concurrent_total` defaults to the same 3. To raise one, raise
-     both together. The cap is per pod, and the chart runs one.
+     cap `limits.max_concurrent_total` defaults to the same 3, and the agent's own cap follows it.
+     To let more searches run at once, first look up the role's `srchJobsQuota`. Then set the key
+     below it, leaving room for every dashboard and alert that runs as this user; a total above the
+     quota only brings refusals. Raise `limits.rate_per_minute_total` with it, for example to 90: the agent alone may use
+     60 a minute, the default for all callers, and faster turns reach it sooner. What is above 60 is
+     left to Open WebUI's searches. The caps are per pod, and the chart runs one. validate does not
+     check these two keys; the gateway refuses to start unless each is a positive whole number.
    - E1 premise: the Splunk owner confirms that every team-group member can search the
      same indexes with their own account. Record it at the site and re-check it when
      the team or the indexes change. If it fails, stop: per-user tokens need a new
@@ -4514,8 +4520,8 @@ is the site procedure for the service-account role.
    - `limits`: a key set here wins over the gateway's defaults. The example's
      `rate_per_minute` 30 and `max_concurrent_per_user` 1 would apply to the whole
      instance in bearer mode; leave them out to keep the bearer defaults (3 in
-     flight, 60 a minute), or set them deliberately. `max_concurrent_total` and
-     `rate_per_minute_total` follow step 1.
+     flight, 60 a minute), or set them deliberately; they do not apply to the agent. `max_concurrent_total`,
+     which is also the agent's cap, and `rate_per_minute_total` follow step 1.
    - `backend`: `base_url` (the management port); `ca_file` exactly
      `/etc/mainframe-rag/splunk-gateway/ca-bundle.crt`, where the chart mounts the CA
      (any other path is refused); `timeout_s` below `limits.tool_timeout_s`;

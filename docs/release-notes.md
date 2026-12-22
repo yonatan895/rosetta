@@ -2812,6 +2812,11 @@ Nothing is removed from the extension surface.
   transfer, with Splunk's own run time when its server returns it ([turn record](agent.md#turn-record)). One command
   sums it up per source ([deploy](deploy.md#source-call-times)).
 - To try it: ask a question that needs a Splunk search, then run that command.
+- **More searches at once, when Splunk allows them.** A site that has written `limits.max_concurrent_total` in
+  the Splunk gateway's configuration now sets the agent's own limit with it, up or down; before, the agent stayed at 3. **If
+  the key is there already, check it before the upgrade.** Without it, 3 and 3 stay. To raise it, look up
+  `srchJobsQuota` of the token user's role first and raise `rate_per_minute_total` too
+  ([Splunk side](deploy.md#splunk-gateway-deploy)).
 - There is no new key. The agent, the gateways and the bridge can be of different releases: the times are then
   missing, nothing else. To go back, deploy the release before.
 

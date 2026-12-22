@@ -447,7 +447,8 @@
    three of them plus the planning calls that start them, under an operation
    deadline that holds it (at the ceiling above 713 s: the 232 s reserve, its
    1 s guard and 480 s). *What guards the shared quota (G8):* the gateway,
-   not this ceiling. It still holds the agent to 3 searches at once and 60 a
+   not this ceiling. It still holds the agent to 3 searches at once (or the site's
+   `max_concurrent_total`, amended 2026-12-22, ADR-0015 D10) and 60 a
    minute for all its users together, so a fourth search of one step waits
    for a slot there and fifteen turns a minute at four searches reach the
    rate. The shared Splunk user's own quota is the site's: 3 or 4 is set only
@@ -1632,7 +1633,7 @@ It changes these and no other, and only with the key above 1:
   session of the bridge's one user (the bridge opens one logon at a time and,
   unless `ZOS_FTP_MAX_SESSIONS` is set, holds no session limit of its own;
   the site's FTP server does); the Splunk
-  gateway holds the agent to 3 searches in flight and the GitLab gateway to 4
+  gateway holds the agent to 3 searches in flight (or the site's total, ADR-0015 D10 as amended 2026-12-22) and the GitLab gateway to 4
   calls in flight, for all its users together (ADR-0015 D10, ADR-0014 D4 as
   amended), and a call over either waits there for a short time (S15) and is
   then an `unavailable` observation that counts and is not retried; a manuals search is an embedding and a Qdrant

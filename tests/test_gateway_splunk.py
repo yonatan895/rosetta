@@ -1909,6 +1909,35 @@ def test_the_agent_caller_configuration_fails_closed(tmp_path: Path, change: dic
         splunk.build_gateway({**_agent_env(tmp_path), **change}, transport=FakeSplunkMcp().transport())
 
 
+@pytest.mark.parametrize(("limits", "agent", "team"), [
+    ({}, 3, 3), ({"max_concurrent_total": 6}, 6, 3), ({"max_concurrent_total": 2}, 2, 2)],
+    ids=["unset", "raised", "lowered"])
+def test_the_agents_searches_at_once_follow_the_sites_total(
+        tmp_path: Path, limits: dict[str, int], agent: int, team: int):
+    """Thirty searches of a second at once: the caller's cap run and three times it wait. Kills: the
+    agent held to three under a raised total; its line longer than a lowered total serves; Open
+    WebUI's own limit raised with the agent's."""
+    async def ask(gateway: splunk.Gateway, secret: str, body: dict[str, Any]) -> bool:
+        transport = httpx2.ASGITransport(app=gateway.app)  # type: ignore[arg-type]
+        async with httpx2.AsyncClient(transport=transport, base_url="http://gw", timeout=None) as client:
+            headers = {"Authorization": f"Bearer {secret}", **({"X-Rag-Audit-Tag": TAG} if secret == AGENT_SECRET else {})}
+            reply = await client.post("/mcp", headers=headers, content=json.dumps(body).encode())
+        return not reply.json()["result"]["isError"]
+
+    async def burst(gateway: splunk.Gateway, secret: str, body: dict[str, Any]) -> int:
+        return sum(await asyncio.gather(*(ask(gateway, secret, body) for _ in range(30))))
+
+    peaks = []
+    for secret, body in ((AGENT_SECRET, _call("smf_failed_steps", days=1)), (BEARER, _call("errors_by_host", host="h"))):
+        fake = FakeSplunkMcp()
+        fake.call_delay = 1.0
+        gateway = splunk.build_gateway(_agent_env(tmp_path, limits=limits), transport=fake.transport())
+        answered = run_virtual(burst(gateway, secret, body))
+        peaks.append(fake.peak)
+        assert secret == BEARER or answered == 4 * agent
+    assert peaks == [agent, team]
+
+
 def test_a_search_the_agent_gave_up_keeps_its_slot_from_the_team_caller_until_it_ended(tmp_path: Path):
     """The agent's own client states how long it waits, the gateway answers it in that time, and
     the search it left behind still counts against the shared token quota (ADR-0015 D10,

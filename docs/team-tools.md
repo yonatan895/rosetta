@@ -605,8 +605,9 @@ see the SMF tools, and see every configured template, marked or not, as before. 
 be exactly one 64-hex value (else `401`), and a tool call without one is refused
 (`an audit tag is required`) before any search; listing needs none. The search's
 `sub_hash` is the tag's first 16 characters, so each search is attributable per
-person. Its limits are its own (3 in flight, 60 a minute) under the shared
-gateway-wide caps, which now count both callers. The start line adds
+person. Its limits are its own: 60 a minute, and 3 in flight or, when the site writes
+`limits.max_concurrent_total`, that number, higher or lower. The shared gateway-wide caps
+count both callers, and `max_concurrent_per_user` in the file is not the agent's. The start line adds
 `agent_tools` (the tools served to it: the SMF tools and any marked template) only while the caller is configured.
 
 **SMF templates.** `gateways/smf_templates.json` holds the four templates' SPL

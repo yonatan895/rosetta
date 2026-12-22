@@ -36,7 +36,7 @@
   D7: B2's secret is still held only by Open WebUI; the agent's ingress rule
   is a second, rendered only while the tool is on. D10: the gateway-wide caps
   and the Splunk user's search quota now cover both callers (ADR-0017 G8);
-  the agent's own per-caller limits are 3 in flight and 60 a minute. With
+  the agent's own per-caller limits are 3 in flight (D10, amended 2026-12-22) and 60 a minute. With
   the agent's Secret unset the gateway is unchanged. The other decisions
   stand.
   **Proposed amendment (pending the maintainer):** see "Proposed amendment:
@@ -255,7 +255,13 @@ documentation.
     refused call counts against no rate. *(Amended 2026-12-22, ADR-0017 S15: a call
     over the calls in flight first waits for a slot, for at most half its time; S17: a
     search Splunk surely did not run is asked again, each try counted under the rates.)* The caps are per process, which
-    means per pod: run one replica, or divide the caps by the replica count.
+    means per pod: run one replica, or divide the caps by the replica count. *(Amended 2026-12-22,
+    maintainer: the agent's own calls in flight, 3, are the site's `max_concurrent_total` when it
+    is written, so one key raises or lowers both and the agent is never offered more than the total. The
+    bearer caller keeps its 3 unless the site sets `max_concurrent_per_user`. A freed slot goes to the caller
+    with fewer calls running, so a larger total does not let the agent keep Open WebUI's searches
+    out of the slots. The rate can: the agent's 60 a minute is the whole default total, so
+    a site that raises the one raises `rate_per_minute_total` too.)*
 
 ## Shared credentials (amends ADR-0011's table)
 
