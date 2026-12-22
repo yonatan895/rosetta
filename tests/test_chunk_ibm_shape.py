@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from rosetta.ingest.chrome import strip_chrome
 from rosetta.ingest.chunk import (
     SECTION_MAX_CHARS,
     SPLIT_OVERLAP_CHARS,
+    index_pages_left_out,
     make_chunks,
     outline_sections,
 )
@@ -2028,53 +2030,97 @@ def test_text_above_a_title_stays_with_the_section_before_it(toc, page, expected
     assert [c.page_label for c in chunks if _TAIL in c.text] == ["1–2" if expected[0][0] == "WID100E" and len(expected) > 1 else "2"]
 
 
+# The printed lines of a book's index: words, then the pages they are on.
+_INDEX_A_B = "A\nalloc\n7\nauthority\nSee access\nB\nbind\n9, 12\nblock, 14"
+_INDEX_C = "cancel\n3\ncopy\nof a widget\n8, 11"
+_LETTERS = [[2, "A", 2], [2, "B", 2], [2, "C", 3]]
+_INDEX_1 = f"{_INDEX_A_B}\nC\n{_INDEX_C}"
+_LETTERS_1 = [[3, t, 1] for t in "ABC"]
+_LETTERS_2 = [[2, t, 2] for t in "ABC"]
+
+
 @pytest.mark.parametrize(
-    "children, index_page, stored",
+    "outline, index_page, last_page, stored, left_out",
     [
-        # A book's index: its letter headings, whatever their pages hold, are the index too.
-        ([[2, "Special characters", 2], [2, "A", 2], [2, "B", 3]], "Index\nSpecial characters\nA\nalloc, 7\n", []),
-        # Text under a skipped title above the index is not the index.
-        ([[2, "A", 2], [2, "B", 3]], "Notices\nLegal.\nIndex\nA\nalloc, 7\n", ["Legal."]),
-        # A child that is no letter heading is a section of its own.
-        ([[2, "Building it", 3]], "Index\nalloc, 7\n", ["alloc, 7", "bind, 9"]),
-        # The page prints no "Index" line: how much of it is the index is not known.
-        ([[2, "A", 2], [2, "B", 3]], "A\nalloc, 7\n", ["alloc, 7", "bind, 9"]),
+        ([[1, "Index", 2], *_LETTERS], f"{_TAIL}\nIndex\n{_INDEX_A_B}", f"C\n{_INDEX_C}", [], (2, 3)),
+        # Another heading inside the index, or a table's column head on the page where it starts.
+        ([[1, "Index", 2], *_LETTERS], f"{_TAIL}\nIndex\nValue\n1\nFree\nIndex\n{_INDEX_A_B}", f"C\n{_INDEX_C}", ["Free"], (2, 3)),
+        ([[1, "Index", 2], *_LETTERS], f"{_TAIL}\nIndex\nValue\n1\nFree\nI N D E X\n{_INDEX_A_B}", f"C\n{_INDEX_C}", ["Free", "alloc"], (3,)),
+        # Text under a skipped title above it.
+        ([[1, "Notices", 2], [1, "Index", 2], *_LETTERS], f"{_TAIL}\nNotices\nLegal.\nIndex\n{_INDEX_A_B}", f"C\n{_INDEX_C}", ["Legal."], (2, 3)),
+        # What follows it without a heading of its own, on the index's last page and on the next.
+        ([[1, "Index", 2], *_LETTERS], f"{_TAIL}\nIndex\n{_INDEX_A_B}", f"C\n{_INDEX_C}\nWidget help\nCall the desk.\nExtension 12", ["Widget help", "Extension 12"], (2, 3)),
+        ([[1, "Index", 2], *_LETTERS_2], f"{_TAIL}\nIndex\n{_INDEX_A_B}\nC\n{_INDEX_C}", "Widget codes\n1\nFull\n2\nFree", ["Widget codes", "Free"], (2,)),
+        # Two indexes start on one page, and only one title is certain.
+        ([[1, "Index", 2], *_LETTERS_2, [1, "Index", 2], *_LETTERS], f"{_TAIL}\nIndex\n{_INDEX_1}\nWidget help\nCall the desk.\nI N D E X\n{_INDEX_A_B}", f"C\n{_INDEX_C}", ["Widget help"], None),
+        # Letter headings over text that is no list of pages: an entry of a reference manual.
+        ([[1, "INDEX", 2], *_LETTERS], f"{_TAIL}\nINDEX\nFinds a widget.\nA\nThe name.\nB\nThe place.", "C\nThe count.", ["Finds a widget.", "The name.", "The count."], ()),
+        ([[1, "INDEX", 2], [2, "A", 2]], f"{_TAIL}\nINDEX\nA\nOffset\n4\nLength\n8", "Offset\n12", ["Length"], ()),
+        # A child that is no letter heading.
+        ([[1, "Index", 2], [2, "Building it", 3]], f"{_TAIL}\nIndex\n{_INDEX_A_B}", f"Building it\n{_INDEX_C}", ["alloc", "cancel"], ()),
     ],
-    ids=["letter headings", "skipped title above", "topic below", "title not printed"],
+    ids=["index", "column head", "title not printed", "skipped title above", "text on its last page", "text after it",
+         "two on one page", "entry named index", "one letter below", "topic below"],
 )
-def test_the_pages_of_a_books_index_are_not_stored(children, index_page, stored):
-    toc = [[1, "Chapter 1", 1], [1, "Notices", 2], [1, "Index", 2], *children, [1, "Glossary", 4]]
-    pages = ["Chapter 1\nText.", f"{_TAIL}\n{index_page}", "B\nbind, 9\n", "Glossary\nTerms."]
-    chunks = make_chunks(_parsed_doc(toc, 4), pages, None)
+def test_only_the_printed_index_of_a_book_is_not_stored(outline, index_page, last_page, stored, left_out):
+    toc = [[1, "Chapter 1", 1], *outline, [1, "Glossary", 4]]
+    pages = ["Chapter 1\nText.", index_page, last_page, "Glossary\nTerms."]
+    parsed = _parsed_doc(toc, 4)
+    chunks = make_chunks(parsed, pages, None)
     text = {c.heading_path: c.text for c in chunks}
     assert _TAIL in text["Chapter 1"] and text["Glossary"] == "Glossary\nTerms."
-    assert [entry for entry in ("Legal.", "alloc, 7", "bind, 9") if entry in "\n".join(text.values())] == stored
-    assert not any(path.endswith(("> A", "> B", "Special characters")) for path in text)
+    lines = [line for t in text.values() for line in t.splitlines()]
+    for probe in ("Free", "Legal.", "Widget help", "Extension 12", "Widget codes", "Finds a widget.", "The name.", "The count.", "Length", "alloc", "cancel"):
+        if probe in index_page + last_page and left_out is not None:
+            assert lines.count(probe) == (probe in stored), probe
+    assert set(stored) <= set(lines)
+    assert left_out is None or index_pages_left_out(parsed, pages) == left_out
+    assert len({c.chunk_id for c in chunks}) == len(chunks)
+
+
+@pytest.mark.parametrize("kind", ["markdown", "plain_text"])
+def test_no_part_of_a_text_document_is_taken_for_an_index(kind):
+    parsed = replace(_parsed_doc([[1, "Chapter 1", 1], [1, "Index", 2], *_LETTERS], 3), text_kind=kind)
+    pages = ["Chapter 1\nText.", f"Index\n{_INDEX_A_B}", f"C\n{_INDEX_C}"]
+    text = "\n".join(c.text for c in make_chunks(parsed, pages, None))
+    assert "alloc" in text and "cancel" in text and index_pages_left_out(parsed, pages) == ()
 
 
 @pytest.mark.parametrize(
     "toc, page",
     [
         # The index below a parent with a text of its own, and beside a title whose line is all its text.
-        ([[1, "Appendix", 1], [2, "Index", 1], [3, "A", 1]], "Appendix\nIntro.\nIndex\nA\nalloc, 7"),
-        ([[1, "WID100E", 1], [1, "Index", 1], [2, "A", 1]], "WID100E Intro.\nIndex\nA\nalloc, 7"),
+        ([[1, "Appendix", 1], [2, "Index", 1], *_LETTERS_1], f"Appendix\nIntro.\nIndex\n{_INDEX_1}"),
+        ([[1, "WID100E", 1], [1, "Index", 1], *_LETTERS_1], f"WID100E Intro.\nIndex\n{_INDEX_1}"),
         # A second index in the book.
-        ([[1, "Terms", 1], [1, "Index", 1], [2, "A", 1], [1, "Index", 2], [2, "B", 2]], "Terms\nIntro.\nIndex\nA\nalloc, 7"),
+        ([[1, "Terms", 1], [1, "Index", 1], *_LETTERS_1, [1, "Index", 2], *[[2, t, 2] for t in "ABC"]], f"Terms\nIntro.\nIndex\n{_INDEX_1}"),
         # Printed in another order than the outline's, and with no section before it.
-        ([[1, "Terms", 1], [1, "Index", 1], [2, "A", 1]], "Index\nA\nalloc, 7\nTerms\nIntro."),
-        ([[1, "Index", 1], [2, "A", 1], [1, "Terms", 2]], "Intro.\nIndex\nA\nalloc, 7"),
+        ([[1, "Terms", 1], [1, "Index", 1], *_LETTERS_1], f"Index\n{_INDEX_1}\nTerms\nIntro."),
+        ([[1, "Index", 1], *_LETTERS_1, [1, "Terms", 2]], f"Intro.\nIndex\n{_INDEX_1}"),
         # Under a recurring title that opens no piece elsewhere.
         (
-            [[1, "Index", 1], [2, "A", 1], [1, "Notes", 1], [1, "Codes", 1], [2, "Notes", 2]],
-            "Index\nA\nalloc, 7\nNotes\nIntro.\nCodes\n7 Full.",
+            [[1, "Index", 1], *_LETTERS_1, [1, "Notes", 1], [1, "Codes", 1], [2, "Notes", 2]],
+            f"Index\n{_INDEX_1}\nNotes\nIntro.\nCodes\n7 Full.",
         ),
     ],
     ids=["below a parent", "title line only", "two indexes", "other order", "first page", "recurring title"],
 )
 def test_text_beside_a_books_index_is_stored(toc, page):
-    chunks = make_chunks(_parsed_doc(toc, 2), [page, "Terms\nIndex\nB\nbind, 9"], None)
+    chunks = make_chunks(_parsed_doc(toc, 2), [page, f"Terms\nIndex\n{_INDEX_1}"], None)
     assert "Intro." in "\n".join(c.text for c in chunks)
     assert len({c.chunk_id for c in chunks}) == len(chunks)
+
+
+def test_a_title_repeated_whole_at_the_foot_cuts_no_page():
+    # The title is printed over two short lines, and the page's foot prints it in one.
+    title = "Chapter 2. Stopping widgets"
+    page = f"Chapter 2.\nStopping widgets\nStop them all.\n{title}\n"
+    chunks = make_chunks(_parsed_doc([[1, "Chapter 1", 1], [1, title, 2]], 2), ["Chapter 1\nText.", page], None)
+    assert [c.heading_path for c in chunks if "Stop them all." in c.text] == [title]
+    # After an index, the text above that foot is not the index's either.
+    toc = [[1, "Index", 1], *_LETTERS_1, [1, title, 2]]
+    chunks = make_chunks(_parsed_doc(toc, 2), [f"Index\n{_INDEX_1}", page], None)
+    assert [c.heading_path for c in chunks if "Stop them all." in c.text] == [title]
 
 
 def test_a_bookmark_title_wrapped_over_lines_still_cuts_its_page():
@@ -2331,10 +2377,10 @@ def test_text_that_may_belong_to_another_entry_carries_no_message_id(between, la
 
 
 def test_an_entry_below_a_books_index_ends_at_the_next_heading():
-    toc = [[1, "Index", 1], [2, "A", 1], [1, "WID100I", 2], [1, "Widget jobs", 2]]
+    toc = [[1, "Index", 1], *[[2, letter, 1] for letter in "UVW"], [1, "WID100I", 2], [1, "Widget jobs", 2]]
     index = "\n".join(f"widget {n}, {n}" for n in range(40))
     entry = f"WID100I WIDGET FULL\nExplanation: {_ENTRY_TEXT}"
-    pages = [f"Index\nA\n{index}", f"{index}\n{entry}\nWidget jobs\n{_OTHER_SUBJECT}\n{_ENTRY_ACTION}\n{_ENTRY_TEXT}"]
+    pages = [f"Index\nU\n{index}", f"{index}\n{entry}\nWidget jobs\n{_OTHER_SUBJECT}\n{_ENTRY_ACTION}\n{_ENTRY_TEXT}"]
     assert all(ids == [] for ids in _ids_beside(toc, pages, _OTHER_SUBJECT))
 
 

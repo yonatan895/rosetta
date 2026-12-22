@@ -38,6 +38,8 @@ EXPECTED = {
     "nothing-to-offer-search-first": (1, 1),
     "two-calls-reach-two-ceilings": (32, 741),
     "three-reads-in-one-reply": (9, 25),
+    "a-search-fails": (210, 2583),
+    "a-failed-search-is-asked-again": (104, 736),
 }
 
 RULES = ("start", "settle", "ceiling", "offered", "step", "_refusal", "_was_read", "_plans_again")

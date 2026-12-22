@@ -2648,7 +2648,8 @@ you deploy ([who may use a live tool](deploy.md#tool-groups)):
   its meaning. Without a data set list the bridge stops sending new names after repeated refusals.
 - **A refused z/OS logon stops all logons.** The bridge used to try again every 15 minutes, which could
   get the shared user suspended. Now it sends none until an operator corrects the Secret and replaces the pod; the pod
-  shows not Ready meanwhile ([what to do](deploy.md#zos-logon-stop)). `MCP_FTP_LOGON_COOLDOWN_S` is gone; the chart never set it.
+  shows not Ready meanwhile ([what to do](deploy.md#zos-logon-stop)). Each logon is counted before it is sent, so
+  a container stopped during one keeps the count; two such logons in a row also stop, and the log line says which it was. `MCP_FTP_LOGON_COOLDOWN_S` is gone; the chart never set it.
 - **`/v1/answer` no longer reads z/OS.** It has no signed-in user. The chat routes keep the read.
 
 Going back to a release before this one: first take the three `*_TOOL_GROUPS` keys and the word
@@ -2788,17 +2789,23 @@ the corrections; what changes in answers after the rebuild:
 - **A message and a completion code in one question.** For a pasted line such as `ABC450I PAYROLL STEP1 -
   ABEND=SB37`, the passages of the message and those of the code are now both found when no passage carries
   both. A job, step or data set name in the line (`STEP01`) changes nothing in that. This one is in the
-  search and changes no stored passage; like the rest, it takes effect with this release's agent, which is deployed
-  after the rebuild. Every other question, also one that names
-  a parmlib member beside a message or a code, is searched as before
+  search, not in the index; it still starts with the rebuilt index, because the new release answers from no
+  other. Every other question, also one that names a parmlib member beside a message or a code, is searched
+  as before
   ([filters](retrieval.md#2-prefetch-and-filters)).
 - **Text above a heading.** When a section ends on the page where the next one starts, its last lines were stored
   and cited under the next heading: the operator response of one message under the message after it. They now
   stay with their own section. Citations change with it: such a passage names its own section, and its page
   range includes the shared page. Where the page does not print the next title clearly, the page stays as it was
   ([ingest](ingest.md#4-chunking-chunkpy)).
-- **Index pages.** The pages of a book's index are no longer stored, so a search no longer finds them and they
-  take no place among the results. This needs an `Index` bookmark with letter headings below it.
+- **Index pages.** The printed index of a book (words with page numbers) is no longer stored, so a search no
+  longer finds it and it takes no place among the results. This needs an `Index` bookmark with at least three
+  letter headings below it, and pages that read as an index. Notices, comment forms and an appendix behind the
+  index are stored, under the index's heading when they have no bookmark, and so is every page in doubt. Still
+  not stored, as before: contents pages and other skipped front matter, running heads and feet, page numbers.
+  Text documents have no index rule ([the exact rule](ingest.md#4-chunking-chunkpy)). The ingest log has a line
+  `"action":"index_pages_left_out"` per manual with the number of pages and the first and last of them; the
+  `done` line has the total.
 - **Page numbers.** Only the page's own number is removed. The numbers of a table at the foot of a page, such
   as return codes, stay in the text.
 - **Headings.** A topic whose title ends in "index" or "notice", and a topic whose long title wraps on a page
@@ -2818,9 +2825,11 @@ What to do: one rebuild with `INGEST_REINGEST=true`
    `INGEST_DENSE_REUSE=report`. That run costs a full embed, as without the key, and logs what `reuse` would have saved
    ([dense reuse](deploy.md#dense-reuse)).
 3. Take `INGEST_REINGEST` out again after the switch.
-4. Chunk ids that were saved outside the index, in notes or as `gold_chunk_ids` of evaluation questions, no
-   longer resolve for the passages that changed. Generate or mark those questions again before comparing
-   a night's rows with an earlier one.
+4. Do not use chunk ids that were saved from an earlier index, in notes or as `gold_chunk_ids` of evaluation
+   questions. An id is made from the source, the heading, the page and the position, so most saved ids still exist,
+   but many now name another text: a list of expected ids then scores against the wrong passages, without an
+   error. Generate or mark those questions again on the rebuilt index before comparing a night's rows with an
+   earlier one.
 
 Until the switch the running release answers from its own index as before. An agent never answers from an
 index built by other rules: it does not start on it, or answers with the fixed 503
@@ -2879,12 +2888,12 @@ Nothing is removed from the extension surface.
   prompt now says after that template's window `Use "earliest": "-4h" unless the question needs a longer
   window.`, with the value you wrote. Before, the key had no effect on the agent's searches.
 - **If you already set the key on such a template, its planning prompt changes with this release.** Check
-  that the value is the start most questions need, or remove the key. A template without it, and the
-  built-in searches, keep every byte; the built-in `-1h` is not shown.
+  that the value is the start most questions need, or remove the key. A template without it
+  keeps every byte; the built-in `-1h` is not shown.
 - The model still states `earliest` and `latest` in every search, and a question can ask for a longer
   window up to `max_window_s`.
-- Restart the agent once the gateway is Ready: it reads the templates only at its start. No new tool
-  qualification run is needed, since the run does not play a site's own templates
+- Restart the agent once the gateway is Ready: it reads the templates only at its start. This key
+  needs no new tool qualification run, since the run does not play a site's own templates
   ([deploy](deploy.md#splunk-agent-site-template)).
 
 To go back, remove the key and restart the gateway and the agent.
@@ -2907,5 +2916,79 @@ Nothing is removed from the extension surface.
 - A site that enforces temporary chats (`openwebui.chats.temporaryEnforced`) collects almost no records or ratings.
 - Going back to an earlier release: until its own Pipe is installed again, a temporary chat is refused as invalid.
   After that, that release records temporary chats again.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The planner is told to search one day of SMF records first
+
+- With `splunk_search` listed, the planning prompt now says of the built-in searches' `days`:
+  `Use 1 unless the question needs a longer window; if nothing is found, search again with more
+  days.` Before, the only number it showed was the longest window, which invites a search of all of it.
+- **The planning prompt changes for every model that has `splunk_search`: run the
+  [tool qualification](eval.md#tool-research-qualification) again for each one.** The run's row
+  `splunk_empty` now asks for 30 days, the longest its fixture allows, because a model that searches
+  again as told would have failed the old 3-day question. Receipts from before carry another
+  `scenarios` digest.
+- The second, longer search counts against `TOOL_RESEARCH_MAX_SPLUNK_CALLS` (default 2). If you set it
+  to 1, an empty one-day search is not followed by a longer one: set 2 again, or expect more answers
+  that say "not seen in the window". Every answer still states the window it searched.
+- No limit and no key changes, and the sentence is not shown when no built-in search is offered or none
+  may search more than one day. No gain has been measured. A site's own templates have their
+  `default_earliest` for this.
+
+There is no key for the sentence: to go back, deploy the release before this one.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Tool research keeps its answer when a search fails, and waits its turn at a full source
+
+- **A follow-up search of the manuals that fails no longer ends the answer.** The reads beside it are kept,
+  the ledger says "the search failed", and the answer is written from what was found. It is not tried again
+  in that answer; when nothing else is left to do, the last line says "a follow-up search of the manuals failed". When the first search of a question fails, the question still fails as before.
+- **A Splunk or GitLab call over the gateway's limit of calls at once waits for a free slot** instead of
+  being refused at once, for at most half of its own time. Users of Open WebUI and the agent take turns, and a
+  user whose many reads fill the queue gives up the newest of them to a user who has none. The
+  limits themselves and the calls per minute are unchanged. An answer can take longer where a read was
+  refused before ([limits](team-tools.md)).
+- A call whose user has left no longer holds its place in the GitLab gateway. A Splunk search that is
+  already running holds it until it has ended.
+- **A Splunk, GitLab or gateway address that does not answer fails in about five seconds** (ten when it accepts the
+  connection and stalls later), not after the whole time of the call. It now reads "Splunk is unavailable", "GitLab is
+  unavailable" or "the Splunk gateway call failed" ("the GitLab gateway call failed") where it read "timed out"; in
+  Open WebUI's own tools "the backend is unavailable" where it read "the backend did not answer in time". The turn's log line marks reads made while
+  a source looked dead (`would_skip`, [turn record](agent.md#turn-record)); no read is skipped.
+- **A z/OS host that does not answer is reported as "the z/OS bridge timed out"**, in ordinary answers too. At the
+  shipped limits it mostly read "the z/OS bridge call failed", which now means that the bridge itself could
+  not be reached or answered with an error. Nothing is asked of z/OS that was not asked before.
+- `TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (before: 1 to 2; default 2). To use 3 or 4, look at the
+  search quota of the shared Splunk user first ([deploy](deploy.md#splunk-searches-per-turn)), set the key and run
+  `airgap:deploy`. To have the searches of one step run together, set `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` too.
+- `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` and `TOOL_RESEARCH_GITLAB_IN_FLIGHT` work as before. They no longer have to
+  keep the pods together under the gateway's limit, because the gateway lets a call wait.
+- The agent and the two gateways come from one image and are deployed together. With an older one beside a newer
+  one, calls work as before without the stated time, but a short call that waits ends as timed out, not as busy.
+- To go back, deploy the release before; set the key to 1 or 2 first, because it refuses 3 and 4.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk searches are asked again when Splunk is full, and the log says where the time went
+
+- **A Splunk search that Splunk did not take is asked again** by the Splunk gateway: when the connection was
+  refused, Splunk said at once that it was overloaded, or its limit of searches at once was reached. Up to three more
+  tries with growing random pauses, inside the time the search has anyway. A search that timed out or may have run is
+  never repeated, and an address that does not answer still costs about five seconds. z/OS and GitLab reads are not repeated ([Splunk gateway](team-tools.md#splunk-gateway)).
+- The gateway's log line of a failed call names the reason in one word (`cause`), for example
+  `search_quota` or `disk_quota`. The texts users read are unchanged.
+- **The turn's log line splits the time of each live read** into waiting, connection and logon, the source's work and
+  transfer, with Splunk's own run time when its server returns it ([turn record](agent.md#turn-record)). One command
+  sums it up per source ([deploy](deploy.md#source-call-times)).
+- To try it: ask a question that needs a Splunk search, then run that command.
+- **More searches at once, when Splunk allows them.** A site that has written `limits.max_concurrent_total` in
+  the Splunk gateway's configuration now sets the agent's own limit with it, up or down; before, the agent stayed at 3. **If
+  the key is there already, check it before the upgrade.** Without it, 3 and 3 stay. To raise it, look up
+  `srchJobsQuota` of the token user's role first and raise `rate_per_minute_total` too
+  ([Splunk side](deploy.md#splunk-gateway-deploy)).
+- There is no new key. The agent, the gateways and the bridge can be of different releases: the times are then
+  missing, nothing else. To go back, deploy the release before.
 
 Nothing is removed from the extension surface.

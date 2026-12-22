@@ -207,14 +207,25 @@ scoped queries remain the primary control.
 
 **Limits** (config `limits`, defaults in brackets): `rate_per_minute` (30) per
 `sub`, sliding over 60 s, refused calls not counted; `max_concurrent_per_user` (1);
-`tool_timeout_s` (30), after which the handler is cancelled and its slot freed;
+`tool_timeout_s` (30), which counts from the call's arrival, its wait for a slot included,
+and after which the handler is cancelled and its slot freed;
 `max_request_bytes` (64 KiB, else HTTP 413; a client that disconnects mid-body
 gets no reply); `max_result_bytes` (64 KiB; the GitLab gateway defaults it to
 128 KiB); `max_rows` (200); `max_field_chars` (4096; the GitLab gateway defaults it to 32768,
 so a description or note body of 20k characters arrives whole); `max_string_arg_chars` (1024);
 `max_concurrent_total` and `rate_per_minute_total` (unset), optional caps over
 all callers together, for a gateway whose backend credential is shared (the
-Splunk gateway sets them; over a cap is `busy` or `rate_limited`). The
+Splunk gateway sets them). Over a rate a call is `rate_limited` at once. Over a
+concurrency cap it waits for a slot, at most half of its time; `busy` is the answer when
+none came free, or when three calls per slot of the caller's cap (six per slot of the
+gateway-wide one) already wait. A full queue still takes the call of a user who holds at least two
+fewer than the one with the most, running and waiting: that one's newest waiting call is then
+`busy`. A free slot goes to the caller with the fewest calls
+running, then to the audit tag with the fewest, then to the longest wait
+([ADR-0017](adr/0017-tool-directed-research.md) S15). The agent states how long it still waits in
+`X-Rag-Time-Left-Ms`; the header is removed from any other caller's request. A call whose client has left
+is dropped from the queue or, running, is cancelled with its slot freed; a Splunk search
+runs on in its slot until its call to Splunk has ended. Its decision line says `caller_left`. The
 limiter lives in memory, which suits the one replica per gateway: every cap is
 per pod. Idle users are forgotten.
 
@@ -292,7 +303,10 @@ name keys and never values. Secrets never appear in the file.
 **Logs.** One line per `tools/call` on logger `gateway`: `{"action":
 "gateway_call", "gateway", "request_id", "sub", "sub_hash", "tool", "decision",
 "rows", "bytes_out", "truncated", "elapsed_ms"}`, at INFO for `ok` and WARNING
-otherwise. A call naming an unknown tool logs `{"action": "gateway_call",
+otherwise. A failed backend call adds `cause`, one word: `not_connected`, `rate` (429), `overloaded` (503),
+`search_quota` or `disk_quota` (Splunk's limits), `timeout`, `broken` (the connection broke after the request was
+sent), `status` (any other status that means unavailable), `rpc_error` or `search_error` (an error in no known form).
+A search that was asked more than once adds `tries` and `pause_ms`. A call naming an unknown tool logs `{"action": "gateway_call",
 "gateway", "sub", "tool": null, "decision": "unknown_tool"}`. A handler fault adds `{"action": "gateway_fault", "gateway",
 "request_id", "tool", "error_type"}`. Arguments, results, tokens and exception
 text are never logged; the HTTP client loggers (`httpx`, `httpx2`, `httpcore`) are
@@ -591,8 +605,9 @@ see the SMF tools, and see every configured template, marked or not, as before. 
 be exactly one 64-hex value (else `401`), and a tool call without one is refused
 (`an audit tag is required`) before any search; listing needs none. The search's
 `sub_hash` is the tag's first 16 characters, so each search is attributable per
-person. Its limits are its own (3 in flight, 60 a minute) under the shared
-gateway-wide caps, which now count both callers. The start line adds
+person. Its limits are its own: 60 a minute, and 3 in flight or, when the site writes
+`limits.max_concurrent_total`, that number, higher or lower. The shared gateway-wide caps
+count both callers, and `max_concurrent_per_user` in the file is not the agent's. The start line adds
 `agent_tools` (the tools served to it: the SMF tools and any marked template) only while the caller is configured.
 
 **SMF templates.** `gateways/smf_templates.json` holds the four templates' SPL
@@ -681,8 +696,16 @@ caller's own token is never forwarded.
   session, is `upstream_protocol`.
 - `tools/list` follows `nextCursor` for at most 10 pages.
 - A JSON-RPC error answer is `upstream_error`; other statuses map as in the
-  backend client above. Every request of one call shares one deadline,
+  backend client above. Every request of one try shares one deadline,
   `backend.timeout_s`.
+- A search that surely did not run is asked again: a 429, Splunk's text for its limit of
+  searches at once, or, when it came within a second of the request, any other 503 or a refused connection.
+  At most three more tries, after a random pause between half and the whole of 2, 4 and 8 seconds plus a
+  stated `Retry-After` in seconds, none with under 10 seconds of the call's time left, each ended with the call and
+  counted under the rates, and at most 20 a minute for all callers. A later 503, an address that does not answer, a full
+  disk quota, a timeout, a broken connection, a refusal and any other error end the call
+  ([ADR-0017](adr/0017-tool-directed-research.md) S17). A search that ran out of time is called off with
+  `notifications/cancelled`; whether the server stops it is not known.
 
 **Start-up check.** `check_backend` initializes, lists the tools and refuses
 with a fixed reason:

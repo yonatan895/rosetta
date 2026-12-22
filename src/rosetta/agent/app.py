@@ -1316,7 +1316,8 @@ async def _attach_tool_research(
     async def search(query: str, step: int) -> RetrievalResult:
         """One screened model-written query through the turn's own retrieval call: the
         request's product and version, the server's limits, nothing from the model but the
-        text. A failure is the fixed retrieval failure of a first-round search."""
+        text. A failure is the loop's to state: the turn goes on (ADR-0017 F6), so it leaves the
+        log line and the audit line of a failed search and no failure on the turn's record."""
         degraded: str | None = "timeout"  # the stage stopped waiting before the search ended
         try:
             with use_span(owner.span, end_on_exit=False):
@@ -1328,9 +1329,10 @@ async def _attach_tool_research(
             return found
         except Exception as exc:
             degraded = "upstream_error"
-            raise _retrieval_failed(
-                owner, owner.endpoint, f"{owner.endpoint}_retrieval", exc
-            ) from exc
+            if not owner.ended:
+                log.warning(json_log(request.state.request_id, f"{owner.endpoint}_retrieval",
+                                     error=error_type(exc)))
+            raise
         finally:
             audit_manuals_search(request.state.request_id, tag, step=step, degraded=degraded)
 

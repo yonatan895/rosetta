@@ -14,6 +14,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import quote
@@ -37,6 +38,7 @@ from rosetta.agent import (
     live_state,
     splunk_gateway,
     splunk_tool,
+    turn_record,
 )
 from rosetta.agent.answer import build_chat_messages
 from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput, SearchPlan
@@ -332,8 +334,8 @@ def test_an_empty_start_catalogue_names_its_one_reason(tools, kwargs, catalogue,
 def test_ceilings_are_constants_and_settings_can_only_lower_them():
     assert answer_tools.MAX_PLANNING_CALLS == 12
     assert answer_tools.MAX_SOURCE_CALLS == 12
-    # z/OS up to 6, Splunk up to 2 and GitLab up to 6, together at most 12.
-    assert dict(answer_tools.SOURCE_CALL_CEILINGS) == {"zos": 6, "splunk": 2, "gitlab": 6}
+    # z/OS up to 6, Splunk up to 4 and GitLab up to 6, together at most 12.
+    assert dict(answer_tools.SOURCE_CALL_CEILINGS) == {"zos": 6, "splunk": 4, "gitlab": 6}
     # The ordinary read path keeps its own two reads per request (ADR-0003 decision 7).
     assert live_state.MAX_TOOL_CALLS == 2
     assert answer_tools.MAX_MANUALS_SEARCHES == 4
@@ -354,7 +356,7 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
     for field, over in (("tool_research_max_steps", 13), ("tool_research_max_zos_calls", 7),
                         ("tool_research_max_steps", 0), ("tool_research_max_zos_calls", 0),
                         ("tool_research_max_searches", 5), ("tool_research_max_searches", 0),
-                        ("tool_research_max_splunk_calls", 3), ("tool_research_max_splunk_calls", 0),
+                        ("tool_research_max_splunk_calls", 5), ("tool_research_max_splunk_calls", 0),
                         ("tool_research_max_gitlab_calls", 7), ("tool_research_max_gitlab_calls", 0)):
         with pytest.raises(ValidationError):
             Settings(_env_file=None, **{field: over})
@@ -1048,6 +1050,7 @@ def test_the_ledger_lists_every_call_in_order_and_states_an_early_stop():
         "search_limit": "the limit on follow-up searches of the manuals was reached",
         "packed_cap": "the limit on excerpts that follow-up searches of the manuals can add was reached",
         "no_new_hits": "a follow-up search of the manuals found no new excerpts",
+        "search_failed": "a follow-up search of the manuals failed",
         "screen_unsearchable": refused_query,
         "screen_trap": refused_query,
         "screen_too_long": refused_query,
@@ -2104,17 +2107,6 @@ async def test_a_stop_shared_with_research_mode_keeps_the_query_out_of_every_rec
     assert CANARY not in repr(ledger.searches) + repr(ledger.facts())
 
 
-@pytest.mark.parametrize("error", [RuntimeError(f"qdrant said {CANARY}"), TimeoutError()])
-async def test_a_failed_search_fails_the_stage_and_is_never_answered_around(error: BaseException):
-    """ADR-0013 D6, kept by ADR-0017 D2: the caller maps it to the fixed retrieval failure. A
-    timeout the search itself raises is a failure too, not a wait cut at the answer reserve."""
-    model = ScriptedModel(_search_ask("IEA500I reason codes"), AssertionError("no further step"))
-    searches = Searches(error=error)
-    with pytest.raises(type(error)):
-        await _run_search(model, searches, deadline_left=lambda: 269.0)
-    assert len(searches.calls) == 1 and len(model.calls) == 1
-
-
 async def test_the_stage_budget_drops_an_unstarted_search_and_keeps_one_in_flight():
     now = [0.0]
     settings = _search_settings(tool_research_stage_budget_s=10.0)
@@ -2579,6 +2571,10 @@ async def test_rows_past_the_agents_byte_ceiling_are_cut_and_stated(tmp_path: Pa
     (lambda smf: setattr(smf.client, "_secret", "b" * 40), "unavailable", "unauthorized"),
     # The gateway does not answer in time: the client's timeout, at once.
     (lambda smf: setattr(smf.client, "_transport", httpx2.MockTransport(_timeout)), "unavailable", "timeout"),
+    # No connection to the gateway within the client's connection limit: no search ran, so the
+    # call failed; it did not time out.
+    (lambda smf: setattr(smf.client, "_transport", httpx2.MockTransport(_no_connection)), "unavailable",
+     "upstream_error"),
     # The gateway's answer limit: a result too large to use has its own outcome code and text.
     (lambda smf: setattr(smf.client, "_transport", httpx2.MockTransport(_too_large)), "unavailable",
      "upstream_too_large"),
@@ -2597,6 +2593,12 @@ async def test_a_failed_search_is_its_fixed_outcome_with_no_rows_and_no_upstream
 
 def _timeout(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ReadTimeout("timed out", request=request)
+
+
+def _no_connection(request: httpx2.Request) -> httpx2.Response:
+    """A gateway that never accepts the connection, whose caller gives up on it after 5 s."""
+    assert request.extensions["timeout"]["connect"] == 5.0
+    raise httpx2.ConnectTimeout("no connection", request=request)
 
 
 def _too_large(request: httpx2.Request) -> httpx2.Response:
@@ -2622,27 +2624,83 @@ async def test_a_search_the_stage_stops_waiting_for_is_a_timeout_that_counts():
     assert ledger.summary()["source_calls"] == 1
 
 
-async def test_the_splunk_ceiling_is_two_and_each_source_keeps_its_ceiling_beside_another():
-    """ADR-0017 D2: two searches at most; beside them z/OS keeps its own 6 (together 8, under the
-    total of 12), after which nothing is left to offer and no planning call is made."""
+async def test_the_record_marks_each_read_a_skip_of_a_dead_source_would_have_lost(monkeypatch):
+    """No read is ever skipped: the record marks the reads made within 30 seconds after three in
+    a row that found the source unavailable, with what they brought, so a marked read that
+    answered is one a skip would have lost. Busy, the rate limit and our own timeout count
+    neither for the source nor against it, and an answer starts the count again."""
+    now = [100.0]
+    monkeypatch.setattr(answer_tools.time, "monotonic", lambda: now[0])
     settings = _splunk_settings()
+    offers = splunk_tool.offers_from_registered({"smf_failed_steps": {"properties": {"days": {"maximum": 30}}}})
+    shared = answer_tools.InFlight(settings)
+
+    async def read(code: str | None, later_s: float = 1.0) -> tuple[str, bool]:
+        now[0] += later_s
+        found = (splunk_tool.failed("failed-steps days=1", 1, code) if code else
+                 splunk_tool.SplunkObservation("failed-steps days=1", 1, "complete", body="{}", rows=1))
+        model = ScriptedModel(_splunk_ask("failed-steps", days=1), '{"done": true}')
+        with turn_record.bound("rid", now[0]) as record:
+            await _run(model, Reads({"failed-steps days=1": found}), settings=settings,
+                       catalogue=("splunk_search",), splunk_offers=offers, in_flight=shared)
+            (call,) = [e.fields for e in record.entries if e.fields.get("tool") == "splunk_search"]
+        return call["outcome"], call.get("would_skip", False)
+
+    down = "upstream_unavailable"
+    assert [await read(code) for code in (down, "busy", down, "rate_limited", "timeout", down)] == [
+        (outcome, False) for outcome in ("unavailable",) * 4 + ("timeout", "unavailable")]
+    assert await read(down) == ("unavailable", True)
+    assert await read(None) == ("ok", True)
+    assert await read(down) == ("unavailable", False)
+    assert [await read(code) for code in (down, down)] == [("unavailable", False)] * 2
+    assert await read(None, later_s=30.0) == ("ok", False)
+
+
+async def test_the_splunk_ceiling_is_four_and_each_source_keeps_its_ceiling_beside_another():
+    """ADR-0017 D2: four searches at most; beside them z/OS keeps its own 6 (together 10, under
+    the total of 12), after which nothing is left to offer and no planning call is made."""
+    settings = _splunk_settings(tool_research_max_splunk_calls=4)
     offers = splunk_tool.offers_from_registered(
         {"smf_job_steps": {"properties": {"days": {"maximum": 30}}}})
-    asks = iter([_splunk_ask("job-steps", job=f"JOB{i}", days=1) for i in range(1, 9)])
+    asks = iter([_splunk_ask("job-steps", job="JOB1", days=days) for days in (1, 7)]
+                + [_splunk_ask("job-steps", job=f"JOB{i}", days=1) for i in range(2, 8)])
     model, reads = ScriptedModel(lambda: next(asks)), Reads()
     ledger = await _run(model, reads, settings=settings, catalogue=("splunk_search",), splunk_offers=offers)
-    assert [c[1] for c in reads.calls] == ["job-steps job=JOB1 days=1", "job-steps job=JOB2 days=1"]
-    assert (ledger.stop_reason, len(model.calls)) == ("source_call_limit", 2)
-    # With z/OS at its ceiling of 6, two searches still leave room for six reads: the seventh is
-    # never offered, and no ninth planning call is made.
-    wide = _splunk_settings(tool_research_max_zos_calls=6, tool_research_max_steps=12)
-    plan = iter([_splunk_ask("job-steps", job="JOB1", days=1), _splunk_ask("job-steps", job="JOB2", days=1),
+    # The same search over more days is a read of its own, not a repeat.
+    assert [c[1] for c in reads.calls] == [
+        "job-steps job=JOB1 days=1", "job-steps job=JOB1 days=7", "job-steps job=JOB2 days=1", "job-steps job=JOB3 days=1"]
+    assert (ledger.stop_reason, len(model.calls)) == ("source_call_limit", 4)
+    # With z/OS at its ceiling of 6, four searches still leave room for six reads: the seventh is
+    # never offered, and no eleventh planning call is made.
+    wide = _splunk_settings(tool_research_max_splunk_calls=4, tool_research_max_zos_calls=6,
+                            tool_research_max_steps=12)
+    plan = iter([*(_splunk_ask("job-steps", job=f"JOB{i}", days=1) for i in range(1, 5)),
                  *(_ask(f"SYS1.DATA.N{i}") for i in range(1, 8))])
     model, reads = ScriptedModel(lambda: next(plan)), Reads()
     ledger = await _run(model, reads, settings=wide, catalogue=("dataset_read", "splunk_search"),
                         splunk_offers=offers)
-    assert [c[0] for c in reads.calls] == ["splunk_search"] * 2 + ["dataset_read"] * 6
-    assert (ledger.stop_reason, len(model.calls), ledger.summary()["source_calls"]) == ("source_call_limit", 8, 8)
+    assert [c[0] for c in reads.calls] == ["splunk_search"] * 4 + ["dataset_read"] * 6
+    assert (ledger.stop_reason, len(model.calls), ledger.summary()["source_calls"]) == ("source_call_limit", 10, 10)
+
+
+@pytest.mark.parametrize("per_step", [3, 4])
+async def test_a_turn_naming_four_searches_completes_all_four_through_the_gateway(tmp_path: Path, per_step: int):
+    """The gateway holds the agent to three searches at once: a fourth of the same step waits
+    for its slot there and completes; at three reads per step it is the next step's."""
+    smf = await _Smf(tmp_path).start()
+    smf.fake.call_delay = 0.05
+    asks = [_splunk_ask("job-steps", job=f"JOB{i}", days=1) for i in range(4)]
+    replies = [_batch(*asks)] if per_step == 4 else [_batch(*asks[:3]), asks[3]]
+
+    async def read(tool: str, target: str, step: int, timeout_s: float) -> splunk_tool.SplunkObservation:
+        return await splunk_gateway.search(smf.client, smf.offers, target, SPLUNK_TAG, timeout_s)
+
+    ledger = await _run(ScriptedModel(*replies), read, catalogue=("splunk_search",), splunk_offers=smf.offers,  # type: ignore[arg-type]
+                        settings=_splunk_settings(tool_research_max_splunk_calls=4, tool_research_splunk_in_flight=4,
+                                                  tool_research_reads_per_step=per_step))
+    assert [(o.target, o.outcome) for o in ledger.observations] == [
+        (f"job-steps job=JOB{i} days=1", "complete") for i in range(4)]
+    assert (ledger.stop_reason, smf.fake.peak, len(smf.fake.queries)) == ("source_call_limit", 3, 4)
 
 
 def test_a_listed_splunk_tool_with_no_template_from_the_gateway_fails_the_catalogue_closed():
@@ -2725,6 +2783,7 @@ _SMF_HEAD = (
     "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a template and "
     'its parameters and never write a search. Arguments: {"template": "<template name>", "parameters": '
     "{...}} with exactly that template's parameters. \"days\" is the window: the last N days up to now. "
+    "Use 1 unless the question needs a longer window; if nothing is found, search again with more days. "
     "Use it for a job, program or data set named in the query, an excerpt or an observation. Templates:")
 
 
@@ -2744,12 +2803,19 @@ async def test_a_marked_site_template_is_offered_after_the_smf_templates_with_it
 async def test_the_tool_line_keeps_its_bytes_without_a_site_template_and_states_one_under_its_heading(
         tmp_path: Path):
     """Kills: any byte of today's tool line changed, with or without a marked template (the site
-    section is only added after it); a site template's description shown outside the heading that
-    says the site wrote it."""
+    section is only added after it); the usual window stated when no SMF template is offered or
+    none can search more than one day; a site template's description shown outside the heading
+    that says the site wrote it."""
     site = await _Site(tmp_path).start()
     smf = site.offers[:4]
     today = splunk_tool.tool_line(smf)
     assert today.split("\n")[0] == _SMF_HEAD and today.split("\n")[1:] == [o.line() for o in smf]
+    one_day = [replace(offer, max_days=1) for offer in smf]
+    unsaid = _SMF_HEAD.replace(
+        " Use 1 unless the question needs a longer window; if nothing is found, search again with more days.", "")
+    for offers in (one_day, site.offers[4:]):
+        assert splunk_tool.tool_line(offers).split("\n")[0] == unsaid != _SMF_HEAD
+    assert splunk_tool.tool_line([*one_day[:3], replace(smf[3], max_days=2)]).split("\n")[0] == _SMF_HEAD
     line = splunk_tool.tool_line(site.offers)
     assert line.startswith(today + "\n")
     rest = line.removeprefix(today + "\n").split("\n")
@@ -3225,6 +3291,7 @@ def _gitlab_error(code: str) -> Callable[[httpx2.Request], httpx2.Response]:
     (lambda gl: setattr(gl.client, "_secret", "q" * 40), "unauthorized", "the GitLab gateway refused the agent"),
     # The gateway does not answer in time: the client's timeout, at once.
     (lambda gl: _gitlab_mock(gl, _timeout), "timeout", "the GitLab read timed out"),
+    (lambda gl: _gitlab_mock(gl, _no_connection), "upstream_error", "the GitLab gateway call failed"),
     # The gateway's own upstream timeout reads as this client's.
     (lambda gl: _gitlab_mock(gl, _gitlab_error("upstream_timeout")), "timeout", "the GitLab read timed out"),
     (lambda gl: _gitlab_mock(gl, _gitlab_error("upstream_too_large")), "upstream_too_large",
@@ -4532,10 +4599,9 @@ async def test_a_read_still_waiting_for_a_thread_when_its_step_left_is_never_mad
     assert reads.made == []
 
 
-async def test_cancelling_a_step_cancels_every_read_in_flight_and_a_failed_search_fails_the_turn():
+async def test_cancelling_a_step_cancels_every_read_in_flight():
     """A client that leaves mid-step: each read in flight is cancelled and the stage ends as
-    cancelled. A search that fails beside reads is the turn's retrieval failure, as when it is
-    the only call, and the reads beside it are cancelled, not left running."""
+    cancelled."""
     cancelled: list[str] = []
     started = asyncio.Event()
 
@@ -4560,12 +4626,47 @@ async def test_cancelling_a_step_cancels_every_read_in_flight_and_a_failed_searc
         await stage
     assert sorted(cancelled) == ["A.B(ONE)", "A.B(TWO)"]
 
-    del cancelled[:]
-    failing = Searches(error=RuntimeError("retrieval failed"))
-    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _search_ask("IEA111I"), _ask("A.B(TWO)")))
-    with pytest.raises(RuntimeError, match="retrieval failed"):
-        await _run_search(model, failing, Hangs(), settings=_fan_settings())
-    assert sorted(cancelled) == ["A.B(ONE)", "A.B(TWO)"]
+
+_SEARCH_FAILED = "Follow-up search of the manuals not used, outcome: unavailable: the search failed."
+
+
+@pytest.mark.parametrize(("error", "line"), [
+    (RuntimeError("qdrant"), _SEARCH_FAILED), (TimeoutError(), _SEARCH_CUT),
+    (httpx2.ReadTimeout("embed"), _SEARCH_CUT),
+], ids=["it raises", "its own timeout", "the embedder's timeout"])
+async def test_a_failed_search_is_stated_and_withdrawn_and_the_reads_beside_it_are_kept(
+    error: BaseException, line: str,
+):
+    """A manuals search that fails while the reads beside it still run: they finish and are held,
+    the search is one ledger line in its place that says whether it failed or ran out of time,
+    the next planning call sees both and is not offered the search again, and a model that
+    asks for it anyway makes no second one. Nothing says that a search found nothing new."""
+    async def slower_than_the_failure() -> None:
+        await asyncio.sleep(0.05)
+
+    reads, failing = Reads(wait=slower_than_the_failure), Searches(error=error)
+    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _search_ask("IEA111I"), _ask("A.B(TWO)")),
+                          _ask("A.B(LAST)"), _search_ask("IEA222I"))
+    ledger = await _run_search(model, failing, reads, settings=_fan_settings())
+    assert [obs.outcome for obs in ledger.observations] == ["complete"] * 3
+    assert failing.calls == [("IEA111I", 1)]
+    assert [(made.after, made.outcome) for made in ledger.searches] == [(1, "unavailable")]
+    stated = f"2. {line}"
+    lines = (ledger.text() or "").splitlines()
+    assert lines[2] == stated
+    assert lines[-1] == "The investigation ended early: a follow-up search of the manuals failed."
+    planned = model.calls[1]["messages"]
+    assert stated in str(planned[1].content).splitlines()  # type: ignore[index]
+    assert "- manuals_search" not in _tools_section(planned)
+    assert (ledger.stop_reason, ledger.steps) == ("search_failed", 3)
+
+
+async def test_a_failed_search_that_leaves_no_tool_ends_the_loop_as_failed():
+    model = ScriptedModel(_search_ask("IEA111I"), AssertionError("a second planning call"))
+    ledger = await _run(model, Reads(), searches=Searches(error=RuntimeError("qdrant")), catalogue=("manuals_search",),
+                        settings=_search_settings(tool_research_tools="manuals_search"))
+    assert ledger.text() == (f"Live reads for this answer:\n1. {_SEARCH_FAILED}\n"
+                             "The investigation ended early: a follow-up search of the manuals failed.")
 
 
 async def test_a_step_of_several_reads_has_one_span_and_one_call_entry_per_read_and_counts_the_refused(
@@ -4605,6 +4706,8 @@ async def test_a_step_of_several_reads_has_one_span_and_one_call_entry_per_read_
     search_ms = next(call["ms"] for call in line["calls"] if call.get("tool") == "manuals_search")
     read_ms = next(call["ms"] for call in line["calls"] if call.get("outcome") == "ok" and call.get("tool") == "dataset_read")
     assert search_ms >= 40 > read_ms
+    # The wait for a slot of the agent's own is stated on a further read, apart from its time.
+    assert ["slot_ms" in call for call in line["calls"] if call["type"] == "tool"] == [False, True]
     assert dict(next(s for s in exporter.get_finished_spans() if s.name == "root").attributes)[
         "rag.tool_research_refused"] == 1
     assert ledger.stop_reason == "model_done"

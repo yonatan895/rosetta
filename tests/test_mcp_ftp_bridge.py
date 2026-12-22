@@ -13,10 +13,12 @@ import ftplib
 import io
 import itertools
 import json
+import os
 import re
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -2506,7 +2508,7 @@ def test_a_container_restart_and_the_site_probe_keep_the_count_of_refused_logons
     for _ in range(3):  # each start of the container makes its own breaker, as main does
         breaker = mcp_main._logon_breaker()
         server.handle_request(_READ_CALL, _config(), refused, breaker=breaker)
-    assert logons == 1 and capsys.readouterr().err.count(bridge.LOGON_STOPPED) == 1
+    assert logons == 1 and capsys.readouterr().err.count(bridge.LOGON_STOPPED) == 3  # each start says why
     probe = ProbeFTP()
     assert _probe(probe, breaker=mcp_main._logon_breaker())[1]["zos.control_connect"]["reason"] == "breaker_open"
     assert probe.commands == []
@@ -2515,6 +2517,31 @@ def test_a_container_restart_and_the_site_probe_keep_the_count_of_refused_logons
     assert mcp_main._logon_breaker().is_open()
     breaker.reset()
     assert not mcp_main._logon_breaker().is_open() and not state.exists()
+
+    with breaker.logon_slot(wait_s=0), pytest.raises(TimeoutError), mcp_main._logon_breaker().logon_slot(wait_s=0):
+        pass  # one process logs on at a time
+    unwritable = LogonBreaker(state_file=tmp_path / "gone" / "count")
+    server.handle_request(_READ_CALL, _config(), refused, breaker=unwritable)
+    assert logons == 1 and unwritable.is_open() and bridge.LOGON_COUNT_UNUSABLE in capsys.readouterr().err
+
+
+def test_a_container_stopped_during_its_logons_sends_two_passwords_at_most(tmp_path: Path) -> None:
+    with _MiniFTPSServer(pass_delay_s=0.3) as srv:
+        env = os.environ | {
+            "MCP_FTP_HOST": "127.0.0.1", "MCP_FTP_PORT": str(srv.port), "MCP_FTP_USER": "READER", "MCP_FTP_PASSWORD": "x",
+            "MCP_FTP_TRANSPORT_MODE": "plain", "MCP_FTP_PLAIN_ACCEPTED": "true", "MCP_DATASET_ALLOWLIST": "SYS1.PARMLIB",
+            "MCP_FTP_LOGON_STATE_FILE": str(tmp_path / "count")}
+        for start in (1, 2, 3):
+            with subprocess.Popen([sys.executable, "-m", "rosetta.mcp"], env=env, text=True, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as bridge_process:
+                bridge_process.stdin.write(json.dumps(_READ_CALL) + "\n")
+                bridge_process.stdin.flush()
+                if start == 3:
+                    assert "logon_failed:" in bridge_process.stdout.readline()
+                while bridge_process.poll() is None and str(srv.received_commands).count("PASS ") < min(start, 2):
+                    time.sleep(0.01)
+                bridge_process.kill()
+                assert (bridge.LOGON_UNANSWERED in bridge_process.stderr.read()) == (start == 3)
 
 
 def _burst(n: int, call) -> list:
@@ -2872,6 +2899,43 @@ async def test_a_waiting_call_whose_client_left_is_woken_and_opens_no_session(ca
         after = await client.post("/mcp", headers=headers, json=_READ_CALL)
         assert "CAP-OK" in after.json()["result"]["content"][0]["text"]
     assert (sessions.most, sessions.made, sessions.open) == (1, 2, 0)
+
+
+@pytest.mark.anyio
+async def test_a_read_over_http_states_where_its_time_went(monkeypatch) -> None:
+    """One session at a time and two reads: the second waits for the first. Connection, logon and
+    QUIT are the session's part, the wait for the first byte the source's, the rest of the
+    answer the transfer's; the parts add up to the time the client saw."""
+    received = _FakeDataConn.recv
+
+    def recv(conn: _FakeDataConn, n: int) -> bytes:
+        if conn.delivered:
+            time.sleep(0.06)
+        return received(conn, n)
+
+    monkeypatch.setattr(_FakeDataConn, "recv", recv)
+    sessions = _Sessions()
+    sessions.read, sessions.quit = lambda: time.sleep(0.12), lambda: time.sleep(0.03)
+    app = server.create_app(_config(max_sessions=1), lambda cfg: (time.sleep(0.09), sessions(cfg))[1], auth_token="tok")
+    seen: list[tuple[dict[str, int], float]] = []
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://bridge") as client,
+    ):
+        async def read() -> None:
+            began = time.monotonic()
+            reply = await client.post("/mcp", headers={"Authorization": "Bearer tok"}, json=_READ_CALL)
+            result = reply.json()["result"]
+            assert "CAP-OK" in result["content"][0]["text"]
+            seen.append((result["_meta"]["rosetta/call-parts"], (time.monotonic() - began) * 1000))
+
+        await asyncio.gather(read(), read())
+    for parts, took in seen:
+        assert set(parts) == {"queue_ms", "session_ms", "source_ms", "transfer_ms"}
+        assert parts["session_ms"] >= 118 and parts["source_ms"] >= 118 and parts["transfer_ms"] >= 58
+        assert 0 <= took - sum(parts.values()) <= 60
+    assert seen[0][0]["queue_ms"] < 100 and seen[1][0]["queue_ms"] >= 250
 
 
 def test_a_call_whose_caller_left_while_it_waited_for_the_logon_slot_opens_no_session() -> None:

@@ -3653,8 +3653,19 @@ release value or script output changes, whatever the keys below hold.
   also refuse a missing Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_SPLUNK_SECRET`) and, in bearer
   mode, one equal to Open WebUI's bearer (`E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED`); no value or
   site name is shown. The call ceiling and timeout are site tunables
-  (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). The gateway-wide caps now
-  count both callers: size them for both. ADR-0017 D6 offers no Splunk tool before the paced
+  (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). For the SMF templates the
+  planning prompt says to search one day unless the question needs a longer window, and to search
+  again with more days when nothing is found. The second search counts against
+  `TOOL_RESEARCH_MAX_SPLUNK_CALLS`: at 1 there is none, and an empty first search stays
+  the answer. A release that changes this prompt needs a new
+  [qualification](eval.md#tool-research-qualification) run for each model. The gateway-wide caps now
+  count both callers: size them for both.
+  <a id="splunk-searches-per-turn"></a>`TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (default 2).
+  Before setting 3 or 4, look at the shared Splunk user's own search quota: its role's
+  `srchJobsQuota` and disk quota hold every caller's searches together, and dashboards or
+  alerts running as that user count too. The gateway starts at most 3 searches at once for the
+  agent, or the site's `limits.max_concurrent_total` ([Splunk side](#splunk-gateway-deploy)), whatever this key says; a
+  further one waits for a slot. ADR-0017 D6 offers no Splunk tool before the paced
   check and an approved operation deadline, and validate, deploy, the chart and the agent's
   start-up refuse `splunk_search` until both hold: `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (chart
   `toolResearch.splunk.pacedCheck`, the operator's record that the paced check passed at the site)
@@ -3699,8 +3710,9 @@ release value or script output changes, whatever the keys below hold.
   ([rounds that fit](agent.md#rounds-that-fit), arithmetic only). The gateway, not the key, protects GitLab: the
   agent is one caller there, held to 4 calls in flight and 120 a minute for all its users
   together, and a turn reads one file or log at a time (with [several reads per step](#reads-per-step)
-  on, a pod reads at most `TOOL_RESEARCH_GITLAB_IN_FLIGHT` at a time). A read over either limit is the
-  `unavailable` observation `busy` or `rate_limited`, counted and not retried, so at six
+  on, `TOOL_RESEARCH_GITLAB_IN_FLIGHT` more). A read over the calls in flight waits for a slot; one that
+  got none in half its time (`busy`), or is over the rate (`rate_limited`), is an `unavailable`
+  observation, counted and not retried, so at six
   reads a turn about 20 turns a minute read before reads come back unavailable. The
   gateway-wide caps count both callers: size them for both. More observations need more of the
   model window: each block's header and frame sit outside the share its text is cut to, so a
@@ -4006,9 +4018,12 @@ until its request ends: they wait, are not made when their stage's time runs out
 under the site FTP server's sessions for one user, with headroom: on a stalled server a session
   outlives its request, and the further reads' sessions were measured at about twice the key,
   briefly three times in one run; the Splunk gateway holds the agent to 3 searches in
-  flight and the GitLab gateway to 4 calls, and a call over a gateway's limit comes back as a
-  `busy` observation that counts and is not retried, so keep each key at or under its gateway's
-  limit divided by the agent pods (1 at the chart's default of 3 pods).
+  flight (or the site's `max_concurrent_total`) and the GitLab gateway to 4 calls, for all pods and every read, first or further. A call
+  over that waits at the gateway for at most half its time and then comes back as a
+  `busy` observation that counts and is not retried. So these two keys no longer keep the
+  gateways under their limits; they say how much of a queue one pod may build. Keep each at
+  or under its gateway's limit: with one user at a time 2 or 3 lets the searches of a step run
+  together, with many the default keeps the waits short.
 
 Turn it on: set `TOOL_RESEARCH_READS_PER_STEP=3` (or another value) and re-run `airgap:deploy`.
 Before that, run the [qualification](eval.md#tool-research-qualification) with the key set in the
@@ -4018,6 +4033,18 @@ answer's ledger lists the reads in the order the planner named them, the turn's 
 line shows several tool entries with the same `step`, and its planning entries are fewer than its
 reads ([turn record](agent.md#turn-record)). Turn it off: remove the line and re-run
 `airgap:deploy`; the in-flight keys then do nothing.
+
+<a id="source-call-times"></a>
+**Where the time of the live reads goes.** One line per source, over whatever log you give it: the calls, the median
+and the slowest time, and the part that took most of it. Numbers and fixed words only:
+
+```sh
+oc logs deploy/rag-agent --since=24h | oc exec -i deploy/rag-agent -- python3 -m rosetta.agent.turn_record
+```
+
+`oc logs deploy/...` reads one pod; with several, read them with the pods' label. "Not stated" is time no part
+covers. A search that was refused and asked again shows as pauses; its `cause` is in the gateway's log
+([logs](team-tools.md)).
 
 <a id="tool-research-replan"></a>
 **A tool-research step that made no call is planned again.** Off by default. One optional
@@ -4505,8 +4532,13 @@ is the site procedure for the service-account role.
      The token is read only at start, and a Secret change does not roll the pod.
    - Search quota: the role's `srchJobsQuota` (Splunk's default 3) covers every
      caller together, because every search runs as this one user. The gateway-wide
-     cap `limits.max_concurrent_total` defaults to the same 3. To raise one, raise
-     both together. The cap is per pod, and the chart runs one.
+     cap `limits.max_concurrent_total` defaults to the same 3, and the agent's own cap follows it.
+     To let more searches run at once, first look up the role's `srchJobsQuota`. Then set the key
+     below it, leaving room for every dashboard and alert that runs as this user; a total above the
+     quota only brings refusals. Raise `limits.rate_per_minute_total` with it, for example to 90: the agent alone may use
+     60 a minute, the default for all callers, and faster turns reach it sooner. What is above 60 is
+     left to Open WebUI's searches. The caps are per pod, and the chart runs one. validate does not
+     check these two keys; the gateway refuses to start unless each is a positive whole number.
    - E1 premise: the Splunk owner confirms that every team-group member can search the
      same indexes with their own account. Record it at the site and re-check it when
      the team or the indexes change. If it fails, stop: per-user tokens need a new
@@ -4540,8 +4572,8 @@ is the site procedure for the service-account role.
    - `limits`: a key set here wins over the gateway's defaults. The example's
      `rate_per_minute` 30 and `max_concurrent_per_user` 1 would apply to the whole
      instance in bearer mode; leave them out to keep the bearer defaults (3 in
-     flight, 60 a minute), or set them deliberately. `max_concurrent_total` and
-     `rate_per_minute_total` follow step 1.
+     flight, 60 a minute), or set them deliberately; they do not apply to the agent. `max_concurrent_total`,
+     which is also the agent's cap, and `rate_per_minute_total` follow step 1.
    - `backend`: `base_url` (the management port); `ca_file` exactly
      `/etc/mainframe-rag/splunk-gateway/ca-bundle.crt`, where the chart mounts the CA
      (any other path is refused); `timeout_s` below `limits.tool_timeout_s`;
@@ -5091,13 +5123,11 @@ the bridge keeps no limit and no request, answer or log line changes.
   connection within one FTP timeout of arriving or not at all. A call out of
   time opens nothing and is answered `timeout`, the code of a slow FTP step.
   At the shipped timeouts (`ZOWE_MCP_TIMEOUT_S` and the FTP timeout both
-  15 s) the agent's own client gives up at the same instant, before it reads
-  that answer, and records `upstream_error`: the turn states that the z/OS
-  bridge call failed, not that it timed out, the same `unavailable` outcome
-  as a call the agent abandons at its timeout without the cap; so does a call
-  the bridge's [call deadline](#zos-call-deadline) ends. With
-  `ZOWE_MCP_TIMEOUT_S` above the FTP timeout the agent reads the bridge's
-  `timeout` ("the z/OS bridge timed out"). Once a call has its session, each
+  15 s) the agent's own client mostly gives up at the same instant, before it
+  reads that answer, and records `timeout` too: whichever ends first, the turn
+  states that the z/OS bridge timed out. So does a call the bridge's
+  [call deadline](#zos-call-deadline) ends. A bridge the agent cannot connect to is
+  `upstream_error` ("the z/OS bridge call failed"). Once a call has its session, each
   step (connect, each reply, each data read, `QUIT`) waits up to the FTP
   timeout, and the whole call ends at its call deadline; the spool stream has
   shorter totals of its own (`MCP_FTP_SPOOL_STREAM_MAX_S`,
@@ -5168,9 +5198,8 @@ the data connection of its transfer (a read blocked on either ends at once),
 closes the session, gives its slot back under the cap and answers `timeout`
 ("FTP operation timed out"), whatever the cut reads returned. The agent has
 stopped waiting by then (its wait started before the request reached the
-bridge), so it misses no answer it could still have read; at equal timeouts it
-mostly records `upstream_error`, as above, and sometimes the bridge's `timeout`
-(the two end at the same instant; the same `unavailable` outcome). The cut does
+bridge), so it misses no answer it could still have read; either way it records
+`timeout`, as above. The cut does
 end work whose result only the bridge keeps, and two such results are kept. A
 read's [name form](#zos-name-forms) under `auto` is learned when the server
 accepts its `RETR`, before any cut. The reply to a `PASS` already sent is still
@@ -5217,34 +5246,41 @@ with the permitted set, fix the set or the pin, and only then let logons start a
 **A refused logon stops all logons (D9).** Security products suspend a user after a few refused passwords in a
 row, and everybody reads with this one user. So the bridge sends no logon after a refused one, however long it
 waits, until an operator acts. Every reply to the user name or password other than success counts as a refusal,
-an address that is not permitted included; only `421` (service not available) does not. A password that got no
-reply at all may have been counted, so the second in a row stops the logons too.
+an address that is not permitted included; only `421` (service not available) does not. The security product may
+also have counted a logon whose answer the bridge did not record: the server did not reply, or the container or the site
+probe was stopped during it. So the bridge counts each logon before it sends it, and the second in a row without
+an answer stops the logons too. Only a good logon or an operator clears the count.
 
-*What you see.* The pod `rag-mcp-ftp` is running and not Ready (`0/1`), its log has one line that starts
-`mcp bridge: the z/OS FTP logon was refused`, and `GET /healthz` answers `"logon_breaker_open": true`. Users read
-"the z/OS logon is blocked" and get the documentation answer. `airgap:deploy` reports the bridge as not
-Ready if it did not replace the pod.
+*What you see.* The pod `rag-mcp-ftp` is running and not Ready (`0/1`), and `GET /healthz` answers
+`"logon_breaker_open": true`. Users read "the z/OS logon is blocked" and get the documentation answer.
+`airgap:deploy` reports the bridge as not Ready if it did not replace the pod. At the latest at the next
+read, the pod's log says which of three it is:
+
+| The line starts | Check |
+|---|---|
+| `mcp bridge: the z/OS FTP logon was refused` | The password and the user, as below |
+| `mcp bridge: two z/OS FTP logons in a row ended without a recorded answer` | Why the container restarted (`oc describe pod`), whether a site probe was cut off, whether the FTP server answers; then as below, since either logon may have been refused |
+| `mcp bridge: the count of z/OS FTP logons cannot be read or written` | The pod's `/tmp` volume: full or read-only. Nothing was refused; once it can be written, the next read logs on again |
 
 *What to do.* Do not restart the pod to try again: each new pod sends the password once more. Ask the
-security team why the logon was refused and whether the user is suspended. Then:
+security team whether a logon was refused, why, and whether the user is suspended. Then:
 1. correct the Secret in `ZOS_READ_SECRET` if the password was wrong or had expired;
 2. `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`, which also reads the new Secret;
 3. run the site probe once, at once (step 4 below). Its one logon is the test of the password. The probe and the bridge in
-   that pod keep one count: a refusal stops both.
+   that pod keep one count and log on one at a time: a refusal stops both.
 
 Do the same after every password change, and before you turn `ZOS_READ_DRY_RUN` off for the first time.
 Change the password in the Secret at the same time as on z/OS, and before it expires.
 
 *How many refused passwords there can be.* Ask the security team for the limit of this user and what resets its count.
-What this release sends must stay fewer than that limit:
+What this release sends without a good logon in between must stay fewer than that limit. One pod sends two at most:
 
 | Event | Passwords sent |
 |---|---|
-| Bridge pod with a refused password, whatever users ask and however often the container restarts | 1 |
-| The same after one logon that got no reply | 2 |
-| Each new pod with the same password: a restart, a deploy that changes the pod, a drained node | 1 more, at the first read |
-| `POST /admin/reset-logon-breaker` | 1 more, at the next read |
-| The site probe run in the same moment as a user's first read | 1 more |
+| Bridge pod with a refused password, whatever users ask, however often the container restarts, a site probe in the same moment included | 1 |
+| The same after one logon without a recorded answer: no reply, or the container or the probe was stopped during it | 2 |
+| Each new pod with the same password: a restart, a deploy that changes the pod, a drained node, at worst a node that lost power | Starts at zero: 1 more at the first read, 2 at most |
+| `POST /admin/reset-logon-breaker` (503 `not_reset`: a logon is under way or the count cannot be written; nothing changed) | As a new pod |
 | `--probe`, start-up, validate, deploy, the tool qualification, the other name forms of one read | 0 |
 
 A second release that uses the same z/OS user counts for itself. If the pod can move to another node by itself
