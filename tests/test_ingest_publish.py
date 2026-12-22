@@ -3225,7 +3225,7 @@ def test_failed_post_cutover_revalidation_preserves_finalization(
 
 
 @pytest.mark.parametrize("damage", ["version_bool", "plan_list", "revs_string", "old_legacy_field", "missing_whole", "extra_entry_field", "empty_selection", "request_number", "plan_extra_doc", "duplicate_key",
-    "request_empty", "entry_scalar", "whole_widened", "partial_widened"])
+    "request_empty", "entry_scalar", "whole_widened", "partial_widened", "missing_previous"])
 def test_corrupt_publish_record_refuses_without_rewriting(tmp_path, damage):
     import json
 
@@ -3285,6 +3285,8 @@ def test_corrupt_publish_record_refuses_without_rewriting(tmp_path, damage):
         entry["revs"] = ["rev-1", "rev-2"]
     elif damage == "whole_widened":
         entry["whole"] = True
+    elif damage == "missing_previous":
+        del record["previous"]
     raw = json.dumps(record)
     if damage == "duplicate_key":
         raw = raw.replace('"whole": false', '"whole": false, "whole": true')
@@ -3333,6 +3335,36 @@ def test_a_publish_record_reads_back_as_the_build_attempt_it_was_written_from(tm
         path.write_text(json.dumps({**stored, "version": 1}))
         attempt = replace(attempt, build_id="", previous=None)
     assert read_publish_state(progress, ALIAS) == attempt
+
+
+def test_a_record_write_that_is_cut_off_leaves_the_record_before_it(tmp_path, monkeypatch):
+    """Cut off halfway through its bytes, or before the new file takes the name: the recorded
+    build is the one of the last finished write, and the next write goes through."""
+    from dataclasses import replace
+
+    from rosetta.ingest.publish import read_publish_state, write_publish_state
+
+    progress = tmp_path / "progress.jsonl"
+    before = build_attempt(ALIAS, ALIAS + "__genbuild", "build", "corpus")
+    after = replace(before, uncopied=True, dense_reuse="on")
+    write_publish_state(progress, before)
+    real_write = Path.write_text
+
+    def half(self, data, **kwargs):
+        real_write(self, data[:len(data) // 2], **kwargs)
+        raise KeyboardInterrupt
+
+    def unnamed(self, target):
+        raise KeyboardInterrupt
+
+    for step, cut_off in (("write_text", half), ("replace", unnamed)):
+        with monkeypatch.context() as patched:
+            patched.setattr(Path, step, cut_off)
+            with pytest.raises(KeyboardInterrupt):
+                write_publish_state(progress, after)
+        assert read_publish_state(progress, ALIAS) == before, step
+    write_publish_state(progress, after)
+    assert read_publish_state(progress, ALIAS) == after
 
 
 def _exercise_corrupt_retirement_retry(tmp_path, monkeypatch, client, alias):
