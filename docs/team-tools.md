@@ -616,45 +616,6 @@ passes the same lint as every template. A result as long as the row cap ends wit
 the fixed line "The search reached its row cap: more rows may match than are
 shown." after the frame.
 
-<a id="splunk-row-templates"></a>
-**Row templates.** `job-steps` and `failed-steps` list step ends. They keep only the shown
-columns (`fields`), apply their filter, and give their sort the row cap
-(`sort <backend.max_rows> - _time`); times and names are then written for at most that many
-rows. The sort still reads every matching event, so the scan is as long as the window
-needs: a shorter window is what shortens it. No `head` stands before the sort, because
-Splunk's pages do not settle that a distributed search delivers events newest first
-(batch mode reads bucket by bucket). `jobs-by-program` and `jobs-by-dataset` end in
-`stats`, which needs every event, and keep `sort 0`.
-
-Against the same text with `sort 0 - _time` and only the gateway's last `head`, whatever
-order the events arrive in, Splunk's reference for `sort` (a count returns that many of the
-sorted results) gives:
-
-- *The same:* the number of rows, their times in order, the columns, the row-cap line, and
-  every row newer than the last time shown.
-- *Not promised:* which rows are shown of those that share exactly the last time shown, when
-  the cap falls among them, and the order of rows with equal times. The reference does not
-  say how `sort` orders equal times, for either text; if a sort with a count orders them as
-  `sort 0` does, all rows are the same.
-
-<a id="splunk-row-template-check"></a>
-**Check at the site (optional, not yet run at a site).** It answers the two open points: the
-rows of equal times, and whether the text is faster at all. No deploy waits for it. On
-Splunk's search page, over a fixed window that ended at least a day ago and holds more failed
-steps than `backend.max_rows`, fill the `<...>` from the SMF 30 block and the row cap:
-
-```text
-index="<index>" earliest="12/01/2026:00:00:00" latest="12/02/2026:00:00:00" (sourcetype="<sourcetype>" <subtype>="4") | fields _time, <job>, <step>, <procstep>, <program>, <completion>, <abend> | fields - _raw | eval mfr_cc=tonumber(<completion>) | where (isnotnull(<abend>) AND <abend>!="") OR mfr_cc>0 | sort <cap> - _time | eval ended=strftime(_time, "%Y-%m-%dT%H:%M:%S%z") | rename <job> AS job, <step> AS step, <procstep> AS proc_step, <program> AS program, <completion> AS completion_code, <abend> AS abend_code | table ended, job, step, proc_step, program, completion_code, abend_code | head <cap>
-```
-
-The text to compare with is the same without the two `fields` stages and with `sort 0` for
-`sort <cap>`. Run the two in turn, one at a time in one search mode, 5 times each; export the
-rows as CSV and note `scanCount`, `eventCount` and `runDuration` from Job > Inspect Job.
-`scanCount` and `eventCount` should be equal. Differences among rows of equal time are the
-open point above; if the `sort 0` files also differ from each other, Splunk does not fix that
-order at all. Report any other difference, as counts and never as rows. Compare the median
-`runDuration`; if it is no lower, the text brings no speed there.
-
 <a id="splunk-agent-templates"></a>
 **Site templates for the agent (ADR-0017 S13, proposed).** Default off: a configured
 template is served to the agent's caller only when its `offer_to_agent` is `true`,

@@ -2769,23 +2769,6 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-22 The searches for job steps and failed steps give their sort the row cap
-
-- The built-in Splunk searches `job-steps` and `failed-steps` now keep only the columns they show and
-  sort to the gateway's row cap (`backend.max_rows`); before, they passed every sorted match on and were
-  cut last. Splunk still reads every matching event of the window. No time was measured; a shorter
-  window remains the way to a faster search.
-- The number of rows, their times, the columns, the line about the row cap and every row newer than the
-  last time shown are the same. Splunk does not document how it orders rows of exactly equal time, so which
-  of those are shown at the cap, and their order, is not promised, as before
-  ([row templates](team-tools.md#splunk-row-templates), with an optional check).
-- `jobs-by-program` and `jobs-by-dataset` count over the whole window and are unchanged. No key,
-  parameter, limit or prompt changes.
-
-To go back, deploy the release before.
-
-Nothing is removed from the extension surface.
-
 ## 2026-12-22 A site template's default_earliest is shown to the agent's planner
 
 - When a template marked `offer_to_agent` has `default_earliest` in the gateway configuration, the planning

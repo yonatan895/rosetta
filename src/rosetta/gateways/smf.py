@@ -156,8 +156,8 @@ def site_names_from_doc(
 
 
 def _fill(text: str, names: Mapping[str, Mapping[str, Any]], present: Sequence[str]) -> str:
-    """`text` with every slot replaced by its site name, or by the gateway's own value
-    (`<<gateway.max_rows>>`); `<<*.name>>` joins the name over the template's configured sources."""
+    """`text` with every slot replaced by its site name; `<<*.name>>` joins the name over the
+    template's configured sources."""
 
     def one(match: re.Match[str]) -> str:
         source, key = match.group(1), match.group(2)
@@ -187,8 +187,6 @@ def build_smf_tools(
     """The templates the site names make available, each linted after its names are filled. The
     window is the shortest retention of the sources searched, within `backend.max_window_s`."""
     built: list[SmfTool] = []
-    # The count compose_spl's last `head` keeps for these templates (they have no default_rows).
-    values = {**names, "gateway": {"max_rows": backend.max_rows}}
     for template in templates:
         present = [s for s in template.sources if s in names]
         if not present or (not template.any_source and len(present) != len(template.sources)):
@@ -203,7 +201,7 @@ def build_smf_tools(
             extra = "".join(f" {template.optional[k][1]}" for k in sorted(given))
             parts = [f"{template.terms[s]}{extra}" for s in present]
             terms = parts[0] if len(parts) == 1 else " OR ".join(f"({p})" for p in parts)
-            search = _fill(f"{terms} {template.pipeline}", values, present)
+            search = _fill(f"{terms} {template.pipeline}", names, present)
             used = {**template.params, **{k: kinds[k] for k in given}}
             variants[given] = template_from_doc(
                 {
