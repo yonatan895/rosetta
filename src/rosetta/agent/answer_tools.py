@@ -207,6 +207,7 @@ type ToolStopReason = Literal[
     "search_limit",
     "packed_cap",
     "no_new_hits",
+    "search_failed",
     "screen_unsearchable",
     "screen_trap",
     "screen_too_long",
@@ -238,6 +239,7 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
         "the limit on excerpts that follow-up searches of the manuals can add was reached"
     ),
     "no_new_hits": "a follow-up search of the manuals found no new excerpts",
+    "search_failed": "a follow-up search of the manuals failed",
     "screen_unsearchable": _QUERY_REFUSED,
     "screen_trap": _QUERY_REFUSED,
     "screen_too_long": _QUERY_REFUSED,
@@ -246,7 +248,7 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
 LEDGER_HEADER: Final = "Live reads for this answer:"
 # With TOOL_RESEARCH_REPLAN_ENABLED on (ADR-0017, amendment of 2026-12-19): the stops of
 # a step that made no call after which the loop plans once more instead of ending, and the one
-# section that states such steps to the planner. A screen's trap, a withdrawn fruitless search, a
+# section that states such steps to the planner. A screen's trap, a withdrawn search, a
 # second cut reply and every bound still end the loop. The section's lines are the ledger's own
 # sentences; nothing of the model's reply is repeated.
 REPLANNED: Final[frozenset[ToolStopReason]] = frozenset({
@@ -384,18 +386,24 @@ class Action:
 @dataclass(frozen=True)
 class ManualsSearch:
     """One model-written manuals search of the request (ADR-0017 D3): the number of source
-    calls recorded before it, its outcome and counts. It never holds its query."""
+    calls recorded before it, its outcome and counts. `failed` is an unavailable search that
+    ended in an error; one without it did not end in its time. It never holds its query."""
 
     after: int
     outcome: Literal["complete", "unavailable"]
     hits: int = 0
     new_hits: int = 0
+    failed: bool = False
 
     def ledger_line(self, in_answer: int | None = None) -> str:
         """The fixed line stating this search: counts only. The answer's ledger gives
         `in_answer`, how many of the excerpts this search added are in the answer prompt
         (ADR-0017 D7); a planning prompt is built before packing and states what was added.
         Both say "added" for the same number: the hits appended, after the packed cap."""
+        if self.failed:
+            return (
+                "Follow-up search of the manuals not used, outcome: unavailable: the search failed."
+            )
         if self.outcome != "complete":
             return (
                 "Follow-up search of the manuals not used, outcome: unavailable (timeout): the "
@@ -941,12 +949,13 @@ class _Read:
 @dataclass
 class _Searched:
     """What one manuals search of a step returned (None: it failed, or the answer reserve cut the
-    wait), the call's record, whether it failed, and once its hits are taken up, the search as
+    wait), the call's record, whether it failed and whether that was a timeout, and once its hits are taken up, the search as
     the ledger states it and whether it found nothing new with room left."""
 
     found: RetrievalResult | None
     recorded: ToolCall
     failed: bool = False
+    timed_out: bool = False
     made: ManualsSearch | None = None
     fruitless: bool = False
 
@@ -1000,7 +1009,8 @@ async def run_tool_research(
     beside it are kept and the loop goes on with the source tools (ADR-0017 F6). With
     `without_excerpts` true for the catalogue, a first retrieval with no usable excerpt does not stop the turn before the loop, and a search that adds none is
     recorded and withdrawn while a source tool can still be called: the loop goes on without it,
-    and a reply asking for it again ends the loop under `no_new_hits`. No planning call, read or search is awaited past the answer reserve
+    and a reply asking for it again ends the loop under `no_new_hits`, or under `search_failed`
+    when the search was withdrawn because it failed. No planning call, read or search is awaited past the answer reserve
     (`time_before_reserve`), so the stage returns with the reserve still left of the request
     deadline. A tool that can no longer be called is not offered to the next planning call:
     the manuals search once its ceiling is reached or the packed cap leaves no room, a
@@ -1093,8 +1103,9 @@ async def run_tool_research(
     plan_effort = settings.tool_research_plan_effort_resolved()
     last_called: tuple[str, ...] = ()
     # Set by a follow-up search that failed, or that added nothing while the loop went on
-    # (`unseeded` only): the search is not offered again, and a reply asking for it ends the loop.
-    withdrawn = False
+    # (`unseeded` only), to the stop that states which: the search is not offered again, and a
+    # reply asking for it ends the loop.
+    withdrawn: ToolStopReason | None = None
 
     def _ceiling(tool: str, ahead: Mapping[str, int] = MappingProxyType({})) -> ToolStopReason | None:
         """The ceiling that leaves `tool` no further call, None while it may be called. The
@@ -1102,8 +1113,8 @@ async def run_tool_research(
         counts, per source, the reads of the reply in hand that were admitted before this one."""
         source = SOURCE_TOOLS[tool]
         if SOURCES[source].lane == "search":
-            if withdrawn:
-                return "no_new_hits"
+            if withdrawn is not None:
+                return withdrawn
             # The search ceiling before the cap, in research mode's order.
             if len(searches) + ahead.get(source, 0) >= max_searches:
                 return "search_limit"
@@ -1128,7 +1139,7 @@ async def run_tool_research(
         added is set on it afterwards."""
         found = done.found
         if found is None:
-            return ManualsSearch(len(observations), "unavailable")
+            return ManualsSearch(len(observations), "unavailable", failed=not done.timed_out)
         room = _room()
         new_hits: list[SearchHit] = []
         for hit in found.hits:
@@ -1161,9 +1172,9 @@ async def run_tool_research(
                 if task is not None and task.cancelling():
                     # It failed while the step was being cancelled: the stage ends, nothing follows.
                     raise
-                late = isinstance(exc, TimeoutError)
-                recorded.set(outcome="timeout" if late else "error")
-                done.failed = not (late and reserve.expired())
+                done.timed_out = isinstance(exc, TimeoutError) or is_model_timeout(exc)
+                recorded.set(outcome="timeout" if done.timed_out else "error")
+                done.failed = not (isinstance(exc, TimeoutError) and reserve.expired())
             else:
                 if solo:
                     done.made = _take_up(done, ended=False)
@@ -1469,7 +1480,8 @@ async def run_tool_research(
                     search_made = result.made or _take_up(result, ended=True)
                     searches.append(search_made)
                     no_new = no_new or result.fruitless
-                    withdrawn = withdrawn or result.failed
+                    if result.failed:
+                        withdrawn = "search_failed"
                     if solo:
                         notes.ended()
                         step_span.set_attributes({
@@ -1497,4 +1509,4 @@ async def run_tool_research(
                     if SOURCES[SOURCE_TOOLS[name]].lane != "search"
                 ):
                     return _finish("no_new_hits")
-                withdrawn = True
+                withdrawn = withdrawn or "no_new_hits"
