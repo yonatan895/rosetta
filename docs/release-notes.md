@@ -2378,13 +2378,16 @@ With the key unset, requests, prompts, answers and response keys do not change. 
 does: the settings digest on answers' log lines and feedback records is a new one, as with any
 release that adds a counted setting ([agent](agent.md#settings-digest)).
 - `ANSWER_DOCUMENT_FRONT_CHUNKS` (new, measured, 0 to 128, default 0, off): a question that names
-  exactly one stored document by its number, and no message, member, code or other name that is
-  not in that document's title, product, version or vendor, gets the document's first chunks in
-  reading order beside its ranked hits. They take only the prompt room the other excerpts leave,
-  are cited like any excerpt, and add one Qdrant read and no model call
-  ([agent](agent.md#document-front), [deploy](deploy.md#document-front)). With the key set, the
-  terminal response of a question that names one document carries `front_added`; a client that
-  rejects unknown response keys must accept it.
+  exactly one stored document by its number, and no message id, member, system or abend code, or
+  name in capitals that is not in that document's title, product, version or vendor, gets the
+  document's first chunks in reading order beside its ranked hits. They take only the prompt room
+  the other excerpts leave (in a chat, before turns older than the previous exchange), are cited
+  like any excerpt, and add one Qdrant read and no model call
+  ([agent](agent.md#document-front), [deploy](deploy.md#document-front)). A return or reason code
+  given as a plain number and a parameter typed in lower or mixed case are not recognised: such a
+  question still gets the front chunks. With the key set, the terminal response of a question that
+  names one document carries `front_added`; a client that rejects unknown response keys must
+  accept it.
 - **No re-ingest is needed** on a generation that stores the reading position. On an older one
   the key adds nothing.
 - To try it, set 20 in a development deployment and ask what a manual covers, naming its number.

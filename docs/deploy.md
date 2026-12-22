@@ -3377,15 +3377,22 @@ deploy, and every answer are unchanged.
 - **What it does.** A question that names one stored manual by its document number and nothing
   inside it ("What does SC99-0001 cover?") gets that manual's first N chunks, in reading order,
   beside its ranked hits: the title page, overview and summary, which the question's own words
-  rarely rank. A question that also names a message, a member, a code or another name that is
-  not in the manual's title is unchanged ([agent contract](agent.md#document-front)). No model
-  call and no search is added: at most one Qdrant read, on those questions only.
+  rarely rank. A question that also names a message id, a member, a system or abend code, or a
+  name in capitals that is not in the manual's title keeps its hits and prompt
+  ([agent contract](agent.md#document-front)). No model call and no search is added: at most one
+  Qdrant read, on questions naming one document only.
+- **What it does not recognise.** A return, reason or sense code given as a plain number ("return
+  code 8"), a page or chapter number, and a parameter or data set name typed in lower or mixed
+  case do not count as names. A question about one of them in one manual still gets the front
+  chunks, which take prompt room and may not help it.
 - **What it needs.** A generation that stores the reading position
   ([ingest](ingest.md#reading-position)); on an older one the key adds nothing and
   `front_added` is 0. The key itself needs no re-ingest.
 - **The number.** 20 is a first value to try, about 20,000 prompt tokens. The ranked hits keep
   their room at any value: front chunks take only what the prompt has left, the first chunk
-  first, so a small `LLM_MAX_MODEL_LEN` gets fewer of them. 128 bounds the read.
+  first, so a small `LLM_MAX_MODEL_LEN` gets fewer of them. In a chat they come before the turns
+  older than the previous exchange: a large number on a small window leaves out more of those. 128
+  bounds the read.
 - **Trying it at a site.** Set `ANSWER_DOCUMENT_FRONT_CHUNKS=20`, run `airgap:validate` (it names
   the key as a measured key away from its default) and `airgap:deploy`. Ask what a manual covers,
   naming it by number, and compare the answer with the key unset. `front_added` in the response

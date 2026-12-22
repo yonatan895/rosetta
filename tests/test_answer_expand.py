@@ -121,9 +121,10 @@ def _expand_attributes(root) -> dict:
 
 
 async def _expand(corpus: Corpus, labels: list[str], reader=None, *, query=PLAIN_Q, anchor=None,
-                  product=None, version=None, **overrides):
+                  message=None, product=None, version=None, **overrides):
     """Run the answer path's retrieval stages over hits 'labels' (scores
-    descend with rank); returns (retrieved, result hits, root attributes, reader)."""
+    descend with rank) for the searched text 'query' of the user's 'message' (default: the
+    same text); returns (retrieved, result hits, root attributes, reader)."""
     retrieved = [corpus.hit(label, 0.9 - 0.1 * rank) for rank, label in enumerate(labels)]
     reader = StoredChunksFake(corpus.payloads) if reader is None else reader
     deps = AnswerCoreDeps(settings=_settings(**overrides), llm=ModelAdapter(_AnswerLLM()),
@@ -131,7 +132,7 @@ async def _expand(corpus: Corpus, labels: list[str], reader=None, *, query=PLAIN
     root = _root()
     plan = SearchPlan("literal", query) if anchor is None else SearchPlan("anchored", query, anchor)
     found = await retrieve_for_answer(
-        plan, AnswerCoreInput(query=query, product=product, version=version), deps, root)
+        plan, AnswerCoreInput(query=message or query, product=product, version=version), deps, root)
     return retrieved, found, _expand_attributes(root), reader
 
 
@@ -1154,9 +1155,9 @@ _ABOUT_Q = "What does SC99-0001 cover?"
 _FRONT = {"answer_document_front_chunks": 4, "answer_expand_enabled": False}
 
 
-def _book(doc_id=_BOOK, *, rev=REV, heading="A", chunks=8, positioned=True, text="") -> Corpus:
+def _book(doc_id=_BOOK, *, rev=REV, heading="A", chunks=8, positioned=True, text="", version="9.9") -> Corpus:
     """One stored document of one-chunk pages; its title and product name z/OS and WIDGET."""
-    fields = {"doc_id": doc_id, "title": "WIDGET Planning Guide"}
+    fields = {"doc_id": doc_id, "title": "WIDGET Planning Guide", "version": version, "header_owner": "Desk 7"}
     return Corpus().add([(heading, [(n, n) for n in range(chunks)])], rev=rev, positioned=positioned,
                         scope={f"{heading}#{n}": {**fields, **({"text": f"{heading}#{n}. {text}"} if text else {})}
                                for n in range(chunks)})
@@ -1190,49 +1191,67 @@ class _LocalStore:
     pytest.param("And who is it for?", _ABOUT_Q, id="a-follow-up-on-the-document"),
 ])
 async def test_a_question_naming_one_document_gets_its_first_chunks_in_reading_order(query, anchor):
+    """Another document, and another edition outside the request's version, change nothing. The
+    chunks carry their stored header fields, which the currency line prints."""
     corpus = _book()
-    store = _LocalStore(corpus, _book("SC99-0002-00", rev="rev-b", heading="B"))
-    retrieved, found, _, _ = await _expand(corpus, ["A#6", "A#1"], store, query=query, anchor=anchor, **_FRONT)
+    store = _LocalStore(corpus, _book("SC99-0002-00", rev="rev-b", heading="B"),
+                        _book("SC99-0001-01", rev="rev-c", heading="C", version="9.8"))
+    retrieved, found, _, _ = await _expand(corpus, ["A#6", "A#1"], store, query=query, anchor=anchor,
+                                           version="9.9", answer_currency_line_enabled=True, **_FRONT)
     assert found.hits[:2] == retrieved
     assert _texts(found.hits[2:]) == ["A#0", "A#2", "A#3"]    # A#1 keeps its ranked place
+    assert [hit.stored_header() for hit in found.hits[2:]] == [{"header_owner": "Desk 7"}] * 3
     assert {hit.neighbour_of for hit in found.hits[2:]} == {retrieved[0].chunk_id}
     assert (found.front_added, store.scrolls) == (3, 1)
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("query,others,book,product,scrolls,front_added", [
-    pytest.param(PLAIN_Q, [], {}, None, 0, None, id="no-document-named"),
-    pytest.param("What does IEA500I in SC99-0001 mean?", [], {}, None, 0, None, id="a-message-id-beside-it"),
-    pytest.param("Does SC99-0001 or SC99-0002 cover it?", [], {}, None, 0, None, id="two-documents-named"),
-    pytest.param("What does MAXDIAL do in SC99-0001?", [], {}, None, 1, 0, id="a-parameter-beside-it"),
-    pytest.param(_ABOUT_Q, [("SC99-0001-01", True)], {}, None, 1, 0, id="two-stored-editions"),
-    pytest.param(_ABOUT_Q, [("SC99-0001-01", False)], {}, None, 1, 0, id="another-edition-without-positions"),
-    pytest.param(_ABOUT_Q, [], {"positioned": False}, None, 1, 0, id="no-stored-reading-positions"),
-    pytest.param("What does SC99-0003 cover?", [("SC99-0003-00", True)], {}, None, 0, 0,
+@pytest.mark.parametrize("message,query,others,book,product,scrolls,front_added", [
+    pytest.param(None, PLAIN_Q, [], {}, None, 0, None, id="no-document-named"),
+    pytest.param("What does IEA500I in SC99-0001 mean?", _ABOUT_Q, [], {}, None, 0, None,
+                 id="a-message-id-beside-it-in-the-users-message-alone"),
+    pytest.param(_ABOUT_Q, "Does SC99-0001 or SC99-0002 cover it?", [], {}, None, 0, None,
+                 id="two-documents-named-in-the-searched-text-alone"),
+    pytest.param(None, "What does MAXDIAL do in SC99-0001?", [], {}, None, 1, 0, id="a-parameter-beside-it"),
+    pytest.param(None, _ABOUT_Q, [("SC99-0001-01", True)], {}, None, 1, 0, id="two-stored-editions"),
+    pytest.param(None, _ABOUT_Q, [("SC99-0001-01", False)], {}, None, 1, 0,
+                 id="another-edition-without-positions"),
+    pytest.param(None, _ABOUT_Q, [], {"positioned": False}, None, 1, 0, id="no-stored-reading-positions"),
+    pytest.param(None, "What does SC99-0003 cover?", [("SC99-0003-00", True)], {}, None, 0, 0,
                  id="no-hit-of-the-named-document"),
-    pytest.param(_ABOUT_Q, [], {}, "Other", 1, 0, id="outside-the-requests-product"),
+    pytest.param(None, _ABOUT_Q, [], {}, "Other", 1, 0, id="outside-the-requests-product"),
 ])
 async def test_a_question_that_is_not_about_one_stored_document_keeps_its_hits(
-    query, others, book, product, scrolls, front_added
+    message, query, others, book, product, scrolls, front_added
 ):
+    """At a count of 1, where a read of one chunk could not show a second edition."""
     corpus = _book(**book)
     store = _LocalStore(corpus, *(_book(doc_id, rev=f"rev-{n}", heading=f"B{n}", positioned=positioned)
                                   for n, (doc_id, positioned) in enumerate(others)))
-    retrieved, found, _, _ = await _expand(corpus, ["A#6"], store, query=query, product=product, **_FRONT)
+    retrieved, found, _, _ = await _expand(corpus, ["A#6"], store, query=query, message=message,
+                                           product=product, **{**_FRONT, "answer_document_front_chunks": 1})
     assert found.hits == retrieved
     assert (store.scrolls, found.front_added) == (scrolls, front_added)
 
 
 @pytest.mark.anyio
-async def test_a_failed_front_read_keeps_the_hits(caplog):
+@pytest.mark.parametrize("error,logged", [
+    pytest.param(ConnectionError(CANARY), "document front failed (ConnectionError)", id="a-read-error"),
+    pytest.param(None, "document front timed out", id="a-read-past-the-evidence-timeout"),
+])
+async def test_a_failed_front_read_keeps_the_hits(caplog, error, logged):
     class _Down(_LocalStore):
         async def scroll(self, collection, **kwargs):
-            raise ConnectionError(CANARY)
+            if error is not None:
+                raise error
+            await asyncio.sleep(1)
+            return await super().scroll(collection, **kwargs)
 
     corpus = _book()
-    retrieved, found, _, _ = await _expand(corpus, ["A#6"], _Down(corpus), query=_ABOUT_Q, **_FRONT)
+    retrieved, found, _, _ = await _expand(corpus, ["A#6"], _Down(corpus), query=_ABOUT_Q,
+                                           evidence_timeout_s=0.05, **_FRONT)
     assert (found.hits, found.front_added) == (retrieved, 0)
-    assert "document front failed (ConnectionError)" in caplog.text and CANARY not in caplog.text
+    assert logged in caplog.text and CANARY not in caplog.text
 
 
 async def _front_answer(corpus, labels, reader, **overrides):
