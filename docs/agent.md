@@ -1640,6 +1640,16 @@ no file or one model nothing here applies.
   a complete `Settings`: the process's own, with every model key replaced by the model's value or, for
   a key it leaves out, the default. Each has its own HTTP client, token counter and
   [settings digest](#settings-digest). A list the chart did not render stops the start.
+- **Efforts of the depths.** `reasoning.quick` and `reasoning.thorough` name the effort of those two
+  depths; left out, they are the lowest and the highest of `reasoning.efforts`. The standard depth takes
+  `reasoning.standard`, one effort or one each for a simple and a complex question. A named effort must
+  be in `efforts`. Auxiliary calls (candidate selection, planning, image reading, the retry after a
+  length cut) keep the lowest effort of the list, whatever quick is. The thinking reserve follows the
+  question's complexity, not its depth.
+- **Tools.** `tools` names the tools of [tool research](#tool-directed-research) the model may use. It only
+  narrows: a turn is offered, and runs, what both the site and the model allow. Without the field the
+  model has the site's tools; an empty list gives it none, and tool research is then refused for it.
+  `dataset_read` also decides the ordinary read of a data set that a question names.
 - **Limits.** `REQUEST_MAX_CONCURRENT` stays the total of a replica. `max_concurrent` limits one model
   inside it. Limits that add up to less than the total leave the rest of it unused; when they add up
   to more, the total decides. A request that waits for a full model gives its place in the total back,

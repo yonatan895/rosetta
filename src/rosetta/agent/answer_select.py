@@ -227,7 +227,7 @@ async def select_candidates(
                     "fallback", count, reason="prompt_budget", pinned=len(pinned))
             result = await llm.chat(
                 messages,
-                reasoning_effort=settings.reasoning_depth_effort("quick"),
+                reasoning_effort=settings.lowest_effort(),
                 temperature=0.0,
             )
         content = result.content

@@ -21,6 +21,8 @@ models:
     #     simple: medium  # LLM_REASONING_EFFORT_SIMPLE: low, medium, high, xhigh
     #     complex: medium  # LLM_REASONING_EFFORT_COMPLEX: low, medium, high, xhigh
     #   efforts: [low, medium, xhigh]  # LLM_REASONING_EFFORTS: list of low, medium, high, xhigh
+    #   quick: lowest  # LLM_REASONING_EFFORT_QUICK: lowest, low, medium, high, xhigh
+    #   thorough: highest  # LLM_REASONING_EFFORT_THOROUGH: highest, low, medium, high, xhigh
     # request:
     #   extra_body: {}  # LLM_EXTRA_BODY: mapping
     #   effort_transport: top_level  # LLM_EFFORT_TRANSPORT: top_level, chat_template, none
@@ -42,6 +44,7 @@ models:
     #   enabled: false  # CHAT_IMAGES_ENABLED: true, false
     #   token_reserve: 6144  # LLM_IMAGE_TOKEN_RESERVE: 256 to 65536
     # max_concurrent:   # LLM_MAX_CONCURRENT: 1 to 1000
+    # tools:   # LLM_TOOLS: list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read
     # planning:
     #   research_excerpts: 16  # RESEARCH_PLAN_MAX_EXCERPTS: 1 to 64
     #   research_excerpt_chars: 2000  # RESEARCH_PLAN_EXCERPT_CHARS: 100 to 4000
@@ -64,6 +67,8 @@ models:
     #     simple: medium  # LLM_REASONING_EFFORT_SIMPLE: low, medium, high, xhigh
     #     complex: medium  # LLM_REASONING_EFFORT_COMPLEX: low, medium, high, xhigh
     #   efforts: [low, medium, xhigh]  # LLM_REASONING_EFFORTS: list of low, medium, high, xhigh
+    #   quick: lowest  # LLM_REASONING_EFFORT_QUICK: lowest, low, medium, high, xhigh
+    #   thorough: highest  # LLM_REASONING_EFFORT_THOROUGH: highest, low, medium, high, xhigh
     # request:
     #   extra_body: {}  # LLM_EXTRA_BODY: mapping
     #   effort_transport: top_level  # LLM_EFFORT_TRANSPORT: top_level, chat_template, none
@@ -85,6 +90,7 @@ models:
     #   enabled: false  # CHAT_IMAGES_ENABLED: true, false
     #   token_reserve: 6144  # LLM_IMAGE_TOKEN_RESERVE: 256 to 65536
     # max_concurrent:   # LLM_MAX_CONCURRENT: 1 to 1000
+    # tools:   # LLM_TOOLS: list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read
     # planning:
     #   research_excerpts: 16  # RESEARCH_PLAN_MAX_EXCERPTS: 1 to 64
     #   research_excerpt_chars: 2000  # RESEARCH_PLAN_EXCERPT_CHARS: 100 to 4000

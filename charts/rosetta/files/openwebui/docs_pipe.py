@@ -153,10 +153,12 @@ STATE_OF_PLAY_TOO_LONG = ("This chat is longer than the entry can read ({limit} 
 # Several reasoning models (docs/agent.md#served-models): one entry for each served model after the
 # first, whose entries are the ones above. The chart sets RAG_MODELS from the value the agent's list
 # comes from. The entry's id holds the model's id in the operator's file, which goes to the agent as
-# `model_id`; it answers at the standard depth.
+# `model_id`; it answers at the standard depth. A mode that the model's own settings name (`modes`)
+# is one more entry, its id `_` and the mode's after the model's, which holds no `_`.
 MODELS_ENV = "RAG_MODELS"
 MODEL_ENTRY = "model-"
 MODEL_ENTRY_NAME = "Rosetta \N{EN DASH} {name}"
+MODEL_MODES = {RESEARCH.id: "research", TOOL_RESEARCH.id: "tool research"}
 MODEL_DEPTH = "standard"
 
 WORKING = "Searching the documentation…"
@@ -536,18 +538,23 @@ def other_models() -> dict[str, dict[str, Any]]:
     """The served models after the first, by id, in the operator's order."""
     try:
         entries = json.loads(os.environ.get(MODELS_ENV) or "[]")
-        return {str(entry["id"]): {"name": str(entry["name"]), "images": entry.get("images") is True}
+        return {str(entry["id"]): {"name": str(entry["name"]), "images": entry.get("images") is True,
+                                   "modes": [mode for mode in MODEL_MODES if mode in entry.get("modes", ())]}
                 for entry in entries}
     except (ValueError, TypeError, KeyError):
         return {}
 
 
-def other_model_id(model: object) -> str | None:
-    """The id in model id `<Function id>.model-<id>`, served or not; None for any other entry."""
+def other_model(model: object) -> tuple[str, str] | None:
+    """The model's id, served or not, and the mode in model id `<Function id>.model-<id>[_<mode>]`;
+    None for any other entry."""
     if not isinstance(model, str) or "." not in model:
         return None
     entry = model.split(".", 1)[1]
-    return entry.removeprefix(MODEL_ENTRY) if entry.startswith(MODEL_ENTRY) else None
+    if not entry.startswith(MODEL_ENTRY):
+        return None
+    name, _, mode = entry.removeprefix(MODEL_ENTRY).partition("_")
+    return name, mode
 
 
 def _progress_text(progress: object) -> str | None:
@@ -943,9 +950,12 @@ class Pipe:
             entries = (*entries, TOOL_RESEARCH)
         if os.environ.get(STATE_OF_PLAY_ENV) == "true":
             entries = (*entries, STATE_OF_PLAY)
-        others = (Depth(f"{MODEL_ENTRY}{name}", MODEL_ENTRY_NAME.format(name=model["name"]))
-                  for name, model in other_models().items())
-        return [{"id": entry.id, "name": entry.name} for entry in (*entries, *others)]
+        listed = [{"id": entry.id, "name": entry.name} for entry in entries]
+        for name, model in other_models().items():
+            own = {"id": f"{MODEL_ENTRY}{name}", "name": MODEL_ENTRY_NAME.format(name=model["name"])}
+            listed += [own, *({"id": f"{own['id']}_{mode}", "name": f"{own['name']} \N{EN DASH} {MODEL_MODES[mode]}"}
+                              for mode in model["modes"])]
+        return listed
 
     async def pipe(
         self,
@@ -960,7 +970,7 @@ class Pipe:
             return TASK_REPLY
         user_valves = (__user__ or {}).get("valves")
         images_on = os.environ.get(IMAGES_ENV) == "true"
-        model_id = other_model_id(body.get("model"))
+        model_id, mode = other_model(body.get("model")) or (None, "")
         if model_id is not None:
             # One the agent does not serve is its refusal (model_not_served), never another
             # model's answer; the first model's own id, after a change of order, is served.
@@ -971,8 +981,8 @@ class Pipe:
         request = built if isinstance(built, dict) else None
         if request is None:  # a fixed text instead of a call
             return built if isinstance(built, str) else NO_TEXT_TURN
-        research = is_research(body.get("model"))
-        tools = is_tool_research(body.get("model"))
+        research = is_research(body.get("model")) or mode == RESEARCH.id
+        tools = is_tool_research(body.get("model")) or mode == TOOL_RESEARCH.id
         draft = is_state_of_play(body.get("model"))
         if research:
             request["reasoning_depth"] = RESEARCH_DEPTH
@@ -985,9 +995,10 @@ class Pipe:
             request["state_of_play"] = True
         elif model_id is not None:
             request["reasoning_depth"] = MODEL_DEPTH
-            request["model_id"] = model_id
         elif depth := selected_depth(body.get("model")):
             request["reasoning_depth"] = depth
+        if model_id is not None:
+            request["model_id"] = model_id
         if draft:
             size = sum(_chars(t["content"]) for t in request["messages"]) + sum(
                 len(request.get(name, "")) for name in ("product", "version"))

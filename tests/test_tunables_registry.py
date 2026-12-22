@@ -132,7 +132,8 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
 # Keys an entry's whole range needs beside it, written out per entry: an effort word stands only
 # when the served set lists it (model_config.require_plan_effort_sent and Settings refuse it
 # otherwise: test_a_planning_effort_the_pod_would_refuse_... and test_config hold that rule).
-COMPANIONS = {"TOOL_RESEARCH_PLAN_EFFORT": {"LLM_REASONING_EFFORTS": "low,medium,high,xhigh"}}
+COMPANIONS = {name: {"LLM_REASONING_EFFORTS": "low,medium,high,xhigh"} for name in (
+    "TOOL_RESEARCH_PLAN_EFFORT", "LLM_REASONING_EFFORT_QUICK", "LLM_REASONING_EFFORT_THOROUGH")}
 
 
 def companion(entry: tunables.Tunable) -> dict[str, str]:

@@ -1291,6 +1291,12 @@ models:
                  "LLM_REASONING_EFFORT_COMPLEX = high", f"LLM_EXTRA_BODY = {body}"):
         assert f"  {line}  [set (models.yaml)]\n" in first.stdout
     assert "  REQUEST_MAX_CONCURRENT = 2  [set (file)]\n" in first.stdout
+    # The short form of a standard effort; an empty list says none, which no list does not say.
+    short = _models_show(tmp_path, site, big.replace("{simple: low, complex: high}", "high\r\n      thorough: low").replace(
+        "    request:", "    tools: []\r\n    request:"))
+    for line in ("LLM_REASONING_EFFORT_SIMPLE = high", "LLM_REASONING_EFFORT_COMPLEX = high",
+                 "LLM_REASONING_EFFORT_THOROUGH = low", "LLM_TOOLS = none"):
+        assert f"  {line}  [set (models.yaml)]\n" in short.stdout, short.stderr
     second = _models_show(tmp_path, site, "models: {small: {model: model-b, window: 262144}}\n")
     assert second.returncode == 0, second.stderr
     assert "  LLM_MODEL_REASONING = model-b  [set (models.yaml)]\n" in second.stdout
@@ -1331,6 +1337,9 @@ models:
     ("    reasoning: {efforts: [low, low]}", "(LLM_REASONING_EFFORTS) repeats an entry"),
     (f"    reasoning: {{efforts: [{SUPPLIED}]}}", "must be one of low, medium, high, xhigh"),
     ("    reasoning: low", "line 5: models.big.reasoning must be a mapping of fields"),
+    (f"    reasoning: {{standard: {SUPPLIED}}}", "line 5: models.big.reasoning.standard must be one of low, medium, high, xhigh"),
+    ("    tools: manuals_search", "line 5: models.big.tools (LLM_TOOLS) must be a list"),
+    (f"    tools: [{SUPPLIED}]", "must be one of dataset_read, manuals_search"),
     ("#" + "x" * 65536, "larger than 65536 bytes"),
 ])
 def test_a_models_file_that_is_not_plain_settings_is_refused(tmp_path, line, says):

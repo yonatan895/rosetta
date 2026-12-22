@@ -913,3 +913,12 @@ true
 true
 {{- end -}}
 {{- end -}}
+
+{{/* The same for one model: it may use one of the listed tools. `own` is its LLM_TOOLS (""
+     narrows nothing). */}}
+{{- define "rosetta.modelToolEntry" -}}
+{{- $own := splitList "," (.own | default "") -}}
+{{- if include "rosetta.toolResearchEntry" .root -}}
+{{- range .root.Values.toolResearch.tools -}}{{- if or (not $.own) (has . $own) -}}true{{- end -}}{{- end -}}
+{{- end -}}
+{{- end -}}

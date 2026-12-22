@@ -1222,8 +1222,7 @@ TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals"
 TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
-TOOL_RESEARCH_QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
-                                 "member_list", "job_status", "jes_spool_read")
+TOOL_RESEARCH_QUALIFIED_TOOLS = tunables.QUALIFIED_TOOLS
 # Whether listing a tool of each source closes the agent's caller paths in the deploy decision
 # (map_values.observability: no agent ServiceMonitor; ADR-0017 D4). The Splunk and GitLab tools
 # read through a gateway as its second caller. A z/OS tool needs ZOS_READ_ENABLED=true, whose own
@@ -1925,6 +1924,9 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
     for name in REASONING_EFFORT_FIELDS:
         if (values.get(name, "") or REASONING_EFFORT_DEFAULTS[name]) not in parts:
             raise ValueError(f"{name} must be one of LLM_REASONING_EFFORTS")
+    for name in ("LLM_REASONING_EFFORT_QUICK", "LLM_REASONING_EFFORT_THOROUGH"):
+        if values.get(name, "") not in ("", "lowest", "highest", *parts):
+            raise ValueError(f"{name} must be one of LLM_REASONING_EFFORTS")
     if values.get("LLM_STREAM", "") != "":
         result["stream"] = parse_strict_bool("LLM_STREAM", values["LLM_STREAM"], False)
     if values.get(FOLLOWUP_ANCHOR_KEY, "") != "":
@@ -2099,7 +2101,23 @@ def agent_resources(values: Mapping[str, str]) -> dict[str, dict[str, str]]:
     return _chart_resources(values, "AGENT")
 
 
+def require_model_tools_allowed(values: Mapping[str, str]) -> None:
+    """A model's tools only narrow the site's: naming one the site does not allow is refused here,
+    where the agent would leave it out without a word."""
+    site = set()
+    if parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False):
+        site = {name.strip() for name in values.get("TOOL_RESEARCH_TOOLS", "").split(",")}
+    if parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
+        site.add("dataset_read")
+    unknown = [name for name in (values.get("LLM_TOOLS") or "none").split(",") if name not in {*site, "none"}]
+    if unknown:
+        raise ValueError(f"tools (LLM_TOOLS) names {', '.join(unknown)}, which this site does not allow: "
+                         "TOOL_RESEARCH_TOOLS with TOOL_RESEARCH_ENABLED=true allows a tool, and ZOS_READ_ENABLED "
+                         "allows dataset_read. Add it there, or take it out of the model's list")
+
+
 def validate_model_config(values: Mapping[str, str]) -> None:
+    require_model_tools_allowed(values)
     reasoning_overrides(values)
     request_overrides(values)
     ingest_overrides(values)

@@ -2,7 +2,7 @@
 # Tool-research qualification (ADR-0017 D8): the one read-only command a person runs at the site
 # before a tool of tool-directed research is switched on.
 #
-#   sh scripts/airgap/qualify_tools.sh [--tools TOOL[,TOOL...]] [--repeats N] [--calibration]
+#   sh scripts/airgap/qualify_tools.sh [--tools TOOL[,TOOL...]] [--repeats N] [--model-id ID] [--calibration]
 #   (TOOL: dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status or
 #   jes_spool_read, each once)
 #
@@ -16,6 +16,7 @@
 # deletes no cluster object, and writes only a temporary fixture tree in the pod's /tmp, removed
 # when it ends. The output is the text-free receipt (one JSON line per check, then the summary):
 # counts, closed words and digests, never a question, answer, observation or model text.
+# --model-id is one model of the models file (default: its first); a qualification holds for one model.
 # --calibration labels the receipt as the calibration run (ADR-0017 D8 as amended).
 # The exit code is the module's: 0 every row met its threshold, 1 a row failed or stayed
 # inconclusive, 2 refused, 3 an unexpected error. The thresholds are proposed and pending
@@ -31,15 +32,16 @@ set -eu
 # First, as in every stage: a retired key, or a tunable named on the Task command line.
 refuse_retired_keys
 
-usage="usage: $0 [--tools TOOL[,TOOL...]] [--repeats N] [--calibration] [--help|-h] (TOOL: dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status or jes_spool_read, each once)"
+usage="usage: $0 [--tools TOOL[,TOOL...]] [--repeats N] [--model-id ID] [--calibration] [--help|-h] (TOOL: dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status or jes_spool_read, each once)"
 TOOLS=""
 REPEATS=""
+MODEL_ID=""
 CALIBRATION=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --tools|--repeats)
+        --tools|--repeats|--model-id)
             [ "$#" -ge 2 ] || { echo "FAIL: $1 needs a value; $usage" >&2; exit 2; }
-            if [ "$1" = --tools ]; then TOOLS=$2; else REPEATS=$2; fi
+            case "$1" in --tools) TOOLS=$2 ;; --repeats) REPEATS=$2 ;; *) MODEL_ID=$2 ;; esac
             shift 2
             ;;
         --calibration)
@@ -74,6 +76,10 @@ case "$REPEATS" in
     *) echo "FAIL: --repeats is 1 to 20; $usage" >&2; exit 2 ;;
 esac
 
+case "$MODEL_ID" in
+    *[!a-z0-9-]*|-*) echo "FAIL: --model-id is a model's id in the models file; $usage" >&2; exit 2 ;;
+esac
+
 resolve_aliases
 require_env NAMESPACE
 require_kc
@@ -82,6 +88,7 @@ KC=${KC:-$(kc)}
 set -- python3 -m rosetta.eval.tool_qualification
 [ -z "$TOOLS" ] || set -- "$@" --tools "$TOOLS"
 [ -z "$REPEATS" ] || set -- "$@" --repeats "$REPEATS"
+[ -z "$MODEL_ID" ] || set -- "$@" --model-id "$MODEL_ID"
 [ -z "$CALIBRATION" ] || set -- "$@" --calibration
 
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then

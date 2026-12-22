@@ -94,7 +94,10 @@
         }
        },
        "standard": {
-        "type": "object",
+        "type": [
+         "object",
+         "string"
+        ],
         "additionalProperties": false,
         "properties": {
          "simple": {
@@ -119,7 +122,8 @@
            "xhigh"
           ]
          }
-        }
+        },
+        "pattern": "^(low|medium|high|xhigh)$"
        },
        "efforts": {
         "x-key": "LLM_REASONING_EFFORTS",
@@ -136,6 +140,30 @@
           "xhigh"
          ]
         }
+       },
+       "quick": {
+        "x-key": "LLM_REASONING_EFFORT_QUICK",
+        "description": "Effort of an answer at the quick depth: lowest is the lowest LLM_REASONING_EFFORTS lists; another must be listed there. Auxiliary calls (selection, planning, image reading, the retry after a length cut) keep the lowest, whatever this says.",
+        "type": "string",
+        "enum": [
+         "lowest",
+         "low",
+         "medium",
+         "high",
+         "xhigh"
+        ]
+       },
+       "thorough": {
+        "x-key": "LLM_REASONING_EFFORT_THOROUGH",
+        "description": "Effort of an answer at the thorough depth: highest is the highest LLM_REASONING_EFFORTS lists; another must be listed there.",
+        "type": "string",
+        "enum": [
+         "highest",
+         "low",
+         "medium",
+         "high",
+         "xhigh"
+        ]
        }
       }
      },
@@ -284,6 +312,26 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 1000
+     },
+     "tools": {
+      "x-key": "LLM_TOOLS",
+      "description": "Tools this model may use, of those the site allows (TOOL_RESEARCH_TOOLS, and dataset_read with ZOS_READ_ENABLED); an empty list gives it none. dataset_read also decides the read of a data set that a question names.",
+      "type": "array",
+      "minItems": 0,
+      "uniqueItems": true,
+      "items": {
+       "type": "string",
+       "enum": [
+        "dataset_read",
+        "manuals_search",
+        "splunk_search",
+        "read_file",
+        "read_job_log",
+        "member_list",
+        "job_status",
+        "jes_spool_read"
+       ]
+      }
      },
      "planning": {
       "type": "object",

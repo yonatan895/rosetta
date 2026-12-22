@@ -921,6 +921,33 @@ def test_the_receipt_names_the_model_that_answered_beside_the_configured_one():
     assert both["served_names"] == 2 and both["served_model"] not in (first["served_model"], second["served_model"])
 
 
+def test_a_run_qualifies_the_model_it_is_told_to_with_that_models_own_settings(capsys):
+    """The pod serves two models. The second one's run plans with its name and effort, not the
+    first one's, and with the tools under test, whatever its settings allow it."""
+    import hashlib
+
+    pod = {**ENV, "LLM_MODEL_ID": "first", "LLM_ANSWER_OUTPUT_CEILING": "9000", "LLM_TOOLS": "manuals_search",
+           "LLM_MODELS": json.dumps({
+               "keys": ["LLM_MODEL_REASONING", "LLM_REASONING_EFFORTS", "LLM_ANSWER_OUTPUT_CEILING", "LLM_TOOLS"],
+               "models": [{"id": "second", "label": "Second", "settings": {
+                   "LLM_MODEL_REASONING": "second-name", "LLM_REASONING_EFFORTS": "medium,high", "LLM_TOOLS": "none"}}]})}
+
+    def run(*args: str):
+        out = io.StringIO()
+        code = tq.main(["--rows", "read_needed", "--repeats", "1", *args], environ=pod, llm=Scripted(PLANNED),
+                       tokenizer=_FALLBACK, out=out)
+        return code, json.loads((out.getvalue() or "{}").splitlines()[0])
+
+    digest = {name: hashlib.sha256(json.dumps(name).encode()).hexdigest()[:12]
+              for name in ("second-name", ENV["LLM_MODEL_REASONING"])}
+    first, second = run(), run("--model-id", "second")
+    assert first[0] == second[0] == 0
+    assert (second[1]["model_id"], second[1]["model"], second[1]["plan_effort"]) == ("second", digest["second-name"], "medium")
+    assert (first[1]["model_id"], first[1]["model"]) == ("first", digest[ENV["LLM_MODEL_REASONING"]])
+    assert "LLM_ANSWER_OUTPUT_CEILING" not in tq.model_env(pod, "second") and "LLM_MODELS" not in tq.model_env(pod, "")
+    assert run("--model-id", "third")[0] == 2 and "model_not_served" in capsys.readouterr().err
+
+
 class Efforts(Scripted):
     """The effort each planning call and each answer call was sent with."""
 

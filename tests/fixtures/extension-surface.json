@@ -710,6 +710,7 @@
       "pipeline.sh -h",
       "qualify_tools.sh --calibration",
       "qualify_tools.sh --help",
+      "qualify_tools.sh --model-id",
       "qualify_tools.sh --repeats",
       "qualify_tools.sh --tools",
       "qualify_tools.sh -h",

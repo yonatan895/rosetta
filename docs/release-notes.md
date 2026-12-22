@@ -2399,6 +2399,11 @@ source of the Open WebUI Pipe and its digest; the requests to the model and the 
 - With more than one model the agent asks the endpoint's model list once a minute, and `/healthz` and
   the smoke test show what it says of each. The gateway probe asks every model;
   `probe_gateway.py --model-id` asks one.
+- `reasoning.quick` and `reasoning.thorough` of a model name the effort of those two depths. Auxiliary calls
+  keep the lowest effort the model lists.
+- `tools` of a model limits the live tools it may use, among those the site allows; an empty list gives
+  it none. A further model that names a listed tool adds a tool-research entry. The deploy prints for each
+  model how to qualify its tools; `qualify_tools.sh` takes `--model-id`, and its receipt names the model.
 - `/v1/answer` and `/v1/chat*` take `model_id`, a model's id in the file; another id is refused with
   `model_not_served`.
 

@@ -1751,7 +1751,7 @@ sh scripts/airgap/rank_sweep.sh --questions /work/private/q.jsonl --state /work/
 `python -m rosetta.eval.tool_qualification` qualifies tool-directed research
 ([ADR-0017](adr/0017-tool-directed-research.md) D8, D9) against one deployment's own reasoning
 model before a tool is switched on there. At a site it is one read-only command,
-`sh scripts/airgap/qualify_tools.sh [--tools TOOL[,TOOL...]] [--repeats N] [--calibration]` (each of `dataset_read`, `manuals_search`, `splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status` and `jes_spool_read` at most once;
+`sh scripts/airgap/qualify_tools.sh [--tools TOOL[,TOOL...]] [--repeats N] [--model-id ID] [--calibration]` (each of `dataset_read`, `manuals_search`, `splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status` and `jes_spool_read` at most once;
 default `dataset_read,manuals_search`), which runs the module in an agent pod (`exec deploy/rag-agent -c agent`) and prints its receipt; it
 needs exec on the agent pods and memory for one more agent process in that container. It works
 with the mode off: the module switches the mode on for its own process only.
@@ -1761,7 +1761,9 @@ with the mode off: the module switches the mode on for its own process only.
   variable and the pod's `TOOL_RESEARCH_SPLUNK_URL`, `TOOL_RESEARCH_SPLUNK_SECRET`,
   `TOOL_RESEARCH_GITLAB_URL` and `TOOL_RESEARCH_GITLAB_SECRET`, with tool research on for
   `--tools` and an entry secret made for the run; a listed GitLab tool gets the fixture gateway's
-  address and a secret made for the run. The site's other
+  address and a secret made for the run. With [several models](agent.md#served-models) the run is one
+  model's: the first, or the one `--model-id` names, with its own settings but its `tools`; the receipt
+  carries its `model_id`, and a pass holds for that model alone. The site's other
   tool-research Settings (stage budget, answer reserve, lowered ceilings, the planning reply
   cap and effort, the mode deadline, `TOOL_RESEARCH_SPLUNK_PACED_CHECK`) are kept: the run sets no paced
   check or deadline, so `splunk_search` qualifies only where the pod's own Settings carry the

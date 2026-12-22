@@ -1143,12 +1143,13 @@ def _mode_catalogue(request: Request) -> tuple[str, ...]:
     """The tools an admitted tool-research turn may use (ADR-0017 D3, D4): the start-up
     catalogue, with a z/OS tool only while z/OS reads are on. Nothing of the request is
     asked: the mode's secret admitted it, and which sources are open is the deployment's to
-    say (the z/OS switch with its render and deploy guards, and the operator's tool list)."""
+    say (the z/OS switch with its render and deploy guards, and the operator's tool list). The
+    request's model may have fewer of them (LLM_TOOLS), never another."""
     other = _served(request)
     tools = tool_catalogue if other is None else other.tool_catalogue
-    if settings.zowe_mcp_enabled:
-        return tools
-    return tuple(name for name in tools if SOURCE_TOOLS[name] != "zos")
+    model_settings = _settings_of(request)
+    return tuple(name for name in tools if model_settings.offers_tool(name)
+                 and (settings.zowe_mcp_enabled or SOURCE_TOOLS[name] != "zos"))
 
 
 async def _attach_zos_observation(
@@ -1175,6 +1176,9 @@ async def _attach_zos_observation(
         return
     if getattr(request.state, "zos_history", False):
         core_input.answer_notice = ZOS_HISTORY_NOTICE
+    # Not at the gate above: that one also keeps a chat with an earlier read out of the feedback store.
+    if not settings.offers_tool("dataset_read"):
+        return
     if (core_input.hits or unseeded) and (timeout_s is None or timeout_s > 0):
         # The target runs the trap screen over the whole message (seconds at the body limit with
         # the Hebrew shapes on): once per read, in a worker thread like the read itself.

@@ -477,7 +477,7 @@ async def run_research(
         normalize_query(text) for text in (plan.query, plan.anchor) if text is not None
     }
     prior_followups: list[str] = []
-    plan_effort = settings.reasoning_depth_effort("quick")
+    plan_effort = settings.lowest_effort()
 
     while True:
         if rounds >= settings.research_max_rounds:

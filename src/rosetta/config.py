@@ -74,6 +74,8 @@ REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 # TOOL_RESEARCH_PLAN_EFFORT: "lowest" is the lowest effort LLM_REASONING_EFFORTS lists, resolved
 # at start-up (Settings.tool_research_plan_effort_resolved); any other word is that effort.
 PlanEffort = Literal["lowest", "low", "medium", "high", "xhigh"]
+# LLM_REASONING_EFFORT_THOROUGH: "highest" is the highest effort LLM_REASONING_EFFORTS lists.
+ThoroughEffort = Literal["highest", "low", "medium", "high", "xhigh"]
 SplitMerge = Literal["by_document", "by_evidence"]
 # The closed table of tools the tool-research stage can offer and the source each belongs to
 # (ADR-0017 D3); the stage's own table (answer_tools.SOURCE_TOOLS) is this one. Start-up guards
@@ -90,6 +92,8 @@ TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
     "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list",
     "job_status", "jes_spool_read")
+# LLM_TOOLS: the names above, comma-separated, or none (the registry's pattern, test-pinned).
+MODEL_TOOLS_PATTERN = f"^(?:|none|(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)})(?:,(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)}))*)$"
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
 # strictly below the route timeout (chart route.timeoutSeconds; test-pinned).
 TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
@@ -456,6 +460,9 @@ class Settings(BaseSettings):
     # only lower the ceilings in agent/answer_tools.py, and their ranges are those ceilings.
     tool_research_enabled: bool = False
     tool_research_tools: str = ""
+    # The tools this model may use of those the site allows; empty: all of them, "none": none.
+    # Set in the models file only.
+    llm_tools: str = Field(default="", pattern=MODEL_TOOLS_PATTERN)
     # The secret of the docs Pipe's tool-research entry (ADR-0017 D4): a mode request needs it
     # (32+ of A-Za-z0-9_-) plus an audit tag, whether or not z/OS reads are on. Never logged.
     tool_research_entry_secret: str | None = None
@@ -542,6 +549,10 @@ class Settings(BaseSettings):
     llm_reasoning_effort_complex: ReasoningEffort = Field(default="medium")
     # Efforts the served template accepts (stock Qwen3.8: low,medium,xhigh).
     llm_reasoning_efforts: str = Field(default="low,medium,xhigh")
+    # The effort of the quick and the thorough answer depth; the lowest and the highest one listed
+    # above unless named. Set in the models file only. The auxiliary calls take the lowest listed.
+    llm_reasoning_effort_quick: PlanEffort = Field(default="lowest")
+    llm_reasoning_effort_thorough: ThoroughEffort = Field(default="highest")
     llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     # Extra chat-body JSON and effort transport, validated at startup (model_args;
     # docs/agent.md, model request arguments).
@@ -898,8 +909,9 @@ class Settings(BaseSettings):
     def _efforts_match_served_template(self) -> Settings:
         """One owner for the served effort domain; messages name fields, not values."""
         efforts = self.reasoning_efforts()
-        for name in ("llm_reasoning_effort_simple", "llm_reasoning_effort_complex"):
-            if getattr(self, name) not in efforts:
+        for name in ("llm_reasoning_effort_simple", "llm_reasoning_effort_complex",
+                     "llm_reasoning_effort_quick", "llm_reasoning_effort_thorough"):
+            if getattr(self, name) not in (*efforts, "lowest", "highest"):
                 raise ValueError(f"{name.upper()} must be one of LLM_REASONING_EFFORTS")
         if self.tool_research_plan_effort != "lowest":
             # Restated by scripts/airgap/model_config.py (require_plan_effort_sent), word for word.
@@ -916,7 +928,7 @@ class Settings(BaseSettings):
         """The one effort of the tool loop's planning calls, their prompt-fit count and their
         retry cap: the lowest offered unless TOOL_RESEARCH_PLAN_EFFORT names a listed one."""
         if self.tool_research_plan_effort == "lowest":
-            return self.reasoning_depth_effort("quick")
+            return self.lowest_effort()
         return cast(ReasoningEffort, self.tool_research_plan_effort)
 
     @model_validator(mode="after")
@@ -952,12 +964,22 @@ class Settings(BaseSettings):
             raise ValueError("LLM_REASONING_EFFORTS must list distinct low/medium/high/xhigh values")
         return tuple(effort for effort in REASONING_EFFORTS if effort in parts)
 
+    def lowest_effort(self) -> ReasoningEffort:
+        """The effort of every auxiliary call: the lowest one listed, whatever a depth maps to."""
+        return self.reasoning_efforts()[0]
+
     def reasoning_depth_effort(self, depth: ReasoningDepth) -> ReasoningEffort | None:
-        """quick: lowest offered effort; thorough: highest; standard: None (path default)."""
+        """The effort of a request's answer depth; standard: None (path default)."""
         if depth == "standard":
             return None
-        efforts = self.reasoning_efforts()
-        return efforts[0] if depth == "quick" else efforts[-1]
+        named = self.llm_reasoning_effort_quick if depth == "quick" else self.llm_reasoning_effort_thorough
+        if named in ("lowest", "highest"):
+            return self.reasoning_efforts()[0 if named == "lowest" else -1]
+        return cast(ReasoningEffort, named)
+
+    def offers_tool(self, name: str) -> bool:
+        """Whether this model may use a tool the site allows: LLM_TOOLS only narrows."""
+        return not self.llm_tools or name in self.llm_tools.split(",")
 
     @field_validator("read_whole_libraries", "read_whole_companions")
     @classmethod

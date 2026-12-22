@@ -50,6 +50,9 @@ def model(index: int) -> dict[str, str]:
         "RESEARCH_PLAN_MAX_EXCERPTS": str(9 + index), "RESEARCH_PLAN_EXCERPT_CHARS": str(1500 + index),
         "TOOL_RESEARCH_PLAN_MAX_TOKENS": str(800 + index), "TOOL_RESEARCH_PLAN_EFFORT": efforts[index % 2],
         "LLM_MAX_CONCURRENT": str(8 + index),
+        # The two depths the other way round, so that neither is the list's end; the site lists one tool.
+        "LLM_REASONING_EFFORT_QUICK": efforts[1], "LLM_REASONING_EFFORT_THOROUGH": efforts[0],
+        "LLM_TOOLS": "manuals_search" if index < 3 else "none",
     }
 
 
@@ -156,6 +159,7 @@ REQUESTS = {
     "chat": ("/v1/chat", {"messages": [*HISTORY, ASK]}),
     "chat-stream": ("/v1/chat", {"messages": [*HISTORY, ASK], "stream": True}),
     "thorough": ("/v1/chat", {"messages": [ASK], "stream": True, "reasoning_depth": "thorough"}),
+    "quick": ("/v1/chat", {"messages": [ASK], "stream": True, "reasoning_depth": "quick"}),
     "research": ("/v1/chat", {"messages": [ASK], "stream": True, "research_mode": True}),
     "tools": ("/v1/chat", {"messages": [ASK], "stream": True, "tool_research": True}),
     "image": ("/v1/chat", {"messages": [{"role": "user", "content": _parts("What is this?", _url(_png()))}],
@@ -219,6 +223,19 @@ def test_a_model_is_sent_exactly_what_it_is_sent_when_it_is_the_only_one(
     assert shared == alone
     images_off = name % 2 == 0
     assert {mode for mode, (status, _) in shared.items() if status != 200} == ({"image"} if images_off else set())
+
+
+def test_each_depth_is_asked_at_the_models_own_effort_and_every_auxiliary_call_at_the_lowest(
+    monkeypatch, gateway, servable_representation_gate
+):
+    """Model 2 lists high and xhigh, and maps quick to xhigh and thorough to high."""
+    with agent(monkeypatch, gateway, 0, 2) as client:
+        for depth, answer in (("quick", "xhigh"), ("thorough", "high")):
+            gateway.calls.clear()
+            assert ask(client, "research", model_id="m2", reasoning_depth=depth).status_code == 200
+            sent = [body.get("reasoning_effort") or body["chat_template_kwargs"]["reasoning_effort"]
+                    for body in gateway.bodies("gateway-2") if body.get("max_tokens") != 1]
+            assert sent == ["high", answer]  # the planning call, then the answer
 
 
 def test_requests_at_the_same_time_keep_their_models_apart(monkeypatch, gateway, servable_representation_gate):

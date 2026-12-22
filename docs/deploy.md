@@ -5740,6 +5740,8 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `reasoning.standard.simple` | `LLM_REASONING_EFFORT_SIMPLE` | low, medium, high, xhigh | medium |
 | `reasoning.standard.complex` | `LLM_REASONING_EFFORT_COMPLEX` | low, medium, high, xhigh | medium |
 | `reasoning.efforts` | `LLM_REASONING_EFFORTS` | list of low, medium, high, xhigh | low,medium,xhigh |
+| `reasoning.quick` | `LLM_REASONING_EFFORT_QUICK` | lowest, low, medium, high, xhigh | lowest |
+| `reasoning.thorough` | `LLM_REASONING_EFFORT_THOROUGH` | highest, low, medium, high, xhigh | highest |
 | `request.extra_body` | `LLM_EXTRA_BODY` | mapping | none |
 | `request.effort_transport` | `LLM_EFFORT_TRANSPORT` | top_level, chat_template, none | top_level |
 | `request.token_count` | `LLM_TOKEN_COUNT_SOURCE` | tokenize, completion_usage, auto, estimate | auto |
@@ -5757,6 +5759,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `images.enabled` | `CHAT_IMAGES_ENABLED` | true, false | false |
 | `images.token_reserve` | `LLM_IMAGE_TOKEN_RESERVE` | 256 to 65536 | 6144 |
 | `max_concurrent` | `LLM_MAX_CONCURRENT` | 1 to 1000 | unset leaves only the total |
+| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read | unset gives the model every tool the site allows |
 | `planning.research_excerpts` | `RESEARCH_PLAN_MAX_EXCERPTS` | 1 to 64 | 16 |
 | `planning.research_excerpt_chars` | `RESEARCH_PLAN_EXCERPT_CHARS` | 100 to 4000 | 2000 |
 | `planning.research_tokens` | `RESEARCH_PLAN_MAX_TOKENS` | 32 to 32768 | 8192 |
@@ -5764,6 +5767,19 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `planning.tool_effort` | `TOOL_RESEARCH_PLAN_EFFORT` | lowest, low, medium, high, xhigh | lowest |
 
 <!-- end of the models.yaml fields -->
+
+`reasoning.standard: medium` is short for the same effort on a simple and on a complex question.
+
+**Tools of a model.** `tools` only narrows what `airgap.env` allows: `TOOL_RESEARCH_TOOLS` with
+`TOOL_RESEARCH_ENABLED=true`, and `dataset_read` with `ZOS_READ_ENABLED=true`. Validate refuses a tool that
+is not allowed there. A further model that names a listed tool has one more entry in Open WebUI,
+"Rosetta – <label> – tool research"; without the field it has the site's tools through the API and
+no such entry. When no tool is left to the first model, its tool-research entry is not listed.
+
+A tool [qualification](eval.md#tool-research-qualification) holds for one model at its efforts. Run it for
+each: `sh scripts/airgap/qualify_tools.sh --model-id <id> --tools <its tools>`. The deployment does not
+know the receipts: for each model with live tools it prints this command, and never that the model is
+qualified. Until a model's run has passed, give it `tools: []`.
 
 <a id="scheduled-site-evaluation"></a>
 ### Scheduled site evaluation (default OFF)

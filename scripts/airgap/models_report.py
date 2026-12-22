@@ -88,6 +88,14 @@ def served_models(env: dict[str, str]) -> dict[str, dict[str, str]]:
     return {env.get("LLM_MODEL_ID", ""): first, **{item["id"]: item["settings"] for item in others}}
 
 
+def live_tools(env: dict[str, str], own: dict[str, str]) -> list[str]:
+    """The tools a tool-research turn of this model may use: the site's list, narrowed by its own."""
+    if env.get("TOOL_RESEARCH_ENABLED") != "true":
+        return []
+    mine = own.get("LLM_TOOLS", "")
+    return [name for name in env.get("TOOL_RESEARCH_TOOLS", "").split(",") if name and (not mine or name in mine.split(","))]
+
+
 def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str]:
     source = json.loads(os.environ["AIRGAP_MODELS"])
     labels = {model["id"]: model["label"] for model in source["models"]}
@@ -97,6 +105,9 @@ def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str
     for place, (name, own) in enumerate(models.items()):
         lines.append(f"Model {name}: {labels[name]}" + (" (the default)" if len(models) > 1 and place == 0 else ""))
         lines += [f"    {key} = {_shown(key, own[key])}" for key in keys if key in own]
+        if tools := live_tools(new, own):
+            lines.append(f"    Reads live sources with {', '.join(tools)}. A tool qualification holds for one model and "
+                         f"is not recorded here: qualify_tools.sh --model-id {name} --tools {','.join(tools)}")
     if live is None:
         return [*lines, "    Against the running release: none is running, or it was not read (dry run)"]
     before = served_models(live)

@@ -132,6 +132,8 @@ class Tunable:
     # The key's field in models.yaml, when its value follows from the served reasoning model
     # (operator_keys.OperatorKey.model_field).
     model_field: str = ""
+    # The words of such a field that is a list: `pattern` takes them, and `none` for an empty list.
+    items: tuple[str, ...] = ()
     # Such a key that has no meaning outside models.yaml: it is set there and nowhere else, so
     # the operator file neither lists it nor takes it.
     models_only: bool = False
@@ -222,6 +224,10 @@ def shown(value: Value) -> str:
     return str(value)
 
 
+# The tools of tool research with scenarios in the site qualification command (ADR-0017 D8, D10):
+# model_config.py's copy of config.TOOL_RESEARCH_QUALIFIED_TOOLS (a test pins the two equal).
+QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
+                   "member_list", "job_status", "jes_spool_read")
 _AGENT = ("agent",)
 _INGEST = ("ingest",)
 # The birth rule of the retrieval and rerank tuning keys: they exist to be measured.
@@ -259,6 +265,27 @@ TUNABLES: tuple[Tunable, ...] = (
             "a place in the total.",
             minimum=1, maximum=1000, unset_means="leaves only the total",
             model_field="max_concurrent", models_only=True, lifecycle="capacity"),
+    # A model's answer depths (Settings.reasoning_depth_effort); the standard one keeps its two keys.
+    Tunable("LLM_REASONING_EFFORT_QUICK", "enum", "lowest", _AGENT, "measured",
+            "Effort of an answer at the quick depth: lowest is the lowest LLM_REASONING_EFFORTS lists; another "
+            "must be listed there. Auxiliary calls (selection, planning, image reading, the retry after a "
+            "length cut) keep the lowest, whatever this says.",
+            choices=("lowest", "low", "medium", "high", "xhigh"),
+            model_field="reasoning.quick", models_only=True, lifecycle="capacity"),
+    Tunable("LLM_REASONING_EFFORT_THOROUGH", "enum", "highest", _AGENT, "measured",
+            "Effort of an answer at the thorough depth: highest is the highest LLM_REASONING_EFFORTS lists; "
+            "another must be listed there.",
+            choices=("highest", "low", "medium", "high", "xhigh"),
+            model_field="reasoning.thorough", models_only=True, lifecycle="capacity"),
+    # A model's tools (docs/agent.md#served-models): narrows what the site allows, never adds.
+    Tunable("LLM_TOOLS", "str", "", _AGENT, "measured",
+            "Tools this model may use, of those the site allows (TOOL_RESEARCH_TOOLS, and dataset_read with "
+            "ZOS_READ_ENABLED); an empty list gives it none. dataset_read also decides the read of a data set "
+            "that a question names.",
+            unset_means="gives the model every tool the site allows",
+            pattern="|".join(("none", *QUALIFIED_TOOLS)), most=len(QUALIFIED_TOOLS),
+            shape="none, or tool names, comma-separated", example="manuals_search",
+            model_field="tools", items=QUALIFIED_TOOLS, models_only=True, lifecycle="switch"),
     # The final answer call's output cap beside the two reserves (docs/agent.md#answer-output-ceiling).
     Tunable("LLM_ANSWER_OUTPUT_CEILING", "int", 0, _AGENT, "measured",
             "Raises the final answer call's max_tokens from the output reserve plus the thinking reserve "

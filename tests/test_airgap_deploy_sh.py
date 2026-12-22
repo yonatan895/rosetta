@@ -446,6 +446,22 @@ def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_wind
     assert len(seen) == 1 and _mutations_before_refusal(tree) == []
 
 
+def test_a_deploy_names_each_models_live_tools_and_how_they_are_qualified(monkeypatch):
+    from scripts.airgap import models_report
+
+    settings = {"LLM_MODEL_REASONING": "m", "LLM_MAX_MODEL_LEN": "4096"}
+    models = [{"id": name, "label": name, "settings": {**settings, **own}} for name, own in (
+        ("a", {}), ("b", {"LLM_TOOLS": "manuals_search"}), ("c", {"LLM_TOOLS": "none"}))]
+    monkeypatch.setenv("AIRGAP_MODELS", json.dumps({"file": "models.yaml", "digest": "0", "models": models}))
+    pod = {"LLM_MODEL_ID": "a", **settings, "LLM_MODELS": json.dumps({"models": models[1:]}),
+           "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"}
+    lines = [line for line in models_report.settings_lines(pod, None) if "qualify_tools.sh" in line]
+    assert [line.split("qualify_tools.sh ")[1] for line in lines] == [
+        "--model-id a --tools dataset_read,manuals_search", "--model-id b --tools manuals_search"]
+    assert not [line for line in models_report.settings_lines({**pod, "TOOL_RESEARCH_ENABLED": "false"}, None)
+                if "qualify_tools.sh" in line]
+
+
 @pytest.mark.parametrize(("card", "says"), [
     ({"max_model_len": 262143}, "LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens"),
     ([{"max_model_len": 262144}, {"max_model_len": 2048}], "LLM_MAX_MODEL_LEN is 262144, above the 2048 tokens"),

@@ -154,12 +154,13 @@ def _leaf(node: Node, spec: Mapping[str, object], where: str) -> str:
             raise Refused(node.line, f"{where} must be a mapping")
         return json.dumps(_json_value(node, where), separators=(",", ":"))
     if kind == "array":
-        if node.kind != "list" or not node.items:
-            raise Refused(node.line, f"{where} must be a list with at least one entry")
+        least = int(spec["minItems"])  # type: ignore[call-overload]
+        if node.kind != "list" or len(node.items) < least:
+            raise Refused(node.line, f"{where} must be a list" + (" with at least one entry" if least else ""))
         found = [_leaf(item, spec["items"], f"each entry of {where}") for item in node.items]  # type: ignore[arg-type]
         if len(set(found)) != len(found):
             raise Refused(node.line, f"{where} repeats an entry")
-        return ",".join(found)
+        return ",".join(found) or "none"
     if node.kind != "scalar":
         raise Refused(node.line, f"{where} must be one value")
     if node.plain and node.text == "":
@@ -195,7 +196,11 @@ def _group(node: Node, spec: Mapping[str, object], where: str, out: dict[str, st
             raise Refused(key.line, f"a field that {where} does not take (docs/deploy.md#models-file lists them; "
                                     "Secrets, addresses, storage and site limits belong in the operator file)")
         name = f"{where}.{key.text}"
-        if "properties" in known:
+        if "properties" in known and "pattern" in known and value.kind == "scalar":
+            # The short form of a group whose fields take one value each: the same value for all.
+            for sub in known["properties"].values():  # type: ignore[attr-defined]
+                out[str(sub["x-key"])] = _leaf(value, sub, name)
+        elif "properties" in known:
             _group(value, known, name, out)
         else:
             setting = str(known.get("x-key", key.text))

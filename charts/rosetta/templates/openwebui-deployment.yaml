@@ -304,7 +304,7 @@ spec:
             # Pipe sends as X-Zos-Pipe-Secret on that entry's calls only, in the z/OS
             # read's place.
             - name: RAG_TOOL_RESEARCH
-              value: "true"
+              value: {{ include "rosetta.modelToolEntry" (dict "root" . "own" (dig "agent" "LLM_TOOLS" "" (.Values.tunables | default dict))) | empty | not | toString | quote }}
             - name: RAG_TOOL_RESEARCH_ENTRY_SECRET
               valueFrom:
                 secretKeyRef:
@@ -323,10 +323,15 @@ spec:
             {{- with .Values.models.reasoning.otherModels }}
             {{- $entries := list }}
             {{- range .models }}
-            {{- $entries = append $entries (dict "id" .id "name" .label "images" (eq (toString .settings.CHAT_IMAGES_ENABLED) "true")) }}
+            {{- $entry := dict "id" .id "name" .label "images" (eq (toString .settings.CHAT_IMAGES_ENABLED) "true") }}
+            {{- if and .settings.LLM_TOOLS (include "rosetta.modelToolEntry" (dict "root" $ "own" .settings.LLM_TOOLS)) }}
+            {{- $entry = set $entry "modes" (list "tool_research") }}
             {{- end }}
-            # The served models after the first: the docs Pipe lists one entry for each. The
-            # agent's LLM_MODELS comes from the same chart value.
+            {{- $entries = append $entries $entry }}
+            {{- end }}
+            # The served models after the first: the docs Pipe lists one entry for each, and one
+            # more for each mode its settings name. The agent's LLM_MODELS comes from the same
+            # chart value.
             - name: RAG_MODELS
               value: {{ toJson $entries | quote }}
             {{- end }}

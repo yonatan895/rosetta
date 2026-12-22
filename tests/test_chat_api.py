@@ -3718,6 +3718,38 @@ def test_the_read_secret_revoked_stops_the_ordinary_read_and_not_a_read_in_the_m
     assert len(_retrs(searching)) == 2
 
 
+@pytest.mark.parametrize(("own", "offered"), [
+    ("manuals_search", {"manuals_search"}), ("dataset_read,splunk_search", {"dataset_read"}), ("none", set()),
+])
+def test_a_models_own_tools_narrow_what_it_is_offered_and_what_runs_and_add_none(searching, monkeypatch, own, offered):
+    """The site allows both tools; what the model may not use is neither in its planning prompt nor
+    run when it asks, and the read of a data set the question names is `dataset_read` too."""
+    monkeypatch.setattr(app_mod.settings, "llm_tools", own)
+    _text, final = _ask(searching, _ZOS_QUESTION, True)
+    reads = "dataset_read" in offered
+    assert len(_retrs(searching)) == int(reads) and ("zos_observation" in final) is reads
+    refused = "manuals_search" if reads else "dataset_read"
+    searching.plan(_tool_ask("BIG.DATA.SET") if refused == "dataset_read" else _search_ask(_FOLLOWUP), '{"done": true}')
+    if not offered:
+        res = searching.post("/v1/chat", headers=_TOOL_HEADERS, json={
+            "messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True, "tool_research": True})
+        assert (res.status_code, res.content) == (422, _TOOL_OFF_BYTES)
+        return
+    _text, final = _ask(searching, _ZOS_QUESTION, True, tool_research=True)
+    listed = searching.plans[0][1].content.split("Tools:\n", 1)[1].split("\n\n", 1)[0]
+    assert {name for name in ("dataset_read", "manuals_search", "splunk_search") if name in listed} == offered
+    assert final["tool_research"]["stop_reason"] == "unknown_tool" and final["tool_research"]["searches"] == 0
+    assert len(_retrs(searching)) == 2 * int(reads)
+
+
+def test_a_chat_that_read_zos_stays_out_of_the_feedback_store_under_a_model_without_the_tool(searching, monkeypatch):
+    text, _ = _ask(searching, _ZOS_QUESTION, True)
+    monkeypatch.setattr(app_mod.settings, "llm_tools", "none")
+    _, final = _ask(searching, "And what is IEA500I?", True, [
+        {"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": text}])
+    assert len(_retrs(searching)) == 1 and final["feedback_suppressed"] is True
+
+
 def test_tool_research_stream_without_first_round_evidence_states_no_planning(searching):
     """No first-round hit: the stage makes no planning call (ADR-0017 D1), so the stream states
     the search, as it starts and as it ends, and the answer step only, then the fixed

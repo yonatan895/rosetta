@@ -712,7 +712,7 @@ def _models_yaml(*indexes: int) -> str:
                 place = place.setdefault(group, {})
             kind = field.key_type
             place[leaf] = (json.loads(text) if kind in ("int", "bool") or field.model_form == "mapping" else
-                           text.split(",") if field.model_items else text)
+                           [name for name in text.split(",") if name != "none"] if field.model_items else text)
         document[f"m{index}"] = entry
     return yaml.safe_dump({"models": document}, sort_keys=False)
 
@@ -730,7 +730,9 @@ def _deployed_models(tmp_path: Path, *indexes: int) -> tuple[dict[str, Settings]
     env = _resolved_models(tmp_path)
     base = {key: value for key, value in _base_zos_env(tmp_path).items() if not key.startswith("ZOS_")}
     out = tmp_path / "values.yaml"
-    mapped = _run_mapper({**base, "LLM_BASE_URL": "http://gateway:4000/v1", **env}, out)
+    mapped = _run_mapper({**base, "LLM_BASE_URL": "http://gateway:4000/v1", "TOOL_RESEARCH_ENABLED": "true",
+                          "TOOL_RESEARCH_TOOLS": "manuals_search", "TOOL_RESEARCH_PIPE_SECRET": "mode-secret",
+                          "TOOL_RESEARCH_AUDIT_SECRET": "mode-audit", **env}, out)
     assert mapped.returncode == 0, mapped.stderr
     shown = _helm_render(yaml.safe_load(out.read_text(encoding="utf-8")))
     assert shown.returncode == 0, shown.stderr
@@ -759,22 +761,32 @@ def test_each_model_of_the_models_file_is_deployed_as_when_it_is_the_only_one(tm
         assert list(models) == [f"m{index}" for index in served]
         assert models == {name: alone[name] for name in models}
         monkeypatch.setenv("RAG_MODELS", owui_env["RAG_MODELS"]["value"])
+        # A model that names a tool the site allows has an entry for tool research too.
         assert docs_pipe.Pipe().pipes() == [*entries, *(
-            {"id": f"model-m{index}", "name": f"Rosetta \N{EN DASH} Model: {index}"} for index in served[1:])]
+            {"id": f"model-m{index}{mode}", "name": f"Rosetta \N{EN DASH} Model: {index}{name}"}
+            for index in served[1:] for mode, name in (
+                ("", ""), *([("_tool_research", " \N{EN DASH} tool research")] if index < 3 else [])))]
+        assert owui_env["RAG_TOOL_RESEARCH"]["value"] == ("true" if served[0] < 3 else "false")
         # One model that reads images turns Open WebUI's part on; the Pipe judges each entry.
         assert owui_env["RAG_CHAT_IMAGES"]["value"] == ("true" if served[0] % 2 else "false")
         assert {name: found["images"] for name, found in docs_pipe.other_models().items()} == {
             f"m{index}": bool(index % 2) for index in served[1:]}
 
 
-def test_a_rule_between_keys_holds_for_every_model_and_names_the_one_that_breaks_it(tmp_path) -> None:
+@pytest.mark.parametrize("own, says", [
+    ("reasoning: {efforts: [low, medium]}, planning: {tool_effort: high}", "TOOL_RESEARCH_PLAN_EFFORT"),
+    ("reasoning: {efforts: [low, medium], thorough: high}",
+     "LLM_REASONING_EFFORT_THOROUGH must be one of LLM_REASONING_EFFORTS"),
+    # The site allows dataset_read (z/OS reads are on) and lists no tool for tool research.
+    ("tools: [dataset_read, splunk_search]", "tools (LLM_TOOLS) names splunk_search, which this site does not allow"),
+])
+def test_a_rule_between_keys_holds_for_every_model_and_names_the_one_that_breaks_it(tmp_path, own, says) -> None:
     (tmp_path / "models.yaml").write_text(
-        "models:\n  a: {model: x, window: 1048576}\n  b: {model: y, window: 1048576, reasoning: "
-        "{efforts: [low, medium]}, planning: {tool_effort: high}}\n", encoding="utf-8")
+        "models:\n  a: {model: x, window: 1048576}\n  b: {model: y, window: 1048576, " + own + "}\n", encoding="utf-8")
     env = _resolved_models(tmp_path)
     out = tmp_path / "values.yaml"
     done = _run_mapper({**_base_zos_env(tmp_path), "LLM_BASE_URL": "http://gateway:4000/v1", **env}, out)
-    assert done.returncode == 1 and done.stderr.startswith("FAIL: models.b: TOOL_RESEARCH_PLAN_EFFORT")
+    assert done.returncode == 1 and done.stderr.startswith(f"FAIL: models.b: {says}")
     assert not out.exists()
 
 

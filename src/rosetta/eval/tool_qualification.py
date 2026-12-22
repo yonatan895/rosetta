@@ -114,7 +114,7 @@ DROPPED_FAMILIES: Final = ("FEEDBACK_", "METRICS_", "OTEL_EXPORTER_OTLP_", "ZOWE
 # The paced check and the deadlines are the pod's own: the run never sets them (ADR-0017 D6).
 SET_BY_RUN: Final = ("TOOL_RESEARCH_ENABLED", "TOOL_RESEARCH_TOOLS", "TOOL_RESEARCH_ENTRY_SECRET",
                      "TOOL_RESEARCH_SPLUNK_URL", "TOOL_RESEARCH_SPLUNK_SECRET",
-                     "TOOL_RESEARCH_GITLAB_URL", "TOOL_RESEARCH_GITLAB_SECRET")
+                     "TOOL_RESEARCH_GITLAB_URL", "TOOL_RESEARCH_GITLAB_SECRET", "LLM_TOOLS")
 
 
 # ---- thresholds: PROPOSED, PENDING THE MAINTAINER ---------------------------------------------
@@ -2060,6 +2060,20 @@ class Refused(Exception):
         self.reason = reason
 
 
+def model_env(pod_env: Mapping[str, str], model_id: str) -> dict[str, str]:
+    """The pod's environment with one served model alone: the first, or the one `model_id` names,
+    whose own keys then stand in the first one's place (agent/served_models.py's rule)."""
+    env = dict(pod_env)
+    others = json.loads(env.pop("LLM_MODELS", "") or '{"keys": [], "models": []}')
+    if model_id in ("", env.get("LLM_MODEL_ID", "")):
+        return env
+    for model in others["models"]:
+        if model["id"] == model_id:
+            kept = {key: value for key, value in env.items() if key not in others["keys"]}
+            return {**kept, **model["settings"], "LLM_MODEL_ID": model_id}
+    raise Refused("model_not_served")
+
+
 def qualification_env(pod_env: Mapping[str, str], catalogue: Sequence[str], *,
                       entry_secret: str, bridge_token: str, splunk_secret: str = "",
                       gitlab_secret: str = "") -> dict[str, str]:
@@ -2373,6 +2387,8 @@ def identity(agent: Agent, pod_env: Mapping[str, str], repeats: int) -> dict[str
     return {
         "release": release if release and SAFE_VALUE_RE.fullmatch(release) else "unknown",
         "model": _digest(settings.llm_model_reasoning or ""),
+        # Its id in the operator's models file, when the deployment has one.
+        **({"model_id": settings.llm_model_id} if settings.llm_model_id else {}),
         "settings": _digest(settings.away_from_default()),
         # The effort every planning call of the run was sent at (TOOL_RESEARCH_PLAN_EFFORT; D8
         # qualifies the model at an effort); not_sent where the transport sends none.
@@ -2496,6 +2512,8 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
                              "(default: %(default)s)")
     parser.add_argument("--rows", default="",
                         help="a comma-separated subset of rows (for calibration); default all")
+    parser.add_argument("--model-id", default="",
+                        help="the model of the operator's models file to qualify; default its first")
     parser.add_argument("--calibration", action="store_true",
                         help="label the receipt as the calibration run (ADR-0017 D8 as amended)")
     args = parser.parse_args(argv)
@@ -2512,7 +2530,10 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
             return _refuse("--rows names rows this catalogue runs: "
                            + ",".join(row.id for row in rows))
         rows = tuple(row for row in rows if row.id in chosen)
-    pod_env = dict(os.environ if environ is None else environ)
+    try:
+        pod_env = model_env(os.environ if environ is None else environ, args.model_id)
+    except Refused as exc:
+        return _refuse(exc.reason)
     stream = out or sys.stdout
     started = time.monotonic()
     result = Run()

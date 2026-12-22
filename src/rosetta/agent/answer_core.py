@@ -1091,8 +1091,8 @@ def _length_retry_effort(
     effort that is not sent (LLM_EFFORT_TRANSPORT=none: the retry would be the same request),
     and only while the time left is at least LENGTH_RETRY_TIME_SHARE of the answer's bound and
     more than LENGTH_RETRY_MARGIN_S."""
-    lowest = settings.reasoning_depth_effort("quick")
-    if (not settings.llm_length_retry_enabled or finish_reason != "length" or lowest is None
+    lowest = settings.lowest_effort()
+    if (not settings.llm_length_retry_enabled or finish_reason != "length"
             or lowest == effort or settings.llm_effort_transport == "none"):
         return None
     left = deadline_left() if deadline_left is not None else None
