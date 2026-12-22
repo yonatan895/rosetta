@@ -5,12 +5,13 @@ container starts through this file while a Team model is on: it reads Open WebUI
 writes the ids into TOOL_SERVER_CONNECTIONS and becomes the server given in its arguments.
 
 A name with no group, or with two, grants nothing; so does a database that is missing or cannot be
-read (the first start). Open WebUI admins reach a tool server whatever is granted. A group created
-or renamed later counts from the next start.
+read (the first start). Open WebUI admins reach a tool server whatever is granted, so a name that is
+an admin role needs no group. A group created or renamed later counts from the next start.
 
     python3 /opt/rosetta/openwebui/tool_grants.py --check
 
-prints, for the running server, which names are granted and which need a group or a restart."""
+prints, for the running server, which names are granted and which need a group or a restart; exit 1
+when one does."""
 
 from __future__ import annotations
 
@@ -23,6 +24,8 @@ from pathlib import Path
 
 GROUPS_ENV = "ROSETTA_TOOL_GROUPS"  # {"<connection id>": ["<group name>", ...]}
 CONNECTIONS_ENV = "TOOL_SERVER_CONNECTIONS"
+ADMIN_ROLES_ENV = "OAUTH_ADMIN_ROLES"  # comma-separated
+ADMIN_ROLE = "no group has this name, and an admin role needs none"
 
 
 def group_ids(database: Path) -> dict[str, list[str]] | None:
@@ -57,12 +60,16 @@ def granted(connections: list[dict], wanted: dict[str, list[str]], ids: dict[str
 
 def report(wanted: dict[str, list[str]], ids: dict[str, list[str]] | None, running: list[dict]) -> list[str]:
     """One line for each source and name; `running` is what the server was started with."""
+    admins = {role.strip() for role in os.environ.get(ADMIN_ROLES_ENV, "").split(",")}
     held = {connection["info"]["id"]: {grant["principal_id"] for grant in connection["config"]["access_grants"]}
             for connection in running}
     lines = []
     for source, names in wanted.items():
         known = {ids[name][0] for name in names if ids is not None and len(ids.get(name, [])) == 1}
         for name in names:
+            if name in admins and ids is not None and name not in ids:
+                lines.append(f"{source}: {name}: {ADMIN_ROLE}")
+                continue
             found = state(name, ids)
             now = found == "one group" and (ids or {})[name][0] in held.get(source, set())
             lines.append(f"{source}: {name}: {found}, "
@@ -82,7 +89,7 @@ def main(argv: list[str]) -> int:
         running = json.loads(next(item for item in environ if item.startswith(prefix))[len(prefix):])
         lines = report(wanted, ids, running)
         print("\n".join(lines))
-        return 0 if all(line.endswith(", granted") for line in lines) else 1
+        return 0 if all(line.endswith((", granted", f": {ADMIN_ROLE}")) for line in lines) else 1
     connections = granted(json.loads(os.environ[CONNECTIONS_ENV]), wanted, ids)
     for line in report(wanted, ids, connections):
         print(f"tool_grants: {line}", file=sys.stderr, flush=True)

@@ -935,8 +935,17 @@ Two models are two configurations, each with its own digest. Put both in one
 3. Change the keys in `airgap.env`, run `airgap:validate` and `airgap:deploy`, and note the new
    digest. The digest must differ; if it does not, no key that shapes an answer changed. An
    address is not in it: another endpoint under the same model name keeps the digest.
-4. When B has collected as long, [export](#exporting-and-importing-feedback-records-adr-0005) and run
-   `sh scripts/tools/run-task.sh feedback:report IN=<file> OUT=<file>`; read **By settings digest**.
+4. When B has collected as long, [export](#exporting-and-importing-feedback-records-adr-0005), make the
+   report outside any git work tree, and read **By settings digest**:
+
+   ```sh
+   (umask 077; oc -n "$NAMESPACE" exec -i deploy/rag-agent -c agent -- \
+     python3 -m rosetta.feedback.report --in - < feedback-export.jsonl > feedback-report.md)
+   ```
+
+   It runs in the agent pod because the report needs the application's Python packages, which a bastion
+   does not have, and the small feedback pod is serving. It reads the export from its input, not the live store, and writes nothing in the pod. The task
+   `feedback:report` does the same on a machine with the development environment (`.venv`).
 
 Change one thing at a time: a group that differs in two keys, a release or a corpus build
 cannot say which one mattered (the report lists the releases and corpus builds in each group).
@@ -956,7 +965,10 @@ reads at it. Before turning it on, the site needs written approvals, an
 binding and firewall rules. Then create the Secret `zos-read` (keys
 `ftp-user` and `ftp-password`) and the bearer Secret `zos-bridge` (key
 `bridge-token`, `ZOS_BRIDGE_TOKEN_SECRET`) and set the `ZOS_*` keys of
-`airgap.env.example`, starting with `ZOS_READ_DRY_RUN=true`. A second Secret
+`airgap.env.example`, starting with `ZOS_READ_DRY_RUN=true`. Validate and deploy also need the Secret
+`rag-group-statement` (key `statement-key`), with which Open WebUI signs the user's groups for the agent;
+its name is fixed and it has no key in `airgap.env`. [Who may use a live tool](deploy.md#tool-groups) has the
+command and the groups to create first. Another Secret
 (`ZOS_READ_AUDIT_SECRET`, key `audit-key`: printable ASCII only, e.g.
 `openssl rand -hex 32 | oc -n "$NAMESPACE" create secret generic zos-audit --from-file=audit-key=/dev/stdin`) holds the docs
 Pipe's audit-tag key, which validate and deploy require while Open WebUI is on. Another Secret
@@ -2097,6 +2109,15 @@ Secret, or set `OPENWEBUI_ENABLED=false`. With neither, validation refuses befor
 cluster change and the running release is untouched (fail closed, ADR-0008 items 3
 and 4). Follow the "Upgrade consequence for existing sites" paragraph of
 [deploy.md](deploy.md#docs-front-end), and review the new keys in `airgap.env.example`.
+
+A site that has z/OS reads, the Splunk gateway or the GitLab gateway on must say who may use
+each before the next `airgap:validate`: create the groups in Open WebUI and the Secret
+`rag-group-statement`, set `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` or `GITLAB_TOOL_GROUPS`, and take out the
+retired keys that validate names ([procedure](deploy.md#tool-groups)). Without them, validate and deploy
+refuse before any change.
+
+`airgap:pipeline` also ingests when `CORPUS_PVC` is set. For an upgrade that keeps its index, run
+`airgap:validate`, `airgap:load` and `airgap:deploy` one by one instead.
 
 If the new release changes the extraction rules version, the stored corpus is stale:
 a non-empty collection written by a different rules version refuses an ordinary ingest.

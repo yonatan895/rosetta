@@ -1363,6 +1363,10 @@ STALE = "the running server grants a group these names no longer mean; restart O
     ([OPS, LEADS], {"splunk": ["g-ops", "g-leads"], "gitlab": ["g-leads"]}, 0, [
         "splunk: CORP\\ops tools: one group, granted", "splunk: CORP\\leads: one group, granted",
         "gitlab: CORP\\leads: one group, granted"]),
+    ([OPS], {"splunk": ["g-ops"]}, 0, [  # the admin role that is no group
+        "splunk: CORP\\ops tools: one group, granted",
+        "splunk: CORP\\leads: no group has this name, and an admin role needs none",
+        "gitlab: CORP\\leads: no group has this name, and an admin role needs none"]),
     ([OPS, LEADS], {"splunk": ["g-ops"], "gitlab": ["g-leads"]}, 1, [
         "splunk: CORP\\ops tools: one group, granted",
         "splunk: CORP\\leads: one group, NOT granted; restart Open WebUI to grant it",
@@ -1373,11 +1377,11 @@ STALE = "the running server grants a group these names no longer mean; restart O
     ([OPS, LEADS, ("g-twin", "CORP\\ops tools")], {"splunk": ["g-ops", "g-leads"], "gitlab": ["g-leads"]}, 1, [
         "splunk: CORP\\ops tools: two groups have this name, NOT granted", "splunk: CORP\\leads: one group, granted",
         f"splunk: {STALE}", "gitlab: CORP\\leads: one group, granted"]),
-], ids=["all-granted", "group-made-after-the-start", "group-renamed-after-the-start", "second-group-after-the-start"])
+], ids=["all-granted", "admin-role-that-is-no-group", "group-made-after-the-start", "group-renamed-after-the-start", "second-group-after-the-start"])
 def test_tool_grants_check_compares_the_group_table_with_the_running_server(
         tmp_path, capsys, monkeypatch, groups, running, code, lines):
     """--check reads the running server's environment (process 1), not its own, and exits 0 only when
-    every name is granted there."""
+    every name is granted there or is an admin role without a group."""
     data = tmp_path / "data"
     _group_db(data, *groups)
     environ = tmp_path / "environ"
@@ -1386,6 +1390,7 @@ def test_tool_grants_check_compares_the_group_table_with_the_running_server(
     monkeypatch.setattr(tool_grants, "Path", lambda path: environ if path == "/proc/1/environ" else Path(path))
     monkeypatch.setenv("DATA_DIR", str(data))
     monkeypatch.setenv("ROSETTA_TOOL_GROUPS", json.dumps(TOOL_GROUPS))
+    monkeypatch.setenv("OAUTH_ADMIN_ROLES", "owui-admins, CORP\\leads")
     monkeypatch.setenv("TOOL_SERVER_CONNECTIONS", json.dumps(_connections()))  # the container's own, unfilled
     assert tool_grants.main(["--check"]) == code
     assert capsys.readouterr().out.splitlines() == lines

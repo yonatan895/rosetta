@@ -2651,9 +2651,11 @@ you deploy ([who may use a live tool](deploy.md#tool-groups)):
   shows not Ready meanwhile ([what to do](deploy.md#zos-logon-stop)). `MCP_FTP_LOGON_COOLDOWN_S` is gone; the chart never set it.
 - **`/v1/answer` no longer reads z/OS.** It has no signed-in user. The chat routes keep the read.
 
-Going back to a release before this one: take the three `*_TOOL_GROUPS` keys and the word
-`security-product` out of `airgap.env`, put the lists and the four removed keys back, and deploy; that
-release refuses to run a source without them.
+Going back to a release before this one: first take the three `*_TOOL_GROUPS` keys and the word
+`security-product` out of `airgap.env`, or use the file saved before the upgrade. The earlier
+`airgap:validate` and `airgap:deploy` stop at `ZOS_TOOL_GROUPS` with `E_ZOS_UNKNOWN_KEY`, also with z/OS reads
+off. Then put the lists and the four removed keys back and deploy; that release refuses to run a source
+without them.
 
 - removed `airgap_env_keys:ZOS_READ_APPROVED_ROLES`; replaced by `ZOS_TOOL_GROUPS`; migration: retired-key in `scripts/airgap/model_config.py`
 - removed `airgap_env_keys:SPLUNK_GATEWAY_APPROVED_ROLES`; replaced by `SPLUNK_TOOL_GROUPS`; migration: retired-key in `scripts/airgap/model_config.py`

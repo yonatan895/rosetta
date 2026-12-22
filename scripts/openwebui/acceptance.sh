@@ -253,7 +253,7 @@ PY
 }
 
 team_grant() {  # the running Open WebUI grants the Splunk tool server to the team group
-    # Exit 1 alone is no failure: no Open WebUI group need exist for the admin role.
+    # The team group's own line decides, not the exit code.
     k -n "$APP_NS" exec deploy/rag-openwebui -c openwebui -- \
         python3 /opt/rosetta/openwebui/tool_grants.py --check > "$STATE/logs/tool-grants.log" 2>&1 || true
     grep -qxF "splunk: $TEAM_GROUP: one group, granted" "$STATE/logs/tool-grants.log" || {
