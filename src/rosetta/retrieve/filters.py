@@ -188,16 +188,13 @@ def parse_query(query: str) -> QueryIdentifiers:
 _NUMBERED_MEMBER_RE = re.compile(r"([A-Z]{3,8})\d{2}")
 
 
-def _documented_forms(identifiers: QueryIdentifiers) -> set[str]:
-    return {_NUMBERED_MEMBER_RE.sub(r"\1xx", member) for member in identifiers.members} - set(identifiers.members)
-
-
 def documented_form_filter(
     identifiers: QueryIdentifiers, product: str | None = None, version: str | None = None,
 ) -> models.Filter | None:
     """The question's filter with every numbered member's documented xx form in place of its
     members, without the chunks that carry a member it names; None when it names no numbered one."""
-    forms = _documented_forms(identifiers)
+    forms = {_NUMBERED_MEMBER_RE.sub(r"\1xx", member) for member in identifiers.members}
+    forms -= set(identifiers.members)
     if not forms:
         return None
     flt = build_filter(identifiers.model_copy(update={"members": sorted(forms)}), product, version)
@@ -276,19 +273,16 @@ def build_alternative_filters(
     product: str | None = None,
     version: str | None = None,
 ) -> tuple[models.Filter, ...]:
-    """The filters for a question whose identifiers of different kinds no chunk carries together, a
-    message id beside a completion code say: one per kind, each the question's own filter had it named
-    that kind alone, so each named thing reaches its own entry. A numbered member counts under its
-    documented form too. Empty when the question names fewer than two kinds; a manual's number says
-    where to look and is no kind here."""
-    kinds = {
-        "message_ids": identifiers.message_ids,
-        "members": sorted({*identifiers.members, *_documented_forms(identifiers)}),
-        "system_codes": identifiers.system_codes,
-    }
-    named = [QueryIdentifiers(**{kind: ids}) for kind, ids in kinds.items() if ids]
-    if len(named) < 2:
+    """The filters for a question that names a message id and a completion code which no chunk carries
+    together: one for each, as if it named that kind alone, so both reach their own entry. Empty for any
+    other question. A name shaped like a member is as often a job step or data set of the pasted line
+    (STEP01), and a manual's number says where to look: neither is asked for by itself."""
+    if not (identifiers.message_ids and identifiers.system_codes):
         return ()
+    named = (
+        QueryIdentifiers(message_ids=identifiers.message_ids),
+        QueryIdentifiers(system_codes=identifiers.system_codes),
+    )
     return tuple(flt for one in named if (flt := build_filter(one, product, version)) is not None)
 
 

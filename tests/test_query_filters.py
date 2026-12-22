@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import zlib
+from collections import Counter
 from types import SimpleNamespace
 
 import httpx
@@ -570,7 +571,7 @@ _NAMED_THINGS = {
     "message": {"message_ids": ["ABC450I"], "system_codes": ["0C7"]},
     "dollar message": {"message_ids": ["HASP395"]},
     "code": {"message_ids": ["ABC030I"], "system_codes": ["B37"]},
-    "member": {"members": ["IEASYSxx"], "message_ids": ["ABC030I"]},
+    "step sample": {"members": ["STEP01"]},
     "other message": {"message_ids": ["ABC451I"]},
     "other code": {"system_codes": ["0C7"]},
     "chapter": {},
@@ -580,16 +581,19 @@ _NAMED_THINGS = {
 @pytest.mark.parametrize("query,both,found", [
     ("ABC450I PAYROLL STEP1 - ABEND=SB37", False, {"message", "code"}),
     ("$HASP395 PAYROLL ENDED - ABEND=SB37", False, {"dollar message", "code"}),
-    # The member's documented form counts as the member, as the manuals write it.
-    ("ABC450I after a change of IEASYS00", False, {"message", "member"}),
+    # A step name shaped like a member plays no part beside them.
+    ("ABC450I PAYROLL STEP01 - ABEND=SB37", False, {"message", "code"}),
+    # Beside one kind alone it makes no second one: as before.
+    ("ABC450I PAYROLL STEP01", False, {"message", "chapter", "step sample", "other code"}),
+    ("abend SB37 in STEP01", False, {"code", "chapter", "step sample", "dollar message", "other message"}),
     # A chunk that carries both kinds answers alone, as before.
     ("ABC450I PAYROLL STEP1 - ABEND=SB37", True, {"both"}),
     # No chunk carries any of them: unannotated context, as before.
-    ("ABC999I and SB38", False, {"chapter"}),
+    ("ABC999I and SB38", False, {"chapter", "step sample"}),
     # One kind, and a manual's number beside a message: as before.
     ("ABC450I or ABC451I", False, {"message", "other message"}),
     ("abend SB37", False, {"code"}),
-    ("ABC450I in SA00-9999-99", False, {"message", "chapter", "other code"}),
+    ("ABC450I in SA00-9999-99", False, {"message", "chapter", "step sample", "other code"}),
 ])
 def test_identifiers_of_different_kinds_each_reach_their_own_entry(embedder, query, both, found):
     points = []
@@ -602,16 +606,23 @@ def test_identifiers_of_different_kinds_each_reach_their_own_entry(embedder, que
     assert {h.chunk_id for h in hits} == found
 
 
-def test_a_message_that_many_chunks_name_leaves_the_completion_code_its_place(embedder):
-    carried = [("ABC450I", {"message_ids": ["ABC450I"], "system_codes": []})] * 60 + [("B37", {"message_ids": [], "system_codes": ["B37"]})]
+@pytest.mark.parametrize("query,counts,places", [
+    # However many chunks name the message, the completion code beside it keeps its place.
+    ("ABC450I PAYROLL STEP1 - ABEND=SB37", {"message": 60, "code": 1}, {"message": 7, "code": 1}),
+    # Samples full of a step's name take no turn from the message or the code.
+    ("ABC450I PAYROLL STEP01", {"message": 7, "step": 10}, {"message": 7, "step": 1}),
+    ("ABC450I PAYROLL STEP01 - ABEND=SB37", {"message": 7, "step": 10, "code": 4}, {"message": 4, "code": 4}),
+])
+def test_only_a_message_and_a_completion_code_take_turns(embedder, query, counts, places):
+    lists = {"message": {"message_ids": ["ABC450I"]}, "code": {"system_codes": ["B37"]}, "step": {"members": ["STEP01"]}}
     points = []
-    for n, (name, lists) in enumerate(carried):
-        point = _point(f"{name}-{n}")
-        point.payload.update({"doc_id": f"sample-{n}", "page_label": str(n), "members": [], **lists})
+    for name in (name for name, count in counts.items() for _ in range(count)):
+        point = _point(f"{name}-{len(points)}")
+        point.payload.update({"doc_id": point.id, "page_label": "1", "message_ids": [], "system_codes": [], "members": [], **lists[name]})
         points.append(point)
-    hits, _, _ = search(ScopedFilterAwareFakeQdrant(points), embedder, "scratch", "ABC450I PAYROLL STEP1 - ABEND=SB37", limit=8)
-    assert len(hits) == 8
-    assert "B37-60" in {h.chunk_id for h in hits[:2]}
+    hits, _, _ = search(ScopedFilterAwareFakeQdrant(points), embedder, "scratch", query, limit=8)
+    assert Counter(h.chunk_id.split("-")[0] for h in hits) == places
+    assert "code" not in places or hits[1].chunk_id.startswith("code")
 
 
 @pytest.mark.parametrize("messages,codes,eligible", [

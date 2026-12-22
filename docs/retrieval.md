@@ -139,14 +139,15 @@ so lexical and semantic candidates are scoped identically before any fusion.
  - Empty-filtered recovery: when a filter was applied and both prefetch legs
   return zero points (multi-identifier AND with no co-carrying chunk, or a
   filter with no match in this corpus), the retrieval path retries at the
-  same prefetch depth. When the question names identifiers of two or more
-  kinds (message ids, members with their documented `xx` form, completion
-  codes), the first retry asks for each kind by itself, in one request
-  (`build_alternative_filters`), ranks each kind's chunks apart and takes from
-  them in turn: a pasted `ABC123I ... ABEND=SB37` reaches the
-  message's entry and the code's, however many chunks name the message. A form
-  number says where to look and is no kind here. When the question names one kind, or no chunk carries any, the
-  retry has the doc/member predicates relaxed. Caller
+  same prefetch depth. When the question names a message id and a completion
+  code, the first retry asks for each of the two by itself, in one request
+  (`build_alternative_filters`), ranks the message's chunks and the code's
+  apart and takes from them in turn: a pasted `ABC123I ... ABEND=SB37` reaches
+  the message's entry and the code's, however many chunks name the message.
+  Members and form numbers play no part in those two filters: a job step or
+  data set name in the pasted line is often shaped like a member (`STEP01`).
+  For every other question, and when no chunk carries the message or the
+  code, the retry has the doc/member predicates relaxed. Caller
   product/version scope remains exact. For each requested message/system-code
   field, the fallback admits missing/null/empty metadata or any matching code;
   chunks annotated solely with different codes are excluded in both prefetch

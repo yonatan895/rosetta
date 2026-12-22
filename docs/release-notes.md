@@ -2787,8 +2787,9 @@ the corrections; what changes in answers after the rebuild:
   print makes another id.
 - **A message and a completion code in one question.** For a pasted line such as `ABC450I PAYROLL STEP1 -
   ABEND=SB37`, the passages of the message and those of the code are now both found when no passage carries
-  both. The same holds for a parmlib member beside a message or a code. This one is in the search, so it
-  works from the deployment on, without the rebuild. A question that names identifiers of one kind finds what it found before
+  both. A job, step or data set name in the line (`STEP01`) changes nothing in that. This one is in the
+  search, so it works from the deployment on, without the rebuild. Every other question, also one that names
+  a parmlib member beside a message or a code, is searched as before
   ([filters](retrieval.md#2-prefetch-and-filters)).
 - **Text above a heading.** When a section ends on the page where the next one starts, its last lines were stored
   and cited under the next heading: the operator response of one message under the message after it. They now

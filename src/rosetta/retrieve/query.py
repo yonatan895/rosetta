@@ -1109,8 +1109,8 @@ def _query_filters(
     identifiers: QueryIdentifiers, product: str | None, version: str | None
 ) -> tuple[models.Filter | None, tuple[tuple[models.Filter | None, ...], ...]]:
     """The constraint filter for a query and the retries to make in turn while it finds nothing,
-    each the filters it asks at once: one per kind when the question names identifiers of several
-    kinds, then the relaxed one, which keeps the scope and excludes known-wrong codes (Invariant D1)."""
+    each the filters it asks at once: for a message id beside a completion code, one for either by
+    itself; then the relaxed one, which keeps the scope and excludes known-wrong codes (Invariant D1)."""
     flt = build_filter(identifiers, product=product, version=version)
     fallback_flt = build_scope_filter(product=product, version=version)
     fallback_flt = build_fallback_filter(identifiers, scope=fallback_flt)
@@ -1146,7 +1146,7 @@ async def _gather_fail_fast[T](*coros: Coroutine[Any, Any, T]) -> list[T]:
 
 
 class _LegPool(NamedTuple):
-    """What one leg's prefetch found, and after how many retries. When the filters of several kinds
+    """What one leg's prefetch found, and after how many retries. When a retry of several filters
     answered, `kinds` holds each one's (dense, sparse) and the two lists take from them in turn."""
 
     dense: list[models.ScoredPoint]
@@ -1533,8 +1533,8 @@ async def async_search(
                 [sparse for _, sparse in phrase_prefetched],
             )
         if prefetched and all(pool.kinds for pool in prefetched):
-            # Each kind's chunks ranked by themselves, then in turn: however many name the message,
-            # the completion code beside it keeps its place.
+            # The message's chunks and the completion code's ranked by themselves, then in turn:
+            # however many name the message, the code beside it keeps its place.
             by_kind = [
                 await _ranked([dense for dense, _ in legs], [sparse for _, sparse in legs])
                 for legs in zip(*(pool.kinds for pool in prefetched), strict=True)
