@@ -59,7 +59,7 @@ from rosetta.ingest.catalog import (
     write_source_catalog,
 )
 from rosetta.ingest.chrome import strip_chrome
-from rosetta.ingest.chunk import Chunk, make_chunks
+from rosetta.ingest.chunk import Chunk, index_pages_left_out, make_chunks
 from rosetta.ingest.completion import (
     CompletionRecord,
     CompletionSnapshot,
@@ -767,6 +767,7 @@ def _parse_one(args: ParseTask) -> tuple[Any, ...]:
             finally:
                 doc.close()
             stripped = strip_chrome(page_texts)
+            parsed = replace(parsed, index_pages=index_pages_left_out(parsed, stripped))
         chunks = make_chunks(parsed, stripped, page_labels)
         require_document_within("chunks", len(chunks), settings.ingest_max_doc_chunks)
         # Embed-input bound for the WHOLE document before any embed or
@@ -2124,6 +2125,17 @@ def _execute(
                             "doc_id": record.doc_id,
                             "action": "hidden_text_dropped",
                             "tag_characters": parsed.tag_characters_dropped,
+                        }))
+                    if parsed.index_pages:
+                        # Pages of the book's index the chunker left out: a count and page
+                        # numbers, never the text (docs/ingest.md section 4).
+                        stats.index_pages += len(parsed.index_pages)
+                        log.info(json.dumps({
+                            "doc_id": record.doc_id,
+                            "action": "index_pages_left_out",
+                            "pages": len(parsed.index_pages),
+                            "first_page": parsed.index_pages[0],
+                            "last_page": parsed.index_pages[-1],
                         }))
 
                     if dry_run and record.chunks == 0:
@@ -3799,6 +3811,7 @@ class _RunStats:
     parse_seconds: float = 0.0
     upsert_seconds: float = 0.0
     pages: int = 0
+    index_pages: int = 0  # pages left out as a book's index, in the documents parsed
 
 
 def _finish_run(
@@ -3837,7 +3850,7 @@ def _finish_run(
 
 def _log_summary(started: float, stats: _RunStats) -> None:
     """One 'done' summary per run: files ok / failed /
-    chunks upserted / phase seconds / pages_per_s / elapsed_ms. Warning
+    chunks upserted / index pages left out / phase seconds / pages_per_s / elapsed_ms. Warning
     level when anything failed."""
     wall = time.monotonic() - started
     payload = {
@@ -3846,6 +3859,7 @@ def _log_summary(started: float, stats: _RunStats) -> None:
         "files_failed": stats.files_failed,
         "chunks_upserted": stats.chunks_upserted,
         "carried": stats.carried,
+        "index_pages_left_out": stats.index_pages,
         "parse_s": round(stats.parse_seconds, 1),
         "upsert_s": round(stats.upsert_seconds, 1),
         "pages_per_s": round(stats.pages / wall, 1) if wall > 0 and stats.pages else 0.0,
