@@ -149,6 +149,7 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] workloads would be checked for readiness"
     echo "[dryrun] chart values kept at dist/rosetta-release-values.yaml"
     echo "[dryrun] rendered manifest kept at dist/agent-rendered.yaml"
+    [ "$OTEL_BUNDLED" != "1" ] || echo "[dryrun] the OpenObserve dashboard would be loaded from the agent pod"
 else
     wait_rollout "statefulset/$QDRANT_RELEASE" 600
     wait_rollout "deploy/rag-agent" 300
@@ -176,6 +177,13 @@ else
         $KC -n "$NAMESPACE" delete -f dist/app-disabled-cleanup.json --ignore-not-found
     fi
     retire_console_serving_secret
+    if [ "$OTEL_BUNDLED" = "1" ]; then
+        if DASHBOARD_LINE=$(load_dashboard); then
+            echo "==> $DASHBOARD_LINE"
+        else
+            echo "WARNING: the OpenObserve dashboard was not loaded: $DASHBOARD_LINE. The release is deployed and does not need it. To load it: sh scripts/airgap/dashboard.sh" >&2
+        fi
+    fi
     if [ "${RETIRED_COOKIE_IN_USE:-0}" = "1" ]; then
         echo "==> Notice: Secret rag-agent-oauth-cookie belonged to the retired console Route and this release no longer mounts it. A rollback to the previous bundle still needs it: once this release is accepted, delete it with '$KC -n $NAMESPACE delete secret rag-agent-oauth-cookie'. The next airgap:validate or airgap:deploy refuses while it exists."
     fi

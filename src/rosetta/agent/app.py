@@ -380,6 +380,7 @@ class _RequestSpan:
                         getattr(self.request.state, "turn_record", None), self.span,
                         outcome=getattr(self.request.state, "turn_outcome", None)
                         or self.outcome or "unknown",
+                        verification_state=getattr(self.request.state, "verification_state", None),
                     )
                 self.span.end()
 
@@ -785,6 +786,11 @@ async def _choose_model(owner: _RequestSpan, model_id: str | None) -> None:
             log.warning(json_log(owner.request.state.request_id, owner.endpoint, outcome="model_not_served"))
             raise AppError(422, *MODEL_NOT_SERVED)
     owner.request.state.served_model = chosen
+    own = _settings_of(owner.request)
+    turn_record.note_model(
+        model_id=own.llm_model_id, name=own.llm_model_reasoning, context_window=own.llm_max_model_len,
+        settings_digest=settings_digest if chosen is None else chosen.settings_digest,
+    )
     slots = model_admission if chosen is None else chosen.admission
     if slots.max_active == 0:
         return
@@ -2397,6 +2403,7 @@ def _record_endpoint(
         return
     request.state.red_recorded = True
     request.state.turn_outcome = outcome
+    request.state.verification_state = verification_state
     record_request(
         endpoint,
         outcome,

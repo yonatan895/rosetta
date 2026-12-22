@@ -1,0 +1,908 @@
+{
+ "version": 8,
+ "dashboardId": "",
+ "title": "Model performance",
+ "description": "Speed, failures, citation checks, tokens and tools per model, from the agent's spans. Numbers, ids and closed words only. Loaded by the deploy, which replaces this copy: to change it, copy it under another title.",
+ "role": "",
+ "owner": "",
+ "created": "2026-12-22T00:00:00Z",
+ "tabs": [
+  {
+   "tabId": "default",
+   "name": "Model performance",
+   "panels": [
+    {
+     "id": "mp_1",
+     "type": "table",
+     "title": "Models side by side (final-answer calls)",
+     "description": "One row per model and effort. First word only from streamed calls. Below 30 calls read no difference.",
+     "config": {
+      "show_legends": true,
+      "legends_position": "bottom",
+      "decimals": 1,
+      "drilldown": [],
+      "axis_border_show": false,
+      "connect_nulls": false
+     },
+     "queryType": "sql",
+     "queries": [
+      {
+       "query": "SELECT llm_model AS model, llm_reasoning_effort AS effort, count(*) AS calls, round(approx_percentile_cont(CASE WHEN CAST(llm_ttft_ms AS DOUBLE) > 0 THEN CAST(llm_ttft_ms AS DOUBLE) END, 0.5)/1000.0, 1) AS first_word_p50_s, round(approx_percentile_cont(CASE WHEN CAST(llm_ttft_ms AS DOUBLE) > 0 THEN CAST(llm_ttft_ms AS DOUBLE) END, 0.95)/1000.0, 1) AS first_word_p95_s, round(approx_percentile_cont(CASE WHEN CAST(llm_ttft_ms AS DOUBLE) > 0 AND duration/1000.0 > CAST(llm_ttft_ms AS DOUBLE) THEN (CAST(llm_completion_tokens AS DOUBLE) - CAST(llm_reasoning_tokens AS DOUBLE)) * 1000.0 / (duration/1000.0 - CAST(llm_ttft_ms AS DOUBLE)) END, 0.5), 0) AS tokens_per_s_p50, round(approx_percentile_cont(CAST(llm_prompt_tokens AS DOUBLE), 0.95), 0) AS prompt_tokens_p95, round(100.0 * sum(CASE WHEN llm_finish_reason = 'length' THEN 1 ELSE 0 END) / count(*), 1) AS cut_pct, round(100.0 * sum(CASE WHEN span_status = 'ERROR' THEN 1 ELSE 0 END) / count(*), 1) AS failed_pct FROM \"default\" WHERE operation_name = 'llm.chat' GROUP BY llm_model, llm_reasoning_effort ORDER BY calls DESC",
+       "vrlFunctionQuery": "",
+       "customQuery": true,
+       "fields": {
+        "stream": "default",
+        "stream_type": "traces",
+        "x": [
+         {
+          "label": "Model",
+          "alias": "model",
+          "column": "model",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Effort",
+          "alias": "effort",
+          "column": "effort",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "y": [
+         {
+          "label": "Calls",
+          "alias": "calls",
+          "column": "calls",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "First word p50 (s)",
+          "alias": "first_word_p50_s",
+          "column": "first_word_p50_s",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "First word p95 (s)",
+          "alias": "first_word_p95_s",
+          "column": "first_word_p95_s",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Tokens/s p50",
+          "alias": "tokens_per_s_p50",
+          "column": "tokens_per_s_p50",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Prompt tokens p95",
+          "alias": "prompt_tokens_p95",
+          "column": "prompt_tokens_p95",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Cut (%)",
+          "alias": "cut_pct",
+          "column": "cut_pct",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Failed (%)",
+          "alias": "failed_pct",
+          "column": "failed_pct",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "z": [],
+        "breakdown": [],
+        "filter": {
+         "filterType": "group",
+         "logicalOperator": "AND",
+         "conditions": []
+        }
+       },
+       "config": {
+        "promql_legend": ""
+       }
+      }
+     ],
+     "layout": {
+      "x": 0,
+      "y": 0,
+      "w": 192,
+      "h": 10,
+      "i": 1
+     }
+    },
+    {
+     "id": "mp_9",
+     "type": "table",
+     "title": "Citation check, by model and settings",
+     "description": "Share of the turns whose citations passed the check, of drafts with none that passed, of declines for lack of evidence, and of answers not finished (cut, failed or left). A pass says the citations point at what was supplied, not that the answer is right. Below 30 turns read no difference.",
+     "config": {
+      "show_legends": true,
+      "legends_position": "bottom",
+      "decimals": 1,
+      "drilldown": [],
+      "axis_border_show": false,
+      "connect_nulls": false
+     },
+     "queryType": "sql",
+     "queries": [
+      {
+       "query": "SELECT rag_model_id AS model, rag_settings_digest AS settings, count(*) AS turns, round(100.0 * sum(CASE WHEN rag_verification_state = 'accepted' THEN 1 ELSE 0 END) / count(*), 1) AS passed_pct, round(100.0 * sum(CASE WHEN rag_verification_state = 'unverified_draft' THEN 1 ELSE 0 END) / count(*), 1) AS draft_pct, round(100.0 * sum(CASE WHEN rag_verification_state = 'insufficient_evidence' THEN 1 ELSE 0 END) / count(*), 1) AS declined_pct, round(100.0 * sum(CASE WHEN rag_verification_state = 'generation_incomplete' THEN 1 ELSE 0 END) / count(*), 1) AS unfinished_pct FROM \"default\" WHERE rag_verification_state IS NOT NULL GROUP BY rag_model_id, rag_settings_digest ORDER BY turns DESC",
+       "vrlFunctionQuery": "",
+       "customQuery": true,
+       "fields": {
+        "stream": "default",
+        "stream_type": "traces",
+        "x": [
+         {
+          "label": "Model",
+          "alias": "model",
+          "column": "model",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Settings digest",
+          "alias": "settings",
+          "column": "settings",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "y": [
+         {
+          "label": "Turns",
+          "alias": "turns",
+          "column": "turns",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Citations passed (%)",
+          "alias": "passed_pct",
+          "column": "passed_pct",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Draft, none passed (%)",
+          "alias": "draft_pct",
+          "column": "draft_pct",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Declined (%)",
+          "alias": "declined_pct",
+          "column": "declined_pct",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Not finished (%)",
+          "alias": "unfinished_pct",
+          "column": "unfinished_pct",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "z": [],
+        "breakdown": [],
+        "filter": {
+         "filterType": "group",
+         "logicalOperator": "AND",
+         "conditions": []
+        }
+       },
+       "config": {
+        "promql_legend": ""
+       }
+      }
+     ],
+     "layout": {
+      "x": 0,
+      "y": 10,
+      "w": 192,
+      "h": 9,
+      "i": 9
+     }
+    },
+    {
+     "id": "mp_2",
+     "type": "line",
+     "title": "Time to first word, p95 by model",
+     "description": "Seconds, per day, streamed final-answer calls.",
+     "config": {
+      "show_legends": true,
+      "legends_position": "bottom",
+      "unit": "seconds",
+      "decimals": 1,
+      "drilldown": [],
+      "axis_border_show": false,
+      "connect_nulls": false
+     },
+     "queryType": "sql",
+     "queries": [
+      {
+       "query": "SELECT histogram(_timestamp, '1 day') AS day, llm_model AS model, approx_percentile_cont(CAST(llm_ttft_ms AS DOUBLE), 0.95)/1000.0 AS seconds FROM \"default\" WHERE operation_name = 'llm.chat' AND CAST(llm_ttft_ms AS DOUBLE) > 0 GROUP BY day, model ORDER BY day",
+       "vrlFunctionQuery": "",
+       "customQuery": true,
+       "fields": {
+        "stream": "default",
+        "stream_type": "traces",
+        "x": [
+         {
+          "label": "Day",
+          "alias": "day",
+          "column": "day",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "y": [
+         {
+          "label": "Seconds",
+          "alias": "seconds",
+          "column": "seconds",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "z": [],
+        "breakdown": [
+         {
+          "label": "Model",
+          "alias": "model",
+          "column": "model",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "filter": {
+         "filterType": "group",
+         "logicalOperator": "AND",
+         "conditions": []
+        }
+       },
+       "config": {
+        "promql_legend": ""
+       }
+      }
+     ],
+     "layout": {
+      "x": 0,
+      "y": 19,
+      "w": 96,
+      "h": 11,
+      "i": 2
+     }
+    },
+    {
+     "id": "mp_3",
+     "type": "stacked",
+     "title": "Where a turn's time goes (mean per turn)",
+     "description": "Seconds in model calls, in searches and tools, and in neither.",
+     "config": {
+      "show_legends": true,
+      "legends_position": "bottom",
+      "unit": "seconds",
+      "decimals": 1,
+      "drilldown": [],
+      "axis_border_show": false,
+      "connect_nulls": false
+     },
+     "queryType": "sql",
+     "queries": [
+      {
+       "query": "SELECT day, part, avg(ms)/1000.0 AS seconds FROM ( SELECT histogram(_timestamp, '1 day') AS day, 'model' AS part, CAST(rag_turn_model_ms AS DOUBLE) AS ms FROM \"default\" WHERE rag_turn_wall_ms IS NOT NULL UNION ALL SELECT histogram(_timestamp, '1 day') AS day, 'search and tools' AS part, CAST(rag_turn_tool_ms AS DOUBLE) AS ms FROM \"default\" WHERE rag_turn_wall_ms IS NOT NULL UNION ALL SELECT histogram(_timestamp, '1 day') AS day, 'other' AS part, CAST(rag_turn_unattributed_ms AS DOUBLE) AS ms FROM \"default\" WHERE rag_turn_wall_ms IS NOT NULL) t GROUP BY day, part ORDER BY day",
+       "vrlFunctionQuery": "",
+       "customQuery": true,
+       "fields": {
+        "stream": "default",
+        "stream_type": "traces",
+        "x": [
+         {
+          "label": "Day",
+          "alias": "day",
+          "column": "day",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "y": [
+         {
+          "label": "Seconds",
+          "alias": "seconds",
+          "column": "seconds",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "z": [],
+        "breakdown": [
+         {
+          "label": "Part",
+          "alias": "part",
+          "column": "part",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "filter": {
+         "filterType": "group",
+         "logicalOperator": "AND",
+         "conditions": []
+        }
+       },
+       "config": {
+        "promql_legend": ""
+       }
+      }
+     ],
+     "layout": {
+      "x": 96,
+      "y": 19,
+      "w": 96,
+      "h": 11,
+      "i": 3
+     }
+    },
+    {
+     "id": "mp_4",
+     "type": "stacked",
+     "title": "Turns that did not end well, by reason",
+     "description": "Turns per day whose outcome is not ok.",
+     "config": {
+      "show_legends": true,
+      "legends_position": "bottom",
+      "unit": "numbers",
+      "decimals": 0,
+      "drilldown": [],
+      "axis_border_show": false,
+      "connect_nulls": false
+     },
+     "queryType": "sql",
+     "queries": [
+      {
+       "query": "SELECT histogram(_timestamp, '1 day') AS day, rag_turn_outcome AS outcome, count(*) AS turns FROM \"default\" WHERE rag_turn_outcome IS NOT NULL AND rag_turn_outcome <> 'ok' GROUP BY day, outcome ORDER BY day",
+       "vrlFunctionQuery": "",
+       "customQuery": true,
+       "fields": {
+        "stream": "default",
+        "stream_type": "traces",
+        "x": [
+         {
+          "label": "Day",
+          "alias": "day",
+          "column": "day",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "y": [
+         {
+          "label": "Turns",
+          "alias": "turns",
+          "column": "turns",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "z": [],
+        "breakdown": [
+         {
+          "label": "Outcome",
+          "alias": "outcome",
+          "column": "outcome",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "filter": {
+         "filterType": "group",
+         "logicalOperator": "AND",
+         "conditions": []
+        }
+       },
+       "config": {
+        "promql_legend": ""
+       }
+      }
+     ],
+     "layout": {
+      "x": 0,
+      "y": 30,
+      "w": 96,
+      "h": 11,
+      "i": 4
+     }
+    },
+    {
+     "id": "mp_5",
+     "type": "stacked",
+     "title": "Tokens per day by model",
+     "description": "Prompt plus completion tokens of every model call a turn makes, planning included.",
+     "config": {
+      "show_legends": true,
+      "legends_position": "bottom",
+      "unit": "numbers",
+      "decimals": 1,
+      "drilldown": [],
+      "axis_border_show": false,
+      "connect_nulls": false
+     },
+     "queryType": "sql",
+     "queries": [
+      {
+       "query": "SELECT histogram(_timestamp, '1 day') AS day, gen_ai_request_model AS model, sum(CAST(gen_ai_usage_input_tokens AS DOUBLE) + CAST(gen_ai_usage_output_tokens AS DOUBLE)) AS tokens FROM \"default\" WHERE operation_name = 'model.call' AND gen_ai_request_model IS NOT NULL AND gen_ai_usage_input_tokens IS NOT NULL GROUP BY day, model ORDER BY day",
+       "vrlFunctionQuery": "",
+       "customQuery": true,
+       "fields": {
+        "stream": "default",
+        "stream_type": "traces",
+        "x": [
+         {
+          "label": "Day",
+          "alias": "day",
+          "column": "day",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "y": [
+         {
+          "label": "Tokens",
+          "alias": "tokens",
+          "column": "tokens",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "z": [],
+        "breakdown": [
+         {
+          "label": "Model",
+          "alias": "model",
+          "column": "model",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "filter": {
+         "filterType": "group",
+         "logicalOperator": "AND",
+         "conditions": []
+        }
+       },
+       "config": {
+        "promql_legend": ""
+       }
+      }
+     ],
+     "layout": {
+      "x": 96,
+      "y": 30,
+      "w": 96,
+      "h": 11,
+      "i": 5
+     }
+    },
+    {
+     "id": "mp_6",
+     "type": "table",
+     "title": "Tools and sources",
+     "description": "Reads, time and result per tool. Empty = the source answered with nothing.",
+     "config": {
+      "show_legends": true,
+      "legends_position": "bottom",
+      "decimals": 1,
+      "drilldown": [],
+      "axis_border_show": false,
+      "connect_nulls": false
+     },
+     "queryType": "sql",
+     "queries": [
+      {
+       "query": "SELECT gen_ai_tool_name AS tool, count(*) AS reads, round(approx_percentile_cont(CAST(rag_call_ms AS DOUBLE), 0.5)/1000.0, 1) AS p50_s, round(approx_percentile_cont(CAST(rag_call_ms AS DOUBLE), 0.95)/1000.0, 1) AS p95_s, round(100.0 * sum(CASE WHEN rag_call_outcome = 'timeout' THEN 1 ELSE 0 END) / count(*), 1) AS timeout_pct, round(100.0 * sum(CASE WHEN rag_call_outcome NOT IN ('ok', 'empty', 'timeout') THEN 1 ELSE 0 END) / count(*), 1) AS other_failure_pct, round(100.0 * sum(CASE WHEN rag_call_outcome = 'empty' THEN 1 ELSE 0 END) / count(*), 1) AS empty_pct FROM \"default\" WHERE operation_name = 'tool.call' GROUP BY tool ORDER BY p95_s DESC",
+       "vrlFunctionQuery": "",
+       "customQuery": true,
+       "fields": {
+        "stream": "default",
+        "stream_type": "traces",
+        "x": [
+         {
+          "label": "Tool",
+          "alias": "tool",
+          "column": "tool",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "y": [
+         {
+          "label": "Reads",
+          "alias": "reads",
+          "column": "reads",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "p50 (s)",
+          "alias": "p50_s",
+          "column": "p50_s",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "p95 (s)",
+          "alias": "p95_s",
+          "column": "p95_s",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Timed out (%)",
+          "alias": "timeout_pct",
+          "column": "timeout_pct",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Other failure (%)",
+          "alias": "other_failure_pct",
+          "column": "other_failure_pct",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Empty (%)",
+          "alias": "empty_pct",
+          "column": "empty_pct",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "z": [],
+        "breakdown": [],
+        "filter": {
+         "filterType": "group",
+         "logicalOperator": "AND",
+         "conditions": []
+        }
+       },
+       "config": {
+        "promql_legend": ""
+       }
+      }
+     ],
+     "layout": {
+      "x": 0,
+      "y": 41,
+      "w": 96,
+      "h": 14,
+      "i": 6
+     }
+    },
+    {
+     "id": "mp_7",
+     "type": "line",
+     "title": "How full the model's window is, p95 by model",
+     "description": "Prompt tokens of the final-answer calls as a share (%) of the window the model is configured with, per day.",
+     "config": {
+      "show_legends": true,
+      "legends_position": "bottom",
+      "unit": "numbers",
+      "decimals": 1,
+      "drilldown": [],
+      "axis_border_show": false,
+      "connect_nulls": false
+     },
+     "queryType": "sql",
+     "queries": [
+      {
+       "query": "SELECT histogram(_timestamp, '1 day') AS day, gen_ai_request_model AS model, approx_percentile_cont(100.0 * CAST(gen_ai_usage_input_tokens AS DOUBLE) / CAST(rag_context_window AS DOUBLE), 0.95) AS window_pct FROM \"default\" WHERE operation_name = 'model.call' AND rag_call_kind = 'answer' AND rag_context_window IS NOT NULL AND gen_ai_usage_input_tokens IS NOT NULL GROUP BY day, model ORDER BY day",
+       "vrlFunctionQuery": "",
+       "customQuery": true,
+       "fields": {
+        "stream": "default",
+        "stream_type": "traces",
+        "x": [
+         {
+          "label": "Day",
+          "alias": "day",
+          "column": "day",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "y": [
+         {
+          "label": "Window used (%)",
+          "alias": "window_pct",
+          "column": "window_pct",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "z": [],
+        "breakdown": [
+         {
+          "label": "Model",
+          "alias": "model",
+          "column": "model",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "filter": {
+         "filterType": "group",
+         "logicalOperator": "AND",
+         "conditions": []
+        }
+       },
+       "config": {
+        "promql_legend": ""
+       }
+      }
+     ],
+     "layout": {
+      "x": 96,
+      "y": 41,
+      "w": 96,
+      "h": 14,
+      "i": 7
+     }
+    },
+    {
+     "id": "mp_8",
+     "type": "table",
+     "title": "Turns to open: failed first, then the slowest",
+     "description": "The request id opens the stored question and answer in the feedback store. Failed turns have no stored text.",
+     "config": {
+      "show_legends": true,
+      "legends_position": "bottom",
+      "decimals": 1,
+      "drilldown": [],
+      "axis_border_show": false,
+      "connect_nulls": false
+     },
+     "queryType": "sql",
+     "queries": [
+      {
+       "query": "SELECT http_request_id AS request_id, rag_turn_outcome AS outcome, COALESCE(rag_model_id, '-') AS model, COALESCE(rag_verification_state, '-') AS citation_check, round(CAST(rag_turn_wall_ms AS DOUBLE)/1000.0, 1) AS total_s, round(CAST(rag_turn_model_ms AS DOUBLE)/1000.0, 1) AS model_s, round(CAST(rag_turn_tool_ms AS DOUBLE)/1000.0, 1) AS tools_s FROM \"default\" WHERE rag_turn_wall_ms IS NOT NULL ORDER BY CASE WHEN rag_turn_outcome = 'ok' THEN 1 ELSE 0 END, total_s DESC LIMIT 50",
+       "vrlFunctionQuery": "",
+       "customQuery": true,
+       "fields": {
+        "stream": "default",
+        "stream_type": "traces",
+        "x": [
+         {
+          "label": "Request id",
+          "alias": "request_id",
+          "column": "request_id",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Outcome",
+          "alias": "outcome",
+          "column": "outcome",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Model",
+          "alias": "model",
+          "column": "model",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Citation check",
+          "alias": "citation_check",
+          "column": "citation_check",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "y": [
+         {
+          "label": "Total (s)",
+          "alias": "total_s",
+          "column": "total_s",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Model (s)",
+          "alias": "model_s",
+          "column": "model_s",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         },
+         {
+          "label": "Tools (s)",
+          "alias": "tools_s",
+          "column": "tools_s",
+          "type": "custom",
+          "color": null,
+          "args": [],
+          "isDerived": false,
+          "havingConditions": []
+         }
+        ],
+        "z": [],
+        "breakdown": [],
+        "filter": {
+         "filterType": "group",
+         "logicalOperator": "AND",
+         "conditions": []
+        }
+       },
+       "config": {
+        "promql_legend": ""
+       }
+      }
+     ],
+     "layout": {
+      "x": 0,
+      "y": 55,
+      "w": 192,
+      "h": 15,
+      "i": 8
+     }
+    }
+   ]
+  }
+ ],
+ "variables": {
+  "list": [],
+  "showDynamicFilters": true
+ },
+ "defaultDatetimeDuration": {
+  "type": "relative",
+  "relativeTimePeriod": "14d"
+ }
+}
