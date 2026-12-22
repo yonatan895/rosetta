@@ -46,6 +46,9 @@
   **Proposed amendment (pending the maintainer):** "Amendment: site search
   templates offered to the agent" at the end of this record (S13).
   Its point 10, the usual start of the window, was approved on 2026-12-22.
+  **Amended 2026-12-22 (maintainer):** "yes, add that sentence for the built-in searches": the
+  planning prompt states the usual window of the four fixed SMF templates. Marked "Amended
+  2026-12-22" in D3.
   **Proposed amendment (pending the maintainer):** "Proposed amendment: the
   member listing in the z/OS catalogue" at the end of this record; D3
   stands as written until he accepts it.
@@ -511,6 +514,17 @@
    | 2. Splunk template search | A template name and its typed parameters | The template's own parameter types (ADR-0015 D3: rejected, never escaped) | The gateway composes the SPL; index allowlist, time and row bounds, macros (ADR-0015 D2, D9). The model never writes SPL | User class through E1. Agent class: none |
    | 3. GitLab reads | A read tool, a project path, and that tool's arguments | The gateway's argument schema; a free-text code-search string also passes the user-query screens of ADR-0013 D3 | Project allowlists, GET-only client, caps (ADR-0014 D3) | User class through E4. Agent class: none |
    | Manuals search | One query string | ADR-0013 D2 and D3 unchanged: the request's own scope, the user-query screens, no repair | Retrieval, unchanged; `/v1/search` still never calls a model | User class through E2 |
+
+   *Amended 2026-12-22 (approved by the maintainer): the usual window of an SMF search.* The only
+   number a fixed template's line shows is its longest window, which invites a search of all of it.
+   After what `days` is, the tool's line now says
+   `Use 1 unless the question needs a longer window; if nothing is found, search again with more days.`
+   It is said only while a fixed template is offered that can search more than one day. It is
+   guidance: the model still gives `days`, code fills in nothing, and no limit changes. The wider
+   search is another target, not a repeated action, and spends one of D2's two Splunk calls, so a
+   question about two jobs that are both empty over one day can widen neither. Two windows named in
+   one step are both made and both counted. The sentence changes the prompt every model with this
+   tool plans on, so each needs a new qualification run (D8). No gain has been measured.
 
    `job_status` and `jes_spool_read` join the z/OS catalogue only where the
    site has opted them in under ADR-0012 D7 and the operator also lists them
@@ -1481,7 +1495,7 @@ The maintainer decided all five on 2026-12-03, each as recommended.
    shown. The model still gives `earliest` and `latest`; code fills in neither. The agent checks the
    value against the relative-time grammar and the window, and does not offer a template that
    fails, as for its lag. The value is listed beside `_meta.site_template`, not in it, because an
-   agent built before it offers no template whose `site_template` holds an unknown key. It needs
+   agent built before it offers no template whose `site_template` holds an unknown key. This sentence needs
    no new qualification run (D8): the run plays the repository's own templates, none of which
    sets the key, so it would read the same prompt as before.
 

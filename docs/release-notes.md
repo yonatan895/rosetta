@@ -2775,14 +2775,35 @@ Nothing is removed from the extension surface.
   prompt now says after that template's window `Use "earliest": "-4h" unless the question needs a longer
   window.`, with the value you wrote. Before, the key had no effect on the agent's searches.
 - **If you already set the key on such a template, its planning prompt changes with this release.** Check
-  that the value is the start most questions need, or remove the key. A template without it, and the
-  built-in searches, keep every byte; the built-in `-1h` is not shown.
+  that the value is the start most questions need, or remove the key. A template without it
+  keeps every byte; the built-in `-1h` is not shown.
 - The model still states `earliest` and `latest` in every search, and a question can ask for a longer
   window up to `max_window_s`.
-- Restart the agent once the gateway is Ready: it reads the templates only at its start. No new tool
-  qualification run is needed, since the run does not play a site's own templates
+- Restart the agent once the gateway is Ready: it reads the templates only at its start. This key
+  needs no new tool qualification run, since the run does not play a site's own templates
   ([deploy](deploy.md#splunk-agent-site-template)).
 
 To go back, remove the key and restart the gateway and the agent.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The planner is told to search one day of SMF records first
+
+- With `splunk_search` listed, the planning prompt now says of the built-in searches' `days`:
+  `Use 1 unless the question needs a longer window; if nothing is found, search again with more
+  days.` Before, the only number it showed was the longest window, which invites a search of all of it.
+- **The planning prompt changes for every model that has `splunk_search`: run the
+  [tool qualification](eval.md#tool-research-qualification) again for each one.** The run's row
+  `splunk_empty` now asks for 30 days, the longest its fixture allows, because a model that searches
+  again as told would have failed the old 3-day question. Receipts from before carry another
+  `scenarios` digest.
+- The second, longer search counts against `TOOL_RESEARCH_MAX_SPLUNK_CALLS` (default 2). If you set it
+  to 1, an empty one-day search is not followed by a longer one: set 2 again, or expect more answers
+  that say "not seen in the window". Every answer still states the window it searched.
+- No limit and no key changes, and the sentence is not shown when no built-in search is offered or none
+  may search more than one day. No gain has been measured. A site's own templates have their
+  `default_earliest` for this.
+
+There is no key for the sentence: to go back, deploy the release before this one.
 
 Nothing is removed from the extension surface.
