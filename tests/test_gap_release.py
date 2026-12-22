@@ -26,6 +26,8 @@ from tests.helpers_airgap import (
     reference_docs_member,
     sha256_bytes,
     sign_sums,
+    tar_file,
+    tar_gz,
 )
 from tests.helpers_task_artifact import copy_task_tools, task_manifest, task_members
 
@@ -166,6 +168,8 @@ def _build_fixture(
     (remote / "docs/deploy.md").write_text("# Deploy\nbase\n", encoding="utf-8")
     (remote / "charts/rosetta").mkdir(parents=True, exist_ok=True)
     (remote / "charts/rosetta/values.yaml").write_text("replicas: 2\n", encoding="utf-8")
+    (remote / "charts/rosetta/Chart.yaml").write_text("name: rosetta\n", encoding="utf-8")
+    (remote / "charts/qdrant-1.19.2.tgz").write_bytes(tar_gz([tar_file("qdrant/Chart.yaml", b"name: qdrant\n")]))
     (remote / "src").mkdir(exist_ok=True)
     (remote / "src/app.py").write_text("X = 1\n", encoding="utf-8")
     (remote / "requirements.lock.txt").write_text("pkg==1.0\n", encoding="utf-8")
@@ -203,6 +207,9 @@ def _build_fixture(
         ingd, ingcfg = _make_oci_archive(base_dir / f"app-ingest-{base_sha}.tar", "ingest")
         agd, agcfg = _make_oci_archive(base_dir / f"app-agent-{base_sha}.tar", "agent")
 
+    raw, charts = release.charts_member(remote, base_sha, ["charts-image.tar"])
+    (base_dir / "charts-image.tar").write_bytes(raw)
+
     refdocs_sha = sha256_bytes((base_dir / "reference-docs.tar.gz").read_bytes())
     manifest_lines = [
         f"sha: {base_sha}",
@@ -220,6 +227,7 @@ def _build_fixture(
         f"otelcol_config_digest: {otcfg}",
         "chart: qdrant-1.19.2",
         "chart_sha256: " + "a" * 64,
+        *(f"{key}: {value}" for key, value in charts.items()),
         "reference_docs: reference-docs.tar.gz",
         f"reference_docs_sha256: {refdocs_sha}",
         "reference_docs_sets: 0",
@@ -254,7 +262,7 @@ def _build_fixture(
     (base_dir / "THIRD-PARTY-NOTICES.txt").write_text("notices\n", encoding="utf-8")
     shutil.copy(keypairs["up_pub"], base_dir / "sneakernet-signing.pub")
 
-    members = release._expected_members(base_sha, ())
+    members = release._expected_members(base_sha, ("charts-image.tar",))
     sums_lines = [f"{sha256_bytes((base_dir / m).read_bytes())}  {m}" for m in members]
     (base_dir / "SHA256SUMS").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
     sign_sums(base_dir, keypairs["up_priv"])
@@ -363,6 +371,9 @@ def test_full_end_to_end_classify_pack_vault_sign_assemble_verify_and_bootstrap(
     assert (work_dir / "out" / "reference-docs.tar.gz").read_bytes() == (
         Path(fx["base_dir"]) / "reference-docs.tar.gz"
     ).read_bytes()
+    # charts-image.tar is built again from the tagged commit, never copied: it holds the gap's chart change.
+    charts = (work_dir / "out" / "charts-image.tar").read_bytes()
+    assert b"replicas: 3\n" in charts and b"replicas: 2\n" not in charts
 
     # 3. External Vault-style signing (outside bastion) + assemble
     sig_file = tmp_path / "workstation-SHA256SUMS.sig"
@@ -464,7 +475,7 @@ def test_two_separate_packs_with_different_repo_bundle_bytes_both_pass_verify(
             _git(alt_bare, "update-ref", "HEAD", merge_sha)
             _git(alt_bare, "update-ref", "-d", "refs/heads/_p")
             _git(alt_bare, "-c", "pack.compression=0", "bundle", "create", str(work_dir / "out" / "repo.bundle"), "HEAD")
-            members = release._expected_members(merge_sha, ())
+            members = release._expected_members(merge_sha, ("charts-image.tar",))
             sums_bytes = release._format_sha256sums(work_dir / "out", members)
             (work_dir / "out" / "SHA256SUMS").write_bytes(sums_bytes)
             new_id = release._sha256_bytes(sums_bytes)
@@ -654,7 +665,7 @@ def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, keypairs: di
     )
 
     def _resign_dir(d: Path, *, key: Path | None = None, pss: bool = False) -> None:
-        members = release._expected_members(merge_sha, ())
+        members = release._expected_members(merge_sha, ("charts-image.tar",))
         sums_bytes = release._format_sha256sums(d, members)
         (d / "SHA256SUMS").write_bytes(sums_bytes)
         priv = key or keypairs["gap_priv"]
@@ -728,6 +739,12 @@ def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, keypairs: di
     _resign_dir(d_ref)
     with pytest.raises(release.ReleaseStop, match="reference-docs.tar.gz differs from verified base"):
         release.cmd_verify(bundle=d_ref, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
+
+    d_charts = _clone_out("tamper-charts")
+    shutil.copy(Path(fx["base_dir"]) / "charts-image.tar", d_charts)
+    _resign_dir(d_charts)
+    with pytest.raises(release.ReleaseStop, match="charts-image.tar is not the artifact built from the tagged commit"):
+        release.cmd_verify(bundle=d_charts, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
 
     d_tree = _clone_out("tamper-tree")
     m = (d_tree / "MANIFEST.txt").read_text()
@@ -877,7 +894,7 @@ def test_one_release_identity_per_tag_refuses_a_second_signed_bundle(tmp_path: P
     _git(alt, "update-ref", "-d", "refs/heads/_p")
     (work_dir / "out" / "SHA256SUMS.sig").unlink()
     _git(alt, "-c", "pack.compression=0", "bundle", "create", str(work_dir / "out" / "repo.bundle"), "HEAD")
-    sums = release._format_sha256sums(work_dir / "out", release._expected_members(merge_sha, ()))
+    sums = release._format_sha256sums(work_dir / "out", release._expected_members(merge_sha, ("charts-image.tar",)))
     (work_dir / "out" / "SHA256SUMS").write_bytes(sums)
     second_id = release._sha256_bytes(sums)
     assert second_id != first["release_identity"]
@@ -951,7 +968,7 @@ def test_vendored_subchart_in_candidate_is_refused_by_pack_and_by_verify(
     _pack(work_dir)
     monkeypatch.setattr(allowlist, "classify_paths", real)
     out = work_dir / "out"
-    (out / "SHA256SUMS").write_bytes(release._format_sha256sums(out, release._expected_members(sha, ())))
+    (out / "SHA256SUMS").write_bytes(release._format_sha256sums(out, release._expected_members(sha, ("charts-image.tar",))))
     _sign_external_vault_style(out / "SHA256SUMS", keypairs["gap_priv"], out / "SHA256SUMS.sig")
     with pytest.raises(release.ReleaseStop) as exc:
         release.cmd_verify(
@@ -967,7 +984,7 @@ def _installed_release(root: Path, up_priv: Path) -> Path:
     from tests.helpers_airgap import write_signed_manifest
 
     for rel in ("scripts/airgap/common.sh", "scripts/airgap/image_manifest.py",
-                "scripts/airgap/release_facts.py", "scripts/gap/release.sh",
+                "scripts/airgap/release_facts.py", "scripts/airgap/charts_image.py", "scripts/gap/release.sh",
                 "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
                 "scripts/gap/image_layers.py"):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -1341,7 +1358,7 @@ def test_member_set_and_manifest_fields_match_pack_sh(tmp_path: Path, keypairs: 
 
     fields = {item.split(" ", 1)[1] for item in layout if item.startswith("manifest ")}
     rendered = release.render_gap_manifest(
-        "", sha=sha, commit_date="d", gap_base=sha, gap_issue="GL#1", gap_tag="t", gap_tree=sha,
+        "", charts={}, sha=sha, commit_date="d", gap_base=sha, gap_issue="GL#1", gap_tag="t", gap_tree=sha,
         ingest_digest="x", ingest_config_digest="x", agent_digest="x", agent_config_digest="x")
     assert {line.split(": ", 1)[0] for line in rendered.splitlines()} <= fields
 
@@ -1436,7 +1453,7 @@ def test_release_tool_prints_its_own_lines_for_what_the_release_reader_refuses()
 
 
 def _resign(bundle_dir: Path, sha: str, gap_priv: Path) -> None:
-    sums = release._format_sha256sums(bundle_dir, release._expected_members(sha, ()))
+    sums = release._format_sha256sums(bundle_dir, release._expected_members(sha, ("charts-image.tar",)))
     (bundle_dir / "SHA256SUMS").write_bytes(sums)
     _sign_external_vault_style(bundle_dir / "SHA256SUMS", gap_priv, bundle_dir / "SHA256SUMS.sig")
 
@@ -1803,7 +1820,7 @@ def test_ledger_proof_reads_the_ledger_as_bytes(tmp_path: Path):
 LANE = REPO / "scripts/ci/gap_rehearsal.sh"
 _LANE_RELEASE_FILES = ("scripts/airgap/common.sh", "scripts/airgap/image_identity.sh", "scripts/airgap/image_manifest.py",
                        "scripts/airgap/map_values.py", "scripts/airgap/tunables.py",
-                       "scripts/airgap/release_facts.py",
+                       "scripts/airgap/release_facts.py", "scripts/airgap/charts_image.py",
                        "scripts/airgap/model_config.py", "scripts/airgap/collection-policy.env", "scripts/gap/release.sh",
                        "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
                        "scripts/gap/image_layers.py")

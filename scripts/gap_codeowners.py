@@ -76,6 +76,7 @@ SIGNING_CLOSURE = (
     'licenses/inventory.json', 'locks/cp314-linux-x86_64.json',
     'pyproject.toml', 'requirements.build.lock.txt', 'requirements.dev.lock.txt', 'requirements.lock.txt',
     'scripts/__init__.py', 'scripts/airgap/bootstrap.sh', 'scripts/airgap/check_app_ownership.py',
+    'scripts/airgap/charts_image.py',
     'scripts/airgap/check_pod_images.py', 'scripts/airgap/check_route_exposure.py',
     'scripts/airgap/collection-policy.env', 'scripts/airgap/common.sh', 'scripts/airgap/image_identity.sh',
     'scripts/airgap/image_manifest.py', 'scripts/airgap/legacy_layout.py', 'scripts/airgap/load.sh',
@@ -100,7 +101,7 @@ SIGNING_CLOSURE = (
 # reviewed code, so each is protected, present or not (derived by tests/helpers_signing_closure.py).
 SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap')
 SIGNING_IMPORT_NAMES = (
-    'allowlist', 'check_app_ownership', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
+    'allowlist', 'charts_image', 'check_app_ownership', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
     'image_manifest',
     'license_inventory', 'model_config', 'release_facts', 'scripts', 'sign_vault', 'tunables',
 )

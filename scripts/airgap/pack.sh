@@ -125,7 +125,7 @@ rm -f "$DIST"/repo.bundle "$DIST"/reference-docs.tar.gz "$DIST"/qdrant-image.tar
       "$DIST"/openobserve-image.tar "$DIST"/otelcol-image.tar "$DIST"/app-*.tar \
       "$DIST"/MANIFEST.txt "$DIST"/THIRD-PARTY-NOTICES.txt "$DIST"/SHA256SUMS "$OUT_TARBALL" "$OUT_TARBALL.sha256"
 # An earlier pack's console sidecar archive (retired, ADR-0018) must not ride along.
-rm -f "$DIST/oauth-proxy-image.tar" "$DIST/openwebui-image.tar" "$DIST/openwebui-proxy-image.tar"
+rm -f "$DIST/oauth-proxy-image.tar" "$DIST/openwebui-image.tar" "$DIST/openwebui-proxy-image.tar" "$DIST/charts-image.tar"
 
 echo "==> Git bundle of the checked-out commit"
 # HEAD must be an explicit ref: without it, `git clone repo.bundle` on the
@@ -176,6 +176,11 @@ if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
     skopeo copy $extra_args --preserve-digests "docker://$OPENWEBUI_PROXY_REF" "oci-archive:$DIST/$OPENWEBUI_PROXY_TAR"
 fi
 
+echo "==> Charts artifact (built from the packed commit; read by Argo CD where a namespace uses it, ADR-0016)"
+git archive --format=tar -o "$TASK_TMP/charts.tar" HEAD -- charts || die "cannot archive the charts of the packed commit"
+python3 -I "$REPO_ROOT/scripts/airgap/charts_image.py" < "$TASK_TMP/charts.tar" > "$DIST/charts-image.tar" ||
+    die "the charts artifact could not be built (FAIL line above)"
+
 echo "==> Image digests (bound into MANIFEST, verified on load)"
 # Archive digests are the platform manifest digest from one verified read of each OCI
 # layout, so a manifest-list pin differs from its *_digest by construction. MANIFEST keeps
@@ -187,6 +192,7 @@ AGENT_DIGEST=$(archive_manifest "$DIST/app-agent-$IMAGE_SHA.tar" "$IMAGE_MANIFES
 QDRANT_DIGEST=$(archive_manifest "$DIST/qdrant-image.tar" "$IMAGE_MANIFESTS/qdrant")
 OPENOBSERVE_DIGEST=$(archive_manifest "$DIST/openobserve-image.tar" "$IMAGE_MANIFESTS/openobserve")
 OTELCOL_DIGEST=$(archive_manifest "$DIST/otelcol-image.tar" "$IMAGE_MANIFESTS/otelcol")
+CHARTS_DIGEST=$(archive_manifest "$DIST/charts-image.tar" "$IMAGE_MANIFESTS/charts")
 OPENWEBUI_DIGEST=""
 if [ -n "$OPENWEBUI_TAR" ]; then
     OPENWEBUI_DIGEST=$(archive_manifest "$DIST/$OPENWEBUI_TAR" "$IMAGE_MANIFESTS/openwebui")
@@ -200,6 +206,7 @@ AGENT_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/agent")
 QDRANT_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/qdrant")
 OPENOBSERVE_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/openobserve")
 OTELCOL_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/otelcol")
+CHARTS_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/charts")
 OPENWEBUI_CONFIG_DIGEST=""
 if [ -n "$OPENWEBUI_TAR" ]; then
     OPENWEBUI_CONFIG_DIGEST=$(archive_config_digest "$IMAGE_MANIFESTS/openwebui")
@@ -248,6 +255,8 @@ CHART_SHA256=$(sha256sum charts/qdrant-*.tgz | awk '{print $1}')
     fi
     echo "chart: $CHART_VERSION"
     echo "chart_sha256: $CHART_SHA256"
+    echo "charts_digest: $CHARTS_DIGEST"
+    echo "charts_config_digest: $CHARTS_CONFIG_DIGEST"
     echo "reference_docs: reference-docs.tar.gz"
     echo "reference_docs_sha256: $REFDOCS_SHA256"
     echo "reference_docs_sets: $REFDOCS_SETS"
@@ -383,6 +392,7 @@ chmod +x "$DIST/bootstrap.sh"
     echo "  - Ingest Image:        $INGEST_IMAGE"
     echo "  - Agent Image:         $AGENT_IMAGE"
     echo "  - Helm Chart:          $CHART_VERSION"
+    echo "  - Charts artifact:     charts-image.tar (built from this commit; only for ARGOCD_PROJECT)"
     echo "  - Reference docs:      reference-docs.tar.gz ($REFDOCS_SETS upstream doc sets + project docs; INDEX.md inside)"
     echo "  - Sparse Weights:      FastEmbed Qdrant/bm25 (baked in images)"
     echo "  - Third-party notices: THIRD-PARTY-NOTICES.txt ($LICENSE_STATUS)"
@@ -409,7 +419,7 @@ openssl pkey -in "$SNEAKERNET_SIGNING_KEY" -pubout -out "$DIST/sneakernet-signin
     cd "$DIST"
     # shellcheck disable=SC2086
     sha256sum bootstrap.sh repo.bundle reference-docs.tar.gz "$TASK_ASSET" task-pin.txt task-LICENSE qdrant-image.tar \
-              openobserve-image.tar otelcol-image.tar app-ingest-"$IMAGE_SHA".tar app-agent-"$IMAGE_SHA".tar $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR \
+              openobserve-image.tar otelcol-image.tar app-ingest-"$IMAGE_SHA".tar app-agent-"$IMAGE_SHA".tar $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR charts-image.tar \
               MANIFEST.txt PACKING_RECORD.txt sbom.json THIRD-PARTY-NOTICES.txt sneakernet-signing.pub > SHA256SUMS
 )
 
@@ -422,7 +432,7 @@ openssl dgst -sha256 -sign "$SNEAKERNET_SIGNING_KEY" \
 echo "==> Tarball + tarball digest"
 # shellcheck disable=SC2086
 tar -C "$DIST" -cf "$OUT_TARBALL" bootstrap.sh repo.bundle reference-docs.tar.gz "$TASK_ASSET" task-pin.txt task-LICENSE qdrant-image.tar \
-    openobserve-image.tar otelcol-image.tar app-ingest-"$IMAGE_SHA".tar app-agent-"$IMAGE_SHA".tar $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR MANIFEST.txt PACKING_RECORD.txt sbom.json THIRD-PARTY-NOTICES.txt sneakernet-signing.pub SHA256SUMS SHA256SUMS.sig
+    openobserve-image.tar otelcol-image.tar app-ingest-"$IMAGE_SHA".tar app-agent-"$IMAGE_SHA".tar $OPENWEBUI_TAR $OPENWEBUI_PROXY_TAR charts-image.tar MANIFEST.txt PACKING_RECORD.txt sbom.json THIRD-PARTY-NOTICES.txt sneakernet-signing.pub SHA256SUMS SHA256SUMS.sig
 # shellcheck disable=SC2016
 ( cd "$DIST" && sha256sum "$(basename "$OUT_TARBALL")" ) > "$OUT_TARBALL.sha256"
 
