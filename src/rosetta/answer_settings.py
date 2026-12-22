@@ -41,6 +41,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "answer_select_identifiers_enabled", "answer_expand_enabled",
     "answer_expand_budget", "answer_expand_per_hit", "answer_window_enabled",
     "answer_window_per_side", "answer_window_budget", "answer_window_hits",
+    "answer_document_front_chunks",
     "identifier_lookups_enabled", "identifier_lookups_max",
     "identifier_lookups_packed_excerpts", "read_whole_enabled", "read_whole_token_budget",
     "read_whole_max_documents", "read_whole_max_chunks",

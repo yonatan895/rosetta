@@ -21,6 +21,7 @@ from opentelemetry.trace import SpanKind, Status, StatusCode
 
 from rosetta.agent import (
     answer_expand,
+    answer_front,
     answer_research,
     answer_select,
     answer_whole,
@@ -375,8 +376,8 @@ async def retrieve_for_answer(
     deadline_left: Callable[[], float | None] | None = None,
 ) -> RetrievalResult:
     """The hits one answer turn is packed from: retrieval, candidate selection or research,
-    identifier lookups, neighbour expansion, then read whole, each behind its flag. Neither
-    selection, expansion nor read-whole failures fail the turn (a research follow-up search
+    identifier lookups, neighbour expansion, the document front, then read whole, each behind its
+    flag. No failure of selection or of a stage after it fails the turn (a research follow-up search
     failure does); `parent_span` gets fixed labels and counts, never text. `on_step` (a chat
     stream) is handed to research mode's stage; `deadline_left` (the request's remaining
     seconds) bounds read whole."""
@@ -409,6 +410,19 @@ async def retrieve_for_answer(
         if parent_span is not None:
             parent_span.set_attributes(expanded.span_attributes())
         found = replace(found, hits=hits, window_added=expanded.window_added)
+    named = (answer_front.named_document((source.query, plan.query, plan.anchor))
+             if deps.settings.answer_document_front_chunks else None)
+    if named is not None:
+        with start_as_current_span(
+            tracer, "answer.document_front", kind=SpanKind.CLIENT, context=ctx,
+        ), turn_record.tool_call("document_front"):
+            hits, front = await answer_front.read_front(
+                deps.neighbours, deps.settings, found.hits, named,
+                product=source.product, version=source.version,
+            )
+        if parent_span is not None:
+            parent_span.set_attributes(front.span_attributes())
+        found = replace(found, hits=hits, front_added=front.added)
     if deps.settings.read_whole_enabled:
         with start_as_current_span(
             tracer, "answer.read_whole", kind=SpanKind.CLIENT, context=ctx,
@@ -656,13 +670,19 @@ async def _build_prepared_prompt(
     """One prompt-build owner for the JSON and streaming executors."""
     prepared = await _prepare_prompt(
         input_data, deps, hits, complexity, effort, root_ctx, temperature, coding, spl)
-    # Reading-window chunks the prompt budget left out (docs/agent.md#reading-window); the
-    # attribute exists only on a turn that offered window chunks to packing.
-    window = [i for i, hit in enumerate(hits, 1) if window_slot(hit) is not None]
-    if window and root_ctx is not None:
+    # Reading-window and document-front chunks the prompt budget left out (docs/agent.md
+    # #reading-window, #document-front: the front's slots are the negative ones); each attribute
+    # exists only on a turn that offered such chunks to packing.
+    slots = {i: slot for i, hit in enumerate(hits, 1) if (slot := window_slot(hit)) is not None}
+    if slots and root_ctx is not None:
         supplied = {entry.prompt_index for entry in prepared.evidence.entries}
-        trace.get_current_span(root_ctx).set_attribute(
-            "rag.expand_window_token_cut", sum(1 for i in window if i not in supplied))
+        for name, offered in (
+            ("rag.expand_window_token_cut", [i for i, slot in slots.items() if slot >= 0]),
+            ("rag.document_front_token_cut", [i for i, slot in slots.items() if slot < 0]),
+        ):
+            if offered:
+                trace.get_current_span(root_ctx).set_attribute(
+                    name, sum(1 for i in offered if i not in supplied))
     return prepared
 
 
