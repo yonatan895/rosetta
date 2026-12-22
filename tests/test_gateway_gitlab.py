@@ -598,6 +598,7 @@ def test_logon_secrets_without_a_keyword_are_redacted_on_every_text_route(
          "// PARM='USER(BOB) PW([REDACTED]) PHRASE([REDACTED])'\necho 'ALU BOB PHRASE([REDACTED])'"),
         ("PROC 1 ID NEWPW(QXJZ1)\nDEF CL(NAME(A.B) MASTERPW(QXJZ1))",
          "PROC 1 ID NEWPW([REDACTED])\nDEF CL(NAME(A.B) MASTERPW([REDACTED]))"),
+        ("//S EXEC PGM=X,PARM='ALU BOB\n//              password(QXJZ1) RESUME'", "//S EXEC PGM=X,PARM='ALU BOB\n//              password([REDACTED]) RESUME'"),
         ("SUBMIT 'A.B' PASSWORD(QXJZ1)\ntss add(bob) password(QXJZ1,30,exp)", "SUBMIT 'A.B' PASSWORD([REDACTED])\ntss add(bob) password([REDACTED])"),
         ("CHANGE BOB PASSWORD(QXJZ1) PWPHRASE('QX JZ1')\nINSERT USING(BOB) ANN PASSWORD(QXJZ1)",
          "CHANGE BOB PASSWORD([REDACTED]) PWPHRASE([REDACTED])\nINSERT USING(BOB) ANN PASSWORD([REDACTED])"),
