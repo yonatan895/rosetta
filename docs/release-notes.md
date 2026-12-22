@@ -2769,7 +2769,7 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-22 The parts of a message or code entry that say what to do are found by its identifier
+## 2026-12-22 Passages stay with their own section and identifier; one rebuild of the index
 
 This release changes the extraction rules, so the index is built once more. There is no key for
 the corrections; what changes in answers after the rebuild:
@@ -2790,6 +2790,13 @@ the corrections; what changes in answers after the rebuild:
   both. The same holds for a parmlib member beside a message or a code. This one is in the search, so it
   works from the deployment on, without the rebuild. A question that names identifiers of one kind finds what it found before
   ([filters](retrieval.md#2-prefetch-and-filters)).
+- **Text above a heading.** When a section ends on the page where the next one starts, its last lines were stored
+  and cited under the next heading: the operator response of one message under the message after it. They now
+  stay with their own section. Citations change with it: such a passage names its own section, and its page
+  range includes the shared page. Where the page does not print the next title clearly, the page stays as it was
+  ([ingest](ingest.md#4-chunking-chunkpy)).
+- **Index pages.** The pages of a book's index are no longer stored, so a search no longer finds them and they
+  take no place among the results. This needs an `Index` bookmark with letter headings below it.
 - **Page numbers.** Only the page's own number is removed. The numbers of a table at the foot of a page, such
   as return codes, stay in the text.
 - **Headings.** A topic whose title ends in "index" or "notice", and a topic whose long title wraps on a page
@@ -2800,40 +2807,22 @@ the corrections; what changes in answers after the rebuild:
 What to do: one rebuild with `INGEST_REINGEST=true`
 ([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)).
 
-1. To keep most of the embedding work, set `INGEST_DENSE_REUSE=reuse` for this build. Only passages
-   whose text or heading changed are embedded again; the `action: dense_reuse_done` line gives the counts.
+1. To keep the embedding work that can be kept, set `INGEST_DENSE_REUSE=reuse` for this build. Expect that about
+   half of the passages are embedded again: those whose text or heading changed, or that got a new chunk id.
+   Without the key all of them are; the `action: dense_reuse_done` line gives the counts.
    It needs a serving index that stores the dense-input digest; from an older one the run embeds everything
    and its first `action: dense_reuse` line says why.
-2. To see the share first, run the rebuild in a test namespace with `INGEST_DENSE_REUSE=report`. It
-   embeds everything, as without the key, and logs what `reuse` would have saved
+2. To see the share for your own manuals first, run the rebuild in a test namespace with
+   `INGEST_DENSE_REUSE=report`. That run costs a full embed, as without the key, and logs what `reuse` would have saved
    ([dense reuse](deploy.md#dense-reuse)).
 3. Take `INGEST_REINGEST` out again after the switch.
+4. Chunk ids that were saved outside the index, in notes or as `gold_chunk_ids` of evaluation questions, no
+   longer resolve for the passages that changed. Generate or mark those questions again before comparing
+   a night's rows with an earlier one.
 
 Until the switch the running release answers from its own index as before. An agent never answers from an
 index built by other rules: it does not start on it, or answers with the fixed 503
 `representation_unavailable`. So the new identifiers never filter an old index, and going back means the
 alias first and then the earlier release, as the upgrade guide says.
-
-Nothing is removed from the extension surface.
-
-## 2026-12-22 Sections end where the next heading is printed; page text keeps more of a manual's own values
-
-What an operator does:
-
-- **Re-ingest.** The extraction rules version changes; this rides the re-ingest of the entry
-  above. Chunk boundaries and heading paths change, so the affected chunks get new ids and new
-  embeddings; with `INGEST_DENSE_REUSE=reuse` the others are taken over
-  ([ADR-0023](adr/0023-dense-reuse-across-rules-change.md)). Bookmarks or notes that hold a
-  chunk id of the earlier release no longer resolve for the affected chunks.
-- **What changes** ([ingest §3 and §4](ingest.md#4-chunking-chunkpy)):
-  - text above a page's first heading is stored and cited under the section it ends, not
-    under the heading that follows it;
-  - a bookmark title the page prints over two or more lines cuts its page like a one-line title;
-  - only the number nearest a page's edge is taken as the page number, so the last values of
-    a table at the foot of a page are kept;
-  - a topic whose title ends in "index" or "notice" keeps its own heading, and a text document with such a
-    heading is no longer refused (`text_heading_skipped` still refuses the words alone);
-  - the pages of a book's index are not stored;
-  - a form feed or vertical tab between two words no longer joins them.
 
 Nothing is removed from the extension surface.
