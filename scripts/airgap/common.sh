@@ -1446,19 +1446,26 @@ secret_values_equal() {
     } | python3 -I -c 'import hmac, sys; a, b = (sys.stdin.buffer.read().split(b"\n") + [b"", b""])[:2]; sys.exit(not (a and hmac.compare_digest(a, b)))'
 }
 
-# The Secret of the signed group statement (docs/agent.md#user-groups), while a live source is on:
+# What decides by the user's groups: a key here that is neither empty nor false needs the signed
+# statement. model_config.py GROUP_STATEMENT_USERS is the same list (a test compares them).
+GROUP_STATEMENT_USERS="ZOS_READ_ENABLED SPLUNK_GATEWAY_ENABLED GITLAB_GATEWAY_ENABLED"
+group_statement_user() {
+    for _gs_user in $GROUP_STATEMENT_USERS; do
+        eval "case \"\${$_gs_user:-false}\" in false) ;; *) echo $_gs_user; return 0 ;; esac"
+    done
+}
+
+# The Secret of the signed group statement (docs/agent.md#user-groups), while something needs it:
 # present, well formed, and the value of no other Secret an operator key names, a rotation's
 # previous key included. Digests are compared in one process; nothing is printed or stored.
 GROUP_STATEMENT_SECRET=rag-group-statement
 require_group_statement_secret() {
-    case "${ZOS_READ_ENABLED:-false} ${SPLUNK_GATEWAY_ENABLED:-false} ${GITLAB_GATEWAY_ENABLED:-false}" in
-        *true*) ;;
-        *) return 0 ;;
-    esac
+    _gs_for=$(group_statement_user)
+    [ -n "$_gs_for" ] || return 0
     [ "${OPENWEBUI_ENABLED:-true}" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
     _gs_present=$($KC -n "$NAMESPACE" get secret "$GROUP_STATEMENT_SECRET" \
         -o 'go-template={{if index .data "statement-key"}}present{{end}}' 2>/dev/null) || _gs_present=""
-    [ "$_gs_present" = present ] || die "E_GROUP_STATEMENT_SECRET: a live source is on and Secret $GROUP_STATEMENT_SECRET (key statement-key) cannot be read in namespace '$NAMESPACE': without it the agent permits a live source to nobody. Create it first (docs/deploy.md#tool-groups)"
+    [ "$_gs_present" = present ] || die "E_GROUP_STATEMENT_SECRET: $_gs_for is set and Secret $GROUP_STATEMENT_SECRET (key statement-key) cannot be read in namespace '$NAMESPACE': without it the agent knows no user's groups and permits nobody. Create it first (docs/deploy.md#tool-groups)"
     zos_secret_shape_ok "$GROUP_STATEMENT_SECRET" statement-key ||
         die "E_GROUP_STATEMENT_SECRET: Secret $GROUP_STATEMENT_SECRET key statement-key must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
     {
@@ -1479,7 +1486,7 @@ own, _, others = sys.stdin.buffer.read().partition(b"--\n")
 own, others = ([digest(line) for line in part.split()] for part in (own, others))
 sys.exit(not own or any(hmac.compare_digest(a, b) for a in own for b in others))' ||
         die "E_GROUP_STATEMENT_SECRET_REUSED: Secret $GROUP_STATEMENT_SECRET holds a value that another Secret of this deployment holds: whoever can read that one could state any group. Give statement-key a value of its own (docs/deploy.md#tool-groups); no value is shown"
-    unset _gs_present _gs_key _gs_name
+    unset _gs_present _gs_key _gs_name _gs_for
 }
 
 # The tool-research mode's own Secret (ADR-0017 D4), before mutation: key presence,

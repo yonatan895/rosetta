@@ -699,6 +699,9 @@ TOOL_GROUP_KEYS = {"zos": "ZOS_TOOL_GROUPS", "splunk": "SPLUNK_TOOL_GROUPS", "gi
 # The Secret both pods read the group statement's key from (docs/agent.md#user-groups): one fixed
 # name, so it is no operator key.
 GROUP_STATEMENT_SECRET = "rag-group-statement"
+# What decides by the user's groups: a key here that is neither empty nor `false` needs the statement.
+# common.sh GROUP_STATEMENT_USERS is the same list.
+GROUP_STATEMENT_USERS = ("ZOS_READ_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED")
 
 
 def require_tool_groups(values: Mapping[str, str], source: str, switch: str) -> list[str]:
@@ -729,11 +732,10 @@ def _require_gateway_groups(config: str, key: str, groups: list[str]) -> None:
 
 
 def group_statement(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The chart's `groupStatement` values while a live source is on: without the signed statement
-    of a user's groups the agent permits nobody."""
-    on = [key for key in ("ZOS_READ_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED")
-          if parse_strict_bool(key, values.get(key, ""), False)]
-    if not on or not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
+    """The chart's `groupStatement` values while a key of GROUP_STATEMENT_USERS is set: without the
+    signed statement of a user's groups the agent permits nobody."""
+    needed = any(values.get(key, "") not in ("", "false") for key in GROUP_STATEMENT_USERS)
+    if not needed or not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
         return None
     if any(value == GROUP_STATEMENT_SECRET for key, value in values.items() if key.endswith("_SECRET")):
         raise ValueError(f"no *_SECRET key may name {GROUP_STATEMENT_SECRET}: the group statement's key has its own "

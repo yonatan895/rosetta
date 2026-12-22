@@ -2792,7 +2792,13 @@ def test_group_names_reach_the_values_file_and_both_pods_exactly(monkeypatch, ma
 
 
 def test_no_other_secret_key_names_the_group_statements_secret(monkeypatch, mapper_env, tmp_path):
-    """The statement's key has its own Secret: whoever may read another one signs no groups."""
+    """The statement's key has its own Secret: whoever may read another one signs no groups. The
+    deploy checks that Secret for exactly the keys that make the mapper name it."""
+    from scripts.airgap import model_config
+
+    common = (REPO / "scripts" / "airgap" / "common.sh").read_text(encoding="utf-8")
+    named = re.search(r'^GROUP_STATEMENT_USERS="([A-Z_ ]+)"$', common, re.MULTILINE)
+    assert named is not None and tuple(named[1].split()) == model_config.GROUP_STATEMENT_USERS
     _splunk_env(monkeypatch, tmp_path, GATEWAY_API_KEY_SECRET="rag-group-statement")
     r, out = mapper_env()
     assert r.returncode != 0 and not out.exists()
