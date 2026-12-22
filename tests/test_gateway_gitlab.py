@@ -321,10 +321,14 @@ def test_bearer_mode_admits_only_the_shared_secret(tmp_path: Path, caplog: pytes
 
 
 @pytest.mark.parametrize(("limits", "admitted"), [({}, 4), ({"max_concurrent_per_user": 1}, 1)])
-def test_bearer_mode_limits_cover_the_whole_instance(tmp_path: Path, limits: dict[str, int], admitted: int):
+def test_bearer_mode_limits_cover_the_whole_instance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limits: dict[str, int], admitted: int
+):
     """ADR-0014 D4: in bearer mode every Open WebUI user is one caller; the default is 4 calls
-    in flight instance-wide, and a configured limit keeps its own value."""
+    in flight instance-wide, and a configured limit keeps its own value. One more is refused
+    once its wait for a slot is over."""
     fake = FakeGitLab()
+    monkeypatch.setattr(common, "QUEUE_WAIT_SHARE", 0.001)
 
     async def run() -> tuple[list[dict[str, object]], dict[str, object]]:
         gate = asyncio.Event()

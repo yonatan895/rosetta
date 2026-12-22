@@ -2648,7 +2648,8 @@ you deploy ([who may use a live tool](deploy.md#tool-groups)):
   its meaning. Without a data set list the bridge stops sending new names after repeated refusals.
 - **A refused z/OS logon stops all logons.** The bridge used to try again every 15 minutes, which could
   get the shared user suspended. Now it sends none until an operator corrects the Secret and replaces the pod; the pod
-  shows not Ready meanwhile ([what to do](deploy.md#zos-logon-stop)). `MCP_FTP_LOGON_COOLDOWN_S` is gone; the chart never set it.
+  shows not Ready meanwhile ([what to do](deploy.md#zos-logon-stop)). Each logon is counted before it is sent, so
+  a container stopped during one keeps the count; two such logons in a row also stop, and the log line says which it was. `MCP_FTP_LOGON_COOLDOWN_S` is gone; the chart never set it.
 - **`/v1/answer` no longer reads z/OS.** It has no signed-in user. The chat routes keep the read.
 
 Going back to a release before this one: first take the three `*_TOOL_GROUPS` keys and the word
@@ -2917,5 +2918,58 @@ Nothing is removed from the extension surface.
   `default_earliest` for this.
 
 There is no key for the sentence: to go back, deploy the release before this one.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Tool research keeps its answer when a search fails, and waits its turn at a full source
+
+- **A follow-up search of the manuals that fails no longer ends the answer.** The reads beside it are kept,
+  the ledger says "the search failed", and the answer is written from what was found. It is not tried again
+  in that answer; when nothing else is left to do, the last line says "a follow-up search of the manuals failed". When the first search of a question fails, the question still fails as before.
+- **A Splunk or GitLab call over the gateway's limit of calls at once waits for a free slot** instead of
+  being refused at once, for at most half of its own time. Users of Open WebUI and the agent take turns, and a
+  user whose many reads fill the queue gives up the newest of them to a user who has none. The
+  limits themselves and the calls per minute are unchanged. An answer can take longer where a read was
+  refused before ([limits](team-tools.md)).
+- A call whose user has left no longer holds its place in the GitLab gateway. A Splunk search that is
+  already running holds it until it has ended.
+- **A Splunk, GitLab or gateway address that does not answer fails in about five seconds** (ten when it accepts the
+  connection and stalls later), not after the whole time of the call. It now reads "Splunk is unavailable", "GitLab is
+  unavailable" or "the Splunk gateway call failed" ("the GitLab gateway call failed") where it read "timed out"; in
+  Open WebUI's own tools "the backend is unavailable" where it read "the backend did not answer in time". The turn's log line marks reads made while
+  a source looked dead (`would_skip`, [turn record](agent.md#turn-record)); no read is skipped.
+- **A z/OS host that does not answer is reported as "the z/OS bridge timed out"**, in ordinary answers too. At the
+  shipped limits it mostly read "the z/OS bridge call failed", which now means that the bridge itself could
+  not be reached or answered with an error. Nothing is asked of z/OS that was not asked before.
+- `TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (before: 1 to 2; default 2). To use 3 or 4, look at the
+  search quota of the shared Splunk user first ([deploy](deploy.md#splunk-searches-per-turn)), set the key and run
+  `airgap:deploy`. To have the searches of one step run together, set `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` too.
+- `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` and `TOOL_RESEARCH_GITLAB_IN_FLIGHT` work as before. They no longer have to
+  keep the pods together under the gateway's limit, because the gateway lets a call wait.
+- The agent and the two gateways come from one image and are deployed together. With an older one beside a newer
+  one, calls work as before without the stated time, but a short call that waits ends as timed out, not as busy.
+- To go back, deploy the release before; set the key to 1 or 2 first, because it refuses 3 and 4.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk searches are asked again when Splunk is full, and the log says where the time went
+
+- **A Splunk search that Splunk did not take is asked again** by the Splunk gateway: when the connection was
+  refused, Splunk said at once that it was overloaded, or its limit of searches at once was reached. Up to three more
+  tries with growing random pauses, inside the time the search has anyway. A search that timed out or may have run is
+  never repeated, and an address that does not answer still costs about five seconds. z/OS and GitLab reads are not repeated ([Splunk gateway](team-tools.md#splunk-gateway)).
+- The gateway's log line of a failed call names the reason in one word (`cause`), for example
+  `search_quota` or `disk_quota`. The texts users read are unchanged.
+- **The turn's log line splits the time of each live read** into waiting, connection and logon, the source's work and
+  transfer, with Splunk's own run time when its server returns it ([turn record](agent.md#turn-record)). One command
+  sums it up per source ([deploy](deploy.md#source-call-times)).
+- To try it: ask a question that needs a Splunk search, then run that command.
+- **More searches at once, when Splunk allows them.** A site that has written `limits.max_concurrent_total` in
+  the Splunk gateway's configuration now sets the agent's own limit with it, up or down; before, the agent stayed at 3. **If
+  the key is there already, check it before the upgrade.** Without it, 3 and 3 stay. To raise it, look up
+  `srchJobsQuota` of the token user's role first and raise `rate_per_minute_total` too
+  ([Splunk side](deploy.md#splunk-gateway-deploy)).
+- There is no new key. The agent, the gateways and the bridge can be of different releases: the times are then
+  missing, nothing else. To go back, deploy the release before.
 
 Nothing is removed from the extension surface.

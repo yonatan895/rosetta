@@ -11,7 +11,6 @@ never escaped; a value sits only inside the template's double quotes."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -21,7 +20,6 @@ from typing import TYPE_CHECKING, Any, Final
 
 from rosetta.gateways.common import (
     GatewayConfigError,
-    GatewayError,
     Tool,
     ToolContext,
     ToolOutput,
@@ -33,6 +31,7 @@ from rosetta.gateways.splunk import (
     Template,
     compose_spl,
     result_output,
+    run_search,
     template_from_doc,
 )
 
@@ -251,13 +250,7 @@ def smf_tools(client: SplunkMcpClient, tools: Sequence[SmfTool]) -> list[Tool]:
             spl, rows = compose_spl(
                 backend, variant, {**values, "earliest": f"-{args['days']}d", "latest": "now"}, ctx
             )
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + backend.timeout_s
-            try:
-                async with asyncio.timeout_at(deadline):
-                    result = await client.run_query(spl, deadline)
-            except TimeoutError:
-                raise GatewayError("upstream_timeout") from None
+            result = await run_search(client, spl, ctx)
             output = result_output(backend, result, rows)
             if output.rows is not None and len(output.rows) >= rows:
                 return ToolOutput(rows=output.rows, continuation=lambda _shown: ROW_CAP_LINE)
