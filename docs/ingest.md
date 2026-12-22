@@ -782,10 +782,13 @@ for citations and filters.
   the shared page lands in exactly one piece. The text above the first title
   is the end of the section before it and stays in that section, which then
   ends on this page, so a message's last lines are not stored and cited
-  under the next message. That title must stand alone on its line or lines
-  (an identifier's line may go on after it). The page keeps its text whole
-  from the top when the title is not found, when lines above it read as the
-  title too (a heading that wraps, repeated whole at the foot), when the pages before it are
+  under the next message. When a title skipped by name is printed above that
+  first title, the section before ends at the skipped one, and the text under
+  it stays with this page's first piece, unless that is a book's index. The
+  title must stand alone on its line or lines (an identifier's line may go on
+  after it). The page keeps its text whole from the top when the title is not
+  found, when lines above it read as the title too (a heading that wraps,
+  repeated whole at the foot), when the pages before it are
   skipped, or when the section before it has the heading path of a piece of
   this page (one chunk key). The cut between entries, measured on all 452 corpus
   PDFs when it was introduced: message chunks titled by the single message they define

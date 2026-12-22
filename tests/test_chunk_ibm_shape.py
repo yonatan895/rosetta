@@ -2007,11 +2007,17 @@ _WRAPPED = "Starting widgets again after a stop"
         ),
         # A title the page does not print: where the section before it ends is not known.
         ([[1, "WID200E", 2]], f"{_TAIL}\nWIDGET LIST\nB.\n", [("WID200E", f"{_TAIL}\nWIDGET LIST\nB.")]),
+        # A title skipped by name ends the section before it too: what it heads is not that section's.
+        (
+            [[1, "Notices", 2], [1, "WID200E", 2]],
+            f"{_TAIL}\nNotices\nLegal.\nWID200E\nB.\n",
+            [("WID100E", _TAIL), ("WID200E", "Notices\nLegal.\nWID200E\nB.")],
+        ),
         # The same heading again: one chunk key, so the page is not shared between the two.
         ([[1, "WID100E", 2]], f"{_TAIL}\nWID100E\nB.\n", [("WID100E", f"{_TAIL}\nWID100E\nB.")]),
     ],
     ids=["one bookmark", "two bookmarks", "parent and child", "identifier line", "running text", "title at the foot",
-         "title not printed", "same heading"],
+         "title not printed", "skipped title", "same heading"],
 )
 def test_text_above_a_title_stays_with_the_section_before_it(toc, page, expected):
     pages = ["WID100E\nWIDGET FULL\nExplanation: Full.", page]
@@ -2027,20 +2033,22 @@ def test_text_above_a_title_stays_with_the_section_before_it(toc, page, expected
     [
         # A book's index: its letter headings, whatever their pages hold, are the index too.
         ([[2, "Special characters", 2], [2, "A", 2], [2, "B", 3]], "Index\nSpecial characters\nA\nalloc, 7\n", []),
+        # Text under a skipped title above the index is not the index.
+        ([[2, "A", 2], [2, "B", 3]], "Notices\nLegal.\nIndex\nA\nalloc, 7\n", ["Legal."]),
         # A child that is no letter heading is a section of its own.
         ([[2, "Building it", 3]], "Index\nalloc, 7\n", ["alloc, 7", "bind, 9"]),
         # The page prints no "Index" line: how much of it is the index is not known.
         ([[2, "A", 2], [2, "B", 3]], "A\nalloc, 7\n", ["alloc, 7", "bind, 9"]),
     ],
-    ids=["letter headings", "topic below", "title not printed"],
+    ids=["letter headings", "skipped title above", "topic below", "title not printed"],
 )
 def test_the_pages_of_a_books_index_are_not_stored(children, index_page, stored):
-    toc = [[1, "Chapter 1", 1], [1, "Index", 2], *children, [1, "Glossary", 4]]
+    toc = [[1, "Chapter 1", 1], [1, "Notices", 2], [1, "Index", 2], *children, [1, "Glossary", 4]]
     pages = ["Chapter 1\nText.", f"{_TAIL}\n{index_page}", "B\nbind, 9\n", "Glossary\nTerms."]
     chunks = make_chunks(_parsed_doc(toc, 4), pages, None)
     text = {c.heading_path: c.text for c in chunks}
     assert _TAIL in text["Chapter 1"] and text["Glossary"] == "Glossary\nTerms."
-    assert [entry for entry in ("alloc, 7", "bind, 9") if entry in "\n".join(text.values())] == stored
+    assert [entry for entry in ("Legal.", "alloc, 7", "bind, 9") if entry in "\n".join(text.values())] == stored
     assert not any(path.endswith(("> A", "> B", "Special characters")) for path in text)
 
 

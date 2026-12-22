@@ -620,6 +620,8 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
     kept: list[tuple[int, str, int]] = []
     # Per kept entry: its title when the owner stored it whole (ParsedDoc.toc_cut), else "".
     kept_leaf: list[str] = []
+    # The titles skipped by name on each page (0-based): the section before ends above them too.
+    skipped_on: dict[int, list[str]] = {}
     # A book's index bounds the section before it like a kept entry; its own sections go.
     index_at: set[int] = set()
     index_level: int | None = None
@@ -637,6 +639,7 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
                 kept_leaf.append("")
             continue
         if not title or _named_skip(title, page_1based, front_matter_limit):
+            skipped_on.setdefault(page_1based - 1, []).append(title)
             continue
         kept.append((level, title, page_1based))
         kept_leaf.append("" if position in parsed.toc_cut else title)
@@ -680,6 +683,12 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
             if page_texts is not None and start < len(page_texts):
                 pieces = _page_pieces(group, page_texts[start], unique_titles)
                 top = pieces[0][1]
+                for name in skipped_on.get(start, ()) if pieces[0][0] != _INDEX_PATH else ():
+                    # Text under a skipped title stays with this page's first piece, never an
+                    # index, which is not stored.
+                    if found := _title_span(page_texts[start][:top], name, alone=True):
+                        top = found[0]
+                pieces[0] = (pieces[0][0], top)
                 if top:
                     # The text above the first title is the end of the section before it. It stays
                     # with this page's first piece when no section reaches the page, or when that
