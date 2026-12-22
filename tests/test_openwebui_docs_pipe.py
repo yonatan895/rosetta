@@ -11,10 +11,12 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import itertools
 import json
 import logging
 import re
 import struct
+import time
 import zlib
 from collections.abc import Callable
 from pathlib import Path
@@ -2076,8 +2078,7 @@ def test_image_reads_are_a_collapsed_block_before_the_reference_line(images_on, 
                        + "\n**Image 2**\n\n````\nuse `D A,L` then ```x```\n````\n"
                        + "</details>" + REFERENCE)
     # The rating Action still finds the agent's id on the last line.
-    match = rating_action.REFERENCE_RE.search(content)
-    assert match is not None and match.group(1) == RID
+    assert rating_action.split_reference(content)[1] == RID
     assert _final_status(events) == "Source-matched · 1 citation"
 
 
@@ -3590,6 +3591,42 @@ def test_an_answer_can_be_rated_whatever_becomes_of_its_summary(compact_on, monk
     after = FakeAgent()
     run_pipe(after, messages=_next(_messages(("user", QUESTION)), content))
     assert "Answer reference" not in json.dumps(after.bodies()[0]) and answer in after.bodies()[0]["messages"][-2]["content"]
+
+
+@pytest.mark.parametrize("edited", [
+    lambda block: block.replace("- The PTF", "- a < b, the PTF"), lambda block: block.replace("</details>", ""),
+    lambda block: block.lstrip("\n")], ids=["raw-angle-bracket", "no-closing-line", "no-blank-line"])
+def test_an_edited_summary_costs_the_answer_neither_its_rating_nor_its_text(edited):
+    """A person can edit a stored answer: whatever became of the summary, the rating Action finds the
+    reference before it and the reference line is not sent to the model."""
+    from rosetta.agent import chat_compact
+    from tests.helpers_openwebui import rating_action
+
+    block = chat_compact.render(chat_compact.Block("Goal: x\n- The PTF is not applied yet.", 1, 1, "0" * 64))
+    content = "Answer." + REFERENCE + edited(block)
+    assert edited(block) != block and rating_action.split_reference(content)[1] == RID
+    agent = FakeAgent()
+    run_pipe(agent, messages=_next(_messages(("user", QUESTION)), content))
+    assert "Answer reference" not in json.dumps(agent.bodies()[0])
+
+
+def test_reading_a_stored_answer_takes_time_in_line_with_its_length():
+    """A stored answer is text a signed-in person can edit, read on Open WebUI's one event loop.
+    Generated from the parts the readers look for: each after each other one, repeated up to 64,000
+    characters. A reader that goes back over its text needs seconds for one of them."""
+    from rosetta.agent import chat_compact
+    from tests.helpers_openwebui import rating_action
+
+    block = chat_compact.render(chat_compact.Block("Goal: x", 1, 1, "0" * 64))
+    failed = docs_pipe._COMPACT_FAILED
+    parts = ["", " ", "\t", "\n", " \n", "`", "<", "1", REFERENCE, block, block[:60], failed, failed[:70],
+             chat_compact.CLOSE, "\ncovers=1 kept=1 check=" + "0" * 64]
+    for head, run in itertools.product(parts, parts[1:]):
+        content = "Answer." + REFERENCE + head + (run * 64_000)[:64_000] + "\nx"
+        started = time.process_time()
+        rating_action.split_reference(content)
+        docs_pipe._stored_answer(content)
+        assert time.process_time() - started < 0.5, (head[:20], run[:20])
 
 
 @pytest.mark.parametrize("tokens, window", [(235_000, 262_144), (400_000, 1_000_000)])

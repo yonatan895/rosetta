@@ -2392,6 +2392,8 @@ a summary of the older messages, the newest stay word for word, and the chat goe
   more with more room; if it is cut again, the newest messages it was given stay word for word.
 - Under the summary the agent lists names that people and answers used themselves. The list leaves out
   passwords by where they stand and names found only in pasted logs. It is a help, not a guarantee.
+- A password that the model copied into its summary is replaced by `(credential removed)` where a
+  password operand, a logon line or a sentence about a password announces it. Others can stay.
 - In Open WebUI the answer, its sources, verdict and reference are shown before the summary starts,
   so Stop during the summary loses the summary only. The rating Action finds the reference before a
   summary too, so `airgap:deploy` installs a changed Action.
@@ -2404,9 +2406,9 @@ a summary of the older messages, the newest stay word for word, and the chat goe
   line; the `chat_compact` log line has the counts. No arm of the site night can show the key. How well
   summaries keep a real chat's facts is not measured.
 
-With the key unset, prompts, requests, responses and stream frames are unchanged, with one exception:
+With the key unset, prompts, requests, responses and stream frames are unchanged, with two exceptions:
 a chat that already holds such a summary, or a line about one, has it taken out before the answer is
-built.
+built; and an earlier message that holds only blanks is passed over, where it failed the question.
 
 To back it out, remove the line and re-run `airgap:deploy`. A release before this one does not know the
 key, so take it out before going back, and its Pipe sends stored summaries as chat text.

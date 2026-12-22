@@ -5106,6 +5106,46 @@ def test_a_password_shaped_like_a_member_name_is_not_a_name(place, repeated):
     before = chat_compact.Carried(names=("HZWTQ32",) if repeated else ())
     names = chat_compact.carry(before, messages, said).names
     assert "HZWTQ32" not in names and {"PROGAB12", "ABC.DEF.PARMLIB"} <= set(names)
+    # A summary that copies the same text keeps its lines and loses the value, once and for all;
+    # only a password that nothing before it announces stays.
+    written = chat_compact.without_credentials(place)
+    assert ("HZWTQ32" in written) == (place == "HZWTQ32 is the password")
+    assert written.count("\n") == place.count("\n") and chat_compact.without_credentials(written) == written
+
+
+def test_a_password_the_model_copied_is_in_no_summary(compacting):
+    """The model copies a pasted logon line: the block keeps the line without the password. One that
+    a stored block holds all the same, typed in or from before, is in no later prompt and no later
+    summary call. Words about passwords, and names on such a line, stay."""
+    facts = ("- The password rules are in SYS1.PARMLIB(IKJTSO00); LOGON TSTUSR PROC(PROCTS01) failed with IKJ56421I.\n"
+             "- The password was reset on Monday. MAXDEPTH was changed to 75000.\n"
+             "- Password expiry: SETROPTS PASSWORD(INTERVAL(90)) sets it.")
+    line = "- They signed on with LOGON KRFMN1/{} NEW."
+    chat = compacting(f"{SUMMARY}\n{line.format('HZWTQ32')}\n{facts}")
+    answer = chat.ask("q", at=AT)
+    text = chat_compact.take_blocks(answer)[1].text
+    assert text.startswith(f"{SUMMARY}\n{line.format(chat_compact.REMOVED)}\n{facts}\n\n") and "HZWTQ32" not in answer
+    chat.messages[-1] = ("assistant", answer.replace(chat_compact.REMOVED, "HZWTQ32"))
+    for n in range(4):
+        chat.ask(f"next{n} {_long('more')}", at=AT if n == 3 else 10)
+        assert line.format(chat_compact.REMOVED) in chat.prompt() and "HZWTQ32" not in chat.prompt()
+    assert len(chat.llm.summaries) == 2 and "HZWTQ32" not in repr(chat.llm.summaries[-1])
+
+
+def test_reading_a_chat_for_its_summary_takes_time_in_line_with_its_length():
+    """Generated from the words and signs the summary's readers look for: each after each opening,
+    repeated up to 16,000 characters. A reader that goes back over its text is well over the bound."""
+    openings = ["", "password is ", "PASSWORD=", "LOGON ", "//", "user ", chat_compact.OPEN]
+    runs = [" ", "\n", "'", "(", ":", "/", "`", "1", "A.", " is", "INPUT", "ABCD12 ", "AB.CD(EF) ", "PASSWORD=", "password is ",
+            "LOGON A1/", "key=", "א ב ", chat_compact.OPEN, chat_compact.FAILED_LINE, f"\n\n{chat_compact.NAMES_LABEL} "]
+    for opening, run in itertools.product(openings, runs):
+        text = opening + (run * 16_000)[:16_000] + "\nx"
+        sent = [ChatMessage(role="assistant", content=text), ChatMessage(role="user", content="q")]
+        started = time.process_time()
+        chat_compact.read_history(sent, enabled=True)
+        chat_compact.carry(chat_compact.Carried(), sent[:1], [text])
+        chat_compact.without_credentials(text)
+        assert time.process_time() - started < 0.35, (opening, run)
 
 
 def test_names_people_use_are_not_pushed_out_by_a_pasted_log():

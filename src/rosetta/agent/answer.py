@@ -2350,20 +2350,22 @@ def _fit_compacted(
 ) -> tuple[str, bool, list[ChatMessage]]:
     """The summary's prompt entry, whether some of what it says is left out, and the last turn, in
     the room that `fixed` and the last turn as the key off sends it leave under `limit` tokens,
-    priced by the upper bound. The excerpts keep what they need of it, up to half. The summary is
-    served first, so the last turn gives way first, never below its form with the key off."""
+    priced by the upper bound. The summary takes up to half of it, or what the excerpts leave if that
+    is more; the last turn grows only in what both leave, so it gives way first, never below its form
+    with the key off."""
     from rosetta.agent import chat_compact
 
     turn = list(compacted.last_turn)
     room = max(0, int(limit / (1 + UNCOUNTED_MARGIN)) - 16
                - sum(bound_tokens(text) + 8 for text in [*fixed, *(m.content for m in turn)]))
-    if hits:
-        room -= min(room // 2, uncounted_prompt_tokens(hit.text for hit in hits))
+    excerpts = uncounted_prompt_tokens(hit.text for hit in hits)
     entry, cut = "", False
     if compacted.summary is not None:
         entry, cut = chat_compact.prompt_entry(
-            compacted.summary, min(compacted.threshold // chat_compact.SUMMARY_SHARE, room))
+            compacted.summary,
+            min(compacted.threshold // chat_compact.SUMMARY_SHARE, room - min(room // 2, excerpts)))
         room -= bound_tokens(entry) + 2 if entry else 0
+    room = max(0, room - excerpts)
     if len(whole_turn) != len(turn):
         return entry, cut, turn
     longer = [i for i, m in enumerate(whole_turn) if len(m.content) > len(turn[i].content)]
@@ -3180,6 +3182,8 @@ def build_chat_messages(
             if m.role == "assistant" and EXCERPTS_HEADER in text:
                 parts = text.split(EXCERPTS_HEADER)
                 text = parts[0].strip()
+            if not text:
+                continue
             if not whole and len(text) > max_chars:
                 text = text[:max_chars] + " ... [history truncated]"
             kept.append(ChatMessage(role=m.role, content=text))

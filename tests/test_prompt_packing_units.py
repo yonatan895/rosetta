@@ -1596,6 +1596,16 @@ def _built(chat, hits, **kw):
     return made if not hits or made.evidence.entries else None
 
 
+def test_an_earlier_message_without_text_is_passed_over():
+    """A client may send a blank earlier message: the prompt is the one without it, no error."""
+    said = [ChatMessage(role="user", content="What is IEA500I?"), ChatMessage(role="assistant", content="A reply."),
+            ChatMessage(role="user", content="And now?")]
+    blank = ChatMessage(role="assistant", content=" \n")
+    settings = Settings(**settings_kw())
+    made = [build_chat_messages(chat, [], settings=settings).messages for chat in (said, [*said[:2], blank, said[2]])]
+    assert made[0] == made[1]
+
+
 @pytest.mark.parametrize("window, threshold, chats", [(65_536, 49_190, 100), (262_144, 235_000, 40)])
 def test_auto_compact_never_refuses_what_is_answered_without_it(window, threshold, chats):
     """Generated chats (last exchange, question, summary, a live read, excerpts; prose, Hebrew and

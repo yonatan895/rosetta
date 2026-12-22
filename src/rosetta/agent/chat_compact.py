@@ -143,17 +143,37 @@ _ESCAPES: Final = (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"))
 _LEDGER_NUMBER: Final = re.compile(r"[1-9][0-9]?\. ", re.ASCII)
 # A word that says a password, a key or a logon stands on this line, and what stands right before a
 # value there. A logon block (an FTP or NETRC input, a logon DD) goes on for up to four lines.
+_OPERAND_WORD: Final = (
+    r"(?<![a-z0-9])(?:(?:new|master|control|update|read)?(?:password|passwd|passphrase|passcode|phrase|pass|pwd|pw|ps|pin)"
+    r"|secret|token|(?:api[_-]?)?key)")
+_PASSWORD_WORD: Final = (
+    r"(?<![a-z0-9])(?:new)?(?:password|passwd|passphrase|passcode|secret|credential|bearer)s?(?![a-z0-9])"
+    r"|סיסמ\w{0,4}")
+_LOGON_WORD: Final = r"(?<![a-z0-9])(?:logon|login|signon|cesn)s?(?![a-z0-9])"
 _SECRET_WORD: Final = re.compile(
-    r"(?<![a-z0-9])(?:(?:new|master|control|update|read)?(?:password|passwd|passphrase|passcode|phrase|pass|pwd|pw)"
-    r"|ps|pin|secret|token|(?:api[_-]?)?key)(?=['\"]?\s{0,8}[=:(])"
-    r"|(?<![a-z0-9])(?:new)?(?:password|passwd|passphrase|passcode|secret|credential|logon|login|signon|cesn|bearer)"
-    r"s?(?![a-z0-9])|סיסמ\w{0,4}", re.IGNORECASE)
-_VALUE_FOLLOWS: Final = re.compile(r"(?:[=:(/'\"]|(?<!\w)(?:is|was|to|היא|הוא))\s*['\"]?\Z", re.IGNORECASE)
+    rf"{_OPERAND_WORD}(?=['\"]?\s{{0,8}}[=:(])|{_PASSWORD_WORD}|{_LOGON_WORD}", re.IGNORECASE)
+_VALUE: Final = re.compile(
+    r"(?:\A\s*|[=:(/'\"]\s*['\"]?|(?<!\w)(?:is|was|to|היא|הוא)\s+['\"]?)(?=([\w.#$@-]+))", re.IGNORECASE)
 _NO_VALUE_YET: Final = re.compile(r"(?:\s(?:is|was|to|היא|הוא)|[\s=:('\",+-])*", re.IGNORECASE)
 _LOGON_BLOCK: Final = re.compile(
-    r"//\S*(?:LOGIN|LOGON|SIGNON|INPUT|NETRC)\S*\s+DD(?!\S)|\s*(?:ftp|open|user|machine)\s+\S+(?:\s+\S+)?\s*\Z",
+    r"//\S{0,17}(?:LOGIN|LOGON|SIGNON|INPUT|NETRC)\S{0,8}\s+DD(?!\S)|\s*(?:ftp|open|user|machine)\s+\S+(?:\s+\S+)?\s*\Z",
     re.IGNORECASE)
 _LOGON_LINES: Final = 4
+_LOGON_LINE_CHARS: Final = 200
+# The same words, for taking a value out of a summary the model wrote: an operand's value, a value in
+# a sentence about a password, and the second half of a user/password pair.
+REMOVED: Final = "(credential removed)"
+_OPERAND: Final = re.compile(
+    rf"(?:{_OPERAND_WORD}|{_PASSWORD_WORD})['\"*_`]{{0,3}}(?P<gap>\s{{0,8}})(?P<sep>[=:(])[\s*_`]{{0,8}}"
+    r"(?P<value>'[^']*'?|\"[^\"]*\"?|(?<=\()[^()]+|\((?!credential removed)[^()]+\)?|[^\s,;()'\"`]+)", re.IGNORECASE)
+_PASSWORD_LINE: Final = re.compile(_PASSWORD_WORD, re.IGNORECASE)
+_LOGON_COMMAND: Final = re.compile(rf"{_LOGON_WORD}|{_PASSWORD_WORD}", re.IGNORECASE)
+_SAID: Final = re.compile(
+    r"(?:\A\s*|(?<!\w)(?:(?:is|was|to|from|now|היא|הוא)\s{1,8}){1,3}|\s[=(]\s{0,8}|:\s{0,8}|\s(?=['\"*`]))"
+    r"['\"*_`]{0,3}(?P<value>[^\s,;()'\"`:][^\s,;()'\"`]*)", re.IGNORECASE)
+_SENTENCE_END: Final = re.compile(r"[.;!?]\s")
+_PAIR: Final = re.compile(r"(?<![\w/.#$@-])[A-Z#$@][\w#$@]{0,7}/(?P<value>[^\s,;()'\"`]{3,})", re.IGNORECASE)
+_BLOCK_LINE: Final = re.compile(r"\s*(?:-\s+)?(?P<before>(?:\S+\s+){0,2})(?P<value>\S+)\s*")
 _DATASET: Final = re.compile(
     r"(?<![\w.#$@-])[A-Z#$@][A-Z0-9#$@-]{0,7}(?:\.[A-Z#$@][A-Z0-9#$@-]{0,7})+"
     r"(?:\([A-Z#$@][A-Z0-9#$@]{0,7}\))?(?![\w#$@])", re.ASCII)
@@ -271,7 +291,10 @@ def read_history(messages: Sequence[ChatMessage], *, enabled: bool) -> History:
     shown = [m for i, m in enumerate(shown) if m.content.strip() or i == len(shown) - 1]
     if used is None:
         return History(shown, tuple(live))
-    return History(shown, tuple(live), used.text, used.covers, used.check)
+    # An older answer's block may hold what the model copied, or what a person typed into it.
+    written = split_text(used.text)[0]
+    summary = without_credentials(written) + used.text[len(written):]
+    return History(shown, tuple(live), summary, used.covers, used.check)
 
 
 def _digest(messages: Iterable[ChatMessage]) -> str:
@@ -399,8 +422,8 @@ def _names(text: str) -> tuple[set[str], set[str]]:
     in a pasted log is not one. This is the one place that keeps a credential out of the list, by
     where a name stands: after a word such as PASSWORD or LOGON on its line, or in a logon block.
     A password can have the shape of a member name, so there a member name is always taken for one;
-    another name only as a value. It is a small guard: the full rules for logon text belong to the
-    screening of z/OS text under mcp/, and this is the one function that has to ask them."""
+    another name only as a value. It is a small guard, as is `without_credentials`: the full rules for
+    logon text belong to the screening of z/OS text under mcp/, and these two have to ask them."""
     lines = [line for line in text.split("\n") if line.strip()]
     own: set[str] = set()
     secret: set[str] = set()
@@ -410,16 +433,96 @@ def _names(text: str) -> tuple[set[str], set[str]]:
         word = _SECRET_WORD.search(line)
         start = 0 if hanging else word.end() if word else len(line)
         spoken = _is_own_line(line) or (len(lines) <= OWN_MESSAGE_LINES and len(line) <= OWN_LINE_CHARS)
-        if spoken or start < len(line):
-            for name, member in _line_names(line):
-                at = line.upper().rfind(name)
-                if at >= start and (member or _VALUE_FOLLOWS.search(line[start:at]) or not line[start:at].strip()):
-                    secret.add(name)
-                elif spoken and not block and not (member and word):
-                    own.add(name)
-        block = _LOGON_LINES if _LOGON_BLOCK.match(line) else max(0, block - 1)
+        if start < len(line):
+            after = line[start:]
+            values = {value.group(1).upper().rstrip(".") for value in _VALUE.finditer(after)}
+            secret.update(name for name, member in _line_names(after) if member or name in values)
+        if spoken and not block:
+            own.update(name for name, member in _line_names(line) if not (member and word))
+        block = (_LOGON_LINES if len(line) <= _LOGON_LINE_CHARS and _LOGON_BLOCK.match(line)
+                 else max(0, block - 1))
         hanging = word is not None and _NO_VALUE_YET.fullmatch(line, word.end()) is not None
     return own - secret, secret
+
+
+def without_credentials(text: str) -> str:
+    """The text with each value that stands as a password replaced by a fixed mark, every line kept.
+
+    The model is told not to copy one and sometimes does. The words and logon forms are those of
+    `_names`; the rule is narrower, since a name taken out here is lost to the chat: an operand's
+    value goes whatever it is, a value in a sentence only when it has the look of a password. A
+    password that no such word or form announces stays."""
+    out: list[str] = []
+    block = 0
+    hanging = False
+    for line in text.split("\n"):
+        word = _SECRET_WORD.search(line)
+        logon = len(line) <= _LOGON_LINE_CHARS and _LOGON_BLOCK.match(line) is not None
+        if line.strip():
+            if word or hanging or block or logon:
+                out.append(_line_without_credentials(line, hanging=hanging, block=block > 0, logon=logon))
+            else:
+                out.append(line)
+            block = _LOGON_LINES if logon else max(0, block - 1)
+            hanging = word is not None and _NO_VALUE_YET.fullmatch(line, word.end()) is not None
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _line_without_credentials(line: str, *, hanging: bool, block: bool, logon: bool) -> str:
+    known = {name.upper(): member for name, member in _line_names(line)}
+
+    def likely(value: str, *, name: bool = True) -> bool:
+        """The look of a password: one word of letters with a digit or a special character, four
+        digits or more, or (with `name`) a member name; never an identifier or data set name that
+        the patterns know, nor a word in a script without case."""
+        value = value.rstrip(".:!?*_")
+        member = known.get(value.upper())
+        if len(value) < 4 or member is False or not value.isascii() or " " in value:
+            return False
+        letters = any(ch.isalpha() for ch in value)
+        return (bool(member) and name) or value.isdigit() or (
+            letters and any(ch.isdigit() or ch in "#$@!%^&" for ch in value))
+
+    def ends(at: int) -> bool:
+        return not line[at:].strip(" .*_`'\")")
+
+    spans: list[tuple[int, int]] = []
+    for match in _OPERAND.finditer(line):
+        value = match["value"].strip("*'\"() ")
+        after = match.end("value")
+        # PASSWORD(INTERVAL(30)) holds a keyword, and "password: " often starts a sentence.
+        whole = match["sep"] == "=" or (
+            not match["gap"] and _PASSWORD_LINE.match(match.group()) and value.isascii()
+            and (not line.startswith("(", after) if match["sep"] == "(" else match["value"][0] in "'\"" or ends(after)))
+        if value and (whole or likely(value, name=match["sep"] != ":")):
+            spans.append(match.span("value"))
+    # Sentence by sentence: what the next one says is not about the password.
+    start = 0
+    for stop in [*(m.end() for m in _SENTENCE_END.finditer(line)), len(line)]:
+        said = start if hanging and not start else word.end() if (word := _PASSWORD_LINE.search(line, start, stop)) else stop
+        spans += [(said + m.start("value"), said + m.end("value"))
+                  for m in _SAID.finditer(line[said:stop])
+                  if likely(m["value"], name=m.group()[0] != ":" or ends(said + m.end("value")))]
+        start = stop
+    paired = 0 if hanging else command.end() if (command := _LOGON_COMMAND.search(line)) else None
+    if paired is not None:
+        spans += [m.span("value") for m in _PAIR.finditer(line, paired)
+                  if likely(m["value"]) or not line[paired:m.start()].strip(" -")]
+    if (block or logon) and len(line) <= _LOGON_LINE_CHARS:
+        last = _BLOCK_LINE.fullmatch(line)
+        # The line that opens a logon block names the host or the user first, then a password.
+        if last and likely(last["value"]) and (not logon or len(last["before"].split()) == 2):
+            spans.append(last.span("value"))
+    kept: list[str] = []
+    at = 0
+    for start, end in sorted(spans):
+        if start < at or line.startswith((REMOVED, REMOVED[1:]), start):
+            continue
+        kept += [line[at:start], REMOVED]
+        at = end
+    return "".join([*kept, line[at:]])
 
 
 def _is_own_line(line: str) -> bool:
@@ -533,7 +636,7 @@ class Outcome:
 
 def clean(text: str, finish_reason: str) -> tuple[str, bool]:
     """The model's text as a summary, "" when it is none, and whether its end is missing: no
-    citations section, no repeated line, cut at its last full line when it ended early or is too
+    citations section, no repeated line, no password, cut at its last full line when it ended early or is too
     long."""
     body = state_of_play.draft_body(text).strip()
     ended_early = finish_reason == "length" or len(body) > MAX_SUMMARY_CHARS
@@ -548,7 +651,7 @@ def clean(text: str, finish_reason: str) -> tuple[str, bool]:
             continue
         seen.add(key)
         lines.append(line.rstrip())
-    body = "\n".join(lines).strip()
+    body = without_credentials("\n".join(lines)).strip()
     return (body if len(body) >= MIN_SUMMARY_CHARS else ""), ended_early
 
 

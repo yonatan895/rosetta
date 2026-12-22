@@ -217,14 +217,9 @@ INFERRED = "Inferred citations — bracket provenance, not grounding"
 SCRIPT_REVIEW = "Human review required — draft script, not certified executable"
 
 # Open WebUI gives a rating Action only the message content, so with RAG_ANSWER_REFERENCE=true
-# an answer ends with this request-id line; rating_action.py reads it back (a test pins both). Only
-# what chat auto-compact adds stands after it (group 2), as it is written after the answer is done.
+# an answer ends with this request-id line; rating_action.py reads it back.
 REFERENCE_ENV = "RAG_ANSWER_REFERENCE"
 REFERENCE_LINE = "\n\nAnswer reference: `{request_id}`"
-REFERENCE_RE = re.compile(
-    r"\n\nAnswer reference: `([0-9a-f]{12})`"
-    r"((?:\n\n<details>\n<summary>Earlier messages in this chat were summarised [^<\n]*</summary>\n[^<]*</details>"
-    r"|\n\nThe earlier part of this chat could not be summarised\.[^\n]*)?)[ \t\r\n]*\Z")
 _CHUNK_ID = re.compile(r"chatcmpl-([0-9a-f]{12})\Z")
 _REQUEST_ID_KEY = "__request_id"  # set on `final` by _deltas, never by the agent
 
@@ -453,6 +448,26 @@ def _split_reads(text: str) -> tuple[str, list[tuple[int, str]]]:
     return stripped[:start], reads
 
 
+# An answer's end (docs/agent.md#docs-pipe): the reference line, after which only what chat auto-compact
+# adds stands. Read from the end with plain searches, so the time grows with the text's length and
+# no more. docs_pipe.py and rating_action.py hold the same lines; a test compares them.
+_REFERENCE = re.compile(r"\n\nAnswer reference: `([0-9a-f]{12})`")
+_REFERENCE_CHARS = 34
+_ADDED = ("<details>\n<summary>Earlier messages in this chat were summarised ",
+          "The earlier part of this chat could not be summarised.")
+
+
+def split_reference(text: str) -> tuple[str, str | None, str]:
+    """The answer without its reference line, the id in that line (None: it has none, and the text
+    is returned whole), and what was added after it, whatever a person made of that since."""
+    for at in (len(text), *(text.rfind(mark) for mark in _ADDED)):
+        if at >= 0:
+            body = text[:at].rstrip(" \t\r\n")
+            if found := _REFERENCE.fullmatch(body[-_REFERENCE_CHARS:]):
+                return body[:-_REFERENCE_CHARS], found.group(1), text[len(body):] if at < len(text) else ""
+    return text, None, ""
+
+
 class ChatLimits(NamedTuple):
     """What one entry's agent accepts: characters of a whole chat, characters of its last
     message, and whether that agent summarises a long chat."""
@@ -493,7 +508,8 @@ def _take_compact(text: str) -> tuple[str, str]:
 def _stored_answer(text: str) -> tuple[str, str, str]:
     """A stored answer without its reference line and its summary blocks; the last block; and the
     line that a summary failed, which stands last and stays in the chat the agent reads."""
-    text, block = _take_compact(REFERENCE_RE.sub(r"\2", text))
+    body, _, added = split_reference(text)
+    text, block = _take_compact(body + added)
     body = text.rstrip()
     if body.endswith(_COMPACT_FAILED):
         return body.removesuffix(_COMPACT_FAILED), block, _COMPACT_FAILED
