@@ -453,8 +453,9 @@ CONFIGS: dict[str, Config] = {cfg.name: cfg for cfg in (
     Config("two-calls-reach-two-ceilings", tools=(Z, S), per_step=2, max_steps=2, most_zos=1,
            max_searches=1, room=3),
     Config("three-reads-in-one-reply", tools=(Z,), per_step=3, max_steps=1),
-    Config("a-search-fails", tools=(S, Z), per_step=2, max_steps=2, max_searches=3, room=2, failing=True),
-    Config("the-only-tool-fails", tools=(S,), max_steps=3, failing=True, replan=True),
+    Config("a-search-fails", tools=(S, Z), first="no_hits", unseeded_key=True, per_step=2, max_steps=2,
+           max_searches=3, room=2, failing=True),
+    Config("a-failed-search-is-asked-again", tools=(Z, S), replan=True, most_zos=1, room=1, failing=True),
 )}
 
 WITNESSES: dict[str, tuple[str, ...]] = {
@@ -486,5 +487,5 @@ WITNESSES: dict[str, tuple[str, ...]] = {
     "two-calls-reach-two-ceilings": ("search_limit", "source_call_limit", "step_limit"),
     "three-reads-in-one-reply": ("step_limit", "unknown_tool"),
     "a-search-fails": ("search_failed", "no_new_hits", "step_limit", "model_done"),
-    "the-only-tool-fails": ("search_failed",),
+    "a-failed-search-is-asked-again": ("search_failed", "source_call_limit", "step_limit"),
 }

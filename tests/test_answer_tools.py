@@ -4637,8 +4637,8 @@ async def test_a_failed_search_is_stated_and_withdrawn_and_the_reads_beside_it_a
 
 async def test_a_failed_search_that_leaves_no_tool_ends_the_loop_as_failed():
     model = ScriptedModel(_search_ask("IEA111I"), AssertionError("a second planning call"))
-    ledger = await _run_search(model, Searches(error=RuntimeError("qdrant")), catalogue=("manuals_search",),
-                               settings=_search_settings(tool_research_tools="manuals_search"))
+    ledger = await _run(model, Reads(), searches=Searches(error=RuntimeError("qdrant")), catalogue=("manuals_search",),
+                        settings=_search_settings(tool_research_tools="manuals_search"))
     assert ledger.text() == (f"Live reads for this answer:\n1. {_SEARCH_FAILED}\n"
                              "The investigation ended early: a follow-up search of the manuals failed.")
 
