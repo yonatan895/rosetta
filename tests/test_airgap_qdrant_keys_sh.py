@@ -1,7 +1,7 @@
 """scripts/airgap/qdrant_keys.sh: the operator-owned Qdrant key Secret (create, adopt, rotate).
 
-A fake client holds one Secret as JSON, answers the script's two reads and applies its writes the
-way the API server does. The real templates, Helm and Qdrant are proven on a Kind cluster.
+A fake client holds one Secret as JSON, answers the script's read and applies its writes the way
+the API server does. The read's own template and the chart's Secret run in the pinned Helm.
 """
 
 from __future__ import annotations
@@ -9,11 +9,20 @@ from __future__ import annotations
 import base64
 import json
 import re
+import shutil
 import subprocess
 
 import pytest
+import yaml
 
-from tests.helpers_airgap import b64, connected_checkout, make_bin_tree, system_path, write_stub
+from tests.helpers_airgap import (
+    REPO,
+    b64,
+    connected_checkout,
+    make_bin_tree,
+    system_path,
+    write_stub,
+)
 
 SECRET = "qdrant-apikey"
 OLD = {"api-key": b64("old-writer"), "read-only-api-key": b64("old-reader"), "local.yaml": b64("old-config")}
@@ -30,11 +39,9 @@ verb = argv[2]
 if verb == "get" and argv[3] == "secret":
     if secret:
         data, notes = secret["data"], secret["metadata"].get("annotations", {})
-        print("writer" if data.get("api-key") else "-", "reader" if data.get("read-only-api-key") else "-",
-              "keep" if notes.get("helm.sh/resource-policy") == "keep" else "-",
+        whole = all(data.get(name) for name in ("api-key", "read-only-api-key", "local.yaml"))
+        print("whole" if whole else "-", "keep" if notes.get("helm.sh/resource-policy") == "keep" else "-",
               secret["metadata"]["resourceVersion"], end="")
-elif verb == "get":
-    print(os.environ.get("STS", ""), end="")
 elif verb == "create":
     if secret:
         sys.exit("AlreadyExists")
@@ -96,12 +103,27 @@ def _existing(tree, **notes):
     (tree / "secret.json").write_text(json.dumps(secret))
 
 
+def _helm(tree, chart, *args):
+    done = subprocess.run([shutil.which("helm"), "template", "qdrant", str(chart), *args],
+                          capture_output=True, text=True, check=True, cwd=tree)
+    return [doc for doc in yaml.safe_load_all(done.stdout) if doc]
+
+
+def _serves_both_pod_forms(tree, data):
+    """The Secret is the one the vendored chart writes for the same keys. A pod in the chart's form
+    reads only local.yaml, and starts without authentication when the Secret does not hold it."""
+    writer, reader = (base64.b64decode(data[name]).decode() for name in ("api-key", "read-only-api-key"))
+    assert writer != reader and all(re.fullmatch("[A-Za-z0-9]{32}", key) for key in (writer, reader))
+    chart, = (REPO / "charts").glob("qdrant-*.tgz")
+    docs = _helm(tree, chart, "--set-string", f"apiKey={writer},readOnlyApiKey={reader}")
+    assert [doc["data"] for doc in docs if doc["kind"] == "Secret"] == [data]
+
+
 def test_create_makes_two_random_keys_once_and_never_overwrites(tree):
     first = _run(tree, "create")
     assert first.returncode == 0, first.stderr
     made = _secret(tree)
-    keys = [base64.b64decode(made["data"][name]).decode() for name in ("api-key", "read-only-api-key")]
-    assert keys[0] != keys[1] and all(re.fullmatch("[A-Za-z0-9]{32}", key) for key in keys)
+    _serves_both_pod_forms(tree, made["data"])
     assert made["metadata"]["name"] == SECRET and made["metadata"]["annotations"] == {KEEP: "keep"}
     again = _run(tree, "create")
     assert again.returncode != 0 and "E_QDRANT_KEYS_EXIST" in again.stderr
@@ -118,23 +140,41 @@ def test_adopt_keeps_the_chart_secret_and_changes_no_key(tree):
 
 
 def test_rotate_replaces_both_keys_and_prints_the_restart_order(tree):
+    """From any Secret, also one another writer left without local.yaml."""
     _existing(tree, **{KEEP: "keep"})
-    result = _run(tree, "rotate", "--confirm", SECRET, STS="found qdrant-config ")
+    before = _secret(tree)
+    del before["data"]["local.yaml"]
+    (tree / "secret.json").write_text(json.dumps(before))
+    result = _run(tree, "rotate", "--confirm", SECRET)
     assert result.returncode == 0, result.stderr
     data = _secret(tree)["data"]
-    assert set(data) == {"api-key", "read-only-api-key"}, "the chart form's copy of the old keys is gone"
     assert not set(data.values()) & set(OLD.values())
+    _serves_both_pod_forms(tree, data)
     out = result.stdout
     assert 0 < out.index("no ingest") < out.index("restart statefulset/qdrant") < out.index("restart deploy/rag-agent")
 
 
-@pytest.mark.parametrize(("confirm", "sts", "code"), [
-    ("other", "", "E_QDRANT_KEYS_CONFIRM"),
-    # The running pods read the chart's local.yaml: the agent would get a key Qdrant does not have.
-    (SECRET, f"found  {SECRET} ", "E_QDRANT_KEYS_CHART_OWNED"),
-])
-def test_rotate_refuses_before_any_change(tree, confirm, sts, code):
+def test_rotate_refuses_another_secret_name_before_any_change(tree):
     _existing(tree, **{KEEP: "keep"})
-    result = _run(tree, "rotate", "--confirm", confirm, STS=sts)
-    assert result.returncode != 0 and code in result.stderr
+    result = _run(tree, "rotate", "--confirm", "other")
+    assert result.returncode != 0 and "E_QDRANT_KEYS_CONFIRM" in result.stderr
     assert _writes(tree) == []
+
+
+def test_the_read_calls_a_secret_whole_only_with_both_keys_and_local_yaml(tree):
+    """The template the client gets, run by the same Go engine: deploy trusts its two words."""
+    assert _run(tree, "rotate", "--confirm", SECRET).returncode != 0  # absent: one read, no write
+    template = _log(tree).split("go-template=", 1)[1].strip()
+    keep = {KEEP: "keep"}
+    secrets = [({**OLD}, keep), ({**OLD}, None), ({**OLD}, {KEEP: "delete"}), (None, keep),
+               *(({**OLD, name: ""}, keep) for name in OLD),
+               *(({key: OLD[key] for key in OLD if key != name}, {"other": "x"}) for name in OLD)]
+    (tree / "read/templates").mkdir(parents=True)
+    (tree / "read/Chart.yaml").write_text("apiVersion: v2\nname: read\nversion: 0.0.0\n")
+    (tree / "read/values.yaml").write_text(json.dumps({"secrets": [
+        {**({"data": data} if data else {}), "metadata": {"resourceVersion": "7", **({"annotations": notes} if notes else {})}}
+        for data, notes in secrets]}))
+    (tree / "read/templates/words.yaml").write_text(
+        "words:\n{{- range .Values.secrets }}\n- '{{ with . }}" + template + "{{ end }}'\n{{- end }}\n")
+    words, = _helm(tree, tree / "read")
+    assert words["words"] == ["whole keep 7", "whole - 7", "whole - 7", *["- keep 7"] * 4, *["- - 7"] * 3]

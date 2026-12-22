@@ -828,7 +828,9 @@ Compatibility and lifecycle decisions:
   result: without cluster access the chart's Secret lookup misses and
   every render mints fresh random keys. With
   [the operator's own key Secret](#qdrant-operator-secret) none of this
-  paragraph applies.
+  paragraph applies. Never put a `<release>-apikey` in place by hand
+  without its third data key, `local.yaml`: a pod in the chart's form reads
+  only that one, and starts without authentication when it is missing.
 
 <a id="qdrant-operator-secret"></a>
 **Qdrant keys the operator owns (`QDRANT_OPERATOR_SECRET_ENABLED`, default false).**
@@ -840,23 +842,31 @@ do not change. Set it in `airgap.env` and leave it there: it is a fact of the na
 line refuses it. `scripts/airgap/qdrant_keys.sh` owns the Secret; it shows no key, and runs only from a verified
 release like `airgap:deploy`.
 
-- **New namespace:** `sh scripts/airgap/qdrant_keys.sh create`, set the key, deploy. `create` never overwrites
-  a Secret.
+The Secret always holds three data keys: `api-key`, `read-only-api-key` and `local.yaml`, the chart's own copy of
+both. A Qdrant pod in the operator's form reads the first two; a pod in the chart's form reads only `local.yaml`, and
+runs without authentication when that is missing. So the same Secret serves both forms, and a pod that restarts at any
+moment, also in a switch that stalled half way, asks for a key.
+
+- **New namespace, or a Secret that was lost:** `sh scripts/airgap/qdrant_keys.sh create`, set the key, deploy.
+  `create` never overwrites a Secret. Where Qdrant already runs, follow the restart order it prints.
 - **Namespace that already runs, same keys:** `sh scripts/airgap/qdrant_keys.sh adopt`, set the key,
   `airgap:validate`, `airgap:deploy`. Helm deletes an object that leaves its release unless the live object says
   `helm.sh/resource-policy: keep`; `adopt` writes that and nothing else. `airgap:validate` and `airgap:deploy`
-  refuse, before any change, a Secret that is absent, lacks a key or does not say keep. Qdrant restarts once,
-  pod by pod.
+  refuse, before any change, a Secret that is absent, lacks one of the three data keys or does not say keep.
+  Qdrant restarts once, pod by pod.
 - **Rotation:** in a maintenance window, `sh scripts/airgap/qdrant_keys.sh rotate --confirm <release>-apikey`, then
   the order it prints: no ingest or evaluation Job runs; restart Qdrant and wait; restart the agent and wait; smoke.
   Nothing restarts by itself, and searches can fail between the two restarts. Then probe an old key: it must 401.
-  The script refuses while Qdrant still runs in the chart's own form.
-- **Another writer of the Secret** (a vault, for example) keeps the name, both data keys and the annotation.
+  It works in either form, and also repairs a Secret that lacks a data key.
+- **The proof:** `airgap:smoke` asks every Qdrant pod for its collections without a key, and fails with
+  `E_QDRANT_OPEN` when one answers anything but 401, or none answers. It does so with the key set or not.
+- **Another writer of the Secret** (a vault, for example) keeps the name, all three data keys and the annotation.
 - **Going back,** also to a release that does not know the key: remove the key and deploy. The keys stay. A Secret
   that `create` made is not Helm's, and Helm refuses it before it changes anything; hand it over first:
   `oc -n $NAMESPACE label secret <release>-apikey app.kubernetes.io/managed-by=Helm` and
   `oc -n $NAMESPACE annotate secret <release>-apikey meta.helm.sh/release-name=<release> meta.helm.sh/release-namespace=$NAMESPACE`.
   Do not use `helm rollback` after a rotation: a revision in the chart's form stores the keys of its time.
+  `helm uninstall` in the chart's form deletes the Secret, also after `adopt`.
 
 The published-bundle Kind lifecycle lane uses the same chart and values
 mapper for A/A/B/failed rollout/recovery A/B/redeploy A. It checks admitted

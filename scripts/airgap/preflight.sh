@@ -176,7 +176,7 @@ with_qdrant_overrides() {
 
 # With QDRANT_OPERATOR_SECRET_ENABLED the chart renders no key Secret. Helm deletes an object that
 # leaves its release unless the LIVE object says keep, and Qdrant's keys would go with it: the
-# Secret must exist, hold both keys and say keep before any change. No value is read.
+# Secret must exist, be whole and say keep before any change. No value is read.
 require_qdrant_key_secret() {
     [ "$QDRANT_OPERATOR_SECRET_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
     _qk_name=$(qdrant_fullname)-apikey
@@ -184,9 +184,9 @@ require_qdrant_key_secret() {
         die "E_QDRANT_KEYS_UNREADABLE: cannot read Secret $_qk_name in namespace $NAMESPACE. Nothing was changed."
     case "$_qk_state" in
         "") die "E_QDRANT_KEYS_ABSENT: QDRANT_OPERATOR_SECRET_ENABLED=true needs Secret $_qk_name in namespace $NAMESPACE. Nothing was changed. Create it: sh scripts/airgap/qdrant_keys.sh create" ;;
-        "writer reader keep "*) echo "==> Qdrant keys: read from Secret $_qk_name, which the operator owns" ;;
-        "writer reader "*) die "E_QDRANT_KEYS_NOT_KEPT: Secret $_qk_name does not say helm.sh/resource-policy: keep, so Helm may delete it with the running keys when the chart stops rendering it. Nothing was changed. Keep the Secret and its keys: sh scripts/airgap/qdrant_keys.sh adopt" ;;
-        *) die "E_QDRANT_KEYS_INCOMPLETE: Secret $_qk_name must hold non-empty api-key and read-only-api-key. Nothing was changed." ;;
+        "whole keep "*) echo "==> Qdrant keys: read from Secret $_qk_name, which the operator owns" ;;
+        "whole "*) die "E_QDRANT_KEYS_NOT_KEPT: Secret $_qk_name does not say helm.sh/resource-policy: keep, so Helm may delete it with the running keys when the chart stops rendering it. Nothing was changed. Keep the Secret and its keys: sh scripts/airgap/qdrant_keys.sh adopt" ;;
+        *) die "E_QDRANT_KEYS_INCOMPLETE: Secret $_qk_name must hold non-empty api-key, read-only-api-key and local.yaml: a Qdrant pod still in the chart's form reads only local.yaml, and runs without authentication when it is missing. Nothing was changed. New keys, all three: sh scripts/airgap/qdrant_keys.sh rotate --confirm $_qk_name" ;;
     esac
     unset _qk_name _qk_state
 }

@@ -955,7 +955,7 @@ def test_hostile_extra_values_are_refused_by_the_qdrant_render(tree, text):
     assert "upgrade" not in _helm_log(tree)
 
 
-_OPERATOR_KEYS = (("QDRANT_OPERATOR_SECRET_ENABLED", "true"), ("QDRANT_KEYS", "writer reader keep 7"))
+_OPERATOR_KEYS = (("QDRANT_OPERATOR_SECRET_ENABLED", "true"), ("QDRANT_KEYS", "whole keep 7"))
 
 
 def test_the_operator_key_secret_renders_no_secret_and_the_same_bytes_every_time(tree):
@@ -979,8 +979,8 @@ def test_the_operator_key_secret_renders_no_secret_and_the_same_bytes_every_time
 
 @pytest.mark.parametrize(("state", "code"), [
     ("", "E_QDRANT_KEYS_ABSENT"),
-    ("writer reader - 7", "E_QDRANT_KEYS_NOT_KEPT"),  # Helm would delete it with the running keys
-    ("writer - keep 7", "E_QDRANT_KEYS_INCOMPLETE"),
+    ("whole - 7", "E_QDRANT_KEYS_NOT_KEPT"),  # Helm would delete it with the running keys
+    ("- keep 7", "E_QDRANT_KEYS_INCOMPLETE"),  # a chart-form pod could restart open
     ("unreadable", "E_QDRANT_KEYS_UNREADABLE"),
 ])
 def test_an_operator_key_secret_helm_could_lose_is_refused_before_any_change(tree, state, code):

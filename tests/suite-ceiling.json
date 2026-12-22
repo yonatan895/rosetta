@@ -2,11 +2,11 @@
   "schema_version": 1,
   "set_from": "d66921e4c6a2d9094f7df1f7318af4962f4e8059",
   "areas": {
-    "airgap": {"cases": 2170, "bytes": 1377928},
+    "airgap": {"cases": 2173, "bytes": 1382207},
     "answer": {"cases": 4607, "bytes": 2377227},
     "ci": {"cases": 1100, "bytes": 1143469},
     "corpus": {"cases": 2630, "bytes": 1904172},
-    "deploy": {"cases": 3194, "bytes": 1237324},
+    "deploy": {"cases": 3194, "bytes": 1237678},
     "devkit": {"cases": 1271, "bytes": 1458207},
     "eval": {"cases": 1746, "bytes": 1190160},
     "gap": {"cases": 449, "bytes": 391262},
