@@ -68,8 +68,8 @@ unless an incident requires more: [process budget](docs/agent-workflow.md#proces
   may be read-only NFS. Serving credentials are read-only; ingest/admin actions
   use writer credentials. No Route reaches the agent; Open WebUI's keeps its
   pin/Secret checks.
-- Search never calls an LLM; answers/chat use the designated reasoning
-  model. [HTTP and model contracts](docs/agent.md#http-model-contract) own the
+- Search never calls an LLM; answers/chat use a reasoning model the operator's
+  list designates. [HTTP and model contracts](docs/agent.md#http-model-contract) own the
   per-operation retry/fallback rules. Client errors contain fixed messages and
   stable codes, never exception/upstream text. Logs contain no secrets/manual text.
 - No silent default, identity, `chunk_type`, dependency, or baseline changes.

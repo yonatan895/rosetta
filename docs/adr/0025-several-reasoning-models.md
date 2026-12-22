@@ -38,7 +38,7 @@
 ## Change to AGENTS.md (proposed)
 
 "answers/chat use the designated reasoning model" becomes "answers/chat use a reasoning model the
-operator's list designates". The maintainer applies it.
+operator's list designates". It is in the same change and takes effect when the maintainer merges it.
 
 ## Consequences
 

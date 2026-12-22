@@ -2384,7 +2384,9 @@ One correction applies with no key ([retrieval](retrieval.md#identifier-patterns
   turn at the default settings. Beside a real identifier, only that identifier filters. As a follow-up
   such a question is still searched alone; an earlier question that names only such a name is no
   longer pinned when the next one is anchored to it.
-- The name stays a member when it is written as one: `SYS1.PROCLIB(CICS01)`, `member CICS01`.
+- The name stays a member when it is written as one: `SYS1.PROCLIB(CICS01)`, `member CICS01`. In a
+  message over 2,000 characters (`query_max_chars`) the search holds the name alone, so there the form with the
+  library does not keep it a member.
   `IEASYS00`, `PROG01`, `SMFPRM00` and every other stem are read as before.
 - With `IDENTIFIER_LOOKUPS_ENABLED` on, such a name in a long message gets no lookup of its own and
   is not named in the line about identifiers without an entry.
