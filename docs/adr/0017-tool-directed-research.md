@@ -2127,7 +2127,7 @@ connection held a call for the call's whole time.
 
 - **S17. A Splunk search that surely did not run is asked again** (approved in
   outcome 2026-12-22: "robust timeouts, retrying and exponential backoffs"; the
-  values are proposed). The Splunk gateway is the one place that repeats, and only it.
+  values too, 2026-12-22). The Splunk gateway is the one place that repeats, and only it.
   - *What:* a 429, Splunk's own text for a full quota of searches ("maximum number of
     concurrent"), as a 503 or in a tool error, and, when it came within a second of the
     request (`AT_ONCE_S = 1`), a 503 without that text or a refused connection. A later 503 may
