@@ -1195,7 +1195,7 @@ describe_network_policy() {
 # The Qdrant pods' policy follows the same switch (docs/deploy.md#qdrant-networkpolicy).
 describe_qdrant_policy() {
     if [ "$AGENT_NETWORK_POLICY" = "true" ]; then
-        printf '%s' "rag-qdrant-ingress: Qdrant 6333 and 6334 only from the agent, ingest, generations and site evaluation pods of this namespace, 6335 only between Qdrant peers"
+        printf '%s' "rag-qdrant-ingress: Qdrant 6333 and 6334 only from the agent, ingest, generations and (while on) site evaluation pods of this namespace, 6335 only between Qdrant peers"
     else
         printf '%s' "off (AGENT_NETWORK_POLICY=false): the Qdrant ports, the peer port without a key included, are reachable from every namespace unless the site restricts them"
     fi

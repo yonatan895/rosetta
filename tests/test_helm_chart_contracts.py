@@ -1032,6 +1032,21 @@ def test_qdrant_policy_admits_exactly_the_qdrant_clients_and_the_peers():
     assert not policy_allows(policy, *here, 6335, another)
 
 
+def test_the_isolation_lane_carries_the_charts_policies_and_the_vendored_labels():
+    """The Kind lane of the workspace isolation proof has no helm, so it holds copies."""
+    from tests.test_isolation_proof import lane_release
+
+    docs, lane = run_new_template({}), lane_release()
+    for key in (POLICY_KEY, QDRANT_POLICY_KEY):
+        assert lane[key]["spec"] == docs[key]["spec"], key
+    r = run(["helm", "template", "qdrant", str(next(REPO.glob("charts/qdrant-*.tgz"))),
+             "-f", str(REPO / "charts/qdrant-openshift.values.yaml")], cwd=REPO)
+    assert r.returncode == 0, r.stderr
+    (qdrant,) = [d for d in yaml.safe_load_all(r.stdout) if d and d["kind"] == "StatefulSet"]
+    assert (lane["Deployment", "qdrant"]["spec"]["template"]["metadata"]["labels"]
+            == qdrant["spec"]["template"]["metadata"]["labels"])
+
+
 @pytest.mark.parametrize("mutate", [
     {"networkPolicy": {"enabled": "false"}},
     {"networkPolicy": {"allowedNamespaces": ["Bad_Name"]}},
