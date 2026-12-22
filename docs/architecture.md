@@ -299,6 +299,7 @@ src/rosetta/
     live_state.py     # Zowe live-state routing/fetch and the Docs-path observation (ADR-0003, ADR-0012, default-off)
     zowe_mcp.py       # Zowe MCP client (read-only tools; mock backend for sim)
     chat_turn.py      # One active-user boundary for chat routes, retrieval and prompts
+    chat_topic.py     # Which earlier message a follow-up is about (off by default)
     user_message.py   # Long messages: derived retrieval query, token-budgeted prompt text
     core_ports.py     # Typed operations supplied to the answer use case
     model_adapter.py  # Normalizes legacy chat/stream seams; never owns the shared client

@@ -725,7 +725,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("pending", "measured; gets an entry in a later slice"): (
         "prompt_max_context_chars", "prompt_max_context_chars_complex", "prompt_max_chunk_chars",
-        "prompt_max_chunk_chars_complex", "splunk_context_max_chars", "prompt_order",
+        "prompt_max_chunk_chars_complex", "splunk_context_max_chars",
         "llm_temperature", "llm_max_chunk_tokens_narrative",
     ),
 }

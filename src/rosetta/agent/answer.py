@@ -599,21 +599,95 @@ _CODING_OBJECT_RE = re.compile(
 _PASTED_CODE_RE = re.compile(r"^//[^\s*]*\s+(?:job|exec|dd|proc)\b|/\*\s*rexx\b", re.MULTILINE)
 _FENCE_RE_MARKER = re.compile(r"```")
 
+# Hebrew counterparts (QUERY_HEBREW_MARKERS_ENABLED; docs/agent.md#4-prompt-assembly-and-budgets).
+# An imperative is also an ordinary word ("כתוב" is "written", "תקן" is "a standard"), so it
+# counts only where a request starts, or before "for me"; infinitives and second-person forms
+# count anywhere, with the site's attached prefixes.
+_HE_REQUEST_START = r"(?:^[ \t]*|[.!?:;]\s+|(?<!\w)(?:אנא|בבקשה|נא|היי|שלום)(?:\s+|\s*,\s*))"
+_HE_FOR_ME = r"\s+(?:לי|לנו)(?!\w)"
+_HE_PRODUCE_IMPERATIVES = (  # not "it is written that", "written in"
+    r"(?:כתוב(?!\s+(?:ש(?!גר)|ב(?!בקשה)|כי\s))|כתבי|כתבו|צור|צרי|צרו|הכן|הכיני|הכינו|בנה|המר|המירי|המירו|תרגם|תרגמי|תרגמו|שכתב|שכתבי)"
+)
+_HE_PRODUCE_VERBS = (
+    "לכתוב", "תכתוב", "תכתבי", "תכתבו", "ליצור", "תיצור", "תצור", "תיצרי", "תכין", "תכיני", "תכינו",
+    "לבנות", "תבנה", "תבני", "להמיר", "תמיר", "תמירי", "לתרגם", "תתרגם", "תתרגמי",
+    "לשכתב", "תשכתב", "תשכתבי",
+)
+_HE_EXAMPLE = r"(?:דוגמ[האת]|דוגמאות|תבנית|שלד)(?!\w)"
+_HE_CODING_PRODUCE_RE = re.compile(
+    _HE_REQUEST_START + _HE_PRODUCE_IMPERATIVES + r"(?!\w)"
+    r"|(?<!\w)(?<!מה )" + _HE_PRODUCE_IMPERATIVES + _HE_FOR_ME
+    # "I need a JCL that ...", "I need a REXX exec", "I need an example": the artefact is the want.
+    + r"|(?<!\w)(?:אני|אנחנו|אנו)\s+(?:צריך|צריכה|צריכים|צריכות|רוצה|רוצים|רוצות)\s+(?:"
+    + _HE_EXAMPLE + r"|(?:(?:jcl|rexx|clist|hlasm)\s+)?(?:job|exec|script|proc|macro|סקריפט|מאקרו)(?!\w)"
+    r"(?!\s+(?:product|license|permission|authority|name|class|log|check|statement|parameter)s?\b)"
+    r"|(?:jcl|rexx|clist|hlasm)\s+[של][א-ת-])"
+    + r"|(?<!\w)(?:תן|תני|תנו|תראה|תראי|הראה|הראי|הצג|הציגי|תציג|תציגי|שלח|תשלח|תביא|אפשר|לקבל)"
+    r"\s+(?:לי\s+|לנו\s+)?" + _HE_EXAMPLE,
+    re.MULTILINE,
+)
+_HE_REPAIR_VERBS = ("לתקן", "תתקן", "תתקני", "תתקנו", "לדבג", "תדבג", "תדבגי")
+_HE_THIS = r"(?:\S+\s+){1,3}(?:הזה|הזאת|הזו|הבא|הבאה|שלי|שלנו)(?!\w)"
+_HE_CODING_REPAIR_RE = re.compile(
+    _HE_REQUEST_START + r"(?:(?:תקן|תקני|תקנו|דבג|דבגי)(?!\w)|(?:בדוק|בדקי|סקור|סקרי)\s+(?:לי\s+)?את(?!\w))"
+    r"|(?<!\w)(?:תבדוק|תבדקי|תסקור|תסקרי)\s+(?:לי\s+)?את(?!\w)"
+    r"|(?<!\w)(?:הסבר|הסבירי|תסביר|תסבירי|להסביר)\s+" + _HE_THIS  # explain this
+    + r"|(?<!\w)מה\s+(?:עושה|עושים|עושות)\s+" + _HE_THIS  # what does this do
+    + r"|(?<!\w)מה\s+" + _HE_THIS + r"\s+(?:עושה|עושים|עושות)(?!\w)"
+    r"|(?<!\w)מה\s+(?:לא\s+(?:בסדר|תקין|נכון)|הבעיה|השגיאה|הטעות)\s+(?:ב|עם\s)"  # what is wrong with
+    r"|(?<!\w)(?:למה|מדוע)\s+" + _HE_THIS,  # why does my
+    re.MULTILINE,
+)
+_HE_PASTED_ASK = (
+    "תקן", "לתקן", "תתקן", "בדוק", "תבדוק", "לבדוק", "הסבר", "תסביר", "להסביר", "למה", "מדוע",
+    "שגיאה", "שגיאות", "טעות", "בעיה", "נכשל", "נכשלת", "נופל", "נפל", "עובד", "עזרה", "תעזור", "לעזור",
+    "לשפר", "תשפר",
+)
+_HE_CODING_MARKER_RE = re.compile(
+    r"(?<!\w)(?:מאקרו|ה?קוד\s+(?:הזה|הבא|שלי|שלנו)|קטע\s+ה?קוד|דוגמת\s+קוד|שפת\s+c\b)(?!\w)"
+    r"|(?<!\w)ב[\s־-]?c(?![\w+#:])",  # in C
+)
+# "סקריפט" is a marker only as the object of a coding verb, at most two words after it.
+_HE_SCRIPT_OBJECT = r"\s+(?:לי\s+|לנו\s+)?(?:את\s+)?(?:\S+\s+){0,2}ה?סקריפט(?:ים)?"
+_HE_SCRIPT_VERBS = (_HE_PRODUCE_IMPERATIVES, *_HE_PRODUCE_VERBS, "תקן", "תקני", *_HE_REPAIR_VERBS)
+# A Latin word written straight after a Hebrew letter ("בJCL") has no word boundary before it.
+_HE_LATIN_SEAM_RE = re.compile(r"(?<=[א-ת])(?=[a-z])")
 
-def is_coding_request(query: str) -> bool:
+
+def _hebrew_coding_words(text: str, prefixes: tuple[str, ...]) -> tuple[bool, bool, bool]:
+    """Whether case-folded `text` asks in Hebrew to produce code, asks to repair or read it, and
+    holds a coding marker."""
+    produce = (_HE_CODING_PRODUCE_RE.search(text) is not None
+               or attached_re(_HE_PRODUCE_VERBS, prefixes).search(text) is not None)
+    repair = (_HE_CODING_REPAIR_RE.search(text) is not None
+              or attached_re(_HE_REPAIR_VERBS, prefixes).search(text) is not None)
+    marker = (_CODING_MARKER_RE.search(_HE_LATIN_SEAM_RE.sub(" ", text)) is not None
+              or _HE_CODING_MARKER_RE.search(text) is not None
+              or attached_re(tuple(verb + _HE_SCRIPT_OBJECT for verb in _HE_SCRIPT_VERBS),
+                             prefixes).search(text) is not None)
+    return produce, repair, marker
+
+
+def is_coding_request(query: str, hebrew_prefixes: tuple[str, ...] = ()) -> bool:
     """True when the message asks to write, fix, review, convert or explain mainframe code. Pure.
     A message naming a message identifier stays a lookup unless it asks to produce code or pastes
-    code-shaped lines."""
+    code-shaped lines. `hebrew_prefixes` (empty unless QUERY_HEBREW_MARKERS_ENABLED) also reads
+    the Hebrew words of a message holding a Hebrew letter."""
     text = query.casefold()
-    if _PASTED_CODE_RE.search(text) is not None:
-        return (_CODING_PRODUCE_RE.search(text) is not None
-                or _CODING_REPAIR_RE.search(text) is not None
-                or _PASTED_ASK_RE.search(text) is not None)
     produce = _CODING_PRODUCE_RE.search(text) is not None
-    if not produce and _CODING_REPAIR_RE.search(text) is None:
+    repair = _CODING_REPAIR_RE.search(text) is not None
+    marker = False
+    hebrew = bool(hebrew_prefixes) and has_hebrew(text)
+    if hebrew:
+        he_produce, he_repair, marker = _hebrew_coding_words(text, hebrew_prefixes)
+        produce, repair = produce or he_produce, repair or he_repair
+    if _PASTED_CODE_RE.search(text) is not None:
+        return (produce or repair or _PASTED_ASK_RE.search(text) is not None
+                or (hebrew and attached_re(_HE_PASTED_ASK, hebrew_prefixes).search(text) is not None))
+    if not produce and not repair:
         return False
-    if all(pattern.search(text) is None
-           for pattern in (_CODING_MARKER_RE, _CODING_OBJECT_RE, _FENCE_RE_MARKER)):
+    if not marker and all(pattern.search(text) is None
+                          for pattern in (_CODING_MARKER_RE, _CODING_OBJECT_RE, _FENCE_RE_MARKER)):
         return False
     return produce or not find_message_ids(query)
 
@@ -621,7 +695,7 @@ def is_coding_request(query: str) -> bool:
 def coding_mode_applies(message: str, settings: Settings) -> bool:
     """The setting is on and the user's own message is a coding request; the searched text would
     carry an earlier coding turn into a plain lookup."""
-    return settings.answer_coding_mode_enabled and is_coding_request(message)
+    return settings.answer_coding_mode_enabled and is_coding_request(message, marker_prefixes(settings))
 
 
 # SPL mode (deterministic, no model call): pasted Splunk results (a `_time` table with a data
@@ -2915,8 +2989,11 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
     )
 
 
+# Wider than the codes retrieval filters on: "abend 4038" names a code to the person asking. A
+# machine or emulator name (S390, S370, S3270) has the shape of a code and is none.
 _ABEND_RE = re.compile(
-    r"\b(?:abend\s*=?\s*(?=[0-9a-f]*\d)[su]?[0-9a-f]{3,4}|[su](?=[0-9a-f]{0,3}\d)[0-9a-f]{3,4})\b",
+    r"\b(?:abend(?:\s*=)?\s*(?=[0-9a-f]*\d)[su]?[0-9a-f]{3,4}"
+    r"|(?!s(?:390|370|3270)\b)[su](?=[0-9a-f]{0,3}\d)[0-9a-f]{3,4})\b",
     re.IGNORECASE,
 )
 def _max_prior_turn_chars(settings: Settings | None) -> int:

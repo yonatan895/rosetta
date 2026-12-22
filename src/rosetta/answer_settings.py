@@ -31,7 +31,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "rrf_weight_dense_nl", "rrf_weight_sparse_nl", "rrf_weight_dense_identifier",
     "rrf_weight_sparse_identifier", "rrf_sparse_boost_syntax", "rrf_sparse_boost_table",
     "retrieve_max_chunks_per_page", "retrieve_prefetch_limit", "retrieve_max_chunks_per_doc",
-    "answer_hit_limit", "chat_followup_anchor_enabled",
+    "answer_hit_limit", "chat_followup_anchor_enabled", "chat_followup_topic_enabled",
     # Rerank.
     "rerank_enabled", "rerank_model", "rerank_endpoint_order", "rerank_candidates",
     "rerank_fusion_alpha", "rerank_identifiers_enabled",

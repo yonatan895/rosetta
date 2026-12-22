@@ -344,7 +344,32 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="the site night's arm result and its ADR amendment accepted",
             review_by="2027-02-01"),
+    # Where the question stands in the answer prompt (docs/agent.md#4-prompt-assembly-and-budgets).
+    Tunable("PROMPT_ORDER", "enum", "retrieval", _AGENT, "measured",
+            "Order of the answer prompt's blocks. retrieval: the question before the excerpts, as before. "
+            "stable_cache: an instruction line first, then context and excerpts, and the question after "
+            "them, just before the closing instructions. Blocks are moved, not dropped, and the prompt is "
+            "a little longer by that line; no other key moves the question "
+            "(docs/agent.md#4-prompt-assembly-and-budgets).",
+            choices=("retrieval", "stable_cache"),
+            lifecycle="rollout",
+            exit_evidence="a paired answer evaluation of the two orders, two passes each, and the maintainer's "
+                          "choice of the order that stays",
+            review_by="2027-02-01"),
     # The currency line of an answer citing a site document (docs/agent.md#the-currency-line).
+    Tunable("CHAT_FOLLOWUP_TOPIC_ENABLED", "bool", False, _AGENT, "measured",
+            "A follow-up is also searched as the latest earlier message that says what it is about, not "
+            "simply the previous one (so the third turn after two short ones keeps its topic); one that "
+            "holds only an identifier and pointing words ('and what about IEA501I?') gets that search "
+            "too, and a complete question sharing no word with the earlier one is meant to get none (a "
+            "word rule: a short new question can still be tied to the old topic). At most five "
+            "earlier user messages within CHAT_MAX_TURNS are read, with no model call. Read only while "
+            "CHAT_FOLLOWUP_ANCHOR_ENABLED is on (docs/agent.md#follow-up-topic). No existing key does "
+            "this: the anchor key only switches the previous-message search on or off.",
+            lifecycle="rollout",
+            exit_evidence="a paired comparison on conversations of three or more turns, topic changes "
+                          "included, and the maintainer's approval as the default",
+            review_by="2027-02-01"),
     Tunable("ANSWER_CURRENCY_LINE_ENABLED", "bool", False, _AGENT, "measured",
             "A chat answer citing a document with a stored header ends with one code-written line per "
             "such document: its version, owner and status (docs/deploy.md#currency-line).",
@@ -809,8 +834,10 @@ TUNABLES: tuple[Tunable, ...] = (
             "Hebrew comparison words split a question into two retrievals as the English ones do "
             "(לעומת, הבדל בין, השוואה with a paired ו/ל), and Hebrew diagnostic, comparison, tuning "
             "and procedure words give a question the complex class (effort, output and excerpt "
-            "ceilings, the complex prompt addition); words are read with QUERY_HEBREW_PREFIXES "
-            "attached (docs/retrieval.md section 3b, docs/agent.md#query-complexity). A question "
+            "ceilings, the complex prompt addition), and a Hebrew request to write, fix or explain "
+            "JCL, REXX, HLASM or C takes coding mode as the English one does; words are read with "
+            "QUERY_HEBREW_PREFIXES attached (docs/retrieval.md section 3b, "
+            "docs/agent.md#query-complexity and #4-prompt-assembly-and-budgets). A question "
             "holding a Hebrew letter is also told to write the decline line in English.",
             lifecycle="rollout",
             exit_evidence="a Hebrew false-positive evaluation on site documents and the maintainer's approval",

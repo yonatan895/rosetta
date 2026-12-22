@@ -256,7 +256,8 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   completes first surfaces, a still-in-flight sibling leg is cancelled (its
   would-be error never lands), and the client sees that one fixed retrieval
   error code either way. It is skipped on the first
-  turn, when the active message names an identifier or abend code,
+  turn, when the active message names an identifier or abend code (S390, S370
+  and S3270 are machines, not codes),
   when either message screens as a trap, or when both
   search the same text. The retrieval-derived prompt decisions read both
   searched texts (antecedent first):
@@ -268,6 +269,36 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   A follow-up's chat root span carries
   `rag.followup_mode` = `literal` | `anchored` (never text). Follow-up retrieval
   A/B lives in `docs/eval.md` (`sh scripts/tools/run-task.sh eval:chat`).
+  <a id="follow-up-topic"></a>
+  **Follow-up topic** (`CHAT_FOLLOWUP_TOPIC_ENABLED`, default off, read only
+  while anchoring is on; `agent/chat_topic.py`, no model call). The previous
+  message is the wrong anchor when it was itself a bare follow-up ("how do I
+  size the JES2 checkpoint?", "why?", "and what are the risks?": neither
+  search names JES2). With the key on, the anchor is the latest earlier user
+  message that has a subject: it names an identifier or a name-shaped word
+  (the split's rule, `JES2`, `RACF`), or holds a content word, two when it
+  also points back ("how do I activate it"). Question words, pointing words
+  and words that need an "of what" (default, example, risk, value, step) are
+  not content; Hebrew words are read with their attached prefixes. It reads at
+  most five earlier user messages, none older than the last `chat_max_turns`
+  messages the prompt keeps; when none has a subject the previous message
+  stays the anchor, and a trap met on the way means no anchor. Two more rules:
+  - a message naming an identifier is still searched alone, unless only
+    pointing words stand beside the name ("and what about IEA501I?", "in
+    IEASYS00?"). It then gets the same anchor, and its own identifier filter
+    stays. A question or verb of its own keeps it alone, also when it holds a
+    pronoun: "what does it mean when I get IEA500I?" is complete, and "does
+    SMF26 record it?" cannot be told from it by its words;
+  - a message naming no identifier loses the anchor when it opens another
+    topic: a complete question (a name-shaped word and two content words, four
+    content words, or a lookup such as "what is RACF?") that does not point
+    back and shares no content word or name with the anchor.
+
+  The rules read words, not meaning, so both mistakes remain possible: a new
+  topic asked in fewer words, with a pronoun, or sharing a word with the old
+  one keeps the old search beside its own, as with the key off, and a complete
+  follow-up that repeats no word of its topic loses it. The query, the question in the
+  prompt and the chat history are unchanged.
 - No UI routes: the agent serves no front end, and `/ui` and every path under
   it answer the stable `404 not_found` envelope like any unknown path. Open
   WebUI is the only front end ([ADR-0018](adr/0018-retire-operator-console.md));
@@ -875,7 +906,7 @@ operator input `ANSWER_CODING_MODE_ENABLED`). Both
 executors decide it once per turn, next to the complexity call:
 `coding_mode_applies(message, settings)` is true when the setting is on and
 `is_coding_request` holds for the user's own message (the active chat message).
-The searched text is not read: an anchored follow-up also searches the previous
+The searched text is not read: an anchored follow-up also searches an earlier
 message, which would carry an earlier coding turn into a plain lookup, and a
 follow-up without its own marker ("now add error handling") is not a coding
 turn. The classifier is deterministic, word-bounded and needs both a coding
@@ -898,7 +929,20 @@ block). A marker alone (a message or syntax lookup) or an intent
 alone (fix a reason code) is not a coding request, and a message naming a
 message identifier stays a lookup unless it asks to produce code or pastes
 code-shaped lines ("How do I fix IEFC452I ... JCL ERROR?" keeps the message-id rule;
-"Write a REXX exec that replies to IEA500I" is coding). A coding turn:
+"Write a REXX exec that replies to IEA500I" is coding).
+
+Hebrew requests (default off, `QUERY_HEBREW_MARKERS_ENABLED`): for a message holding a
+Hebrew letter the same rules also read Hebrew intents, beside the English ones. Producing:
+`לכתוב`, `ליצור`, `לבנות`, `להמיר`, `לתרגם`, `לשכתב` and their second-person forms
+(`תכתוב`, `תכין`), with the `QUERY_HEBREW_PREFIXES` attached; the imperatives (`כתוב`,
+`צור`, `המר`), which are ordinary words too ("written", "a standard"), only where a request
+starts or before `לי` / `לנו`; `אני צריך` / `רוצה` followed by the artefact; and a request for
+a `דוגמה`, `תבנית` or `שלד`. Repairing and reading: `לתקן`, `לדבג`, `תבדוק את`,
+`תסביר ... הזה`, `מה עושה ... הזה`, `מה לא בסדר ב...`, `למה ... שלי`. The markers are the
+Latin ones above, also when a Hebrew prefix is written straight onto them (`בJCL`), and
+`מאקרו`, `ב-C`, `שפת C`, `הקוד הזה`, `קטע קוד`, and `סקריפט` as the object of a verb;
+`תוכנית` alone is not one, since it also means a plan. The prompt text is the existing one,
+and `metrics.coding` of the evaluator keeps counting the English rule. A coding turn:
 
 - is `complex` (effort, context, thinking reserve, output cap), overriding the
   injected `classify_query_complexity`, which itself is unchanged;
@@ -1585,6 +1629,7 @@ readers:
 | `prompt_max_chunk_chars` / `prompt_max_chunk_chars_complex` | 4000 (500..10000) / 4000 (300..5000) | per-type packing caps |
 | `query_max_chars` / `splunk_context_max_chars` | 2000 (200..20000) / 4000 (500..200000; truncate+suffix) | `/v1/search` query and `product`/`version` length guard (422); on answer and chat the longest message searched as written ([long messages](#long-messages)) / prompt packing |
 | `chat_followup_anchor_enabled` | `true` | antecedent-anchored follow-up retrieval (`plan_search`); operator input `CHAT_FOLLOWUP_ANCHOR_ENABLED` (`CHAT_CONDENSE_ENABLED` is retired) |
+| `chat_followup_topic_enabled` | `false` | [follow-up topic](#follow-up-topic): the anchor is the latest earlier message with a subject, not simply the previous one. Operator key `CHAT_FOLLOWUP_TOPIC_ENABLED` |
 | `chat_max_body_chars` | 131072 (422, message states the limit) | request-size guard for `/v1/answer` and `/v1/chat` (abuse protection; shared `chat_body_chars` helper); the Pipe valve `MAX_BODY_CHARS` must match |
 | `chat_max_turns` / `chat_max_prior_turn_chars` | 10 (1..200) / 4000 (200..200000) | chat history packing caps; operator inputs `CHAT_MAX_TURNS` / `CHAT_MAX_PRIOR_TURN_CHARS` (unset renders no variable) |
 | `answer_hit_limit` | 16 (1..100) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*` and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 100 and 40). Operator input `ANSWER_HIT_LIMIT` (unset renders no variable); [which depth settings to try, in what order and at what cost](deploy.md#evidence-supply). The pool (`retrieve_prefetch_limit` per leg, 40 by default, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)` (with neighbour expansion, research mode or tool-directed research on, the hits offered when more), so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-excerpts)) |
@@ -1608,7 +1653,7 @@ readers:
 | `tool_research_entry_secret` | unset | The secret of the docs Pipe's [tool-research entry](#tool-directed-research) (ADR-0017 D4): a request that carries the `tool_research` field is taken only when its `X-Zos-Pipe-Secret` equals this value, with one audit tag (that this also holds for an explicit `false` is the build's rule, pending the maintainer's approval, ADR-0017 D4). Its own Secret, never the z/OS read's (`zowe_mcp_pipe_secret`): that one is not compared on such a request and still gates every ordinary z/OS read, and a z/OS read inside an admitted tool-research turn needs no second secret. Usable only as at least 32 of A-Z a-z 0-9 _ - after surrounding whitespace is removed; unset or unusable refuses every tool-research request (fail closed, no start-up refusal). Never logged. Operator key `TOOL_RESEARCH_PIPE_SECRET` (a Secret name; data key `pipe-secret`), chart `toolResearch.pipeSecret.secretName`; rendered into the agent pod only while the mode is on |
 | `state_of_play_enabled` / `state_of_play_max_tokens` / `state_of_play_zos_strip_enabled` | `false` / 900 (32..16384) / `false` | [state of play](#state-of-play): the switch for the `state_of_play` field and the docs Pipe's entry; the draft's output cap (900 is the rehearsed value; the thinking reserve is added to it); with the strip on, a chat holding a z/OS read notice is written up with each reading replaced by a name-and-time line instead of refused. Site tunables `STATE_OF_PLAY_ENABLED` (operational), `STATE_OF_PLAY_MAX_TOKENS` (measured, 200..4000) and `STATE_OF_PLAY_ZOS_STRIP_ENABLED` (measured), [deploy](deploy.md#state-of-play); unset renders no variable |
 | `retrieve_max_chunks_per_page` / `retrieve_max_chunks_per_doc` | 1 (1..10) / 5 (1..100) | diversity caps in `diversify_hits`, for every retrieval (`/v1/search` and MCP included); a capped hit is backfilled only when the pool runs short. Operator input `RETRIEVE_MAX_CHUNKS_PER_DOC` (unset renders no variable); `RETRIEVE_MAX_CHUNKS_PER_PAGE` is a measured [site tunable](deploy.md#site-tunables) of its own name |
-| `prompt_order` | `retrieval` (`stable_cache` alt) | block ordering |
+| `prompt_order` | `retrieval` (`stable_cache` alt) | block ordering ([prompt assembly](#4-prompt-assembly-and-budgets)): `stable_cache` puts the question after the excerpts. Operator key `PROMPT_ORDER`; which order answers better is not measured |
 | `answer_coding_mode_enabled` | `true` | coding mode: coding requests take the complex path and the coding prompt extension ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_CODING_MODE_ENABLED`, unset renders no variable |
 | `answer_spl_mode_enabled` | `false` | SPL mode: Splunk SPL requests and pasted Splunk results take the complex path and the SPL prompt extension, taking precedence over coding mode when both match ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_SPL_MODE_ENABLED`, unset renders no variable; the `spl` tag in `SCRIPT_LANGS` is not gated |
 | `chat_images_enabled` | `false` | pasted images on `/v1/chat*` ([chat images](#chat-images)); operator input `CHAT_IMAGES_ENABLED`, unset renders no variable. Off: a content-part list is the fixed 422 `invalid_request`, and requests for messages without attachments are byte-identical (the Pipe drops Open WebUI's `<attached_files>` text, which appears only when a file is attached; uploads are off) |
@@ -1646,7 +1691,7 @@ readers:
 | `rrf_k` / `rrf_weight_*` / `rrf_sparse_boost_syntax` / `rrf_sparse_boost_table` / `retrieve_max_chunks_per_page` / `retrieve_prefetch_limit` | 60 (1..100) / 1.0,1.0 – 1.0,3.0 (operator keys 1..10) / 1.0 / 1.0 (operator keys 1..10) / 1 (1..10) / 40 (24..100) | retrieve fusion, diversification and the per-leg prefetch depth without rerank (`retrieve/query.py` `PREFETCH_LIMIT`, 40, is the depth without settings). Measured [site tunables](deploy.md#site-tunables) of the agent, each with an operator key of its own name ([tuning keys](retrieval.md#tuning-keys)); `retrieve_max_chunks_per_doc` is the row above |
 | `dense_hnsw_ef` / `dense_quant_rescore` / `dense_quant_oversampling` | 128 (operator key 64..512) / `true` / 2.0 (operator key 1..4) (env sets values only; `None`, which omits the field for the server default, is reachable in code, not through env) | dense-leg `SearchParams` on every dense query (`retrieval.md` §2; measured in `records/2026-10-22-search-params.md`). Measured [site tunables](deploy.md#site-tunables) of the agent, each with an operator key of its own name |
 | `query_hebrew_prefix_variants_enabled` / `query_hebrew_prefixes` | `false` / the 20 measured prefixes | Hebrew prefix variants on the sparse query, at most 1024 added terms (`retrieval.md` §7b); the prefix list is also read by the Hebrew comparison and complexity words. Agent only; measured site tunables `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED`, `QUERY_HEBREW_PREFIXES` |
-| `query_hebrew_markers_enabled` / `query_hebrew_trap_screen_enabled` | `false` / `false` | Hebrew comparison words in the split (`retrieval.md` §3b), Hebrew complexity words ([complexity](#query-complexity)) and the English-decline line for a Hebrew question (decline recognition); Hebrew trap shapes in the injection screen (`retrieval.md` §5, read from the settings each screen caller holds). Agent only; measured site tunables `QUERY_HEBREW_MARKERS_ENABLED`, `QUERY_HEBREW_TRAP_SCREEN_ENABLED` |
+| `query_hebrew_markers_enabled` / `query_hebrew_trap_screen_enabled` | `false` / `false` | Hebrew comparison words in the split (`retrieval.md` §3b), Hebrew complexity words ([complexity](#query-complexity)), Hebrew coding requests ([prompt assembly](#4-prompt-assembly-and-budgets)) and the English-decline line for a Hebrew question (decline recognition); Hebrew trap shapes in the injection screen (`retrieval.md` §5, read from the settings each screen caller holds). Agent only; measured site tunables `QUERY_HEBREW_MARKERS_ENABLED`, `QUERY_HEBREW_TRAP_SCREEN_ENABLED` |
 | `name_sweep_enabled` / `name_sweep_max_chunks` / `name_sweep_timeout_s` | `false` / 2000 (1-5000) / 10.0 (1-120 as a site key) | `POST /v1/where-used` and its ceilings, the page bound derived from the chunk ceiling (`retrieval.md` §7d). Agent only; operational site tunables `NAME_SWEEP_ENABLED`, `NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_TIMEOUT_S` |
 | `retrieve_name_phrase_enabled` / `retrieve_name_phrase_timeout_ms` / `ingest_text_phrase_index_enabled` | `false` / 2000 (100-10000) / `false` | dotted data set names as a phrase on stored text, the phrase request's own time limit, and the full-text index ingest builds for it (`retrieval.md` §7c, `ingest.md` §8). Site tunables `RETRIEVE_NAME_PHRASE_ENABLED`, `RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (agent, measured) and `INGEST_TEXT_PHRASE_INDEX_ENABLED` (ingest Job, operational) |
 | `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9) |

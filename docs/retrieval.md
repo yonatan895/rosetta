@@ -194,8 +194,13 @@ model.
   1. *Prose lines*: lines with at least 3 whitespace-separated tokens, at
      least 70% of them plain words (letters, with inner apostrophes or
      hyphens, edge punctuation ignored), and not mostly capitals (more
-     lowercase than uppercase letters; scripts without case pass), each
-     with whitespace collapsed. When they exceed the room, whole lines are
+     lowercase than uppercase letters; scripts without case pass). A line
+     that asks something (a `?`, or a Hebrew question or request word) and
+     does not open as code or output (a comment, JCL, a REXX instruction, a
+     time stamp, a job or message id) also counts its caseless letters
+     against the capitals, and the Hebrew maqaf as a hyphen, so a Hebrew
+     question naming RACF or a message id passes. Each
+     line has its whitespace collapsed. When they exceed the room, whole lines are
      chosen by priority and then position: lines that contain `?`, then the
      first and the last prose line, then the rest from the top until one
      does not fit. Pasted log lines that read as prose therefore cannot push

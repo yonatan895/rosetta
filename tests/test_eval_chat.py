@@ -147,10 +147,8 @@ def test_evaluate_sessions_preserves_both_arms_and_anchoring_accounting(monkeypa
 @pytest.mark.parametrize("query_class", [*sorted(FOLLOW_UPS), "default", *RESTATE_FOLLOW_UPS])
 def test_follow_ups_name_no_identifier(query_class):
     """Follow-up anchoring skips turns naming an identifier, so such a follow-up would measure nothing."""
-    from rosetta.agent.answer import _ABEND_RE
-    from rosetta.retrieve.filters import parse_query
+    from rosetta.agent.answer import names_identifier
 
     text = RESTATE_FOLLOW_UPS.get(query_class) or FOLLOW_UPS.get(query_class, DEFAULT_FOLLOW_UP)
     assert query_class == "default" or text != DEFAULT_FOLLOW_UP
-    assert not parse_query(text).has_identifiers
-    assert not _ABEND_RE.search(text)
+    assert not names_identifier(text)

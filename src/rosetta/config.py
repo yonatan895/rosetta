@@ -308,8 +308,9 @@ class Settings(BaseSettings):
         pattern=HEBREW_PREFIX_LIST_PATTERN,
     )
     # Hebrew comparison and complexity words (retrieve/split.py, agent/answer.py; docs/retrieval.md
-    # section 3b, docs/agent.md#query-complexity), read with the prefix list above, and the
-    # English-decline line for a Hebrew question (agent/answer.py): off by default.
+    # section 3b, docs/agent.md#query-complexity) and Hebrew coding requests (agent/answer.py), read
+    # with the prefix list above, and the English-decline line for a Hebrew question
+    # (agent/answer.py): off by default.
     query_hebrew_markers_enabled: bool = False
     # Hebrew trap shapes in the injection screen (retrieve/screen.py, docs/retrieval.md section 5):
     # read from the settings each caller of the screen holds (every caller passes its request's).
@@ -566,6 +567,9 @@ class Settings(BaseSettings):
     # Multi-turn chat engine
     # Search an identifier-free follow-up also as the previous user message.
     chat_followup_anchor_enabled: bool = True
+    # With it, the anchor is the latest earlier message that has a subject (agent/chat_topic.py,
+    # docs/agent.md#follow-up-topic); off, always the previous one.
+    chat_followup_topic_enabled: bool = False
     # Abuse-only body cap; the Pipe valve MAX_BODY_CHARS must carry the same value.
     chat_max_body_chars: int = Field(default=131072, ge=1000, le=1048576)
     chat_max_turns: int = Field(default=10, ge=1, le=200)
