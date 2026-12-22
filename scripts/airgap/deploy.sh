@@ -48,11 +48,11 @@ fi
 echo "==> Open WebUI front end $(describe_openwebui)"
 echo "==> Splunk gateway $(describe_splunk_gateway)"
 echo "==> GitLab gateway $(describe_gitlab_gateway)"
-# Both team gateways on: each tool set has its own Team model id (the chart's two connection
+# Both team gateways on, with Team models: each tool set has its own Team model id (the chart's two connection
 # entries). Deploy does not see Open WebUI's model rows, so the admin step is named every time.
 # Which gateways this release runs is select_release_images' answer, here as at each wait.
 select_release_images
-if release_runs splunk_gateway && release_runs gitlab_gateway; then
+if [ -n "${TEAM_MODEL_EGRESS_CIDRS:-}" ] && release_runs splunk_gateway && release_runs gitlab_gateway; then
     echo "==> Notice: both team gateways are on, so each tool set has its own Team model: team-splunk.<LLM_MODEL_REASONING> and team-gitlab.<LLM_MODEL_REASONING>. An admin edits each once, with its one tool server and Builtin Tools off (docs/deploy.md#team-models-both-gateways); deploy does not see model rows, so this line prints every time"
 fi
 echo "==> z/OS reads $(describe_zos_read)"
