@@ -75,11 +75,11 @@ def test_ensure_collection_creates_schema_and_indexes_before_load():
         assert key not in client.created
     by_name = dict(client.indexes)
     for kw in ("vendor", "product", "version", "doc_id", "chunk_type",
-               "message_ids", "members", "system_codes", "sha256", "source_rev"):
+               "message_ids", "members", "system_codes", "sha256", "source_rev", "access_label"):
         assert by_name[kw] == models.PayloadSchemaType.KEYWORD, kw
     assert by_name["page_start"] == models.PayloadSchemaType.INTEGER
     assert by_name["reading_position"] == models.PayloadSchemaType.INTEGER
-    assert len(client.indexes) == 12
+    assert len(client.indexes) == 13
     # Hash mode pins the dimension regardless of DENSE_DIM.
     hashed = RecordingClient(exists=False)
     ensure_collection(hashed, Settings(embed_mode="hash", dense_dim=None, _env_file=None))

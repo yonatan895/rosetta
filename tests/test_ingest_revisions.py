@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from qdrant_client import models
 
+from rosetta.ingest.access_labels import AccessLabels
 from rosetta.ingest.completion import (
     UnsupportedLegacyDataError,
     completion_collection_name,
@@ -740,7 +741,7 @@ def _planned_and_published_revs(
         run_ingest._resolve_publication(
             reader, root, progress, settings, vendor=vendor, product=product, version=version,
             force_reingest=False, prewalked=[(task.path, task.sha256)],
-            retire_docs=(f"{record.doc_id}@{built}",), rules_v=rules_v,
+            retire_docs=(f"{record.doc_id}@{built}",), rules_v=rules_v, access=AccessLabels(),
         )
     return record.doc_id, built
 
@@ -839,7 +840,7 @@ def test_retirement_check_keys_a_pipe_labelled_walked_file_by_its_escaped_revisi
         reader, root, progress, _settings(), vendor=None, product=None, version=None,
         force_reingest=False, prewalked=[(str(pdf), sha)],
         retire_docs=(f"{doc_id}@{old.source_rev}",),
-        rules_v=extraction_rules_version(),
+        rules_v=extraction_rules_version(), access=AccessLabels(),
     )
     assert reached == [1] and doc_id in res.retire_plan
     assert load_inventory(progress)[old.path].source_rev == old.source_rev

@@ -1178,7 +1178,7 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   [dense quantization](deploy.md#dense-quantization).
 - Payload indexes are created **before** load — including on pre-existing
   collections: keywords `vendor, product, version, doc_id, chunk_type,
-  message_ids, members, system_codes, sha256, source_rev` plus integer `page_start`. An unindexed
+  message_ids, members, system_codes, sha256, source_rev, access_label` plus integer `page_start`. An unindexed
   filter becomes a scan.
 - <a id="dotted-name-phrase-index"></a>With `INGEST_TEXT_PHRASE_INDEX_ENABLED=true` (`ingest_text_phrase_index_enabled`, default
   off) the same step adds a full-text index on `text` (`qdrant_io.TEXT_PHRASE_INDEX`: word
@@ -1205,9 +1205,9 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   ([interrupted copy](#interrupted-copy)).
 - `ensure_collection` verifies the stored dim against settings on both the
   named-vector and single-vector schemas, raising `DimMismatchError`.
-- Point payload (19 fields + optional `context`): `vendor, product, version,
+- Point payload (20 fields + optional `context`): `vendor, product, version,
   doc_id, source_rev, title, heading_path, page_label, page_start, page_end,
-  chunk_type, message_ids, members, system_codes, sha256, rules_v, text,
+  chunk_type, message_ids, members, system_codes, sha256, rules_v, access_label, text,
   dense_input_sha256, reading_position` (points written
   without `page_end` read as single-page); `context` only when present — never
   indexed, observability only. Structured chunks (code/table/SYSIN) add an
@@ -1264,6 +1264,38 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   follow its own new chunk count. The field and `dense_input_sha256` are one rules-version
   change, approved by the maintainer as one: an ordinary ingest of a generation built before
   it is refused until `--reingest` rebuilds it, and a site re-embeds once for both.
+- <a id="access-labels"></a>`access_label`: one label per document, on every chunk
+  (`ingest/access_labels.py`). **It protects nothing: no search, answer, page read or listing looks
+  at it, and every user reads every document. Restricted documents stay out of the corpus.** It is
+  stored now so that a later release can limit documents per group without another rebuild.
+  - **Source.** `access-labels.conf` in the corpus root, UTF-8: a `[label]` line (1 to 32 of
+    `a-z`, `0-9` and `-`), then one folder per line, relative to the root; `#` starts a comment
+    line. The deepest listed folder above a document decides. A document under no listed folder has
+    `everyone`, which may also be written as a label to open a folder inside a listed one. The file
+    is never ingested, and no operator key names it.
+  - **Refused before any write** (`access_labels_refused`, with the line): a folder that is not in
+    the corpus in exactly that spelling, or is a link, absolute or has `..`; a label of another
+    form; a label or a folder written twice; a folder before the first label; a file that is a link
+    or not UTF-8; identical files under two labels (they are one document).
+  - **Not caught.** A misspelt label is a label, and a folder nobody listed is `everyone`. Every
+    run, a dry run too, logs `action: access_labels` with the documents per label: read it. The
+    line holds label names and counts, never a document's name or text.
+  - **Missing file.** Without the file every document is `everyone`. When the serving generation
+    holds any other label the run refuses instead, `--reingest` too; an empty file says that no
+    document has a label.
+  - **A changed label is not a changed document.** The label is no input of a chunk id, the embedded
+    text, a completion digest, the manifest or the generation fingerprint. A steady run asks live
+    one question per label; when a walked document differs it builds a carried generation ("What a
+    publish run builds", step 4): live is copied, nothing is parsed or embedded, and live is never
+    relabelled in place, since its seal covers the payload. It needs room for one more generation.
+  - **One writer.** `payload.point_payload` stores `everyone`; the stage `access_labels`, after the
+    last document write and before the seal, sets every other label, one document per request, and
+    ends only when no walked document differs. Carried, resumed and new documents take the same
+    step. A candidate sealed before the file changed switches with the labels it has, logs
+    `"result": "outdated"` before the switch, and the next run builds the new ones.
+  - **A missing field** means a point written before it, never "open": a later filter must refuse it.
+  - Tests: `tests/test_ingest_access_labels.py`, and the access label tests of
+    `tests/test_ingest_publish.py`.
 - Pair-length contract: `chunks` and `vectors` must align
   exactly — a mismatch raises instead of zip-truncating.
 - Bulk point copies (`clone_collection`: the staging data clone and the
@@ -2385,7 +2417,8 @@ thread pool.
      ([dense reuse](#dense-reuse-take)). `dense_quantization` decides only the form that staging
      is created in, so an upgrade with the key set builds once, in the key's form.
   4. A live generation of these inputs: a real `--reingest` or retirements build a repair
-     generation; otherwise a known live form that differs from `dense_quantization` builds a
+     generation; otherwise a known live form that differs from `dense_quantization`, or a walked
+     document whose [access label](#access-labels) differs, builds a
      generation by clone and carry; otherwise live is re-certified read-only.
 
   A key build started while `--reingest` is spent is unforced (clone and carry, nothing
@@ -3044,6 +3077,7 @@ monotonic wall seconds rounded to the millisecond.
 | `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE`, `INGEST_DIRECT_WRITES` |
 | `migration` | A new representation contract: proves every point belongs to a verified document, then commits | Points (payload, no vectors) | — |
 | `retire` | Applies approved removals | Points removed | `INGEST_RETIRE_DOCS` |
+| `access_labels` | Sets the [access label](#access-labels) of the documents whose stored one differs; `relabelled` counts them | Chunks of those documents | — |
 | `index_build` | Turns the new data collection's optimizers back on and waits until every peer reports it green ([deferred optimizers](#deferred-optimizers)); absent when no run turned them off | Points per shard: the server builds every index at once | `INGEST_DEFER_OPTIMIZERS` |
 | `gates` | Distribution and placement checks (cluster state, no point data) | Peers asked | — |
 | `verify` | Payload pass (or the migration's, reused) and every walked document verified | Points (payload, no vectors) | — |
