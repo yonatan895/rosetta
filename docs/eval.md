@@ -1238,7 +1238,7 @@ expansion stays at its deployed value in both arms.
   are the unselected pool at depth `N` in both arms and do not move.
 - Cost: one extra lowest-effort model call per selected row; compare `timing`
   p50 as cost, never as the deciding signal.
-- Identifier rows bypass the stage, so they should not move; a difference
+- Identifier rows bypass the stage (unless `ANSWER_SELECT_IDENTIFIERS_ENABLED` is on), so they should not move; a difference
   there inside the repeat range is noise. An anchored follow-up row whose
   antecedent names an identifier is not bypassed: its antecedent leg's head
   is pinned and the model picks the remaining hits.
@@ -1474,7 +1474,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
   operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual and per page,
-  selection, its candidate count and its call bound, neighbour expansion, the reading window and its sizes,
+  selection, its candidate count, its identifier key and its call bound, neighbour expansion, the reading window and its sizes,
   whole reading, reasoning effort, thinking reserve, rerank, its depth and its identifier key, research mode, its limits and its
   selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
@@ -1561,15 +1561,17 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   rows with a document read whole (whole reading), research turns with a selection call
   (research selection), rows whose selection call the bound cut (the call bound: a lower
   bound, or one where none was, shows by such rows appearing; a looser one by their going).
-  Four more have kinds that must show whatever else the arm sets: candidates scored per rerank
+  Five more have kinds that must show whatever else the arm sets: candidates scored per rerank
   pass, the median over reranked answers (`RERANK_CANDIDATES`), rows with a rerank pass on an
   identifier question (`RERANK_IDENTIFIERS_ENABLED`), retrieved hits past the first on their
-  page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), and rows with hits placed after those
-  that carry a named identifier (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`). An arm that also turns the reranker on has no
+  page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), rows with hits placed after those
+  that carry a named identifier (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`), and
+  rows whose identifier question made a selection call by its key
+  (`ANSWER_SELECT_IDENTIFIERS_ENABLED`, from `select_identifier_calls`). An arm that also turns the reranker on has no
   reranked baseline row, so its depth is compared with the serving `RERANK_CANDIDATES` instead.
   The two rerank counts come from `rerank_passes`, `rerank_scored` and
   `rerank_identifier_passes` in the terminal frame. Questions that name no identifier cannot
-  show either identifier key: a sample without one closes void. `RETRIEVE_SPLIT_MERGE` is no
+  show any of the three identifier keys: a sample without one closes void. `RETRIEVE_SPLIT_MERGE` is no
   arm: no row count shows which merge ran.
   The candidate count, the window, whole-reading, research-selection and call-bound kinds are read from the agent's terminal frame, each only when its stage ran
   (`select_offered`, `window_added`, `read_whole_documents` and `select_fallback`
@@ -1582,10 +1584,10 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   selection call show it (follow-up searches alone do not). Beside the window switch the
   window sizes show nothing of their own. An arm whose setting cannot act in the candidate's
   configuration closes `arm_not_applicable` before any question: the candidate count, the
-  excerpt length, the call bound or research selection with selection off, one of the first three with
+  excerpt length, the call bound, the selection's identifier key or research selection with selection off, one of the first four with
   `ANSWER_SELECT_CANDIDATES` at or below `ANSWER_HIT_LIMIT` (selection is bypassed) or on
   research turns without research selection, a window key with neighbour expansion off or a window size with
-  the window off, research selection with research mode off, the rerank depth or the identifier
+  the window off, research selection with research mode off, the rerank depth or its identifier
   key with rerank off in the candidate, and a window key when no point
   of the serving generation stores a reading position (one read of one point; unreadable,
   the arm runs and its rows decide). Whole reading reads text documents with no library
@@ -1675,7 +1677,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   packed, gold passage cited, refused, finish reason, verification state, token counts,
   seconds, error code, calls counted, and the counts that show an arm (excerpts packed,
   manuals among them, neighbour hits, reranked hits, research searches, the stage counts, rerank
-  depth, identifier rerank passes, repeated pages). An arm's
+  depth, identifier rerank passes, repeated pages, filled places, identifier selection calls). An arm's
   comparison record adds the arm's keys and values, the paired numbers per baseline run,
   the guards, what showed the arm, cost percentiles per run, calls charged per answer, the
   splits by overlap band and question class, and `recommendation` (`candidate` or

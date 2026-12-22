@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from rosetta.agent.answer import names_identifier
+from rosetta.agent.answer import names_subject
 from rosetta.retrieve.hebrew import DEFAULT_PREFIXES, MIN_BASE_LETTERS
 from rosetta.retrieve.split import _is_entity_token  # the one rule of a name-shaped word
 
@@ -122,7 +122,7 @@ def _read(text: str) -> _Words:
         word = re.split("['’]", raw)[0].casefold() if raw[0].isascii() else raw.casefold()
         if not any(ch.isalpha() for ch in word):
             continue  # a bare number names nothing
-        if word not in _FUNCTION_WORDS and (_is_entity_token(raw) or names_identifier(raw)):
+        if word not in _FUNCTION_WORDS and (_is_entity_token(raw) or names_subject(raw)):
             names.add(len(words))
         if _BREAK_RE.match(text, match.end()):
             breaks.add(len(words))

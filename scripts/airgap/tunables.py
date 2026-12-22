@@ -238,6 +238,16 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="the site night's ANSWER_SELECT_EXCERPT_CHARS arm result",
             review_by="2027-02-01"),
+    Tunable("ANSWER_SELECT_IDENTIFIERS_ENABLED", "bool", False, _AGENT, "measured",
+            "With ANSWER_SELECT_ENABLED on, a question that names an identifier (a message id, a member, a "
+            "document number, a completion code) goes through candidate selection too, at one more search and "
+            "the selection call. A place in its list goes only to a hit that carries the same named "
+            "identifiers as the hit it replaces. False keeps the retrieval order. A trap question is never "
+            "selected from (docs/agent.md#candidate-selection).",
+            lifecycle="rollout",
+            exit_evidence="the site night's ANSWER_SELECT_IDENTIFIERS_ENABLED arm result: graduate to the "
+                          "default or retire the key",
+            review_by="2027-02-01"),
     Tunable("ANSWER_SELECT_TIMEOUT_S", "int", 0, _AGENT, "operational",
             "Seconds an ordinary turn's candidate-selection call may take; then the call is "
             "cancelled and the turn packs the retrieval order, as when selection fails. A research "

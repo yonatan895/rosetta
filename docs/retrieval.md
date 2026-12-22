@@ -178,7 +178,9 @@ differ by side: ingest extraction (`MEMBER_RE`) stays case-sensitive, so
 payloads hold the canonical `IEASYSxx` / `EYUPLX01` forms. Query-side
 extraction is case-insensitive (`MEMBER_QUERY_RE`) and folds each
 match to that payload-canonical case (uppercase, with a lowercase `xx`
-suffix), so `ieasysxx` and `IEASYSXX` both filter on `IEASYSxx` (see §10).
+suffix), so `ieasysxx` and `IEASYSXX` both filter on `IEASYSxx` (see §10). A record type,
+supervisor call or release written in that shape (`SMF30`, `SVC99`, `CICS56`) is no member
+([Appendix A](#identifier-patterns)).
 
 `query_kind` is `identifier` when any of the four lists is non-empty (a
 lone member or completion code flips it too), else `nl`. The kind drives RRF
@@ -1002,7 +1004,9 @@ a chunk that carries the identifier can still give way.
   the hits already placed. The caller's product and version stay exact. The requests also read
   the `members` and `system_codes` payload.
 - **Candidate selection** runs when group 1 left places free and they were filled, with group 1
-  pinned ([agent](agent.md#candidate-selection)); any other list bypasses it as before.
+  pinned ([agent](agent.md#candidate-selection)). `ANSWER_SELECT_IDENTIFIERS_ENABLED` acts only on
+  lists with no filled place, so the two keys never act on the same list; without it such a list
+  bypasses selection.
 - **Rerank:** §6. **Reported:** `identifier_filled`, the hits placed after group 1, beside the
   search's times and as `rag.identifier_filled` on `retrieve.search`.
 
@@ -1150,6 +1154,15 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   `extraction_rules_version` are untouched (a corpus scan over 435k
   points showed zero member case variance: no ingest normalization and
   no re-ingest needed).
+  Query-side only again (`filters._NUMBERED_NAME_RE`): six stems followed by two digits name
+  something else in public z/OS usage and are left out of the members: `SMF` (record types),
+  `SVC` (supervisor calls), and `CICS`, `IMS`, `MVS`, `ZOS` (releases written without their
+  point). Manuals spell these in words ("record type 30", "SVC 99"), so the filter kept only
+  the chunks that happen to hold the one-word form. A question naming only such a name is an
+  `nl` question; its text still feeds both legs. The whole stem must match (`SMFPRM00` and
+  `IEASVC00` stay members), and the name stays a member when written as one: straight after
+  `NAME(`, or after the word `member`. Any other stem keeps the filter, `BASE64` included; the
+  `xx` forms too. Ingest still stores `SMF30` in a chunk's `members`; nothing asks for it.
 - **System/user/wait-state codes**: the identifier family for
   abend lookup. Self-contexting: `S0C4`→`0C4`, `SB37`→`B37`, `X'0C4'`→`0C4`,
   `U4038` (U + 4 digits), `wait state 064`→`W064`. Every form must carry at

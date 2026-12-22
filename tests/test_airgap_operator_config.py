@@ -951,7 +951,8 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
         assert errors == [rule], (arms, errors)
         assert "CANARY" not in errors[0] and "99999" not in errors[0]
     assert site_errors({"SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT:032+ANSWER_EXPAND_ENABLED:false"}) == []
-    assert site_errors({"SITE_EVAL_ARMS": "ANSWER_SELECT_CANDIDATES:64,READ_WHOLE_ENABLED:true,"
+    assert site_errors({"SITE_EVAL_ARMS": "ANSWER_SELECT_CANDIDATES:64+ANSWER_SELECT_IDENTIFIERS_ENABLED:true,"
+                                          "READ_WHOLE_ENABLED:true,"
                                           "ANSWER_WINDOW_ENABLED:true+ANSWER_WINDOW_BUDGET:512+"
                                           "ANSWER_WINDOW_HITS:16+ANSWER_WINDOW_PER_SIDE:4"}) == []
     assert site_errors({"SITE_EVAL_ARMS": "RESEARCH_MODE_ENABLED:true+RESEARCH_SELECT_ENABLED:true",

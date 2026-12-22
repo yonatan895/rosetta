@@ -3051,6 +3051,14 @@ def names_identifier(text: str) -> bool:
     return parse_query(text).has_identifiers or bool(_ABEND_RE.search(text))
 
 
+def names_subject(text: str) -> bool:
+    """True when a turn names an identifier, or a record type, supervisor call or release
+    (SMF30): what a follow-up needs to stand alone, though retrieval filters on none of the latter."""
+    from rosetta.retrieve.filters import names_a_number
+
+    return names_identifier(text) or names_a_number(text)
+
+
 def build_chat_messages(
     messages: list[ChatMessage],
     hits: list[SearchHit],
