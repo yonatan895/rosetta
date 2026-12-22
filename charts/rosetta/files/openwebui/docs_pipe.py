@@ -80,6 +80,9 @@ ERROR_MESSAGES: dict[str, str] = {
     # secret and the tag not accepted (the agent gives one refusal for all three).
     "tool_research_disabled": "Tool research is not available in this deployment. "
                               "Choose another Rosetta model and retry.",
+    # A chat whose model the operator took away, or a Pipe ahead of its agent.
+    "model_not_served": "This model is not offered any more. Choose another Rosetta model to go on "
+                        "with this chat.",
     # The state-of-play entry (its two refusals that can reach it; it always streams).
     "state_of_play_disabled": "State of play is not available in this deployment.",
     "state_of_play_observation_chat": "State of play is not available in this chat, because an "
@@ -174,6 +177,15 @@ STATE_OF_PLAY = Depth("state_of_play", "State of play")
 STATE_OF_PLAY_DEPTH = "standard"
 STATE_OF_PLAY_TOO_LONG = ("This chat is longer than the entry can read ({limit} characters), "
                           "so no state of play was written.")
+
+# Several reasoning models (docs/agent.md#served-models): one entry for each served model after the
+# first, whose entries are the ones above. The chart sets RAG_MODELS from the value the agent's list
+# comes from. The entry's id holds the model's id in the operator's file, which goes to the agent as
+# `model_id`; it answers at the standard depth.
+MODELS_ENV = "RAG_MODELS"
+MODEL_ENTRY = "model-"
+MODEL_ENTRY_NAME = "Rosetta \N{EN DASH} {name}"
+MODEL_DEPTH = "standard"
 
 WORKING = "Searching the documentation…"
 # Progress frames (ADR-0017 D6): empty `choices` and one `progress` object from the agent's
@@ -662,6 +674,24 @@ def is_state_of_play(model: object) -> bool:
             and "." in model and model.split(".", 1)[1] == STATE_OF_PLAY.id)
 
 
+def other_models() -> dict[str, dict[str, Any]]:
+    """The served models after the first, by id, in the operator's order."""
+    try:
+        entries = json.loads(os.environ.get(MODELS_ENV) or "[]")
+        return {str(entry["id"]): {"name": str(entry["name"]), "images": entry.get("images") is True}
+                for entry in entries}
+    except (ValueError, TypeError, KeyError):
+        return {}
+
+
+def other_model_id(model: object) -> str | None:
+    """The id in model id `<Function id>.model-<id>`, served or not; None for any other entry."""
+    if not isinstance(model, str) or "." not in model:
+        return None
+    entry = model.split(".", 1)[1]
+    return entry.removeprefix(MODEL_ENTRY) if entry.startswith(MODEL_ENTRY) else None
+
+
 def _progress_text(progress: object) -> str | None:
     """The fixed status of one progress object; None for anything outside the vocabulary."""
     if not isinstance(progress, dict):
@@ -1072,7 +1102,9 @@ class Pipe:
             entries = (*entries, TOOL_RESEARCH)
         if os.environ.get(STATE_OF_PLAY_ENV) == "true":
             entries = (*entries, STATE_OF_PLAY)
-        return [{"id": entry.id, "name": entry.name} for entry in entries]
+        others = (Depth(f"{MODEL_ENTRY}{name}", MODEL_ENTRY_NAME.format(name=model["name"]))
+                  for name, model in other_models().items())
+        return [{"id": entry.id, "name": entry.name} for entry in (*entries, *others)]
 
     async def pipe(
         self,
@@ -1087,6 +1119,11 @@ class Pipe:
             return TASK_REPLY
         user_valves = (__user__ or {}).get("valves")
         images_on = os.environ.get(IMAGES_ENV) == "true"
+        model_id = other_model_id(body.get("model"))
+        if model_id is not None:
+            # One the agent does not serve is its refusal (model_not_served), never another
+            # model's answer; the first model's own id, after a change of order, is served.
+            images_on = other_models().get(model_id, {"images": images_on})["images"]
         built, earlier_dropped = _build(
             body.get("messages"), user_valves, images_on=images_on,
             max_images=self.valves.MAX_IMAGES, max_image_bytes=self.valves.MAX_IMAGE_BYTES)
@@ -1105,6 +1142,9 @@ class Pipe:
         elif draft:
             request["reasoning_depth"] = STATE_OF_PLAY_DEPTH
             request["state_of_play"] = True
+        elif model_id is not None:
+            request["reasoning_depth"] = MODEL_DEPTH
+            request["model_id"] = model_id
         elif depth := selected_depth(body.get("model")):
             request["reasoning_depth"] = depth
         if draft:

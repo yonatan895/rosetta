@@ -193,6 +193,43 @@ check_qdrant_volume_sizes() {
     unset _live _sts _rel _qv_dir
 }
 
+# With a models file only: the release's model settings, what changes against the running
+# agent, and the served window. Read-only; reads $1/agent-rendered.yaml.
+preflight_models_file() {
+    [ -n "${LLM_MODELS_FILE:-}" ] || return 0
+    _mp_live=""
+    if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+        _mp_live=$($KC -n "$NAMESPACE" get deployment rag-agent --ignore-not-found -o json) ||
+            die "cannot read Deployment rag-agent to compare its model settings"
+    fi
+    echo "==> Model settings of this release"
+    printf '%s' "$_mp_live" | python3 scripts/airgap/models_report.py settings "$1/agent-rendered.yaml" || exit 1
+    unset _mp_live
+    check_served_window
+}
+
+# The window the endpoint reports for each model, asked from the running agent pod: a configured
+# window above it refuses; no answer to that question is "NOT verified", never a pass. Sets
+# SERVED_WINDOW to "verified" when that is the answer for every model.
+check_served_window() {
+    SERVED_WINDOW=""
+    _sw_lines=""
+    if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+        _sw_base=$(printf '%s' "$LLM_BASE_URL" | sha256sum | awk '{print $1}')
+        _sw_asked=$(python3 scripts/airgap/models_report.py asked) || exit 1
+        eval "set -- $_sw_asked"
+        _sw_lines=$($KC -n "$NAMESPACE" exec -i deploy/rag-agent -c agent -- python3 -I - \
+            "$_sw_base" "$@" < scripts/airgap/served_window.py 2>/dev/null) || _sw_lines=""
+        [ -z "$_sw_lines" ] || printf '%s\n' "$_sw_lines" | grep -qv '^verified ' || SERVED_WINDOW=verified
+    fi
+    _sw_rc=0
+    _sw_text=$(python3 scripts/airgap/models_report.py window "$_sw_lines") || _sw_rc=$?
+    [ "$_sw_rc" != 3 ] || die "$_sw_text"
+    [ "$_sw_rc" = 0 ] || exit 1
+    echo "    $_sw_text"
+    unset _sw_base _sw_asked _sw_lines _sw_rc _sw_text
+}
+
 # Cluster state read after the render: Secret keys, ownership of rendered and disabled
 # legacy objects, Route exposure, stored layout, volume sizes. Writes $1/app-*.json;
 # deploy deletes what $1/app-disabled-cleanup.json lists only after its rollouts succeed.
@@ -273,5 +310,6 @@ PY
     check_stored_layout
 
     check_qdrant_volume_sizes "$_pf_dir"
+    preflight_models_file "$_pf_dir"
     unset _pf_dir
 }

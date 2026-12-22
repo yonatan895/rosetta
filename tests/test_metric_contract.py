@@ -50,7 +50,7 @@ def _hermetic(monkeypatch):
         metrics_mod, "_instruments",
         metrics_mod.create_instruments(provider.get_meter("contract")),
     )
-    monkeypatch.setattr(metrics_mod, "_settings_digest", "0123456789ab")
+    monkeypatch.setattr(metrics_mod, "_settings_digests", ("0123456789ab",))
     return reader
 
 

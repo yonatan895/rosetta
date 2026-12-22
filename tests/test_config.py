@@ -324,6 +324,9 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "embed_model_revision": "",
     "llm_base_url": None,
     "llm_model_reasoning": None,
+    "llm_model_id": "",
+    "llm_models": "",
+    "llm_max_concurrent": 0,
     "llm_api_key": None,
     "answer_timeout_s": 300.0,
     "prompt_max_context_chars": 32000,
@@ -928,6 +931,9 @@ def test_every_setting_is_classed_as_shaping_answers_or_not():
         "tool_research_splunk_paced_check", "log_level", "metrics_enabled",
         # whose key a model call carries
         "caller_model_keys_enabled", "department_key_groups",
+        # the operator's name for the settings, and the other served models, whose answers have
+        # their own digests; the settings themselves are in the digest
+        "llm_model_id", "llm_models",
         # ingest
         "qdrant_ingest_timeout_s", "qdrant_shard_number", "qdrant_replication_factor",
         "qdrant_write_consistency_factor", "batch_size", "dense_quantization",

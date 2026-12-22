@@ -57,7 +57,7 @@ _EVIDENCE_PREFIX = "/v1/evidence/"
 _provider: MeterProvider | None = None
 _platform_collectors_registered = False
 # The digest the settings-info series carries: one per process life, set by the agent's lifespan.
-_settings_digest: str | None = None
+_settings_digests: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -96,14 +96,15 @@ def _views() -> list[View]:
     ]
 
 
-def set_settings_digest(digest: str | None) -> None:
-    """Name the running configuration on the settings-info series; None ends the series."""
-    global _settings_digest
-    _settings_digest = digest
+def set_settings_digests(digests: Iterable[str]) -> None:
+    """Name the running configuration on the settings-info series, one series for each served
+    model's; none ends them."""
+    global _settings_digests
+    _settings_digests = tuple(dict.fromkeys(digests))
 
 
 def _observe_settings(_options: CallbackOptions) -> Iterable[Observation]:
-    return [] if _settings_digest is None else [Observation(1, {"settings_digest": _settings_digest})]
+    return [Observation(1, {"settings_digest": digest}) for digest in _settings_digests]
 
 
 def create_instruments(meter: Meter | None = None) -> Instruments:

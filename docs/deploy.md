@@ -5717,6 +5717,113 @@ real trust/identity/model readiness still needs the application-pod gateway prob
 and release acceptance. `/healthz` plus search does not prove reasoning readiness.
 Known metadata/publication gaps and broader CI enforcement remain open.
 
+### Models file
+
+The settings that follow from a served reasoning model (its name, window, reserves, efforts,
+request form, images, and how much text is packed into its window) can live in one YAML file
+instead of `airgap.env`, for up to five models at once. The first model is the default one. Copy `models.yaml.example` to `models.yaml` beside the operator file,
+set `LLM_MODELS_FILE=models.yaml` there, and take the model settings out of it.
+Without the key nothing here applies.
+
+- **One source.** While the key is set, every setting in the table below is refused by name in
+  `airgap.env`, also one the file leaves unset: it would be the former model's. In the process
+  environment only the file's own value passes, because a stage started by a stage inherits it.
+  Site settings are refused in the file: Secret names, addresses, storage, ingest, limits and
+  the switches of whole features stay in `airgap.env`.
+- **Never by accident.** The key names a `models*.yaml` file beside the operator file, not a
+  path. A missing file is refused, and so is a `models.yaml` that lies there while the key is
+  unset. The deploy prints the file's name and SHA-256.
+- **One dictionary.** Each field sets one operator key. `scripts/airgap/operator_keys.py --write`
+  generates `scripts/airgap/models.schema.json`, the example and the table from the registry's
+  `model_field`; `models_file.py` enforces that schema, and an editor can check the file against it.
+- **Strict YAML.** One document of plain mappings, lists and values, at most 64 KiB. Anchors,
+  aliases, merge keys, tags, unknown and repeated fields are refused, and so is a value whose type
+  is only suggested: `on` is no boolean, `1e6` and `"100"` are no whole numbers, a text such as
+  `no` or `1.5` needs quotes. A refusal names the line, the field and its key, never a value.
+- **Resolved once.** `common.sh` turns the file into the ordinary keys before anything reads
+  one, so validation, the values mapper, the deploy, the probes, the gateways and
+  `airgap:config` see one configuration, and every rule between keys holds as before.
+  `airgap:config show` marks such a key `[set (models.yaml)]`.
+- **PyYAML.** Every stage that loads the operator configuration then needs the host's Python to
+  have PyYAML installed, also the stages that did without it: config, validate, pack, load,
+  ingest, generations, smoke, the evaluations and the retirement job. A per-user install does not count.
+
+`airgap:validate` and `airgap:deploy` print the model's settings and what they change against
+the running agent (of `extra_body` only the field names, since it takes free text), and check the
+window. A script run in the agent pod asks the endpoint's `GET /v1/models` for the model. Only `max_model_len`, which a vLLM server reports about itself,
+decides: below `window` it stops the deploy before any change. LiteLLM's `max_input_tokens` never
+does, because LiteLLM can fill it from its table of public models when the alias has a public name;
+one below `window` is printed for the operator to look at. That, no such field, no answer within
+10 seconds, another endpoint than the running agent's, no agent yet and a dry run are reported as
+`Served window: NOT verified` with the reason, never as a pass. A live deploy then asks once more
+from the new pod; a window found too large there fails the deploy after the release is in place.
+
+**Several models.** One agent serves them all ([agent](agent.md#served-models)); limits towards z/OS,
+Splunk and GitLab stay single. Open WebUI shows the first model under the usual entries, whose ids do
+not change, and one more entry for each further model, "Rosetta – <label>"
+(`mainframe_rag_docs.model-<id>`), at the standard depth. With N models and none of the optional
+modes a user sees 3 + (N - 1) entries.
+
+- An admin must grant each new entry to the docs group once ([answer depth](#owui-answer-depth)); until
+  then only an admin sees it.
+- A model must be in this file **and** allowed by the gateway key. The file says which models Rosetta
+  offers and how each is run; the key decides who may use one. The entries are the same for everyone,
+  so an entry whose model the key does not allow is listed and its answers fail.
+- After a model is removed, Open WebUI opens a chat that used it with the default entry selected. A
+  request that still names the model gets "This model is not offered any more. Choose another Rosetta
+  model to go on with this chat."
+- When the order changes, the usual entries follow the new first model; the deploy shows this as a
+  change of `LLM_MODEL_ID`.
+- Validation checks the rules between keys for each model and names the one that breaks a rule. The
+  gateway probe of `airgap:prove` and the pipeline asks every model for a chat; `--model-id` limits
+  `probe_gateway.py` to one. The smoke test prints what the endpoint lists for each.
+
+To change a model, edit the file (or point the key at another one) and run `airgap:validate` and
+`airgap:deploy`; to go back, restore the former file and deploy again. Nothing of the former
+model stays. A release before this one does not know the key: move the settings back into
+`airgap.env` before returning to it. The agent's logs, answer records and the feedback report
+name the model by its id in the file (`model_id`), never by its served name.
+
+<!-- models.yaml fields: generated by operator_keys.py --write, do not edit -->
+
+| Field | Sets | Values | Default |
+|---|---|---|---|
+| `label` | the model's readable name | text | its id |
+| `model` | `LLM_MODEL_REASONING` | text | required |
+| `window` | `LLM_MAX_MODEL_LEN` | 512 to 1048576 | required |
+| `output.reserve` | `LLM_RESERVED_OUTPUT_TOKENS` | 128 to 65536 | 2560 |
+| `output.ceiling` | `LLM_ANSWER_OUTPUT_CEILING` | 1 to 131072 | unset keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve |
+| `output.state_of_play` | `STATE_OF_PLAY_MAX_TOKENS` | 200 to 4000 | 900 |
+| `reasoning.reserve.simple` | `LLM_THINKING_RESERVE_TOKENS_SIMPLE` | 0 to 65536 | 8192 |
+| `reasoning.reserve.complex` | `LLM_THINKING_RESERVE_TOKENS_COMPLEX` | 0 to 65536 | 8192 |
+| `reasoning.standard.simple` | `LLM_REASONING_EFFORT_SIMPLE` | low, medium, high, xhigh | medium |
+| `reasoning.standard.complex` | `LLM_REASONING_EFFORT_COMPLEX` | low, medium, high, xhigh | medium |
+| `reasoning.efforts` | `LLM_REASONING_EFFORTS` | list of low, medium, high, xhigh | low,medium,xhigh |
+| `request.extra_body` | `LLM_EXTRA_BODY` | mapping | none |
+| `request.effort_transport` | `LLM_EFFORT_TRANSPORT` | top_level, chat_template, none | top_level |
+| `request.token_count` | `LLM_TOKEN_COUNT_SOURCE` | tokenize, completion_usage, auto, estimate | auto |
+| `history.turns` | `CHAT_MAX_TURNS` | 1 to 200 | 10 |
+| `history.turn_chars` | `CHAT_MAX_PRIOR_TURN_CHARS` | 200 to 200000 | 4000 |
+| `evidence.hits` | `ANSWER_HIT_LIMIT` | 1 to 100 | 16 |
+| `evidence.per_manual` | `RETRIEVE_MAX_CHUNKS_PER_DOC` | 1 to 100 | 5 |
+| `evidence.select_candidates` | `ANSWER_SELECT_CANDIDATES` | 2 to 100 | 40 |
+| `evidence.select_excerpt_chars` | `ANSWER_SELECT_EXCERPT_CHARS` | 100 to 8192 | 600 |
+| `evidence.expand_budget` | `ANSWER_EXPAND_BUDGET` | 1 to 128 | 16 |
+| `evidence.window_budget` | `ANSWER_WINDOW_BUDGET` | 0 to 1024 | 256 |
+| `evidence.research_excerpts` | `RESEARCH_MAX_PACKED_EXCERPTS` | 1 to 256 | 24 |
+| `evidence.identifier_excerpts` | `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS` | 1 to 64 | 32 |
+| `evidence.whole_read_tokens` | `READ_WHOLE_TOKEN_BUDGET` | 1024 to 786432 | 65536 |
+| `images.enabled` | `CHAT_IMAGES_ENABLED` | true, false | false |
+| `images.token_reserve` | `LLM_IMAGE_TOKEN_RESERVE` | 256 to 65536 | 6144 |
+| `max_concurrent` | `LLM_MAX_CONCURRENT` | 1 to 1000 | unset leaves only the total |
+| `planning.research_excerpts` | `RESEARCH_PLAN_MAX_EXCERPTS` | 1 to 64 | 16 |
+| `planning.research_excerpt_chars` | `RESEARCH_PLAN_EXCERPT_CHARS` | 100 to 4000 | 2000 |
+| `planning.research_tokens` | `RESEARCH_PLAN_MAX_TOKENS` | 32 to 32768 | 8192 |
+| `planning.tool_tokens` | `TOOL_RESEARCH_PLAN_MAX_TOKENS` | 32 to 32768 | 8192 |
+| `planning.tool_effort` | `TOOL_RESEARCH_PLAN_EFFORT` | lowest, low, medium, high, xhigh | lowest |
+
+<!-- end of the models.yaml fields -->
+
 <a id="scheduled-site-evaluation"></a>
 ### Scheduled site evaluation (default OFF)
 

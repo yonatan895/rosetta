@@ -86,7 +86,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "rerank_batch_size", "rerank_timeout_s", "http_connect_retries", "http_max_connections",
     "http_max_keepalive_connections", "embed_timeout_s", "embed_request_max_chars",
     "embed_request_max_inputs", "embed_request_streams", "llm_stream",
-    "chat_stream_progress_enabled", "representation_cache_ttl_s", "request_max_concurrent",
+    "chat_stream_progress_enabled", "representation_cache_ttl_s", "request_max_concurrent", "llm_max_concurrent",
     "request_queue_max", "request_queue_wait_s", "request_body_budget_bytes",
     "request_max_body_bytes",  # what a body of undeclared length takes of that budget
     # The hash stand-in for a missing reranker, and the alias an answer is retrieved from.
@@ -121,7 +121,7 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "health_qdrant_timeout_s", "health_embed_timeout_s", "health_rerank_timeout_s",
     "health_rerank_ttl_s",
     # Logs, metrics, traces and the feedback record, written about an answer.
-    "log_level", "metrics_enabled", "otel_sample_ratio", "otel_export_queue_size",
+    "llm_model_id", "llm_models", "log_level", "metrics_enabled", "otel_sample_ratio", "otel_export_queue_size",
     "otel_export_timeout_ms", "feedback_enabled", "feedback_queue_size", "feedback_timeout_s",
     "feedback_drain_timeout_s", "feedback_retention_days", "feedback_purge_first_delay_s",
     "feedback_purge_interval_s",

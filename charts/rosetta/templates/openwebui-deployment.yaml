@@ -284,7 +284,7 @@ spec:
             # forwarded by the Pipe. Caps equal the agent's Settings defaults (a chart
             # test pins them): 5 MiB, 3 per message, 2048 px downscale.
             - name: RAG_CHAT_IMAGES
-              value: "true"
+              value: {{ eq (toString .Values.models.reasoning.chatImagesEnabled) "true" | toString | quote }}
             - name: RAG_FILE_MAX_SIZE
               value: "5"
             - name: RAG_FILE_MAX_COUNT
@@ -337,6 +337,16 @@ spec:
                   name: {{ .Values.toolResearch.auditKey.secretName }}
                   key: {{ .Values.toolResearch.auditKey.key }}
             {{- end }}
+            {{- end }}
+            {{- with .Values.models.reasoning.otherModels }}
+            {{- $entries := list }}
+            {{- range .models }}
+            {{- $entries = append $entries (dict "id" .id "name" .label "images" (eq (toString .settings.CHAT_IMAGES_ENABLED) "true")) }}
+            {{- end }}
+            # The served models after the first: the docs Pipe lists one entry for each. The
+            # agent's LLM_MODELS comes from the same chart value.
+            - name: RAG_MODELS
+              value: {{ toJson $entries | quote }}
             {{- end }}
             # The docs Pipe's default answer depth (docs_pipe.py DEPTHS, first
             # entry): new chats and chats whose stored model id is gone use it.

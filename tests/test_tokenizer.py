@@ -17,7 +17,7 @@ from rosetta.agent.tokenizer import (
     estimate_tokens,
 )
 from rosetta.config import Settings
-from rosetta.ports import ChatMessage
+from rosetta.ports import ChatMessage, ModelCredential
 from tests.fakes import TokenizerPostFake
 
 
@@ -559,6 +559,18 @@ def test_completion_usage_text_counts_never_send_a_request():
         assert counter.count_tokens("synthetic text to price") == estimate_tokens("synthetic text to price")
         assert counter.remote_confirmed is False
     assert calls == []
+
+
+@pytest.mark.parametrize("callers,asked", [(True, 2), (False, 1)], ids=["one-callers-key", "the-agents-key"])
+def test_a_model_not_found_for_one_callers_key_leaves_the_count_to_the_others(callers, asked):
+    """The count route names the model, and a gateway may hide a model from one key. With the
+    agent's own key it says that the route is not served."""
+    counter, calls, client = _usage_counter(lambda request: httpx2.Response(404))
+    with client:
+        for key in ("sk-first", "sk-second"):
+            counter.with_credential(ModelCredential(key, callers=callers)).count_messages(
+                [ChatMessage(role="user", content="q")])
+    assert len(calls) == asked
 
 
 def test_completion_usage_count_sends_the_reasoning_key():

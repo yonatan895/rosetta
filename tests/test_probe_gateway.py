@@ -174,6 +174,24 @@ def test_unreachable_required_gateway_leg_fails(monkeypatch, route):
     assert main(["--require-reasoning"]) == 1
 
 
+def test_every_served_model_is_probed_with_its_own_settings(monkeypatch, capsys):
+    """All of them by default, one by --model-id."""
+    env = {"LLM_MODEL_ID": "one", "LLM_MODELS": json.dumps({
+        "keys": ["LLM_MODEL_REASONING", "LLM_EXTRA_BODY"], "models": [{"id": "two", "label": "Two", "settings": {
+            "LLM_MODEL_REASONING": "second", "LLM_EXTRA_BODY": '{"top_k": 7}'}}]})}
+    fake, rc = _run(monkeypatch, _healthy_routes(), **env)
+    out = capsys.readouterr().out
+    asked = [body for url, body in fake.bodies if url.endswith("/chat/completions")]
+    assert rc == 0 and "[OK] model two: " in out
+    assert [(body["model"], body.get("top_k")) for body in asked] == [("gw-reasoning", None), ("second", 7)]
+    fake, rc = _run(monkeypatch, _healthy_routes(), ["--model-id", "two"], **env)
+    asked = [body for url, body in fake.bodies if url.endswith("/chat/completions")]
+    assert rc == 0 and [body["model"] for body in asked] == ["second"]
+    with pytest.raises(SystemExit):
+        main(["--model-id", "gone"])
+    assert "--model-id is not a model this deployment serves" in capsys.readouterr().err
+
+
 def test_probe_score_dead_recommends_rerank_first(monkeypatch, capsys):
     routes = [r for r in _healthy_routes() if r[1] != "/v1/score"]
     routes.append(("POST", "/v1/score", 404, {}))

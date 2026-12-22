@@ -13,7 +13,14 @@ from rosetta.agent.answer import (
     as_chat_result,
 )
 from rosetta.agent.core_ports import ModelDone, ModelEvent, ModelToken
-from rosetta.ports import ChatMessage, ChatResult, LLMClient, TokenUsage, maybe_await
+from rosetta.ports import (
+    ChatMessage,
+    ChatResult,
+    LLMClient,
+    ModelCredential,
+    TokenUsage,
+    maybe_await,
+)
 
 
 @runtime_checkable
@@ -25,14 +32,22 @@ class StreamingClient(Protocol):
 
 
 class ModelAdapter:
-    def __init__(self, client: LLMClient) -> None:
+    def __init__(self, client: LLMClient, credential: ModelCredential | None = None) -> None:
         self._client = client
+        # One request's: this adapter is made per request, the client is shared.
+        self._credential = credential
 
     def _cap(self, max_tokens: int | None) -> dict[str, int]:
         """Forward the output cap only to clients that declare it."""
         if max_tokens is None or getattr(self._client, "supports_max_tokens", False) is not True:
             return {}
         return {"max_tokens": max_tokens}
+
+    def _auth(self) -> dict[str, ModelCredential]:
+        """The request's credential, as an argument of the call, to clients that declare it."""
+        if self._credential is None or getattr(self._client, "supports_credential", False) is not True:
+            return {}
+        return {"credential": self._credential}
 
     async def chat(
         self, messages: list[ChatMessage], reasoning_effort: str | None = None,
@@ -54,7 +69,7 @@ class ModelAdapter:
             with turn_record.attempt_scope(call):
                 result = as_chat_result(await maybe_await(self._client.chat(
                     messages, reasoning_effort=reasoning_effort, temperature=temperature,
-                    **cap,
+                    **cap, **self._auth(),
                 )))
             if call is not None:
                 call.result(result.finish_reason, result.usage, result.ttft_ms)
@@ -91,6 +106,7 @@ class ModelAdapter:
             return
         stream = client.chat_stream(
             messages, reasoning_effort=reasoning_effort, temperature=temperature, **cap,
+            **self._auth(),
         )
         frames = stream.__aiter__()
         tokens = 0

@@ -11,7 +11,9 @@ clients do not hold it.
 One slot per HTTP request, bound beside the turn record in a context variable, which tasks and
 worker threads copy. The gateway decides what a key may do. A refusal is kept in the slot, so it
 ends its own turn's later calls and never touches another caller's. A key is in no message, log
-line or repr of this module; the key's class (personal, department, site) is all that is recorded."""
+line or repr of this module; the key's class (personal or department) is all that is recorded.
+
+The key travels with each call as its `ModelCredential` (app.model_credential decides it)."""
 
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from rosetta.config import bearer_auth_headers
+from rosetta.ports import ModelCredential
 
 if TYPE_CHECKING:
     from rosetta.config import Settings
@@ -36,7 +38,7 @@ TLS_SCOPE_KEY: Final = "rosetta.tls_listener"
 # Checked before a header is built: the HTTP library's own error would quote an illegal value.
 _KEY_RE = re.compile(r"[A-Za-z0-9._~+/=-]{16,512}")
 
-Source = Literal["personal", "department", "site"]
+Source = Literal["personal", "department"]
 
 
 class ModelKeyRefused(Exception):
@@ -151,52 +153,31 @@ def bound(scope: MutableMapping[str, Any]) -> Iterator[None]:
         _SLOT.reset(token)
 
 
-@contextmanager
-def site_calls(settings: Settings) -> Iterator[None]:
-    """The process's own calls, made for no user (the start-up token-count check): the site's key."""
-    slot = _Slot([], tls=False)
-    slot.credential = _Credential("site", settings.llm_api_key)
-    token = _SLOT.set(slot)
-    try:
-        yield
-    finally:
-        _SLOT.reset(token)
-
-
 def client_settings(settings: Settings) -> Settings:
-    """The Settings the agent's reasoning-model client and count are built from: without the site's
-    key while each caller brings one."""
+    """The Settings a reasoning-model client is built from: without the site's key while each caller
+    brings one, so a call that lost its credential is refused and never made as the site."""
     return settings.model_copy(update={"llm_api_key": None}) if settings.caller_model_keys_enabled else settings
 
 
-def require(settings: Settings, groups: Collection[str]) -> None:
-    """Refuse a turn that brought no usable key, before any search or model call."""
-    if settings.caller_model_keys_enabled:
-        (_SLOT.get() or _Slot([], tls=False)).resolve(settings, groups)
+def credential(settings: Settings, groups: Collection[str]) -> ModelCredential:
+    """What this request's reasoning-model calls authenticate with, decided once: the agent's own
+    key, or with the switch on the caller's. Raises ModelKeyRefused for a request without one."""
+    if not settings.caller_model_keys_enabled:
+        return ModelCredential(settings.llm_api_key)
+    slot = _SLOT.get() or _Slot([], tls=False)
+    return ModelCredential((slot.credential or slot.resolve(settings, groups)).key, callers=True)
 
 
-def headers(own_key: str | None) -> dict[str, str]:
-    """The headers of one reasoning-model call: the one place a credential is put on a request. The
-    client's own key outside a request that brings one."""
-    slot = _SLOT.get()
-    if slot is None:
-        return bearer_auth_headers(own_key)
-    if slot.refused is not None:
-        raise slot.refused
-    if slot.credential is None:
-        raise _missing()
-    return bearer_auth_headers(slot.credential.key)
+def still_usable(credential: ModelCredential | None) -> None:
+    """Raise the refusal that ended this turn's calls, before one more is sent."""
+    if credential is not None and credential.callers and (refused := turn_refusal()) is not None:
+        raise refused
 
 
 def used() -> Source | None:
     """The class of key this request's calls carry; None while the switch is off."""
     slot = _SLOT.get()
     return slot.credential.source if slot is not None and slot.credential is not None else None
-
-
-def callers() -> bool:
-    """Whether this request's calls carry a caller's key, not the site's."""
-    return used() in ("personal", "department")
 
 
 def turn_refusal() -> ModelKeyRefused | None:
@@ -207,8 +188,8 @@ def turn_refusal() -> ModelKeyRefused | None:
 
 def refusal(status: int, body: bytes) -> ModelKeyRefused | None:
     """The gateway's refusal of a caller's key by its error type, else by its status; None for
-    any other answer and for the site's own key. The gateway's message is never read."""
-    if not callers() or status not in (400, 401, 403, 429):
+    any other answer. The gateway's message is never read."""
+    if status not in (400, 401, 403, 429):
         return None
     try:
         error = json.loads(body).get("error")
@@ -235,17 +216,18 @@ def _keep(found: ModelKeyRefused) -> ModelKeyRefused:
     return found
 
 
-async def acheck(response: Any) -> None:
-    """Raise the caller's refusal an async client's response states, read before raise_for_status."""
-    if callers() and response.status_code >= 400:
+async def acheck(response: Any, credential: ModelCredential | None) -> None:
+    """Raise the caller's refusal an async client's response states, read before raise_for_status.
+    The agent's own key has none: its refusal is the deployment's fault."""
+    if credential is not None and credential.callers and response.status_code >= 400:
         found = refusal(response.status_code, await response.aread())
         if found is not None:
             raise _keep(found) from None
 
 
-def check(response: Any) -> None:
+def check(response: Any, credential: ModelCredential | None) -> None:
     """`acheck` for a sync client's response."""
-    if callers() and response.status_code >= 400:
+    if credential is not None and credential.callers and response.status_code >= 400:
         found = refusal(response.status_code, response.read())
         if found is not None:
             raise _keep(found) from None

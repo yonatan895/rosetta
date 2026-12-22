@@ -124,6 +124,14 @@ class OperatorKey:
     sensitive: bool = False
     # One of the keys every site sets: listed first in airgap.env.example and `airgap:config show`.
     site_sets: bool = False
+    # The key's field in models.yaml (models_file.py), dotted below the model's id. Only a key
+    # whose right value follows from the served reasoning model has one (its name, window, output
+    # limits, efforts, request form, images, or how much text is packed into its window); never a
+    # secret, an address, a platform limit or an ingest key.
+    model_field: str = ""
+    # The field's form where it is not one value: a list of `model_items`, or a free mapping.
+    model_form: Literal["", "list", "mapping"] = ""
+    model_items: tuple[str, ...] = ()
     # The birth rule (LIFECYCLES above); empty fails --check, which names what is missing.
     lifecycle: str = ""
     exit_evidence: str = ""
@@ -416,7 +424,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "LLM_MODEL_REASONING", _SEC_INFERENCE, "str", "",
         "Designated reasoning model alias (empty keeps answers/chat disabled).",
         _EX_CHART, helm_path="models.reasoning.model", chart_env=("LLM_MODEL_REASONING",),
-        site_sets=True, lifecycle="site-fact",
+        site_sets=True, model_field="model", lifecycle="site-fact",
+    ),
+    OperatorKey(
+        "LLM_MODELS_FILE", _SEC_INFERENCE, "str", "",
+        "Name of the models*.yaml file beside the operator file that holds the model settings.",
+        frozenset({"shell_snapshot", "example", "preflight"}),
+        lifecycle="site-fact",
     ),
     OperatorKey(
         "GATEWAY_PROBE_MAX_TOKENS", _SEC_INFERENCE, "int", 16,
@@ -429,49 +443,49 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Served reasoning model context window in tokens (512..1048576).",
         _EX_CHART, helm_path="models.reasoning.maxModelLen", chart_env=("LLM_MAX_MODEL_LEN",),
         min_value=512, max_value=1048576,
-        lifecycle="site-fact",
+        model_field="window", lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_RESERVED_OUTPUT_TOKENS", _SEC_INFERENCE, "int", 2560,
         "Output token budget reserved for final answers (128..65536).",
         _EX_CHART, helm_path="models.reasoning.reservedOutputTokens",
         chart_env=("LLM_RESERVED_OUTPUT_TOKENS",), min_value=128, max_value=65536,
-        lifecycle="capacity",
+        model_field="output.reserve", lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_THINKING_RESERVE_TOKENS_SIMPLE", _SEC_INFERENCE, "int", 8192,
         "Thinking-token reserve for simple prompts (0..65536).",
         _EX_CHART, helm_path="models.reasoning.thinkingReserveTokensSimple",
         chart_env=("LLM_THINKING_RESERVE_TOKENS_SIMPLE",), min_value=0, max_value=65536,
-        lifecycle="capacity",
+        model_field="reasoning.reserve.simple", lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_THINKING_RESERVE_TOKENS_COMPLEX", _SEC_INFERENCE, "int", 8192,
         "Thinking-token reserve for complex prompts (0..65536).",
         _EX_CHART, helm_path="models.reasoning.thinkingReserveTokensComplex",
         chart_env=("LLM_THINKING_RESERVE_TOKENS_COMPLEX",), min_value=0, max_value=65536,
-        lifecycle="capacity",
+        model_field="reasoning.reserve.complex", lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_REASONING_EFFORT_SIMPLE", _SEC_INFERENCE, "enum", "medium",
         "Reasoning effort for simple prompts (must be listed in LLM_REASONING_EFFORTS).",
         _EX_CHART, helm_path="models.reasoning.reasoningEffortSimple",
         chart_env=("LLM_REASONING_EFFORT_SIMPLE",), allowed_values=("low", "medium", "high", "xhigh"),
-        lifecycle="capacity",
+        model_field="reasoning.standard.simple", lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_REASONING_EFFORT_COMPLEX", _SEC_INFERENCE, "enum", "medium",
         "Reasoning effort for complex prompts (must be listed in LLM_REASONING_EFFORTS).",
         _EX_CHART, helm_path="models.reasoning.reasoningEffortComplex",
         chart_env=("LLM_REASONING_EFFORT_COMPLEX",), allowed_values=("low", "medium", "high", "xhigh"),
-        lifecycle="capacity",
+        model_field="reasoning.standard.complex", lifecycle="capacity",
     ),
     OperatorKey(
         "LLM_REASONING_EFFORTS", _SEC_INFERENCE, "str", "low,medium,xhigh",
         "Comma-separated ascending subset of low/medium/high/xhigh accepted by the served template.",
         _EX_CHART, helm_path="models.reasoning.reasoningEfforts",
         chart_env=("LLM_REASONING_EFFORTS",),
-        lifecycle="site-fact",
+        model_field="reasoning.efforts", model_form="list", model_items=("low", "medium", "high", "xhigh"), lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_STREAM", _SEC_INFERENCE, "bool", False,
@@ -483,21 +497,21 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "LLM_EXTRA_BODY", _SEC_INFERENCE, "str", "",
         "Optional JSON object merged into every chat completion request (max 4096 chars).",
         _EX_CHART, helm_path="models.reasoning.extraBody", chart_env=("LLM_EXTRA_BODY",),
-        lifecycle="site-fact",
+        model_field="request.extra_body", model_form="mapping", lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_EFFORT_TRANSPORT", _SEC_INFERENCE, "enum", "top_level",
         "Where reasoning_effort is placed in chat requests (top_level, chat_template, or none).",
         _EX_CHART, helm_path="models.reasoning.effortTransport",
         chart_env=("LLM_EFFORT_TRANSPORT",), allowed_values=("top_level", "chat_template", "none"),
-        lifecycle="site-fact",
+        model_field="request.effort_transport", lifecycle="site-fact",
     ),
     OperatorKey(
         "LLM_TOKEN_COUNT_SOURCE", _SEC_INFERENCE, "enum", "auto",
         "Source for prompt token counting (auto, tokenize, completion_usage, or estimate).",
         _EX_CHART, helm_path="models.reasoning.tokenCountSource",
         chart_env=("LLM_TOKEN_COUNT_SOURCE",), allowed_values=("tokenize", "completion_usage", "auto", "estimate"),
-        lifecycle="site-fact",
+        model_field="request.token_count", lifecycle="site-fact",
     ),
     OperatorKey(
         "REQUEST_DEADLINE_S", _SEC_INFERENCE, "int", 270,
@@ -645,28 +659,28 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Maximum prior chat messages kept in prompt history (1..200).",
         _EX_CHART, helm_path="models.reasoning.chatMaxTurns",
         chart_env=("CHAT_MAX_TURNS",), min_value=1, max_value=200,
-        lifecycle="capacity",
+        model_field="history.turns", lifecycle="capacity",
     ),
     OperatorKey(
         "CHAT_MAX_PRIOR_TURN_CHARS", _SEC_CHAT, "int", 4000,
         "Maximum characters kept per prior chat message (200..200000).",
         _EX_CHART, helm_path="models.reasoning.chatMaxPriorTurnChars",
         chart_env=("CHAT_MAX_PRIOR_TURN_CHARS",), min_value=200, max_value=200000,
-        lifecycle="capacity",
+        model_field="history.turn_chars", lifecycle="capacity",
     ),
     OperatorKey(
         "ANSWER_HIT_LIMIT", _SEC_CHAT, "int", 16,
         "Retrieved hits packed per answer/chat request (1..100).",
         _EX_CHART, helm_path="models.reasoning.answerHitLimit",
         chart_env=("ANSWER_HIT_LIMIT",), min_value=1, max_value=100,
-        lifecycle="capacity",
+        model_field="evidence.hits", lifecycle="capacity",
     ),
     OperatorKey(
         "RETRIEVE_MAX_CHUNKS_PER_DOC", _SEC_CHAT, "int", 5,
         "Maximum chunks kept per manual across all retrieval endpoints (1..100).",
         _EX_CHART, helm_path="models.reasoning.retrieveMaxChunksPerDoc",
         chart_env=("RETRIEVE_MAX_CHUNKS_PER_DOC",), min_value=1, max_value=100,
-        lifecycle="capacity",
+        model_field="evidence.per_manual", lifecycle="capacity",
     ),
     OperatorKey(
         "ANSWER_SELECT_ENABLED", _SEC_CHAT, "bool", True,
@@ -718,7 +732,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Enable pasted images in Open WebUI temporary chats (requires --probe-image pass).",
         _EX_CHART, helm_path="models.reasoning.chatImagesEnabled",
         chart_env=("CHAT_IMAGES_ENABLED",),
-        lifecycle="switch",
+        model_field="images.enabled", lifecycle="switch",
     ),
     OperatorKey(
         "RESEARCH_MODE_ENABLED", _SEC_CHAT, "bool", False,
@@ -732,7 +746,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Prompt tokens reserved per pasted chat image (256..65536).",
         _EX_CHART, helm_path="models.reasoning.imageTokenReserve",
         chart_env=("LLM_IMAGE_TOKEN_RESERVE",), min_value=256, max_value=65536,
-        lifecycle="capacity",
+        model_field="images.token_reserve", lifecycle="capacity",
     ),
     OperatorKey(
         "CHAT_IMAGE_MAX_BYTES", _SEC_CHAT, "int", 5242880,
@@ -1694,9 +1708,10 @@ OPERATOR_KEYS += tuple(
     OperatorKey(
         tunable.name, _tunables.SECTION, tunable.kind,  # type: ignore[arg-type]
         None if tunable.unset_means else tunable.default, tunable.description,
-        frozenset({"shell_snapshot", "example", "preflight", "tunable"}),
+        frozenset({"shell_snapshot", "preflight", "tunable"} | (set() if tunable.models_only else {"example"})),
         min_value=tunable.minimum, max_value=tunable.maximum, allowed_values=tunable.choices,
         lifecycle=tunable.lifecycle, exit_evidence=tunable.exit_evidence, review_by=tunable.review_by,
+        model_field=tunable.model_field,
     )
     for tunable in _tunables.TUNABLES
 )
@@ -1752,6 +1767,133 @@ def site_sets_block() -> str:
     lines += [f"#   {entry.name.ljust(width)}  {entry.section.split(' (')[0]}" for entry in entries]
     lines.append(SITE_SETS_END)
     return "\n".join(lines)
+
+
+# --- models.yaml: the schema, the example and the documentation table, from `model_field`.
+MODELS_SCHEMA = "scripts/airgap/models.schema.json"
+MODELS_EXAMPLE = "models.yaml.example"
+MODELS_DOC = "docs/deploy.md"
+MODELS_DOC_BEGIN = "<!-- models.yaml fields: generated by operator_keys.py --write, do not edit -->"
+MODELS_DOC_END = "<!-- end of the models.yaml fields -->"
+# A guard against a pasted file, no limit of the design: each model costs the agent one client, one
+# token counter and its Settings, and the user one more entry to choose from.
+MAX_MODELS = 5
+_MODEL_REQUIRED = ("LLM_MODEL_REASONING", "LLM_MAX_MODEL_LEN")
+# Placeholder ids and names, one per window size; no quality value is suggested.
+_EXAMPLE_MODELS = (("large", "Large window", 1048576), ("small", "Small window", 262144))
+
+
+def model_entries() -> tuple[OperatorKey, ...]:
+    """The keys models.yaml can set, in the order of its fields: the required two first."""
+    entries = [entry for entry in OPERATOR_KEYS if entry.model_field]
+    groups = list(dict.fromkeys(entry.model_field.split(".")[0] for entry in entries))
+    return tuple(sorted(entries, key=lambda entry: groups.index(entry.model_field.split(".")[0])))
+
+
+def model_keys() -> tuple[str, ...]:
+    return tuple(entry.name for entry in model_entries())
+
+
+def _model_default(entry: OperatorKey) -> str:
+    tunable = _tunables.BY_NAME.get(entry.name)
+    if tunable is not None and tunable.unset_means:
+        return f"unset {tunable.unset_means}"
+    if isinstance(entry.default, bool):
+        return str(entry.default).lower()
+    return "none" if entry.default in (None, "") else str(entry.default)
+
+
+def _model_values(entry: OperatorKey) -> str:
+    if entry.model_form == "list":
+        return "list of " + ", ".join(entry.model_items)
+    if entry.model_form == "mapping":
+        return "mapping"
+    if entry.allowed_values:
+        return ", ".join(entry.allowed_values)
+    if entry.key_type == "bool":
+        return "true, false"
+    return "text" if entry.min_value is None else f"{entry.min_value} to {entry.max_value}"
+
+
+def _model_leaf(entry: OperatorKey) -> dict[str, object]:
+    spec: dict[str, object] = {"x-key": entry.name, "description": entry.description}
+    if entry.model_form == "list":
+        return {**spec, "type": "array", "minItems": 1, "uniqueItems": True,
+                "items": {"type": "string", "enum": list(entry.model_items)}}
+    if entry.model_form == "mapping":
+        return {**spec, "type": "object"}
+    if entry.key_type == "bool":
+        return {**spec, "type": "boolean"}
+    if entry.key_type == "int":
+        return {**spec, "type": "integer", "minimum": entry.min_value, "maximum": entry.max_value}
+    if entry.allowed_values:
+        return {**spec, "type": "string", "enum": list(entry.allowed_values)}
+    return {**spec, "type": "string", "minLength": 1, "maxLength": 256}
+
+
+def models_schema() -> str:
+    """models.schema.json: what models_file.py enforces and an editor checks."""
+    model: dict[str, object] = {
+        "type": "object", "additionalProperties": False,
+        "required": [entry.model_field for entry in model_entries() if entry.name in _MODEL_REQUIRED],
+        "properties": {"label": {"type": "string", "minLength": 1, "maxLength": 60,
+                                 "description": "The model's readable name; its id when left out."}},
+    }
+    for entry in model_entries():
+        *groups, leaf = entry.model_field.split(".")
+        place = model
+        for group in groups:
+            place = place["properties"].setdefault(  # type: ignore[attr-defined]
+                group, {"type": "object", "additionalProperties": False, "properties": {}})
+        place["properties"][leaf] = _model_leaf(entry)  # type: ignore[index]
+    return json.dumps({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$comment": "Generated by scripts/airgap/operator_keys.py --write, do not edit.",
+        "type": "object", "additionalProperties": False, "required": ["models"],
+        "properties": {"models": {
+            "type": "object", "minProperties": 1, "maxProperties": MAX_MODELS,
+            "propertyNames": {"pattern": "^[a-z0-9][a-z0-9-]{0,31}$"}, "additionalProperties": model}},
+    }, indent=1) + "\n"
+
+
+def models_example() -> str:
+    """models.yaml.example: what a model must set, then every other field, commented out with its
+    default. Uncommented as it stands, it is a valid file that changes nothing."""
+    lines = [f"# yaml-language-server: $schema={MODELS_SCHEMA}",
+             "# Generated by scripts/airgap/operator_keys.py --write, do not edit.",
+             "# The served reasoning models and each one's settings (docs/deploy.md#models-file). Copy to",
+             "# models.yaml beside airgap.env, fill in, and set LLM_MODELS_FILE=models.yaml there. The first",
+             "# model is the default one; remove what you do not serve. A field left out keeps its default.",
+             "# The site's addresses, Secrets and limits stay in airgap.env.", "models:"]
+    for key, label, window in _EXAMPLE_MODELS:
+        lines += [f"  {key}:", f"    label: {label}"]
+        shown: list[str] = []
+        for entry in model_entries():
+            *groups, leaf = entry.model_field.split(".")
+            if entry.name in _MODEL_REQUIRED:
+                value = "model-name-in-the-gateway" if entry.name == "LLM_MODEL_REASONING" else str(window)
+                lines.append(f"    {leaf}: {value}  # {entry.name}")
+                continue
+            common = next((n for n, (a, b) in enumerate(zip(shown, groups)) if a != b), min(len(shown), len(groups)))  # noqa: B905
+            lines += [f"    # {'  ' * depth}{groups[depth]}:" for depth in range(common, len(groups))]
+            shown = groups
+            default = "" if entry.default in (None, "") else _shown_default(entry)
+            value = ("{}" if entry.model_form == "mapping"
+                     else f"[{default.replace(',', ', ')}]" if entry.model_form == "list" else default)
+            lines.append(f"    # {'  ' * len(groups)}{leaf}: {value}  # {entry.name}: {_model_values(entry)}")
+    return "\n".join(lines) + "\n"
+
+
+def _shown_default(entry: OperatorKey) -> str:
+    return str(entry.default).lower() if isinstance(entry.default, bool) else str(entry.default)
+
+
+def models_doc() -> str:
+    lines = [MODELS_DOC_BEGIN, "", "| Field | Sets | Values | Default |", "|---|---|---|---|",
+             "| `label` | the model's readable name | text | its id |"]
+    lines += [f"| `{entry.model_field}` | `{entry.name}` | {_model_values(entry)} | "
+              f"{'required' if entry.name in _MODEL_REQUIRED else _model_default(entry)} |" for entry in model_entries()]
+    return "\n".join([*lines, "", MODELS_DOC_END])
 
 
 def operator_env_keys() -> tuple[str, ...]:
@@ -1928,6 +2070,14 @@ def check_sync(root: Path) -> list[str]:
     for entry in site_sets_keys():
         if "example" not in entry.surfaces:
             findings.append(f"scripts/airgap/operator_keys.py: {entry.name} is site_sets but has no example line")
+
+    # 9. The dictionary of models.yaml, its example and its documentation table are generated.
+    for relative, text in ((MODELS_SCHEMA, models_schema()), (MODELS_EXAMPLE, models_example())):
+        path = root / relative
+        if not path.is_file() or path.read_text(encoding="utf-8") != text:
+            findings.append(f"{relative}: differs from the registry's model_field entries{regenerate}")
+    if models_doc() not in (root / MODELS_DOC).read_text(encoding="utf-8"):
+        findings.append(f"{MODELS_DOC}: the models.yaml table differs from the registry's model_field entries{regenerate}")
     return findings
 
 
@@ -1948,6 +2098,9 @@ def write_generated(root: Path) -> None:
     replace(root / "charts" / "rosetta" / "values.schema.json", r'^    "tunables": [^\n]*$', _tunables.schema_line())
     replace(root / "airgap.env.example",
             re.escape(SITE_SETS_BEGIN) + r".*?" + re.escape(SITE_SETS_END), site_sets_block())
+    replace(root / MODELS_DOC, re.escape(MODELS_DOC_BEGIN) + r".*?" + re.escape(MODELS_DOC_END), models_doc())
+    (root / MODELS_SCHEMA).write_text(models_schema(), encoding="utf-8")
+    (root / MODELS_EXAMPLE).write_text(models_example(), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:

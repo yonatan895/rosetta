@@ -49,7 +49,9 @@ VERIFICATION_STATES = ("insufficient_evidence", "unverified_draft", "generation_
 QUERY_KINDS = ("identifier", "nl")
 COMPLEXITIES = ("simple", "complex")
 FINISH_REASONS = ("stop", "length", "content_filter", "tool_calls", "function_call")
-# Identity labels: 6-40 lowercase hex only; model names are deliberately not reported.
+# Identity labels: 6-40 lowercase hex, and the id a model has in the operator's models file; served
+# model names are deliberately not reported.
+_MODEL_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _HEX_RE = re.compile(r"[0-9a-f]{6,40}")
 _BUILD_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")  # a corpus build's UUID
 _UNKNOWN = "\0unknown"
@@ -185,6 +187,9 @@ def _settings_group(label: str, answers: list[dict[str, Any]],
         "release": identity("release", _HEX_RE),
         "extraction_rules_version": identity("extraction_rules_version", _HEX_RE),
         "corpus_build": identity("corpus_build", _BUILD_RE),
+        # Only where the operator keeps a models file: other reports keep their shape.
+        **({"model_id": identity("model_id", _MODEL_ID_RE)}
+           if any(t.get("model_id") for t in tele) else {}),
     }
 
 
@@ -332,8 +337,8 @@ def _md_by_settings(split: dict[str, Any]) -> list[str]:
             for g in groups for key, q in g["numeric"].items()]
     out += ["", "| settings_digest | identity | value | answers |", "|---|---|---|---|"]
     out += [f"| {g['settings_digest']} | {key} | {value} | {n} |" for g in groups
-            for key in ("release", "extraction_rules_version", "corpus_build")
-            for value, n in g[key].items()]
+            for key in ("release", "extraction_rules_version", "corpus_build", "model_id")
+            for value, n in g.get(key, {}).items()]
     return [*out, ""]
 
 

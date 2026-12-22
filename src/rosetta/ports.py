@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Awaitable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, runtime_checkable
 from uuid import UUID
 
@@ -358,6 +359,16 @@ class ChatResult(BaseModel):
     # The model name the upstream reported in its response, when it reported one: a label only
     # (the tool qualification's receipt digests it), never routed or retried on.
     served_model: str | None = None
+
+
+@dataclass(frozen=True)
+class ModelCredential:
+    """What one call to a reasoning model authenticates with, passed with the call and never kept
+    by a client. `callers`: the key is one caller's own, so an endpoint's refusal of it says
+    nothing about the model for anybody else and changes no state the callers share."""
+
+    key: str | None = field(default=None, repr=False)
+    callers: bool = False
 
 
 @runtime_checkable

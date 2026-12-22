@@ -8,6 +8,7 @@ Fail-closed with "FAIL: ..." on invalid selected input; never prints secrets."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -35,6 +36,7 @@ try:
         reasoning_overrides,
         request_overrides,
         require_no_retired_keys,
+        require_every_model_starts,
         require_plan_effort_sent,
         require_research_mode_starts,
         require_zos_bridge_agent_bounds,
@@ -69,6 +71,7 @@ except ModuleNotFoundError:
         reasoning_overrides,
         request_overrides,
         require_no_retired_keys,
+        require_every_model_starts,
         require_plan_effort_sent,
         require_research_mode_starts,
         require_zos_bridge_agent_bounds,
@@ -366,9 +369,11 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         require_research_mode_starts(os.environ)
     except ValueError as exc:
         die(str(exc))
-    # The planning effort a pod would refuse to start with (listed, and sent), after the tunables.
+    # The planning effort a pod would refuse to start with (listed, and sent), after the tunables;
+    # then every rule again for each further model of the models file.
     try:
         require_plan_effort_sent(os.environ)
+        require_every_model_starts(os.environ)
     except ValueError as exc:
         die(str(exc))
 
@@ -482,6 +487,9 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
 
     reasoning_model = env("LLM_MODEL_REASONING")
     reasoning_base = env("LLM_BASE_URL") if reasoning_model else ""
+    # common.sh resolved the models file: the default model's settings are the ordinary keys.
+    models_file = json.loads(os.environ.get(tunables.MODELS_ENV) or '{"keys": [], "models": []}')
+    models = models_file["models"]
 
     try:
         # Site sizing keys AGENT_*: unset keeps the chart default.
@@ -572,6 +580,9 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
                 **embedding_overrides(model_config),
             },
             "reasoning": {"baseUrl": reasoning_base, "model": reasoning_model,
+                          **({"modelId": models[0]["id"]} if models else {}),
+                          **({"otherModels": {"keys": models_file["keys"], "models": models[1:]}}
+                             if len(models) > 1 else {}),
                           **reasoning_overrides(model_config)},
             "rerank": {
                 "enabled": rerank_enabled,
