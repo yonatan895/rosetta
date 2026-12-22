@@ -17,8 +17,7 @@ import time
 import unicodedata
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterator, Mapping, MutableMapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Final
@@ -47,6 +46,7 @@ from rosetta.mcp.tool_auth import (
     TokenExchanger,
     audit_tag_from_scope,
     principal_from_scope,
+    time_left_from_scope,
 )
 
 log = logging.getLogger("gateway")
@@ -253,6 +253,10 @@ class ToolContext:
     request_id: str
     sub_hash: str
     limits: Limits
+    # Event-loop time at which the caller is answered whatever the handler does; None: unstated.
+    ends_at: float | None = None
+    # Set once nobody waits for the result any more.
+    abandoned: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 @dataclass(frozen=True)
@@ -745,10 +749,47 @@ def fit_text_tail(text: str, limits: Limits, *, prefix: str = "", suffix: str = 
 # --- per-user limits -------------------------------------------------------------------
 
 
+# A call that finds no free slot waits for one, no longer than this share of the time its caller
+# gives it, so at least as much is left for the call itself.
+QUEUE_WAIT_SHARE: Final = 0.5
+# Calls one caller may have waiting, for each slot it may hold; with a gateway-wide cap, twice as
+# many for each of those slots over all callers. A call past either is refused at once.
+QUEUE_PER_SLOT: Final = 3
+# A caller that states its time is answered this much before that time is over, so it reads the
+# gateway's own reason and not its own timeout.
+ANSWER_MARGIN_S: Final = 0.5
+
+
+@dataclass(eq=False)
+class _Waiting:
+    """One call in the queue; `granted` carries its slot."""
+
+    sub: str
+    turn: str
+    own: Limits
+    granted: asyncio.Future[Slot]
+
+
+class Slot:
+    """One call's place among the calls in flight, given back once."""
+
+    def __init__(self, limiter: UserLimiter, sub: str, turn: str) -> None:
+        self._limiter: UserLimiter | None = limiter
+        self._sub = sub
+        self._turn = turn
+
+    def release(self) -> None:
+        limiter, self._limiter = self._limiter, None
+        if limiter is not None:
+            limiter._released(self._sub, self._turn)
+
+
 class UserLimiter:
     """Per-`sub` concurrency cap and sliding one-minute rate, in memory (one replica),
-    plus the optional gateway-wide caps. A refused call counts against no rate; idle
-    users are forgotten, so memory follows active users only."""
+    plus the optional gateway-wide caps: the one place that counts every call to the backend,
+    whichever pod or user it came from. A call over a concurrency cap waits in a bounded queue;
+    one over a rate is refused at once, a waiting call counted as made. A refused call counts
+    against no rate; idle users are forgotten, so memory follows active users only."""
 
     def __init__(self, limits: Limits, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._limits = limits
@@ -757,42 +798,104 @@ class UserLimiter:
         self._active: dict[str, int] = {}
         self._total_calls: deque[float] = deque()
         self._total_active = 0
+        self._turns: dict[tuple[str, str], int] = {}
+        self._waiting: list[_Waiting] = []
 
-    @contextmanager
-    def slot(self, sub: str, caller_limits: Limits | None = None) -> Iterator[None]:
-        """One call's slot. `caller_limits` replaces the per-caller bounds for a caller with
-        limits of its own (the agent at a gateway, ADR-0017 D4); the gateway-wide caps are
-        always this limiter's, so every caller shares them."""
+    async def acquire(
+        self,
+        sub: str,
+        caller_limits: Limits | None = None,
+        *,
+        turn: str = "",
+        wait_s: float = 0.0,
+        gone: asyncio.Future[None] | None = None,
+    ) -> Slot:
+        """One call's slot, waiting at most `wait_s` for one (then `busy`) and no longer than
+        its caller stays (`gone` done: `_Disconnected`). `caller_limits` replaces the per-caller
+        bounds for a caller with limits of its own (the agent at a gateway, ADR-0017 D4); the
+        gateway-wide caps are always this limiter's, so every caller shares them. A free slot
+        goes to the waiting caller with the fewest calls in flight, within it to the `turn` (the
+        user a call was made for) with the fewest, of these to the longest waiting call: no
+        caller and no turn that asks for many reads at once holds the others out."""
+        own = caller_limits or self._limits
+        self._check_rates(sub, own)
+        if self._free(sub, own):
+            return self._take(sub, turn)
+        ahead = sum(1 for w in self._waiting if w.sub == sub)
+        total = self._limits.max_concurrent_total
+        if (
+            wait_s <= 0
+            or ahead >= QUEUE_PER_SLOT * own.max_concurrent_per_user
+            or (total is not None and len(self._waiting) >= 2 * QUEUE_PER_SLOT * total)
+        ):
+            raise GatewayError("busy")
+        mine = _Waiting(sub, turn, own, asyncio.get_running_loop().create_future())
+        self._waiting.append(mine)
+        kept = False
+        try:
+            waits: set[asyncio.Future[Any]] = {mine.granted} if gone is None else {mine.granted, gone}
+            await asyncio.wait(
+                waits,
+                timeout=wait_s,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if gone is not None and gone.done():
+                raise _Disconnected
+            if not mine.granted.done():
+                raise GatewayError("busy")
+            kept = True
+            return mine.granted.result()
+        finally:
+            if mine in self._waiting:
+                self._waiting.remove(mine)
+            elif not kept:
+                mine.granted.result().release()  # granted as its caller left
+
+    def _check_rates(self, sub: str, own: Limits) -> None:
         now = self._clock()
-        limits = self._limits
-        own = caller_limits or limits
-        if self._active.get(sub, 0) >= own.max_concurrent_per_user:
-            raise GatewayError("busy")
-        if limits.max_concurrent_total is not None and self._total_active >= limits.max_concurrent_total:
-            raise GatewayError("busy")
         window = self._calls.setdefault(sub, deque())
         while window and now - window[0] >= 60.0:
             window.popleft()
-        if len(window) >= own.rate_per_minute:
+        if len(window) + sum(1 for w in self._waiting if w.sub == sub) >= own.rate_per_minute:
             raise GatewayError("rate_limited")
         total = self._total_calls
         while total and now - total[0] >= 60.0:
             total.popleft()
-        if limits.rate_per_minute_total is not None and len(total) >= limits.rate_per_minute_total:
+        cap = self._limits.rate_per_minute_total
+        if cap is not None and len(total) + len(self._waiting) >= cap:
             raise GatewayError("rate_limited")
-        window.append(now)
-        if limits.rate_per_minute_total is not None:
-            total.append(now)
+
+    def _free(self, sub: str, own: Limits) -> bool:
+        total = self._limits.max_concurrent_total
+        return self._active.get(sub, 0) < own.max_concurrent_per_user and (
+            total is None or self._total_active < total
+        )
+
+    def _take(self, sub: str, turn: str) -> Slot:
+        now = self._clock()
+        self._calls.setdefault(sub, deque()).append(now)
+        if self._limits.rate_per_minute_total is not None:
+            self._total_calls.append(now)
         self._active[sub] = self._active.get(sub, 0) + 1
+        self._turns[sub, turn] = self._turns.get((sub, turn), 0) + 1
         self._total_active += 1
-        try:
-            yield
-        finally:
-            self._total_active -= 1
-            self._active[sub] -= 1
-            if not self._active[sub]:
-                del self._active[sub]
-            self._forget_idle(now)
+        return Slot(self, sub, turn)
+
+    def _released(self, sub: str, turn: str) -> None:
+        self._total_active -= 1
+        self._active[sub] -= 1
+        if not self._active[sub]:
+            del self._active[sub]
+        self._turns[sub, turn] -= 1
+        if not self._turns[sub, turn]:
+            del self._turns[sub, turn]
+        # Every slot a waiting call can take is given now, so none is free for a call that
+        # arrives later while an earlier one could have had it.
+        while ready := [w for w in self._waiting if self._free(w.sub, w.own)]:
+            first = min(ready, key=lambda w: (self._active.get(w.sub, 0), self._turns.get((w.sub, w.turn), 0)))
+            self._waiting.remove(first)
+            first.granted.set_result(self._take(first.sub, first.turn))
+        self._forget_idle(self._clock())
 
     def _forget_idle(self, now: float) -> None:
         for sub in [s for s, w in self._calls.items() if not w or now - w[-1] >= 60.0]:
@@ -1139,7 +1242,19 @@ async def _respond(send: Send, status: int, payload: object | None) -> None:
 
 
 class _Disconnected(Exception):
-    """The client went away before its body arrived; nothing is answered."""
+    """The client went away before its body arrived or before its call ended; nothing is
+    answered."""
+
+
+async def _gone(receive: Receive) -> None:
+    """Returns once the client has left; the request's body is already read. A server that
+    cannot say so never ends this."""
+    try:
+        left = (await receive())["type"] == "http.disconnect"
+    except Exception:  # noqa: BLE001 - an unknown state is "still there"
+        left = False
+    if not left:
+        await asyncio.get_running_loop().create_future()
 
 
 async def _read_body(receive: Receive, cap: int) -> bytes | None:
@@ -1168,6 +1283,7 @@ class GatewayApp:
         version: str,
         caller_limits: Limits | None = None,
         require_tag: bool = False,
+        finish_abandoned: bool = False,
     ) -> None:
         names = [t.name for t in tools]
         if len(set(names)) != len(names):
@@ -1179,6 +1295,11 @@ class GatewayApp:
         self.caller_limits = caller_limits
         # The agent's app (ADR-0017 D4): no tool call without the user's forwarded audit tag.
         self.require_tag = require_tag
+        # True where a dropped call may run on at the backend (a Splunk search): a call nobody
+        # waits for any more keeps its slot until the backend call itself has ended. Else it is
+        # cancelled and its slot is free at once.
+        self.finish_abandoned = finish_abandoned
+        self._abandoned: set[asyncio.Task[ToolOutput]] = set()
         self.server_info = {"name": f"mainframe-rag-{gateway}-gateway", "version": version}
 
     async def __call__(self, scope: MutableMapping[str, Any], receive: Receive, send: Send) -> None:
@@ -1212,11 +1333,17 @@ class GatewayApp:
         except ValueError, RecursionError:
             await _respond(send, 400, _rpc_error(None, PARSE_ERROR, "invalid JSON"))
             return
-        reply = await self._dispatch(scope, message)
+        gone = asyncio.ensure_future(_gone(receive))
+        try:
+            reply = await self._dispatch(scope, message, gone)
+        except _Disconnected:
+            return
+        finally:
+            gone.cancel()
         await _respond(send, 202 if reply is None else 200, reply)
 
     async def _dispatch(
-        self, scope: MutableMapping[str, Any], message: object
+        self, scope: MutableMapping[str, Any], message: object, gone: asyncio.Future[None]
     ) -> dict[str, object] | None:
         if not isinstance(message, dict):
             return _rpc_error(None, INVALID_REQUEST, "request must be an object")
@@ -1277,13 +1404,60 @@ class GatewayApp:
                 msg_id,
                 await self._call(
                     principal_from_scope(scope), tool, params.get("arguments") or {},
-                    audit_tag_from_scope(scope),
+                    audit_tag_from_scope(scope), time_left_from_scope(scope), gone,
                 ),
             )
         return _rpc_error(msg_id, METHOD_NOT_FOUND, "unsupported method")
 
+    async def _run(
+        self, principal: Principal, tool: Tool, args: dict[str, Any], ctx: ToolContext,
+        turn: str, wait_s: float, gone: asyncio.Future[None],
+    ) -> ToolOutput:
+        """The handler's result, in a slot, by `ctx.ends_at` (`upstream_timeout`) and while the
+        caller stays (`_Disconnected`). The handler runs in its own task, which gives the slot
+        back when it ends, however that is and whoever still waits."""
+        assert ctx.ends_at is not None
+        clock = asyncio.get_running_loop().time
+        slot = await self.limiter.acquire(
+            principal.sub, self.caller_limits, turn=turn, wait_s=wait_s, gone=gone
+        )
+        # A handler that finishes for nobody still ends: its own backend limit is shorter.
+        limit_s = self.limits.tool_timeout_s if self.finish_abandoned else ctx.ends_at - clock()
+
+        async def handled() -> ToolOutput:
+            return await asyncio.wait_for(tool.handler(ctx, args), limit_s)
+
+        running = asyncio.create_task(handled())
+        self._abandoned.add(running)
+
+        def ended(task: asyncio.Task[ToolOutput]) -> None:
+            slot.release()
+            self._abandoned.discard(task)
+            if not task.cancelled():
+                task.exception()  # seen here: perhaps nobody waits for it
+
+        running.add_done_callback(ended)
+        waits: set[asyncio.Future[Any]] = {running, gone}
+        try:
+            await asyncio.wait(
+                waits, timeout=max(0.0, ctx.ends_at - clock()), return_when=asyncio.FIRST_COMPLETED
+            )
+        except asyncio.CancelledError:
+            running.cancel()
+            raise
+        if running.done():
+            return running.result()
+        ctx.abandoned.set()
+        if not self.finish_abandoned:
+            running.cancel()
+            await asyncio.wait({running})
+        if gone.done():
+            raise _Disconnected
+        raise GatewayError("upstream_timeout")
+
     async def _call(
-        self, principal: Principal, tool: Tool, arguments: object, tag: str | None = None
+        self, principal: Principal, tool: Tool, arguments: object, tag: str | None,
+        time_left_s: float | None, gone: asyncio.Future[None],
     ) -> dict[str, object]:
         request_id = uuid.uuid4().hex
         # A call the agent made for a user is attributed by the tag it forwarded (ADR-0017 D4).
@@ -1293,9 +1467,15 @@ class GatewayApp:
         decision = "ok"
         try:
             args = validate_arguments(tool, arguments, self.limits)
-            ctx = ToolContext(self.gateway, principal, request_id, caller_hash, self.limits)
-            with self.limiter.slot(principal.sub, self.caller_limits):
-                output = await asyncio.wait_for(tool.handler(ctx, args), self.limits.tool_timeout_s)
+            # One time for the wait and the call: the gateway's own limit, less when the caller
+            # says it waits less.
+            time_s = self.limits.tool_timeout_s
+            if time_left_s is not None:
+                time_s = min(time_s, max(time_left_s - ANSWER_MARGIN_S, time_left_s / 2))
+            ctx = ToolContext(self.gateway, principal, request_id, caller_hash, self.limits,
+                              ends_at=asyncio.get_running_loop().time() + time_s)
+            output = await self._run(principal, tool, args, ctx, caller_hash,
+                                     time_s * QUEUE_WAIT_SHARE, gone)
             if not isinstance(output, ToolOutput):
                 raise TypeError("a handler returns a ToolOutput")
             text, stats = render_untrusted(self.gateway, tool.name, output, self.limits)
@@ -1307,6 +1487,8 @@ class GatewayApp:
             decision = exc.code
         except TimeoutError:
             decision = "upstream_timeout"
+        except _Disconnected:
+            decision = "caller_left"
         except Exception as exc:  # noqa: BLE001 - a tool fault is a fixed error, never its text
             decision = "internal"
             log.warning(
@@ -1324,6 +1506,8 @@ class GatewayApp:
         _log_call(
             self.gateway, request_id, principal, tool.name, decision, stats, elapsed_ms, caller_hash
         )
+        if decision == "caller_left":
+            raise _Disconnected
         return result if decision == "ok" else error_result(decision)
 
 
@@ -1340,24 +1524,26 @@ def create_gateway_app(
     agent_secret: str | None = None,
     agent_tools: Sequence[Tool] = (),
     agent_limits: Limits | None = None,
+    finish_abandoned: bool = False,
 ) -> ASGIApp:
     """`GatewayApp` behind exactly one caller check: `GatewayAuthMiddleware`, or with
     `bearer_secret` `ServiceBearerMiddleware` (ADR-0014). `/healthz` is the only exempt
     path; `X-OpenWebUI-*` headers are always stripped. With `agent_secret` the agent is a
     second caller checked before that one (ADR-0017 D4, `AgentCallerMiddleware`): it is served
     `agent_tools` and nothing else, under `agent_limits` for itself and the same limiter, so the
-    gateway-wide caps count both callers."""
+    gateway-wide caps count both callers. `finish_abandoned`: see `GatewayApp`."""
     if not _NAME_RE.fullmatch(config.gateway):
         raise GatewayConfigError("the gateway name is a lower-case identifier")
     limiter = limiter or UserLimiter(config.limits)
     caller_app = _caller_app(config, tools, jwks, exchanger, limiter, version,
-                             bearer_secret, bearer_caller)
+                             bearer_secret, bearer_caller, finish_abandoned)
     if agent_secret is None:
         return caller_app
     if agent_secret == bearer_secret:
         raise GatewayConfigError("the agent's secret must differ from the bearer secret")
     agent_app = GatewayApp(
-        config.gateway, agent_tools, config.limits, limiter, version, agent_limits, require_tag=True
+        config.gateway, agent_tools, config.limits, limiter, version, agent_limits, require_tag=True,
+        finish_abandoned=finish_abandoned,
     )
     try:
         return AgentCallerMiddleware(
@@ -1385,9 +1571,11 @@ def _caller_app(
     version: str,
     bearer_secret: str | None,
     bearer_caller: str,
+    finish_abandoned: bool,
 ) -> ASGIApp:
     """The gateway's own caller mode around its `GatewayApp`."""
-    inner = GatewayApp(config.gateway, tools, config.limits, limiter, version)
+    inner = GatewayApp(config.gateway, tools, config.limits, limiter, version,
+                       finish_abandoned=finish_abandoned)
     app: ASGIApp = inner
     if bearer_secret is not None:
         if jwks is not None or exchanger is not None:

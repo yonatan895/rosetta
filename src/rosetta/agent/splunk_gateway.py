@@ -32,6 +32,8 @@ class SplunkToolError(Exception):
 
 
 AUDIT_TAG_HEADER: Final = "X-Rag-Audit-Tag"
+# How long this client still waits: the gateway fits its queue and the call into it.
+TIME_LEFT_HEADER: Final = "X-Rag-Time-Left-Ms"
 
 
 class SplunkGateway:
@@ -55,6 +57,7 @@ class SplunkGateway:
         headers = {"Authorization": f"Bearer {self._secret}", "Accept": "application/json"}
         if tag is not None:
             headers[AUDIT_TAG_HEADER] = tag
+            headers[TIME_LEFT_HEADER] = str(max(1, int(timeout_s * 1000)))
         payload = {"jsonrpc": "2.0", "id": self._ids, "method": method, "params": dict(params)}
         try:
             async with httpx2.AsyncClient(transport=self._transport, timeout=timeout_s,

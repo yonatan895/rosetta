@@ -95,6 +95,9 @@ CONTINUE_PAST_LIMIT: Final = (
     " narrow the request]"
 )
 
+# Kept back from the caller's time to clean and frame what was read of a job log.
+JOB_LOG_MARGIN_S: Final = 1.0
+
 # The gateway's own lines around a cut job log (docs/team-tools.md).
 JOB_LOG_OMITTED: Final = "[gateway: about {} of earlier log omitted]\n"
 JOB_LOG_UNREAD: Final = (
@@ -960,6 +963,9 @@ class GitLabTools:
             ctx.limits.max_result_bytes,
         )
         remaining = self.backend.max_job_log_read_s - (time.monotonic() - started)
+        if ctx.ends_at is not None:
+            # After a wait for a slot less time is left: what was read by then is still returned.
+            remaining = min(remaining, ctx.ends_at - asyncio.get_running_loop().time() - JOB_LOG_MARGIN_S)
         if remaining <= 0:
             raise GatewayError("upstream_timeout")
         keys = PrivateKeySpans(horizon=tail_bytes + 1)
