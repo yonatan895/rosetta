@@ -14,6 +14,7 @@ from rosetta.ingest.access_labels import AccessLabels, AccessLabelsError
 
 def _corpus(root: Path) -> list[tuple[str, str]]:
     (root / "First" / "inner").mkdir(parents=True)
+    (root / "empty" / "below").mkdir(parents=True)
     (root / "linked").symlink_to(root / "First", target_is_directory=True)
     return [(str(root / "First" / "a.pdf"), "a" * 64), (str(root / "First" / "inner" / "b.pdf"), "b" * 64),
             (str(root / "c.pdf"), "a" * 64)]
@@ -29,10 +30,12 @@ def _corpus(root: Path) -> list[tuple[str, str]]:
     (b"First\n[one]\n", "line 1: a folder stands before"),
     (b"[one]\nFirst\n[one]\nFirst/inner\n", "line 3: label one is written twice"),
     (b"[one]\nFirst\n[two]\nFirst/\n", "line 4: folder First/ is written twice"),
+    (b"[one]\nFirst/inner\nempty\n",
+     "line 3: folder empty holds no document: remove the line or correct the folder"),
     (b"[one]\nF\xefrst\n", "cannot be read as UTF-8"),
     (b"[one]\nFirst\n", "identical files under two labels: First/a.pdf and c.pdf"),
 ], ids=["unknown", "other-case", "link", "absolute", "parent", "label-form", "no-label", "label-twice",
-        "folder-twice", "encoding", "copies"])
+        "folder-twice", "no-document", "encoding", "copies"])
 def test_a_labels_file_that_could_mislabel_is_refused(tmp_path, text, reason):
     entries = _corpus(tmp_path)
     (tmp_path / access_labels.FILE_NAME).write_bytes(text)
@@ -46,6 +49,13 @@ def test_a_labels_file_that_is_a_link_is_refused(tmp_path):
     (tmp_path / access_labels.FILE_NAME).symlink_to(tmp_path / "elsewhere")
     with pytest.raises(AccessLabelsError, match="must be a plain file"):
         access_labels.read(tmp_path, [])
+
+
+def test_an_unreadable_document_still_fills_its_folder(tmp_path):
+    """A dry run reports the unreadable file itself; the folder's line is right."""
+    path, _ = _corpus(tmp_path)[0]
+    (tmp_path / access_labels.FILE_NAME).write_text("[one]\nFirst\n")
+    assert access_labels.read(tmp_path, [], unread=[path]).by_sha == {}
 
 
 def test_the_store_questions_hold_on_the_clients_own_filters():

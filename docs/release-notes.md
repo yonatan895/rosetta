@@ -2779,6 +2779,8 @@ Nothing is removed from the extension surface.
 - The field changes the extraction rules, so the first ingest of this release is a `--reingest`
   (`INGEST_REINGEST=true`). With `INGEST_DENSE_REUSE=reuse` the label itself causes no new embedding.
 - Later, a changed label needs an ordinary ingest: a copy of the serving generation, no embedding.
+- A listed folder that is missing or holds no document any more stops the ingest before any write: correct
+  the file when you move documents.
 - There is no operator key. Without the file ingest is as before but for the default label.
 - Going back to the release before: its agent refuses a generation of these rules, so put its own
   generation back first, as after any rules change.

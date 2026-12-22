@@ -1497,7 +1497,8 @@ def _plan(
     if prewalked is None:
         scanned = scan_corpus(src, limit=limit, text=_walked_text(settings))
         walk_entries, unreadable = scanned.entries, scanned.unreadable
-        access_labels.read(src, walk_entries)  # a dry run checks the file and logs the counts
+        # A dry run checks the file and logs the counts; the prefix --limit walks proves no folder empty.
+        access_labels.read(src, walk_entries, unread=unreadable, partial=bool(limit))
     else:
         if limit is not None:
             raise RuntimeError("pre-hashed walk and --limit are mutually exclusive.")
@@ -3288,6 +3289,10 @@ def _recertify_live(
         assert live is not None
         returned = _say_returned(client, settings, progress, prewalked, published=live,
                                  previous=state.get("previous"))
+        if access_labels.differ(client, live, res.access):
+            # The file changed after that build was sealed. This run only finishes the switch.
+            log.warning(json.dumps({"action": "access_labels", "live": live, "result": "outdated",
+                                    "note": "the next ordinary run builds the labels of the file"}))
     if state and state.get("retire_plan"):
         commit_retired_inventory(progress, load_inventory(progress), state["retire_plan"])
     if not force_reingest:

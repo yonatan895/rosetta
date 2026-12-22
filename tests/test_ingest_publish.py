@@ -8925,6 +8925,62 @@ def test_a_build_stopped_while_labelling_publishes_on_the_rerun_with_nothing_par
     assert _labels(fake, fake.aliases[ALIAS]) == {DOC_A: "team-a", DOC_B: "team-b", DOC_C: "everyone"}
 
 
+def _label_lines(capsys) -> list[dict]:
+    return [row for row in (json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{"))
+            if row.get("action") == "access_labels"]
+
+
+def test_a_listed_folder_whose_documents_moved_away_refuses_before_any_write(tmp_path, monkeypatch, capsys):
+    """Its documents would become `everyone` in silence. An outer folder is not empty while a
+    document lies below it, whoever's line takes it; a dry run of a prefix cannot tell; and the
+    count line names every label of the file."""
+    fake, corpus, progress = _labelled_corpus(
+        tmp_path, monkeypatch, "[team-a]\nfirst\n[team-b]\nfirst/inner\n[team-c]\n")
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress, "--dry-run", "--limit", "1") == 0
+    assert [row["documents"] for row in _label_lines(capsys)] == [
+        {"everyone": 1, "team-a": 0, "team-b": 0, "team-c": 0}]
+    (corpus / "first" / "doc_a.pdf").rename(corpus / "doc_a.pdf")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert [row["documents"] for row in _label_lines(capsys)] == [
+        {"everyone": 2, "team-a": 0, "team-b": 1, "team-c": 0}]
+    live = fake.aliases[ALIAS]
+
+    (corpus / "first" / "inner" / "doc_b.pdf").rename(corpus / "doc_b.pdf")
+    writes = _counting_writes(monkeypatch, fake)
+    for extra in ((), ("--reingest",), ("--dry-run",)):
+        with pytest.raises(RuntimeError, match="line 2: folder first holds no document"):
+            _run_main(monkeypatch, corpus, progress, *extra)
+    assert writes == [] and fake.aliases[ALIAS] == live
+
+
+def test_a_rerun_that_only_finishes_a_switch_says_its_labels_are_outdated(tmp_path, monkeypatch, capsys):
+    """Stopped after the switch, the file edited, run again: that run changes no label, so it
+    says so, and the next one builds the file's labels by carry."""
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _labelled_corpus(tmp_path, monkeypatch, "[team-a]\nfirst\n")
+
+    def stop(*args, **kwargs):
+        raise RuntimeError("injected stop")
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(run_ingest, "clear_publish_state", stop)
+        with pytest.raises(RuntimeError, match="injected stop"):
+            _run_main(stopped, corpus, progress)
+    live = fake.aliases[ALIAS]
+    (corpus / "access-labels.conf").write_text("[team-b]\nfirst\n")
+    parsed = _capture_parses(monkeypatch)
+    capsys.readouterr()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    [_, said] = _label_lines(capsys)
+    assert (said["live"], said["result"], said["level"]) == (live, "outdated", "WARNING")
+    assert "next ordinary run" in said["note"]
+    assert fake.aliases[ALIAS] == live and _labels(fake, live)[DOC_A] == "team-a"
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _labels(fake, fake.aliases[ALIAS])[DOC_A] == "team-b" and parsed == []
+
+
 def test_a_held_candidate_switches_with_the_labels_it_was_sealed_with_and_says_so(tmp_path, monkeypatch, capsys):
     """Nothing rewrites a sealed candidate; the next run builds the file's labels by carry."""
     fake, corpus, progress = _labelled_corpus(tmp_path, monkeypatch, "[team-a]\nfirst\n")

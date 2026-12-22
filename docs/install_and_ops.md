@@ -1131,9 +1131,13 @@ vendor-c
 - **A label protects nothing yet.** Every user of the site still finds and reads every document in the
   index. Keep a document that not everyone may read out of the corpus.
 - Without the file every document has the label `everyone`, and ingest is otherwise as before.
-- Check the file with a dry run: its `access_labels` log line counts the documents of each label.
+- Check the file with a dry run: its `access_labels` log line counts the documents of each label, 0
+  included.
+- When you move documents, correct the file too: ingest refuses a listed folder that is missing or holds
+  no document. Remove the line of a folder whose last document you retire.
 - To change a label, edit the file and run an ordinary ingest. It copies the serving generation, sets the
-  labels, embeds nothing and switches; the vector store needs room for one more generation.
+  labels, embeds nothing and switches; the vector store needs room for one more generation. When the log
+  says `"result": "outdated"`, run the ordinary ingest once more.
 - Do not delete the file to remove labels: ingest then refuses. Empty it.
 
 **1. Export.** Download a library's members as text into one folder per

@@ -1274,12 +1274,15 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
     `everyone`, which may also be written as a label to open a folder inside a listed one. The file
     is never ingested, and no operator key names it.
   - **Refused before any write** (`access_labels_refused`, with the line): a folder that is not in
-    the corpus in exactly that spelling, or is a link, absolute or has `..`; a label of another
+    the corpus in exactly that spelling, or is a link, absolute or has `..`; a folder with no
+    document below it at any depth (a document that a deeper line takes counts, a file this run does
+    not ingest does not), since its documents moved away and would become `everyone`; a label of another
     form; a label or a folder written twice; a folder before the first label; a file that is a link
     or not UTF-8; identical files under two labels (they are one document).
   - **Not caught.** A misspelt label is a label, and a folder nobody listed is `everyone`. Every
-    run, a dry run too, logs `action: access_labels` with the documents per label: read it. The
-    line holds label names and counts, never a document's name or text.
+    run, a dry run too, logs `action: access_labels` with the documents of every label of the file,
+    0 included: read it. The line holds label names and counts, never a document's name or text. A
+    dry run with `--limit` counts its prefix and does not check for folders without documents.
   - **Missing file.** Without the file every document is `everyone`. When the serving generation
     holds any other label the run refuses instead, `--reingest` too; an empty file says that no
     document has a label.
@@ -1292,7 +1295,9 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
     last document write and before the seal, sets every other label, one document per request, and
     ends only when no walked document differs. Carried, resumed and new documents take the same
     step. A candidate sealed before the file changed switches with the labels it has, logs
-    `"result": "outdated"` before the switch, and the next run builds the new ones.
+    `"result": "outdated"` before the switch, and the next run builds the new ones. A run that only
+    finishes a switch an earlier run made (it ends `already_live`) logs the same with `live` when the
+    file changed in between, and the next ordinary run builds the new labels.
   - **A missing field** means a point written before it, never "open": a later filter must refuse it.
   - Tests: `tests/test_ingest_access_labels.py`, and the access label tests of
     `tests/test_ingest_publish.py`.

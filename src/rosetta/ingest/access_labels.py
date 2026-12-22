@@ -65,8 +65,17 @@ def _listed_folder(src: Path, line: str, number: int) -> PurePosixPath:
     return folder
 
 
-def _folders(src: Path) -> dict[PurePosixPath, str] | None:
-    """{folder: label}, or None without the file."""
+@dataclass(frozen=True)
+class _File:
+    """The file's labels, its folders with their label, and each folder's line number."""
+
+    names: set[str]
+    folders: dict[PurePosixPath, str]
+    lines: dict[PurePosixPath, int]
+
+
+def _read_file(src: Path) -> _File | None:
+    """The checked labels file, or None without one."""
     path = src / FILE_NAME
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise AccessLabelsError("must be a plain file")
@@ -77,7 +86,8 @@ def _folders(src: Path) -> dict[PurePosixPath, str] | None:
     except (OSError, UnicodeDecodeError) as exc:
         raise AccessLabelsError("cannot be read as UTF-8 text") from exc
     folders: dict[PurePosixPath, str] = {}
-    seen: set[str] = set()
+    at: dict[PurePosixPath, int] = {}
+    names: set[str] = set()
     label: str | None = None
     for number, raw in enumerate(lines, 1):
         line = raw.strip()
@@ -88,9 +98,9 @@ def _folders(src: Path) -> dict[PurePosixPath, str] | None:
             if not line.endswith("]") or not _LABEL.fullmatch(label):
                 raise AccessLabelsError(
                     f"line {number}: a label is [name], 1 to 32 of a-z, 0-9 and -, not starting with -")
-            if label in seen:
+            if label in names:
                 raise AccessLabelsError(f"line {number}: label {label} is written twice")
-            seen.add(label)
+            names.add(label)
             continue
         if label is None:
             raise AccessLabelsError(f"line {number}: a folder stands before the first [label]")
@@ -98,26 +108,45 @@ def _folders(src: Path) -> dict[PurePosixPath, str] | None:
         if folder in folders:
             raise AccessLabelsError(f"line {number}: folder {line} is written twice")
         folders[folder] = label
-    return folders
+        at[folder] = number
+    return _File(names, folders, at)
 
 
-def read(src: Path, entries: Iterable[tuple[str, str]]) -> AccessLabels:
+def read(
+    src: Path, entries: Iterable[tuple[str, str]], *, unread: Iterable[str] = (), partial: bool = False
+) -> AccessLabels:
     """The label of each walked (path, sha256): the deepest listed folder above it decides, else
-    the default. Byte-identical copies are one document, so they must agree."""
-    folders = _folders(src)
+    the default. Byte-identical copies are one document, so they must agree. A listed folder with
+    no document below it, whoever's line takes that document, is refused: its documents moved away
+    and would become the default in silence. `unread` are walked documents without a digest;
+    `partial` says the walk was cut short, so an empty folder proves nothing."""
+    listed = _read_file(src)
+    folders = listed.folders if listed is not None else {}
+
+    def relative(path_str: str) -> PurePosixPath:
+        return PurePosixPath(Path(path_str).relative_to(src).as_posix())
+
     by_sha: dict[str, str] = {}
     first: dict[str, PurePosixPath] = {}
+    held = {up for path_str in unread for up in relative(path_str).parents}
     for path_str, sha in entries:
-        rel = PurePosixPath(Path(path_str).relative_to(src).as_posix())
-        label = next((folders[up] for up in rel.parents if up in folders), None) if folders else None
-        label = label or DEFAULT_ACCESS_LABEL
+        rel = relative(path_str)
+        held.update(rel.parents)
+        label = next((folders[up] for up in rel.parents if up in folders), DEFAULT_ACCESS_LABEL)
         if by_sha.setdefault(sha, label) != label:
             raise AccessLabelsError(
                 f"identical files under two labels: {first[sha]} and {rel}; keep one, or give both one label")
         first.setdefault(sha, rel)
-    labels = AccessLabels(folders is not None, by_sha)
+    if listed is not None and not partial:
+        for folder, number in listed.lines.items():
+            if folder not in held:
+                raise AccessLabelsError(
+                    f"line {number}: folder {folder} holds no document: remove the line or correct the folder")
+    labels = AccessLabels(listed is not None, by_sha)
+    # Every label of the file, also one no document has.
+    counts = {**dict.fromkeys(listed.names if listed is not None else (), 0), **Counter(by_sha.values())}
     log.info(json.dumps({"action": "access_labels", "file": "present" if labels.present else "absent",
-                         "documents": dict(sorted(Counter(by_sha.values()).items()))}))
+                         "documents": dict(sorted(counts.items()))}))
     return labels
 
 
