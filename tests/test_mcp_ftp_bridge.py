@@ -1024,8 +1024,9 @@ _FTP_STEP = "//T EXEC PGM=FTP,PARM='ftp.example.test (EXIT'\n//INPUT DD *\n"
     [
         (_FTP_STEP + "BOB QXJZ1\nPUT 'A.B' C\n/*", ["\nBOB [REDACTED]", "PUT 'A.B' C"]),
         (
-            "//T EXEC PGM=FTP,\n//   PARM='(EXIT'\n//SYSIN DD *,DLM=@@\nftp.example.test 21\nBOB\nBINARY\nQXJZ1\nQUIT",
-            ["ftp.example.test 21\nBOB\n[REDACTED]\n[REDACTED]\nQUIT"],  # a password may be a subcommand's name
+            # The first line may be a user id, whatever a continued card seems to say.
+            "//T EXEC ACCT=A,".ljust(72) + "00010000\n//   PGM=FTP,PARM='h'   the host\n//SYSIN DD *,DLM=@@\nftp.example.test 21\nBOB\nQXJZ0\nQXJZ1\n@@",
+            ["\nftp.example.test [REDACTED]\n[REDACTED]\n[REDACTED]\n[REDACTED]\n"],
         ),
         (
             "//T EXEC PGM=FTP,PARM=&P\n//INPUT DD *\nSYSTEM QXJZ1\nQUIT",  # a user id may be one too
@@ -1046,6 +1047,8 @@ _FTP_STEP = "//T EXEC PGM=FTP,PARM='ftp.example.test (EXIT'\n//INPUT DD *\n"
         ("SUBMIT PROC=P SNODEID=(BOB,QXJZ1,'QXJZ)2') X=Y", ["PROC=P SNODEID=(BOB,", ") X=Y"]),
         (".LOGON production1/BOB, QXJZ1;\nSELECT 1;", ["production1/BOB", "SELECT 1;"]),
         ("CONNECT TO D USER BOB USING 'QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
+        ("CONNECT TO D USER BOB USING".ljust(72) + "00010000\n 'QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
+        ("machine h login BOB account".ljust(72) + "00010000\n = (QXJZ1 QXJZ2)\nmachine i", ["machine h login BOB account", "\nmachine i"]),
         ("get https://BOB:QX@JZ1@h.example.test/x", ["https://BOB:[REDACTED]@h.example.test/x"]),
         ("curl -s -u 'BOB:QXJZ1 X' \\\n --user A:QXJZ2 h", ["curl -s -u 'BOB:", " h"]),
         ("ldapsearch -D cn=a -w QXJZ1 -b o=x", ["-D cn=a -w ", "-b o=x"]),
@@ -1114,6 +1117,40 @@ def test_d6_redacts_operand_cut_open_by_the_byte_cap(operand: str, leak: str) ->
     text = out["content"][0]["text"]
     assert bridge.TRUNCATION_SUFFIX in text
     assert leak not in text
+
+
+@pytest.mark.parametrize(("text", "expected"), props.VALUES_OVER_CARDS)
+def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected: str) -> None:
+    shown = [line.rstrip("0123456789 ") for line in bridge.screen_zos_text(text).split("\n")]
+    assert shown == [line.rstrip("0123456789 ") for line in expected.split("\n")]
+    for end in range(len(text)):  # the byte cap may cut anywhere
+        assert not re.search("QX|JZ", bridge.screen_zos_text(text[:end], cut=True)[:-1]), end
+    stream = f"log 0001 some words of a log\n{text}\nLAST LINE\n".encode("ascii")
+    for start in range(len(stream)):  # and so may the start of a tail
+        assert "QXJZ" not in bridge._screen_tail(stream[start:], "latin-1"), start
+
+
+def _key_rules_alone(text: str) -> str:
+    """The rules for a key and its value on their own, written out: what the bridge must hide
+    whatever other rules run before or after them."""
+    words = "new(?:password|passwd|passphrase|phrase|pass|pw)|password|passwd|passphrase|phrase|pass|pwd|pw|keymasked|keyencrypted|sesskey"
+    more = "secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token|bearer[_-]?token|token|credential"
+    quoted = r"'[^'\n]*'?|\"[^\"\n]*\"?|[^\s,;]+"
+    prose = "is|was|were|for|to|in|of|not|must|should|cannot|expired|revoked|changed|required|invalid|failed|error|length|rules?|policy"
+    for pattern in (
+        rf"(?i)((?<![A-Z0-9#$@])(?:{words})\s*\(\s*)(?:'(?:[^'\n]|'')*'?|\"[^\"\n]*\"?|[^)\n]*)",
+        r"(?i)(\bLOGON\s+[A-Z#$@][A-Z0-9#$@]{0,7}/)[^\s/]*(?:/[^\s/]*)?",
+        rf"(?i)(\b(?:{words}|{more})\s*[=:]\s*)(?:\([^)\n]*\)?|{quoted})",
+        rf"(?i)(\b(?:password|passwd|passphrase)\s+)(?!(?:{prose})\b)(?:{quoted})",
+        r"(?i)(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}",
+    ):
+        text = re.sub(pattern, r"\1[REDACTED]", text)
+    return text
+
+
+def test_d6_no_rule_order_shows_what_the_key_rules_alone_hide() -> None:
+    forms = props.rule_order_forms()
+    assert props.only_shown_by(bridge.screen_zos_text, _key_rules_alone, forms) == []
 
 
 @pytest.mark.parametrize(

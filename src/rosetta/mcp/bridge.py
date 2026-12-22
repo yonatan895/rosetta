@@ -49,7 +49,13 @@ from rosetta.mcp.backend import (
     ZosBackendError,
     parse_zos_backend,
 )
-from rosetta.mcp.logon_screen import PASSWORD_WORDS, open_at_line_end, redact_logons
+from rosetta.mcp.logon_screen import (
+    PASSWORD_WORDS,
+    VALUE_CARDS,
+    open_at_line_end,
+    redact_logons,
+    redact_operands,
+)
 from rosetta.mcp.name_forms import (
     DATASET_FORM_ENV,
     DEFAULT_DATASET_FORM,
@@ -187,8 +193,14 @@ _KEY_SEARCH_CHARS = 64
 # receive (U+FFFD: a multibyte character split there).
 _LEAD_RUN_RE = re.compile(r"[\w#$@\ufffd-]*")
 
-# Up to three lines from a tail ring's start that a comma or a continuation hyphen leaves open.
-_OPEN_LIST_RE = re.compile(r"[ \t]{0,80}\n?(?:[^\n]{0,1000}[,-][ \t]{0,80}\n){1,3}")
+# Lines from a tail ring's start that a comma or a continuation mark leaves open, or that a JCL
+# card continues in column 16, as it does a quoted value. The ring may start behind the mark, in
+# the blanks or in the number of the card.
+_OPEN_LIST_RE = re.compile(
+    r"[ \t]{0,80}(?:\d{1,8}[ \t]{0,8})?\n?"
+    r"(?:(?:[^\n]{0,1000}[-+,][ \t]{0,80}(?:\d{8}[ \t]{0,8})?\n|[^\n]{0,1000}\n(?=// {13}\S)))"
+    rf"{{1,{VALUE_CARDS}}}"
+)
 
 # Compatibility aliases pointing to the typed backend errors in `backend.py`.
 _JesUnavailable = JesUnavailable
@@ -746,10 +758,11 @@ def _redact_zos_text(cleaned: str, *, leading: bool = False, cut: bool = False) 
     cleaned = _PEM_PRIVATE_KEY_RE.sub("[REDACTED]", cleaned)
     cleaned = _PEM_OPEN_BEGIN_RE.sub("[REDACTED]", cleaned)
     cleaned = _PEM_OPEN_END_RE.sub("[REDACTED]", cleaned)
-    cleaned = redact_logons(cleaned, leading=leading, cut=cut)
+    cleaned = redact_operands(cleaned, leading=leading, cut=cut)
     cleaned = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
     cleaned = _SPACE_PASSWORD_RE.sub(r"\1\2[REDACTED]", cleaned)
-    return _AUTH_SCHEME_RE.sub(r"\1\2[REDACTED]", cleaned)
+    cleaned = _AUTH_SCHEME_RE.sub(r"\1\2[REDACTED]", cleaned)
+    return redact_logons(cleaned, leading=leading, cut=cut)
 
 
 def frame_untrusted_observation(
@@ -923,11 +936,11 @@ def _keep_last_lines(text: str, budget: int) -> str:
 
 
 def _may_carry_a_key(text: str, end: int, lead_run: int) -> bool:
-    """Whether the text ending at `end` is a key plus at most one `=`/`:`/`(` and whitespace,
+    """Whether the text ending at `end` is a key plus at most one of `=:(-+` and whitespace,
     so a redaction match could span the next line start; `lead_run` may be a cut key too."""
     if open_at_line_end(text, end):
         return True
-    if end > 0 and text[end - 1] in "=:(":
+    if end > 0 and text[end - 1] in "=:(-+":
         end -= 1
         while end > 0 and text[end - 1].isspace():
             end -= 1

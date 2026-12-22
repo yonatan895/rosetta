@@ -3522,7 +3522,10 @@ trap queries stay on the manuals path.
   LDAP utilities and `sshpass`. Inside a recognised logon an unsure word is redacted, so a user
   id, a port or a sequence number can go with the secret; the lines around it stay readable. At a
   byte-cap cut or a job-log gap the lines that would show a logon can be missing, so less is
-  needed to recognise one there. Not recognised: a lone logon with nothing around it that shows
+  needed to recognise one there. The values of a password operand are read up to its closing
+  bracket: a pair of old and new value, and up to five further cards where the statement is
+  continued. The list of kinds is closed. Not recognised: the sign-on commands of other
+  subsystems and products, abbreviated keywords, a lone logon with nothing around it that shows
   one, a secret built by a program or a CLIST, and a secret kept in a site's own format.
   `HttpZoweMCP` maps `isError` responses to fixed messages and stable codes only
   (never echoing upstream text).

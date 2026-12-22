@@ -590,7 +590,7 @@ def test_logon_secrets_without_a_keyword_are_redacted_on_every_text_route(
     [
         ("//S EXEC PGM=IKJEFT01\n//SYSTSIN DD *\n alu bob password(qxjz1) noexpired\n/*",
          "//S EXEC PGM=IKJEFT01\n//SYSTSIN DD *\n alu bob password([REDACTED]) noexpired\n/*"),
-        ("altuser bob -\n  name('b') -\n  phrase('QX '' PW(JZ1') resume", "altuser bob -\n  name('b') -\n  phrase([REDACTED]) resume"),
+        ("altuser bob -\n  name('b') -\n  phrase -\n  ('QX '' PW(JZ1') resume", "altuser bob -\n  name('b') -\n  phrase -\n  ([REDACTED]) resume"),
         ("PASSWORD USER(BOB) PASSWORD(QXJZ1 QXJZ2)", "PASSWORD USER(BOB) PASSWORD([REDACTED])"),
         ("run(\"rdefine ptktdata a ssignon(keymasked(QXJZ1))\")", "run(\"rdefine ptktdata a ssignon(keymasked([REDACTED]))\")"),
         ("\"alu bob\",\n \"password(QXJZ1)\"", "\"alu bob\",\n \"password([REDACTED])\""),
@@ -598,6 +598,10 @@ def test_logon_secrets_without_a_keyword_are_redacted_on_every_text_route(
          "// PARM='USER(BOB) PW([REDACTED]) PHRASE([REDACTED])'\necho 'ALU BOB PHRASE([REDACTED])'"),
         ("PROC 1 ID NEWPW(QXJZ1)\nDEF CL(NAME(A.B) MASTERPW(QXJZ1))",
          "PROC 1 ID NEWPW([REDACTED])\nDEF CL(NAME(A.B) MASTERPW([REDACTED]))"),
+        ("SUBMIT 'A.B' PASSWORD(QXJZ1)\ntss add(bob) password(QXJZ1,30,exp)", "SUBMIT 'A.B' PASSWORD([REDACTED])\ntss add(bob) password([REDACTED])"),
+        ("CHANGE BOB PASSWORD(QXJZ1) PWPHRASE('QX JZ1')\nINSERT USING(BOB) ANN PASSWORD(QXJZ1)",
+         "CHANGE BOB PASSWORD([REDACTED]) PWPHRASE([REDACTED])\nINSERT USING(BOB) ANN PASSWORD([REDACTED])"),
+        ("\"ALU\" id \"password(QXJZ1)\"", "\"ALU\" id \"password([REDACTED])\""),
         # The command stands above the lines in view, or a call's own bracket is still open.
         ("  OWNER(SYS1) PASSWORD(QXJZ1) -", "  OWNER(SYS1) PASSWORD([REDACTED]) -"),
         ("password(tso(\"ALU BOB PASSWORD(QXJZ1)\"))", "password(tso(\"ALU BOB PASSWORD([REDACTED])\"))"),
@@ -605,6 +609,20 @@ def test_logon_secrets_without_a_keyword_are_redacted_on_every_text_route(
 )
 def test_literal_password_operands_are_redacted_in_mainframe_statements(text: str, expected: str) -> None:
     assert gitlab.screened_text(text) == expected
+
+
+def test_every_value_of_an_operand_is_redacted_over_its_cards() -> None:
+    for text, expected in props.VALUES_OVER_CARDS:
+        shown = [line.rstrip("0123456789 ") for line in gitlab.screened_text(text).split("\n")]
+        assert shown == [line.rstrip("0123456789 ") for line in expected.split("\n")]
+        lines = text.split("\n")
+        for start in range(len(lines)):  # a search match may start inside a value
+            assert "QXJZ" not in gitlab.screened_text("\n".join(lines[start:]), leading=True, cut=True), (start, text)
+
+
+def test_no_logon_rule_shows_what_the_key_rules_alone_hide() -> None:
+    forms = props.rule_order_forms()
+    assert props.only_shown_by(gitlab.screened_text, common.clean_text, forms) == []
 
 
 @pytest.mark.parametrize(
@@ -620,6 +638,7 @@ def test_literal_password_operands_are_redacted_in_mainframe_statements(text: st
         "def password(self, value: str) -> str:\n    return hashed.password('abc')\nsetup(user, password(value))\nalu bob\n  password(value)",
         "#define PASSWORD(x) x\nString PASS(INDEX);\n  PASSWORD(value) {\n    MOVE PASS(IDX) TO WS-PASS.\n  PASSWORD(1:8)",
         "ALU &USER PASSWORD(&PW) -\n  PHRASE('&PHRASE.') PASSWORD()\nPROC 1 ID PASSWORD()",
+        "insert row password(value)\nchange the password(s)\ntss = password(x)\nINSERT INTO T VALUES(PASSWORD(X))\nsubmitForm(password(value))",
         "\"ALU \"user\" PASSWORD(\"pw\")\"\ntsocmd \"ALU $U PASSWORD($PW)\"\nSETROPTS -\n  PASSWORD(HISTORY(8))",
     ],
 )

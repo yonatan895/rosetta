@@ -43,7 +43,7 @@ from rosetta.gateways.common import (
     key_runs_on,
     load_config,
 )
-from rosetta.mcp.logon_screen import redact_logons
+from rosetta.mcp.logon_screen import redact_logons, redact_operands
 from rosetta.mcp.tool_auth import ASGIApp, JwksCache, Principal
 
 log = logging.getLogger("gateway.gitlab")
@@ -368,22 +368,39 @@ _DIFF_MARK_RE: Final = re.compile(r"[-+ ]?")
 _LOG_MARK_RE: Final = re.compile(r"(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z \d\d[OE][+ ]?)?")
 
 
-def _screen_past(mark: re.Pattern[str], text: str, *, leading: bool, cut: bool) -> str:
-    """The logon rules on the lines without the mark each may start with; the marks stay."""
+class _Rule(Protocol):
+    def __call__(self, text: str, *, leading: bool, cut: bool) -> str: ...
+
+
+# The two rules of logon_screen.py for a repository's text, in the order `clean_text` runs them.
+_RULES: Final[tuple[_Rule, _Rule]] = (
+    partial(redact_operands, code=True),
+    partial(redact_logons, code=True),
+)
+
+
+def _clean(text: str, through: Callable[[_Rule, str], str]) -> str:
+    """`clean_text` with the logon rules, each run by `through` on the lines of the file."""
+    first, last = _RULES
+    return clean_text(text, (partial(through, first), partial(through, last)))
+
+
+def _past(mark: re.Pattern[str], rule: _Rule, text: str, *, leading: bool, cut: bool) -> str:
+    """A rule on the lines without the mark each may start with; the marks stay."""
     lines = text.split("\n")
     marks = [found.group() if (found := mark.match(line)) else "" for line in lines]
     bare = "\n".join(line[len(m) :] for m, line in zip(marks, lines, strict=True))
-    screened = redact_logons(bare, leading=leading, cut=cut, code=True).split("\n")
+    screened = rule(bare, leading=leading, cut=cut).split("\n")
     return "\n".join(m + line for m, line in zip(marks, screened, strict=True))
 
 
 def screened_text(text: str, *, leading: bool = False, cut: bool = False) -> str:
     """`clean_text` with the logon rules, which keep the number of lines; `leading` and
     `cut`: the file goes on before the text's first line or after its last."""
-    return clean_text(text, partial(redact_logons, leading=leading, cut=cut, code=True))
+    return _clean(text, lambda rule, kept: rule(kept, leading=leading, cut=cut))
 
 
-def _screen_diff(text: str) -> str:
+def _through_hunks(rule: _Rule, text: str) -> str:
     """Each hunk is a window of its file, read without its +, - and blank marks, so a changed
     line is judged beside the lines around it."""
     out: list[str] = []
@@ -391,7 +408,7 @@ def _screen_diff(text: str) -> str:
         hunk = _HUNK_RE.match(part)
         head, newline, body = part.partition("\n") if hunk else ("", "", part)
         leading = hunk is None or int(hunk.group(1)) > 1
-        out += [head, newline, _screen_past(_DIFF_MARK_RE, body, leading=leading, cut=True)]
+        out += [head, newline, _past(_DIFF_MARK_RE, rule, body, leading=leading, cut=True)]
     return "".join(out)
 
 
@@ -401,7 +418,7 @@ _SCREENS: Final[Mapping[str, Callable[[str], str]]] = {
     "description": screened_text,
     "body": screened_text,
     "data": partial(screened_text, leading=True, cut=True),
-    "diff": partial(clean_text, screen=_screen_diff),
+    "diff": partial(_clean, through=_through_hunks),
 }
 
 
@@ -489,11 +506,11 @@ def job_log_text(
     context = _plain(before)
     leading, cut = start > len(before), not read.complete
 
-    def screen(kept: str) -> str:
-        screened = _screen_past(_LOG_MARK_RE, context + kept, leading=leading, cut=cut)
+    def through(rule: _Rule, kept: str) -> str:
+        screened = _past(_LOG_MARK_RE, rule, context + kept, leading=leading, cut=cut)
         return screened.split("\n", context.count("\n"))[-1]
 
-    text = clean_text(_ANSI_RE.sub("", data.decode("utf-8", errors="replace")), screen if data else None)
+    text = _clean(_ANSI_RE.sub("", data.decode("utf-8", errors="replace")), through) if data else ""
     text = _MARKER_LOOKALIKE_RE.sub(lambda m: m.group(1) + NEUTRALIZED_MARKER, text)
     unread = "" if read.complete else JOB_LOG_UNREAD.format(_about(read.total))
     stopped = "" if read.complete else JOB_LOG_STOPPED
