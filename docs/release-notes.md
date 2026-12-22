@@ -2187,8 +2187,8 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-22 A site can measure its own reranker at any depth and on identifier questions
 
-No default changes: a deployment that sets none of these keys sends the same Qdrant and rerank
-requests, and without `RERANK_ENABLED` returns the same hits (with it, see the two changes below).
+No default changes. With none of these keys set, this entry changes only searches that already rerank
+(the two changes below); the day's other changes without a key are in the later entries.
 - `RERANK_CANDIDATES` accepts 10 to 300 (it was 10 to 100; default 50). One search sends
   ceil(`RERANK_CANDIDATES` / `RERANK_BATCH_SIZE`) rerank requests one after another, and each
   leg reads that many points. Research mode's start-up rule counts the added requests as before
@@ -2205,7 +2205,7 @@ requests, and without `RERANK_ENABLED` returns the same hits (with it, see the t
   `rerank_depth`, `reranked_identifiers` and `page_repeats`.
 - The terminal response of a turn that reranked adds the counts `rerank_passes`,
   `rerank_scored` and, for an identifier question, `rerank_identifier_passes`
-  ([agent](agent.md#1-endpoints)). Without reranking no response changes.
+  ([agent](agent.md#1-endpoints)). A turn that did not rerank gains none of them.
 
 Two changes apply to any search that reranks (`RERANK_ENABLED=true`), with no key:
 - On a comparison question the reranker orders each side's hits and the sides take turns; a
@@ -2242,8 +2242,8 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-22 A site can send the answer model more of what retrieval already found
 
-No default changes: a deployment that sets none of these keys sends the same prompts, queries and
-Qdrant requests. [Which key to try first, how they interact and what each costs](deploy.md#evidence-supply).
+No default changes. With none of these keys set, this entry changes only the refusal and the two
+points under "These apply with no key". [Which key to try first, how they interact and what each costs](deploy.md#evidence-supply).
 - `RETRIEVE_MAX_CHUNKS_PER_DOC` accepts 1 to 100 (it was 1 to 10; default 5), and `/v1/search`
   accepts a `limit` up to 100 (it was 40).
 - `ANSWER_SELECT_EXCERPT_CHARS` (new, measured, 100 to 8192, default 600): the characters of each
@@ -2312,7 +2312,7 @@ Nothing is removed from the extension surface.
 Site tunable `PROMPT_ORDER` (`retrieval`, the default, or `stable_cache`) sets the existing
 `prompt_order` setting. `stable_cache` puts an instruction line first and the question after
 the excerpts, just before the closing instructions ([agent](agent.md#4-prompt-assembly-and-budgets)).
-Unset, every prompt keeps its bytes. Take the key out before going back a release. Which order gives better answers is not measured:
+Unset, this key moves nothing in a prompt. Take the key out before going back a release. Which order gives better answers is not measured:
 compare two passes of the same questions per order before keeping a change.
 
 Nothing is removed from the extension surface.
