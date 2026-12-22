@@ -1908,6 +1908,9 @@ async def run_search(client: SplunkMcpClient, spl: str, ctx: ToolContext) -> dic
         call_parts.count("tries", tries)
         deadline = loop.time() + client.backend.timeout_s
         try:
+            await client.session(deadline)
+            if ctx.abandoned.is_set():
+                raise GatewayError("upstream_timeout")  # nobody waits: the search is not started
             result = await client.run_query(spl, deadline)
             if result.get("isError") in (None, False):
                 for name, figure in search_figures(result).items():

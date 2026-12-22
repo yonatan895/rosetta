@@ -758,8 +758,10 @@ def test_splunks_own_retry_after_is_kept_or_the_search_is_not_asked_again(
     assert at < 1 if outcome != "ok" else splunk_side.asked[1] >= 7.0
 
 
-def test_a_search_whose_caller_left_during_a_pause_is_not_asked_again(tmp_path: Path):
+@pytest.mark.parametrize("asks", [1, 0], ids=["during a pause", "while the session is set up"])
+def test_no_search_is_started_for_a_caller_that_left(tmp_path: Path, asks: int):
     splunk_side = _Troubled(tmp_path, lambda n, _: _status(429, **{"Retry-After": "7"}) if n == 1 else None)
+    splunk_side.fake.init_delay = 0.0 if asks else 5.0
 
     body = [{"type": "http.request", "body": json.dumps(_call("errors_by_host", host="h")).encode()}]
 
@@ -779,7 +781,7 @@ def test_a_search_whose_caller_left_during_a_pause_is_not_asked_again(tmp_path: 
         await asyncio.sleep(30)
 
     run_virtual(run())
-    assert len(splunk_side.asked) == 1
+    assert len(splunk_side.asked) == asks
 
 
 def test_a_search_out_of_time_is_called_off_once_and_never_asked_again(tmp_path: Path):
