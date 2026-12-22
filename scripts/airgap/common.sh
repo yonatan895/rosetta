@@ -914,10 +914,11 @@ qdrant_fullname() {
         *) printf '%s-qdrant' "$QDRANT_RELEASE" ;;
     esac
 }
-# The Qdrant key Secret by presence only, never a value: "" when absent, else
-# "writer reader keep <resourceVersion>", with "-" for each of the first three it lacks.
+# The Qdrant key Secret by presence only, never a value: "" when absent, else "whole keep
+# <resourceVersion>", with "-" for a missing key or local.yaml (a chart-form pod that restarts
+# without local.yaml runs open), and "-" when it does not say keep.
 qdrant_key_secret_state() {
-    $KC -n "$NAMESPACE" get secret "$(qdrant_fullname)-apikey" --ignore-not-found -o 'go-template={{$d := .data}}{{if and $d (index $d "api-key")}}writer{{else}}-{{end}} {{if and $d (index $d "read-only-api-key")}}reader{{else}}-{{end}} {{$a := .metadata.annotations}}{{if and $a (eq (print (index $a "helm.sh/resource-policy")) "keep")}}keep{{else}}-{{end}} {{.metadata.resourceVersion}}' 2>/dev/null
+    $KC -n "$NAMESPACE" get secret "$(qdrant_fullname)-apikey" --ignore-not-found -o 'go-template={{$w := "-"}}{{with .data}}{{if and (index . "api-key") (index . "read-only-api-key") (index . "local.yaml")}}{{$w = "whole"}}{{end}}{{end}}{{$k := "-"}}{{with .metadata.annotations}}{{if eq (print (index . "helm.sh/resource-policy")) "keep"}}{{$k = "keep"}}{{end}}{{end}}{{$w}} {{$k}} {{.metadata.resourceVersion}}' 2>/dev/null
 }
 layout_exec() {
     cat - scripts/airgap/legacy_layout.py |

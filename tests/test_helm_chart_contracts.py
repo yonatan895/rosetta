@@ -5420,10 +5420,11 @@ def test_site_eval_on_adds_one_cronjob_and_one_claim_and_changes_nothing_else(zo
                 assert selector and any(pod_labels.get(k) != v for k, v in selector.items()), key
 
 
-def test_every_kept_claim_and_no_other_carries_the_argo_cd_prune_and_delete_guard(zos_chart):
+def test_every_kept_claim_and_no_other_carries_the_argo_cd_guards(zos_chart):
     """Argo CD does not read Helm's keep policy when it prunes (ADR-0016 D3): each claim the
-    chart keeps also carries the Argo CD guard, and a claim Helm may delete does not. The kept
-    claims are counted in the template sources, so one this render leaves out fails here."""
+    chart keeps also carries the Argo CD guards, and a claim Helm may delete does not. The kept
+    claims are counted in the template sources, so one this render leaves out fails here. Only the
+    evaluation claim is out of the health check: it stays Pending until the first night mounts it."""
     values = merge_values(_every_agent_env_values(enabled=True),
                           {"ingest": {"enabled": True, "corpusPVC": "corpus-pvc"}})
     notes = {name: doc["metadata"].get("annotations") or {}
@@ -5433,9 +5434,12 @@ def test_every_kept_claim_and_no_other_carries_the_argo_cd_prune_and_delete_guar
     sources = "".join(path.read_text() for path in (CHART / "templates").rglob("*.yaml"))
     assert len(kept) == len(re.findall(r"helm\.sh/resource-policy['\"]?:", sources)) > 0
     assert set(notes) - kept, "a claim without the policy is rendered too"
-    guard = "argocd.argoproj.io/sync-options"
-    assert {name: found[guard] for name, found in notes.items() if guard in found} == dict.fromkeys(
-        kept, "Prune=false,Delete=false")
+    argo = "argocd.argoproj.io/"
+    guards = {f"{argo}sync-options": "Prune=false,Delete=false", f"{argo}compare-options": "IgnoreExtraneous"}
+    unmounted = {"rag-site-eval": {f"{argo}ignore-healthcheck": "true"}}
+    assert {name: {key: value for key, value in found.items() if key.startswith(argo)}
+            for name, found in notes.items()} == {
+        name: {**guards, **unmounted.get(name, {})} if name in kept else {} for name in notes}
 
 
 # The Secret references the evaluation pod may hold: the read-only Qdrant key and the gateway's
