@@ -536,11 +536,11 @@ Compatibility and lifecycle decisions:
   renders nothing.
 
 - Splunk team-tool gateway (ADR-0015, **default off**): `SPLUNK_GATEWAY_*`,
-  `TEAM_TOOLS_GROUP_ID` and `TEAM_MODEL_EGRESS_*` keys render the gateway objects and the
+  `SPLUNK_TOOL_GROUPS` and `TEAM_MODEL_EGRESS_*` keys render the gateway objects and the
   Open WebUI registration described in [Team tools: Splunk gateway](#splunk-gateway-deploy).
 - GitLab team-tool gateway (ADR-0014, **default off**): `GITLAB_GATEWAY_*` keys, with the
-  same `TEAM_*` keys, render the gateway objects and a second Open WebUI tool server
-  described in [Team tools: GitLab gateway](#gitlab-gateway-deploy).
+  same `TEAM_MODEL_*` keys and `GITLAB_TOOL_GROUPS`, render the gateway objects and a second Open
+  WebUI tool server described in [Team tools: GitLab gateway](#gitlab-gateway-deploy).
 
 <a id="feedback-service"></a>
 - Answer-feedback service (ADR-0005, **default off**). With
@@ -3490,9 +3490,7 @@ release value or script output changes, whatever the keys below hold.
   its `smf.json` names file, and an ingress rule for agent pods on the gateway's
   NetworkPolicy. Validate, deploy and the chart refuse `splunk_search` without the Splunk gateway
   (`SPLUNK_GATEWAY_ENABLED=true`), without the Secret or an SMF block, with a block whose keys
-  or values fall outside those rules or an index the gateway may not search, or unless every
-  Open WebUI sign-in and admin role is in `SPLUNK_GATEWAY_APPROVED_ROLES` (either gateway mode:
-  the agent sees no group on the Docs path), or with `AGENT_NETWORK_POLICY=false` or
+  or values fall outside those rules or an index the gateway may not search, or with `AGENT_NETWORK_POLICY=false` or
   `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set: the caller paths of ADR-0012 D3 guard (c)
   are closed for this tool as for z/OS reads, so with it listed no agent ServiceMonitor is
   deployed and no monitoring namespace reaches the agent port (metrics stay on in-namespace).
@@ -3535,10 +3533,8 @@ release value or script output changes, whatever the keys below hold.
   `AGENT_NETWORK_POLICY=false` or `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set (the caller
   paths of ADR-0012 D3 guard (c) are closed as for z/OS reads, so with a GitLab read listed no
   agent ServiceMonitor is deployed and no monitoring namespace reaches the agent port), without
-  the Secret, with the Secret named as another of those Secrets, without
-  `OPENWEBUI_OIDC_ALLOWED_ROLES`, or unless every Open WebUI sign-in and admin role is in
-  `GITLAB_GATEWAY_APPROVED_ROLES` (either gateway mode, no group waiver: the agent sees no group
-  on the Docs path). No name or value is shown. The call ceiling and timeout are site tunables
+  the Secret, with the Secret named as another of those Secrets,
+  or without `OPENWEBUI_OIDC_ALLOWED_ROLES`. No name or value is shown. The call ceiling and timeout are site tunables
   (`TOOL_RESEARCH_MAX_GITLAB_CALLS`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S`). The call ceiling
   takes 1 to 6 (default 2). The wider ceilings (6 GitLab reads, 12 source calls a turn) are
   reachable only together with `TOOL_RESEARCH_MAX_STEPS` (default 6; each read takes a
@@ -3591,13 +3587,14 @@ release value or script output changes, whatever the keys below hold.
   pair. The mode alone, with
   no tool, is accepted without any Secret and lists no entry. The z/OS tool's guards are the
   z/OS read's own, so
-  every refusal of [z/OS reads](#zos-read-deploy) applies unchanged: each sign-in and admin role in
-  `ZOS_READ_APPROVED_ROLES`, no Route to the agent (the chart renders none and the Route exposure
+  every refusal of [z/OS reads](#zos-read-deploy) applies unchanged: the groups in
+  `ZOS_TOOL_GROUPS`, no Route to the agent (the chart renders none and the Route exposure
   check refuses one, ADR-0018), the agent NetworkPolicy on with no extra namespace,
   the Pipe secret and the audit key.
 - **When the entry is listed.** Only while the agent can run the mode: the mode on, a tool
   listed, and every listed z/OS tool registered by the bridge (each listed z/OS tool in `ZOS_READ_ENABLED_TOOLS`; `member_list` there also needs
-  `ZOS_READ_LIBRARY_ALLOWLIST`, and `job_status` or `jes_spool_read` there a JES prefix list). The bridge may register `member_list` with it unlisted
+  `ZOS_READ_LIBRARY_ALLOWLIST`, and `job_status` or `jes_spool_read` there a JES prefix list, unless
+  [the security product decides](#zos-no-lists)). The bridge may register `member_list` with it unlisted
   here: the agent starts cleanly and never calls it. `manuals_search` is the agent's own retrieval and needs no
   registration. The mode alone is accepted and lists no entry: the agent then offers nothing
   and refuses every tool-research turn. A list with a z/OS tool the bridge's list does not name
@@ -4126,6 +4123,90 @@ admin key deploy prints `shared prompts NOT provisioned`.
 enforcing CNI. The Kind lanes do not enable the front end yet: an e2e run with it enabled needs
 a test IdP and the docs Pipe.
 
+<a id="tool-groups"></a>
+## Who may use a live tool: one group list for each source
+
+z/OS reads, the Splunk gateway and the GitLab gateway each have one key that names the Open WebUI
+groups whose members may use the source. It is the only place that says so.
+
+| Source, when it is on | Key |
+|---|---|
+| `ZOS_READ_ENABLED=true` | `ZOS_TOOL_GROUPS` |
+| `SPLUNK_GATEWAY_ENABLED=true` | `SPLUNK_TOOL_GROUPS` |
+| `GITLAB_GATEWAY_ENABLED=true` | `GITLAB_TOOL_GROUPS` |
+
+Unset permits nobody. A key holds up to 8 comma-separated [group names](#user-group-names), for example
+`SPLUNK_TOOL_GROUPS='CORP\mainframe-team'`. Sign-in (`OPENWEBUI_OIDC_ALLOWED_ROLES`) may be wider: other
+people chat with the documents and use no live tool.
+
+**Two ways lead to a source, and both read the same key.**
+- *The agent* asks for the user's group on every request
+  ([how](agent.md#tool-groups)). It cannot do that without the signed statement of the user's
+  groups, whose key is in the Secret `rag-group-statement`.
+- *A Team model* calls the Splunk or GitLab gateway from Open WebUI, and the agent does not see it. Between a
+  person outside the group and the source stand Open WebUI's grant on the tool server, which the pod
+  sets from the key when it starts, and the gateway's NetworkPolicy, which admits only the Open WebUI
+  pod and the agent. This way exists only while `TEAM_MODEL_EGRESS_CIDRS` is set. A site that uses no
+  Team model leaves it empty, and Open WebUI then has no tool server and no network path to a gateway.
+
+**Refused before any change** by validate, deploy and the chart, naming keys and never groups:
+- a source that is on without its key;
+- a value of `OPENWEBUI_OIDC_ADMIN_ROLES` that is not in the key of every source that is on. An Open WebUI
+  admin can install code in that pod and grant themselves any tool, so an admin outside the group
+  would reach the source. Write the admin role into the key even when no Open WebUI group has its name;
+- in oidc mode, a gateway configuration whose `auth.allowed_groups` holds a name outside the key;
+- `rag-group-statement` missing, malformed, or equal to a value in another Secret that `airgap.env` names
+  (`E_GROUP_STATEMENT_SECRET`, `E_GROUP_STATEMENT_SECRET_REUSED`; validate and deploy only);
+- `openwebui.chats.share` or `openwebui.chats.shareWithAllUsers` while a source is on for only some of the
+  sign-in roles.
+
+**Chats that hold live text.** An answer built from a live read stays in its owner's chat until the
+[retention purge](#docs-front-end). While a source is on for only some of the sign-in roles, the proxy
+in the Open WebUI pod refuses the share routes, also for links made earlier. A person who leaves
+the group can still read their old chats, and nothing new is read for them. A member can copy or export
+what they read: no setting prevents that. An Open WebUI admin can read the database.
+
+**Site procedure.** Do it before you open sign-in to people outside the group.
+1. *Name the groups.* Take the group names from the identity team and prove the group claim with a test
+   account, as [group names](#user-group-names) says. The identity provider must always send at least
+   one group.
+2. *Create the Secret.*
+
+   ```sh
+   openssl rand -hex 32 | tr -d '\n' | oc -n "$NAMESPACE" create secret generic rag-group-statement --from-file=statement-key=/dev/stdin
+   ```
+3. *Set the keys*, take out `ZOS_READ_APPROVED_ROLES`, `SPLUNK_GATEWAY_APPROVED_ROLES`,
+   `GITLAB_GATEWAY_APPROVED_ROLES` and `TEAM_TOOLS_GROUP_ID` (each is refused with its successor), and run
+   `airgap:validate`, then `airgap:deploy`. Keep sign-in as narrow as it was.
+4. *Remove earlier shares.* If chat sharing was ever on, have each member delete their shared links
+   in Open WebUI, or delete the shared chats. The proxy closes the share
+   routes, but a chat that was shared for joint use stays open to its grantee under the chat's own address.
+5. *With a Team model*, sign in once as a member, so that Open WebUI creates the group, restart
+   `deploy/rag-openwebui`, and check the names:
+
+   ```sh
+   oc -n "$NAMESPACE" exec deploy/rag-openwebui -c openwebui -- python3 /opt/rosetta/openwebui/tool_grants.py --check
+   ```
+
+   Every group must say `one group, granted` (exit 0 when all names do). A name with no group, or with two, grants nothing. A
+   group created, renamed or replaced later counts from the next restart, which the check says. An
+   admin role that is no group is listed as `no group has this name`; that line is expected.
+6. *Test with two accounts*, neither an admin.
+   - Inside the group: the tool-research entry shows its tool calls, and a question naming a data set
+     starts with the `z/OS read of` line.
+   - Outside: the same questions give the documentation answer. The tool-research entry says
+     "Live tools are not permitted for your account." The agent log has
+     `"action":"tool_permission","outcome":"refused"` with reason `not_in_group`. No Team model and no tool server
+     is in the account's menus.
+   - If the inside account is refused with `no_groups`, read the `user_groups` line beside it: its
+     `reason` is explained in [user groups](agent.md#user-groups).
+7. *Open sign-in* to the others only now.
+
+**Take access away at once.** For one person, follow "Cut access at once" under
+[group names](#user-group-names); it applies to their next question on both ways. For everybody, scale the source down:
+`oc scale deploy/rag-mcp-ftp --replicas=0` (or `rag-splunk-gateway`, `rag-gitlab-gateway`). Then set its
+`*_ENABLED=false` and deploy, because the next deploy would start it again.
+
 <a id="splunk-gateway-deploy"></a>
 ## Team tools: Splunk gateway (ADR-0015)
 
@@ -4157,11 +4238,12 @@ without them.
 - `NetworkPolicy/rag-splunk-gateway`, rendered with the gateway whatever
   `AGENT_NETWORK_POLICY` says. Ingress only from the Open WebUI pods
   (`app: rag-openwebui`) on 8080: ADR-0014 D4 guard (a), which ADR-0015 D7 applies
-  to bearer mode B2. Egress only to cluster DNS, `SPLUNK_EGRESS_CIDRS` on
+  to bearer mode B2; and from them only while `TEAM_MODEL_EGRESS_CIDRS` is set. Egress only to cluster DNS, `SPLUNK_EGRESS_CIDRS` on
   `SPLUNK_EGRESS_PORT` (default 8089) and, in oidc mode,
   `SPLUNK_GATEWAY_IDP_EGRESS_CIDRS` on `SPLUNK_GATEWAY_IDP_EGRESS_PORT` (default
   443). It needs an enforcing CNI, which the site shows, as for the agent policy.
-- Open WebUI side. This is the only case in which Open WebUI holds a model
+- Open WebUI side, only while `TEAM_MODEL_EGRESS_CIDRS` is set (a Team model;
+  [the two ways](#tool-groups)). This is the only case in which Open WebUI holds a model
   connection and a tool server (ADR-0010's amendments to ADR-0007 V2):
   - `ENABLE_OPENAI_API=true` with one LiteLLM connection, `models.reasoning.baseUrl`
     (`LLM_BASE_URL`, or `GATEWAY_BASE_URL`), limited to `LLM_MODEL_REASONING` with the
@@ -4182,8 +4264,8 @@ without them.
     In bearer mode it sends the bearer secret, which the chart fills in from the
     Secret through a dependent environment variable (`$(ROSETTA_SPLUNK_GATEWAY_KEY)`), so
     the rendered manifest holds no secret. In oidc mode it is `system_oauth`: the
-    signed-in user's access token. The entry grants read to the group
-    `TEAM_TOOLS_GROUP_ID` (step 6); empty means admin-only. `ENABLE_TOOLS`
+    signed-in user's access token. The entry grants read to the groups in
+    `SPLUNK_TOOL_GROUPS` (step 6), whose ids the pod looks up when it starts. `ENABLE_TOOLS`
     (workspace Python tools) stays `false`. In v0.13.4 `ENABLE_TOOL_SERVERS` also
     turns on Tether; the proxy already refuses `/api/v1/tether`.
   - `TASK_MODEL` and `TASK_MODEL_EXTERNAL` stay empty and every `ENABLE_*_GENERATION`
@@ -4202,8 +4284,8 @@ message that names keys and never values:
 - `airgap.env` layer (`validate.sh`, `map_values.py`): `SPLUNK_GATEWAY_ENABLED=true`
   without `OPENWEBUI_ENABLED=true`, `LLM_BASE_URL` (or `GATEWAY_BASE_URL`),
   `LLM_MODEL_REASONING`, `GATEWAY_API_KEY_SECRET`, `SPLUNK_GATEWAY_SECRET`,
-  `SPLUNK_GATEWAY_CONFIG_FILE`, `SPLUNK_GATEWAY_CA_FILE`, `SPLUNK_EGRESS_CIDRS` or
-  `TEAM_MODEL_EGRESS_CIDRS`, or in oidc mode without
+  `SPLUNK_GATEWAY_CONFIG_FILE`, `SPLUNK_GATEWAY_CA_FILE`, `SPLUNK_TOOL_GROUPS` or `SPLUNK_EGRESS_CIDRS`,
+  without `TEAM_MODEL_EGRESS_CIDRS` unless `TOOL_RESEARCH_TOOLS` lists `splunk_search`, or in oidc mode without
   `SPLUNK_GATEWAY_IDP_EGRESS_CIDRS`; an auth mode other than `oidc` or `bearer`; a CA
   file holding anything but PEM certificates; a configuration file that is not one
   JSON object, whose `gateway` is not `splunk`, whose `backend.ca_file` is not
@@ -4212,7 +4294,7 @@ message that names keys and never values:
   oidc mode, or whose `token_exchange.client_secret_env` is not
   `SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET`. Before any mutation `deploy.sh` also
   requires the Secret keys `splunk-mcp-token` (and `bearer-secret` in bearer mode,
-  matching `[A-Za-z0-9_-]{32,}`, never printed). `airgap:validate` and `airgap:deploy`
+  matching `[A-Za-z0-9_-]{32,}`, never printed). With a Team model on, `airgap:validate` and `airgap:deploy`
   require `openwebui-llm-api-key` in `GATEWAY_API_KEY_SECRET` whatever
   `GATEWAY_API_KEY_SECRET_KEY` says, and refuse with `E_TEAM_MODEL_KEY` without it.
 - Chart layer (direct `helm template/upgrade`): the same checks on the
@@ -4221,13 +4303,8 @@ message that names keys and never values:
   an empty or null port or `teamTools.model.apiKeySecretKey` is refused too. The
   missing-inputs message also names the off switch. The gateway checks the rest of
   its configuration at start (exit 2, step 7).
-- Both layers, bearer mode only: a configuration that does not meet guard (b) as
-  enforced here (caller mode, below): an admin role that is not approved, or neither
-  form established. `airgap:validate`, `airgap:config check`, `map_values.py` and so
-  `airgap:deploy` refuse it before any cluster change
-  (`model_config.team_tools_config`); the chart repeats the refusal for a direct
-  `helm` render (`rosetta.teamBearerGuard`). The message names the keys, never a
-  role or the group id.
+- Both layers, in either mode: no `SPLUNK_TOOL_GROUPS`, or an admin role outside it
+  ([who may use a live tool](#tool-groups)).
 
 **Caller mode (`SPLUNK_GATEWAY_AUTH_MODE`, default `oidc`).** The default stays `oidc`;
 the pilot sets `SPLUNK_GATEWAY_AUTH_MODE=bearer`
@@ -4236,52 +4313,16 @@ explicitly in `airgap.env` (step 7).
   secret ([bearer mode](team-tools.md#service-bearer)). The gateway sees one caller,
   `service:openwebui`: its limits cover the whole instance, and per-person
   attribution is only Open WebUI's chat history. In this mode the gateway knows no
-  user, so the two guards of ADR-0014 D4, which ADR-0015 D7 applies to this gateway,
-  decide who reaches the Splunk token; validate, deploy and render enforce both.
+  user, so two guards decide who reaches the Splunk token; validate, deploy and render enforce both.
   - Guard (a) is the NetworkPolicy above, rendered whenever the gateway is.
-  - Guard (b): bearer mode is refused unless every admin role is an approved team role
-    and one of the guard's two forms holds. The rule is the
-    [GitLab gateway's](#gitlab-gateway-deploy); the approved list is this gateway's own.
-    - *Every admin role is a team role, in both forms.* Every value of
-      `OPENWEBUI_OIDC_ADMIN_ROLES` is listed in `SPLUNK_GATEWAY_APPROVED_ROLES`
-      (`teamTools.splunk.approvedRoles`; comma-separated, exact names). An Open WebUI
-      admin reaches a tool server and the Team model whatever is granted, so an admin
-      role held outside the team would search Splunk through the team's token.
-    - *First form: only team members sign in.* `TEAM_TOOLS_GROUP_ID` is empty, and
-      every value of `OPENWEBUI_OIDC_ALLOWED_ROLES` is listed in
-      `SPLUNK_GATEWAY_APPROVED_ROLES` as well. The tool server stays admin-only.
-    - *Second form: other people sign in for Docs.* `TEAM_TOOLS_GROUP_ID`
-      (`teamTools.groupId`) is set, so the only grant on the tool-server entry is that
-      one group, never everyone; the sign-in roles may then be wider than the team and
-      need not be listed. A site satisfies it with steps 6 and 9: the id is the team
-      group's, and the Team model is granted to the same group only. This form is
-      weaker: Open WebUI is then the only control in front of Splunk, and an admin can
-      widen either grant. It is the pilot posture.
+  - Guard (b) is `SPLUNK_TOOL_GROUPS` ([who may use a live tool](#tool-groups)). On a Team model's way
+    Open WebUI is the only control in front of Splunk, and an admin can widen the grant: that is why
+    every admin role must be in the key.
 
-    A site lists a role in `SPLUNK_GATEWAY_APPROVED_ROLES` after the E1 premise review
-    (ADR-0015's open site check 5) has confirmed that every holder is a team member who
-    can search the same indexes with their own account. A role approved for the GitLab
-    gateway (`GITLAB_GATEWAY_APPROVED_ROLES`) or for z/OS reads
-    (`ZOS_READ_APPROVED_ROLES`) does not count: each approval rests on another premise.
-    A site with both gateways writes its role names in both lists, because each list
-    attests a different premise.
-
-    Refused: bearer mode with an admin role that is not in
-    `SPLUNK_GATEWAY_APPROVED_ROLES` (an empty list approves nothing), whether or not
-    `TEAM_TOOLS_GROUP_ID` is set; and, with `TEAM_TOOLS_GROUP_ID` empty, a sign-in role
-    that is not in the list. What the refusal cannot see stays a site record: that the
-    listed roles are team roles, that the group id is the team group's and who is in
-    it, and the Team model's own grant, which is set in Open WebUI (step 9) and not
-    rendered. oidc mode and a gateway that is off are not subject to guard (b).
-
-    *A site that already runs this gateway in bearer mode* must add
-    `SPLUNK_GATEWAY_APPROVED_ROLES` to `airgap.env` before its next
-    `airgap:validate` or `airgap:deploy`: every `OPENWEBUI_OIDC_ADMIN_ROLES` value,
-    and every `OPENWEBUI_OIDC_ALLOWED_ROLES` value too when `TEAM_TOOLS_GROUP_ID` is
-    empty. Until then both refuse before any cluster change, with a message that names
-    the key; the running release is not touched. An admin role held outside the team
-    cannot be approved: narrow `OPENWEBUI_OIDC_ADMIN_ROLES` to team roles, or run the
-    gateway in oidc mode.
+    A site lists a group after the E1 premise review (ADR-0015's open site check 5) has confirmed that
+    every member can search the same indexes with their own account. What no refusal can see stays a
+    site record: who is in the group, and the Team model's own grant, which is set in Open WebUI
+    (step 9) and not rendered.
 - `oidc`: the gateway verifies each user's own token
   ([caller verification](team-tools.md#caller-verification)). It needs these
   identity inputs: single-audience gateway tokens (ADR-0010 TD6) through RFC 8693
@@ -4316,7 +4357,7 @@ is the site procedure for the service-account role.
    `ca-bundle.crt`; verification is always on.
 3. **Egress.** The management port's IPv4 CIDRs and port (8089 by default) go into
    `SPLUNK_EGRESS_CIDRS` and `SPLUNK_EGRESS_PORT`. LiteLLM's CIDRs and port go into
-   `TEAM_MODEL_EGRESS_CIDRS` and `TEAM_MODEL_EGRESS_PORT`. In oidc mode, the IdP's
+   `TEAM_MODEL_EGRESS_CIDRS` and `TEAM_MODEL_EGRESS_PORT`, only if you want a Team model. In oidc mode, the IdP's
    go into `SPLUNK_GATEWAY_IDP_EGRESS_CIDRS` and `SPLUNK_GATEWAY_IDP_EGRESS_PORT`.
    NetworkPolicy matches the address and port after Service translation: when LiteLLM
    (or Splunk) is an in-cluster Service, list its pods' CIDRs and target port, not the
@@ -4384,16 +4425,11 @@ is the site procedure for the service-account role.
 
    The file is site configuration: keep it at the site and never commit it to this
    repository. Set `SPLUNK_GATEWAY_CONFIG_FILE` to its path.
-6. **Open WebUI group.** In Admin > Users > Groups, create the team group with the
-   same name as the IdP group claim value, so that OAuth group sync fills it at each
-   sign-in. Copy its id into `TEAM_TOOLS_GROUP_ID`: v0.13.4 matches grants by group
-   id, never by name. Empty leaves the tool server admin-only, which bearer mode
-   accepts only when every sign-in and admin role is in `SPLUNK_GATEWAY_APPROVED_ROLES`;
-   with the group set, bearer mode still needs every admin role there (guard (b), caller
-   mode above).
+6. **Groups.** Set `SPLUNK_TOOL_GROUPS` and create the Secret `rag-group-statement`, as
+   [who may use a live tool](#tool-groups) says, steps 1 to 4. The names must equal the IdP group
+   claim's values, so that Open WebUI's group sync fills the groups at each sign-in.
 7. **Enable.** Set `SPLUNK_GATEWAY_ENABLED=true` and `SPLUNK_GATEWAY_AUTH_MODE=bearer`
-   (B2, the pilot; unset means `oidc`) or `oidc`; in bearer mode also set
-   `SPLUNK_GATEWAY_APPROVED_ROLES` (guard (b), caller mode above). Then run `sh scripts/tools/run-task.sh airgap:validate` and
+   (B2, the pilot; unset means `oidc`) or `oidc`. Then run `sh scripts/tools/run-task.sh airgap:validate` and
    `sh scripts/tools/run-task.sh airgap:deploy`. The gateway serves only after its
    start-up backend check passes. Exit 2 (configuration) or 3 (backend refused) makes
    the pod restart (`CrashLoopBackOff`), and it never becomes Ready. Read the reason
@@ -4513,18 +4549,13 @@ is the site procedure for the service-account role.
      chat's tool menu (v0.13.4 lists tools by grant, not by model, and does not refuse
      a tool for the Pipe): what that chat does is a site check.
 
-   Any other result means a grant is wrong: fix the group id (step 6) or the
+   Any other result means a grant is wrong: check the group names ([step 5](#tool-groups)) or the
    model's access, and check again. Then, signed in as an admin, whose `/api/models`
    lists every model, check that the Team model's `info.meta.capabilities.builtin_tools`
    is `false`. The Kind `openwebui` lane runs the same checks
    with this step done through the admin API ([team tools](openwebui-dev.md#team-tools-lane)).
    The lane's checks never run at a site: there, these listings are the check.
-   Guard (b) in bearer mode (caller mode above): validate, deploy and the chart have
-   already refused an admin role that is not approved, and a configuration with
-   neither form. With `TEAM_TOOLS_GROUP_ID` set, this step completes the second form:
-   grant the Team model to that group only, never to everyone, and check the
-   tool-server entry as above. With the group empty, only approved team roles sign
-   in. Record which form holds.
+   Grant the Team model to the groups in `SPLUNK_TOOL_GROUPS` only, never to everyone.
 10. **Rollback.** Set `SPLUNK_GATEWAY_ENABLED=false` and re-run `airgap:deploy`. Helm
     removes the gateway objects, and Open WebUI loses the connection and the tool
     server. The Team model row stays in the database but cannot answer (no
@@ -4595,12 +4626,10 @@ with that model's tools only, which is a default and not a lock (below).
   `team.<LLM_MODEL_REASONING>` exists only while exactly one gateway is on. Each
   gateway's objects are those it renders alone. *(The two entries are a source reading of
   v0.13.4, `routers/openai.py`, pinned by the chart's tests; not yet exercised live.)*
-- *Grants.* Both tool-server entries carry the same grant, `TEAM_TOOLS_GROUP_ID`, and
-  step 9 grants each Team model to that same group only, so the two models have the same
-  users, and each of them holds both grants. ADR-0015 E1 (Splunk) and ADR-0014 E4
-  (GitLab) must therefore hold for the same group: every member of it can read the Splunk indexes and the allowlisted GitLab
-  projects with their own accounts. In bearer mode each gateway's guard (b) is its own
-  (the caller mode of each section).
+- *Grants.* Each tool-server entry is granted to its own key's groups, `SPLUNK_TOOL_GROUPS` or
+  `GITLAB_TOOL_GROUPS`, and step 9 grants each Team model to the same groups. ADR-0015 E1 (Splunk)
+  and ADR-0014 E4 (GitLab) must hold for each key's groups: every member can read the Splunk indexes
+  or the allowlisted GitLab projects with their own account.
 - *A default, not a lock (accepted by the maintainer, 2026-12-08).*
   Two Team models separate the tool sets by default: a new chat with one Team model starts
   with that model's tools only. The server enforces only the grant on each tool server, and
@@ -4655,56 +4684,22 @@ fixed messages that name keys, never values:
   `openwebui-llm-api-key` in `GATEWAY_API_KEY_SECRET` (`E_TEAM_MODEL_KEY`).
 - Chart layer (direct `helm template/upgrade`): the same checks on `teamTools.gitlab.*` and
   the shared Team model values, except the job-log rule; an empty or null port is refused.
-- Both layers, bearer mode only: a configuration that does not meet ADR-0014 D4 guard (b)
-  as enforced here (caller mode, below): an admin role that is not approved, or neither
-  form established. `airgap:validate`, `airgap:config check`,
-  `map_values.py` and so `airgap:deploy` refuse it before any cluster change
-  (`model_config.team_tools_config`); the chart repeats the refusal for a direct `helm`
-  render (`rosetta.gitlabGatewayEnabled`). The message names the keys, never a
-  role or the group id.
+- Both layers, in either mode: no `GITLAB_TOOL_GROUPS`, or an admin role outside it
+  ([who may use a live tool](#tool-groups)).
 
 **Caller mode (`GITLAB_GATEWAY_AUTH_MODE`, default `oidc`).** The modes are Splunk's.
 `bearer` is ADR-0014 exception B1, the pilot posture: the gateway sees one caller,
 `service:openwebui`, and its default limits become 4 calls in flight and 120 a minute for
 the whole instance. `oidc` needs the same identity inputs as Splunk's oidc mode, with the
 configuration's `auth` audience naming this gateway. In bearer mode the gateway knows no
-user, so ADR-0014 D4's two guards decide who reaches the team token, and this gateway's
-validate, deploy and render enforce both:
+user, so two guards decide who reaches the team token; validate, deploy and render enforce both:
 - Guard (a) is the NetworkPolicy above, rendered whenever the gateway is.
-- Guard (b): bearer mode is refused unless every admin role is an approved team role and
-  one of the guard's two forms holds.
-  - *Every admin role is a team role, in both forms.* Every value of
-    `OPENWEBUI_OIDC_ADMIN_ROLES` is listed in `GITLAB_GATEWAY_APPROVED_ROLES`
-    (`teamTools.gitlab.approvedRoles`; comma-separated, exact names). An Open WebUI admin
-    reaches a tool server and the Team model whatever is granted: an entry with no grant
-    is admin-only, and a grant to the team group adds the group without removing admins.
-    An admin role held outside the team would therefore read GitLab through the team
-    token. Under the second form this is stricter than ADR-0014 D4's own words
-    (maintainer, 2026-12-07).
-  - *First form: only team members sign in.* `TEAM_TOOLS_GROUP_ID` is empty, and every
-    value of `OPENWEBUI_OIDC_ALLOWED_ROLES` is listed in `GITLAB_GATEWAY_APPROVED_ROLES`
-    as well. The tool servers stay admin-only.
-  - *Second form: other people sign in for Docs.* `TEAM_TOOLS_GROUP_ID`
-    (`teamTools.groupId`) is set, so the only grant on each tool-server entry is that one
-    group, never everyone; the sign-in roles may then be wider than the team and need not
-    be listed. A site satisfies it with steps 6 and 9: the id is the team group's, and
-    the Team model is granted to the same group only. This form is weaker: Open WebUI is
-    then the only control in front of GitLab, and an admin can widen either grant. It is
-    the pilot posture.
+- Guard (b) is `GITLAB_TOOL_GROUPS` ([who may use a live tool](#tool-groups)). An Open WebUI admin reaches a
+  tool server and the Team model whatever is granted, so every admin role must be in the key.
 
-  A site lists a role in `GITLAB_GATEWAY_APPROVED_ROLES` after the E4 premise review
-  (step 1) has confirmed that every holder is a team member. A role approved for z/OS
-  reads (`ZOS_READ_APPROVED_ROLES`) or for the Splunk gateway
-  (`SPLUNK_GATEWAY_APPROVED_ROLES`) does not count: each approval rests on another
-  premise.
-
-  Refused: bearer mode with an admin role that is not in `GITLAB_GATEWAY_APPROVED_ROLES`
-  (an empty list approves nothing), whether or not `TEAM_TOOLS_GROUP_ID` is set; and,
-  with `TEAM_TOOLS_GROUP_ID` empty, a sign-in role that is not in the list. What the
-  refusal cannot see stays a site record: that the listed roles are team roles (every
-  holder a team member), that the group id is the team group's and who is in it, and the
-  Team model's own grant, which is set in Open WebUI (step 9) and not rendered. oidc mode
-  and a gateway that is off are not subject to guard (b).
+  A site lists a group after the E4 premise review (step 1) has confirmed that every member may read
+  every allowlisted project. What no refusal can see stays a site record: who is in the group, and the
+  Team model's own grant, which is set in Open WebUI (step 9) and not rendered.
 
 **Site procedure.** Step 1 needs the GitLab group owner, steps 2 and 3 the platform team.
 1. **GitLab side (group owner).**
@@ -4747,11 +4742,7 @@ validate, deploy and render enforce both:
 
    Keep the file at the site, never in this repository, and set
    `GITLAB_GATEWAY_CONFIG_FILE` to its path.
-6. **Open WebUI group.** The team group of Splunk's step 6; `TEAM_TOOLS_GROUP_ID` is
-   shared by both gateways. Empty leaves the tool servers admin-only, which bearer mode
-   accepts only when every sign-in and admin role is in `GITLAB_GATEWAY_APPROVED_ROLES`;
-   with the group set, bearer mode still needs every admin role there (guard (b), caller
-   mode above).
+6. **Groups.** Set `GITLAB_TOOL_GROUPS`, as in Splunk's step 6.
 7. **Enable.** Set `GITLAB_GATEWAY_ENABLED=true` and `GITLAB_GATEWAY_AUTH_MODE=bearer`
    (B1, the pilot; unset means `oidc`) or `oidc`, then run
    `sh scripts/tools/run-task.sh airgap:validate` and
@@ -4811,12 +4802,7 @@ validate, deploy and render enforce both:
    checks run in the lane only, on the lane's own one-gateway row: they fail a listing in
    which any model carries more than one tool server, or a Team model has Builtin Tools on
    ([team tools](openwebui-dev.md#team-tools-lane)).
-   ADR-0014 D4 guard (b) in bearer mode (caller mode above): validate, deploy and the
-   chart have already refused an admin role that is not approved, and a configuration
-   with neither form. With `TEAM_TOOLS_GROUP_ID` set, this step completes the second
-   form: grant each Team model to that group only, never to everyone, and check both
-   tool-server entries as above. With the group empty, only approved team roles sign in.
-   Record which form holds.
+   Grant each Team model to its key's groups only, never to everyone.
 10. **Rollback.** Set `GITLAB_GATEWAY_ENABLED=false` and re-run `airgap:deploy`. Helm
     removes the four gateway objects and Open WebUI loses the GitLab tool server; the
     Splunk gateway's objects, when on, and the Docs models are unaffected. With Splunk
@@ -4824,7 +4810,7 @@ validate, deploy and render enforce both:
     for that id ([both gateways on](#team-models-both-gateways)). With Splunk off too, Open
     WebUI also loses the LiteLLM connection, as in Splunk's step 10.
 11. **Go-live checklist.** ADR-0014's open site checks 1 to 5 with the probe receipt;
-    the E4 premise record (step 1); guard (b)'s form (step 9); and the Splunk procedure's
+    the E4 premise record (step 1); the Team models' grants (step 9); and the Splunk procedure's
     TD8 acceptance and go-live item 6, which apply to each Team model.
 
 <a id="configuration-contract"></a>
@@ -5064,7 +5050,7 @@ with the permitted set, and fix the set or the pin before the cool-down ends;
 each further refused logon counts towards the ID's revocation threshold.
 
 **What the bridge may read (D2, as amended 2026-12-09).** Two lists, both empty
-by default; reads on need at least one.
+by default; reads on need at least one, or the word that [leaves it to the security product](#zos-no-lists).
 - `ZOS_READ_DATASET_ALLOWLIST` (`zosRead.datasetAllowlist`): exact
   sequential dataset or `DSN(MEMBER)` names. A request is read only when its
   name equals an entry.
@@ -5099,16 +5085,58 @@ Either way each read is one `RETR` of one named member or dataset, with the
 same size, decoding, screening, breaker and audit rules, and the same fixed
 messages and codes. Names are upper-cased, so case is not a different dataset.
 Every member of a listed library, including one added later, is readable by
-every sign-in holder: list a library only when every holder may read all of
-it with their own ID (the D3(a) premise review covers both lists).
+every member of the groups in `ZOS_TOOL_GROUPS`: list a library only when each of
+them may read all of it with their own ID (the D3(a) premise review covers both lists).
+
+<a id="zos-no-lists"></a>
+**No lists: the security product alone decides** (proposed,
+[ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)).
+Write the one word `security-product` as the value, and what the z/OS user may read is what z/OS lets that user
+read:
+- `ZOS_READ_DATASET_ALLOWLIST=security-product` for data sets, libraries and member listings;
+  `ZOS_READ_LIBRARY_ALLOWLIST` must then be empty;
+- `ZOS_READ_JES_JOBNAME_PREFIXES=security-product` for the job tools; `ZOS_READ_JES_OWNER_PREFIXES` must then be empty.
+
+An empty or missing list never means this: validate, deploy, the chart and the bridge refuse it, so losing
+a line in `airgap.env` widens nothing. Validate and deploy print which case is in force for each kind.
+Every other bound stays: read verbs only, no job submission, no wildcard, one exact validated name for each
+read, the size, rate, session and logon limits, and the pinned egress.
+
+*What the z/OS user needs, and must not have.* Everybody in `ZOS_TOOL_GROUPS` reads with this one user, so ask the
+security team for:
+- READ on the data sets the group may read, and nothing with UPDATE, CONTROL or ALTER;
+- no access to a library or data set that holds passwords, keys or personal data, the security
+  product's own data sets, and copies or dumps of any of these;
+- no job submission, no operator command, no TSO or other logon than FTP from the
+  [bridge's source address](#zos-source-address);
+- for the job tools, only the output this group may read. Job output often holds parameters and data.
+
+Ask them also after how many violations the product suspends this user, over what time, and what
+it counts: a logon, a refused data set, or each attempt.
+
+*Refused names.* Most FTP servers answer the same for a data set that does not exist and one the user may not read, and the
+user sees one line for both: "was not found, or the z/OS user may not read it". Because every such attempt may
+count against the shared user, the bridge limits names, not only calls, for each kind that has no list:
+- a refused data set or member is not sent again for 10 minutes;
+- after 4 refused names from one person, or 12 from everybody, within 15 minutes, a *new* name
+  is not sent until the window has passed. A name that was read successfully lately keeps working, for the same person and
+  for others. The user reads that no new name is sent for up to 15 minutes.
+- A data set or library name that the model proposes must stand in the question or in text already read in
+  the turn, so the model cannot try names of its own.
+
+The numbers are fixed. If the product's threshold is lower, or it counts per attempt and
+the [name forms](#zos-name-forms) are `auto` (which may send up to four commands for one refused name before it has learned the
+form), set the lists, or set both name forms, before you use this mode.
+After the security team corrects a permission, clear the 10-minute memory with
+`oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`.
 
 **Refused combinations.** Both layers refuse before any cluster change, with a
 fixed message that names keys and never values (roles, dataset names,
 addresses and paths are never shown):
-- D3 guard (b): a value of `OPENWEBUI_OIDC_ALLOWED_ROLES` or
-  `OPENWEBUI_OIDC_ADMIN_ROLES` that is missing from `ZOS_READ_APPROVED_ROLES`.
-  Matching is exact and case-sensitive. An admin role alone signs a user in, so
-  admin roles are checked too.
+- D3 guard (b): with Open WebUI on, no `ZOS_TOOL_GROUPS`, or a value of
+  `OPENWEBUI_OIDC_ADMIN_ROLES` that is missing from it ([who may use a live tool](#tool-groups)).
+  Matching is exact and case-sensitive.
+- The word `security-product` beside a list of the same kind, or inside a list.
 - Open WebUI off: `OPENWEBUI_ENABLED=false` with reads on is accepted only
   with `ZOS_READ_DRY_RUN=true`. Without the Pipe there is no sign-in role list
   and no audit tag, so live reads would have neither.

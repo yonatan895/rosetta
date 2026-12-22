@@ -99,6 +99,7 @@
   - **Bridge topology, transport & breaker (D4, D5, D9):** standalone `ClusterIP` Deployment (`app: rag-mcp-ftp`, `restricted-v2`), bearer auth + `app: rag-agent`-only ingress NetworkPolicy, explicit `ftp.set_pasv(True)`, one cluster-admin `EgressIP` bound in the site security product to the ID, pinned transport (`ftps` verified fail-closed or owner-accepted `plain`, no downgrade), and per-process 530 logon-failure breaker; an optional per-process FTP session cap `ZOS_FTP_MAX_SESSIONS` (unset or 0: no limit; [deploy](../deploy.md#zos-session-cap)); each tool call ends at a total deadline equal to the agent's `ZOWE_MCP_TIMEOUT_S` from its arrival (rendered as `MCP_FTP_CALL_TIMEOUT_S`, no key of its own), and the bridge closes the FTP control connection after every call, `QUIT` answered or not ([deploy](../deploy.md#zos-call-deadline)).
   - **Content & feedback boundary (D6):** `TYPE A` text (`latin-1` default), trailing-blank strip, 256 KiB cap (head/tail windowing for job logs with open-key redaction), screened and delimited as `[z/OS observation]`. Product code never writes read content to logs, traces, Qdrant or feedback (`_record_feedback` suppressed and `Answer reference:` omitted on observation turns/histories; `STATE_OF_PLAY_ZOS_STRIP_ENABLED=false` by default, confirmed 2026-12-19).
 - **Still proposed (off by default; not yet accepted by the maintainer):**
+  - **Tool groups and no name lists (proposed 2026-12-22, built):** `ZOS_TOOL_GROUPS` replaces `ZOS_READ_APPROVED_ROLES`, and the word `security-product` may stand in place of a list ([amendment](#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)).
   - **Worker-node egress topology (proposed 2026-12-11):** worker-node addresses as a second topology beside `EgressIP` (`ZOS_BRIDGE_NODES` node affinity, empty by default).
   - **Spool read by DD name (proposed 2026-12-20):** `jes_spool_read` takes `ddname` (`JESMSGLG` or `JESYSMSG`) in place of `spool_id`; same scope (ADR-0017's job tools).
   - **Library member listing & dataset attributes (proposed 2026-12-12):** `member_list` fifth operation (off unless named in `ZOS_READ_ENABLED_TOOLS`) and `ZOS_READ_DATASET_ATTRIBUTES` (`MCP_DATASET_ATTRIBUTES`, default `false`).
@@ -838,3 +839,33 @@ above with no open point remaining. The maintainer accepted this record on
   parser), `bridge.py` (policy, rendering, codes), `server.py` (schema and
   dispatch), `site_probe.py` (`zos.member_list`), `mock.py`;
   [docs/agent.md](../agent.md) (the bridge's operations).
+
+## Amendment (proposed 2026-12-22): tool groups and no name lists
+
+- **Status:** proposed, pending the maintainer's reading of this text. He directed that the permissions
+  of the one shared z/OS user alone decide what z/OS returns. The groups are decided in
+  [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).
+- **D3(b), who may read.** `ZOS_READ_APPROVED_ROLES` is replaced by `ZOS_TOOL_GROUPS`. The premise of E3 and
+  D3(a) is restated: every member of these groups may read, with their own ID, what the one z/OS user can.
+- **D2, which names.** The operator may write the word `security-product` in place of the data set list,
+  and in place of the job name prefixes. The bridge then has no list for that kind of name and the
+  site's security product decides alone. An empty list stays refused, so losing a line widens
+  nothing. A list that is set still narrows, and an existing site does not change.
+- **What stays:** the closed operations, no submit, no wildcard, one exact validated name for each read, size,
+  rate, session and logon limits, the pinned egress, the audit tag on every line.
+- **What a missing list opens, and what bounds it.**
+
+  | Risk | Bound |
+  |---|---|
+  | A model, or text in a manual, proposes a name | a data set or library that the planner names must stand in the question or in text already read in the turn (`answer_tools.dataset_named`) |
+  | Repeated refusals suspend the shared user | `mcp/refused_names.py`: a refused name is not sent again for 10 minutes; after 4 refused names of one person or 12 of all in 15 minutes no new name is sent. Names read lately keep working |
+  | The reply tells whether a data set exists | the server's one reply for "absent" and "not permitted" becomes one code, `not_readable`, with one text |
+  | A read of a load library or an archived data set | the bridge reads the directory entry first in this mode, whatever `MCP_DATASET_ATTRIBUTES` says |
+
+- **D1, D6.** The ordinary read is planned for the chat routes only; `/v1/answer` has no signed-in user.
+- **Limits.** The counts are in one process and a restart clears them, so a restart loop would allow
+  more. The numbers are chosen without knowing the site's threshold, which the
+  [procedure](../deploy.md#zos-no-lists) asks for; where it is lower, the site keeps the lists.
+- **Rejected:** *an empty list means no list* (a lost line would widen); *one limit for the whole bridge* (one
+  person's typing errors would stop everybody); *a separate switch* (one more key that can contradict the
+  list).

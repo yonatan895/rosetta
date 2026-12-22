@@ -153,6 +153,7 @@
   - **Role-tiered capabilities (accepted 2026-12-03, T1–T11):** off until tiers are configured (ceiling 4 tiers); per-tier Pipe secrets, Open WebUI stored model grants + drift check, per-tier gateway profiles (`service:rag-agent/<tier>`), chat sharing refused, decoupled z/OS bridge option (T10).
   - **A step that made no call is planned again (D1, D2 amendment of 2026-12-19, accepted in principle by the maintainer):** behind `TOOL_RESEARCH_REPLAN_ENABLED` (off by default); once in a row, inside every bound; the planner is told each such step by the ledger's fixed sentence.
 - **Still proposed (off by default; not yet accepted by the maintainer):**
+  - **Live tools are permitted by group** (2026-12-22, built): `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` replace D4's approved-role rule and the role tiers above ([amendment](#proposed-amendment-live-tools-are-permitted-by-group)).
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
   - `LLM_LENGTH_RETRY_ENABLED` (2026-12-17): one doubled-cap retry on a length-truncated planning reply (`plan_length`, D1).
@@ -1917,3 +1918,78 @@ compared with one with it off before any default decision.
 
 Whether to accept the two reversals. Refusing them leaves the key unset and changes nothing that
 works today.
+
+## Proposed amendment: live tools are permitted by group
+
+- **Status:** proposed 2026-12-22, pending the maintainer's reading of this text. He directed that
+  each live tool is permitted explicitly by group, that no one outside the named groups reaches
+  Splunk or GitLab, and that the z/OS user's own permissions decide what z/OS returns. He approved the shape
+  below. The contract is [who may use a live tool](../agent.md#tool-groups); the operator's part is
+  [deploy](../deploy.md#tool-groups).
+- **What it replaces.** The approved-role rule of D4 ("each tool switch is refused unless every
+  sign-in and admin role is an approved role for that source"), and the role-tier amendment, which was
+  accepted and never built: its tier entries (T1), its secret for each tier (T2, T3) and its gateway
+  profile for each tier (T5) are not built.
+
+### Why
+
+- The approved-role rule keeps a source off for everybody as soon as one person may sign in who may
+  not use it. Sign-in is to be wider than the group that uses live tools.
+- A tier needs its own menu entry, Secret, gateway profile and stored grant for each group. With several
+  reasoning models in the menu, entries would multiply. One list for each source says the same with one key.
+- The tiers existed because the agent could not see a group. It can now, by the signed statement
+  of the amendment above.
+
+### Decision
+
+1. **G11, one key for each source names the groups; unset permits nobody.** `ZOS_TOOL_GROUPS`,
+   `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` replace the three approved-role lists and the Team tools' group
+   id. The key is refused as missing while its source is on, so an upgrade neither widens nor silently
+   loses a source.
+2. **The agent decides on every request, and again right before a source is called.** What a turn may use is
+   the site's switches, and the tools the site listed, and the tools of the model, and the user's groups. A later
+   list for a model can only take away.
+3. **Every admin role must be in the key.** An Open WebUI admin can install code in that pod. The
+   refusal at validate and render is the control, since nothing at run time can stop an admin.
+4. **A refused user gets the documentation answer.** Tool research with no tool left says in one fixed
+   line that live tools are not permitted for the account. An ordinary question says nothing. Neither
+   names a source, a group or a target.
+5. **Chats with live text are not shared** while a source is on for only some of the sign-in roles.
+6. **`/v1/answer` makes no source read.** It has no signed-in user, so it has no groups.
+
+### Sentences this amendment changes
+
+| Where | Until now | Proposed |
+|---|---|---|
+| D4, "Who can reach it" | "Each tool switch is refused at render and deploy unless every sign-in and admin role is an approved role for that source (ADR-0012 D3(b))" | "Each source is refused at render and deploy unless its `*_TOOL_GROUPS` key names a group and holds every admin role, and the agent permits it only to a user whose proven groups meet the key" |
+| D4, premise | "E1, E3 and E4 hold only while everyone who can reach the mode can already read everything that tool can return" | the same sentence for every member of the source's groups |
+| Amendment "role-tiered capabilities" | accepted, off until tiers are configured | replaced; T7 (no chat sharing) and T9 (the user's own token replaces what fills the groups) stay as rules of this amendment |
+| ADR-0010 trust model, "Open WebUI model and tool access grants are user experience and defence in depth only" | true in oidc mode only | in bearer mode the grant on the tool server is the control on a Team model's way; it is written from the same key by group name, and a name that is not exactly one group grants nothing |
+| ADR-0010 TD1 | the gateways are offered through a Team model | a Team model is optional: without `TEAM_MODEL_EGRESS_CIDRS` a gateway has one caller, the agent |
+| ADR-0011 D1, as the approved-role lists applied it | every sign-in role is approved for the credential | every member of the source's groups has the same entitlement as the credential |
+| ADR-0012 D3(b), ADR-0014 D4(b), ADR-0015 D7 | each reads its own approved-role list | each reads its own `*_TOOL_GROUPS` key |
+
+### Guarantee
+
+| Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
+|---|---|---|---|---|
+| G12. A person outside a source's groups causes no read of it through the agent | The signed statement (G10) and the operator's key in the agent's environment | An Open WebUI admin (membership, or code in that pod); the identity provider's group claim; an operator, by a deploy | One request: groups are read for each question | One check (`tool_groups.refusal`) before a tool is offered and before each call. `tests/test_chat_api.py` and `tests/test_mcp_agent.py` count source calls for such a user on each path |
+| G13. Nor through a Team model | The grant that the Open WebUI pod wrote when it started, and the gateway's NetworkPolicy | An Open WebUI admin, who must be in the key | Until the pod restarts; membership is read by Open WebUI for each request | A name with no group or two grants nothing. Without `TEAM_MODEL_EGRESS_CIDRS` there is no tool server and no network path |
+
+**What this does not do.** It does not protect from an Open WebUI admin, and it does not stop a
+member from copying what they read. Access to single documents is a separate decision.
+
+### Alternatives
+
+- *Tiers as accepted:* above.
+- *Widen the approved-role lists to groups and keep them beside the keys:* two statements of one fact that can
+  disagree.
+- *Take the old keys' values over:* a role list approved for sign-in would become a permission nobody
+  stated. The old keys are refused with the new key's name instead.
+- *Refuse the direct way of Team models altogether:* it would take a working function from sites that use
+  it, and an unset `TEAM_MODEL_EGRESS_CIDRS` already gives it to those that do not.
+
+### Changing this later
+
+Each key goes when the user's own verified token reaches the source (T9): then the source decides. Until
+then the keys are site facts with no default, so none graduates to a default value.

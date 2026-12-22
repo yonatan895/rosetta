@@ -370,3 +370,10 @@ defaults: keep it at the site.
   outside them stops the gateway (exit 2, `config_error`). Without a mark,
   the agent's listing and every Team-model listing and call are byte-identical
   to the build before it.
+
+## Proposed amendment: guard (b) reads SPLUNK_TOOL_GROUPS
+
+- **Status:** proposed 2026-12-22, pending the maintainer; decided in [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).
+- `SPLUNK_TOOL_GROUPS` replaces `SPLUNK_GATEWAY_APPROVED_ROLES` in D7: it is required in either caller mode and
+  holds every Open WebUI admin role. Sign-in may be wider.
+- E1 is confirmed for every member of these groups before a site lists them.
