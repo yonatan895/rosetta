@@ -13,6 +13,9 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from rosetta.agent.answer import (
     REASON_MALFORMED_FRAME,
@@ -4286,7 +4289,11 @@ async def _length_turn(model, mode, *, source=None, deadline=None, build=None, *
 @pytest.mark.anyio
 @pytest.mark.parametrize(("mode", "first"), [("json", "Reissue the"), ("stream", ""), ("stream", "\n \n")],
                          ids=["json", "stream", "stream-blank"])
-async def test_a_length_finish_with_nothing_shown_is_asked_once_more_at_the_lowest_effort(mode, first):
+async def test_a_length_finish_with_nothing_shown_is_asked_once_more_at_the_lowest_effort(
+        mode, first, monkeypatch):
+    exporter, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr("rosetta.agent.answer_core.tracer", provider.get_tracer("test"))
     model = _LengthModel((first, "length"), (_DONE, "stop"))
     output, shown = await _length_turn(model, mode, llm_length_retry_enabled=True)
     lowest = _settings().reasoning_depth_effort("quick")
@@ -4297,6 +4304,10 @@ async def test_a_length_finish_with_nothing_shown_is_asked_once_more_at_the_lowe
     assert (output.finish_reason, output.verification_state, output.answer) == (
         "stop", "accepted", "Reissue the command.")
     assert (output.length_retry, output.cut_off, output.reasoning_effort) == (True, False, lowest)
+    # The model reported no first-token time: a stream measures its own, a buffered answer has none.
+    assert (output.ttft_ms is None) is (mode == "json")
+    assert [span.attributes.get("llm.length_retry") for span in exporter.get_finished_spans()
+            if span.name == "llm.chat"] == [None, True]
     # Blank text already sent stays in front: it is not text a reader was shown.
     assert shown == ([] if mode == "json" else [*([first] if first else []), _DONE])
 
