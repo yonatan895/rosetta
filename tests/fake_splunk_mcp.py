@@ -135,6 +135,8 @@ class FakeSplunkMcp:
                 return httpx2.Response(400, text=CANARY)
             if sid != self.current:
                 return httpx2.Response(404, text=CANARY)
+        if method == "notifications/cancelled":
+            return httpx2.Response(202)
         if method == "notifications/initialized":
             return httpx2.Response(500 if self.fail_notification else 202)
         if method == "tools/call" and self.expire_once:

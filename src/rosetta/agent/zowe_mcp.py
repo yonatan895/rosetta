@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import httpx2
 from opentelemetry import propagate
 
+from rosetta.agent.turn_record import note_parts
 from rosetta.config import new_http_client
 from rosetta.logs import error_type
 
@@ -148,6 +149,7 @@ class HttpZoweMCP:
             {"jsonrpc": "2.0", "id": next(self._ids), "method": "tools/call", "params": params},
             timeout_s,
         )
+        note_parts(result)
         if not isinstance(result, dict) or not isinstance(result.get("content"), list):
             raise ZoweMCPError("upstream_error", "live state request failed")
         if result.get("isError"):
