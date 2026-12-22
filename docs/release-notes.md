@@ -2945,6 +2945,7 @@ Nothing is removed from the extension surface.
   gateway and no deploy. It names every fault with its place and prints the composed search to paste into Splunk; `--run` runs each
   example, and `--compare` shows the rows a faster form loses against a slow one
   ([contract](team-tools.md#splunk-check-templates), [worked example](deploy.md#splunk-agent-site-template)).
+- Any template may now carry an `example`, so that `--run` can try a template of the Team model too. The gateway checks it at its start.
 - A template offered to the agent may take `mvs_name` and `mvs_dataset` parameters: names with `#`, `$` and
   `@`, and full data set names. Templates of the Team model may use them too.
 - Tool research can run on the site's own templates alone: `splunk_search` no longer needs a
@@ -2953,7 +2954,7 @@ Nothing is removed from the extension surface.
 - The refusals of `splunk_search` with nothing to search with, of a field name, and of a parameter type
   have new texts. Nothing changes for a configuration that uses none of this.
 
-To go back, remove the new types, dotted names and the own-templates-only setting before deploying the release before this one: it refuses them.
+To go back, remove the new types, dotted names, any `example` on a template without `offer_to_agent` and the own-templates-only setting before deploying the release before this one: it refuses them.
 
 Nothing is removed from the extension surface.
 
@@ -2962,8 +2963,11 @@ Nothing is removed from the extension surface.
 - A site template may carry a `tstats` object: filters and the fields to count by. The gateway writes the whole
   command, the index, the time range and the row limit ([contract](team-tools.md#splunk-counting-templates)).
   `tstats` stays refused in every search text and macro.
-- It counts indexed fields only. Over a field that is not indexed it finds nothing, without an error, so each answer says
+- It counts indexed fields only. A filter over a field that is not indexed finds nothing, without an error, so each answer says
   that no row is no proof. Run `--check-templates FILE --run` first: it names each field that is not indexed.
+- An excluding filter (`"not": true`) counts only events that hold the field. A step without a completion code is
+  left out of a count of failed steps; the check says how many such events the example's window has.
+- `no_indexed_value` in a row: the index holds no value of that field for those events.
 - To try it: write one beside an ordinary template that counts the same, and run the check with `--compare`.
 - No gain has been measured. Nothing changes without such a template.
 

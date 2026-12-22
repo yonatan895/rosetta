@@ -650,7 +650,8 @@ missing. `smf_jobs_by_dataset` has no job number.
 <a id="splunk-step-ends"></a>
 **No step end at all.** When a search over SMF 30 returns no row, the gateway asks once for one step
 end of any job over the last day, whatever the call's own window (a quiet hour is no fault), within
-what is left of `backend.timeout_s` and at most 10 seconds. One found stands for ten minutes, so later empty searches do
+what is left of `backend.timeout_s` and of the time the caller still waits, less a second, and at most 10 seconds;
+with under a second left it does not ask, so an answer known to be empty is never a timeout. One found stands for ten minutes, so later empty searches do
 not ask again. With none, the empty result ends with the fixed line `smf.STEP_ENDS_LINE`, which the agent
 repeats in the observation and in the answer's list of searches: the empty result then says nothing
 about the jobs, and the site names or the SMF feed need a check (`splunk.smf_step_ends` of the site
@@ -684,7 +685,7 @@ marked templates alone, and the planning prompt then speaks of the site's Splunk
 records. One wrong template stops the start on purpose, since a template left out would be missed by
 nobody: run the [check command](#splunk-check-templates) before a deploy.
 
-At most 12 templates are marked. `lag_s` and `example` are refused on an unmarked
+At most 12 templates are marked. `lag_s` is refused on an unmarked
 template. The agent's listing gives a marked template its own description and
 parameter descriptions (not the Team listing's appended sentence) and
 `_meta.site_template` (`max_window_s`, `lag_s` when set, `counts_indexed` on a counting template), and `_meta.site_default_earliest`
@@ -786,7 +787,8 @@ the site writes its own indexes and templates.
 | `default_earliest` | a relative time within the window; default `-1h`. On a template offered to the agent, a value written here is also shown to its planner ([how](#splunk-agent-templates)); the built-in `-1h` is not |
 | `default_rows` | at most `backend.max_rows`; default `backend.max_rows` |
 | `offer_to_agent` | `true` or `false`; default `false` ([site templates for the agent](#splunk-agent-templates)) |
-| `lag_s`, `example` | only on a template with `offer_to_agent` true: the lag in seconds (optional), the probe's argument set (required) |
+| `lag_s` | only on a template with `offer_to_agent` true: the lag in seconds (optional) |
+| `example` | one argument set, checked at the start; [the check command](#splunk-check-templates) runs it. Required with `offer_to_agent` true (the site probe runs it too), optional on any other; no model is shown it |
 
 Parameter types; any value outside its type is `invalid_arguments` and
 nothing is sent:
@@ -851,21 +853,30 @@ command; the template gives data, never SPL:
 "search": "| where count > {least} | sort 0 - count"
 ```
 
-becomes `| tstats fillnull_value="-" count where <index clause> earliest=… latest=… (KIND="END") NOT (CODE="0000" OR
-CODE="0") (JOB="…") by JOB, CODE | where … | sort … | head <rows>`.
+becomes `| tstats fillnull_value="no_indexed_value" count where <index clause> earliest=… latest=… (KIND="END")
+(CODE=* NOT (CODE="0000" OR CODE="0")) (JOB="…") by JOB, CODE | where … | sort … | head <rows>`.
 
 - All filters must hold (at most 8). One has either `values` (1 to 16 texts of `A-Za-z0-9_.:#$@/-` and
-  space, any of them) or `param`, a declared parameter; `"not": true` turns it round. No wildcard.
-- `by` names 1 to 4 fields; the count column is `count`. An event without the field is counted under `-`.
+  space, any of them) or `param`, a declared parameter. No wildcard.
+- `"not": true` keeps the events that **hold the field** with another value. The gateway writes `FIELD=*` beside the `NOT`,
+  because a `NOT` alone also keeps every event without the field: over a field that is not indexed it would
+  count good runs as failed. An event that holds no such field is therefore **not counted**: a step that ended
+  without a completion code (an abend may) is missing from the example above. To see how many there are, count by `CODE`
+  without that filter.
+- `by` names 1 to 4 fields; the count column is `count`. The value `no_indexed_value` in a row means that Splunk's index
+  holds no value of that field for those events: they have none, or the field is not indexed.
 - A field name is a letter, then letters, digits or `_` (at most 64), never the index, the time or a word of the command.
 - `search` is empty or starts with a pipe, takes the commands of an ordinary template, and calls no macro;
   `indexes` is required (no `index_param`, no `index_from_macro`). `tstats` stays refused in every search text and macro.
 
 It sees **indexed fields only**: `host`, `source`, `sourcetype` and the fields the Splunk owner indexes when the data comes
-in. Most fields are found at search time and are not indexed. Over such a field it finds nothing, with no
-error. So every description and every answer's list of searches says `COUNT_LINE` ("This search counts indexed fields only: …"), and
-the check command's `--run` tests each field in each index and says which one is not indexed. Compare
-it with `--compare` against an ordinary template that counts the same.
+in. Most fields are found at search time and are not indexed. A filter over such a field, an excluding one
+too, finds nothing, with no error. So every description and every answer's list of searches says `COUNT_LINE` ("This search counts indexed fields only: …"), and
+the check command's `--run` compares, for each field and index, the count from the index with an ordinary search's. It counts
+only events that pass the template's own required filters, because a field may be indexed on other records of the
+same index. It names each field the index does not know for at least nine in ten of the events that hold it (events come and go
+between two searches), and says how many of those events lack a field. Compare
+the rows with `--compare` against an ordinary template that counts the same.
 
 <a id="splunk-check-templates"></a>
 **Checking templates before a deploy.** `python -m rosetta.gateways.splunk --check-templates
@@ -877,11 +888,13 @@ for each right one prints the search its `example` composes, ready to paste into
 prompt would hold. The indexes, macros and caps come from `--config FILE`, else the input's own
 `backend`, else `GATEWAY_CONFIG_FILE`; with none it says that they were not checked. When `SPLUNK_SMF_NAMES_FILE` (set in the gateway pod) names SMF 30 without a `job_number`, it says so; that is no fault.
 
-- `--run` also runs each example once (for a counting template also one or two searches per field and index), one second apart, through the deployed configuration, token,
-  time limit and row cap, and prints rows and seconds. Run it in the gateway pod; its searches count
+- `--run` also runs each example once (for a counting template also two searches per index and three more per field in it, over the example's window: keep that short), one second apart, through the deployed configuration, token,
+  time limit and row cap, and prints rows and seconds. A template with a required parameter needs an `example`, for the Team
+  model too; without one it is named as not run, with exit 1. Run it in the gateway pod; its searches count
   against the token user's quota.
 - `--compare SLOW.json` (with `--run`) takes templates of the same names in a slow form the author trusts,
-  runs both and prints the rows lost and added. Rows at the cap are not compared. Equal rows for one
+  runs both and prints the rows lost and added. A slow form that could not be compared (another name, a shorter
+  window, one more required parameter, no answer, rows at the cap) is named, with exit 1, and the other templates still run. Equal rows for one
   example are evidence for that example, not for every value and window.
 
 Exit 0: all right; 1: something is wrong, lost or did not run; 2: the input or configuration could not

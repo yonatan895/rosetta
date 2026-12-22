@@ -57,6 +57,10 @@ STEP_ENDS_LINE: Final = (
 # found a step end stands for the next empty searches. One that found none is asked again.
 STEP_ENDS_TIMEOUT_S: Final = 10.0
 STEP_ENDS_KEPT_S: Final = 600.0
+# Kept free before the caller is answered whatever happens (`ToolContext.ends_at`), so that the empty
+# result already known is given and not a timeout; with less than STEP_ENDS_LEAST_S left, nothing is asked.
+STEP_ENDS_MARGIN_S: Final = 1.0
+STEP_ENDS_LEAST_S: Final = 1.0
 # A slot; one written <<e:source.name>> stands in an eval expression, where a dot joins strings
 # unless the name is in single quotes (search terms, BY and rename take it bare).
 _SLOT_RE: Final = re.compile(r"<<(e:)?([a-z0-9_*]+)\.([a-z_]+)>>")
@@ -333,7 +337,6 @@ def smf_tools(client: SplunkMcpClient, tools: Sequence[SmfTool]) -> list[Tool]:
 
     def handler_for(built: SmfTool) -> Any:
         async def handler(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
-            began = time.monotonic()
             given = frozenset(k for k in built.template.optional if k in args)
             variant = built.variants[given]
             values = {p.name: args[p.name] for p in variant.params}
@@ -351,8 +354,9 @@ def smf_tools(client: SplunkMcpClient, tools: Sequence[SmfTool]) -> list[Tool]:
             if output.rows is not None and len(output.rows) >= rows:
                 return ToolOutput(rows=output.rows, continuation=lambda _shown: ROW_CAP_LINE)
             if output.rows is not None and not output.rows and built.step_end is not None:
-                left_s = backend.timeout_s - (time.monotonic() - began)
-                if left_s > 0 and await step_ends.none(built.step_end, ctx, left_s):
+                ends_at = deadline if ctx.ends_at is None else min(deadline, ctx.ends_at - STEP_ENDS_MARGIN_S)
+                left_s = ends_at - loop.time()
+                if left_s >= STEP_ENDS_LEAST_S and await step_ends.none(built.step_end, ctx, left_s):
                     return ToolOutput(rows=[], continuation=lambda _shown: STEP_ENDS_LINE)
             return output
 

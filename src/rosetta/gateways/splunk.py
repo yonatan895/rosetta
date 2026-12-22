@@ -129,8 +129,10 @@ REFUSED_COMMANDS: Final = frozenset(
 COUNT_MAX_FILTERS: Final = 8
 COUNT_MAX_VALUES: Final = 16
 COUNT_MAX_BY: Final = 4
-# What a counted event without the field is counted under; else tstats leaves it out silently.
-COUNT_NO_VALUE: Final = "-"
+# What an event is counted under when Splunk's index holds no value of a `by` field for it (the event
+# has none, or the field is not indexed); else tstats leaves the event out silently. It is read in
+# the rows, so it says what it means.
+COUNT_NO_VALUE: Final = "no_indexed_value"
 _COUNT_FIELD_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 _COUNT_VALUE_RE: Final = re.compile(r"[A-Za-z0-9_.:#$@/ -]{1,128}")
 # Words with a meaning in the command's own grammar or for the scope the gateway writes; the
@@ -140,7 +142,7 @@ _COUNT_RESERVED: Final = frozenset(
         "as", "by", "groupby", "or", "and", "not", "xor", "in", "like", "true", "false", "null",
         "where", "from", "datamodel", "nodename", "sid", "count", "span", "term", "prefix", "cidrmatch",
         "prestats", "local", "append", "summariesonly", "include_reduced_buckets", "allow_old_summaries",
-        "chunk_size", "fillnull_value", "splunk_server", "splunk_server_group",
+        "chunk_size", "fillnull_value", "splunk_server", "splunk_server_group", "tag",
     }
 )  # fmt: skip
 
@@ -254,7 +256,9 @@ class Param:
 @dataclass(frozen=True)
 class CountFilter:
     """One filter of a counting template: the field equals one of `values`, or the parameter's
-    value; `negated` turns it round."""
+    value. `negated`: the field is there and equals none of them; a bare NOT would also keep every
+    event without the field, so over a field that is not indexed it would count all events as
+    matches. No values and no parameter (the check command's own searches): the field is there, or not."""
 
     field: str
     values: tuple[str, ...] = ()
@@ -263,8 +267,10 @@ class CountFilter:
 
     def spl(self, given: Mapping[str, str]) -> str:
         values = self.values if self.param is None else (given[self.param],)
+        if not values:
+            return f"NOT ({self.field}=*)" if self.negated else f"({self.field}=*)"
         text = " OR ".join(f'{self.field}="{value}"' for value in values)
-        return f"NOT ({text})" if self.negated else f"({text})"
+        return f"({self.field}=* NOT ({text}))" if self.negated else f"({text})"
 
 
 @dataclass(frozen=True)
@@ -277,7 +283,8 @@ class IndexedCount:
     def spl(self, scope: str, given: Mapping[str, str]) -> str:
         """The whole command; `scope` is the index clause and time bounds the gateway wrote."""
         terms = "".join(f" {one.spl(given)}" for one in self.where)
-        return f'| tstats fillnull_value="{COUNT_NO_VALUE}" count where {scope}{terms} by {", ".join(self.by)}'
+        by = f" by {', '.join(self.by)}" if self.by else ""
+        return f'| tstats fillnull_value="{COUNT_NO_VALUE}" count where {scope}{terms}{by}'
 
 
 @dataclass(frozen=True)
@@ -583,7 +590,8 @@ AGENT_MAX_LAG_S: Final = 7 * 86400
 _AGENT_TEXT_RE: Final = re.compile(r"[ -;=?-Z\\^_a-~]*")
 # The rows' cap line after a result as long as its row cap (the SMF tools' and a site template's).
 ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than are shown."
-# What a counting template's result cannot show: a field Splunk does not index counts as nothing.
+# What a counting template's result cannot show: a filter over a field Splunk does not index, an
+# excluding one included, finds nothing.
 COUNT_LINE: Final = "This search counts indexed fields only: no row, or a zero, is not proof that nothing matched."
 
 
@@ -656,16 +664,16 @@ def _agent_text_ok(text: str, longest: int, *, empty: bool) -> bool:
 
 
 def _agent_offer(template: Template, doc: Mapping[str, Any], where: str, max_rows: int) -> Template:
-    """`template` with its agent keys checked: the mark, and for a marked template the S13 bounds,
-    its freshness and its example. Messages name keys and positions, never a value."""
+    """`template` with its example, which any template may have for the check command's trial, and its
+    agent keys checked: the mark, and for a marked template the S13 bounds and its freshness.
+    Messages name keys and positions, never a value."""
     marked = doc.get("offer_to_agent", False)
     if not isinstance(marked, bool):
         raise GatewayConfigError(f"{where}.offer_to_agent must be true or false")
-    for key in ("lag_s", "example"):
-        if key in doc and not marked:
-            raise GatewayConfigError(f"{where}.{key} is set only on a template offered to the agent")
     if not marked:
-        return template
+        if "lag_s" in doc:
+            raise GatewayConfigError(f"{where}.lag_s is set only on a template offered to the agent")
+        return _with_example(template, doc, where, max_rows) if "example" in doc else template
     from rosetta.gateways import smf
 
     if template.name in {t.tool for t in smf.load_templates()[1]}:
@@ -696,14 +704,18 @@ def _agent_offer(template: Template, doc: Mapping[str, Any], where: str, max_row
         raise GatewayConfigError(f"{where}.lag_s must be an integer in [1, {AGENT_MAX_LAG_S}]")
     if "example" not in doc:
         raise GatewayConfigError(f"{where}.example is required on a template offered to the agent")
+    return dataclasses.replace(
+        _with_example(template, doc, where, max_rows), offer_to_agent=True, lag_s=lag
+    )
+
+
+def _with_example(template: Template, doc: Mapping[str, Any], where: str, max_rows: int) -> Template:
     example = doc["example"]
     if not _example_ok(template, example, max_rows):
         raise GatewayConfigError(
             f"{where}.example must hold valid values for the template's parameters, window and rows"
         )
-    return dataclasses.replace(
-        template, offer_to_agent=True, lag_s=lag, example=tuple(example.items())
-    )
+    return dataclasses.replace(template, example=tuple(example.items()))
 
 
 def _example_ok(template: Template, example: object, max_rows: int) -> bool:

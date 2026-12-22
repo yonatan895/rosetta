@@ -394,16 +394,19 @@ defaults: keep it at the site.
   the command, its one option (`fillnull_value`), the function (`count`), the index clause, the time range
   and the row limit. The template gives only:
   - filters, all of which must hold: a field equal to one of a few fixed values of a closed character set, or to a
-    typed parameter, or the reverse;
+    typed parameter, or the reverse, for which the field must also be there (`FIELD=*`, written by the gateway);
   - one to four fields to count by.
 - **Bounds.** No SPL text in the object. No index, time, `datamodel`, `from`, `prestats`, `append`, `summariesonly`,
   `allow_old_summaries`, `include_reduced_buckets`, `span`, `PREFIX`, `TERM`, wildcard, subsearch or macro; field names by the strict
   rule (letters, digits, `_`), never a word of the command. What follows is a pipeline of the commands
   ordinary templates may use. `tstats` stays in the refused list for every search text and macro.
   The index allowlist, groups, caps, timeout, pacing and audit are unchanged.
-- **Honesty.** Over a field that is not indexed the command finds nothing and reports no error. The tool
+- **Honesty.** A bare `NOT` keeps every event without the field, so over a field that is not indexed it would
+  count good runs as failed. The gateway therefore requires the field beside it, and any filter over a
+  field that is not indexed finds nothing, with no error. The price: an event that holds no such field is
+  not counted. A row's `no_indexed_value` stands for a `by` field without an indexed value. The tool
   description and every observation say that no row is no proof, the agent offers no such template
-  unless the gateway marks it, and the check command tests each field in each index.
+  unless the gateway marks it, and the check command tests each field in each index on the events the template is about.
 - *Alternatives considered:* taking `tstats` off the refused list (rejected: a lint over its options is what D3
   avoids); a gateway check of the fields at every start (rejected: a start must not depend on the data of the day).
 
@@ -419,7 +422,7 @@ defaults: keep it at the site.
 - **Status:** proposed 2026-12-22; the behaviour is approved by the maintainer, the fixed line's wording is pending.
 - A tool call runs one composed search (D2). This adds one exception, for the agent's caller only: when a
   repository template over SMF 30 returns no row, the gateway runs one more search it composes itself
-  (one step end of any job, the last day, one row), inside the same call's backend time. With none
+  (one step end of any job, the last day, one row), inside the same call's backend time and the caller's own. With none
   found the result ends with a fixed line saying that it does not show that nothing ran or failed.
 - Why: a wrong field name, a wrong step-end value or a dead feed answers every question with "not
   seen", which a reader takes for "nothing failed".
