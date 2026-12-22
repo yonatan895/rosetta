@@ -501,12 +501,17 @@ def _page_pieces(
     same-page parent's intro stays with its first child, issue #577) or
     when it holds nothing but its own title line. Nothing is split when two
     pieces would share a heading path (the chunk key would collide).
+    A book's index (_INDEX_PATH) is not stored, so no other bookmark's text folds into it.
     """
     # A line of running text may open with a title such as "Trace"; only an identifier's own line
     # goes on after it ("WID101E WIDGET FULL").
     first = _title_span(page_text, group[0][1], alone=_IDENTIFIER_TITLE_RE.match(group[0][1]) is None)
-    whole = [(group[-1][2], first[0] if first else 0)]
-    group = [group[0], *(e for e in group[1:] if _title_key(e[1]) in unique_titles)]
+    last = next((path for _, _, path in reversed(group) if path != _INDEX_PATH), _INDEX_PATH)
+    whole = [(last, first[0] if first else 0)]
+    group = [group[0], *(
+        entry for before, entry in pairwise(group)
+        if _title_key(entry[1]) in unique_titles or _INDEX_PATH in (before[2], entry[2])
+    )]
     spans = [first or (0, 0)]
     for _, title, _ in group[1:]:
         found = _title_span(page_text, title, spans[-1][1] if len(spans) > 1 else 0)
@@ -515,14 +520,16 @@ def _page_pieces(
         spans.append(found)
     if len(spans) > 1 and spans[0][1] > spans[1][0]:
         spans[0] = (0, 0)  # the line belongs to a later bookmark: the page top prints no title
-        whole = [(whole[0][0], 0)]
+        whole = [(last, 0)]
+        if any(path == _INDEX_PATH for _, _, path in group):
+            return whole
     pieces: list[tuple[str, int]] = []
     for idx, (level, title, path) in enumerate(group):
         start = pieces.pop()[1] if pieces and pieces[-1][0] == "" else spans[idx][0]
         if idx + 1 < len(group):
             body = page_text[spans[idx][1] : spans[idx + 1][0]]
             rest = [ln for ln in body.splitlines() if ln.strip() and _title_key(ln) != _title_key(title)]
-            if group[idx + 1][0] > level or not rest:
+            if group[idx + 1][2] != _INDEX_PATH and (group[idx + 1][0] > level or not rest):
                 pieces.append(("", start))
                 continue
         if any(p == path for p, _ in pieces):
@@ -701,6 +708,8 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
                         and all(path != before.heading_path for path, _ in pieces)
                     ):
                         sections[-1] = replace(before, page_end=start + 1, end_char=top)
+                    elif pieces[0][0] == _INDEX_PATH:
+                        sections.append(Section(parsed.title, start, start + 1, 0, top))
                     else:
                         pieces[0] = (pieces[0][0], 0)
             for (path, first), (_, nxt) in pairwise(pieces):

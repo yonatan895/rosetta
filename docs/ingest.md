@@ -743,7 +743,10 @@ for citations and filters.
   `Numerics`, `Symbols`, `Special characters`), the letter headings are skipped with it, and the
   text from its title line to the next kept heading is not stored. When the
   page does not print the title, how much of it is the index is not known,
-  so the section before absorbs the pages.
+  so the section before absorbs the pages. A page that prints the title below
+  that of a later heading stays whole under that heading. No text above
+  an index is dropped with it, also when that text's own heading is a parent
+  of the index or occurs more than once in the outline.
 - Pages before the first kept entry: every page there that is
   not under a named skip heading inside the front-matter limit is chunked
   under the document title. That covers un-bookmarked covers, a partial or

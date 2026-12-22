@@ -2052,6 +2052,31 @@ def test_the_pages_of_a_books_index_are_not_stored(children, index_page, stored)
     assert not any(path.endswith(("> A", "> B", "Special characters")) for path in text)
 
 
+@pytest.mark.parametrize(
+    "toc, page",
+    [
+        # The index below a parent with a text of its own, and beside a title whose line is all its text.
+        ([[1, "Appendix", 1], [2, "Index", 1], [3, "A", 1]], "Appendix\nIntro.\nIndex\nA\nalloc, 7"),
+        ([[1, "WID100E", 1], [1, "Index", 1], [2, "A", 1]], "WID100E Intro.\nIndex\nA\nalloc, 7"),
+        # A second index in the book.
+        ([[1, "Terms", 1], [1, "Index", 1], [2, "A", 1], [1, "Index", 2], [2, "B", 2]], "Terms\nIntro.\nIndex\nA\nalloc, 7"),
+        # Printed in another order than the outline's, and with no section before it.
+        ([[1, "Terms", 1], [1, "Index", 1], [2, "A", 1]], "Index\nA\nalloc, 7\nTerms\nIntro."),
+        ([[1, "Index", 1], [2, "A", 1], [1, "Terms", 2]], "Intro.\nIndex\nA\nalloc, 7"),
+        # Under a recurring title that opens no piece elsewhere.
+        (
+            [[1, "Index", 1], [2, "A", 1], [1, "Notes", 1], [1, "Codes", 1], [2, "Notes", 2]],
+            "Index\nA\nalloc, 7\nNotes\nIntro.\nCodes\n7 Full.",
+        ),
+    ],
+    ids=["below a parent", "title line only", "two indexes", "other order", "first page", "recurring title"],
+)
+def test_text_beside_a_books_index_is_stored(toc, page):
+    chunks = make_chunks(_parsed_doc(toc, 2), [page, "Terms\nIndex\nB\nbind, 9"], None)
+    assert "Intro." in "\n".join(c.text for c in chunks)
+    assert len({c.chunk_id for c in chunks}) == len(chunks)
+
+
 def test_a_bookmark_title_wrapped_over_lines_still_cuts_its_page():
     long = "Restarting the widget server after a planned stop"
     toc = [[1, "WID101E", 1], [1, long, 1], [1, "WID103E", 1]]
