@@ -14,6 +14,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import quote
@@ -2661,10 +2662,13 @@ async def test_the_splunk_ceiling_is_four_and_each_source_keeps_its_ceiling_besi
     settings = _splunk_settings(tool_research_max_splunk_calls=4)
     offers = splunk_tool.offers_from_registered(
         {"smf_job_steps": {"properties": {"days": {"maximum": 30}}}})
-    asks = iter([_splunk_ask("job-steps", job=f"JOB{i}", days=1) for i in range(1, 9)])
+    asks = iter([_splunk_ask("job-steps", job="JOB1", days=days) for days in (1, 7)]
+                + [_splunk_ask("job-steps", job=f"JOB{i}", days=1) for i in range(2, 8)])
     model, reads = ScriptedModel(lambda: next(asks)), Reads()
     ledger = await _run(model, reads, settings=settings, catalogue=("splunk_search",), splunk_offers=offers)
-    assert [c[1] for c in reads.calls] == [f"job-steps job=JOB{i} days=1" for i in range(1, 5)]
+    # The same search over more days is a read of its own, not a repeat.
+    assert [c[1] for c in reads.calls] == [
+        "job-steps job=JOB1 days=1", "job-steps job=JOB1 days=7", "job-steps job=JOB2 days=1", "job-steps job=JOB3 days=1"]
     assert (ledger.stop_reason, len(model.calls)) == ("source_call_limit", 4)
     # With z/OS at its ceiling of 6, four searches still leave room for six reads: the seventh is
     # never offered, and no eleventh planning call is made.
@@ -2779,6 +2783,7 @@ _SMF_HEAD = (
     "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a template and "
     'its parameters and never write a search. Arguments: {"template": "<template name>", "parameters": '
     "{...}} with exactly that template's parameters. \"days\" is the window: the last N days up to now. "
+    "Use 1 unless the question needs a longer window; if nothing is found, search again with more days. "
     "Use it for a job, program or data set named in the query, an excerpt or an observation. Templates:")
 
 
@@ -2798,12 +2803,19 @@ async def test_a_marked_site_template_is_offered_after_the_smf_templates_with_it
 async def test_the_tool_line_keeps_its_bytes_without_a_site_template_and_states_one_under_its_heading(
         tmp_path: Path):
     """Kills: any byte of today's tool line changed, with or without a marked template (the site
-    section is only added after it); a site template's description shown outside the heading that
-    says the site wrote it."""
+    section is only added after it); the usual window stated when no SMF template is offered or
+    none can search more than one day; a site template's description shown outside the heading
+    that says the site wrote it."""
     site = await _Site(tmp_path).start()
     smf = site.offers[:4]
     today = splunk_tool.tool_line(smf)
     assert today.split("\n")[0] == _SMF_HEAD and today.split("\n")[1:] == [o.line() for o in smf]
+    one_day = [replace(offer, max_days=1) for offer in smf]
+    unsaid = _SMF_HEAD.replace(
+        " Use 1 unless the question needs a longer window; if nothing is found, search again with more days.", "")
+    for offers in (one_day, site.offers[4:]):
+        assert splunk_tool.tool_line(offers).split("\n")[0] == unsaid != _SMF_HEAD
+    assert splunk_tool.tool_line([*one_day[:3], replace(smf[3], max_days=2)]).split("\n")[0] == _SMF_HEAD
     line = splunk_tool.tool_line(site.offers)
     assert line.startswith(today + "\n")
     rest = line.removeprefix(today + "\n").split("\n")
@@ -2814,6 +2826,19 @@ async def test_the_tool_line_keeps_its_bytes_without_a_site_template_and_states_
         '"<relative time>", "latest": "<relative time>"}, optionally "min_count": <integer from 0 to 1000>, '
         'optionally "rows": <1 to 100>. The window spans at most 86400 seconds. Its data can lag by up to 300 '
         "seconds. Parameter notes: tran: The transaction id.")
+
+
+@pytest.mark.parametrize("earliest", ["-4h", "-1h"])
+async def test_a_site_templates_line_gains_the_start_its_operator_set_and_nothing_else(tmp_path: Path, earliest: str):
+    """Kills: the operator's value not shown, or shown elsewhere in the line; a set value that equals the
+    built-in one (-1h) taken for unset. The line without the key is pinned above."""
+    from tests.test_gateway_splunk import SITE
+
+    plain = (await _Site(tmp_path).start()).offers
+    offers = (await _Site(tmp_path, site={**SITE, "default_earliest": earliest}).start()).offers
+    window = "The window spans at most 86400 seconds."
+    assert splunk_tool.tool_line(offers) == splunk_tool.tool_line(plain).replace(
+        window, f'{window} Use "earliest": "{earliest}" unless the question needs a longer window.')
 
 
 @pytest.mark.parametrize(("parameters", "target"), [
@@ -2892,6 +2917,7 @@ def _entry(**change: object) -> dict:
     _entry(description="x" * 301),
     _entry(_meta={}),
     _entry(_meta={"site_template": {"max_window_s": 0}}),
+    _entry(_meta={"site_template": {"max_window_s": 86400}, "site_default_earliest": "-2d"}),
     _entry(props={"idx": {"type": "string", "enum": ["a", "b"], "x-index": True}}),
     _entry(props={"tran": {"type": "string", "pattern": "^.*$", "maxLength": 64}}),
     _entry(props={"earliest": {"type": "string", "pattern": "^.*$", "maxLength": 16}}),

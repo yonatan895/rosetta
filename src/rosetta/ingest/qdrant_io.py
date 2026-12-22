@@ -38,7 +38,7 @@ log = logging.getLogger("ingest")
 HNSW_M = 16
 HNSW_EF_CONSTRUCT = 128
 
-_KEYWORD_INDEXES = ("vendor", "product", "version", "doc_id", "chunk_type", "message_ids", "members", "system_codes", "sha256", "source_rev")
+_KEYWORD_INDEXES = ("vendor", "product", "version", "doc_id", "chunk_type", "message_ids", "members", "system_codes", "sha256", "source_rev", "access_label")
 # The full-text index the dotted-name phrase match reads (INGEST_TEXT_PHRASE_INDEX_ENABLED,
 # docs/ingest.md section 8): word tokens, lower case, positions for phrases, held on disk.
 # Built from the stored text alone: no re-embed, no point changes.

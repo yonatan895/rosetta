@@ -1118,6 +1118,28 @@ Rules for the three converted sources:
   the site. Convert, store and ingest them inside the gap only. They never go
   into git, an issue, a release or a kit, and neither do the generated PDFs.
 
+**Access labels** (optional, all documents). A file `access-labels.conf` in the corpus root gives the
+documents of a folder a label ([rules](ingest.md#access-labels)):
+
+```text
+# label, then its folders, relative to this file
+[label-one]
+vendor-a/product-b
+vendor-c
+```
+
+- **A label protects nothing yet.** Every user of the site still finds and reads every document in the
+  index. Keep a document that not everyone may read out of the corpus.
+- Without the file every document has the label `everyone`, and ingest is otherwise as before.
+- Check the file with a dry run: its `access_labels` log line counts the documents of each label, 0
+  included.
+- When you move documents, correct the file too: ingest refuses a listed folder that is missing or holds
+  no document. Remove the line of a folder whose last document you retire.
+- To change a label, edit the file and run an ordinary ingest. It copies the serving generation, sets the
+  labels, embeds nothing and switches; the vector store needs room for one more generation. When the log
+  says `"result": "outdated"`, run the ordinary ingest once more.
+- Do not delete the file to remove labels: ingest then refuses. Empty it.
+
 **1. Export.** Download a library's members as text into one folder per
 library: FTP in ASCII mode, IND$FILE or the site's usual transfer. One file
 per member, named after the member (`IEFBR14` or `iefbr14.txt`). The converter
@@ -2055,6 +2077,7 @@ beyond the namespace record the platform team's evidence and owner instead.
 | Route exposure | No Route reaches the agent (`oc -n "$NAMESPACE" get route rag-agent` finds none, ADR-0018). No direct public API, Jaeger or Qdrant Route. |
 | Certificates | Browser and CLI verify the Route hostname and ingress chain without bypass. The `rag-openwebui` Route is `reencrypt`, targets the proxy's `https` port (8443) and trusts the Service CA; the serving Secret matches its service identity. |
 | Agent ingress | `oc -n "$NAMESPACE" get networkpolicy rag-agent-ingress` exists (or `AGENT_NETWORK_POLICY=false` is a recorded site decision). Pods stay Ready after it is applied (probes). From a pod in a **different, unlisted** namespace, `rag-agent:8080` and the pod IP `:8080` fail while the same call from this namespace succeeds; a UWM scrape of `/metrics` succeeds when metrics are on. Record that the monitoring namespaces carry the `network.openshift.io/policy-group` label (cluster-scoped read: platform evidence) and that no site allow-all policy selects the agent pods (policies are additive and would void the restriction). Repository tests prove the rendered rules only, not enforcement. |
+| Qdrant ingress | `oc -n "$NAMESPACE" get networkpolicy rag-qdrant-ingress` exists (or `AGENT_NETWORK_POLICY=false` is a recorded site decision). From a debug pod in this namespace and from a pod in another one, `<release>:6333`, `:6334` and each peer pod IP `:6335` fail; from an agent pod `:6333` succeeds and `:6335` fails. `verify_placement.py --production` in a pod labelled `app: ingest` is healthy, before and after one peer is restarted. Record that no site policy that also selects the Qdrant pods allows more. |
 | z/OS bridge (only with `ZOS_READ_ENABLED`) | `oc -n "$NAMESPACE" get networkpolicy rag-mcp-ftp` exists and no `Route` names `rag-mcp-ftp`. From an agent pod, `rag-mcp-ftp:8081/healthz` answers and an `/mcp` request without the bearer is 401. From a debug pod in the namespace, `rag-mcp-ftp:8081` fails. The bridge pod runs the agent digest. Record the cluster-admin `EgressIP` (its `podSelector` is `app: rag-mcp-ftp` only) and the D8 probe receipts with ids, codes and counts only ([deploy](deploy.md#zos-read-deploy)). Repository tests prove the rendered rules, not their enforcement. |
 | Feedback ingress (only with `FEEDBACK_ENABLED`) | `oc -n "$NAMESPACE" get networkpolicy rag-feedback-ingress` exists. From an agent pod, `rag-feedback:8080/healthz` answers; from the ingest Job pod, a debug pod and a pod in another namespace, `rag-feedback:8080` and the pod IP fail; an unauthenticated request to an agent-reachable data route is 401. The claim `rag-feedback-data` is Bound on the intended block class and the pod writes it under `restricted-v2`. Record that no site allow-all policy selects the feedback pod (policies are additive) and, for a default-deny egress site, that agent to feedback is allowed. Repository tests prove the rendered rules only, not enforcement. |
 | Egress | Prove a public TCP destination is reachable from each application policy context first; after the namespace default-deny egress policy with narrow DNS, Qdrant, OpenObserve, IdP and gateway allows, a bounded direct-IP connection to that address fails while DNS and gateway calls succeed. Repeat ingest, gateway streaming probe, retrieval, tracing, Open WebUI sign-in, cited answers and stream endings under the policy. An unresolved name or invalid certificate is not evidence of blocking. |
@@ -2366,8 +2389,8 @@ and must not be improvised here.
 
 #### Safe inspection (read-only, any time)
 
-Run the placement verifier from the cluster network (agent/ingest pod or
-bastion with peer access); it mutates nothing:
+Run the placement verifier from the cluster network, in a pod labelled
+`app: ingest` ([Qdrant policy](deploy.md#qdrant-networkpolicy)); it mutates nothing:
 
 ```bash
 # Strict production qualification: 6/3/2 across all three direct peers.
@@ -2486,7 +2509,7 @@ sh scripts/tools/run-task.sh airgap:validate          # access, Secrets keys, st
 python3 scripts/verify_placement.py --production \
   --peer-url http://qdrant-0.qdrant-headless:6333 \
   --peer-url http://qdrant-1.qdrant-headless:6333 \
-  --peer-url http://qdrant-2.qdrant-headless:6333   # run from the cluster network
+  --peer-url http://qdrant-2.qdrant-headless:6333   # run in a pod labelled app: ingest
 ```
 
 Stop on any not-ACTIVE shard. Check snapshot headroom first

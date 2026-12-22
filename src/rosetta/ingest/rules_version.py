@@ -15,6 +15,7 @@ _RULE_MODULES: tuple[str, ...] = (
     "ingest/ibm_pdf.py",
     "ingest/chrome.py",
     "ingest/chunk.py",
+    "ingest/entries.py",  # which entry a chunk's text continues
     "ingest/classify.py",
     "ingest/walk.py",  # vendor/product/version labels from path and markers
     "ingest/identity.py",  # source-revision key and label normalization

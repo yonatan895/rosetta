@@ -95,6 +95,11 @@ _INTEGER_TEXT_RE: Final = re.compile(r"-?[0-9]{1,10}")
 _TIME_PATTERN: Final = r"now|-([1-9][0-9]{0,4})([smhdw])(?:@([smhdw]))?|@([smhdw])"
 _TIME_RE: Final = re.compile(_TIME_PATTERN)
 _UNIT_S: Final = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+# The usual window of the SMF templates, said once after what "days" is (ADR-0017 D3, amended
+# 2026-12-22): without it the only number a template's line shows is the longest window.
+SMF_USUAL_DAYS: Final = (
+    " Use 1 unless the question needs a longer window; if nothing is found, search again with more days."
+)
 # The two model-visible texts of site templates (ADR-0017 S13): the heading that says the site's
 # operators wrote what follows, and the preference for one template over several searches. They are
 # added after today's tool line, which keeps every byte.
@@ -197,7 +202,8 @@ class SiteParam:
 class SiteOffer:
     """One site template this deployment offers (ADR-0017 S13, proposed): its name (the gateway
     tool's), the operator's description, its parameters, the widest window and the most rows a
-    call may ask for, and the lag the operator declared for its data (None: not declared)."""
+    call may ask for, the lag the operator declared for its data and the window's usual start the
+    operator set (None: not declared, not set)."""
 
     name: str
     description: str
@@ -205,6 +211,7 @@ class SiteOffer:
     max_window_s: int
     max_rows: int
     lag_s: int | None = None
+    default_earliest: str | None = None
 
     def line(self) -> str:
         required = [f'"{p.name}": {p.text()}' for p in self.params if p.required]
@@ -214,6 +221,8 @@ class SiteOffer:
             if not param.required:
                 text += f', optionally "{param.name}": {param.text()}'
         text += f', optionally "rows": <1 to {self.max_rows}>. The window spans at most {self.max_window_s} seconds.'
+        if self.default_earliest is not None:
+            text += f' Use "earliest": "{self.default_earliest}" unless the question needs a longer window.'
         if self.lag_s is not None:
             text += f" Its data can lag by up to {self.lag_s} seconds."
         notes = [f"{p.name}: {neutralize_frames(p.description)}" for p in self.params if p.description]
@@ -296,7 +305,7 @@ def _site_param(name: str, prop: object, required: bool) -> SiteParam | None:
 
 def site_offer(name: str, entry: object) -> SiteOffer | None:
     """The site template one listing entry describes, or None when this agent cannot represent
-    it: a name, description, schema, window or lag outside the bounds (ADR-0017 S13)."""
+    it: a name, description, schema, window, lag or usual start outside the bounds (ADR-0017 S13)."""
     if not _SITE_NAME_RE.fullmatch(name) or not isinstance(entry, Mapping):
         return None
     meta = entry.get("_meta")
@@ -307,6 +316,9 @@ def site_offer(name: str, entry: object) -> SiteOffer | None:
         return None
     window, lag = site.get("max_window_s"), site.get("lag_s")
     if not _int_ok(window, 1, SITE_MAX_WINDOW_S) or (lag is not None and not _int_ok(lag, 1, SITE_MAX_LAG_S)):
+        return None
+    earliest = meta.get("site_default_earliest") if isinstance(meta, Mapping) else None
+    if earliest is not None and not (isinstance(window, int) and window_fits(earliest, "now", window)):
         return None
     if not _site_text_ok(description, SITE_DESCRIPTION_MAX, empty=False):
         return None
@@ -333,7 +345,8 @@ def site_offer(name: str, entry: object) -> SiteOffer | None:
     if len(checked) != len(params) or not isinstance(window, int) or not isinstance(most, int):
         return None
     return SiteOffer(name=name, description=str(description), params=checked, max_window_s=window,
-                     max_rows=min(most, MAX_ROWS), lag_s=lag if isinstance(lag, int) else None)
+                     max_rows=min(most, MAX_ROWS), lag_s=lag if isinstance(lag, int) else None,
+                     default_earliest=earliest if isinstance(earliest, str) else None)
 
 
 def offers_from_listing(listing: Mapping[str, Mapping[str, Any]]) -> tuple[tuple[SplunkOffer, ...], int]:
@@ -389,14 +402,16 @@ def tool_line(offers: Sequence[SplunkOffer]) -> str:
     """What a planning prompt shows of the tool: repository text and the window the site allows.
     Today's text with the SMF templates, then, when a site template is offered, the heading that
     says the site wrote it, the preference for the fewest searches, and the site templates
-    (ADR-0017 S13)."""
+    (ADR-0017 S13). The usual window is the SMF templates' own: it is said only while one of them
+    is offered that can search more than one day."""
     smf = [offer for offer in offers if isinstance(offer, SmfOffer)]
     sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
+    usual = SMF_USUAL_DAYS if any(offer.max_days > 1 for offer in smf) else ""
     head = (
         "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a "
         "template and its parameters and never write a search. Arguments: "
         '{"template": "<template name>", "parameters": {...}} with exactly that template\'s '
-        'parameters. "days" is the window: the last N days up to now. Use it for a job, program '
+        f'parameters. "days" is the window: the last N days up to now.{usual} Use it for a job, program '
         "or data set named in the query, an excerpt or an observation. Templates:"
     )
     lines = [head, *(offer.line() for offer in smf)]

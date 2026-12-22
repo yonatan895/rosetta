@@ -268,6 +268,24 @@ def build_scope_filter(
     return build_filter(QueryIdentifiers(), product=product, version=version)
 
 
+def build_alternative_filters(
+    identifiers: QueryIdentifiers,
+    product: str | None = None,
+    version: str | None = None,
+) -> tuple[models.Filter, ...]:
+    """The filters for a question that names a message id and a completion code which no chunk carries
+    together: one for each, as if it named that kind alone, so both reach their own entry. Empty for any
+    other question. A name shaped like a member is as often a job step or data set of the pasted line
+    (STEP01), and a manual's number says where to look: neither is asked for by itself."""
+    if not (identifiers.message_ids and identifiers.system_codes):
+        return ()
+    named = (
+        QueryIdentifiers(message_ids=identifiers.message_ids),
+        QueryIdentifiers(system_codes=identifiers.system_codes),
+    )
+    return tuple(flt for one in named if (flt := build_filter(one, product, version)) is not None)
+
+
 def build_fallback_filter(
     identifiers: QueryIdentifiers,
     *,

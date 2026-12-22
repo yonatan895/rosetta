@@ -45,6 +45,22 @@ def test_dry_run_ingest(tmp_path, synthetic_pdf, capsys):
         assert summary["elapsed_ms"] >= 0
 
 
+def test_the_pages_left_out_as_a_books_index_are_logged_and_counted(tmp_path, synthetic_pdf, capsys):
+    from tests.helpers_generated_documents import _write_pdf
+
+    corpus = tmp_path / "corpus"
+    index = ["Index\nA\nalloc, 7\naudit, 2\nB\nbind, 9\nblock, 12", "C\ncancel, 3\nchange, 5\ncopy, 8"]
+    toc = [[1, "Widgets", 1], [1, "Index", 2], [2, "A", 2], [2, "B", 2], [2, "C", 3], [1, "Help", 4]]
+    _write_pdf(corpus / "SA22-7777-00.pdf", ["Widgets\nHow to start one.", *index, "Help\nCall the desk."], toc)
+    (corpus / synthetic_pdf.name).write_bytes(synthetic_pdf.read_bytes())
+    assert main(["--src", str(corpus), "--progress", str(tmp_path / "inventory.jsonl"), "--workers", "1", "--dry-run"]) == 0
+    lines = _stderr_json(capsys)
+    [line] = [l for l in lines if l.get("action") == "index_pages_left_out"]
+    assert {key: line[key] for key in line.keys() - {"ts", "level", "logger"}} == {
+        "doc_id": "SA22-7777-00", "action": "index_pages_left_out", "pages": 2, "first_page": 2, "last_page": 3}
+    assert [l["index_pages_left_out"] for l in lines if l.get("action") == "done"] == [2]
+
+
 def _blank_pdf(path: Path) -> Path:
     import pymupdf
 

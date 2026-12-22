@@ -12,8 +12,9 @@ import unicodedata
 import uuid
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
-from itertools import pairwise
+from dataclasses import dataclass, field, replace
+from functools import partial
+from itertools import pairwise, takewhile
 from typing import TYPE_CHECKING
 
 from rosetta.ingest.classify import (
@@ -22,6 +23,15 @@ from rosetta.ingest.classify import (
     is_bar_row,
     is_heading_row,
     is_table_block,
+)
+from rosetta.ingest.entries import CODE_LINE_RE as _CODE_ENTRY_RE
+from rosetta.ingest.entries import (
+    Entry,
+    RunningEntries,
+    SectionText,
+    nonblank,
+    running_entries,
+    title_lines,
 )
 from rosetta.ingest.identity import parsed_source_rev
 from rosetta.regexes import (
@@ -112,16 +122,21 @@ _SENTENCE_END_RE = re.compile(r"[.?!:]\s*$")
 _MIXED_JCL_MIN_STARTS = 2
 
 # Code-entry detection (issue #591): a line that is exactly a completion code,
-# followed within two lines by description text rather than another bare code.
-# A user completion code keeps its U prefix on its own line (U4038); system and
-# wait-state entries are both bare 3-hex, and which one a bare entry is comes
-# from the section heading, not from the line (see _canonical_code).
-_CODE_ENTRY_RE = re.compile(r"^(?:[0-9A-F]{3}|U\d{4})$")
+# followed within two lines by description text rather than another bare code
+# (_CODE_ENTRY_RE, entries.CODE_LINE_RE). System and wait-state entries are both
+# bare 3-hex, and which one a bare entry is comes from the section heading, not
+# from the line (see _canonical_code).
 # A section whose heading names wait states makes its bare 3-hex entries wait
 # states. The heading is plain English any code manual uses, so this stays a
 # generic-parsing signal rather than a vendor gate; a manual that never says
 # "wait state" simply yields completion codes only.
 _WAITSTATE_HEADING_RE = re.compile(r"\bwait\s+states?\b", re.IGNORECASE)
+# A section whose code entries may run on into later chunks (running_entries): its heading names
+# completion codes, abends or wait states. Under any other heading a labelled 3-digit value may be
+# a message's return code, so it opens no running entry.
+_CODE_ENTRIES_HEADING_RE = re.compile(
+    r"\babends?\b|\bwait\s+states?\b|\b(?:completion|system|user)\s+codes?\b", re.IGNORECASE
+)
 # A code entry's own description label (issue #621). A code line directly
 # followed by it is a confirmed entry; a section with none is not a code
 # section, so its code-shaped lines (index pages, table cells, module tables,
@@ -353,9 +368,9 @@ class Section:
     heading_path: str
     page_start: int
     page_end: int
-    # Sub-page bounds for bookmarks that share a start page: char offsets
-    # into page_texts[page_start]. end_char is set only on a section that
-    # ends on its own start page (page_end == page_start + 1).
+    # Sub-page bounds, where a section starts or ends inside a page: char
+    # offsets into the text of its first page (start_char) and of its last
+    # page (end_char; None is the page's end).
     start_char: int = 0
     end_char: int | None = None
     # The title of the outline entry (a PDF bookmark or a Markdown heading) that heads this
@@ -446,61 +461,88 @@ def _title_key(title: str) -> str:
     return _WHITESPACE_RE.sub(" ", title).strip().casefold()
 
 
-def _title_line_offset(text: str, title: str, start: int) -> int | None:
-    """Offset of the first line at or after `start` that opens with the
-    bookmark title (whitespace-collapsed, case-insensitive, whole words)."""
-    want = _title_key(title)
-    offset = 0
+_IDENTIFIER_TITLE_RE = re.compile(r"(?=\S*\d)\S+$")  # one word that holds a digit
+
+
+def _title_span(text: str, title: str, start: int = 0, alone: bool = False) -> tuple[int, int] | None:
+    """Offsets (first, end) of the first lines at or after `start` that print the bookmark title:
+    one line that is the title or (unless `alone`) opens with it, or the consecutive lines it
+    wraps over (entries.title_lines: whitespace-collapsed, case-insensitive, whole words)."""
+    lines: list[tuple[int, int]] = []
+    keys: list[str] = []
+    offset = above = 0
     for line in text.splitlines(keepends=True):
-        if offset >= start:
-            have = _title_key(line)
-            if have and (have == want or have.startswith(want + " ")):
-                return offset
+        if key := _title_key(line):
+            above += offset < start
+            lines.append((offset, offset + len(line)))
+            keys.append(key)
         offset += len(line)
-    return None
+    found = title_lines(keys, title, above, alone=alone)
+    return (lines[found[0]][0], lines[found[1] - 1][1]) if found else None
 
 
-def _shared_page_pieces(
+def _page_pieces(
     group: list[tuple[int, str, str]], page_text: str, unique_titles: frozenset[str]
-) -> list[tuple[str, int]] | None:
-    """Split one page among the kept bookmarks that start on it.
+) -> list[tuple[str, int]]:
+    """The pieces of a page the kept bookmarks of `group` start on: (heading_path, start_char),
+    the first one starting at its bookmark's own title line (0 when the page prints none).
 
-    Only a bookmark whose title occurs once in the outline opens a piece:
+    Only a bookmark whose title occurs once in the outline opens a further piece:
     a message, command or macro name is an addressable entry, while a
     recurring title ("Restrictions", "Syntax", "Examples") is a generic
     subsection label whose text stays with the entry before it. Splitting
     on those produced hundreds of tiny, byte-identical, context-free
     chunks per reference manual.
 
-    `group` holds (level, title, heading_path) in outline order. Returns
-    (heading_path, start_char) per piece, or None to keep the page whole
-    under the last bookmark (the pre-split behavior). Each later bookmark
-    must be found as its own title line, in order, or nothing is split.
+    `group` holds (level, title, heading_path) in outline order. Each later
+    bookmark must be found as its own title line, in order, or the page stays
+    one piece under the last bookmark (the pre-split behavior).
     A piece folds into the next one when the next bookmark is deeper (a
     same-page parent's intro stays with its first child, issue #577) or
     when it holds nothing but its own title line. Nothing is split when two
     pieces would share a heading path (the chunk key would collide).
+    No other bookmark's text folds into a book's index (_INDEX_PATH), most of which is not stored.
     """
-    group = [group[0], *(e for e in group[1:] if _title_key(e[1]) in unique_titles)]
-    starts = [0]
-    for _, title, _ in group[1:]:
-        found = _title_line_offset(page_text, title, starts[-1] + (len(starts) > 1))
+    def span(title: str, path: str, start: int = 0, alone: bool = False) -> tuple[int, int] | None:
+        if path.startswith(_INDEX_PATH):
+            return _index_span(page_text, title, start)
+        return _title_span(page_text, title, start, alone)
+
+    # A line of running text may open with a title such as "Trace"; only an identifier's own line
+    # goes on after it ("WID101E WIDGET FULL").
+    first = span(group[0][1], group[0][2], alone=_IDENTIFIER_TITLE_RE.match(group[0][1]) is None)
+    last = next((path for _, _, path in reversed(group) if not path.startswith(_INDEX_PATH)), group[-1][2])
+    whole = [(last, first[0] if first else 0)]
+    group = [group[0], *(
+        entry for before, entry in pairwise(group)
+        if _title_key(entry[1]) in unique_titles or any(e[2].startswith(_INDEX_PATH) for e in (before, entry))
+    )]
+    spans = [first or (0, 0)]
+    for _, title, path in group[1:]:
+        found = span(title, path, spans[-1][1] if len(spans) > 1 else 0)
         if found is None:
-            return None
-        starts.append(found)
+            return whole
+        spans.append(found)
+    if len(spans) > 1 and spans[0][1] > spans[1][0]:
+        spans[0] = (0, 0)  # the line belongs to a later bookmark: the page top prints no title
+        if last.startswith(_INDEX_PATH):
+            return whole  # one line cannot open two indexes
+        whole = [(last, 0)]
+        if any(path.startswith(_INDEX_PATH) for _, _, path in group):
+            return whole
     pieces: list[tuple[str, int]] = []
     for idx, (level, title, path) in enumerate(group):
-        start = pieces.pop()[1] if pieces and pieces[-1][0] == "" else starts[idx]
+        start = pieces.pop()[1] if pieces and pieces[-1][0] == "" else spans[idx][0]
         if idx + 1 < len(group):
-            body = page_text[starts[idx] : starts[idx + 1]]
+            body = page_text[spans[idx][1] : spans[idx + 1][0]]
             rest = [ln for ln in body.splitlines() if ln.strip() and _title_key(ln) != _title_key(title)]
-            if group[idx + 1][0] > level or not rest:
+            if not group[idx + 1][2].startswith(_INDEX_PATH) and (group[idx + 1][0] > level or not rest):
                 pieces.append(("", start))
                 continue
         if any(p == path for p, _ in pieces):
-            return None
+            return whole
         pieces.append((path, start))
-    return pieces
+    return pieces if len(pieces) > 1 else whole
 
 
 def _join_heading_path(titles: list[str]) -> str:
@@ -519,6 +561,129 @@ def _named_skip(title: str, page_1based: int, front_matter_limit: int) -> bool:
     return bool(SKIP_ALWAYS_RE.search(title)) or (
         bool(FRONT_MATTER_RE.search(title)) and page_1based <= front_matter_limit
     )
+
+
+# The bookmarks below a book's index: one a letter, and one each for what sorts before them.
+_INDEX_LETTER_RE = re.compile(r"(?:\w|numerics|numbers|symbols|special characters)$", re.IGNORECASE)
+# Fewer such bookmarks are the sub-topics of an entry named INDEX as easily as a book's index.
+_INDEX_LETTERS_MIN = 3
+_INDEX_PATH = "\0index"  # begins no heading path: titles hold no control character
+# The pages an index entry names, on a line of their own ("7", "9, 12", "xi", "3-14, B-2"). A lone
+# "v" is the bullet of a list as often as a page.
+_PAGE = r"(?:\d+(?:[-.]\d+)*|[ivxlcdm]+|[A-Z]{1,2}-\d+)"
+_PAGES_LINE_RE = re.compile(rf"(?!v$){_PAGE}(?:\s*[,\u2013-]\s*{_PAGE})*,?$")
+_LAST_NUMBER_RE = re.compile(r"\d+(?:[-.]\d+)*$")
+# At least this share of an index page's lines name pages or another entry; the others are an
+# entry's words, which may wrap. A full page has 0.3 to 0.6, the few lines on an index's last 0.2.
+_INDEX_SHARE_MIN = 0.2
+# More lines in a row than this without a page are not entries.
+_INDEX_WORDS_MAX = 10
+
+
+def _is_index_line(line: str) -> bool:
+    words = line.split()
+    return bool(_PAGES_LINE_RE.match(line) or _LAST_NUMBER_RE.match(words[-1])) or words[0].casefold() == "see"
+
+
+def _reads_as_index(text: str) -> bool:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return bool(lines) and sum(map(_is_index_line, lines)) >= _INDEX_SHARE_MIN * len(lines)
+
+
+def _index_end(text: str) -> int:
+    """Where the index surely still runs on its last page `text`: the end of the last line that names
+    pages, before any sentence and any long run of lines that name none."""
+    end = offset = words = 0
+    for raw in text.splitlines(keepends=True):
+        offset += len(raw)
+        line = raw.strip()
+        if not line:
+            continue
+        if _is_index_line(line):
+            end, words = offset, 0
+            continue
+        words += 1
+        if words > _INDEX_WORDS_MAX or line[-1] in ".:?!":
+            break
+    return end
+
+
+def _index_span(text: str, opening: str, start: int = 0) -> tuple[int, int] | None:
+    """The one line at or after `start` that prints an index's title right above its first letter
+    heading (`opening` is both, one a line). A table's column head may read "Index" too."""
+    want = [_title_key(part) for part in opening.split("\n")]
+    lines: list[tuple[int, int, str]] = []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        if offset >= start and line.strip():
+            lines.append((offset, offset + len(line), _title_key(line)))
+        offset += len(line)
+    found = [(a[0], a[1]) for a, b in pairwise(lines) if [a[2], b[2]] == want]
+    return found[0] if len(found) == 1 else None
+
+
+def _index_letters(entries: list[tuple[int, str, int]], n: int) -> list[tuple[str, int]]:
+    """The letter headings right below entry `n`, as (title, page), when it is titled as an index and
+    has enough of them for a book's; else none."""
+    level, title = entries[n][0], _clean_title(entries[n][1])
+    if not (title.casefold().endswith("index") and SKIP_ALWAYS_RE.search(title)):
+        return []
+    below = takewhile(lambda e: e[0] > level and _INDEX_LETTER_RE.match(_clean_title(e[1])), entries[n + 1 :])
+    letters = [(_clean_title(name), page) for _, name, page in below]
+    return letters if len(letters) >= _INDEX_LETTERS_MIN else []
+
+
+def _index_start(
+    page_texts: list[str], title: str, page: int, letters: list[tuple[str, int]], following: int
+) -> tuple[str, int] | None:
+    """Where the index titled `title` on 1-based `page` starts, as (the lines that open it, page):
+    at its title line; on the next page when that line is not certain, so this page stays whole;
+    None when its pages do not read as an index. `following` is the page of the next heading."""
+    if not 0 < page <= len(page_texts):
+        return None
+    opening = f"{title}\n{letters[0][0]}"
+    if (span := _index_span(page_texts[page - 1], opening)) and _reads_as_index(page_texts[page - 1][span[0] :]):
+        return opening, page
+    if page < min(following, letters[-1][1], len(page_texts)) and _reads_as_index(page_texts[page]):
+        return "", page + 1
+    return None
+
+
+def _split_index(
+    section: Section, page_texts: list[str], path: str, letters: list[tuple[str, int]]
+) -> tuple[list[Section], list[int]]:
+    """The parts of a book's index section that are stored, under `path`, and the 0-based pages with
+    text that is not. Left out is only what reads as the index: up to the page of the last letter
+    heading by its lines, after it also by going on with that letter. In doubt the text is stored."""
+    letter, last = letters[-1][0][0].casefold(), letters[-1][1] - 1
+    bodies: list[tuple[int, int, str]] = []  # page, offset and text of each page that holds any
+    for page in range(section.page_start, min(section.page_end, len(page_texts))):
+        text = page_texts[page][: section.end_char if page == section.page_end - 1 else None]
+        start = section.start_char if page == section.page_start else 0
+        if text[start:].strip():
+            bodies.append((page, start, text[start:]))
+    listed: list[bool] = []
+    for page, _, text in bodies:
+        goes_on = page <= last or (listed[-1:] == [True] and text.lstrip()[0].casefold() == letter)
+        listed.append(goes_on and _reads_as_index(text))
+    parts: list[Section] = []
+    left_out: list[int] = []
+    part: Section | None = None  # the stored part that runs to the section's end so far
+    name = _title_key(path.rsplit(" > ", 1)[-1])
+    for n, (page, start, text) in enumerate(bodies):
+        cut = 0
+        if listed[n]:
+            cut = len(text) if listed[n + 1 : n + 2] == [True] else _index_end(text)
+            if all(_title_key(line) in ("", name) for line in text[cut:].splitlines()):
+                cut = len(text)  # nothing but the index's name at the page's foot
+        if cut:
+            left_out.append(page)
+            if part is not None:
+                parts.append(replace(part, page_end=bodies[n - 1][0] + 1, end_char=None))
+                part = None
+        if part is None and cut < len(text):
+            part = Section(path, page, section.page_end, start + cut, section.end_char, leaf="")
+    return ([*parts, part] if part is not None else parts), left_out
 
 
 def _leading_sections(
@@ -555,8 +720,18 @@ def _leading_sections(
 
 
 def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> list[Section]:
+    return _read_outline(parsed, page_texts)[0]
+
+
+def index_pages_left_out(parsed: ParsedDoc, page_texts: list[str]) -> tuple[int, ...]:
+    """The 1-based pages whose text, all or part of it, `make_chunks` leaves out as a book's index."""
+    return tuple(page + 1 for page in _read_outline(parsed, page_texts)[1])
+
+
+def _read_outline(parsed: ParsedDoc, page_texts: list[str] | None) -> tuple[list[Section], list[int]]:
+    """The document's sections, and the 0-based pages with text left out as a book's index."""
     if not parsed.toc:
-        return [Section(heading_path=parsed.title, page_start=0, page_end=parsed.page_count)]
+        return [Section(heading_path=parsed.title, page_start=0, page_end=parsed.page_count)], []
 
     front_matter_limit = max(
         FRONT_MATTER_MIN_PAGES, int(FRONT_MATTER_FRACTION * parsed.page_count)
@@ -574,9 +749,30 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
     kept: list[tuple[int, str, int]] = []
     # Per kept entry: its title when the owner stored it whole (ParsedDoc.toc_cut), else "".
     kept_leaf: list[str] = []
-    for position, (level, raw_title, page_1based) in zip(order, entries, strict=True):
+    # The titles skipped by name on each page (0-based): the section before ends above them too.
+    skipped_on: dict[int, list[str]] = {}
+    # A book's index bounds the section before it like a kept entry; its letter headings go. Per
+    # kept entry that is one: its title and letter headings.
+    index_at: dict[int, tuple[str, list[tuple[str, int]]]] = {}
+    index_until = 0
+    for n, (position, (level, raw_title, page_1based)) in enumerate(zip(order, entries, strict=True)):
         title = _clean_title(raw_title)
+        if n < index_until:
+            continue
+        # The author's sections in a text document are never a book's index.
+        if page_texts and not parsed.text_kind and (letters := _index_letters(entries, n)):
+            after = n + 1 + len(letters)
+            following = entries[after][2] if after < len(entries) else parsed.page_count + 1
+            # Two indexes that start on one page are not told apart: the second is no index then.
+            again = len(kept) - 1 in index_at and kept[-1][2] >= page_1based
+            if not again and (opened := _index_start(page_texts, title, page_1based, letters, following)):
+                index_at[len(kept)] = (title, letters)
+                kept.append((level, *opened))
+                kept_leaf.append("")
+                index_until = after
+                continue
         if not title or _named_skip(title, page_1based, front_matter_limit):
+            skipped_on.setdefault(page_1based - 1, []).append(title)
             continue
         kept.append((level, title, page_1based))
         kept_leaf.append("" if position in parsed.toc_cut else title)
@@ -596,12 +792,18 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
     first_kept = min(parsed.page_count, max(0, kept[0][2] - 1)) if kept else parsed.page_count
     sections.extend(_leading_sections(parsed, entries, first_kept, front_matter_limit))
 
+    indexes: dict[str, tuple[str, list[tuple[str, int]]]] = {}
     for idx, (level, title, page_1based) in enumerate(kept):
 
-        while stack and stack[-1][0] >= level:
-            stack.pop()
-        stack.append((level, title))
-        heading_path = _join_heading_path([t for _, t in stack])
+        if idx in index_at:
+            heading_path = f"{_INDEX_PATH}{idx}"
+            name, letters = index_at[idx]
+            indexes[heading_path] = (_join_heading_path([*(t for above, t in stack if above < level), name]), letters)
+        else:
+            while stack and stack[-1][0] >= level:
+                stack.pop()
+            stack.append((level, title))
+            heading_path = _join_heading_path([t for _, t in stack])
         group.append((level, title, heading_path))
         leaf = kept_leaf[idx]
         leaf_of[heading_path] = leaf if leaf_of.get(heading_path, leaf) == leaf else ""
@@ -613,23 +815,51 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
             break
 
         if end > start:
-            pieces = None
-            if len(group) > 1 and page_texts is not None and start < len(page_texts):
-                pieces = _shared_page_pieces(group, page_texts[start], unique_titles)
-            if pieces and len(pieces) > 1:
-                for (path, first), (_, nxt) in pairwise(pieces):
-                    sections.append(Section(path, start, start + 1, first, nxt, leaf=leaf_of[path]))
-                path, first = pieces[-1]
-                sections.append(Section(path, start, end, first, leaf=leaf_of[path]))
-            else:
-                sections.append(Section(
-                    heading_path=heading_path, page_start=start, page_end=end,
-                    leaf=leaf_of[heading_path],
-                ))
+            pieces = [(heading_path, 0)]
+            if page_texts is not None and start < len(page_texts):
+                pieces = _page_pieces(group, page_texts[start], unique_titles)
+                top = pieces[0][1]
+                for name in skipped_on.get(start, ()) if pieces[0][0] not in indexes else ():
+                    # Text under a skipped title stays with this page's first piece, never with
+                    # an index.
+                    if found := _title_span(page_texts[start][:top], name, alone=True):
+                        top = found[0]
+                pieces[0] = (pieces[0][0], top)
+                if top:
+                    # The text above the first title is the end of the section before it. It stays
+                    # with this page's first piece when no section reaches the page, or when that
+                    # section's heading path heads a piece here (the chunk key would collide).
+                    before = sections[-1] if sections else None
+                    if (
+                        before is not None
+                        and before.page_end == start
+                        and page_texts[start][:top].strip()
+                        and all(path != before.heading_path for path, _ in pieces)
+                    ):
+                        sections[-1] = replace(before, page_end=start + 1, end_char=top)
+                    elif pieces[0][0] in indexes:
+                        sections.append(Section(parsed.title, start, start + 1, 0, top))
+                    else:
+                        pieces[0] = (pieces[0][0], 0)
+            for (path, first), (_, nxt) in pairwise(pieces):
+                sections.append(Section(path, start, start + 1, first, nxt, leaf=leaf_of[path]))
+            path, first = pieces[-1]
+            sections.append(Section(path, start, end, first, leaf=leaf_of[path]))
             group = []
             leaf_of = {}
 
-    return sections
+    stored: list[Section] = []
+    left_out: list[int] = []
+    for section in sections:
+        parts = [section]
+        if section.heading_path in indexes and page_texts is not None:
+            parts, pages = _split_index(section, page_texts, *indexes[section.heading_path])
+            left_out += pages
+            if parts and stored and stored[-1].heading_path == parts[0].heading_path and stored[-1].page_end > parts[0].page_start:
+                # Two indexes of one name meet on a page: one part of it, or the chunk keys collide.
+                stored[-1] = replace(stored[-1], page_end=parts[0].page_end, end_char=parts.pop(0).end_char)
+        stored += parts
+    return stored, left_out
 
 
 def _split_jcl_statements(text: str) -> list[str]:
@@ -1090,6 +1320,7 @@ def _cut_atomic(text: str, carry_first: bool) -> list[tuple[str, tuple[UnitSpan,
 def _build_blocks(
     paras: list[tuple[int, str]],
     code_section: bool = True,
+    fresh: list[int] | None = None,
 ) -> list[tuple[int, int, str, tuple[UnitSpan, ...]]]:
     """Split paragraphs into capped blocks with page spans AND unit spans.
 
@@ -1098,9 +1329,13 @@ def _build_blocks(
     in join order (issue #368). Oversize prose slices carry () — their
     interior was char-cut at ingest, so no whole-unit claim is possible.
     Code entries split only in a code section (see _is_code_section): bare
-    numbers in a dump listing or a table are not entries.
+    numbers in a dump listing or a table are not entries. `fresh` takes, per block, how many
+    of its non-blank characters no earlier block holds: overlaps and carried headers are not
+    counted, so the counts of a section add up to its text (see _entry_marks).
     """
     blocks: list[tuple[int, int, str, tuple[UnitSpan, ...]]] = []
+    fresh = [] if fresh is None else fresh
+    stored = -1  # the last item an earlier block holds whole
     # Expand structured paragraphs into atomic items; prose passes through
     # untouched. Item shape: (page_idx, text, atomic).
     items: list[tuple[int, str, bool]] = []
@@ -1174,19 +1409,33 @@ def _build_blocks(
     def breaks(ix: list[int | None]) -> frozenset[int]:
         return frozenset(pos for pos, i in enumerate(ix) if pos and i in para_start)
 
+    def count_fresh() -> None:
+        nonlocal stored
+        new = [i for i in current_ix if i is not None and i > stored]
+        fresh.append(sum(nonblank(items[i][1]) for i in new))
+        stored = max(new, default=stored)
+
     for index, (page_idx, text, atomic) in enumerate(items):
         if len(text) > SECTION_MAX_CHARS:
             if current:
                 joined, offsets = _join_items(current, breaks(current_ix))
                 span = _block_span(current)
                 blocks.append((span[0], span[1], joined, _item_spans(current, offsets)))
+                count_fresh()
                 current, current_ix, current_len = [], [], 0
+            stored = index
             if atomic and index not in row_items:
                 # A statement longer than the section cap is cut between its lines, a line longer
                 # than the cap at a blank or a delimiter (_cut_atomic); the overlap chain restarts
                 # after it rather than seeding from a piece.
+                whole_item, done = "".join(text.split()), 0
                 for piece, spans in _cut_atomic(text, index in jcl_items):
                     blocks.append((page_idx, page_idx, piece, spans))
+                    letters = "".join(piece.split())
+                    if not whole_item.startswith(letters, done):  # opens with the statement's first card
+                        letters = "".join(piece.partition("\n")[2].split())
+                    fresh.append(len(letters))
+                    done += len(letters)
             else:
                 # Prose over the cap is cut at its last line end in each window, else as a line is,
                 # a remainder under the overlap joining the piece before it;
@@ -1201,6 +1450,7 @@ def _build_blocks(
                     # SECTION_MAX_CHARS + 399) rather than standing alone as a fragment.
                     parts[-2:] = [parts[-2] + parts[-1]]
                 for piece in parts:
+                    fresh.append(nonblank(piece))
                     if header is not None and len(header) + 1 + len(piece) <= SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS:
                         piece = f"{header}\n{piece}"
                     blocks.append((page_idx, page_idx, piece, ()))
@@ -1232,6 +1482,7 @@ def _build_blocks(
                 continue
             span = _block_span(current)
             blocks.append((span[0], span[1], joined, _item_spans(current, offsets)))
+            count_fresh()
             if len(seed) == 1 and not seed[0][2]:
                 # Historical blind-tail seed: exact legacy accounting.
                 current = [seed[0], (page_idx, text, atomic)]
@@ -1260,6 +1511,7 @@ def _build_blocks(
         joined, offsets = _join_items(current, breaks(current_ix))
         span = _block_span(current)
         blocks.append((span[0], span[1], joined, _item_spans(current, offsets)))
+        count_fresh()
     return blocks
 
 
@@ -1447,6 +1699,61 @@ def _leaf_identifiers(leaf: str | None) -> tuple[list[str], list[str]]:
     return message_ids, members
 
 
+def _entry_marks(
+    parsed: ParsedDoc, page_texts: list[str], sections: list[tuple[Section, list[tuple[int, str]], bool]]
+) -> RunningEntries:
+    """The entry running at each place of the document (entries.running_entries), from the
+    outline titles, the text and each section's code gate. None runs in a text document or a PDF
+    without an outline: nothing there says where a list of entries ends and another subject begins."""
+    if parsed.text_kind or not parsed.toc:
+        return RunningEntries([0] * len(sections), [], [])
+    titles: dict[int, list[tuple[str, str | None]]] = {}
+    for position, (_, raw_title, page_1based) in enumerate(parsed.toc):
+        title = _clean_title(raw_title)
+        if title:
+            named = [] if position in parsed.toc_cut else _leaf_identifiers(title)[0]
+            titles.setdefault(max(0, page_1based - 1), []).append((title, named[0] if named else None))
+    return running_entries(
+        page_texts,
+        [
+            SectionText(
+                paras,
+                partial(_canonical_code, wait_state=bool(_WAITSTATE_HEADING_RE.search(section.heading_path)))
+                if code_section and _CODE_ENTRIES_HEADING_RE.search(section.heading_path)
+                else None,
+                sum(1 for line in page_texts[section.page_start][: section.start_char].splitlines() if line.strip())
+                if paras[0][0] == section.page_start
+                else 0,
+            )
+            for section, paras, code_section in sections
+        ],
+        titles,
+    )
+
+
+def _running_message(entry: Entry | None) -> tuple[str, ...]:
+    return (entry.name,) if entry is not None and entry.kind == "message" else ()
+
+
+def _fresh_after_cap(
+    blocks: list[tuple[int, int, str, tuple[UnitSpan, ...]]],
+    capped: list[tuple[int, int, str, tuple[UnitSpan, ...]]],
+    fresh: list[int],
+) -> list[int]:
+    """`fresh` (_build_blocks) for the pieces `_cap_input_bytes` cut the blocks into."""
+    if len(capped) == len(blocks):
+        return fresh
+    counts: list[int] = []
+    pieces = iter(capped)
+    for (_, _, text, _), new in zip(blocks, fresh, strict=True):
+        left = nonblank(text)
+        while left:
+            size = nonblank(next(pieces)[2])
+            counts.append(min(size, max(0, new - left + size)))
+            left -= size
+    return counts
+
+
 def make_chunks(
     parsed: ParsedDoc, page_texts: list[str], page_labels: list[str | None] | None = None
 ) -> list[Chunk]:
@@ -1460,35 +1767,43 @@ def make_chunks(
     sections = (
         outline_sections(parsed, page_texts) if parsed.toc else fallback_sections(page_texts, parsed.title)
     )
+    filled: list[tuple[Section, list[tuple[int, str]], bool]] = []
     for section in sections:
         body_pages = list(page_texts[section.page_start : section.page_end])
-        if body_pages and (section.start_char or section.end_char is not None):
-            body_pages[0] = body_pages[0][section.start_char : section.end_char]
-        # Issue #591: a wait-state section's bare 3-hex entries canonicalize
-        # to the W-form the query parser emits for them, so both sides agree.
-        wait_state = bool(_WAITSTATE_HEADING_RE.search(section.heading_path))
-
+        if body_pages:  # the end first: both bounds may lie on one page
+            body_pages[-1] = body_pages[-1][: section.end_char]
+            body_pages[0] = body_pages[0][section.start_char :]
         paras: list[tuple[int, str]] = []
         for offset, page_text in enumerate(body_pages):
             for para in _BLANK_SPLIT_RE.split(page_text):
                 if para.strip():
                     paras.append((section.page_start + offset, para.strip()))
-        if not paras:
-            continue
-        code_section = _is_code_section(paras)
-
-        blocks = _build_blocks(paras, code_section)
+        if paras:
+            filled.append((section, paras, _is_code_section(paras)))
+    running = _entry_marks(parsed, page_texts, filled)
+    for number, (section, paras, code_section) in enumerate(filled):
+        # A wait-state section's bare 3-hex entries canonicalize
+        # to the W-form the query parser emits for them, so both sides agree.
+        wait_state = bool(_WAITSTATE_HEADING_RE.search(section.heading_path))
+        fresh: list[int] = []
+        blocks = _build_blocks(paras, code_section, fresh)
         # The recipe is the embedder's own; imported here because embed_text imports Chunk.
         from rosetta.ingest.embed_text import build_embed_text
 
         prefix = build_embed_text(parsed.product, parsed.version, doc_id, parsed.title, section.heading_path, "-")
-        blocks = _cap_input_bytes(blocks, _nfc_bytes(prefix) - 1)
+        capped = _cap_input_bytes(blocks, _nfc_bytes(prefix) - 1)
+        fresh = _fresh_after_cap(blocks, capped, fresh)
+        offset = 0  # of the first character no earlier chunk of the section holds
         leaf_message_ids, leaf_members = _leaf_identifiers(
             section.leaf if section.leaf is not None
             else parsed.title if parsed.title_from_name
             else None
         )
-        for ordinal, (page_start, page_end, text, spans) in enumerate(blocks):
+        for ordinal, (page_start, page_end, text, spans) in enumerate(capped):
+            # The entry this chunk's own text continues, read where that text starts: an
+            # overlap alone continues nothing.
+            entry = running.at(number, offset) if fresh[ordinal] else None
+            offset += fresh[ordinal]
             # UUID pins the span start: the deterministic chunk key contract
             # (revision|heading|page|ordinal) carries the source revision, so
             # same-form-number revisions never share point ids.
@@ -1505,6 +1820,8 @@ def make_chunks(
             # and the stored text is the manual's own words. Only a code
             # section records them (#621) or splits on them.
             system_codes = _extract_system_codes(text, wait_state) if code_section else []
+            if entry is not None and entry.kind == "code" and entry.name not in system_codes:
+                system_codes = [entry.name, *system_codes]
             chunks.append(
                 Chunk(
                     chunk_id=chunk_id,
@@ -1514,7 +1831,9 @@ def make_chunks(
                     page_label=label,
                     chunk_type=classify(text, code=detect_code_region(text) in ("jcl", "rexx")),
                     text=text,
-                    message_ids=sorted({*find_message_ids(text), *leaf_message_ids}),
+                    message_ids=sorted({
+                        *find_message_ids(text), *leaf_message_ids, *_running_message(entry),
+                    }),
                     members=sorted({*find_members(text), *leaf_members}),
                     system_codes=system_codes,
                     ordinal=ordinal,

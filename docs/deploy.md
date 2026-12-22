@@ -505,9 +505,10 @@ Compatibility and lifecycle decisions:
 - Agent ingress NetworkPolicy (**default on**, a maintainer-approved
   default change). The chart renders `NetworkPolicy/rag-agent-ingress` unless
   `AGENT_NETWORK_POLICY=false` (strict boolean; `networkPolicy.enabled`). It
-  selects only `app: rag-agent` pods and only `Ingress` (Qdrant, OpenObserve, the
+  selects only `app: rag-agent` pods and only `Ingress` (OpenObserve, the
   ingest Job and all egress are untouched; the OpenObserve egress-deny policy
-  is a separate object that this toggle does not disable). Rules: pods of the release
+  is a separate object that this toggle does not disable, and Qdrant has
+  [its own policy](#qdrant-networkpolicy) under the same toggle). Rules: pods of the release
   namespace reach 8080; no router rule exists (no Route reaches the agent);
   with `METRICS_ENABLED=true` the monitoring namespaces
   (`policy-group: monitoring` or namespace
@@ -532,7 +533,51 @@ Compatibility and lifecycle decisions:
   (service and pod IP), and coexistence with site policies. NetworkPolicies
   are additive, so a site allow-all or broad allow policy that also selects the
   agent pods voids the restriction; a site default-deny is not satisfied by
-  this policy for Qdrant or OpenObserve.
+  this policy for OpenObserve.
+
+<a id="qdrant-networkpolicy"></a>
+- Qdrant ingress NetworkPolicy (**default on**, with the agent's:
+  `AGENT_NETWORK_POLICY`, no key of its own). The application release renders
+  `NetworkPolicy/rag-qdrant-ingress`, which selects the pods of the Qdrant release
+  `QDRANT_RELEASE` in this namespace by the vendored chart's own labels. Ingress only; Qdrant's
+  egress, DNS included, is untouched.
+
+  | Port | Open to | Why |
+  |---|---|---|
+  | 6333 REST, 6334 gRPC | pods of this namespace labelled `app: rag-agent`, `ingest` or `generations`, and `rag-site-eval` while `SITE_EVAL_ENABLED` is on | the workloads that carry a Qdrant key |
+  | 6333 REST | the Qdrant peers | a shard transfer by snapshot downloads from the sending peer over REST; without it the transfer does not complete |
+  | 6335 peer | the Qdrant peers | consensus and shard traffic; the pinned server asks for no API key on this port |
+
+  Every other pod is refused, in this namespace too: Open WebUI, the gateways, the collector, a
+  debug pod, the bastion pod and any other namespace. Not affected: `oc port-forward` (it
+  enters the pod from its node, so the snapshot and alias recipes work as before), `oc exec` into
+  an agent pod, and the kubelet's probes.
+  - **A maintenance pod you create by hand** (snapshot administration, `verify_placement.py`)
+    needs `app: ingest` on its pod template. Without it the connection times out; Qdrant logs
+    nothing, because the packet never arrives.
+  - **Another client**, such as a platform scrape of Qdrant's `/metrics` or a tool in another
+    namespace, needs a policy of the site's own. Policies are additive, so this one opens one port
+    to one namespace and leaves the rest closed:
+
+    ```yaml
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata: {name: site-qdrant-client}
+    spec:
+      podSelector: {matchLabels: {app.kubernetes.io/name: qdrant}}
+      policyTypes: [Ingress]
+      ingress:
+        - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: <namespace>}}}]
+          ports: [{protocol: TCP, port: 6333}]
+    ```
+  - **Rollout.** Deploy applies the Qdrant release first and this policy with the application
+    release after it. The peers are admitted by the labels their pods already carry, so the policy
+    may arrive before, while or after they form a cluster, and it restarts no pod. Deploying the
+    previous bundle removes it, like any object that release does not render.
+  - **Limits.** A label is not a credential: whoever may create pods in this namespace can take one
+    of these labels, so the API keys stay the control on 6333 and 6334. The peer port stays plain
+    text. Site-gated, as for the agent policy: enforcement by the site's CNI, and that no site
+    policy allows more. A site that turns the toggle off restricts the Qdrant ports itself.
 
 - Open WebUI docs front end (ADR-0007, ADR-0008, **default on**): `OPENWEBUI_*`
   keys, validated by `model_config.openwebui_config` before any mutation, render the
@@ -1892,8 +1937,8 @@ QDRANT_URL=http://127.0.0.1:6333 \
 python3 scripts/verify_placement.py --expect-single-node
 ```
 
-Run it from the cluster network (an agent/ingest pod or the bastion with
-access to each peer). In the ingest image the script ships at
+Run it from the cluster network, in a pod labelled `app: ingest` (the
+[Qdrant policy](#qdrant-networkpolicy) refuses the bastion pod). In the ingest image the script ships at
 `/app/scripts/verify_placement.py` while the image entrypoint runs
 ingestion, so a read-only diagnostic Job must override the command
 explicitly (run that image's `python3 /app/scripts/verify_placement.py
@@ -2584,8 +2629,8 @@ its own restriction.
 Keep placeholders in git, render fails closed on leftover tokens, quote scalar
 environment values, and wire PULL_SECRET to Qdrant **and** agent/ingest. Deploy
 and ingest arguments reject unknown flags before operations. Snapshot administration
-runs in a temporary maintenance Job using the ingest image and write-key Secret;
-serving remains read-only. The Argo CD pilot restore
+runs in a temporary maintenance Job using the ingest image, the write-key Secret and the
+pod label `app: ingest` ([Qdrant policy](#qdrant-networkpolicy)); serving remains read-only. The Argo CD pilot restore
 ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D10,
 proposed) uploads from the bastion through a port-forward instead, with
 this Job as the fallback. Jobs are deleted before re-apply because they are
@@ -3606,7 +3651,12 @@ release value or script output changes, whatever the keys below hold.
   also refuse a missing Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_SPLUNK_SECRET`) and, in bearer
   mode, one equal to Open WebUI's bearer (`E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED`); no value or
   site name is shown. The call ceiling and timeout are site tunables
-  (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). The gateway-wide caps now
+  (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). For the SMF templates the
+  planning prompt says to search one day unless the question needs a longer window, and to search
+  again with more days when nothing is found. The second search counts against
+  `TOOL_RESEARCH_MAX_SPLUNK_CALLS`: at 1 there is none, and an empty first search stays
+  the answer. A release that changes this prompt needs a new
+  [qualification](eval.md#tool-research-qualification) run for each model. The gateway-wide caps now
   count both callers: size them for both.
   <a id="splunk-searches-per-turn"></a>`TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (default 2).
   Before setting 3 or 4, look at the shared Splunk user's own search quota: its role's
@@ -4557,7 +4607,16 @@ is the site procedure for the service-account role.
    ```
 
    The model then chooses `abends_by_feed` and gives `job`, `tran`, `earliest` and `latest`;
-   the gateway composes the search. A marked template outside the bounds stops the gateway at
+   the gateway composes the search. **`default_earliest`** (optional, for example
+   `"default_earliest": "-4h"`) has no effect on the agent's searches by itself, because the model
+   always gives `earliest`. When you write it on a marked template, the planning prompt also
+   says `Use "earliest": "-4h" unless the question needs a longer window.`, with your value; when
+   you leave it out, nothing is said and the built-in `-1h` is not shown. Set it to the start
+   most questions need: a shorter window is the surest way to a faster search. The agent
+   reads it at its start, so restart the agent once the gateway is Ready. It needs no new
+   [qualification](eval.md#tool-research-qualification) run, which plays the repository's own
+   templates and not yours: ask one question that leaves the time open and read the window in the
+   answer's list of searches. A marked template outside the bounds stops the gateway at
    start (exit 2, `config_error`); the agent's start-up line
    `tool_research_splunk_site_templates` counts the templates it offered and any it could not
    (a warning). The site probe's `splunk.agent_templates` check runs each example once.
@@ -5812,15 +5871,14 @@ cannot certify RF>1 placement, so validation and the ingest refuse it up
 front (above). Peer clients use the existing ingest credential;
 the serving Deployment does not receive this writer-side setting.
 
-**Agent ingress policy:** `AGENT_NETWORK_POLICY` (default true) and
+**Agent and Qdrant ingress policies:** `AGENT_NETWORK_POLICY` (default true) and
 `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` (default empty) follow the same path:
 `airgap.env.example`, `OPERATOR_ENV_KEYS` snapshot/restore and the Task
 `TASK_*` bridge, validation by the one owner (`model_config.network_policy`,
 used by `validate.sh` and `map_values.py`), generated `networkPolicy.enabled` /
 `networkPolicy.allowedNamespaces`, schema validation, and the chart template.
 It renders only into the application release (the ingest Job render does not
-depend on it). The default-on change is documented under the agent ingress
-NetworkPolicy bullet in the compatibility decisions above, which owns the rules.
+depend on it). The compatibility decisions above own the rules of both policies.
 
 **Feedback service:** `FEEDBACK_ENABLED` (default false),
 `FEEDBACK_SECRET`, `FEEDBACK_STORAGE_SIZE` (default 10Gi) and
