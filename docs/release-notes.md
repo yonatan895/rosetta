@@ -2783,6 +2783,9 @@ Nothing is removed from the extension surface.
 - **A Splunk, GitLab or gateway address that does not answer fails in about five seconds** (ten when it accepts the
   connection and stalls later), not after the whole time of the call. The turn's log line marks reads made while
   a source looked dead (`would_skip`, [turn record](agent.md#turn-record)); no read is skipped.
+- **A z/OS host that does not answer is reported as "the z/OS bridge timed out"**, in ordinary answers too. At the
+  shipped limits it mostly read "the z/OS bridge call failed", which now means that the bridge itself could
+  not be reached or answered with an error. Nothing is asked of z/OS that was not asked before.
 - `TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (before: 1 to 2; default 2). To use 3 or 4, look at the
   search quota of the shared Splunk user first ([deploy](deploy.md#splunk-searches-per-turn)), set the key and run
   `airgap:deploy`. To have the searches of one step run together, set `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` too.

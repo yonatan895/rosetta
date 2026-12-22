@@ -5044,13 +5044,11 @@ the bridge keeps no limit and no request, answer or log line changes.
   connection within one FTP timeout of arriving or not at all. A call out of
   time opens nothing and is answered `timeout`, the code of a slow FTP step.
   At the shipped timeouts (`ZOWE_MCP_TIMEOUT_S` and the FTP timeout both
-  15 s) the agent's own client gives up at the same instant, before it reads
-  that answer, and records `upstream_error`: the turn states that the z/OS
-  bridge call failed, not that it timed out, the same `unavailable` outcome
-  as a call the agent abandons at its timeout without the cap; so does a call
-  the bridge's [call deadline](#zos-call-deadline) ends. With
-  `ZOWE_MCP_TIMEOUT_S` above the FTP timeout the agent reads the bridge's
-  `timeout` ("the z/OS bridge timed out"). Once a call has its session, each
+  15 s) the agent's own client mostly gives up at the same instant, before it
+  reads that answer, and records `timeout` too: whichever ends first, the turn
+  states that the z/OS bridge timed out. So does a call the bridge's
+  [call deadline](#zos-call-deadline) ends. A bridge the agent cannot connect to is
+  `upstream_error` ("the z/OS bridge call failed"). Once a call has its session, each
   step (connect, each reply, each data read, `QUIT`) waits up to the FTP
   timeout, and the whole call ends at its call deadline; the spool stream has
   shorter totals of its own (`MCP_FTP_SPOOL_STREAM_MAX_S`,
@@ -5121,9 +5119,8 @@ the data connection of its transfer (a read blocked on either ends at once),
 closes the session, gives its slot back under the cap and answers `timeout`
 ("FTP operation timed out"), whatever the cut reads returned. The agent has
 stopped waiting by then (its wait started before the request reached the
-bridge), so it misses no answer it could still have read; at equal timeouts it
-mostly records `upstream_error`, as above, and sometimes the bridge's `timeout`
-(the two end at the same instant; the same `unavailable` outcome). The cut does
+bridge), so it misses no answer it could still have read; either way it records
+`timeout`, as above. The cut does
 end work whose result only the bridge keeps, and two such results are kept. A
 read's [name form](#zos-name-forms) under `auto` is learned when the server
 accepts its `RETR`, before any cut. The reply to a `PASS` already sent is still
