@@ -147,9 +147,10 @@ _OPERAND_WORD: Final = (
     r"(?<![a-z0-9])(?:(?:new|master|control|update|read)?(?:password|passwd|passphrase|passcode|phrase|pass|pwd|pw|ps|pin)"
     r"|secret|token|(?:api[_-]?)?key)")
 _PASSWORD_WORD: Final = (
-    r"(?<![a-z0-9])(?:new)?(?:password|passwd|passphrase|passcode|secret|credential|bearer)s?(?![a-z0-9])"
+    r"(?<![a-z0-9])(?:(?:new)?(?:password|passwd|passphrase|passcode|secret|credential(?!\sremoved)|bearer)"
+    r"|(?:access|auth|api|bearer|oauth|private|refresh|session)[ _-]?token|(?:access|api|secret)[ _-]?key)s?(?![a-z0-9])"
     r"|סיסמ\w{0,4}")
-_LOGON_WORD: Final = r"(?<![a-z0-9])(?:logon|login|signon|cesn)s?(?![a-z0-9])"
+_LOGON_WORD: Final = r"(?<![a-z0-9])(?:logon|login|signon|cesn|cesl)s?(?![a-z0-9])"
 _SECRET_WORD: Final = re.compile(
     rf"{_OPERAND_WORD}(?=['\"]?\s{{0,8}}[=:(])|{_PASSWORD_WORD}|{_LOGON_WORD}", re.IGNORECASE)
 _VALUE: Final = re.compile(
@@ -160,17 +161,30 @@ _LOGON_BLOCK: Final = re.compile(
     re.IGNORECASE)
 _LOGON_LINES: Final = 4
 _LOGON_LINE_CHARS: Final = 200
-# The same words, for taking a value out of a summary the model wrote: an operand's value, a value in
-# a sentence about a password, and the second half of a user/password pair.
+# For taking a value out of a summary the model wrote: an operand's value, a value in a sentence about
+# a password, and the second half of a user/password pair. The words of the `plain` group are operands
+# of ordinary statements too (a DD's KEY=, a printer's PS=, a sort's PASS), so there the value or the
+# line has to show the credential.
 REMOVED: Final = "(credential removed)"
 _OPERAND: Final = re.compile(
-    rf"(?:{_OPERAND_WORD}|{_PASSWORD_WORD})['\"*_`]{{0,3}}(?P<gap>\s{{0,8}})(?P<sep>[=:(])[\s*_`]{{0,8}}"
+    r"(?:(?<![a-z0-9])(?:(?:new|master|control|update|read)?(?:password|passwd|passphrase|passcode|pwd|pw)"
+    r"|new(?:phrase|pass|ps|pin)|pwphrase|sesskey|keymasked|keyencrypted|(?P<plain>phrase|pass|ps|pin|token|key))"
+    rf"|{_PASSWORD_WORD})['\"*_`]{{0,3}}(?P<gap>\s{{0,8}})(?P<sep>[=:(])[\s*_`]{{0,8}}"
     r"(?P<value>'[^']*'?|\"[^\"]*\"?|(?<=\()[^()]+|\((?!credential removed)[^()]+\)?|[^\s,;()'\"`]+)", re.IGNORECASE)
 _PASSWORD_LINE: Final = re.compile(_PASSWORD_WORD, re.IGNORECASE)
+_SIGN_ON: Final = re.compile(rf"{_LOGON_WORD}|(?<![a-z0-9])(?:user(?:id)?\s{{0,8}}=|newps|sign(?:ed|ing)?[ -]on)", re.IGNORECASE)
+# A key or token by itself: a known prefix, a long hexadecimal value, or a long word in which letters
+# and digits change places often. A record key or a consistency token is none of these.
+_KEY_SHAPE: Final = re.compile(
+    r"(?:gh[a-z]_|github_pat_|glpat-|sk-|xox[a-z]-|AKIA|eyJ)[\w.-]{8,}|[0-9A-Fa-f]{32,}"
+    r"|(?=[^a-z]*[a-z])(?=.{16})[0-9]*(?:[A-Za-z_+/=-]+[0-9]+){3,}[A-Za-z_+/=-]*", re.ASCII)
+# Beside those, a token may be a shorter word with a small letter and a digit, not hexadecimal.
+_TOKEN_WORD: Final = re.compile(r"(?=[^a-z]*[a-z])(?=[^0-9]*[0-9])(?=[0-9a-fA-F]*[^0-9a-fA-F])[!-~]{6,}", re.ASCII)
+_ABEND: Final = re.compile(r"(?:ABEND)?(?:S[0-9A-F]{3}|U[0-9]{4})", re.IGNORECASE)
 _LOGON_COMMAND: Final = re.compile(rf"{_LOGON_WORD}|{_PASSWORD_WORD}", re.IGNORECASE)
 _SAID: Final = re.compile(
-    r"(?:\A\s*|(?<!\w)(?:(?:is|was|to|from|now|היא|הוא)\s{1,8}){1,3}|\s[=(]\s{0,8}|:\s{0,8}|\s(?=['\"*`]))"
-    r"['\"*_`]{0,3}(?P<value>[^\s,;()'\"`:][^\s,;()'\"`]*)", re.IGNORECASE)
+    r"(?:\A\s*(?:(?:is|was|to|from|now|היא|הוא)\s{1,8}){0,3}|(?<!\w)(?:(?:is|was|to|from|now|היא|הוא)\s{1,8}){1,3}"
+    r"|\s[=(]\s{0,8}|:\s{0,8}|\s(?=['\"*`]))['\"*_`]{0,3}(?P<value>[^\s,;()'\"`:][^\s,;()'\"`]*)", re.IGNORECASE)
 _SENTENCE_END: Final = re.compile(r"[.;!?]\s")
 _PAIR: Final = re.compile(r"(?<![\w/.#$@-])[A-Z#$@][\w#$@]{0,7}/(?P<value>[^\s,;()'\"`]{3,})", re.IGNORECASE)
 _BLOCK_LINE: Final = re.compile(r"\s*(?:-\s+)?(?P<before>(?:\S+\s+){0,2})(?P<value>\S+)\s*")
@@ -479,7 +493,7 @@ def _line_without_credentials(line: str, *, hanging: bool, block: bool, logon: b
         the patterns know, nor a word in a script without case."""
         value = value.rstrip(".:!?*_")
         member = known.get(value.upper())
-        if len(value) < 4 or member is False or not value.isascii() or " " in value:
+        if len(value) < 4 or member is False or not value.isascii() or " " in value or _ABEND.fullmatch(value):
             return False
         letters = any(ch.isalpha() for ch in value)
         return (bool(member) and name) or value.isdigit() or (
@@ -488,15 +502,32 @@ def _line_without_credentials(line: str, *, hanging: bool, block: bool, logon: b
     def ends(at: int) -> bool:
         return not line[at:].strip(" .*_`'\")")
 
+    def announced(match: re.Match[str], value: str) -> bool:
+        """Whether this operand's value is a credential."""
+        sep, word, after = match["sep"], (match["plain"] or "").lower(), match.end("value")
+        if word in ("key", "token"):
+            return any(_KEY_SHAPE.fullmatch(part) or (word == "token" and _TOKEN_WORD.fullmatch(part))
+                       for part in re.split(r"[\s,]+", value))
+        if word == "ps" and not (hanging or _SIGN_ON.search(line)):
+            return False
+        # "The first pass (SORTWK01)", PASS=2.
+        if word == "pass" and ((sep == "(" and match["gap"] and match["plain"] != "PASS") or (value.isdigit() and len(value) < 4)):
+            return False
+        if value.startswith("/") and match.group()[:3].lower() == "pwd":
+            return False
+        if sep == "=":
+            return True
+        quoted = match["value"][0] in "'\""
+        # PASSWORD(INTERVAL(30)) holds a keyword, and "password: " often starts a sentence.
+        if not match["gap"] and (not word or (word == "phrase" and quoted)) and value.isascii() and (
+                not line.startswith("(", after) if sep == "(" else quoted or ends(after)):
+            return True
+        return likely(value, name=sep != ":")
+
     spans: list[tuple[int, int]] = []
     for match in _OPERAND.finditer(line):
         value = match["value"].strip("*'\"() ")
-        after = match.end("value")
-        # PASSWORD(INTERVAL(30)) holds a keyword, and "password: " often starts a sentence.
-        whole = match["sep"] == "=" or (
-            not match["gap"] and _PASSWORD_LINE.match(match.group()) and value.isascii()
-            and (not line.startswith("(", after) if match["sep"] == "(" else match["value"][0] in "'\"" or ends(after)))
-        if value and (whole or likely(value, name=match["sep"] != ":")):
+        if value and announced(match, value):
             spans.append(match.span("value"))
     # Sentence by sentence: what the next one says is not about the password.
     start = 0

@@ -5113,6 +5113,73 @@ def test_a_password_shaped_like_a_member_name_is_not_a_name(place, repeated):
     assert written.count("\n") == place.count("\n") and chat_compact.without_credentials(written) == written
 
 
+# Lines as a summary holds them, none with a credential: the words of one are ordinary operands too.
+FACTS = """- The DD needs KEY=PAYKEY01 on the ddname.
+- CICS: SEND MAP key=PF3 returns to the menu.
+- The printer has PS=PRT00412 in the definition.
+- JES3 token=NET12345 names the network.
+- Db2: PRIMARY KEY (CUSTNO01) and FOREIGN KEY (DEPT_ID1) REFERENCES DEPT.
+- He called the secret (S0C4 again) a known bug.
+- DEFINE CLUSTER(NAME(PAY.MASTER.KSDS) KEYS(8 0) RECORDSIZE(200 400)).
+- KEYLEN=8, KEYOFF=0, RKP=4, KEYLENGTH(8).
+- Key range: KEY(A0000001) to KEY(A9999999) was split.
+- key point: raise REGION to 0M; key = MAXUSER1.
+- REPRO FROMKEY(CUST0001) TOKEY(CUST0999) copied the range.
+- EXEC CICS READ FILE('ACCT01') RIDFLD(WS-KEY) KEYLENGTH(8) GTEQ.
+- CICS transaction CESN is off; CESL is used. DFHAC2006 abend ASRA in PAYR0101.
+- IMS: SSA uses KEY=CUST0001; PSB=PAYPSB01, PCB KEYLEN=20.
+- MQ: DEFINE CHANNEL(APP1.SVRCONN) SSLCAUTH(REQUIRED) CERTLABL('ibmWebSphereMQQM01').
+- MQ: MCAUSER('MQUSER01'), reason 2035, KEYRPWD is not set.
+- SETROPTS PASSWORD(INTERVAL(90) HISTORY(12) RULE1(LENGTH(8))) sets the rules.
+- SETROPTS LIST shows PASSWORD PROCESSING OPTIONS: 90 DAYS; KDFAES is active.
+- PASSWORD USER(TSTUSR) INTERVAL(60) for one user.
+- ALTUSER TSTUSR RESUME; no password was set. ALTUSER TSTUSR NOPASSWORD.
+- TSS LIST(TSTUSR) DATA(ALL) showed FACILITY = TSO, PASSWORD EXPIRES 2026-12-31.
+- TSS MODIFY FACILITY(CICSPROD=MODE=FAIL); PWEXP(30), PWHIST(12), PTHRESH(3).
+- The password interval was changed from 30 to 90 days.
+- The password phrase must have 14 characters; password rules are in SYS1.PARMLIB(IKJTSO00).
+- RACF: ICH408I USER(TSTUSR ) GROUP(SYS1 ) LOGON/JOB INITIATION - INVALID PASSWORD.
+- IEF125I TSTUSR - LOGGED ON; LOGON proc IKJACCNT, SIZE(4096).
+- LOGON APPLID(TSO) LOGMODE(D4C32782) works now.
+- LOGON TSTUSR PROC(PROCTS01) SIZE(4096) ACCT(ACCT01).
+- logon to TSO/E failed with IKJ56421I; then z/OS 2.5 was checked.
+- LOGON mode table is ISTINCLM; USSTAB is USSTSO01.
+- Db2 -805: CONTOKEN 1A2B3C4D5E6F7788, package PAYPKG01.
+- pass 1 of 3 ended RC=8; PASS=2 is next. Phase: SORT01.
+- ICEMAN: first pass (SORTWK01) was full; PASS(2).
+- The JCL has DISP=(NEW,PASS) and DSORG=PS.
+- DCB=(DSORG=PS,LRECL=80); DISP=(OLD,PASS,DELETE).
+- user guide SA22-7597 is the one.
+- User TSTUSR
+- open items: IEASYS00
+- הסיסמאות פגות אחרי 90 ימים; KEY=PAYKEY01 נשאר.
+- תוקף סיסמה (הודעה 61): SETROPTS PASSWORD(INTERVAL(n)).
+- Connect:Direct SNODE=NODE0001; SNODEID is missing.
+- EXEC SQL CONNECT TO DB2P works.
+- JOB password: do not keep one in the JOB statement.
+- Encryption: DATASET KEY LABEL(PAY.KEY.LABEL01) KEYLABEL=PAY.KEY01.
+- CSFKEYS profile KEY.LABEL.PAY001 is defined.""".splitlines()
+# Places of a password (HZWTQ32), a key or a token beside those of the test above.
+CREDENTIALS = [
+    "- LOGON APPLID(TSO01) DATA('NETOPR/HZWTQ32') LOGMODE(D4C32782)", "LOGON APPLID(TSO),DATA=NETOPR/HZWTQ32",
+    "- logon as TSTUSR/hzwtq32x", "- LOGON:\n- KRFMN1/HZWTQ32", "- the password is HZWTQ32", "- passphrase is HZWTQ32",
+    "the password was changed from HZWTQ32 to HZWTQ32.", "- **Password:** HZWTQ32 for TSTUSR", "- Password: hzwtq32",
+    "password for TSTUSR = HZWTQ32", "password 'HZWTQ32'", "password (HZWTQ32)", "PASSWORD(OLDPW1/HZWTQ32)",
+    "PASSWORD=(OLDPW1,HZWTQ32)", "PASSWORD=HZWTQ32 (credential removed)", "ADDUSER TSTUSR PHRASE('HZWTQ32 and more')",
+    "TSS REPLACE(TSTUSR) PASSWORD(HZWTQ32,30,EXP)", "TSS ADD(TSTUSR) PASS(HZWTQ32)", "PW=HZWTQ32",
+    "ALTER PAY.KSDS READPW(HZWTQ32)", "CESN USERID=TSTUSR,PS=HZWTQ32,NEWPS=HZWTQ32", "ftp host1\nuser TSTUSR HZWTQ32",
+    "//INPUT DD *\nTSTUSR\nHZWTQ32", "machine h login TSTUSR password HZWTQ32", "client_secret=HZWTQ32",
+    "- The secret is HZWTQ32", "api_key=HZWTQ32", "key=hzwtq32A9f8K2m4Q7x1", "token=hzwtq32A9f8K2m4Q7x1",
+    "- access token is hzwtq32A9f8K2m4Q7x1"]
+
+
+def test_a_summary_loses_credentials_and_no_ordinary_fact():
+    """What is taken out of a summary is lost to the chat, so the line itself has to show the
+    credential: a DD's KEY=, a printer's PS= or a sort's PASS is not one."""
+    assert [line for line in FACTS if chat_compact.without_credentials(line) != line] == []
+    assert [text for text in CREDENTIALS if "hzwtq32" in chat_compact.without_credentials(text).lower()] == []
+
+
 def test_a_password_the_model_copied_is_in_no_summary(compacting):
     """The model copies a pasted logon line: the block keeps the line without the password. One that
     a stored block holds all the same, typed in or from before, is in no later prompt and no later
