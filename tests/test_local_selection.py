@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 from scripts import agent_models
 from scripts import local_selection as ls
 
@@ -162,3 +163,10 @@ def test_models_left_out_are_reported_as_skipped_and_run_without_a_base(tmp_path
     assert agent_models.main(['run', '--base', 'HEAD^1']) == 0 and not ran
     assert agent_models.main(['run', '--base', '']) == 7 and ran
     assert 'passed' not in capsys.readouterr().out
+    # GitHub: only the word this script writes leaves the run step out, and only a pull request has a base.
+    steps = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']['unit']['steps']
+    choose, run = (s for s in steps if 'agent_models.py' in s.get('run', ''))
+    shard = '${{ !cancelled() && matrix.shard == 2'
+    assert choose['if'] == shard + ' }}' and run['if'] == shard + " && steps.agent_models.outputs.run != 'no' }}"
+    assert choose['id'] == 'agent_models' and run['run'] == 'python scripts/agent_models.py run'
+    assert choose['env'] == {'MODELS_BASE': "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}"}
