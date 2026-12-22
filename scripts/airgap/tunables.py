@@ -250,6 +250,16 @@ TUNABLES: tuple[Tunable, ...] = (
             model_field="evidence.select_excerpt_chars", lifecycle="rollout",
             exit_evidence="the site night's ANSWER_SELECT_EXCERPT_CHARS arm result",
             review_by="2027-02-01"),
+    Tunable("ANSWER_SELECT_IDENTIFIERS_ENABLED", "bool", False, _AGENT, "measured",
+            "With ANSWER_SELECT_ENABLED on, a question that names an identifier (a message id, a member, a "
+            "document number, a completion code) goes through candidate selection too, at one more search and "
+            "the selection call. A place in its list goes only to a hit that carries the same named "
+            "identifiers as the hit it replaces. False keeps the retrieval order. A trap question is never "
+            "selected from (docs/agent.md#candidate-selection).",
+            lifecycle="rollout",
+            exit_evidence="the site night's ANSWER_SELECT_IDENTIFIERS_ENABLED arm result: graduate to the "
+                          "default or retire the key",
+            review_by="2027-02-01"),
     Tunable("ANSWER_SELECT_TIMEOUT_S", "int", 0, _AGENT, "operational",
             "Seconds an ordinary turn's candidate-selection call may take; then the call is "
             "cancelled and the turn packs the retrieval order, as when selection fails. A research "
@@ -312,6 +322,17 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=131072,
             unset_means="keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve",
             model_field="output.ceiling", lifecycle="capacity"),
+    Tunable("LLM_LARGE_PROMPT_BUDGET_ENABLED", "bool", False, _AGENT, "measured",
+            "Where a completion counts prompts (a gateway without /tokenize, or "
+            "LLM_TOKEN_COUNT_SOURCE=completion_usage), a large prompt (128 KiB of text and more) is not "
+            "counted when its size in bytes proves that it fits. An answer prompt of any size that was not "
+            "counted and whose size in bytes leaves less room than the full output cap, but at least half "
+            "of it, is sent with that room as its cap instead of none. LLM_MAX_MODEL_LEN must not exceed the "
+            "window the endpoint serves (docs/agent.md#large-prompt-budget).",
+            model_field="request.large_prompt_budget", lifecycle="rollout",
+            exit_evidence="a site run with it on that shows fewer count timeouts and no more answers cut by "
+            "the length limit",
+            review_by="2027-02-01"),
     Tunable("LLM_LENGTH_RETRY_ENABLED", "bool", False, _AGENT, "measured",
             "A final answer cut by the length limit before any of its text was shown is asked once more "
             "at the lowest offered effort (not when that effort was used or efforts are not sent), and "
@@ -358,6 +379,16 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=100,
             lifecycle="rollout",
             exit_evidence="the site night's ANSWER_WINDOW_ENABLED arm result (goes or stays with that key)",
+            review_by="2027-02-01"),
+    # The document front (docs/deploy.md#document-front).
+    Tunable("ANSWER_DOCUMENT_FRONT_CHUNKS", "int", 0, _AGENT, "measured",
+            "A question that names exactly one stored document and nothing inside it gets that "
+            "document's first this-many chunks in reading order beside its hits, in the prompt room "
+            "those leave; 20 is a first value to try. 0 is off. A generation built before the reading "
+            "position adds none (docs/deploy.md#document-front).",
+            minimum=0, maximum=128,
+            model_field="evidence.document_front", lifecycle="rollout",
+            exit_evidence="a paired answer run over questions that name one document: 0 against 20",
             review_by="2027-02-01"),
     # Research mode (ADR-0013).
     Tunable("RESEARCH_STAGE_BUDGET_S", "float", 30.0, _AGENT, "operational",
@@ -529,6 +560,17 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="the maintainer's decision on progress frames for direct SSE clients (on is a default change)",
             review_by="2027-02-01"),
+    # Chat auto-compact (docs/agent.md#chat-auto-compact); the docs Pipe reads the same value.
+    Tunable("CHAT_COMPACT_AT_TOKENS", "int", 0, _AGENT, "measured",
+            "A chat is sent whole until an answer's prompt (system text, chat, question, excerpts and live "
+            "reads) reaches this many tokens; the model then writes a summary of the older part after that "
+            "answer, and the newest messages stay word for word. While set, CHAT_MAX_TURNS and "
+            "CHAT_MAX_PRIOR_TURN_CHARS have no effect. The summary holds its request slot for up to one more "
+            "REQUEST_DEADLINE_S. With LLM_RESERVED_OUTPUT_TOKENS, the larger thinking "
+            "reserve and the 128-token margin it must fit LLM_MAX_MODEL_LEN (docs/agent.md#chat-auto-compact).",
+            minimum=32000, maximum=1000000,
+            unset_means="keeps the last CHAT_MAX_TURNS messages, each cut to CHAT_MAX_PRIOR_TURN_CHARS",
+            model_field="compact_at", lifecycle="capacity"),
     # State of play (docs/agent.md#state-of-play); the chart also lists the Open WebUI entry
     # from the switch.
     Tunable("STATE_OF_PLAY_ENABLED", "bool", False, _AGENT, "operational",

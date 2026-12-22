@@ -131,9 +131,11 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
 
 # Keys an entry's whole range needs beside it, written out per entry: an effort word stands only
 # when the served set lists it (model_config.require_plan_effort_sent and Settings refuse it
-# otherwise: test_a_planning_effort_the_pod_would_refuse_... and test_config hold that rule).
+# otherwise: test_a_planning_effort_the_pod_would_refuse_... and test_config hold that rule). The
+# auto-compact threshold's top needs the largest window (test_a_compact_threshold_...).
 COMPANIONS = {name: {"LLM_REASONING_EFFORTS": "low,medium,high,xhigh"} for name in (
     "TOOL_RESEARCH_PLAN_EFFORT", "LLM_REASONING_EFFORT_QUICK", "LLM_REASONING_EFFORT_THOROUGH")}
+COMPANIONS["CHAT_COMPACT_AT_TOKENS"] = {"LLM_MAX_MODEL_LEN": "1048576"}
 
 
 def companion(entry: tunables.Tunable) -> dict[str, str]:
@@ -375,6 +377,32 @@ def test_a_planning_effort_the_pod_would_refuse_stops_validate_the_mapper_and_co
     assert run_tool("model_config.py", env=served).returncode == 0
 
 
+@pytest.mark.parametrize(("env", "most"), [
+    ({}, 251264),
+    ({"LLM_MAX_MODEL_LEN": "1000000"}, 989120),
+    ({"LLM_RESERVED_OUTPUT_TOKENS": "16384", "LLM_THINKING_RESERVE_TOKENS_COMPLEX": "32768"}, 212864),
+])
+def test_a_compact_threshold_the_pod_would_refuse_stops_validate_the_mapper_and_config_check(env, most, tmp_path, monkeypatch):
+    """The highest threshold a window holds beside the reserves, the larger thinking reserve and
+    the margin: one more is refused by the agent and by the three operator checks, which name the
+    number that fits."""
+    from scripts.airgap.config_tool import check_config
+
+    out = tmp_path / "values.yaml"
+    fits, over = ({**env, "CHAT_COMPACT_AT_TOKENS": str(most + extra)} for extra in (0, 1))
+    assert run_tool("model_config.py", env=fits).returncode == 0
+    message = (f"CHAT_COMPACT_AT_TOKENS must be at most {most}: LLM_MAX_MODEL_LEN less LLM_RESERVED_OUTPUT_TOKENS, "
+               "the larger thinking reserve and a margin of 128 tokens")
+    for done in (run_tool("model_config.py", env=over), run_tool("map_values.py", "--out", str(out), env=over)):
+        assert (done.returncode, done.stderr, done.stdout) == (1, f"FAIL: {message}\n", "") and not out.exists()
+    assert message in check_config({"OPENWEBUI_ENABLED": "false", **over})[0]
+    for name in env:
+        monkeypatch.setenv(name, env[name])
+    assert Settings(_env_file=None, chat_compact_at_tokens=most).chat_compact_at_tokens == most
+    with pytest.raises(ValueError, match="must not exceed LLM_MAX_MODEL_LEN"):
+        Settings(_env_file=None, chat_compact_at_tokens=most + 1)
+
+
 def test_unset_writes_no_values_and_no_environment(tmp_path):
     values, docs = render(tmp_path, {})
     assert "tunables" not in values and tunable_env(docs) == {}
@@ -395,8 +423,9 @@ def zero_led(value: tunables.Value) -> str:
 ], ids=["lowest", "highest", "sample", "leading zeros"])
 def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick, spell, tmp_path, monkeypatch):
     chosen = {entry.name: pick(entry) for entry in SITE_KEYS}
-    values, docs = render(tmp_path, {name: spell(value) for name, value in chosen.items()})
-    _, plain = render(tmp_path, {})
+    beside = COMPANIONS["CHAT_COMPACT_AT_TOKENS"]  # the window the highest threshold needs
+    values, docs = render(tmp_path, {**beside, **{name: spell(value) for name, value in chosen.items()}})
+    _, plain = render(tmp_path, beside)
     assert yaml.safe_load(values)["tunables"] == {
         pod: {entry.name: chosen[entry.name] for entry in SITE_KEYS if pod in entry.pods}
         for pod in tunables.PODS}
@@ -420,6 +449,7 @@ def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick
 def test_the_generations_job_gets_no_tunable_and_a_refused_value_still_stops_it(tmp_path):
     out = tmp_path / "generations.yaml"
     env = {entry.name: tunables.shown(sample(entry)) for entry in SITE_KEYS}
+    env |= COMPANIONS["CHAT_COMPACT_AT_TOKENS"]
     done = run_tool("map_values.py", "--out", str(out), "--generations-arg", "list", env=env)
     assert done.returncode == 0, done.stderr
     assert "tunables" not in out.read_text(encoding="utf-8")
@@ -511,7 +541,7 @@ def test_airgap_config_lists_and_bounds_every_tunable_from_the_registry(tmp_path
     shown = config_tool.render_show(chosen, cli_keys=set(chosen))
     for name, text in chosen.items():
         assert f"  {name} = {text}  [set (env)]\n" in shown
-    errors, _ = config_tool.check_config({**BASE, **chosen})
+    errors, _ = config_tool.check_config({**BASE, **COMPANIONS["CHAT_COMPACT_AT_TOKENS"], **chosen})
     assert not [error for error in errors if any(name in error for name in NAMES)]
     # One message per refused key, the registry's own, with the looser spellings of the
     # older keys ("1" for a boolean) refused too.
@@ -718,7 +748,8 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
         "qdrant_api_key", "feedback_api_key", "feedback_service_token", "zowe_mcp_auth_token",
-        "zowe_mcp_pipe_secret", "tool_research_entry_secret", "embed_api_key", "llm_api_key", "rerank_api_key",
+        "zowe_mcp_pipe_secret", "tool_research_entry_secret", "group_statement_key", "previous_group_statement_key",
+        "embed_api_key", "llm_api_key", "rerank_api_key",
         "context_llm_api_key",
     ),
     ("not viable", "stored content or the identity of what is stored; changing it needs a re-embed"): (

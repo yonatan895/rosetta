@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import re
+from collections import defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -27,6 +28,7 @@ from rosetta.agent.user_message import conservative_tokens
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
+from rosetta.retrieve.filters import parse_query
 from rosetta.retrieve.query import SearchHit
 from rosetta.retrieve.screen import screen_query
 
@@ -92,6 +94,18 @@ def bypass_reason(
     ):
         return "trap"
     return None
+
+
+def selects_identifier_question(query: str, anchor: str | None, settings: Settings) -> bool:
+    """Whether a turn `bypass_reason` calls "identifier" is given to selection after all
+    (ANSWER_SELECT_IDENTIFIERS_ENABLED). Not an anchored follow-up (its two searches mark their hits
+    by different questions), not a code retrieval cannot match (no hit shows it), never a trap."""
+    return (
+        settings.answer_select_identifiers_enabled
+        and anchor is None
+        and parse_query(query).has_identifiers
+        and screen_query(query, settings=settings) != "trap"
+    )
 
 
 def pins_anchor(anchor: str | None) -> bool:
@@ -192,10 +206,29 @@ def order_selection(
     return ([*pinned] + chosen + rest)[:limit]
 
 
+def place_candidates(candidates: list[SearchHit], places: Sequence[SearchHit]) -> list[SearchHit]:
+    """The candidates that could take a place: those carrying exactly the named identifiers that
+    some hit of `places` carries."""
+    held = {hit.carried() for hit in places}
+    return [hit for hit in candidates if hit.carried() in held]
+
+
+def fill_places(
+    candidates: list[SearchHit], picked: list[int], places: Sequence[SearchHit],
+) -> list[SearchHit]:
+    """Each place goes to a hit that carries the same named identifiers as the one that held it:
+    the model's picks in its order, then the rest in retrieval order. `candidates` begin with
+    `places`, so with nothing picked the result is `places`."""
+    waiting: defaultdict[frozenset[str], deque[SearchHit]] = defaultdict(deque)
+    for hit in order_selection(candidates, picked, len(candidates)):
+        waiting[hit.carried()].append(hit)
+    return [waiting[place.carried()].popleft() for place in places]
+
+
 async def select_candidates(
     llm: AnswerModel, settings: Settings, query: str, anchor: str | None,
     candidates: list[SearchHit], pinned: Sequence[SearchHit] = (),
-    budget_s: float | None = None,
+    budget_s: float | None = None, places: Sequence[SearchHit] = (),
 ) -> tuple[list[SearchHit], SelectOutcome]:
     """Pack `answer_hit_limit` hits: `pinned` first, then the model's choice among the rest. No
     call when no slot or choice is left. Any failure of the call packs the pinned hits plus the
@@ -203,13 +236,17 @@ async def select_candidates(
     smaller of `answer_select_timeout_s` (when set; reason `timeout`) and `budget_s` (a
     research turn's stage budget; reason `stage_budget`, also on a tie). Its expiry cancels the
     call and packs the same fallback order. With `answer_select_excerpt_chars` above its
-    default, a prompt past the served window makes no call (reason `prompt_budget`)."""
+    default, a prompt past the served window makes no call (reason `prompt_budget`). With `places`
+    (an identifier question's own list) the order is `fill_places` instead, and nothing is pinned."""
+    def packed(picked: list[int]) -> list[SearchHit]:
+        return fill_places(offered, picked, places) if places else order_selection(offered, picked, limit, pinned)
+
     limit = settings.answer_hit_limit
     count = len(candidates)
     held = {hit.chunk_id for hit in pinned}
     offered = [hit for hit in candidates if hit.chunk_id not in held]
     free = limit - len(pinned)
-    unselected = order_selection(offered, [], limit, pinned)
+    unselected = packed([])
     if free <= 0 or len(offered) <= free:
         return unselected, SelectOutcome(
             "bypass", count, reason="few_candidates", pinned=len(pinned))
@@ -244,7 +281,7 @@ async def select_candidates(
         log.warning("candidate selection failed (%s); packing the retrieval order", "invalid_output")
         return unselected, SelectOutcome(
             "fallback", count, reason="invalid_output", pinned=len(pinned))
-    return (
-        order_selection(offered, picked, limit, pinned),
-        SelectOutcome("selected", count, selected=min(len(picked), free), pinned=len(pinned)),
-    )
+    hits = packed(picked)
+    kept = {hit.chunk_id for hit in hits}
+    chosen = sum(offered[position].chunk_id in kept for position in picked)
+    return hits, SelectOutcome("selected", count, selected=chosen, pinned=len(pinned))

@@ -12,16 +12,21 @@ description: The documentation corpus through the agent's /v1/chat, with its val
 # only a keyed hash of the user id does (ZOS_AUDIT_ENV), plus the read secret. The frontmatter has no `requirements:` line:
 # Open WebUI would pip-install at load time. Contract: docs/agent.md#openwebui-docs-pipe.
 # The tool-research entry sends the same keyed hash, with z/OS reads on or off, plus the
-# mode's secret in the read secret's place.
+# mode's secret in the read secret's place. With the group statement key set, each call also
+# carries the names of the user's Open WebUI groups, signed, and no user.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 import os
 import re
+import secrets
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any, NamedTuple
 
 import httpx
@@ -161,6 +166,27 @@ MODEL_ENTRY_NAME = "Rosetta \N{EN DASH} {name}"
 MODEL_MODES = {RESEARCH.id: "research", TOOL_RESEARCH.id: "tool research"}
 MODEL_DEPTH = "standard"
 
+# Chat auto-compact (docs/agent.md#chat-auto-compact): RAG_CHAT_COMPACT_AT_TOKENS is the agent's
+# CHAT_COMPACT_AT_TOKENS for the first model, set by the chart; RAG_MODELS holds each further
+# model's (`compact_at`). A long chat is then sent whole up to the characters a chat of the largest
+# of these can have. When the agent has summarised the older part, the summary is a folded block in
+# that answer: the Pipe checks it against the messages it covers and sends the block in their place.
+# A block written for a smaller threshold than the asked model's stays in its answer, beside the
+# messages: the agent then decides whether the chat needs it. Copies of agent/chat_compact.py's block (the Pipe cannot import the agent).
+COMPACT_ENV = "RAG_CHAT_COMPACT_AT_TOKENS"
+COMPACT_CHARS_PER_TOKEN = 8  # the agent's config.CHAT_COMPACT_CHARS_PER_TOKEN
+COMPACT_MAX_TOKENS = 1_000_000
+COMPACT_BLOCKS_TRIED = 4
+_COMPACT_OPEN = ("<details>\n<summary>Earlier messages in this chat were summarised to make room. "
+                 "The newest messages are kept word for word.</summary>\n\n")
+_COMPACT_CLOSE = "\n</details>"
+# The agent's chat_compact.FAILED_LINE, as it ends an answer (a test pins the two).
+_COMPACT_FAILED = ("\n\nThe earlier part of this chat could not be summarised. The chat goes on; when it no "
+                   "longer fits, the oldest messages are left out.")
+_COMPACT_COVERS = re.compile(
+    r"\ncovers=([1-9][0-9]{0,6}) kept=([1-9][0-9]{0,6}) check=([0-9a-f]{64}) at=([1-9][0-9]{0,6})\n"
+    r"(`{3,})\n\Z", re.ASCII)
+
 WORKING = "Searching the documentation…"
 # Progress frames (ADR-0017 D6): empty `choices` and one `progress` object from the agent's
 # closed vocabularies (agent/sse.py; a test pins this copy). The tool-research entry shows
@@ -174,6 +200,8 @@ PROGRESS_TEXTS: dict[tuple[str, str], str] = {
     ("read", "done"): "Live read finished",
     ("answering", "started"): "Writing the answer…",
     ("answering", "done"): "Answer written",
+    ("compacting", "started"): "Summarising the earlier part of this chat…",
+    ("compacting", "done"): "Summarised the earlier part of this chat",
 }
 PROGRESS = "Step {step}: {text}"
 PROGRESS_MAX_STEP = 99
@@ -211,10 +239,9 @@ INFERRED = "Inferred citations — bracket provenance, not grounding"
 SCRIPT_REVIEW = "Human review required — draft script, not certified executable"
 
 # Open WebUI gives a rating Action only the message content, so with RAG_ANSWER_REFERENCE=true
-# an answer ends with this request-id line; rating_action.py reads it back (a test pins both).
+# an answer ends with this request-id line; rating_action.py reads it back.
 REFERENCE_ENV = "RAG_ANSWER_REFERENCE"
 REFERENCE_LINE = "\n\nAnswer reference: `{request_id}`"
-REFERENCE_RE = re.compile(r"\n\nAnswer reference: `([0-9a-f]{12})`[ \t\r\n]*\Z")
 _CHUNK_ID = re.compile(r"chatcmpl-([0-9a-f]{12})\Z")
 _REQUEST_ID_KEY = "__request_id"  # set on `final` by _deltas, never by the agent
 
@@ -318,6 +345,62 @@ def _tool_research_headers(user: object, audit: dict[str, str]) -> dict[str, str
         return None
     headers[ZOS_PIPE_SECRET_HEADER] = secret
     return headers
+
+
+# A user's groups (docs/agent.md#user-groups): stated to the agent in one signed header while the
+# Open WebUI pod holds the statement key, for whatever the agent permits per group. Read from Open
+# WebUI's group table for the signed-in user, never from the body, a valve or a setting. All of
+# them are stated and none is judged here; a list that cannot be stated whole is a stated cause.
+GROUP_KEY_ENV = "RAG_GROUP_STATEMENT_KEY"
+GROUPS_HEADER = "X-Rosetta-Groups"
+GROUPS_HEADER_MAX = 8192  # the agent's own bound (HEADER_MAX)
+_GROUPS_VERSION = "v1"
+
+
+async def _stated_groups(user: object) -> dict[str, Any]:
+    """The user's direct groups by name. Open WebUI allows two groups of one name: a user in
+    either would pass for a member of both, so the statement is then a cause. So is any failure
+    to read the table."""
+    try:
+        from open_webui.models.groups import Groups  # type: ignore[import-not-found]
+
+        mine = [group.name for group in await Groups.get_groups_by_member_id(user["id"])]  # type: ignore[index]
+        every = [group.name for group in await Groups.get_all_groups()]
+    except Exception:  # noqa: BLE001 - Open WebUI's database or a changed interface: no groups
+        return {"cause": "lookup_failed"}
+    if any(every.count(name) != 1 for name in mine):
+        return {"cause": "ambiguous_name"}
+    return {"groups": sorted(mine)}
+
+
+def group_statement(key: bytes, stated: dict[str, Any], path: str, audit: str, body: bytes, *,
+                    now: float, nonce: str) -> str:
+    """The signed header value for one request: version, time, nonce, statement, HMAC-SHA256 over
+    these with the route, the audit tag ("" without one) and the body's SHA-256 (the agent's
+    `user_groups.signature`)."""
+    text = base64.urlsafe_b64encode(json.dumps(stated, ensure_ascii=False).encode("utf-8")).decode("ascii")
+    stamp = str(int(now))
+    signed = "\n".join((_GROUPS_VERSION, stamp, nonce, path, audit, hashlib.sha256(body).hexdigest(), text))
+    mac = hmac.new(key, signed.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{_GROUPS_VERSION}.{stamp}.{nonce}.{text}.{mac}"
+
+
+async def _group_headers(user: object, path: str, audit: str, body: bytes) -> dict[str, str]:
+    """The groups header of one call; {} while the pod holds no usable key."""
+    key = os.environ.get(GROUP_KEY_ENV, "").strip()
+    if not _PIPE_SECRET.fullmatch(key):
+        return {}
+
+    def signed(stated: dict[str, Any]) -> str:
+        return group_statement(key.encode("ascii"), stated, path, audit, body, now=time.time(),
+                               nonce=secrets.token_hex(16))
+
+    stated = await _stated_groups(user)
+    try:
+        value = signed(stated)
+    except ValueError:  # a name that is no encodable text
+        value = signed({"cause": "lookup_failed"})
+    return {GROUPS_HEADER: value if len(value) <= GROUPS_HEADER_MAX else signed({"cause": "too_long"})}
 
 
 class _Failure(Exception):
@@ -443,6 +526,127 @@ def _split_reads(text: str) -> tuple[str, list[tuple[int, str]]]:
     return stripped[:start], reads
 
 
+# An answer's end (docs/agent.md#docs-pipe): the reference line, after which only what chat auto-compact
+# adds stands. Read from the end with plain searches, so the time grows with the text's length and
+# no more. docs_pipe.py and rating_action.py hold the same lines; a test compares them.
+_REFERENCE = re.compile(r"\n\nAnswer reference: `([0-9a-f]{12})`")
+_REFERENCE_CHARS = 34
+_ADDED = ("<details>\n<summary>Earlier messages in this chat were summarised ",
+          "The earlier part of this chat could not be summarised.")
+
+
+def split_reference(text: str) -> tuple[str, str | None, str]:
+    """The answer without its reference line, the id in that line (None: it has none, and the text
+    is returned whole), and what was added after it, whatever a person made of that since."""
+    for at in (len(text), *(text.rfind(mark) for mark in _ADDED)):
+        if at >= 0:
+            body = text[:at].rstrip(" \t\r\n")
+            if found := _REFERENCE.fullmatch(body[-_REFERENCE_CHARS:]):
+                return body[:-_REFERENCE_CHARS], found.group(1), text[len(body):] if at < len(text) else ""
+    return text, None, ""
+
+
+class ChatLimits(NamedTuple):
+    """What the entry's model takes: characters of a whole chat, characters of its last message,
+    and the prompt size at which its chat is summarised (0: never)."""
+
+    chat: int
+    last: int
+    at: int
+
+
+def _threshold(value: object) -> int:
+    """An auto-compact threshold as the chart writes it; 0 for none and for anything else."""
+    text = str(value)
+    tokens = int(text) if re.fullmatch(r"[1-9][0-9]{0,6}", text, re.ASCII) else 0
+    return tokens if tokens <= COMPACT_MAX_TOKENS else 0
+
+
+def chat_limits(model: object, max_body_chars: int) -> ChatLimits:
+    """The limits for the entry `model`, as the agent has them (`Settings.chat_body_limit`): its model's
+    own threshold, and with one the chat size of the largest threshold served."""
+    first = _threshold(os.environ.get(COMPACT_ENV, ""))
+    others = {name: found["compact_at"] for name, found in other_models().items()}
+    at = others.get((other_model(model) or ("", ""))[0], first)
+    if not at:
+        return ChatLimits(max_body_chars, max_body_chars, 0)
+    largest = max([first, *others.values()])
+    return ChatLimits(max(max_body_chars, COMPACT_CHARS_PER_TOKEN * largest), max_body_chars, at)
+
+
+def _take_compact(text: str) -> tuple[str, str]:
+    """An answer without its summary blocks, and the last block ("" without one)."""
+    block = ""
+    kept: list[str] = []
+    stop = len(text)
+    while (start := text.rfind(_COMPACT_OPEN, 0, stop)) >= 0:
+        end = text.find(_COMPACT_CLOSE, start, stop)
+        if end < 0:
+            break
+        end += len(_COMPACT_CLOSE)
+        block = block or text[start:end]
+        kept.append(text[end:stop])
+        stop = start
+        while stop and text[stop - 1] == "\n":
+            stop -= 1
+    return text[:stop] + "".join(reversed(kept)), block
+
+
+def _stored_answer(text: str) -> tuple[str, str, str]:
+    """A stored answer without its reference line and its summary blocks; the last block; and the
+    line that a summary failed, which stands last and stays in the chat the agent reads."""
+    body, _, added = split_reference(text)
+    text, block = _take_compact(body + added)
+    body = text.rstrip()
+    if body.endswith(_COMPACT_FAILED):
+        return body.removesuffix(_COMPACT_FAILED), block, _COMPACT_FAILED
+    return text, block, ""
+
+
+def _compact_covers(block: str) -> re.Match[str] | None:
+    return _COMPACT_COVERS.search(block.removesuffix(_COMPACT_CLOSE))
+
+
+def _chain(check: str, turns: list[dict[str, Any]]) -> str:
+    """The digest of a summary block after `turns` more covered messages; "" before the first."""
+    for turn in turns:
+        text = turn["content"]
+        head = f"{check}\n{turn['role']}\n{len(text)}\n"
+        check = hashlib.sha256((head + text).encode("utf-8", "surrogatepass")).hexdigest()
+    return check
+
+
+def _newest_fitting(turns: list[dict[str, Any]], found: dict[int, re.Match[str]]) -> tuple[int, int] | None:
+    """The newest of these blocks that fits the turns before it: its answer's place, and where the
+    part it covers ends. None when none does (an earlier message was edited)."""
+    for index in sorted(found, reverse=True)[:COMPACT_BLOCKS_TRIED]:
+        end = index + 1 - int(found[index][2])
+        start = end - int(found[index][1])
+        if start >= 0 and _chain("", turns[start:end]) == found[index][3]:
+            return index, end
+    return None
+
+
+def _compacted(turns: list[dict[str, Any]], blocks: dict[int, str], at: int, room: int) -> list[dict[str, Any]]:
+    """The turns for a model with the threshold `at`: the covered part replaced by the newest block
+    that fits it, as one leading assistant turn. A newer block written for a smaller threshold stays
+    in its answer for the agent to weigh, while all of it is within `room` characters; over that
+    it replaces the part it covers too."""
+    found = {index: covers for index, block in blocks.items() if (covers := _compact_covers(block))}
+    own = _newest_fitting(turns, {index: covers for index, covers in found.items() if int(covers[4]) >= at})
+    place, start = own or (-1, 0)
+    head = [] if own is None else [{"role": "assistant", "content": blocks[place]}]
+    smaller = {index: found[index] for index in sorted(found) if index > place and int(found[index][4]) < at}
+    beside = set(list(smaller)[-COMPACT_BLOCKS_TRIED:])
+    whole = [*head, *({**turn, "content": f"{turn['content']}\n\n{blocks[index]}"} if index in beside else turn
+                      for index, turn in enumerate(turns) if index >= start)]
+    if not smaller or sum(_chars(turn["content"]) for turn in whole) <= room:
+        return whole
+    if (fits := _newest_fitting(turns, smaller)) is None:
+        return [*head, *turns[start:]]
+    return [{"role": "assistant", "content": blocks[fits[0]]}, *turns[fits[1]:]]
+
+
 def _hidden_tool_turn(message: dict[str, Any]) -> bool:
     """Open WebUI (v0.13.1+, native function calling) replays tool pairs after the user's
     message, so a tool turn can be last; they are never sent."""
@@ -452,7 +656,7 @@ def _hidden_tool_turn(message: dict[str, Any]) -> bool:
 
 
 def _build(messages: object, user_valves: object, *, images_on: bool, max_images: int,
-           max_image_bytes: int) -> tuple[dict[str, Any] | str, bool]:
+           max_image_bytes: int, limits: ChatLimits | None = None) -> tuple[dict[str, Any] | str, bool]:
     """(request body or fixed text instead of a call, whether an earlier image was dropped
     without its transcript)."""
     items = [m for m in messages if isinstance(m, dict) and not _hidden_tool_turn(m)] \
@@ -477,30 +681,34 @@ def _build(messages: object, user_valves: object, *, images_on: bool, max_images
     elif not question:
         return NO_TEXT_TURN, False
     turns: list[dict[str, Any]] = []
+    blocks: dict[int, str] = {}
     dropped = False
     for i, message in enumerate(items[:-1]):
-        role, text = message.get("role"), _text(message.get("content"))
+        role, text, block = message.get("role"), _text(message.get("content")), ""
         if role == "assistant":
-            text = REFERENCE_RE.sub("", text)
+            text, block, failed = _stored_answer(text)
             if i and items[i - 1].get("role") == "user" and _image_urls(
                     items[i - 1].get("content")):
                 text = _split_reads(text)[0]
+            text += failed
         elif role == "user" and (count := len(_image_urls(message.get("content")))):
             # Never re-send an earlier image: its carried transcript takes its place.
             following = items[i + 1]
-            reads = (_split_reads(REFERENCE_RE.sub("", _text(following.get("content"))))[1]
+            reads = (_split_reads(_stored_answer(_text(following.get("content")))[0])[1]
                      if following.get("role") == "assistant" else [])
             dropped = dropped or not set(range(1, count + 1)) <= {n for n, _ in reads}
             carried = [IMAGE_CARRIED.format(index=n, text=t) for n, t in reads]
             text = "\n\n".join([text, *carried] if text else carried)
         if role in ("user", "assistant") and text:
+            if block:
+                blocks[len(turns)] = block
             turns.append({"role": role, "content": text})
+    chosen = {name: value for name in ("product", "version") if (value := _valve(user_valves, name))}
+    if limits is not None and limits.at:
+        room = limits.chat - _chars(content) - sum(len(value) for value in chosen.values())
+        turns = _compacted(turns, blocks, limits.at, room)
     turns.append({"role": "user", "content": content})
-    body: dict[str, Any] = {"messages": turns, "stream": True}
-    for name in ("product", "version"):
-        if value := _valve(user_valves, name):
-            body[name] = value
-    return body, dropped
+    return {"messages": turns, "stream": True, **chosen}, dropped
 
 
 def build_request(messages: object, user_valves: object) -> dict[str, Any] | None:
@@ -539,6 +747,7 @@ def other_models() -> dict[str, dict[str, Any]]:
     try:
         entries = json.loads(os.environ.get(MODELS_ENV) or "[]")
         return {str(entry["id"]): {"name": str(entry["name"]), "images": entry.get("images") is True,
+                                   "compact_at": _threshold(entry.get("compact_at")),
                                    "modes": [mode for mode in MODEL_MODES if mode in entry.get("modes", ())]}
                 for entry in entries}
     except (ValueError, TypeError, KeyError):
@@ -612,6 +821,31 @@ def fit_request(request: dict[str, Any], max_chars: int) -> tuple[dict[str, Any]
     if start == 0:
         return request, False
     return {**request, "messages": turns[start:]}, True
+
+
+def fit_chat(request: dict[str, Any], limits: ChatLimits) -> tuple[dict[str, Any] | None, bool]:
+    """`fit_request` for the entry's limits. A leading summary block is never dropped: the oldest
+    turns after it go first, and the block then says that it covers them too, so the next one
+    fits the whole chat."""
+    turns: list[dict[str, Any]] = request["messages"]
+    if _chars(turns[-1]["content"]) > limits.last:
+        return None, False
+    first = turns[0]["content"]
+    covers = (_compact_covers(first) if limits.at and len(turns) > 1 and isinstance(first, str)
+              and first.startswith(_COMPACT_OPEN) else None)
+    if covers is None:
+        return fit_request(request, limits.chat)
+    total = sum(_chars(t["content"]) for t in turns) + sum(
+        len(request.get(name, "")) for name in ("product", "version"))
+    start = 1
+    while start < len(turns) - 1 and total > limits.chat:
+        total -= _chars(turns[start]["content"])
+        start += 1
+    if start == 1:
+        return request, False
+    line = f"\ncovers={int(covers[1]) + start - 1} kept={covers[2]} check={_chain(covers[3], turns[1:start])}"
+    head = f"{first[:covers.start()]}{line} at={covers[4]}\n{covers[5]}\n{_COMPACT_CLOSE}"
+    return {**request, "messages": [{"role": "assistant", "content": head}, *turns[start:]]}, True
 
 
 def _plain(value: object) -> object:
@@ -723,17 +957,39 @@ def _validated_list(final: dict[str, Any]) -> str | None:
     return "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in citations)
 
 
+# Yielded by _deltas between an answer's end and the summary the agent then writes (compared by
+# identity: never text of an answer).
+SUMMARISING = "\x00summarising"
+
+
+async def _whole_after_finish(
+    lines: AsyncIterator[str], final: dict[str, Any],
+) -> AsyncIterator[str]:
+    """The lines; once the answer has finished (`final` is filled), a broken connection reads as
+    the stream's end."""
+    try:
+        async for line in lines:
+            yield line
+    except httpx.HTTPError:
+        if not final:
+            raise
+    if final:
+        yield "data: [DONE]"
+
+
 async def _deltas(lines: AsyncIterator[str], final: dict[str, Any], agent_list: list[str],
                   progress: Callable[[str], Awaitable[None]] | None = None,
-                  ) -> AsyncIterator[str]:
+                  added: list[str] | None = None) -> AsyncIterator[str]:
     """Content deltas of a chat stream; `final` gets the terminal choice. Error, malformed,
     unfinished or [DONE]-less streams raise _Failure. At the terminal frame a held delta equal
     to the agent's validated list goes to `agent_list`, not model text; otherwise the list's
     rendering, if any, is added there. `progress`, when given, gets the fixed status of each
-    progress frame; such a frame is never content."""
+    progress frame; such a frame is never content. `added`, when given (chat auto-compact),
+    gets what the agent adds after the terminal frame; SUMMARISING is yielded when it starts on
+    that, and a stream that breaks from then on has lost only the addition."""
     finished = False
     held: str | None = None
-    async for line in lines:
+    async for line in (lines if added is None else _whole_after_finish(lines, final)):
         if not line.startswith("data:"):
             continue  # blank lines, `:` keepalives, other SSE fields
         data = line[5:].strip()
@@ -758,12 +1014,21 @@ async def _deltas(lines: AsyncIterator[str], final: dict[str, Any], agent_list: 
         choices = frame.get("choices")
         if not isinstance(choices, list) or not choices:
             # An include_usage-style frame, or a progress frame.
+            step = frame.get("progress")
+            if isinstance(step, dict) and step.get("kind") == "compacting":
+                if added is not None and finished and step.get("state") == "started":
+                    yield SUMMARISING
+                continue
             if progress is not None and (shown := _progress_text(frame.get("progress"))):
                 await progress(shown)
             continue
         choice = choices[0] if isinstance(choices[0], dict) else {}
         delta = choice.get("delta")
         content = delta.get("content") if isinstance(delta, dict) else None
+        if finished and added is not None:
+            if isinstance(content, str):
+                added.append(content)
+            continue
         if isinstance(content, str) and content:
             if held is not None:
                 yield held
@@ -901,6 +1166,18 @@ class _CitationsFilter:
             self._newlines += 1
 
 
+@asynccontextmanager
+async def _sent(client: httpx.AsyncClient, call: httpx.Request, user: object) -> AsyncIterator[httpx.Response]:
+    """`call` as `client.stream` sends it, with the user's groups signed over its audit tag and
+    exact bytes."""
+    call.headers.update(await _group_headers(user, CHAT_PATH, call.headers.get(ZOS_AUDIT_HEADER, ""), call.content))
+    response = await client.send(call, stream=True)
+    try:
+        yield response
+    finally:
+        await response.aclose()
+
+
 async def _chunks(texts: AsyncIterator[str]) -> AsyncIterator[dict[str, Any]]:
     """Each text as an OpenAI chunk dict: Open WebUI forwards a yielded `data:` string as a
     raw SSE frame, so a model delta as a string could forge an event."""
@@ -975,15 +1252,17 @@ class Pipe:
             # One the agent does not serve is its refusal (model_not_served), never another
             # model's answer; the first model's own id, after a change of order, is served.
             images_on = other_models().get(model_id, {"images": images_on})["images"]
+        limits = chat_limits(body.get("model"), self.valves.MAX_BODY_CHARS)
+        draft = is_state_of_play(body.get("model"))  # it reads the whole chat, never a summary
         built, earlier_dropped = _build(
             body.get("messages"), user_valves, images_on=images_on,
-            max_images=self.valves.MAX_IMAGES, max_image_bytes=self.valves.MAX_IMAGE_BYTES)
+            max_images=self.valves.MAX_IMAGES, max_image_bytes=self.valves.MAX_IMAGE_BYTES,
+            limits=None if draft else limits)
         request = built if isinstance(built, dict) else None
         if request is None:  # a fixed text instead of a call
             return built if isinstance(built, str) else NO_TEXT_TURN
         research = is_research(body.get("model")) or mode == RESEARCH.id
         tools = is_tool_research(body.get("model")) or mode == TOOL_RESEARCH.id
-        draft = is_state_of_play(body.get("model"))
         if research:
             request["reasoning_depth"] = RESEARCH_DEPTH
             request["research_mode"] = True
@@ -1002,13 +1281,13 @@ class Pipe:
         if draft:
             size = sum(_chars(t["content"]) for t in request["messages"]) + sum(
                 len(request.get(name, "")) for name in ("product", "version"))
-            if size > self.valves.MAX_BODY_CHARS:
-                return STATE_OF_PLAY_TOO_LONG.format(limit=self.valves.MAX_BODY_CHARS)
+            if size > limits.chat:
+                return STATE_OF_PLAY_TOO_LONG.format(limit=limits.chat)
             trimmed = False
         else:
-            request, trimmed = fit_request(request, self.valves.MAX_BODY_CHARS)
+            request, trimmed = fit_chat(request, limits)
             if request is None:
-                return TOO_LONG.format(limit=self.valves.MAX_BODY_CHARS)
+                return TOO_LONG.format(limit=limits.last)
         audit = _audit_headers(__user__)
         if audit is None:
             return AUDIT_UNAVAILABLE
@@ -1019,17 +1298,50 @@ class Pipe:
                 return ERROR_MESSAGES["tool_research_disabled"]
         answer = self._answer(request, __event_emitter__, trimmed,
                               earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
-                              research=research, tools=tools, draft=draft)
+                              research=research, tools=tools, draft=draft, user=__user__,
+                              compact=limits.at > 0 and not draft)
         if body.get("stream") is True:
             return _chunks(answer)
         return "".join([text async for text in answer])
+
+    @staticmethod
+    def _ending(final: dict[str, Any], agent_list: list[str], images_on: bool,
+                shown: _CitationsFilter) -> str:
+        """What follows the model's text: the validated list, the image reads, and the reference
+        line last (the rating Action reads it there). They replace pending line ends."""
+        request_id = final.get(_REQUEST_ID_KEY)
+        # No reference on a turn kept out of the feedback store (ADR-0012 D6): it cannot be rated.
+        reference = (REFERENCE_LINE.format(request_id=request_id)
+                     if os.environ.get(REFERENCE_ENV) == "true" and isinstance(request_id, str)
+                     and final.get("feedback_suppressed") is not True
+                     else "")
+        reads = _image_reads_block(final) if images_on else ""
+        pending = "" if reference or reads else shown.newlines()
+        return (agent_list[0] if agent_list else pending) + reads + reference
+
+    @staticmethod
+    def _verdict(final: dict[str, Any], images_on: bool, research: bool, earlier_dropped: bool,
+                 trimmed: bool) -> str:
+        omitted = final.get("message_omitted_chars")
+        shortened = type(omitted) is int and omitted > 0
+        read_failed = images_on and final.get("image_read_failed") is True
+        # The agent had no room for older messages (docs/agent.md#chat-auto-compact).
+        left_out = final.get("turns_omitted")
+        trimmed = trimmed or (type(left_out) is int and left_out > 0)
+        return (_status_text(final)
+                + (f" · {_research_note(final)}" if research else "")
+                + (f" · {SHORTENED}" if shortened else "")
+                + (f" · {IMAGE_READ_FAILED}" if read_failed else "")
+                + (f" · {EARLIER_IMAGE}" if earlier_dropped else "")
+                + (f" · {TRIMMED}" if trimmed else ""))
 
     async def _answer(self, request: dict[str, Any], emit: Emitter | None,
                       trimmed: bool = False, *, earlier_dropped: bool = False,
                       images_on: bool = False,
                       audit: dict[str, str] | None = None,
                       research: bool = False, tools: bool = False,
-                      draft: bool = False) -> AsyncIterator[str]:
+                      draft: bool = False, user: object = None,
+                      compact: bool = False) -> AsyncIterator[str]:
         async def event(payload: dict[str, Any]) -> None:
             if emit is None:
                 return
@@ -1052,6 +1364,7 @@ class Pipe:
                 await status(text, False)
 
         shown = _CitationsFilter()
+        verdict: str | None = None  # stated already, before the wait for a summary
         try:
             if trimmed:
                 await status(TRIMMED, False)
@@ -1069,9 +1382,9 @@ class Pipe:
                     base_url=self.valves.AGENT_URL.rstrip("/"), timeout=timeout,
                     transport=self._transport, trust_env=False, follow_redirects=False,
                 ) as client,
-                client.stream("POST", CHAT_PATH, json=request,
-                              headers={"accept": "text/event-stream", **(audit or {})},
-                              ) as response,
+                _sent(client, client.build_request(
+                    "POST", CHAT_PATH, json=request,
+                    headers={"accept": "text/event-stream", **(audit or {})}), user) as response,
             ):
                 if response.status_code != 200:
                     raw = b""
@@ -1081,35 +1394,38 @@ class Pipe:
                             break
                     raise _Failure(_envelope_text(raw[:ERROR_BODY_MAX_BYTES]), incomplete=False)
                 agent_list: list[str] = []
+                added: list[str] = []
                 async for delta in _deltas(response.aiter_lines(), final, agent_list,
-                                           step if tools else None):
-                    if text := shown.feed(delta):
+                                           step if tools else None, added if compact else None):
+                    if delta is SUMMARISING:
+                        # The answer is complete: all of it, its sources and its verdict are shown
+                        # before the wait, so stopping that loses the summary alone.
+                        verdict = self._verdict(final, images_on, research, earlier_dropped, trimmed)
+                        yield shown.close() + self._ending(final, agent_list, images_on, shown)
+                        for source in _source_events(final):
+                            await event(source)
+                        await status(f"{verdict} · {PROGRESS_TEXTS[('compacting', 'started')]}", True)
+                    elif text := shown.feed(delta):
                         yield text
+            if verdict is not None:
+                if text := "".join(added):
+                    yield text
+                summarised = any(_COMPACT_OPEN in text for text in added)
+                await status(verdict + (f" · {PROGRESS_TEXTS[('compacting', 'done')]}" if summarised else ""),
+                             True)
+                return
             if text := shown.close():
                 yield text
-            # These replace pending line ends; the reference line stays last (the rating Action reads it there).
-            request_id = final.get(_REQUEST_ID_KEY)
-            # No reference on a turn kept out of the feedback store (ADR-0012 D6): it cannot be rated.
-            reference = (REFERENCE_LINE.format(request_id=request_id)
-                         if os.environ.get(REFERENCE_ENV) == "true" and isinstance(request_id, str)
-                         and final.get("feedback_suppressed") is not True
-                         else "")
-            reads = _image_reads_block(final) if images_on else ""
-            pending = "" if reference or reads else shown.newlines()
-            if text := (agent_list[0] if agent_list else pending) + reads + reference:
+            if text := self._ending(final, agent_list, images_on, shown):
                 yield text
             for source in _source_events(final):
                 await event(source)
-            omitted = final.get("message_omitted_chars")
-            shortened = type(omitted) is int and omitted > 0
-            read_failed = images_on and final.get("image_read_failed") is True
-            await status(_status_text(final)
-                         + (f" · {_research_note(final)}" if research else "")
-                         + (f" · {SHORTENED}" if shortened else "")
-                         + (f" · {IMAGE_READ_FAILED}" if read_failed else "")
-                         + (f" · {EARLIER_IMAGE}" if earlier_dropped else "")
-                         + (f" · {TRIMMED}" if trimmed else ""), True)
+            await status(self._verdict(final, images_on, research, earlier_dropped, trimmed), True)
         except _Failure as failure:
+            if verdict is not None:
+                # Only the summary was lost: the answer is on show with its verdict.
+                await status(verdict, True)
+                return
             text = shown.close() + shown.newlines()
             yield text + ("\n\n" if shown.emitted else "") + failure.text
             # "Cut off" only when some answer text was shown before the failure; a stream

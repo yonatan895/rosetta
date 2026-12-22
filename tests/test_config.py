@@ -228,7 +228,7 @@ def test_request_body_bounds_are_enforced():
     ("answer_hit_limit", 1, 100), ("retrieve_max_chunks_per_doc", 1, 100),
     ("answer_expand_budget", 0, 128), ("answer_expand_per_hit", 1, 16),
     ("answer_window_per_side", 1, 32), ("answer_window_budget", 0, 1024),
-    ("answer_window_hits", 1, 100),
+    ("answer_window_hits", 1, 100), ("answer_document_front_chunks", 0, 128),
 ])
 def test_answer_depth_bounds_are_enforced(field, low, high):
     """The air-gap mapper and chart schema mirror these ranges; neighbour-expansion
@@ -342,6 +342,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "prompt_order": "retrieval",
     "answer_coding_mode_enabled": True,
     "answer_spl_mode_enabled": False,  # off pending maintainer sign-off
+    "chat_compact_at_tokens": 0,
     "state_of_play_enabled": False,
     "state_of_play_max_tokens": 900,
     "state_of_play_zos_strip_enabled": False,
@@ -375,6 +376,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_reasoning_effort_simple": "medium",
     "llm_reasoning_effort_complex": "medium",
     "answer_select_enabled": True,
+    "answer_select_identifiers_enabled": False,
     "answer_select_candidates": 40,
     "answer_select_timeout_s": 0,
     "answer_select_excerpt_chars": 600,
@@ -385,6 +387,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_window_per_side": 8,
     "answer_window_budget": 256,
     "answer_window_hits": 8,
+    "answer_document_front_chunks": 0,
     "answer_currency_line_enabled": False,
     "answer_observation_evidence_enabled": False,
     "identifier_lookups_enabled": False,
@@ -413,6 +416,8 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_enabled": False,
     "tool_research_tools": "",
     "tool_research_entry_secret": None,
+    "group_statement_key": None,
+    "previous_group_statement_key": None,
     "tool_research_max_steps": 6,
     "tool_research_max_zos_calls": 2,
     "tool_research_listing_rows": 50,
@@ -449,6 +454,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_thinking_reserve_tokens_simple": 8192,
     "llm_thinking_reserve_tokens_complex": 8192,
     "llm_answer_output_ceiling": 0,
+    "llm_large_prompt_budget_enabled": False,
     "llm_length_retry_enabled": False,
     "llm_token_safety_margin": 128,
     "llm_max_chunk_tokens_narrative": 1200,
@@ -952,3 +958,14 @@ def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
     moved = {name for name in Settings.model_fields
              if answer_settings_digest(plain.model_copy(update={name: "another value"})) != digest}
     assert moved == ANSWER_SETTINGS
+
+
+@pytest.mark.parametrize("held", ["GROUP_STATEMENT_KEY", "PREVIOUS_GROUP_STATEMENT_KEY"])
+@pytest.mark.parametrize("other", ["ZOWE_MCP_PIPE_SECRET", "TOOL_RESEARCH_ENTRY_SECRET"])
+def test_a_group_statement_key_that_is_another_pipe_secret_stops_the_agent(monkeypatch, held, other):
+    """One value with two uses would let one request pass as the other (docs/agent.md#user-groups)."""
+    monkeypatch.setenv(held, "k" * 40)
+    monkeypatch.setenv(other, "k" * 40 + " ")
+    with pytest.raises(ValidationError, match="must not hold the value of another secret") as refused:
+        Settings()
+    assert "k" * 40 not in str(refused.value).split("input_value")[0]

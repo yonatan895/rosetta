@@ -261,6 +261,15 @@ spec:
                   name: {{ .Values.zosRead.pipeSecret.secretName }}
                   key: pipe-secret
             {{- end }}
+            {{- with (.Values.groupStatement | default dict).secretName }}
+            # The docs Pipe states the user's Open WebUI groups to the agent, signed
+            # with this key (the same Secret the agent references).
+            - name: RAG_GROUP_STATEMENT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: statement-key
+            {{- end }}
             {{- if include "rosetta.chatImages" . }}
             # Pasted images in temporary chats (V1/V2): inline data URLs, nothing stored,
             # forwarded by the Pipe. Caps equal the agent's Settings defaults (a chart
@@ -297,6 +306,13 @@ spec:
             - name: RAG_STATE_OF_PLAY
               value: "true"
             {{- end }}
+            {{- with dig "agent" "CHAT_COMPACT_AT_TOKENS" 0 (.Values.tunables | default dict) }}
+            # Chat auto-compact (docs/agent.md#chat-auto-compact): the docs Pipe sends a long chat
+            # whole. The agent's CHAT_COMPACT_AT_TOKENS is the same site tunable, the first model's own
+            # with a models file; RAG_MODELS has the others'.
+            - name: RAG_CHAT_COMPACT_AT_TOKENS
+              value: {{ int64 . | quote }}
+            {{- end }}
             {{- if include "rosetta.toolResearchEntry" . }}
             # Tool-directed research (ADR-0017 D4, D10): the docs Pipe lists its tool-research
             # entry. The agent's TOOL_RESEARCH_ENABLED and tool list come from the same
@@ -324,6 +340,9 @@ spec:
             {{- $entries := list }}
             {{- range .models }}
             {{- $entry := dict "id" .id "name" .label "images" (eq (toString .settings.CHAT_IMAGES_ENABLED) "true") }}
+            {{- with .settings.CHAT_COMPACT_AT_TOKENS }}
+            {{- $entry = set $entry "compact_at" (int64 .) }}
+            {{- end }}
             {{- $modes := list }}
             {{- if and .settings.LLM_MODES (include "rosetta.modelResearchEntry" (dict "root" $ "own" .settings.LLM_MODES)) }}
             {{- $modes = append $modes "research" }}

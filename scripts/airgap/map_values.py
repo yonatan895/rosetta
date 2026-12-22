@@ -35,6 +35,7 @@ try:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_chat_compact_fits,
         require_every_model_starts,
         require_no_retired_keys,
         require_plan_effort_sent,
@@ -70,6 +71,7 @@ except ModuleNotFoundError:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_chat_compact_fits,
         require_every_model_starts,
         require_no_retired_keys,
         require_plan_effort_sent,
@@ -379,6 +381,12 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         if deploy_only and os.environ.get(tunables.MODELS_ENV):
             validate_model_config(os.environ)
             require_every_model_starts(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+    # The auto-compact threshold a pod would refuse to start with, against the model window.
+    try:
+        reasoning_overrides(os.environ)
+        require_chat_compact_fits(os.environ)
     except ValueError as exc:
         die(str(exc))
 

@@ -1902,6 +1902,32 @@ def require_plan_effort_sent(values: Mapping[str, str]) -> None:
                          "chat_template: with none no effort is sent")
 
 
+# config.Settings' defaults of the keys CHAT_COMPACT_AT_TOKENS is held against, and its token
+# safety margin, which no operator key sets; tests compare the two rules at the boundary.
+CHAT_COMPACT_KEY = "CHAT_COMPACT_AT_TOKENS"
+CHAT_COMPACT_WINDOW_DEFAULTS = {
+    "LLM_MAX_MODEL_LEN": 262144, "LLM_RESERVED_OUTPUT_TOKENS": 2560,
+    "LLM_THINKING_RESERVE_TOKENS_SIMPLE": 8192, "LLM_THINKING_RESERVE_TOKENS_COMPLEX": 8192,
+}
+TOKEN_SAFETY_MARGIN = 128
+
+
+def require_chat_compact_fits(values: Mapping[str, str]) -> None:
+    """The agent's start-up rule for CHAT_COMPACT_AT_TOKENS (config.Settings), with the highest
+    value this window can hold. Unset checks nothing. Call it after the owners of the keys it
+    reads, which keep their own refusals of a malformed key."""
+    threshold = int(tunables.effective(values)["chat_compact_at_tokens"])
+    if not threshold:
+        return
+    held = {name: int(values.get(name, "") or default) for name, default in CHAT_COMPACT_WINDOW_DEFAULTS.items()}
+    most = held["LLM_MAX_MODEL_LEN"] - held["LLM_RESERVED_OUTPUT_TOKENS"] - TOKEN_SAFETY_MARGIN - max(
+        held["LLM_THINKING_RESERVE_TOKENS_SIMPLE"], held["LLM_THINKING_RESERVE_TOKENS_COMPLEX"])
+    if threshold > most:
+        raise ValueError(
+            f"{CHAT_COMPACT_KEY} must be at most {most}: LLM_MAX_MODEL_LEN less LLM_RESERVED_OUTPUT_TOKENS, "
+            f"the larger thinking reserve and a margin of {TOKEN_SAFETY_MARGIN} tokens")
+
+
 def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
     """Bound explicit app settings (limits match config.Settings) without inventing deployment
     defaults. Empty stays omitted; zero and false are explicit. Errors never echo supplied text."""
@@ -2166,6 +2192,7 @@ def require_every_model_starts(values: Mapping[str, str]) -> None:
             validate_model_config(own)
             require_research_mode_starts(own)
             require_plan_effort_sent(own)
+            require_chat_compact_fits(own)
         except ValueError as exc:
             raise ValueError(f"models.{name}: {exc}") from None
 
@@ -2201,6 +2228,7 @@ def main(argv: list[str] | None = None) -> int:
         # After the owners of the keys it reads, so each keeps its own refusal.
         require_research_mode_starts(os.environ)
         require_plan_effort_sent(os.environ)
+        require_chat_compact_fits(os.environ)
         require_every_model_starts(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)

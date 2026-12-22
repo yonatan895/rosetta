@@ -1,6 +1,7 @@
 """Which earlier message a chat follow-up is about, read from the words alone (no model call).
 
-Used only while CHAT_FOLLOWUP_TOPIC_ENABLED is on (docs/agent.md#follow-up-topic). The rules
+Used only while CHAT_FOLLOWUP_TOPIC_ENABLED is on (docs/agent.md#follow-up-topic), except the two
+word readers the document front shares (`name_words`, `all_words`). The rules
 lean on what the turn searched before the key existed: a message naming no identifier keeps its
 anchor unless it plainly opens another topic, and one naming an identifier gets an anchor only
 when nothing but pointing words stands beside it. Nothing here logs any part of a message."""
@@ -10,7 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from rosetta.agent.answer import names_identifier
+from rosetta.agent.answer import names_subject
 from rosetta.retrieve.hebrew import DEFAULT_PREFIXES, MIN_BASE_LETTERS
 from rosetta.retrieve.split import _is_entity_token  # the one rule of a name-shaped word
 
@@ -122,12 +123,23 @@ def _read(text: str) -> _Words:
         word = re.split("['’]", raw)[0].casefold() if raw[0].isascii() else raw.casefold()
         if not any(ch.isalpha() for ch in word):
             continue  # a bare number names nothing
-        if word not in _FUNCTION_WORDS and (_is_entity_token(raw) or names_identifier(raw)):
+        if word not in _FUNCTION_WORDS and (_is_entity_token(raw) or names_subject(raw)):
             names.add(len(words))
         if _BREAK_RE.match(text, match.end()):
             breaks.add(len(words))
         words.append(word)
     return _Words(tuple(words), frozenset(names), frozenset(breaks))
+
+
+def name_words(text: str) -> frozenset[str]:
+    """The name-shaped words of a text, case-folded; a function word or bare number is none."""
+    read = _read(text)
+    return frozenset(read.words[i] for i in read.names)
+
+
+def all_words(text: str) -> frozenset[str]:
+    """Every word of a text that holds a letter, case-folded as `name_words` folds."""
+    return frozenset(_read(text).words)
 
 
 def _content(read: _Words) -> set[str]:

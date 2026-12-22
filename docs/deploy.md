@@ -344,6 +344,12 @@ restores the snapshot over whatever the file assigned; empty stays unset
   it was shown, and a cut planning reply once more at twice its cap; an answer
   cut after its text was shown always ends with a fixed line saying so
   ([length recovery](agent.md#length-recovery)).
+  A site whose large prompts are slow to count (the agent's warnings
+  `completion usage count failed` or `vLLM /tokenize failed` with `ReadTimeout`,
+  `budget_verified: false`) can set the measured tunable
+  `LLM_LARGE_PROMPT_BUDGET_ENABLED=true`: where a completion counts prompts, a large
+  prompt that provably fits is then not counted, and an uncounted answer prompt gets an output cap in
+  more cases ([large prompts](agent.md#large-prompt-budget)).
   The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
   the Settings 0 = unbounded) takes the same path through `model_config.embedding_overrides` into
   `models.embedding.maxInputChars`. That one value renders into the agent
@@ -2869,6 +2875,22 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
   guarantee above still holds without a
   baseline. The chart's refusal of `*` and `signed-in` stays. A group literally named `*` cannot
   be configured, and a claim value `*` matches nothing (only a configured `*` is a wildcard).
+- <a id="user-group-names"></a>**Groups that permit something** ([user groups](agent.md#user-groups)), in
+  either form of the claim rules:
+  - *Names.* A group name in the operator's configuration is compared exactly with the group's name in
+    Open WebUI, which must be the claim's value. Use domain-qualified names where the forest has several
+    domains or a trust, for the reason above. A name with a backslash is single-quoted in `airgap.env`.
+  - *Condition.* The identity provider must always send at least one group value. A sign-in with a
+    missing or empty group claim succeeds for a returning user and keeps every stored group, also those
+    the person has lost (run on the pinned image). Token-Groups meets the condition through the
+    primary group, in both forms above. Another identity provider needs a rule that adds a constant value.
+  - *Prove it at the site* before the first group permits anything: put a test account in the group at the
+    identity provider, sign in, and see the group on the account in Admin > Users. Remove the account
+    from that group at the identity provider, sign out and in again, and see that Open WebUI no longer
+    lists it. Repeat after every change of the claim rules.
+  - *Cut access at once.* Remove the person from the group at the identity provider first, or the next
+    sign-in adds it back. Then an admin removes them from the group in Open WebUI, which applies to their
+    next question, and ends their sessions ("Sign out all devices").
 - **Token size.** Every group of the user is in the ID token. By default Open WebUI v0.13.4
   also sets the raw ID token as the `oauth_id_token` browser cookie on the sign-in callback
   (`utils/oauth.py` `handle_callback`). The pod's allow-list proxy reads that response header into
@@ -3368,6 +3390,40 @@ release values, the output of validate and deploy, and every answer are unchange
   on site measurements of the probe and of answers.
 - **What to watch.** Spans carry `rag.read_whole_*` counts; `evidence_omitted` counts
   excerpts the prompt trimmed. **Going back.** Remove the lines and re-run `airgap:deploy`.
+
+<a id="document-front"></a>
+**Document front.** Off by default. One optional `airgap.env` key, a
+[site tunable](#site-tunables) of the agent: `ANSWER_DOCUMENT_FRONT_CHUNKS` (0 to 128, default
+0, off). Unset renders no variable: manifests, release values, the output of validate and
+deploy, and every answer are unchanged.
+- **What it does.** A question that names one stored manual by its document number and nothing
+  inside it ("What does SC99-0001 cover?") gets that manual's first N chunks, in reading order,
+  beside its ranked hits: the title page, overview and summary, which the question's own words
+  rarely rank. A question that also names a message id, a member, a system or abend code, or a
+  name in capitals that is not in the manual's title keeps its hits and prompt
+  ([agent contract](agent.md#document-front)). No model call and no search is added: at most one
+  Qdrant read, on questions naming one document only.
+- **What it does not recognise.** A return, reason or sense code given as a plain number ("return
+  code 8"), a page or chapter number, and a parameter or data set name typed in lower or mixed
+  case do not count as names. A question about one of them in one manual still gets the front
+  chunks, which take prompt room and may not help it.
+- **What it needs.** A generation that stores the reading position
+  ([ingest](ingest.md#reading-position)); on an older one the key adds nothing and
+  `front_added` is 0. The key itself needs no re-ingest.
+- **The number.** 20 is a first value to try, about 20,000 prompt tokens. The ranked hits keep
+  their room at any value: front chunks take only what the prompt has left, the first chunk
+  first, so a small `LLM_MAX_MODEL_LEN` gets fewer of them. In a chat they come before the turns
+  older than the previous exchange: a large number on a small window leaves out more of those. 128
+  bounds the read.
+- **Trying it at a site.** Set `ANSWER_DOCUMENT_FRONT_CHUNKS=20`, run `airgap:validate` (it names
+  the key as a measured key away from its default) and `airgap:deploy`. Ask what a manual covers,
+  naming it by number, and compare the answer with the key unset. `front_added` in the response
+  says how many chunks were added; at 0 the trace's `rag.document_front_reason` says why.
+- **What is not measured.** Whether answers improve. The scheduled site evaluation cannot show
+  it: its questions are written from one passage by a model that is not shown the document's
+  number, so the key is not one `SITE_EVAL_ARMS` may set. Compare two answer passes over
+  questions that name a manual.
+- **Going back.** Remove the line and re-run `airgap:deploy`.
 
 <a id="reading-window"></a>
 **Reading window.** Off by default. Four optional `airgap.env` keys, all [site
@@ -5392,8 +5448,8 @@ and the example's filled lines cannot drift apart; every other key may stay unse
 <a id="evidence-supply"></a>
 **Sending the answer model more of what retrieval found.** Every key here is off or at its
 release default when unset. Change one step at a time and compare it on the site's own model,
-for example as a [`SITE_EVAL_ARMS`](#scheduled-site-evaluation) arm; more text is not
-always a better answer. A token is about four characters of English prose, and tables, dumps and
+for example as a [`SITE_EVAL_ARMS`](#scheduled-site-evaluation) arm (the document front takes
+none); more text is not always a better answer. A token is about four characters of English prose, and tables, dumps and
 Hebrew take more; a chunk is at most about 3,500 characters, so count about 1,000 tokens each.
 
 | Order | Key | What it does | Prompt cost |
@@ -5403,7 +5459,8 @@ Hebrew take more; a chunk is at most about 3,500 characters, so count about 1,00
 | 3 | `RETRIEVE_PREFETCH_LIMIT`, or `RERANK_CANDIDATES` while the reranker runs | a deeper pool to fill those places from | none in a model prompt; the reranker scores more texts |
 | 4 | `ANSWER_SELECT_CANDIDATES` (to 100) | more candidates the selection call chooses from | about 250 tokens per extra candidate in the selection call, at 600 characters each |
 | 5 | `ANSWER_SELECT_EXCERPT_CHARS` (to 8192) | how much of each candidate that call reads | candidates x extra characters / 4 tokens in the selection call; the check that decides whether the prompt fits counts more, about half a token per character of prose and up to one for dumps |
-| 6 | `ANSWER_WINDOW_ENABLED` and its sizes | the text around the best hits ([reading window](#reading-window)) | at most `ANSWER_WINDOW_HITS` x 2 x `ANSWER_WINDOW_PER_SIDE` chunks, and at most `ANSWER_WINDOW_BUDGET`, about 1,000 tokens each |
+| 6 | `ANSWER_DOCUMENT_FRONT_CHUNKS` (to 128) | the first chunks of a manual, for a question that names that manual and nothing inside it ([document front](#document-front)) | about 1,000 tokens per chunk, on those questions only |
+| 7 | `ANSWER_WINDOW_ENABLED` and its sizes | the text around the best hits ([reading window](#reading-window)) | at most `ANSWER_WINDOW_HITS` x 2 x `ANSWER_WINDOW_PER_SIDE` chunks, and at most `ANSWER_WINDOW_BUDGET`, about 1,000 tokens each |
 
 - **Selection turns itself off** when `ANSWER_HIT_LIMIT` reaches `ANSWER_SELECT_CANDIDATES` (40
   unset): nothing is left to choose. To keep it at 60 hits, set the candidates above 60 as well.
@@ -5747,6 +5804,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `request.extra_body` | `LLM_EXTRA_BODY` | mapping | none |
 | `request.effort_transport` | `LLM_EFFORT_TRANSPORT` | top_level, chat_template, none | top_level |
 | `request.token_count` | `LLM_TOKEN_COUNT_SOURCE` | tokenize, completion_usage, auto, estimate | auto |
+| `request.large_prompt_budget` | `LLM_LARGE_PROMPT_BUDGET_ENABLED` | true, false | false |
 | `history.turns` | `CHAT_MAX_TURNS` | 1 to 200 | 10 |
 | `history.turn_chars` | `CHAT_MAX_PRIOR_TURN_CHARS` | 200 to 200000 | 4000 |
 | `evidence.hits` | `ANSWER_HIT_LIMIT` | 1 to 100 | 16 |
@@ -5755,6 +5813,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `evidence.select_excerpt_chars` | `ANSWER_SELECT_EXCERPT_CHARS` | 100 to 8192 | 600 |
 | `evidence.expand_budget` | `ANSWER_EXPAND_BUDGET` | 1 to 128 | 16 |
 | `evidence.window_budget` | `ANSWER_WINDOW_BUDGET` | 0 to 1024 | 256 |
+| `evidence.document_front` | `ANSWER_DOCUMENT_FRONT_CHUNKS` | 0 to 128 | 0 |
 | `evidence.research_excerpts` | `RESEARCH_MAX_PACKED_EXCERPTS` | 1 to 256 | 24 |
 | `evidence.identifier_excerpts` | `IDENTIFIER_LOOKUPS_PACKED_EXCERPTS` | 1 to 64 | 32 |
 | `evidence.whole_read_tokens` | `READ_WHOLE_TOKEN_BUDGET` | 1024 to 786432 | 65536 |
@@ -5769,6 +5828,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `planning.research_tokens` | `RESEARCH_PLAN_MAX_TOKENS` | 32 to 32768 | 8192 |
 | `planning.tool_tokens` | `TOOL_RESEARCH_PLAN_MAX_TOKENS` | 32 to 32768 | 8192 |
 | `planning.tool_effort` | `TOOL_RESEARCH_PLAN_EFFORT` | lowest, low, medium, high, xhigh | lowest |
+| `compact_at` | `CHAT_COMPACT_AT_TOKENS` | 32000 to 1000000 | unset keeps the last CHAT_MAX_TURNS messages, each cut to CHAT_MAX_PRIOR_TURN_CHARS |
 
 <!-- end of the models.yaml fields -->
 
@@ -5832,7 +5892,7 @@ a value outside its range with a fixed message that does not show the value. Cha
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
 | `SITE_EVAL_CONCURRENCY` | int 1..4 | 1 | answers in flight at once, never more than the stop allows; question generation stays one call at a time; above `REQUEST_MAX_CONCURRENT` (when that is set) validate refuses it |
 | `SITE_EVAL_STOP_AFTER_FAILURES` | int 1..10 | 3 | failed calls in a row (generator calls and answers, every step) that end the night as `endpoint_pressure`; no more are started |
-| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual and per page, selection, `ANSWER_SELECT_CANDIDATES` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL` (the reranker's URL, model and key may be set while serving keeps `RERANK_ENABLED` off: [rerank depth arms](eval.md#rerank-depth-arms)), a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
+| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual and per page, selection, `ANSWER_SELECT_CANDIDATES`, `ANSWER_SELECT_IDENTIFIERS_ENABLED` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL` (the reranker's URL, model and key may be set while serving keeps `RERANK_ENABLED` off: [rerank depth arms](eval.md#rerank-depth-arms)), a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
 
 **The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
 `python -m rosetta.eval.site_night --root /lab` in the agent image, container
@@ -6132,7 +6192,14 @@ the application default, on since the [default changes](#default-changes-1274). 
 makes that anchor the latest earlier message that says what it is about, so a chat keeps its
 topic past two short follow-ups in a row ([rules](agent.md#follow-up-topic)); going back:
 remove the line and re-run `airgap:deploy`. Its effect on answers is not measured, and the
-site night asks single questions, so no arm of it can show the key. The
+site night asks single questions, so no arm of it can show the key. The site tunable
+`CHAT_COMPACT_AT_TOKENS` (32000 to 1000000, unset: off) replaces both history caps: a chat is
+kept whole until an answer's prompt reaches that size, then its older part becomes a summary
+the model writes ([chat auto-compact](agent.md#chat-auto-compact)). For a 262,144-token window
+and the default reserves, 235000 fits; `airgap:validate` names the highest value that does. Raise
+`REQUEST_DEADLINE_S` only if the summary often fails: it is also the summary's own time limit. A
+summary keeps its request slot for up to that long after the answer; with `REQUEST_MAX_CONCURRENT`
+set, other questions queue meanwhile and then get a 503. The
 [site tunable](#site-tunables) `PROMPT_ORDER` (`retrieval` or `stable_cache`, unset:
 `retrieval`) places the question after the excerpts when set to `stable_cache`
 ([prompt assembly](agent.md#4-prompt-assembly-and-budgets)); no row field of the site night

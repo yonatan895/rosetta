@@ -8,6 +8,7 @@ import contextlib
 import math
 import os
 import re
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -18,6 +19,7 @@ import httpx2
 from opentelemetry import propagate
 from pydantic import (
     Field,
+    PrivateAttr,
     TypeAdapter,
     ValidationInfo,
     ValidatorFunctionWrapHandler,
@@ -102,6 +104,12 @@ TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
 # (chart route.timeoutSeconds, ROUTE_TIMEOUT_S: at most 3600). Validate, deploy and the chart
 # hold the deadline below the route itself.
 TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S: float = 3600.0
+# Chat auto-compact: the lowest threshold (under it the system text, the excerpts and one exchange
+# leave no chat to keep), and the characters one token can hold at most, which bound a chat of the
+# threshold's size.
+CHAT_COMPACT_MIN_TOKENS = 32_000
+CHAT_COMPACT_CHARS_PER_TOKEN = 8
+
 _TOOL_RESEARCH_DEADLINE_LIFTED: TypeAdapter[float] = TypeAdapter(
     Annotated[float, Field(ge=0.0, lt=TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S, allow_inf_nan=False)]
 )
@@ -375,6 +383,9 @@ class Settings(BaseSettings):
     # One lowest-effort call picks the answer's hits from a wider retrieval (docs/agent.md).
     answer_select_enabled: bool = True
     answer_select_candidates: int = Field(default=40, ge=2, le=100)
+    # A question that names an identifier goes through selection too: a place in its list goes only to
+    # a hit carrying the same named identifiers (docs/agent.md#candidate-selection). Never a trap.
+    answer_select_identifiers_enabled: bool = False
     # Seconds an ordinary turn's selection call may take before the turn packs the failure
     # order (reason "timeout"); 0 is no bound of the stage's own (answer_timeout_s and the
     # request deadline, as before). A research turn's call takes the smaller of this and its
@@ -398,6 +409,10 @@ class Settings(BaseSettings):
     # Only the first answer_window_hits hits, in the order packing labels them, get a window; the
     # rest keep the walk. At or above the number of hits, every hit; 100 is answer_hit_limit's ceiling.
     answer_window_hits: int = Field(default=8, ge=1, le=100)
+    # Document front (docs/agent.md#document-front): a question naming exactly one stored document
+    # and nothing inside it gets that document's first this-many chunks in reading order beside
+    # its hits, in the prompt room those leave. 0: off, no read. Needs stored reading_position.
+    answer_document_front_chunks: int = Field(default=0, ge=0, le=128)
     # A chat answer citing a document with a stored header ends with one code-written currency
     # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
     # Off: no header field is read and nothing changes.
@@ -468,6 +483,10 @@ class Settings(BaseSettings):
     # The secret of the docs Pipe's tool-research entry (ADR-0017 D4): a mode request needs it
     # (32+ of A-Za-z0-9_-) plus an audit tag, whether or not z/OS reads are on. Never logged.
     tool_research_entry_secret: str | None = None
+    # The key the docs Pipe signs a user's Open WebUI groups with (agent/user_groups.py), and the one
+    # it replaces during a rotation. Unset: no request has groups. Never logged.
+    group_statement_key: str | None = None
+    previous_group_statement_key: str | None = None
     tool_research_max_steps: int = Field(default=6, ge=1, le=12)
     tool_research_max_zos_calls: int = Field(default=2, ge=1, le=6)
     # Member rows one member_list observation keeps, newest first; the planning prompt's head of
@@ -589,6 +608,10 @@ class Settings(BaseSettings):
     # Prompt-count source (docs/agent.md#token-count-sources); each count is bounded by
     # LLM_TOKENIZE_TIMEOUT_S.
     llm_token_count_source: TokenCountSource = Field(default="auto")
+    # Large prompts (docs/agent.md#large-prompt-budget): a completion never counts a large prompt
+    # its byte bound proves to fit, and an uncounted answer prompt is sent with the cap that bound
+    # allows when it is at least half the full cap.
+    llm_large_prompt_budget_enabled: bool = False
     llm_stream: bool = Field(default=False, description="Stream chat completions to measure TTFT")
 
     # Multi-turn chat engine
@@ -603,6 +626,11 @@ class Settings(BaseSettings):
     # Characters kept of each prior chat message; chat_max_body_chars refuses a longer request
     # first.
     chat_max_prior_turn_chars: int = Field(default=4000, ge=200, le=200_000)
+    # Chat auto-compact (docs/agent.md#chat-auto-compact): the chat is sent whole until an answer's
+    # prompt reaches this many tokens, then its older part becomes a summary. 0 = off. It replaces
+    # the two caps above and raises the chat's body limit (chat_body_limit).
+    chat_compact_at_tokens: int = Field(default=0, ge=0, le=1_000_000)
+    _chats_of_tokens: int = PrivateAttr(default=0)
     # Pasted chat images (docs/agent.md#chat-images); off until --probe-image passes.
     chat_images_enabled: bool = False
     # Decoded bytes, images per request, pixels per image (5 MiB, 3, 2048 px squared).
@@ -766,6 +794,53 @@ class Settings(BaseSettings):
         if self.request_body_budget_bytes < self.request_max_body_bytes:
             raise ValueError("REQUEST_BODY_BUDGET_BYTES must be at least REQUEST_MAX_BODY_BYTES")
         return self
+
+    @model_validator(mode="after")
+    def _group_statement_key_is_its_own(self) -> Settings:
+        """A secret with two uses would let one request pass as the other."""
+        others = {(secret or "").strip() for secret in (self.zowe_mcp_pipe_secret, self.tool_research_entry_secret)}
+        for key in (self.group_statement_key, self.previous_group_statement_key):
+            if key and key.strip() in others - {""}:
+                raise ValueError("GROUP_STATEMENT_KEY must not hold the value of another secret of the docs Pipe")
+        return self
+
+    @model_validator(mode="after")
+    def _chat_compact_fits_the_window(self) -> Settings:
+        """The threshold counts the whole prompt, excerpts and observations included, so only the
+        output reserve, the larger thinking reserve and the margin stand beside it. Restated by
+        scripts/airgap/model_config.py (require_chat_compact_fits)."""
+        if not self.chat_compact_at_tokens:
+            return self
+        if self.chat_compact_at_tokens < CHAT_COMPACT_MIN_TOKENS:
+            raise ValueError(f"CHAT_COMPACT_AT_TOKENS must be 0 or at least {CHAT_COMPACT_MIN_TOKENS}")
+        beside = (
+            self.llm_reserved_output_tokens + self.llm_token_safety_margin
+            + max(self.llm_thinking_reserve_tokens_simple, self.llm_thinking_reserve_tokens_complex)
+        )
+        if self.chat_compact_at_tokens + beside > self.llm_max_model_len:
+            raise ValueError(
+                "CHAT_COMPACT_AT_TOKENS plus LLM_RESERVED_OUTPUT_TOKENS, the larger thinking reserve "
+                "and the token safety margin must not exceed LLM_MAX_MODEL_LEN"
+            )
+        return self
+
+    def chat_body_limit(self) -> int:
+        """The most characters one chat request may hold: the request-size guard, or with
+        auto-compact on the characters a chat of that many tokens can have. Of several served
+        models with auto-compact each takes the largest one's chats (`take_chats_of`)."""
+        if not self.chat_compact_at_tokens:
+            return self.chat_max_body_chars
+        tokens = max(self.chat_compact_at_tokens, self._chats_of_tokens)
+        return max(self.chat_max_body_chars, CHAT_COMPACT_CHARS_PER_TOKEN * tokens)
+
+    def take_chats_of(self, tokens: int) -> None:
+        """The largest auto-compact threshold served beside this model: a chat that grew with that
+        one is then taken whole, and what this model cannot hold is summarised, not refused."""
+        self._chats_of_tokens = tokens
+
+    def chat_history_messages(self) -> int:
+        """How many earlier messages of a chat a turn uses; with auto-compact on, all of them."""
+        return sys.maxsize if self.chat_compact_at_tokens else self.chat_max_turns
 
     @model_validator(mode="after")
     def _feedback_endpoint_when_enabled(self) -> Settings:

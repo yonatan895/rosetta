@@ -29,6 +29,7 @@ models:
     #   extra_body: {}  # LLM_EXTRA_BODY: mapping
     #   effort_transport: top_level  # LLM_EFFORT_TRANSPORT: top_level, chat_template, none
     #   token_count: auto  # LLM_TOKEN_COUNT_SOURCE: tokenize, completion_usage, auto, estimate
+    #   large_prompt_budget: false  # LLM_LARGE_PROMPT_BUDGET_ENABLED: true, false
     # history:
     #   turns: 10  # CHAT_MAX_TURNS: 1 to 200
     #   turn_chars: 4000  # CHAT_MAX_PRIOR_TURN_CHARS: 200 to 200000
@@ -39,6 +40,7 @@ models:
     #   select_excerpt_chars: 600  # ANSWER_SELECT_EXCERPT_CHARS: 100 to 8192
     #   expand_budget: 16  # ANSWER_EXPAND_BUDGET: 1 to 128
     #   window_budget: 256  # ANSWER_WINDOW_BUDGET: 0 to 1024
+    #   document_front: 0  # ANSWER_DOCUMENT_FRONT_CHUNKS: 0 to 128
     #   research_excerpts: 24  # RESEARCH_MAX_PACKED_EXCERPTS: 1 to 256
     #   identifier_excerpts: 32  # IDENTIFIER_LOOKUPS_PACKED_EXCERPTS: 1 to 64
     #   whole_read_tokens: 65536  # READ_WHOLE_TOKEN_BUDGET: 1024 to 786432
@@ -55,6 +57,7 @@ models:
     #   research_tokens: 8192  # RESEARCH_PLAN_MAX_TOKENS: 32 to 32768
     #   tool_tokens: 8192  # TOOL_RESEARCH_PLAN_MAX_TOKENS: 32 to 32768
     #   tool_effort: lowest  # TOOL_RESEARCH_PLAN_EFFORT: lowest, low, medium, high, xhigh
+    # compact_at:   # CHAT_COMPACT_AT_TOKENS: 32000 to 1000000
   small:
     label: Small window
     # description:   # one plain line, shown by the deployment
@@ -79,6 +82,7 @@ models:
     #   extra_body: {}  # LLM_EXTRA_BODY: mapping
     #   effort_transport: top_level  # LLM_EFFORT_TRANSPORT: top_level, chat_template, none
     #   token_count: auto  # LLM_TOKEN_COUNT_SOURCE: tokenize, completion_usage, auto, estimate
+    #   large_prompt_budget: false  # LLM_LARGE_PROMPT_BUDGET_ENABLED: true, false
     # history:
     #   turns: 10  # CHAT_MAX_TURNS: 1 to 200
     #   turn_chars: 4000  # CHAT_MAX_PRIOR_TURN_CHARS: 200 to 200000
@@ -89,6 +93,7 @@ models:
     #   select_excerpt_chars: 600  # ANSWER_SELECT_EXCERPT_CHARS: 100 to 8192
     #   expand_budget: 16  # ANSWER_EXPAND_BUDGET: 1 to 128
     #   window_budget: 256  # ANSWER_WINDOW_BUDGET: 0 to 1024
+    #   document_front: 0  # ANSWER_DOCUMENT_FRONT_CHUNKS: 0 to 128
     #   research_excerpts: 24  # RESEARCH_MAX_PACKED_EXCERPTS: 1 to 256
     #   identifier_excerpts: 32  # IDENTIFIER_LOOKUPS_PACKED_EXCERPTS: 1 to 64
     #   whole_read_tokens: 65536  # READ_WHOLE_TOKEN_BUDGET: 1024 to 786432
@@ -105,3 +110,4 @@ models:
     #   research_tokens: 8192  # RESEARCH_PLAN_MAX_TOKENS: 32 to 32768
     #   tool_tokens: 8192  # TOOL_RESEARCH_PLAN_MAX_TOKENS: 32 to 32768
     #   tool_effort: lowest  # TOOL_RESEARCH_PLAN_EFFORT: lowest, low, medium, high, xhigh
+    # compact_at:   # CHAT_COMPACT_AT_TOKENS: 32000 to 1000000

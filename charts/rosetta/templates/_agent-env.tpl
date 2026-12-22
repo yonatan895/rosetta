@@ -164,6 +164,21 @@
 - name: ZOWE_MCP_DRY_RUN
   value: {{ .Values.zosRead.dryRun | default false | toString | quote }}
 {{- end }}
+{{- with (.Values.groupStatement | default dict).secretName }}
+# The key the docs Pipe signs a user's Open WebUI groups with, and the key it
+# replaces while a rotation runs (docs/agent.md#user-groups).
+- name: GROUP_STATEMENT_KEY
+  valueFrom:
+    secretKeyRef:
+      key: statement-key
+      name: {{ . }}
+- name: PREVIOUS_GROUP_STATEMENT_KEY
+  valueFrom:
+    secretKeyRef:
+      key: statement-key-previous
+      name: {{ . }}
+      optional: true
+{{- end }}
 {{- if include "rosetta.toolResearchEnabled" . }}
 # Tool-directed research (ADR-0017 D10): the mode and the operator's tool
 # list. The docs Pipe's entry switch comes from the same chart values.

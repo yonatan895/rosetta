@@ -9,13 +9,20 @@ from __future__ import annotations
 
 import re
 import string
+import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.config import Settings
 from rosetta.regexes import DOCNO_RE, MEMBER_RE, MSG_RE
-from rosetta.retrieve.filters import find_query_system_codes, parse_query
+from rosetta.retrieve.filters import (
+    find_members_folded,
+    find_query_system_codes,
+    member_text,
+    parse_query,
+)
 
 if TYPE_CHECKING:
     from rosetta.ports import Tokenizer
@@ -133,7 +140,7 @@ def pasted_identifiers(message: str) -> list[PastedIdentifier]:
             *(PastedIdentifier("message_id", v)
               for v in _first_seen(line.translate(_ASCII_UPPER), MSG_RE)),
             *(PastedIdentifier("system_code", v) for v in find_query_system_codes(line)),
-            *(PastedIdentifier("member", v) for v in _first_seen(line, MEMBER_RE)),
+            *(PastedIdentifier("member", v) for v in _first_seen(member_text(line), MEMBER_RE)),
             *(PastedIdentifier("doc_number", v) for v in _first_seen(line, DOCNO_RE)),
         )
         for identifier in found:
@@ -155,7 +162,8 @@ def _identifier_terms(message: str, prose: str) -> list[str]:
     """Identifiers the prose lacks, by family and first occurrence, capped."""
     message = "\n".join(line for line in message.splitlines() if not _is_hex_line(line))
     have = parse_query(prose)
-    known = {*have.message_ids, *have.system_codes, *have.members, *have.doc_ids}
+    # Every member-shaped name, a record type's too: one the prose holds is not added again.
+    known = {*have.message_ids, *have.system_codes, *find_members_folded(prose), *have.doc_ids}
     upper = message.upper()
     terms: list[str] = []
     for message_id in _first_seen(upper, MSG_RE):
@@ -255,6 +263,26 @@ def conservative_tokens(text: str) -> int:
         else:
             total += len(run.encode("utf-8", "surrogatepass"))
     return total
+
+
+# Added to the bound of a whole prompt: the word price above is an observation, not a proof.
+UNCOUNTED_MARGIN = 0.02
+
+
+def uncounted_prompt_tokens(texts: Iterable[str]) -> int:
+    """The price of a prompt no server has counted: the upper bound of each message, also as a
+    tokenizer that composes text first (NFC, which can lengthen it) reads it, its template
+    overhead, and a margin."""
+    total = sum(bound_tokens(text) + 8 for text in texts)
+    return total + int(total * UNCOUNTED_MARGIN)
+
+
+def bound_tokens(text: str) -> int:
+    """The upper bound of one text, as written and as composed."""
+    price = conservative_tokens(text)
+    if not unicodedata.is_normalized("NFC", text):
+        price = max(price, conservative_tokens(unicodedata.normalize("NFC", text)))
+    return price
 
 
 def fit_message(

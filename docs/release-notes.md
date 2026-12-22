@@ -2372,6 +2372,123 @@ know either key: take both out before going back.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-22 SMF30 and similar names are no longer read as members; identifier questions can use selection, by key
+
+One correction applies with no key ([retrieval](retrieval.md#identifier-patterns)):
+- A question's `SMF`, `SVC`, `CICS`, `IMS`, `MVS` or `ZOS` followed by two digits (`SMF30`, `SVC99`,
+  `CICS56`) no longer filters the search to chunks that list that name as a member. Manuals mostly
+  spell these in words ("record type 30"), and the filter left those chunks out. A question that names
+  only such a name is now an ordinary question: `query_kind` is `nl`, both search legs weigh as
+  for any other question, the reranker (when on) and candidate selection run,
+  and its neighbours are added without the identifier rule. That is one selection call more on such a
+  turn at the default settings. Beside a real identifier, only that identifier filters. As a follow-up
+  such a question is still searched alone; an earlier question that names only such a name is no
+  longer pinned when the next one is anchored to it.
+- The name stays a member when it is written as one: `SYS1.PROCLIB(CICS01)`, `member CICS01`.
+  `IEASYS00`, `PROG01`, `SMFPRM00` and every other stem are read as before.
+- With `IDENTIFIER_LOOKUPS_ENABLED` on, such a name in a long message gets no lookup of its own and
+  is not named in the line about identifiers without an entry.
+
+Stored data and the extraction rules version are unchanged: no ingest run is needed.
+
+New key, off by default; unset, it changes nothing:
+- `ANSWER_SELECT_IDENTIFIERS_ENABLED` (measured, default false): with `ANSWER_SELECT_ENABLED` on, a
+  question that names an identifier goes through candidate selection when its list is full. Each place
+  goes only to a hit that carries the same named identifiers as the hit that held it, so a chunk that
+  carries the identifier is never replaced by one that does not. A trap question, an anchored
+  follow-up, and a code no stored field can match keep the bypass, and so does every such question
+  when `ANSWER_HIT_LIMIT` is at or above `ANSWER_SELECT_CANDIDATES`. A list whose free places
+  `RETRIEVE_IDENTIFIER_FILL_ENABLED` filled is chosen from as that key already does, whether or not
+  this one is on. With `RERANK_IDENTIFIERS_ENABLED` both searches of the turn are reranked. Such a turn
+  makes one more search and the selection call
+  ([agent](agent.md#candidate-selection)). To try it, set it in a development deployment and ask a
+  question naming one message that many chunks mention, or list
+  `ANSWER_SELECT_IDENTIFIERS_ENABLED:true` in `SITE_EVAL_ARMS`: the terminal response of a turn that
+  made the call carries `select_identifier_calls`, and a unit gains the count `selected_identifiers`.
+
+To back the key out, remove its line and re-run `airgap:deploy`. A release before this one does not
+know it: take it out before going back.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A question about a whole manual can read the manual's first chunks, by key
+
+With the key unset, requests, prompts, answers and response keys do not change. One recorded value
+does: the settings digest on answers' log lines and feedback records is a new one, as with any
+release that adds a counted setting ([agent](agent.md#settings-digest)).
+- `ANSWER_DOCUMENT_FRONT_CHUNKS` (new, measured, 0 to 128, default 0, off): a question that names
+  exactly one stored document by its number, and no message id, member, system or abend code, or
+  name in capitals that is not in that document's title, product, version or vendor, gets the
+  document's first chunks in reading order beside its ranked hits. They take only the prompt room
+  the other excerpts leave (in a chat, before turns older than the previous exchange), are cited
+  like any excerpt, and add one Qdrant read and no model call
+  ([agent](agent.md#document-front), [deploy](deploy.md#document-front)). A return or reason code
+  given as a plain number and a parameter typed in lower or mixed case are not recognised: such a
+  question still gets the front chunks. With the key set, the terminal response of a question that
+  names one document carries `front_added`; a client that rejects unknown response keys must
+  accept it.
+- **No re-ingest is needed** on a generation that stores the reading position. On an older one
+  the key adds nothing.
+- To try it, set 20 in a development deployment and ask what a manual covers, naming its number.
+  Whether answers improve is not measured, and `SITE_EVAL_ARMS` cannot set the key: the
+  evaluation's question writer is not shown a document's number.
+
+To back the key out, remove its line and re-run `airgap:deploy`. A release before this one does
+not know it: take it out before going back.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A timed-out count of a large prompt no longer stops counting for ordinary prompts
+
+A prompt is large from 128 KiB of text ([large prompts](agent.md#large-prompt-budget)).
+
+One change applies with no key set. When the token count of a large prompt times out (a read or
+write timeout, or HTTP 408 or 504), the agent stops counting large prompts for the next 60 s and
+still counts smaller ones; before, it counted none. So in that minute the endpoint gets count
+requests for smaller prompts that it did not get before, and such a prompt can now be verified:
+its `budget_verified` can be `true`, excerpts or older turns can be trimmed because the measured
+count is higher than the estimate (or the prompt refused with `422` when nothing can be trimmed), and
+its output cap follows the measured count. The agent's
+warning for such a timeout keeps its text, so it does not say that only large prompts are estimated
+in that minute. A timeout on a smaller prompt, and any
+other failure, still stops counting for all, so an endpoint that hangs is asked at most twice in a
+window instead of once. No timeout, window length, default or prompt wording changes, and until a
+large prompt's count has timed out every request is as before.
+
+Two changes need `LLM_LARGE_PROMPT_BUDGET_ENABLED` (new, measured, default false):
+- Where a completion counts prompts (an endpoint without `/tokenize`, or
+  `LLM_TOKEN_COUNT_SOURCE=completion_usage`), a large prompt is not counted when its size in bytes
+  proves that it fits with its output cap. The answer request is the one a count would
+  have led to; its `budget_verified` is `false`, because no server measured it.
+- An answer prompt of any size that was not counted, and whose size in bytes leaves less room than
+  the full output cap but at least half of it, is sent with that room as `max_tokens`; without the
+  key it is sent with none. An answer longer than that room then ends as `finish_reason: length`.
+  With less room than half it still carries no cap, so on a window that a prompt's bytes nearly
+  fill or exceed, an answer whose count failed still relies on the endpoint's own limit.
+
+With the key on, `LLM_MAX_MODEL_LEN` must not exceed the window the endpoint serves: a prompt that
+is not counted is not trimmed to a smaller one. To try the key, set it in a development deployment
+whose endpoint has no `/tokenize` and ask a question with a large `ANSWER_HIT_LIMIT`: the count
+request for a proven prompt is gone from the endpoint's log and the answer request keeps its
+`max_tokens`. It is not a `SITE_EVAL_ARMS` key.
+
+To back the key out, remove its line and re-run `airgap:deploy`. A release before this one does not
+know it: take it out before going back.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The docs Pipe can state a user's groups to the agent, off by default
+
+- With the chart value `groupStatement.secretName` set, the docs Pipe sends the names of the user's
+  Open WebUI groups with each question, signed for that question, and the agent checks them
+  ([user groups](agent.md#user-groups)). By itself this permits nothing and changes no answer.
+- With the value empty, the default, both pods and every request are as before. The installed docs
+  Pipe is a new file, so `airgap:deploy` installs it again.
+- Going back to a release before this one: remove `groupStatement` from your values first; that
+  release's chart does not know it.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-22 Several reasoning models, each with its settings in one file, models.yaml, by key
 
 With `LLM_MODELS_FILE` unset this entry changes three things: a `models.yaml` that lies beside the
@@ -2418,5 +2535,84 @@ source of the Open WebUI Pipe and its digest; the requests to the model and the 
 To try it, copy the example, keep the models you serve, move the model settings into it, set the key and run
 `airgap:validate`. To back it out, move the settings back into `airgap.env`, remove the key and the
 file, and deploy again. A release before this one does not know the key.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 z/OS and GitLab reads redact more forms of logon secrets
+
+No key turns this on or off: it extends the redaction these reads already had, and a deployment with
+both z/OS reads and the GitLab gateway off sees no change. Text the z/OS bridge returns from a data
+set or a job log now also has `[REDACTED]` in place of logon secrets that batch input writes without
+a password keyword ([agent](agent.md#source-observations-live-zos-state) lists the recognised kinds
+under the bridge's screening) and in place of VSAM and ACF2 password operands. A password operand is
+now redacted up to its closing bracket: every value of a list, a value whose quotes are doubled inside
+a quoted JCL value, and values on up to five further cards of a continued statement. The GitLab
+gateway applies the same logon rules to file text, search matches, diffs, titles, descriptions, notes
+and job logs ([team tools](team-tools.md#gitlab-gateway)), and redacts literal password operands of
+RACF, ACF2, Top Secret, TSO and IDCAMS commands there. What an operator can notice:
+
+- Inside a recognised logon a user id, a port or a sequence number can be redacted with the secret,
+  and so can a line that only looks like part of a logon. A logon at the start of the
+  input of an FTP client step keeps only the first word of its first line, which may be a host or a
+  user id. The recognised
+  subcommands after the logon stay as they were.
+- Each line of a redacted value has its own `[REDACTED]`, so the number of lines stays the same. A
+  continuation mark or a card number behind a value goes with it.
+- In GitLab text a rare line of ordinary source can be redacted too, mostly the first line of a
+  search match or a line of a diff, where the lines around it are not known. A value that only names
+  a variable stays, and line numbers stay right.
+- The last part of a windowed z/OS job log can start a few lines later inside the extra text the
+  bridge reads for this purpose, so that no value is shown apart from what marks it as a secret.
+- A prompt that carries such a line carries `[REDACTED]` there, so an answer cannot quote the secret.
+  The source on z/OS or in GitLab is only read, never changed.
+
+It recognises a closed list of common utilities. The sign-on commands of other subsystems and products
+and abbreviated keywords are among what it does not recognise: a password in a data set or a repository
+these tools may read is still best moved out of it. No setting, prompt text, stored chunk or rules
+version changes, and no re-ingest is needed.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A long chat is summarised instead of cut, by key
+
+`CHAT_COMPACT_AT_TOKENS` (32000 to 1000000, unset: off), a new measured site tunable: a chat is kept
+whole until an answer's prompt reaches that many tokens. After that answer the reasoning model writes
+a summary of the older messages, the newest stay word for word, and the chat goes on
+([agent](agent.md#chat-auto-compact)).
+
+- One key sets both sides: while it is set, `CHAT_MAX_TURNS` and `CHAT_MAX_PRIOR_TURN_CHARS` have no
+  effect, and the size limit of a chat in the agent and in the docs Pipe rises to 8 characters a
+  token. `airgap:validate` refuses a threshold that `LLM_MAX_MODEL_LEN` cannot hold beside the output
+  and thinking reserves and names the highest that fits.
+- The summary is stored in the chat, folded under one line at the end of the answer that caused it.
+  It is never a citation source. If it cannot be written, the answer stands and one line says so.
+- No question that is answered with the key unset is refused with it set. When a long question and
+  live reads fill the window, the last exchange is shortened first, then the summary; an answer
+  written without the whole summary says so in one line.
+- The model is asked at its lowest offered effort. A summary cut by the length limit is asked for once
+  more with more room; if it is cut again, the newest messages it was given stay word for word.
+- Under the summary the agent lists names that people and answers used themselves. The list leaves out
+  passwords by where they stand and names found only in pasted logs. It is a help, not a guarantee.
+- A password that the model copied into its summary is replaced by `(credential removed)` where a
+  password operand, a logon line or a sentence about a password announces it. Others can stay.
+  Ordinary operands such as `KEY=` keep their values.
+- In Open WebUI the answer, its sources, verdict and reference are shown before the summary starts,
+  so Stop during the summary loses the summary only. The rating Action finds the reference before a
+  summary too, so `airgap:deploy` installs a changed Action.
+- A tool-research answer and a buffered one write the summary only in the time their own deadline has
+  left; with under 30 seconds left a later answer writes it.
+- A stream client sees, after the finish chunk of such an answer, `compacting` progress frames and one
+  more content delta before `[DONE]`. An answer that is followed by a summary holds its admission slot
+  until the summary is written.
+- To try it, set a low value (32000) in a development deployment, hold a long chat and watch for the
+  line; the `chat_compact` log line has the counts. No arm of the site night can show the key. How well
+  summaries keep a real chat's facts is not measured.
+
+With the key unset, prompts, requests, responses and stream frames are unchanged, with two exceptions:
+a chat that already holds such a summary, or a line about one, has it taken out before the answer is
+built; and an earlier message without text of its own is passed over, where it failed the question.
+
+To back it out, remove the line and re-run `airgap:deploy`. A release before this one does not know the
+key, so take it out before going back, and its Pipe sends stored summaries as chat text.
 
 Nothing is removed from the extension surface.

@@ -54,7 +54,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 from starlette.routing import BaseRoute
 
-from rosetta.agent import state_of_play, turn_record, where_used
+from rosetta.agent import chat_compact, state_of_play, turn_record, where_used
 from rosetta.agent.admission import (
     AdmissionController,
     AdmissionRejected,
@@ -77,6 +77,7 @@ from rosetta.agent.answer import (
 )
 from rosetta.agent.answer_core import (
     CUT_OFF_SUFFIX,
+    SUMMARY_CUT_LINE,
     AnswerCoreDeps,
     AnswerCoreInput,
     AnswerCoreOutput,
@@ -196,6 +197,7 @@ from rosetta.agent.sse import (
     output_final_payload,
 )
 from rosetta.agent.tokenizer import build_tokenizer, check_count_source
+from rosetta.agent.user_groups import GroupStatements
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.agent.where_used import WhereUsedRequest, WhereUsedResponse
 from rosetta.agent.zowe_mcp import build_zowe_mcp, probe_zowe_mcp
@@ -274,6 +276,9 @@ gitlab_schemas: dict | None = None
 # (ADR-0017, the proposed amendment of 2026-12-17): made in lifespan, used only above one read
 # per step.
 tool_reads_in_flight: InFlight | None = None
+# Checks the docs Pipe's statement of a user's groups (agent/user_groups.py); made in lifespan with
+# its key. Without one no request has groups.
+group_statements: GroupStatements = GroupStatements(None)
 # Digest of the answer-shaping Settings, fixed in lifespan with them (rosetta.answer_settings).
 settings_digest: str | None = None
 # The served models after the first, by id, fixed in lifespan (agent/served_models.py). The first
@@ -854,6 +859,13 @@ def _settings_of(request: Request) -> Settings:
     return settings if other is None else other.settings
 
 
+def named_settings(model_id: object) -> Settings:
+    """The Settings of the model a request body names, for what is checked while it is parsed;
+    `_choose_model` refuses an id nobody serves."""
+    other = other_models.get(model_id) if isinstance(model_id, str) else None
+    return settings if other is None else other.settings
+
+
 def model_credential(request: Request) -> ModelCredential:
     """What this request's reasoning-model calls and prompt counts authenticate with: the one
     place it is decided. Today the agent's own key for every request."""
@@ -1027,10 +1039,12 @@ def _output_log_fields(
 
 
 def _cut_off_text(output: AnswerCoreOutput) -> str:
-    """The fixed line that ends an answer's shown text when it ended on the length limit
-    (docs/agent.md#length-recovery), else nothing. Added where the response is written, never
+    """The fixed lines that end an answer's shown text: that it ended on the length limit
+    (docs/agent.md#length-recovery), that the chat's summary was shortened for it
+    (docs/agent.md#chat-auto-compact); else nothing. Added where the response is written, never
     to the parsed answer, its citations or the feedback record."""
-    return CUT_OFF_SUFFIX if output.cut_off else ""
+    return (CUT_OFF_SUFFIX if output.cut_off else "") + (
+        f"\n\n{SUMMARY_CUT_LINE}" if output.summary_cut else "")
 
 
 def _start_tool_catalogue(
@@ -1214,7 +1228,7 @@ async def _attach_zos_observation(
 
 async def _attach_tool_research(
     owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps,
-    on_step: Callable[[str, str], None] | None = None,
+    on_step: Callable[[str, str], None] | None = None, summary: str | None = None,
 ) -> None:
     """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0,
     inside the response stream: the loop's reads join the turn's ledger, the hits of its
@@ -1299,7 +1313,8 @@ async def _attach_tool_research(
         # reads this request could name itself: its tools, offered templates and schemas
         # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
         earlier=tuple(read.line() for read in earlier_reads(
-            (core_input.messages or [])[:-1], settings, catalogue,
+            [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
+            settings, catalogue,
             splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
             gitlab_schemas=gitlab_schemas,
         )),
@@ -1389,20 +1404,31 @@ def _keep_stage_counts(request: Request, found: RetrievalResult) -> None:
         "select_offered": found.select_offered,
         "select_fallback": found.select_fallback,
         "window_added": found.window_added,
+        "front_added": found.front_added,
         "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),
         **{key: found.timings.get(key)
-           for key in ("rerank_passes", "rerank_scored", "rerank_identifier_passes", "identifier_filled")},
+           for key in ("rerank_passes", "rerank_scored", "rerank_identifier_passes", "identifier_filled",
+                       "select_identifier_calls")},
     }
+
+
+def _omitted_fields(output: AnswerCoreOutput, model_settings: Settings) -> dict:
+    """With auto-compact on, how many older exchanges had no room in this answer's prompt: the
+    reader is told, as when the docs Pipe leaves messages out. Absent when none."""
+    if not (model_settings.chat_compact_at_tokens and output.turns_omitted):
+        return {}
+    return {"turns_omitted": output.turns_omitted}
 
 
 def _stage_fields(request: Request) -> dict:
     """Counts of what the answer path's optional stages did on this turn (docs/agent.md
     "Stage counts"; the scheduled site evaluation reads them): the candidates offered to the
-    selection call, the chunks the reading window added, the documents read whole, the rerank
-    passes with the candidates they scored and the passes on an identifier question, the hits
-    placed after those that carry an identifier the question names; and the fixed reason label
-    of a selection call that fell back. Each key only when its stage ran (or fell back), so a
-    turn where none did keeps its response keys."""
+    selection call, the chunks the reading window and the document front added, the documents
+    read whole, the rerank passes with the candidates they scored and the passes on an
+    identifier question, the hits placed after those that carry an identifier the question
+    names, the selection call its key let an identifier question make; and the fixed reason
+    label of a selection call that fell back. Each key only when its stage ran (or fell back),
+    so a turn where none did keeps its response keys."""
     counts = getattr(request.state, "stage_counts", None) or {}
     return {key: value for key, value in counts.items() if isinstance(value, int | str)}
 
@@ -1542,7 +1568,7 @@ async def lifespan(_app: FastAPI):
     global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
     global tool_catalogue, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas
     global tool_reads_in_flight
-    global rerank_health
+    global rerank_health, group_statements
     global serving_gate, admission, body_budget, feedback, settings_digest
     global other_models, model_discovery, model_admission
     settings = load_settings()
@@ -1553,6 +1579,9 @@ async def lifespan(_app: FastAPI):
                       digest_settings=answer_settings_away_from_default(settings)))
     # Refuses to start on a model whose settings do not fit together.
     extra = other_model_settings(settings)
+    served = [settings, *(model_settings for _, model_settings in extra.values())]
+    for model_settings in served:
+        model_settings.take_chats_of(max(item.chat_compact_at_tokens for item in served))
     for name, (_, model_settings) in extra.items():
         log.info(json_log("lifespan", "served_model", model_id=name,
                           settings_digest=answer_settings_digest(model_settings),
@@ -1636,6 +1665,7 @@ async def lifespan(_app: FastAPI):
             _start_tool_catalogue, zowe_mcp, offers, gitlab_schemas
         )
         tool_reads_in_flight = InFlight(settings) if settings.tool_research_enabled else None
+        group_statements = GroupStatements(settings.group_statement_key, settings.previous_group_statement_key)
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that
         # later replaced a published name.
         llm_client = HttpxLLMClient(settings)
@@ -1922,6 +1952,8 @@ class ChatRequest(BoundedRequestText):
     state_of_play: StrictBool | None = None
     # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
+    # The chat with its summary applied (docs/agent.md#chat-auto-compact).
+    _history: chat_compact.History = PrivateAttr(default=chat_compact.History([]))
 
     @field_validator("state_of_play", mode="before")
     @classmethod
@@ -1933,9 +1965,8 @@ class ChatRequest(BoundedRequestText):
     @model_validator(mode="wrap")
     @classmethod
     def _split_images(cls, data: object, handler):
-        # The named model's image settings; _choose_model refuses an id nobody serves.
-        named = other_models.get(str(data.get("model_id"))) if isinstance(data, dict) else None
-        normalised, images = split_chat_images(data, settings if named is None else named.settings)
+        named = named_settings(data.get("model_id") if isinstance(data, dict) else None)
+        normalised, images = split_chat_images(data, named)
         model = handler(normalised)
         model._images = images
         return model
@@ -1943,6 +1974,10 @@ class ChatRequest(BoundedRequestText):
     @property
     def images(self) -> tuple[TurnImage, ...]:
         return self._images
+
+    @property
+    def history(self) -> chat_compact.History:
+        return self._history
 
     @model_validator(mode="after")
     def _one_effort_selector(self) -> ChatRequest:
@@ -1953,8 +1988,11 @@ class ChatRequest(BoundedRequestText):
     @model_validator(mode="after")
     def _agent_lines_left_out(self) -> ChatRequest:
         # Before any reader of the history: no prompt is built from the agent's own fixed
-        # lines a client sends back (docs/agent.md#length-recovery).
-        self.messages = client_history(self.messages)
+        # lines a client sends back (docs/agent.md#length-recovery), a summary block included;
+        # a state of play reads the whole chat, so it keeps the messages a summary covers.
+        at = 0 if self.state_of_play else named_settings(self.model_id).chat_compact_at_tokens
+        self._history = chat_compact.read_history(self.messages, at=at)
+        self.messages = client_history(self._history.messages)
         return self
 
 
@@ -3377,7 +3415,20 @@ async def _read_chat_request(request: Request, owner: _RequestSpan) -> ChatReque
     except ClientDisconnect:
         owner.abort()
         raise AppError(422, "invalid_request", "request body failed validation") from None
+    _keep_user_groups(request, body)
     return await asyncio.to_thread(_parse_chat_body, body, request.headers.get("content-type"))
+
+
+def _keep_user_groups(request: Request, body: bytearray) -> None:
+    """`request.state.user_groups` of a chat request, for whatever is permitted per group: checked
+    here because the statement covers the exact body bytes, which are dropped after this."""
+    started = getattr(request.state, "started", None)
+    waited_s = time.monotonic() - started if started is not None else 0.0
+    found = group_statements.of(request.headers.raw, request.url.path, body, waited_s=waited_s)
+    request.state.user_groups = found
+    if found.cause not in (None, "not_configured", "absent"):
+        log.warning(json_log(getattr(request.state, "request_id", "unknown"), "user_groups",
+                             outcome="refused", reason=found.cause))
 
 
 def _is_json_content_type(value: str | None) -> bool:
@@ -3468,7 +3519,7 @@ def _chat_final_frames(
     _alert_finish_reason_non_stop(request_id, output.finish_reason)
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
                   **_zos_fields(owner.request, output), **_research_fields(owner.request),
-                  **_stage_fields(owner.request)}
+                  **_stage_fields(owner.request), **_omitted_fields(output, _settings_of(owner.request))}
     if images is not None:
         extra_meta.update(images.final_fields())
     _record_answered(owner, "chat", kind, output, llm_model)
@@ -3547,6 +3598,7 @@ async def _prepare_chat_remote(
     research_mode: bool = False,
     tool_research: bool = False,
     on_step: Callable[[str, str], None] | None = None,
+    summary: str | None = None,
 ) -> AnswerCoreInput:
     """The rest of a chat turn up to the answer core: every wait on the model, the embedder or
     Qdrant before the answer.
@@ -3563,7 +3615,9 @@ async def _prepare_chat_remote(
     )
 
     owner.request.state.feedback_query = turn.query
-    _mark_observation_history(owner.request, messages)
+    # A summary names the live reads of the messages it stands for, so it is looked at with them.
+    _mark_observation_history(owner.request, messages if summary is None else [
+        ChatMessage(role="assistant", content=summary), *messages])
     core_input = AnswerCoreInput(
         query=turn.query,
         messages=turn.messages,
@@ -3575,6 +3629,7 @@ async def _prepare_chat_remote(
         reasoning_effort=reasoning_effort,
         research_mode=research_mode,
         tool_research=tool_research,
+        earlier_chat=summary,
     )
     # An image turn searches typed text plus image reads, as the active message, so
     # condensation, anchoring and the identifier bypass see it.
@@ -3582,7 +3637,9 @@ async def _prepare_chat_remote(
     if turn_images is not None:
         core_input.images = turn_images
         # The body cap counts caller text only; the search turn gets the room history leaves.
-        room = settings.chat_max_body_chars - chat_body_chars(list(turn.history), splunk_context)
+        room = min(
+            settings.chat_max_body_chars,
+            settings.chat_body_limit() - chat_body_chars(list(turn.history), splunk_context))
         searched = turn_images.search_text(room)
         if searched and searched != turn.query:
             search_input = replace(
@@ -3689,6 +3746,11 @@ class _StepFrames:
             self._open = kind
             self._frame(kind, state)
 
+    def next(self) -> int:
+        """The number of a step whose frames its caller writes."""
+        self._number += 1
+        return self._number
+
     def close(self) -> None:
         """State the open step, if any, as ended."""
         if self._open is not None:
@@ -3752,7 +3814,7 @@ async def _chat_stream(
                 product=req.product, version=req.version, temperature=req.temperature,
                 reasoning_effort=effort, images=req.images,
                 research_mode=bool(req.research_mode), tool_research=tool_research,
-                on_step=steps,
+                on_step=steps, summary=req.history.summary,
             )
             steps.close()
             owner.query_class = core_input.query_kind or "unknown"
@@ -3769,7 +3831,8 @@ async def _chat_stream(
                         tag=_tool_research_tag(request),
                         unseeded=without_excerpts(settings, _mode_catalogue(request)),
                     )
-                await _attach_tool_research(owner, core_input, deps, on_step=steps)
+                await _attach_tool_research(owner, core_input, deps, on_step=steps,
+                                            summary=req.history.summary)
                 # A manuals search of the stage may have added hits and retrieval time.
                 owner.hits = len(core_input.hits or [])
             else:
@@ -3839,6 +3902,13 @@ async def _chat_stream(
             yield item
     kind, timings = core_input.query_kind or "unknown", core_input.timings or {}
     images = core_input.images
+    answered: list[AnswerCoreOutput] = []
+
+    def final_frames(output: AnswerCoreOutput) -> Iterator[str]:
+        answered.append(output)
+        return _chat_final_frames(owner, chat_id, kind, timings, llm_model, output, images)
+
+    done = format_openai_done()
     answer = _stream_answer_core(
         core_input,
         deps,
@@ -3848,18 +3918,103 @@ async def _chat_stream(
         kind=kind,
         hit_count=len(core_input.hits or []),
         token_frame=lambda delta: format_openai_chunk(chat_id, llm_model, delta_content=delta),
-        final_frames=lambda output: _chat_final_frames(
-            owner, chat_id, kind, timings, llm_model, output, images
-        ),
+        final_frames=final_frames,
         error_frames=lambda code, message: (
             format_openai_error(code, message), format_openai_done()
         ),
     )
     try:
         async for frame in answer:
+            if (frame == done and answered and (due := _compaction_due(req, answered[0], deps.settings)) is not None
+                    and (seconds := _summary_seconds(owner, own_period=not tool_research)) is not None):
+                # The answer's own finish frame is out: what follows can only add to it.
+                added = _summary_frames(
+                    owner, due, deps, chat_id, llm_model, steps.next(), seconds)
+                try:
+                    async for extra in added:
+                        yield extra
+                finally:
+                    await added.aclose()
             yield frame
     finally:
         await answer.aclose()
+
+
+# What an answer keeps of its deadline, after a summary, to be sent.
+COMPACT_SEND_MARGIN_S = 2.0
+# With less than this left of a turn's own deadline no summary is started: a later turn writes it.
+COMPACT_MIN_S = 30.0
+
+
+def _summary_seconds(owner: _RequestSpan, *, own_period: bool) -> float | None:
+    """How long a summary may take; None: not on this turn. An ordinary stream gives it a period
+    of its own, as long as the turn's. A buffered answer is not sent before it, and a tool-research
+    turn's operation deadline holds the whole turn (ADR-0017 D6): both have what is left."""
+    left = owner.remaining()
+    if left is None:
+        return settings.answer_timeout_s
+    if own_period:
+        # The delivery of its frames is bounded by the same new period, plus the time to send them.
+        budget = owner.deadline_s or settings.answer_timeout_s
+        owner.rebound(time.monotonic() - owner.started + budget + COMPACT_SEND_MARGIN_S)
+        return budget
+    left -= COMPACT_SEND_MARGIN_S
+    return left if left >= COMPACT_MIN_S else None
+
+
+def _compaction_due(
+    req: ChatRequest, output: AnswerCoreOutput, model_settings: Settings,
+) -> chat_compact.Plan | None:
+    """The compaction this answer makes due by the threshold of the model that wrote it
+    (docs/agent.md#chat-auto-compact). The count is the model server's own of the answer's prompt;
+    without one, the prompt builder's."""
+    if not model_settings.chat_compact_at_tokens:
+        return None
+    return chat_compact.plan(
+        req.history, model_settings.chat_compact_at_tokens,
+        prompt_tokens=output.usage.prompt_tokens or output.prompt_tokens or 0,
+        omitted=output.turns_omitted,
+    )
+
+
+async def _write_summary(
+    owner: _RequestSpan, due: chat_compact.Plan, deps: AnswerCoreDeps, until: float,
+) -> chat_compact.Outcome:
+    """The chat's summary, written until `until` (monotonic) at the latest; one line of counts.
+    `deps` is the answer's own (`resources`): the model that answered writes it, in the slot and
+    with the credential of its request."""
+    started = time.monotonic()
+    with use_span(owner.span, end_on_exit=False):
+        outcome = await chat_compact.write_summary(
+            due, turn_record.named("chat_compact", deps.llm.chat), deps.settings,
+            lambda: until - time.monotonic())
+    log.info(json_log(owner.request.state.request_id, "chat_compact",
+                      elapsed_ms=int((time.monotonic() - started) * 1000), **outcome.log_fields(),
+                      **({"model_id": deps.settings.llm_model_id} if deps.settings.llm_model_id else {})))
+    return outcome
+
+
+async def _summary_frames(
+    owner: _RequestSpan, due: chat_compact.Plan, deps: AnswerCoreDeps, chat_id: str,
+    llm_model: str, step: int, seconds: float,
+) -> AsyncGenerator[str]:
+    """The frames between a finished answer and [DONE] while its chat is summarised: one step, the
+    keepalive, and the block (or the failure line) as one content delta. A client that leaves
+    cancels it."""
+    yield format_openai_progress(chat_id, llm_model, step, "compacting", "started")
+    work = asyncio.ensure_future(_write_summary(owner, due, deps, time.monotonic() + seconds))
+    try:
+        while not (await asyncio.wait({work}, timeout=KEEPALIVE_INTERVAL_S))[0]:
+            yield KEEPALIVE_FRAME
+        try:
+            text = work.result().text
+        except Exception as exc:  # noqa: BLE001 - the answer is complete: nothing may fail it now
+            log.error(json_log(owner.request.state.request_id, "chat_compact", error=error_type(exc)))
+            text = f"\n\n{chat_compact.FAILED_LINE}"
+    finally:
+        await _stop_work(work)
+    yield format_openai_chunk(chat_id, llm_model, delta_content=text)
+    yield format_openai_progress(chat_id, llm_model, step, "compacting", "done")
 
 
 async def _chat_response(req, response, owner):
@@ -3899,6 +4054,7 @@ async def _chat_response(req, response, owner):
         reasoning_effort=effort,
         images=req.images,
         research_mode=bool(req.research_mode),
+        summary=req.history.summary,
     )
     hits, kind, timings = core_input.hits, core_input.query_kind, core_input.timings
     images = core_input.images
@@ -3954,6 +4110,9 @@ async def _chat_response(req, response, owner):
         log.info(json_log(request_id, "chat", **fields))
         _record_feedback(owner.request, "chat", output, fields)
     _record_answered(owner, "chat", kind, output, llm_model)
+    if ((due := _compaction_due(req, output, deps.settings)) is not None
+            and (seconds := _summary_seconds(owner, own_period=False)) is not None):
+        content += (await _write_summary(owner, due, deps, time.monotonic() + seconds)).text
 
     return _chat_json(images, ChatCompletionsResponse(
         id=f"chatcmpl-{request_id}",
@@ -3969,7 +4128,8 @@ async def _chat_response(req, response, owner):
         usage=output.usage,
         hits=output.hits,
         **_answer_metadata(output),
-    ), {**_zos_fields(owner.request, output), **_research_fields(owner.request), **_stage_fields(owner.request)})
+    ), {**_zos_fields(owner.request, output), **_research_fields(owner.request), **_stage_fields(owner.request),
+        **_omitted_fields(output, deps.settings)})
 
 
 def require_state_of_play(req: ChatRequest) -> bool:

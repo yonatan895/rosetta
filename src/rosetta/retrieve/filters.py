@@ -56,6 +56,28 @@ def find_query_system_codes(text: str) -> list[str]:
     return find_system_codes(_REASON_CODE_RE.sub(" ; ", text))
 
 
+# Names of the member shape that number something else, by what public z/OS naming calls them:
+# SMF record types (SMF30), supervisor calls (SVC99), and releases written without their point (CICS56,
+# IMS15, MVS38, ZOS31). Manuals spell these in words ("record type 30", "SVC 99", a product and its
+# release), so a member filter would drop the chunks that explain them. The documented system members
+# have other stems (SMFPRM00, IEASVC00) and stay members. So does a library's own member of such a
+# name when the question writes it as one: NAME(CICS01), "member CICS01".
+_NUMBERED_NAME_RE = re.compile(
+    WORD_START + r"(?<![A-Za-z0-9#@$]\()(?<!\bmember )(?:SMF|SVC|CICS|IMS|MVS|ZOS)\d{2}" + WORD_END,
+    re.IGNORECASE,
+)
+
+
+def names_a_number(text: str) -> bool:
+    """Whether the text names a record type, supervisor call or release in the shape of a member."""
+    return _NUMBERED_NAME_RE.search(text) is not None
+
+
+def member_text(text: str) -> str:
+    """The text members are read from: such names left out."""
+    return _NUMBERED_NAME_RE.sub(" ", text)
+
+
 class QueryIdentifiers(BaseModel):
     doc_ids: list[str] = Field(default_factory=list)
     message_ids: list[str] = Field(default_factory=list)
@@ -156,7 +178,7 @@ def parse_query(query: str) -> QueryIdentifiers:
     return QueryIdentifiers(
         doc_ids=sorted(_find_doc_filter_ids(query) | _find_doc_filter_ids(upper)),
         message_ids=sorted(set(find_message_ids(query)) | set(find_message_ids(upper))),
-        members=find_members_folded(query),
+        members=find_members_folded(member_text(query)),
         system_codes=find_query_system_codes(query),
     )
 
@@ -180,14 +202,20 @@ def documented_form_filter(
     return models.Filter(must=flt.must if flt else None, must_not=[named])
 
 
-def carries_identifier(payload: Mapping[str, Any], identifiers: QueryIdentifiers) -> bool:
-    """Whether a chunk's stored payload carries at least one identifier exactly as the question
-    names it (its own manual counts for a form number)."""
-    return payload.get("doc_id") in identifiers.doc_ids or any(
-        set(payload.get(field) or ()).intersection(named)
+def carried_identifiers(payload: Mapping[str, Any], identifiers: QueryIdentifiers) -> frozenset[str]:
+    """The question's identifiers a chunk's stored payload carries exactly as named. A form number
+    is carried by its manual: under the number itself when the question names no edition."""
+    carried = {
+        value
         for field, named in (("message_ids", identifiers.message_ids), ("members", identifiers.members),
                              ("system_codes", identifiers.system_codes))
-    )
+        for value in set(payload.get(field) or ()).intersection(named)
+    }
+    doc_id = payload.get("doc_id")
+    if isinstance(doc_id, str) and doc_id in identifiers.doc_ids:
+        stem = "-".join(doc_id.split("-")[:2])
+        carried.add(stem if stem in identifiers.doc_ids else doc_id)
+    return frozenset(carried)
 
 
 def query_kind(identifiers: QueryIdentifiers) -> str:

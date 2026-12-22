@@ -39,9 +39,6 @@ ERROR_BODY_MAX_BYTES = 65536
 
 Emitter = Callable[[dict[str, Any]], Awaitable[Any]]
 
-# The docs Pipe ends a rateable answer with this line (docs_pipe.py
-# REFERENCE_LINE); a test pins the two patterns equal.
-REFERENCE_RE = re.compile(r"\n\nAnswer reference: `([0-9a-f]{12})`[ \t\r\n]*\Z")
 # Sub-action id -> the feedback store's rating vocabulary.
 RATINGS: dict[str, str] = {"up": "good", "down": "bad"}
 REASON_MAX_CHARS = 2000  # the store's COMMENT_MAX_CHARS; a test pins it
@@ -76,6 +73,26 @@ _DOWN = ("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAw
          "NWEyIDIgMCAwIDEgMiAyLjNsLTEuMyA3LjdhMiAyIDAgMCAxLTIgMS43SDciLz48L2c+PC9zdmc+")
 
 
+# An answer's end (docs/agent.md#docs-pipe): the reference line, after which only what chat auto-compact
+# adds stands. Read from the end with plain searches, so the time grows with the text's length and
+# no more. docs_pipe.py and rating_action.py hold the same lines; a test compares them.
+_REFERENCE = re.compile(r"\n\nAnswer reference: `([0-9a-f]{12})`")
+_REFERENCE_CHARS = 34
+_ADDED = ("<details>\n<summary>Earlier messages in this chat were summarised ",
+          "The earlier part of this chat could not be summarised.")
+
+
+def split_reference(text: str) -> tuple[str, str | None, str]:
+    """The answer without its reference line, the id in that line (None: it has none, and the text
+    is returned whole), and what was added after it, whatever a person made of that since."""
+    for at in (len(text), *(text.rfind(mark) for mark in _ADDED)):
+        if at >= 0:
+            body = text[:at].rstrip(" \t\r\n")
+            if found := _REFERENCE.fullmatch(body[-_REFERENCE_CHARS:]):
+                return body[:-_REFERENCE_CHARS], found.group(1), text[len(body):] if at < len(text) else ""
+    return text, None, ""
+
+
 def _reference(body: object) -> str | None:
     """The agent request id of the clicked answer: the last message of the
     browser's list must be the clicked one (`body.id`), an assistant turn
@@ -90,8 +107,7 @@ def _reference(body: object) -> str | None:
     if last.get("id") != body.get("id") or last.get("role") != "assistant" \
             or not isinstance(content, str):
         return None
-    match = REFERENCE_RE.search(content)
-    return match.group(1) if match else None
+    return split_reference(content)[1]
 
 
 def _outcome(status: int, raw: bytes) -> tuple[bool, str]:

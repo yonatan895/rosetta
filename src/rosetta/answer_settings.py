@@ -39,9 +39,10 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "rerank_fusion_alpha", "rerank_identifiers_enabled",
     # Selection, expansion, window, lookups, whole reads.
     "answer_select_enabled", "answer_select_candidates", "answer_select_excerpt_chars",
-    "answer_expand_enabled",
+    "answer_select_identifiers_enabled", "answer_expand_enabled",
     "answer_expand_budget", "answer_expand_per_hit", "answer_window_enabled",
     "answer_window_per_side", "answer_window_budget", "answer_window_hits",
+    "answer_document_front_chunks",
     "identifier_lookups_enabled", "identifier_lookups_max",
     "identifier_lookups_packed_excerpts", "read_whole_enabled", "read_whole_token_budget",
     "read_whole_max_documents", "read_whole_max_chunks",
@@ -68,9 +69,9 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "llm_effort_transport", "llm_max_model_len", "llm_reserved_output_tokens",
     "llm_thinking_reserve_tokens_simple", "llm_thinking_reserve_tokens_complex",
     "llm_answer_output_ceiling", "llm_length_retry_enabled", "llm_token_safety_margin",
-    "llm_max_chunk_tokens_narrative", "llm_token_count_source",
+    "llm_max_chunk_tokens_narrative", "llm_token_count_source", "llm_large_prompt_budget_enabled",
     # Chat history and images.
-    "chat_max_turns", "chat_max_prior_turn_chars", "chat_images_enabled",
+    "chat_max_turns", "chat_max_prior_turn_chars", "chat_compact_at_tokens", "chat_images_enabled",
     "chat_image_read_max_tokens", "chat_image_read_max_chars", "llm_image_token_reserve",
     # Limits an answered turn runs into: the text searched is cut to them (the first two), or a
     # stage or read that reaches one ends and the turn is answered from what it holds by then.
@@ -106,6 +107,7 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "qdrant_url", "qdrant_api_key", "qdrant_peer_urls", "embed_base_url", "embed_api_key",
     "llm_base_url", "llm_api_key", "rerank_base_url", "rerank_api_key", "zowe_mcp_base_url",
     "zowe_mcp_auth_token", "zowe_mcp_pipe_secret", "tool_research_entry_secret",
+    "group_statement_key", "previous_group_statement_key",
     "tool_research_splunk_url", "tool_research_splunk_secret", "tool_research_gitlab_url",
     "tool_research_gitlab_secret", "feedback_url", "feedback_api_key", "feedback_service_token",
     "feedback_store_path", "context_llm_base_url", "context_llm_api_key", "context_cache_path",

@@ -12,21 +12,27 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Self
 
+import httpx
 import pytest
 from scripts.airgap import operator_keys, served_window
 
-from rosetta.agent import answer_research, answer_tools
+from rosetta.agent import answer_research, answer_tools, chat_compact
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION
 from rosetta.agent.served_models import listed_state, other_model_settings
+from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.answer_settings import answer_settings_digest
 from rosetta.config import Settings
+from rosetta.ports import ModelCredential
 from tests.helpers_agent_local import agent_client, agent_hit
 from tests.test_chat_api import _ENTRY_SECRET, _TOOL_HEADERS
 from tests.test_chat_images import _parts, _png, _url
+from tests.test_openwebui_docs_pipe import FUNCTION_ID, run_pipe
 
 KEYS = operator_keys.model_keys()
+SUMMARY = "restart the region after the change, written"
 
 
 def model(index: int) -> dict[str, str]:
@@ -58,6 +64,9 @@ def model(index: int) -> dict[str, str]:
         "LLM_TOOLS": "manuals_search" if index < 3 else "none",
         "LLM_MODES": ("research", "research,coding", "research", "coding", "none")[index],
         "LLM_TEMPERATURE": ("0", "0.35", "0.7", "1.5", "2")[index],
+        # Fits the window above with both reserves.
+        "CHAT_COMPACT_AT_TOKENS": str(32000 + index), "ANSWER_DOCUMENT_FRONT_CHUNKS": str(7 + index),
+        "LLM_LARGE_PROMPT_BUDGET_ENABLED": ("false", "true")[index % 2],
     }
 
 
@@ -85,6 +94,8 @@ class Gateway:
         self.refuse: dict[str, int] = {}  # bearer key -> the status its counts get
         self.cut_at: set[str] = set()  # efforts whose answers end at the length limit with no text
         self.count_gates: dict[str, threading.Event] = {}  # model -> until when its counts wait
+        self.summarising = lambda: None  # called while a chat's summary is being written
+        self.count = lambda _body: 50  # the prompt size a count request gets
         gateway = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -118,14 +129,17 @@ class Gateway:
                     if body["model"] in gateway.count_gates:
                         gateway.count_gates[body["model"]].wait(10)
                     status = gateway.refuse.get(key, 200)
-                    self.reply(status, json.dumps({"usage": {"prompt_tokens": 50}}).encode())
+                    self.reply(status, json.dumps({"usage": {"prompt_tokens": gateway.count(body)}}).encode())
                     return
                 if body["model"] in gateway.held:
                     gateway.gate.wait(10)
                 opening = str(body["messages"][0]["content"])
                 planning = (answer_tools.is_planning_prompt(opening)
                             or opening == answer_research.PLAN_SYSTEM_PROMPT)
-                text = '{"done": true}' if planning else (
+                summary = opening == chat_compact.SYSTEM_PROMPT
+                if summary:
+                    gateway.summarising()
+                text = '{"done": true}' if planning else f"Goal: {SUMMARY} by {body['model']}." if summary else (
                     f"Written by {body['model']}.\n\nCitations:\n- {agent_hit().cite}\n")
                 frames = [{"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]},
                           {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
@@ -496,3 +510,134 @@ def test_the_agent_reads_a_model_list_as_the_check_before_a_deployment_does(card
     now = listed_state(document, "x", 262144)
     assert (now == "smaller_window") == (before == "smaller")
     assert (now == "not_listed") == (not cards)
+
+
+# --- Auto-compact with several models (docs/agent.md#chat-auto-compact) ---------------------------
+
+LEFT_OUT = "Earlier messages in this chat were not sent"
+
+
+class Switching:
+    """One chat kept as Open WebUI keeps it, each question asked of a model by name: `large` (the
+    first) summarises at 400,000 tokens, `small` at 32,000. `through` is the docs Pipe, with the
+    thresholds the chart gives it, or a client that sends the whole chat every time."""
+
+    def __init__(self, monkeypatch, gateway: Gateway, through: str) -> None:
+        def settings(name: str, window: int, at: int) -> dict[str, str]:
+            return {"LLM_MODEL_REASONING": f"gateway-{name}", "LLM_MAX_MODEL_LEN": str(window),
+                    "CHAT_COMPACT_AT_TOKENS": str(at), "LLM_TOKEN_COUNT_SOURCE": "completion_usage"}
+
+        gateway.count = lambda body: sum(estimate_tokens(str(m["content"])) for m in body["messages"])
+
+        self.gateway, self.through, self.messages = gateway, through, []
+        self.agent = agent_client(
+            monkeypatch, search=lambda *_a, **_k: ([agent_hit()], "nl", {}), tokenizer=None,
+            env={**SITE, "ANSWER_SELECT_ENABLED": "false", "LLM_BASE_URL": gateway.url, "LLM_MODEL_ID": "large",
+                 **settings("large", 450_000, 400_000), "LLM_MODELS": json.dumps({"keys": KEYS, "models": [
+                     {"id": "small", "label": "Small", "settings": settings("small", 48_000, 32_000)
+                      | {"LLM_MAX_CONCURRENT": "1"}}]})})
+        monkeypatch.setenv("RAG_CHAT_COMPACT_AT_TOKENS", "400000")
+        monkeypatch.setenv("RAG_MODELS", json.dumps([{"id": "small", "name": "Small", "compact_at": 32_000}]))
+
+    def grow(self, topic: str, exchanges: int, words: int = 3_000) -> None:
+        """Exchanges of two messages, each a token a word."""
+        for n in range(exchanges):
+            self.messages += [{"role": role, "content": f"{topic}-{n}-{role} " + "the job ran " * (words // 3)}
+                              for role in ("user", "assistant")]
+
+    def ask(self, name: str) -> tuple[str, str, list[str]]:
+        """What the model's answer call was sent, what the reader is told, and the summary calls."""
+        self.gateway.calls.clear()
+        self.messages.append({"role": "user", "content": "And what is IEA500I?"})
+        if self.through == "pipe":
+            entry = "standard" if name == "large" else f"model-{name}"
+            forward = httpx.MockTransport(lambda request: httpx.Response(200, content=self.client.post(
+                request.url.path, content=request.content, headers={"content-type": "application/json"}).content))
+            content, events = run_pipe(None, transport=forward, messages=self.messages,
+                                       body_extra={"model": f"{FUNCTION_ID}.{entry}"})
+            told = " ".join(str(e["data"].get("description")) for e in events if e["type"] == "status")
+        else:
+            res = self.client.post("/v1/chat", json={"messages": self.messages, "model_id": name})
+            assert res.status_code == 200, res.text
+            content = res.json()["choices"][0]["message"]["content"]
+            told = LEFT_OUT if res.json().get("turns_omitted") else ""
+        assert content.startswith(f"Written by gateway-{name}."), content
+        self.messages.append({"role": "assistant", "content": content})
+        assert {call["body"]["model"] for call in self.gateway.calls} == {f"gateway-{name}"}
+        texts = ["\n".join(str(m["content"]) for m in body["messages"])
+                 for body in self.gateway.bodies(f"gateway-{name}") if body.get("max_tokens") != 1]
+        return texts[0], told, texts[1:]
+
+    def __enter__(self) -> Self:
+        self.client = self.agent.__enter__()
+        return self
+
+    def __exit__(self, *failure) -> None:
+        self.agent.__exit__(*failure)
+
+
+@pytest.mark.parametrize("through", ["pipe", "client"])
+def test_a_chat_changes_between_models_of_different_windows_in_both_directions(
+    monkeypatch, gateway, servable_representation_gate, through
+):
+    """A chat that is far too long for the small model, in tokens and in characters: that model
+    answers from the newest messages and says so, and all the others are in its summary calls. The
+    large model gets every message back, and no summary; the small one goes on from its own."""
+    with Switching(monkeypatch, gateway, through) as chat:
+        chat.grow("early", 14)
+        assert sum(len(m["content"]) for m in chat.messages) > 8 * 32_000
+        sent, told, summaries = chat.ask("large")
+        assert "early-0-user" in sent and LEFT_OUT not in told and summaries == []
+
+        sent, told, summaries = chat.ask("small")
+        assert "early-0-user" not in sent and "early-13-user" in sent and LEFT_OUT in told
+        assert "early-0-user" in summaries[0] and len(summaries) > 1
+        assert all(any(f"early-{n}-user" in text for text in (*summaries, sent)) for n in range(14))
+
+        sent, told, summaries = chat.ask("small")
+        assert f"{SUMMARY} by gateway-small" in sent and LEFT_OUT not in told and summaries == []
+
+        sent, told, summaries = chat.ask("large")
+        assert all(f"early-{n}-{role}" in sent for n in range(14) for role in ("user", "assistant"))
+        assert SUMMARY not in sent and "covers=" not in sent and LEFT_OUT not in told and summaries == []
+
+        sent, _, summaries = chat.ask("small")
+        assert f"{SUMMARY} by gateway-small" in sent and "early-0-user" not in sent and summaries == []
+
+
+@pytest.mark.parametrize("through", ["pipe", "client"])
+def test_a_larger_model_uses_a_smaller_ones_summary_only_when_the_chat_is_too_long_for_it(
+    monkeypatch, gateway, servable_representation_gate, through
+):
+    """The chat outgrows the large model too. It goes on from the small model's summary, then from
+    its own once it has written one, whatever the small model has summarised since."""
+    with Switching(monkeypatch, gateway, through) as chat:
+        chat.grow("early", 10)
+        assert chat.ask("small")[2]
+        chat.grow("later", 57)
+        sent, told, summaries = chat.ask("large")
+        assert f"{SUMMARY} by gateway-small" in sent and "early-0-user" not in sent
+        assert "later-0-user" in sent and LEFT_OUT not in told and summaries == []
+
+        chat.grow("last", 12)
+        assert chat.ask("large")[2]
+        chat.grow("since", 3)
+        assert chat.ask("small")[2]
+        sent, _, summaries = chat.ask("large")
+        assert f"{SUMMARY} by gateway-large" in sent and f"{SUMMARY} by gateway-small" not in sent
+        assert "since-0-user" in sent and summaries == []
+
+
+def test_a_summary_is_written_by_the_model_that_answered_in_its_slot_and_with_its_credential(
+    monkeypatch, gateway, servable_representation_gate
+):
+    seen = []
+    monkeypatch.setattr(app_mod, "model_credential", lambda request: ModelCredential(
+        f"key-of-{app_mod._settings_of(request).llm_model_id}"))
+    gateway.summarising = lambda: seen.append(
+        (app_mod.other_models["small"].admission.active, app_mod.model_admission.active))
+    with Switching(monkeypatch, gateway, "client") as chat:
+        chat.grow("early", 8)
+        assert chat.ask("small")[2]
+        assert set(seen) == {(1, 0)} and {call["key"] for call in gateway.calls} == {"key-of-small"}
+        assert app_mod.other_models["small"].admission.active == 0
