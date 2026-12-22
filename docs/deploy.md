@@ -573,10 +573,11 @@ Compatibility and lifecycle decisions:
   - **Rollout.** Deploy applies the Qdrant release first and this policy with the application
     release after it. The peers are admitted by the labels their pods already carry, so the policy
     may arrive before, while or after they form a cluster, and it restarts no pod. Deploying the
-    previous bundle removes it, like any object that release does not render.
+    previous bundle removes it, like any object that release does not render. Uninstalling the
+    application release while Qdrant keeps running removes it too and opens every port, 6335 included.
   - **Limits.** A label is not a credential: whoever may create pods in this namespace can take one
-    of these labels, so the API keys stay the control on 6333 and 6334. The peer port stays plain
-    text. Site-gated, as for the agent policy: enforcement by the site's CNI, and that no site
+    of these labels, so the API keys stay the control on 6333 and 6334. On 6335 the label is the
+    only control, and the traffic stays plain text. Site-gated, as for the agent policy: enforcement by the site's CNI, and that no site
     policy allows more. A site that turns the toggle off restricts the Qdrant ports itself.
 
 - Open WebUI docs front end (ADR-0007, ADR-0008, **default on**): `OPENWEBUI_*`
@@ -6670,9 +6671,24 @@ It records:
   (`blockOwnerDeletion: false`) is the run's `mfr-proof-owner-<run>` ConfigMap in its
   namespace, so no ReplicaSet, StatefulSet or Job adopts it and then deletes it or the
   real pod; the operator therefore needs configmap create and delete in both namespaces.
-  The run is marked by an annotation, never a label. A probe
-  pod in the production namespace that no policy selects is the negative control: a
-  blocked result counts only for a target the control reached. A DNS probe that comes back
+  The run is marked by an annotation, never a label on these pods.
+
+  A blocked result counts only for a target the **control** reached: a pod in the production
+  namespace, labelled `app: ingest` as the release's own ingest pods, so the release's default
+  [Qdrant policy](#qdrant-networkpolicy) admits it. A block says different things by target:
+  - **Qdrant and the agent** (`prod_qdrant`, `prod_agent`): the target answers in production and the
+    role cannot reach it. It does not say which side refused, because the release's ingress
+    policies refuse a CI pod too, and Qdrant's also the bastion.
+  - **The listener** (`prod_listener`): the role's own egress policies hold without that help. It is
+    a pod the run starts in the production namespace, which accepts and closes connections on the Qdrant and
+    agent ports, with a NetworkPolicy of its own that opens it, and no other pod, to every
+    source. So no ingress policy, the site's included, can explain a block there. An
+    egress rule that names only the Qdrant or agent pods does not show at the listener; the static
+    egress check refuses it.
+  - **The other classes**: the address answers from production, so the block is the role's egress.
+
+  The operator needs NetworkPolicy create and delete in the production namespace, and its quota
+  room for three probe pods. A DNS probe that comes back
   `unresolved` is looked up once more after `DNS_RETRY_DELAY_S` (2 s) and the result is
   marked `retried`; no other outcome is retried. A CIDR wider than one
   address is not probed; give such a class a `--probe-host CLASS=HOST`.
@@ -6683,32 +6699,32 @@ or env value.
 Exit 0 means proven, 1 a violation, 2 a usage or environment error, an inconclusive
 result, or a run without `--probe` (verdict `static-only`, never the full proof). Run one
 proof at a time: each run first deletes probe objects (`mfr-proof-*` pods and
-`mfr-proof-owner-*` ConfigMaps with the annotation `isolation-proof.mainframe-rag.io/run`)
+NetworkPolicies and `mfr-proof-owner-*` ConfigMaps with the annotation `isolation-proof.mainframe-rag.io/run`)
 that an earlier run left, and removes its own on every exit, SIGTERM and SIGHUP included;
 only a SIGKILL leaves them for the next run, and deleting a leftover owner ConfigMap also
-garbage-collects its probe pods.
+garbage-collects its probe pods and the listener's policy.
 Tests: `tests/test_isolation_proof.py` (a stub `oc`, canary leak assertions).
 
 **Kind lane** (`kind-workspace-isolation`, [workflow](../.github/workflows/workspace-isolation.yml),
 `scripts/ci/workspace_isolation_kind.sh`, task `local:workspace:isolation-kind`). It runs
 the proof with `--probe` against real NetworkPolicies: Kind's default CNI (kindnetd, pinned
 kind v0.32.0) enforces them. The lane renders both templates with the pinned `oc process
---local` and applies them, with stand-ins for what the site provides: a real Qdrant and an
-agent HTTP stand-in behind the chart's default agent ingress policy, registry, GitLab and
+--local` and applies them, with stand-ins for what the site provides: a real Qdrant with the
+vendored chart's labels and an agent HTTP stand-in, behind copies of the chart's default agent and
+Qdrant ingress policies (`tests/test_helm_chart_contracts.py` holds them to the chart), registry, GitLab and
 LiteLLM listeners at their own /32 addresses outside the cluster, CoreDNS moved to an
 `openshift-dns` namespace behind the kube-dns Service, a runner-manager pod and a runner
 job pod named and labelled as GitLab Runner makes them. The
 UBI Python base from `images.txt` stands in for the dev kit image. The proof must report
-`proven`; with `mfr-dev-egress` deleted, and with an extra CI allow policy to production
-Qdrant, it must fail on both the static policy check and the live probe; restored, it must
+`proven`; with `mfr-dev-egress` deleted, and with an extra CI allow policy to the production
+namespace on 6333, it must fail on both the static policy check and the live probe (at the listener); restored, it must
 report `proven` again. It runs on pull requests that change the proof, the templates, the
 contract or the lane, nightly on main, and on dispatch.
 A green lane does not prove what only the site can:
 - OVN-Kubernetes semantics (post-DNAT matching, cross-node paths, a shared VIP for GitLab
   and the registry);
 - OpenShift DNS (the 5353 path) and `restricted-v2` admission;
-- the real GitLab Runner Operator, its manager labels, and TLS to the real endpoints;
-- drift between the hand-copied agent ingress policy and the chart.
+- the real GitLab Runner Operator, its manager labels, and TLS to the real endpoints.
 
 A stand-in that is down answers "refused", which counts as a reach. Those are proven only
 by the recorded site run of `isolation_proof.py --probe` (ADR-0009 §2).
