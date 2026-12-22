@@ -858,23 +858,22 @@ command; the template gives data, never SPL:
 ```json
 "tstats": {
   "where": [{"field": "KIND", "values": ["END"]},
-            {"field": "CODE", "values": ["0000", "0"], "not": true},
             {"field": "JOB", "param": "job"}],
   "by": ["JOB", "CODE"]
 },
-"search": "| where count > {least} | sort 0 - count"
+"search": "| where CODE!=\"0000\" AND CODE!=\"0\" AND count > {least} | sort 0 - count"
 ```
 
 becomes `| tstats fillnull_value="no_indexed_value" count where <index clause> earliest=… latest=… (KIND="END")
-(CODE=* NOT (CODE="0000" OR CODE="0")) (JOB="…") by JOB, CODE | where … | sort … | head <rows>`.
+(JOB="…") by JOB, CODE | where … | sort … | head <rows>`. The good codes are dropped **after** the count, so steps that
+ended without a completion code (an abend may) stay, in a row whose `CODE` is `no_indexed_value`.
 
 - All filters must hold (at most 8). One has either `values` (1 to 16 texts of `A-Za-z0-9_.:#$@/-` and
   space, any of them) or `param`, a declared parameter. No wildcard.
 - `"not": true` keeps the events that **hold the field** with another value. The gateway writes `FIELD=*` beside the `NOT`,
   because a `NOT` alone also keeps every event without the field: over a field that is not indexed it would
-  count good runs as failed. An event that holds no such field is therefore **not counted**: a step that ended
-  without a completion code (an abend may) is missing from the example above. To see how many there are, count by `CODE`
-  without that filter.
+  count good runs as failed. An event that holds no such field is therefore **not counted**. For a count of failures
+  do as the example does: count by the field and drop the good values after the pipe.
 - `by` names 1 to 4 fields; the count column is `count`. The value `no_indexed_value` in a row means that Splunk's index
   holds no value of that field for those events: they have none, or the field is not indexed.
 - A field name is a letter, then letters, digits or `_` (at most 64), never the index, the time or a word of the command.
