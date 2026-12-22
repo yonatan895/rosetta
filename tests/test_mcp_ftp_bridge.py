@@ -2874,6 +2874,43 @@ async def test_a_waiting_call_whose_client_left_is_woken_and_opens_no_session(ca
     assert (sessions.most, sessions.made, sessions.open) == (1, 2, 0)
 
 
+@pytest.mark.anyio
+async def test_a_read_over_http_states_where_its_time_went(monkeypatch) -> None:
+    """One session at a time and two reads: the second waits for the first. Connection, logon and
+    QUIT are the session's part, the wait for the first byte the source's, the rest of the
+    answer the transfer's; the parts add up to the time the client saw."""
+    received = _FakeDataConn.recv
+
+    def recv(conn: _FakeDataConn, n: int) -> bytes:
+        if conn.delivered:
+            time.sleep(0.06)
+        return received(conn, n)
+
+    monkeypatch.setattr(_FakeDataConn, "recv", recv)
+    sessions = _Sessions()
+    sessions.read, sessions.quit = lambda: time.sleep(0.12), lambda: time.sleep(0.03)
+    app = server.create_app(_config(max_sessions=1), lambda cfg: (time.sleep(0.09), sessions(cfg))[1], auth_token="tok")
+    seen: list[tuple[dict[str, int], float]] = []
+
+    async with (
+        app.router.lifespan_context(app),
+        httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://bridge") as client,
+    ):
+        async def read() -> None:
+            began = time.monotonic()
+            reply = await client.post("/mcp", headers={"Authorization": "Bearer tok"}, json=_READ_CALL)
+            result = reply.json()["result"]
+            assert "CAP-OK" in result["content"][0]["text"]
+            seen.append((result["_meta"]["rosetta/call-parts"], (time.monotonic() - began) * 1000))
+
+        await asyncio.gather(read(), read())
+    for parts, took in seen:
+        assert set(parts) == {"queue_ms", "session_ms", "source_ms", "transfer_ms"}
+        assert parts["session_ms"] >= 118 and parts["source_ms"] >= 118 and parts["transfer_ms"] >= 58
+        assert 0 <= took - sum(parts.values()) <= 60
+    assert seen[0][0]["queue_ms"] < 100 and seen[1][0]["queue_ms"] >= 250
+
+
 def test_a_call_whose_caller_left_while_it_waited_for_the_logon_slot_opens_no_session() -> None:
     # The logon slot's wait is what is left of the call's deadline, not a whole FTP timeout.
     shift = [0.0]

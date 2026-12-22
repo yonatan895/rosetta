@@ -25,6 +25,8 @@ from urllib.parse import unquote
 
 import httpx2
 
+from rosetta import call_parts
+from rosetta.call_parts import META_KEY, CallParts
 from rosetta.logs import error_type
 from rosetta.mcp.server import (
     INVALID_PARAMS,
@@ -256,14 +258,6 @@ def load_config(
 # --- tools and argument validation ----------------------------------------------------
 
 
-@dataclass
-class CallFacts:
-    """What a handler notes of its backend calls for the decision log: numbers only."""
-
-    tries: int = 0
-    pause_s: float = 0.0
-
-
 def _no_more() -> bool:
     return False
 
@@ -284,7 +278,6 @@ class ToolContext:
     abandoned: asyncio.Event = field(default_factory=asyncio.Event)
     # Whether this call may ask the backend once more now; asking counts it (`UserLimiter.again`).
     again: Callable[[], bool] = _no_more
-    facts: CallFacts = field(default_factory=CallFacts)
 
 
 @dataclass(frozen=True)
@@ -1159,6 +1152,7 @@ class UpstreamClient:
                 _raise_for_status(status)
                 body = bytearray()
                 async for chunk in response.aiter_bytes():
+                    call_parts.enter("transfer")
                     body += chunk
                     if len(body) > cap:
                         raise GatewayError("upstream_too_large")
@@ -1166,6 +1160,8 @@ class UpstreamClient:
                 kept = {k.lower(): v for k, v in response.headers.items()}
         except httpx2.HTTPError as exc:
             raise _unanswered(exc) from None
+        finally:
+            call_parts.enter("source")
         return UpstreamResponse(status, bytes(body), content_type, kept)
 
     async def request_until(
@@ -1179,11 +1175,14 @@ class UpstreamClient:
         headers: Mapping[str, str] | None = None,
         max_bytes: int | None = None,
         refused: Callable[[int, str | None, str], GatewayError] | None = None,
+        arriving: Callable[[], bool] = lambda: True,
     ) -> UpstreamResponse:
         """`request`, but reading stops after the first chunk `until(content_type, chunk)`
         accepts (a stream the server keeps open). The whole call must finish within
         `deadline_s`, else `upstream_timeout` (never a partial body). `refused` classes a 429
-        or a 503 from its status, its `Retry-After` and the head of its text."""
+        or a 503 from its status, its `Retry-After` and the head of its text. `arriving`
+        says after a chunk whether a part of the answer is in it (a stream may send other
+        things first): only from then on is the time counted as transfer."""
         cap = self._max_bytes if max_bytes is None else max_bytes
         if cap <= 0 or not deadline_s > 0:
             raise ValueError("max_bytes and deadline_s must be positive")
@@ -1214,10 +1213,13 @@ class UpstreamClient:
                             raise GatewayError("upstream_too_large")
                         if until(content_type, chunk):
                             break
+                        call_parts.enter("transfer" if arriving() else "source")
         except TimeoutError:
             raise GatewayError("upstream_timeout", "timeout") from None
         except httpx2.HTTPError as exc:
             raise _unanswered(exc) from None
+        finally:
+            call_parts.enter("source")
         return UpstreamResponse(status, bytes(body), content_type, kept)
 
     async def stream_tail(
@@ -1259,6 +1261,7 @@ class UpstreamClient:
                     _raise_for_status(response.status_code)
                     reading = True
                     async for chunk in response.aiter_bytes():
+                        call_parts.enter("transfer")
                         room = max_read_bytes - total
                         over = len(chunk) > room
                         if over:
@@ -1280,6 +1283,8 @@ class UpstreamClient:
                 raise GatewayError("upstream_timeout") from None
         except httpx2.HTTPError as exc:
             raise _unanswered(exc) from None
+        finally:
+            call_parts.enter("source")
         return UpstreamTail(bytes(tail), total, complete)
 
     async def aclose(self) -> None:
@@ -1498,6 +1503,7 @@ class GatewayApp:
         )
         # A handler that finishes for nobody still ends: each backend call has its own shorter
         # limit, and the last one starts before half of the call's time.
+        call_parts.enter("source")
         limit_s = 2 * self.limits.tool_timeout_s if self.finish_abandoned else ctx.ends_at - clock()
 
         async def handled() -> ToolOutput:
@@ -1541,7 +1547,7 @@ class GatewayApp:
         started = time.monotonic()
         stats: RenderStats | None = None
         decision = "ok"
-        facts = CallFacts()
+        parts = CallParts(asyncio.get_running_loop().time)
         extra: dict[str, object] = {}
         try:
             args = validate_arguments(tool, arguments, self.limits)
@@ -1551,11 +1557,13 @@ class GatewayApp:
             if time_left_s is not None:
                 time_s = min(time_s, max(time_left_s - ANSWER_MARGIN_S, time_left_s / 2))
             ctx = ToolContext(self.gateway, principal, request_id, caller_hash, self.limits,
-                              ends_at=asyncio.get_running_loop().time() + time_s, facts=facts,
+                              ends_at=asyncio.get_running_loop().time() + time_s,
                               again=lambda: self.limiter.again(
                                   principal.sub, self.caller_limits or self.limits))
-            output = await self._run(principal, tool, args, ctx, caller_hash,
-                                     time_s * QUEUE_WAIT_SHARE, gone)
+            with call_parts.measured(parts):
+                output = await self._run(principal, tool, args, ctx, caller_hash,
+                                         time_s * QUEUE_WAIT_SHARE, gone)
+            parts.enter(None)
             if not isinstance(output, ToolOutput):
                 raise TypeError("a handler returns a ToolOutput")
             text, stats = render_untrusted(self.gateway, tool.name, output, self.limits)
@@ -1585,14 +1593,17 @@ class GatewayApp:
                 )
             )
         elapsed_ms = int((time.monotonic() - started) * 1000)
-        if facts.tries > 1:
-            extra |= {"tries": facts.tries, "pause_ms": int(facts.pause_s * 1000)}
+        meta = parts.meta()
+        if (tries := parts.counts.get("tries", 1)) > 1:
+            extra |= {"tries": tries, "pause_ms": meta[META_KEY].get("pause_ms", 0)}
         _log_call(
             self.gateway, request_id, principal, tool.name, decision, stats, elapsed_ms, caller_hash, extra
         )
         if decision == "caller_left":
             raise _Disconnected
-        return result if decision == "ok" else error_result(decision)
+        reply = result if decision == "ok" else error_result(decision)
+        # Where the time went, for the agent's own record; any other caller gets the result alone.
+        return reply if tag is None else {**reply, "_meta": meta}
 
 
 def create_gateway_app(

@@ -798,6 +798,72 @@ def test_a_search_out_of_time_is_called_off_once_and_never_asked_again(tmp_path:
     assert off["params"] == {"requestId": called["id"]} and len(splunk_side.asked) == 1
 
 
+def test_the_agent_is_told_where_the_time_of_a_search_went(tmp_path: Path):
+    """One slot and two searches: the first opens the session with Splunk, the second waits for
+    the slot, is refused once with a stated time and then answered with a body that takes two
+    seconds to arrive. The parts of each add up to its time, the server's own figures come with
+    them, and Open WebUI's caller gets the result alone. Kills: parts that overlap, a pause counted as work."""
+    from rosetta.agent import turn_record
+    from rosetta.agent.splunk_gateway import SplunkGateway
+
+    fake, asked = FakeSplunkMcp(), []
+    fake.init_delay, fake.call_delay = 1.0, 5.0
+
+    async def respond(request: httpx2.Request) -> httpx2.Response:
+        if json.loads(request.content)["method"] != "tools/call":
+            return await fake.handler(request)
+        asked.append(request)
+        if len(asked) == 2:
+            return httpx2.Response(429, headers={"Retry-After": "3"})
+        doc = json.loads((await fake.handler(request)).content)
+        doc["result"]["structuredContent"] |= {"run_duration": 4.5, "scan_count": 900, "event_count": "12",
+                                               "messages": [CANARY]}
+        body = json.dumps(doc).encode()
+
+        async def slowly() -> Any:
+            yield body[:20]
+            await asyncio.sleep(2.0)
+            yield body[20:]
+
+        return httpx2.Response(200, headers={"content-type": "application/json"}, content=slowly())
+
+    env = _agent_env(tmp_path, limits={"max_concurrent_total": 1}, timeout_s=50)
+    gateway = splunk.build_gateway(env, transport=httpx2.MockTransport(respond))
+    transport = httpx2.ASGITransport(app=gateway.app)  # type: ignore[arg-type]
+    agent = SplunkGateway("http://gw", AGENT_SECRET, transport=transport)
+    record = turn_record.TurnRecord("r", 0.0)
+
+    async def search() -> tuple[dict[str, Any], float]:
+        with turn_record.tool_call("splunk_search") as call:
+            await agent.call("smf_failed_steps", {"days": 1}, TAG, 60.0)
+        return dict(call.fields), asyncio.get_running_loop().time() * 1000
+
+    async def both() -> list[tuple[dict[str, Any], float]]:
+        return await asyncio.gather(search(), search())
+
+    token = turn_record._TURN.set(record)
+    try:
+        (first, first_ms), (second, second_ms) = run_virtual(both())
+    finally:
+        turn_record._TURN.reset(token)
+    counts = {"run_ms": 4500, "scanned": 900, "events": 12}
+    assert first == {"legs": {"queue_ms": 0, "session_ms": 1000, "source_ms": 5000, "transfer_ms": 2000},
+                     "tries": 1, **counts}
+    pause = second["legs"].pop("pause_ms")
+    assert 3000 <= pause <= 4000
+    assert second == {"legs": {"queue_ms": 8000, "source_ms": 5000, "transfer_ms": 2000}, "tries": 2, **counts}
+    assert abs(sum(first["legs"].values()) - first_ms) <= 5
+    assert abs(sum(second["legs"].values()) + pause - second_ms) <= 5
+    assert "_meta" not in run_virtual(_service_result(transport))
+
+
+async def _service_result(transport: httpx2.ASGITransport) -> dict[str, Any]:
+    async with httpx2.AsyncClient(transport=transport, base_url="http://gw", timeout=None) as client:
+        reply = await client.post("/mcp", headers={"Authorization": f"Bearer {BEARER}"},
+                                  content=json.dumps(_call("errors_by_host", host="h")).encode())
+    return reply.json()["result"]
+
+
 @pytest.mark.parametrize(("backend", "result", "rows"), [
     ({}, {"structuredContent": {"results": [{"a": 1}]}, "content": []}, 1),
     ({}, {"content": [{"type": "text", "text": "preface"},

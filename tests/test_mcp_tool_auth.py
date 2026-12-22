@@ -1134,7 +1134,7 @@ def test_tool_code_never_sees_open_webui_headers_or_identity():
     ctx, _ = handler.calls[0]
     assert ctx.principal.sub == "user-1"
     assert [f.name for f in dataclasses.fields(gw.ToolContext)] == [
-        "gateway", "principal", "request_id", "sub_hash", "limits", "ends_at", "abandoned", "again", "facts"
+        "gateway", "principal", "request_id", "sub_hash", "limits", "ends_at", "abandoned", "again"
     ]
 
 

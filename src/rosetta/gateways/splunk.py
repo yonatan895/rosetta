@@ -22,6 +22,7 @@ from typing import Any, Final
 
 import httpx2
 
+from rosetta import call_parts
 from rosetta.gateways.common import (
     GatewayConfig,
     GatewayConfigError,
@@ -1011,17 +1012,24 @@ class ResponseReader:
         self.msg_id = msg_id
         self.message: dict[str, Any] | None = None
         self.events = 0
+        self._json = False
         self._buffer = bytearray()
         self._data: list[bytes] = []
         self._event = b""
 
     def feed(self, content_type: str, chunk: bytes) -> bool:
         if content_kind(content_type) != "sse":
+            self._json = True
             return False
         if self.message is None:
             self._buffer += chunk
             self._drain()
         return self.message is not None
+
+    def arriving(self) -> bool:
+        """Whether what was fed last may be part of the response: an event of the stream that has
+        begun and not ended, or a JSON body."""
+        return self._json or bool(self._buffer or self._data)
 
     def consider_body(self, body: bytes) -> None:
         self._consider(body)
@@ -1193,6 +1201,7 @@ class SplunkMcpClient:
                 deadline_s=self._remaining(deadline),
                 until=reader.feed,
                 refused=_refused,
+                arriving=reader.arriving,
             )
         except GatewayError as exc:
             if exc.cause == "timeout" and method == "tools/call" and session is not None:
@@ -1280,11 +1289,12 @@ class SplunkMcpClient:
     async def _opened(self, expired: McpSession | None, deadline: float) -> McpSession:
         """The shared session other than `expired`, opened by one call while the others wait."""
         try:
-            async with asyncio.timeout_at(deadline), self._lock:
-                if self._session is expired or self._session is None:
-                    self._session = None
-                    self._session = await self._initialize(deadline)
-                return self._session
+            with call_parts.during("session"):
+                async with asyncio.timeout_at(deadline), self._lock:
+                    if self._session is expired or self._session is None:
+                        self._session = None
+                        self._session = await self._initialize(deadline)
+                    return self._session
         except TimeoutError:
             raise GatewayError("upstream_timeout", "timeout") from None
 
@@ -1854,6 +1864,36 @@ TRIED_AGAIN: Final = frozenset({"not_connected", "rate", "overloaded", "search_q
 RETRY_PAUSES_S: Final = (1.0, 2.0, 4.0)
 
 
+# What a server may state of the search it ran, by the names Splunk uses (as job properties and in
+# snake case), and the factor to the count kept: the run's seconds become milliseconds.
+_SEARCH_FIGURES: Final = {
+    "run_duration": ("run_ms", 1000), "runDuration": ("run_ms", 1000),
+    "scan_count": ("scanned", 1), "scanCount": ("scanned", 1),
+    "event_count": ("events", 1), "eventCount": ("events", 1),
+}
+
+
+def search_figures(result: Mapping[str, Any]) -> dict[str, int]:
+    """The run time and the event counts the server's answer states beside its rows, at its top
+    or one object below; {} when it states none. Never a row's own field."""
+    answers: list[object] = [result.get("structuredContent")]
+    for text in _text_items(result):
+        with contextlib.suppress(ValueError, RecursionError):
+            answers.append(json.loads(text))
+    found: dict[str, int] = {}
+    for answer in answers:
+        if not isinstance(answer, dict):
+            continue
+        for level in (answer, *(value for value in answer.values() if isinstance(value, dict))):
+            for name, (kept, factor) in _SEARCH_FIGURES.items():
+                value = level.get(name)
+                if isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}(\.[0-9]{1,9})?", value):
+                    value = float(value)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e12:
+                    found.setdefault(kept, int(value * factor))
+    return found
+
+
 async def run_search(client: SplunkMcpClient, spl: str, ctx: ToolContext) -> dict[str, Any]:
     """The run-query result of `spl`, asked again only when Splunk surely did not run it. The one
     place a search is repeated. A further try starts before half of the call's time is over, after
@@ -1864,12 +1904,14 @@ async def run_search(client: SplunkMcpClient, spl: str, ctx: ToolContext) -> dic
     loop = asyncio.get_running_loop()
     began = loop.time()
     last_start = began if ctx.ends_at is None else (began + ctx.ends_at) / 2
-    for most_s in (*RETRY_PAUSES_S, None):
-        ctx.facts.tries += 1
+    for tries, most_s in enumerate((*RETRY_PAUSES_S, None), 1):
+        call_parts.count("tries", tries)
         deadline = loop.time() + client.backend.timeout_s
         try:
             result = await client.run_query(spl, deadline)
             if result.get("isError") in (None, False):
+                for name, figure in search_figures(result).items():
+                    call_parts.count(name, figure)
                 return result
             refused = GatewayError("search_refused", _limit_in("\n".join(_text_items(result))) or "search_error")
         except GatewayError as exc:
@@ -1879,8 +1921,7 @@ async def run_search(client: SplunkMcpClient, spl: str, ctx: ToolContext) -> dic
         pause_s = random.uniform(0.0, most_s) + (refused.retry_after_s or 0.0)
         if loop.time() + pause_s > last_start or ctx.abandoned.is_set() or not ctx.again():
             break
-        ctx.facts.pause_s += pause_s
-        with contextlib.suppress(TimeoutError):
+        with contextlib.suppress(TimeoutError), call_parts.during("pause"):
             await asyncio.wait_for(ctx.abandoned.wait(), pause_s)
             break  # nobody waits for the answer
     raise refused

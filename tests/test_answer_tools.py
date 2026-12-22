@@ -4662,6 +4662,8 @@ async def test_a_step_of_several_reads_has_one_span_and_one_call_entry_per_read_
     search_ms = next(call["ms"] for call in line["calls"] if call.get("tool") == "manuals_search")
     read_ms = next(call["ms"] for call in line["calls"] if call.get("outcome") == "ok" and call.get("tool") == "dataset_read")
     assert search_ms >= 40 > read_ms
+    # The wait for a slot of the agent's own is stated on a further read, apart from its time.
+    assert ["slot_ms" in call for call in line["calls"] if call["type"] == "tool"] == [False, True]
     assert dict(next(s for s in exporter.get_finished_spans() if s.name == "root").attributes)[
         "rag.tool_research_refused"] == 1
     assert ledger.stop_reason == "model_done"

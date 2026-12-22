@@ -1148,10 +1148,11 @@ async def run_tool_research(
             done.recorded.found(found, new_items=len(new_hits))
         return ManualsSearch(len(observations), "complete", len(found.hits), len(new_hits))
 
-    async def _search_one(one: _Read, step: int, solo: bool) -> _Searched:
+    async def _search_one(one: _Read, step: int, solo: bool, slot_ms: int | None) -> _Searched:
         if solo:
             notes.started("search")
         with tool_call(one.tool, step=step) as recorded:
+            recorded.set(slot_ms=slot_ms)
             done = _Searched(None, recorded)
             try:
                 async with asyncio.timeout(time_before_reserve(settings, deadline_left)) as reserve:
@@ -1171,7 +1172,7 @@ async def run_tool_research(
                     recorded.found(done.found, new_items=0)
         return done
 
-    async def _read_one(one: _Read, step: int, solo: bool) -> Observation:
+    async def _read_one(one: _Read, step: int, solo: bool, slot_ms: int | None) -> Observation:
         lane = SOURCES[one.source]
         bound = read_bound(settings, deadline_left, one.source)
         # A read that keeps its slot until it has ended is given its source's whole timeout:
@@ -1182,6 +1183,7 @@ async def run_tool_research(
             notes.started("read")
         observation: Observation
         with tool_call(one.tool, step=step) as recorded:
+            recorded.set(slot_ms=slot_ms)
             if in_flight is not None and in_flight.would_skip(one.source):
                 recorded.set(would_skip=True)
             try:
@@ -1199,7 +1201,7 @@ async def run_tool_research(
                 in_flight.ended(one.source, observation.code)
         return observation
 
-    lanes: Mapping[str, Callable[[_Read, int, bool], Awaitable[Observation | _Searched]]] = {
+    lanes: Mapping[str, Callable[[_Read, int, bool, int | None], Awaitable[Observation | _Searched]]] = {
         "read": _read_one, "search": _search_one,
     }
 
@@ -1211,9 +1213,10 @@ async def run_tool_research(
         back when the step stops waiting for the read, or when the read has ended where no
         cancellation reaches it (`_Lease`)."""
         source = SOURCES[one.source]
-        lease = offered = None
+        lease = offered = slot_ms = None
         if limits is not None and further:
             slot = limits.slot(one.source)
+            asked = time.monotonic()
             try:
                 # The limit is the process's: other turns' further reads may hold every slot
                 # for longer than this stage may wait.
@@ -1221,13 +1224,14 @@ async def run_tool_research(
                     await slot.acquire()
             except TimeoutError:
                 return None
+            slot_ms = int((time.monotonic() - asked) * 1000)
             lease = _Lease(limits, one.source, slot)
             if source.held_to_end:
                 offered = _LEASE.set(lease)
         try:
             if _left() <= 0:
                 return None
-            return await lanes[source.lane](one, step, solo)
+            return await lanes[source.lane](one, step, solo, slot_ms)
         finally:
             if offered is not None:
                 _LEASE.reset(offered)

@@ -23,6 +23,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from opentelemetry import trace
 
+from rosetta import call_parts
 from rosetta import tracing as tracing_mod
 from rosetta.mcp import bridge
 from rosetta.mcp.backend import ZosBackend, ZosBackendError
@@ -249,14 +250,16 @@ def _read_in_session(
     # below runs outside it, so concurrent reads stay concurrent.
     try:
         if breaker is None:
-            backend = _open_backend(config, connect)
+            with call_parts.during("session"):
+                backend = _open_backend(config, connect)
         else:
-            with breaker.logon_slot(wait_s=logon_wait_s):
+            with breaker.logon_slot(wait_s=logon_wait_s), call_parts.during("session"):
                 backend = _open_backend(config, connect)
     except Exception as exc:  # noqa: BLE001 — mapped to stable error codes
         code, message = bridge._classify_error(exc)
         return bridge._tool_error(code, message)
 
+    call_parts.enter("source")
     try:
         if name == "dataset_read":
             return bridge.dataset_read(
@@ -282,8 +285,10 @@ def _read_in_session(
                 backend, config, parsed_args["library"], parsed_args["prefix"]
             )
     finally:
-        with contextlib.suppress(Exception):  # best-effort close only
+        # Best-effort close only.
+        with contextlib.suppress(Exception), call_parts.during("session"):
             backend.close()
+        call_parts.enter(None)
     raise KeyError(name)
 
 
@@ -389,10 +394,12 @@ def handle_request(
     *,
     session_call: bridge.SessionCall | None = None,
     deadline: float | None = None,
+    parts: call_parts.CallParts | None = None,
 ) -> dict | None:
     """Handle one decoded JSON-RPC message. Returns None for notifications
     (no reply) and for anything that must not produce output. `deadline`: a tools/call's
-    total deadline as stamped at its arrival (`_run_tool`)."""
+    total deadline as stamped at its arrival (`_run_tool`); `parts`: its time, measured from
+    there on, which the result carries in its `_meta`."""
     if not isinstance(message, dict):
         return _error(None, INVALID_REQUEST, "request must be an object")
     method = message.get("method")
@@ -446,10 +453,11 @@ def handle_request(
             attributes={"mcp.tool": tool_name},
         ) as span:
             try:
-                result = _run_tool(
-                    tool_name, arguments, config, connect, breaker=breaker,
-                    session_call=session_call, deadline=deadline, caller=_caller(params),
-                )
+                with call_parts.measured(parts):
+                    result = _run_tool(
+                        tool_name, arguments, config, connect, breaker=breaker,
+                        session_call=session_call, deadline=deadline, caller=_caller(params),
+                    )
             except (KeyError, ValueError) as exc:
                 return _error(msg_id, INVALID_PARAMS, f"invalid tool call: {exc}")
             span.set_attributes(
@@ -459,7 +467,7 @@ def handle_request(
                     "mcp.is_error": bool(result.get("isError")),
                 }
             )
-        return _ok(msg_id, result)
+        return _ok(msg_id, result if parts is None else {**result, "_meta": parts.meta()})
     return _error(msg_id, METHOD_NOT_FOUND, f"unsupported method: {method}")
 
 
@@ -598,6 +606,7 @@ def create_app(
         except ValueError:
             return JSONResponse(_error(None, PARSE_ERROR, "invalid JSON"), status_code=400)
         parent_ctx = tracing_mod.parent_context(request.headers)
+        parts = call_parts.CallParts()
         # The call's total deadline starts here, before the request queues for a worker thread
         # (and for a session slot): the agent's wait for this reply started earlier still.
         deadline = None if config.call_timeout_s is None else time.monotonic() + config.call_timeout_s
@@ -617,6 +626,7 @@ def create_app(
                 breaker=active_breaker,
                 session_call=session_call,
                 deadline=deadline,
+                parts=parts,
             )
         except Exception:  # noqa: BLE001 — framing must never die
             reply = _error(
