@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -1858,10 +1859,22 @@ def find_rows_at(result: Mapping[str, Any], source: str, path: Sequence[str]) ->
 
 # A search refused for one of these surely did not run, and the reason passes with time. Any
 # other failure is never tried again: a timeout or a broken connection may have left it running.
-TRIED_AGAIN: Final = frozenset({"not_connected", "rate", "overloaded", "search_quota"})
-# The most a call pauses before each further try; the pause is a random time up to it, so
-# searches refused together do not come back together.
-RETRY_PAUSES_S: Final = (1.0, 2.0, 4.0)
+TRIED_AGAIN: Final = frozenset({"rate", "search_quota"})
+# These too, when they came within `AT_ONCE_S` of the request. A proxy says the same 503 when
+# Splunk went away under a search that ran, and an address that does not answer costs the whole
+# time for a connection at each try.
+TRIED_AGAIN_AT_ONCE: Final = frozenset({"not_connected", "overloaded"})
+AT_ONCE_S: Final = 1.0
+# The most a call pauses before each further try; the pause is a random time between half of it
+# and the whole, so that Splunk has a moment and searches refused together do not come back together.
+RETRY_PAUSES_S: Final = (2.0, 4.0, 8.0)
+# The least time a further try must have before its call ends.
+LEAST_TRY_S: Final = 10.0
+
+
+def _may_ask_again(refused: GatewayError) -> bool:
+    return refused.cause in TRIED_AGAIN or (
+        refused.cause in TRIED_AGAIN_AT_ONCE and refused.after_s <= AT_ONCE_S)
 
 
 # What a server may state of the search it ran, by the names Splunk uses (as job properties and in
@@ -1896,17 +1909,18 @@ def search_figures(result: Mapping[str, Any]) -> dict[str, int]:
 
 async def run_search(client: SplunkMcpClient, spl: str, ctx: ToolContext) -> dict[str, Any]:
     """The run-query result of `spl`, asked again only when Splunk surely did not run it. The one
-    place a search is repeated. A further try starts before half of the call's time is over, after
-    the server's own `Retry-After` when it named one, inside the gateway's limit of repeats and
-    only while the caller waits. The call keeps its slot while it pauses: the slot stands for
+    place a search is repeated. A further try comes after the server's own `Retry-After` when it
+    named one, inside the gateway's limit of repeats, only while the caller waits and with
+    `LEAST_TRY_S` left; it ends with the call, so its slot is free once the caller has its answer. The call keeps its slot while it pauses: the slot stands for
     room at Splunk, and Splunk just said there is none for another search. `isError` (Splunk's
     one-minute and 1000-event failures, guardrail refusals) is `search_refused`."""
     loop = asyncio.get_running_loop()
-    began = loop.time()
-    last_start = began if ctx.ends_at is None else (began + ctx.ends_at) / 2
+    ends_at = math.inf if ctx.ends_at is None else ctx.ends_at
     for tries, most_s in enumerate((*RETRY_PAUSES_S, None), 1):
         call_parts.count("tries", tries)
         deadline = loop.time() + client.backend.timeout_s
+        if tries > 1:
+            deadline = min(deadline, ends_at)
         try:
             await client.session(deadline)
             if ctx.abandoned.is_set():
@@ -1919,10 +1933,10 @@ async def run_search(client: SplunkMcpClient, spl: str, ctx: ToolContext) -> dic
             refused = GatewayError("search_refused", _limit_in("\n".join(_text_items(result))) or "search_error")
         except GatewayError as exc:
             refused = exc
-        if most_s is None or refused.cause not in TRIED_AGAIN:
+        if most_s is None or not _may_ask_again(refused):
             break
-        pause_s = random.uniform(0.0, most_s) + (refused.retry_after_s or 0.0)
-        if loop.time() + pause_s > last_start or ctx.abandoned.is_set() or not ctx.again():
+        pause_s = random.uniform(most_s / 2, most_s) + (refused.retry_after_s or 0.0)
+        if loop.time() + pause_s + LEAST_TRY_S > ends_at or ctx.abandoned.is_set() or not ctx.again():
             break
         with contextlib.suppress(TimeoutError), call_parts.during("pause"):
             await asyncio.wait_for(ctx.abandoned.wait(), pause_s)

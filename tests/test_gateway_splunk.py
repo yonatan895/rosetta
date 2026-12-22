@@ -646,6 +646,19 @@ def _raises(error: type[httpx2.HTTPError]) -> Any:
     return respond
 
 
+def _after(seconds: float, respond: Any) -> Any:
+    async def later(request: httpx2.Request) -> httpx2.Response:
+        await asyncio.sleep(seconds)
+        return respond(request)
+    return later
+
+
+async def _endless() -> Any:
+    while True:
+        yield b"x"
+        await asyncio.sleep(1.0)
+
+
 def _reply(**body: object) -> Any:
     return lambda request: httpx2.Response(200, headers={"content-type": "application/json"}, json={
         "jsonrpc": "2.0", "id": json.loads(request.content)["id"], **body})
@@ -670,7 +683,8 @@ class _Troubled:
             self.asked.append(asyncio.get_running_loop().time())
             respond = self.answer(len(self.asked), request)
             if respond is not None:
-                return respond(request)
+                answer = respond(request)
+                return await answer if asyncio.iscoroutine(answer) else answer
         return await self.fake.handler(request)
 
     async def search(self) -> tuple[str, float]:
@@ -689,23 +703,27 @@ def _status(status: int, text: str = CANARY, **headers: str) -> Any:
 
 @pytest.mark.parametrize(("trouble", "cause", "code"), [
     (_raises(httpx2.ConnectError), "not_connected", None),
-    (_raises(httpx2.ConnectTimeout), "not_connected", None),
     (_status(429), "rate", None),
     (_status(503), "overloaded", None),
-    (_status(503, _FULL), "search_quota", None),
+    (_after(0.1, lambda _: httpx2.Response(503, content=_endless())), "overloaded", None),
+    (_after(20.0, _status(503, _FULL)), "search_quota", None),
     (_is_error(_FULL), "search_quota", None),
     (_reply(error={"code": -32000, "message": _FULL}), "search_quota", None),
     # Splunk did not run it, but no pause frees a disk; its text names the concurrency fields too.
     (_status(503, _DISK), "disk_quota", "upstream_unavailable"),
     (_is_error(_DISK), "disk_quota", "search_refused"),
+    # An address that does not answer is not waited for twice.
+    (_after(5.0, _raises(httpx2.ConnectTimeout)), "not_connected", "upstream_unavailable"),
     # It may have run, or would fail the same way again.
+    (_after(20.0, _status(503)), "overloaded", "upstream_unavailable"),
     (_is_error(f"Search exceeded 1000 events {CANARY}"), "search_error", "search_refused"),
     (_reply(error={"code": -32000, "message": CANARY}), "rpc_error", "upstream_error"),
     (_status(500), "status", "upstream_unavailable"),
     (_raises(httpx2.RemoteProtocolError), "broken", "upstream_unavailable"),
     (_raises(httpx2.ReadTimeout), "timeout", "upstream_timeout"),
-], ids=["refused connection", "no connection", "429", "503", "503 full quota", "error full quota", "rpc full quota",
-        "503 full disk", "error full disk", "error", "rpc error", "500", "broken", "timeout"])
+], ids=["refused connection", "429", "503", "503 endless text", "late 503 full quota", "error full quota",
+        "rpc full quota", "503 full disk", "error full disk", "no connection", "late 503", "error", "rpc error", "500",
+        "broken", "timeout"])
 def test_only_a_search_splunk_surely_did_not_run_is_asked_again(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, trouble: Any, cause: str, code: str | None,
 ):
@@ -746,16 +764,37 @@ def test_ten_searches_at_once_all_end_in_their_time_and_ask_a_troubled_splunk_li
     assert (sum(outcome == "ok" for outcome, _ in ended) >= 5) == (until < 60)
 
 
-@pytest.mark.parametrize(("retry_after", "outcome"), [("7", "ok"), ("40", "upstream_unavailable")])
+@pytest.mark.parametrize(("retry_after", "outcome"), [("7", "ok"), ("55", "upstream_unavailable")])
 def test_splunks_own_retry_after_is_kept_or_the_search_is_not_asked_again(
     tmp_path: Path, retry_after: str, outcome: str,
 ):
-    """A stated time is waited for in full; past half of the call's time a new search could not
-    end before its caller has gone, so none is started."""
+    """A stated time is waited for in full with the call's own pause, one to two seconds, after it;
+    when too little of the call's time is left then, no search is started and the call ends at once."""
     splunk_side = _Troubled(tmp_path, lambda n, _: _status(429, **{"Retry-After": retry_after}) if n == 1 else None)
     ended, at = run_virtual(splunk_side.search())
     assert ended == outcome
-    assert at < 1 if outcome != "ok" else splunk_side.asked[1] >= 7.0
+    assert at < 1 if outcome != "ok" else 8.0 <= splunk_side.asked[1] <= 9.0
+
+
+def test_a_further_try_ends_with_its_call_and_its_slot_goes_to_the_next(tmp_path: Path):
+    """One slot. A search waits 25 seconds in line, is refused with a stated 15 and would then take 45;
+    another user asks at 40 seconds and starts as soon as the first has its answer. Kills: a try with
+    a whole time of its own; the call's time counted from its slot and not from its arrival."""
+    def answer(n: int, _: object) -> Any:
+        splunk_side.fake.call_delay = {1: 25.0, 3: 45.0}.get(n, 5.0)
+        return _status(429, **{"Retry-After": "15"}) if n == 2 else None
+
+    splunk_side = _Troubled(tmp_path, answer, max_concurrent_total=1)
+
+    async def later(at: float) -> tuple[str, float]:
+        await asyncio.sleep(at)
+        return await splunk_side.search()
+
+    async def run() -> list[tuple[str, float]]:
+        return await asyncio.gather(later(0.0), later(0.0), later(40.0))
+
+    assert run_virtual(run()) == [("ok", 25.0), ("upstream_timeout", 60.0), ("ok", 65.0)]
+    assert 41.0 <= splunk_side.asked[2] <= 42.0 and splunk_side.asked[3] == 60.0
 
 
 @pytest.mark.parametrize("asks", [1, 0], ids=["during a pause", "while the session is set up"])
@@ -852,7 +891,7 @@ def test_the_agent_is_told_where_the_time_of_a_search_went(tmp_path: Path):
     assert first == {"legs": {"queue_ms": 0, "session_ms": 1000, "source_ms": 5000, "transfer_ms": 2000},
                      "tries": 1, **counts}
     pause = second["legs"].pop("pause_ms")
-    assert 3000 <= pause <= 4000
+    assert 4000 <= pause <= 5000
     assert second == {"legs": {"queue_ms": 8000, "source_ms": 5000, "transfer_ms": 2000}, "tries": 2, **counts}
     assert abs(sum(first["legs"].values()) - first_ms) <= 5
     assert abs(sum(second["legs"].values()) + pause - second_ms) <= 5

@@ -7,6 +7,7 @@ an LLM. Contract: docs/team-tools.md#gateway-runtime."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -90,7 +91,8 @@ CAUSES: Final = frozenset({
 
 class GatewayError(Exception):
     """A refused or failed tool call with a fixed client-facing message. `cause` is the
-    operator's finer class of it, one of `CAUSES`, for the decision log only."""
+    operator's finer class of it, one of `CAUSES`, for the decision log only. `after_s` is how
+    long after the request a refusal, or the failure to connect, came."""
 
     def __init__(self, code: str, cause: str | None = None, retry_after_s: float | None = None) -> None:
         if code not in ERRORS or (cause is not None and cause not in CAUSES):
@@ -100,6 +102,7 @@ class GatewayError(Exception):
         self.message = ERRORS[code]
         self.cause = cause
         self.retry_after_s = retry_after_s
+        self.after_s = math.inf
 
 
 class GatewayConfigError(Exception):
@@ -1056,13 +1059,20 @@ class UpstreamTail:
     complete: bool
 
 
+# The longest a refusal's text is waited for: it comes with the status, or it is not needed.
+REFUSAL_TEXT_S: Final = 1.0
+
+
 async def _head(response: httpx2.Response) -> str:
-    """The first 4 KiB of a refusal's text, to be classed and dropped."""
+    """The first 4 KiB of a refusal's text, what came of it in `REFUSAL_TEXT_S`, to be classed
+    and dropped."""
     body = b""
-    async for chunk in response.aiter_bytes():
-        body += chunk
-        if len(body) >= 4096:
-            break
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(REFUSAL_TEXT_S):
+            async for chunk in response.aiter_bytes():
+                body += chunk
+                if len(body) >= 4096:
+                    break
     return body[:4096].decode("utf-8", "replace")
 
 
@@ -1208,9 +1218,10 @@ class UpstreamClient:
             raise RuntimeError("this gateway does not allow that method")
         url = self._url(path)
         body = bytearray()
-        deadline = asyncio.get_running_loop().time() + deadline_s
+        clock = asyncio.get_running_loop().time
+        began = clock()
         try:
-            async with asyncio.timeout_at(deadline):
+            async with asyncio.timeout_at(began + deadline_s):
                 async with self._client.stream(
                     method,
                     url,
@@ -1221,7 +1232,10 @@ class UpstreamClient:
                 ) as response:
                     status = response.status_code
                     if refused is not None and status in (429, 503):
-                        raise refused(status, response.headers.get("retry-after"), await _head(response))
+                        after_s = clock() - began
+                        refusal = refused(status, response.headers.get("retry-after"), await _head(response))
+                        refusal.after_s = after_s
+                        raise refusal
                     _raise_for_status(status)
                     content_type = response.headers.get("content-type", "")
                     kept = {k.lower(): v for k, v in response.headers.items()}
@@ -1235,7 +1249,9 @@ class UpstreamClient:
         except TimeoutError:
             raise GatewayError("upstream_timeout", "timeout") from None
         except httpx2.HTTPError as exc:
-            raise _unanswered(exc) from None
+            failure = _unanswered(exc)
+            failure.after_s = clock() - began
+            raise failure from None
         finally:
             call_parts.enter("source")
         return UpstreamResponse(status, bytes(body), content_type, kept)
@@ -1519,10 +1535,8 @@ class GatewayApp:
         slot = await self.limiter.acquire(
             principal.sub, self.caller_limits, turn=turn, wait_s=wait_s, gone=gone
         )
-        # A handler that finishes for nobody still ends: each backend call has its own shorter
-        # limit, and the last one starts before half of the call's time.
         call_parts.enter("source")
-        limit_s = 2 * self.limits.tool_timeout_s if self.finish_abandoned else ctx.ends_at - clock()
+        limit_s = self.limits.tool_timeout_s if self.finish_abandoned else ctx.ends_at - clock()
 
         async def handled() -> ToolOutput:
             return await asyncio.wait_for(tool.handler(ctx, args), limit_s)

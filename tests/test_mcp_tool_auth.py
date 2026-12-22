@@ -1381,13 +1381,13 @@ class _Watched(gw.UserLimiter):
 
         rivals, mine, before = full(), self.holds(sub, turn), self._waiting[:]
         most = max((self.holds(w.sub, w.turn) for w in rivals), default=0)
+        newest = [w for w in rivals if self.holds(w.sub, w.turn) == most][-1:]
         room = super()._place(sub, turn, own)
         lost = [w for w in before if w not in self._waiting]
         assert room is (not rivals or most >= mine + 2), "a place refused or given wrongly"
         assert not room or not full(), "a queue over its bound"
-        assert len(lost) == (room and bool(rivals)), "a place lost for nothing"
+        assert lost == (newest if room else []), "a place lost by another than the newest of who holds most"
         self.lost += len(lost)
-        assert all(self.holds(w.sub, w.turn) == most - 1 for w in lost), "lost by one who held fewer"
         return room
 
 
@@ -1554,7 +1554,7 @@ def test_every_call_ends_in_its_time_and_gives_its_slot_back(
             assert abs(answer[0] - span[1]) < 1e-6 and abs(span[1] - span[0] - ask.runs) < 1e-6
         else:
             assert answer is None or answer[1] == "upstream_timeout"
-            stopped = span[0] + min(ask.runs, 120.0) if finish else min(ends, left_at)
+            stopped = span[0] + min(ask.runs, 60.0) if finish else min(ends, left_at)
             assert abs(span[1] - stopped) < 1e-6
 
 

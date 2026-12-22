@@ -693,11 +693,12 @@ caller's own token is never forwarded.
 - A JSON-RPC error answer is `upstream_error`; other statuses map as in the
   backend client above. Every request of one try shares one deadline,
   `backend.timeout_s`.
-- A search that surely did not run is asked again: no connection was made, a 429, a 503, or
-  Splunk's text for its limit of searches at once. At most three more tries, after a random
-  pause of up to 1, 2 and 4 seconds plus a stated `Retry-After` in seconds, none after half of the call's
-  time, each counted under the rates, and at most 20 a minute for all callers. A full
-  disk quota, a timeout, a broken connection, a refusal and any other error are answered at once
+- A search that surely did not run is asked again: a 429, Splunk's text for its limit of
+  searches at once, or, when it came within a second of the request, any other 503 or a refused connection.
+  At most three more tries, after a random pause between half and the whole of 2, 4 and 8 seconds plus a
+  stated `Retry-After` in seconds, none with under 10 seconds of the call's time left, each ended with the call and
+  counted under the rates, and at most 20 a minute for all callers. A later 503, an address that does not answer, a full
+  disk quota, a timeout, a broken connection, a refusal and any other error end the call
   ([ADR-0017](adr/0017-tool-directed-research.md) S17). A search that ran out of time is called off with
   `notifications/cancelled`; whether the server stops it is not known.
 

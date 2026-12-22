@@ -2100,15 +2100,21 @@ connection held a call for the call's whole time.
 - **S17. A Splunk search that surely did not run is asked again** (approved in
   outcome 2026-12-22: "robust timeouts, retrying and exponential backoffs"; the
   values are proposed). The Splunk gateway is the one place that repeats, and only it.
-  - *What:* a connection that was not made, a 429, a 503, and Splunk's own text for a
-    full quota of searches ("maximum number of concurrent"), as a 503 or in a tool error.
+  - *What:* a 429, Splunk's own text for a full quota of searches ("maximum number of
+    concurrent"), as a 503 or in a tool error, and, when it came within a second of the
+    request (`AT_ONCE_S = 1`), a 503 without that text or a refused connection. A later 503 may
+    come from a proxy whose Splunk went away under the search. A connection that timed out is
+    not tried again: S16's five seconds are its whole cost.
     Nothing else: a timeout or a connection that broke after the request was sent may have
     left the search running; a full disk ("maximum disk usage quota", "minimum free disk
     space") is no passing load, though its text names the same concurrency fields; a
     refused argument or permission and an error of an unknown form would fail again.
-  - *When:* at most three more tries, after a random pause of up to 1, 2 and 4 seconds
-    (`RETRY_PAUSES_S`), a stated `Retry-After` added to it. None starts after half of the
-    call's time, or once its caller has left. Each counts under the per-minute rates, and
+  - *When:* at most three more tries, after a random pause between half and the whole of 2, 4 and
+    8 seconds (`RETRY_PAUSES_S`), a stated `Retry-After` added to it in full. None starts
+    with under 10 seconds of the call's time left (`LEAST_TRY_S`: after the longest wait in line and
+    the longest pauses 16 are left, so it stops only a try after a long `Retry-After` or in a call
+    given little time), or once its caller has left. A further try ends with its call, and the slot is
+    then free. The refusal's text is read for a second at most (`REFUSAL_TEXT_S`). Each counts under the per-minute rates, and
     all callers together get 20 a minute (`AGAIN_PER_MINUTE`), a third of the default rate.
   - *Its slot:* a call keeps it while it pauses. The slot stands for room at Splunk, which
     has just said there is none; given back, it would only bring the next waiting call to the same refusal.

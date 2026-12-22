@@ -2802,10 +2802,10 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-22 Splunk searches are asked again when Splunk is full, and the log says where the time went
 
-- **A Splunk search that Splunk did not take is asked again** by the Splunk gateway: when no connection was
-  made, Splunk said it was overloaded, or its limit of searches at once was reached. Up to three more tries with
-  growing random pauses, inside the time the search has anyway. A search that timed out or may have run is
-  never repeated. z/OS and GitLab reads are not repeated ([Splunk gateway](team-tools.md#splunk-gateway)).
+- **A Splunk search that Splunk did not take is asked again** by the Splunk gateway: when the connection was
+  refused, Splunk said at once that it was overloaded, or its limit of searches at once was reached. Up to three more
+  tries with growing random pauses, inside the time the search has anyway. A search that timed out or may have run is
+  never repeated, and an address that does not answer still costs about five seconds. z/OS and GitLab reads are not repeated ([Splunk gateway](team-tools.md#splunk-gateway)).
 - The gateway's log line of a failed call names the reason in one word (`cause`), for example
   `search_quota` or `disk_quota`. The texts users read are unchanged.
 - **The turn's log line splits the time of each live read** into waiting, connection and logon, the source's work and
