@@ -3637,6 +3637,54 @@ async def test_a_job_is_read_only_when_named_before_the_step_and_within_the_zos_
     assert all(answer_tools._TOOL_LINES[tool] in tools for tool in _JOB_CATALOGUE)
 
 
+_NAMES_FROM_NOWHERE = {  # the question, what the model asks for, the read made when nothing refuses it
+    "a-data-set": ("Which LFAREA do we use?", _ask("SYS1.PARMLIB(IEASYS00)"),
+                   ("dataset_read", "SYS1.PARMLIB(IEASYS00)")),
+    "a-library": ("Which LFAREA do we use?", _list_ask("SYS1.PARMLIB"), ("member_list", "SYS1.PARMLIB(*)")),
+    "the-start-of-a-longer-name": ("What is in SYS1.PARMLIB.OLD and SYS1.PARMLIB-OLD?", _ask("SYS1.PARMLIB(IEASYS00)"),
+                                   ("dataset_read", "SYS1.PARMLIB(IEASYS00)")),
+    "the-end-of-a-longer-name": ("What is in TEST.SYS1.PARMLIB and MY-SYS1.PARMLIB?", _list_ask("SYS1.PARMLIB"),
+                                 ("member_list", "SYS1.PARMLIB(*)")),
+}
+
+
+@pytest.mark.parametrize("decides", ["datasets", "jobs", ""])
+@pytest.mark.parametrize("case", sorted(_NAMES_FROM_NOWHERE))
+async def test_a_data_set_named_nowhere_is_refused_only_while_the_security_product_decides(case: str, decides: str):
+    """Without a list of data sets on the bridge such a name would be a guess against the site's
+    security product; with one the bridge's own check answers it, as before."""
+    question, reply, read = _NAMES_FROM_NOWHERE[case]
+    reads = Reads()
+    ledger = await _run(ScriptedModel(reply, '{"done": true}'), reads, catalogue=_LIST_CATALOGUE, searched=(question,),
+                        settings=_settings(tool_research_tools="dataset_read,member_list",
+                                           zowe_mcp_security_product_decides=decides))
+    if decides == "datasets":
+        assert (reads.calls, ledger.stop_reason) == ([], "invalid_arguments")
+    else:
+        assert (reads.calls, ledger.stop_reason) == ([(*read, 1)], "model_done")
+
+
+@pytest.mark.parametrize(("question", "excerpt", "replies", "calls"), [
+    ("What is in sys1.parmlib?", "LFAREA.", [_ask("SYS1.PARMLIB(IEASYS07)")], [("dataset_read", "SYS1.PARMLIB(IEASYS07)", 1)]),
+    ("What is in 'SYS1.PARMLIB'?", "LFAREA.", [_list_ask("SYS1.PARMLIB")], [("member_list", "SYS1.PARMLIB(*)", 1)]),
+    ("Where is LFAREA set?", "It is set in SYS1.PARMLIB.", [_ask("SYS1.PARMLIB(IEASYS07)")],
+     [("dataset_read", "SYS1.PARMLIB(IEASYS07)", 1)]),
+    ("What does USER.JCL(RUN) start?", "LFAREA.", [_ask("USER.JCL(RUN)"), _ask("PAY.CNTL.LIB(STEP1)")],
+     [("dataset_read", "USER.JCL(RUN)", 1), ("dataset_read", "PAY.CNTL.LIB(STEP1)", 2)]),
+], ids=["member-chosen-by-the-model", "listing", "named-in-an-excerpt", "named-in-an-earlier-read"])
+async def test_while_the_security_product_decides_a_name_the_turn_holds_is_read(
+    question: str, excerpt: str, replies: list[str], calls: list,
+):
+    """The library must stand in the question, an excerpt or a read's text, in any case; which
+    member of it to read is the model's choice."""
+    reads = Reads({"USER.JCL(RUN)": _obs("USER.JCL(RUN)", "//S1 EXEC PGM=X\n//IN DD DSN=PAY.CNTL.LIB(STEP0),DISP=SHR\n")})
+    await _run(ScriptedModel(*replies, '{"done": true}'), reads, catalogue=_LIST_CATALOGUE, searched=(question,),
+               hits=[_hit(text=excerpt)],
+               settings=_settings(tool_research_tools="dataset_read,member_list",
+                                  zowe_mcp_security_product_decides="datasets"))
+    assert reads.calls == calls
+
+
 def test_a_job_reads_ledger_line_names_what_was_read_and_no_reader_takes_it_for_a_data_set():
     """The status and the log state their kind of read; the state of play refuses a chat holding
     such a line with the strip key on, as it refuses a listing's, and the earlier reads list none."""

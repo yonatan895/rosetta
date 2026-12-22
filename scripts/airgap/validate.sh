@@ -353,6 +353,14 @@ if [ "$TOOL_RESEARCH_ENABLED" = "true" ] && [ -n "${TOOL_RESEARCH_PIPE_SECRET:-}
     esac
 fi
 
+case "$SPLUNK_GATEWAY_ENABLED $GITLAB_GATEWAY_ENABLED $ZOS_READ_ENABLED" in
+    *true*)
+        # The namespace and each source's own Secret were read above.
+        require_group_statement_secret
+        [ "${OPENWEBUI_ENABLED:-true}" != "true" ] ||
+            echo "    Group statement Secret '$GROUP_STATEMENT_SECRET' is present, well formed and no other Secret's value" ;;
+esac
+
 echo "==> 4b. Retired console Route leftovers (ADR-0018)"
 check_retired_console_cookie
 if [ "$RETIRED_COOKIE_IN_USE" = "1" ]; then

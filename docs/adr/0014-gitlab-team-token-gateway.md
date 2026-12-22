@@ -258,3 +258,11 @@ fails).
   reach the model only redacted and framed as data, like every other result.
 - Verification: the prose row for this record; the HTTP/lifecycle row for
   the gateway ([live-stack](../live-stack.md#verification-minimums)).
+
+## Proposed amendment: guard (b) reads GITLAB_TOOL_GROUPS
+
+- **Status:** proposed 2026-12-22, pending the maintainer; decided in [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).
+- `GITLAB_TOOL_GROUPS` replaces `GITLAB_GATEWAY_APPROVED_ROLES` in D4 and in the amendment of 2026-12-10: it is
+  required in either caller mode and holds every Open WebUI admin role. Sign-in may be wider.
+- E4 is confirmed for every member of these groups before a site lists them.
+- D5: Open WebUI pods are admitted only while a Team model is on.

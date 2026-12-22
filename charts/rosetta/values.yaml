@@ -238,12 +238,14 @@ openwebui:
 # models.reasoning.model; with two on, one connection entry and Team model id
 # per gateway (one Team model per tool set); see docs/deploy.md (Team tools).
 teamTools:
-  # Open WebUI group UUID (not the name: v0.13.4 matches grants by id); empty: admin-only.
-  groupId: ""
+  # Who may use a source is tunables.agent.SPLUNK_TOOL_GROUPS and GITLAB_TOOL_GROUPS
+  # (docs/deploy.md#tool-groups): the agent's tools and a Team model's tool server alike.
   model:
     # Always this per-leg data key, even when gateway.apiKeySecretKey is set.
     apiKeySecretKey: openwebui-llm-api-key
-    # LiteLLM CIDRs (a policy cannot match names); required when a tool is on.
+    # LiteLLM CIDRs (a policy cannot match names). Set: a Team model is on, and Open
+    # WebUI calls the gateways itself. Empty: only the agent calls a gateway, and no
+    # path from Open WebUI renders; refused when tool research lists no tool of it.
     egress:
       cidrs: []
       port: 443
@@ -257,11 +259,6 @@ teamTools:
     # Operator Secret: splunk-mcp-token; bearer-secret (bearer mode); optional
     # token-exchange-client-secret (oidc mode).
     secretName: ""
-    # Bearer mode (ADR-0015 D7, ADR-0014 D4 guard (b)): refused at render unless
-    # every Open WebUI admin role is listed here (exact names) and, unless groupId
-    # above names the team group, every sign-in role as well. This gateway's own
-    # list: gitlab.approvedRoles and zosRead.approvedRoles do not count.
-    approvedRoles: []
     # Gateway config JSON (templates, allowed_indexes, macros).
     config: ""
     # PEM of the CA behind the Splunk management port.
@@ -291,10 +288,6 @@ teamTools:
     # Operator Secret: gitlab-token; bearer-secret (bearer mode); optional
     # token-exchange-client-secret (oidc mode).
     secretName: ""
-    # Bearer mode (ADR-0014 D4 guard (b)): refused at render unless every Open
-    # WebUI admin role is listed here (exact names) and, unless groupId above
-    # names the team group, every sign-in role as well.
-    approvedRoles: []
     # Gateway config JSON (base_url, allowed_groups, allowed_projects, limits).
     config: ""
     # PEM of the CA behind the GitLab HTTPS endpoint.
@@ -320,8 +313,8 @@ teamTools:
 # logon breaker is per process and the z/OS side permits the ID from one source
 # address: the EgressIP cluster-admin scopes to app: rag-mcp-ftp (the chart never
 # renders one) or, under ADR-0012's proposed amendment, the addresses of the nodes
-# the bridge may run on (nodeNames narrows them). Refused at render: an
-# Open WebUI role not in approvedRoles, networkPolicy off,
+# the bridge may run on (nodeNames narrows them). Refused at render: no
+# tunables.agent.ZOS_TOOL_GROUPS or an admin role outside it, networkPolicy off,
 # allowedNamespaces; Open WebUI off without dryRun, or on without the Pipe's
 # audit tag.
 zosRead:
@@ -342,8 +335,9 @@ zosRead:
   auditKey:
     secretName: ""
     key: audit-key
-  # Every Open WebUI sign-in and admin role, exact names.
-  approvedRoles: []
+  # Kinds of name (datasets, jobs) with no list below on purpose: the site's security
+  # product alone decides what the z/OS user reads. An empty list without this is refused.
+  securityProductDecides: []
   # Exact dataset or PDS(MEMBER) names, upper case. With libraryAllowlist, nothing
   # else is read; one of the two is required.
   datasetAllowlist: []
@@ -405,14 +399,12 @@ zosRead:
 # registration, no bridge and no z/OS read. Refused at render: a tool without
 # enabled, a name outside the catalogue, a tool without pipeSecret, a z/OS tool
 # (dataset_read, member_list, job_status, jes_spool_read) not in zosRead.enabledTools (the
-# agent would offer nothing), a z/OS tool without zosRead.enabled (its approved-roles and
+# agent would offer nothing), a z/OS tool without zosRead.enabled (its group and
 # caller-path guards are the z/OS read's, and they and this list are all a read
 # in the mode needs: the mode's secret admits the request), and a tool with
 # Open WebUI on, zosRead off and no auditKey. splunk_search is refused without
 # teamTools.splunk.enabled, without splunk.secretName (or naming another
-# Secret of the gateway, the mode or zosRead), without an smf block, and unless
-# every Open WebUI sign-in and admin role is in teamTools.splunk.approvedRoles
-# (either auth mode).
+# Secret of the gateway, the mode or zosRead), and without an smf block.
 toolResearch:
   enabled: false
   # One name per tool switched on. Catalogue: dataset_read, manuals_search,

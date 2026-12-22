@@ -131,7 +131,8 @@ HAND_JOB = "by-hand"
 # process the night starts (and only there): feedback, metrics, z/OS reads and tool
 # research. Each switch is set off and every other variable of its family (a tool list,
 # an endpoint, a Secret, a key) is removed, so no setting that depends on the switch is left
-# to fail validation or to be compared. Trace export is off by removing its family. Research
+# to fail validation or to be compared. Trace export is off by removing its family, and so is
+# the check of a user's groups: the night's requests have no signed-in user. Research
 # mode stays as served: it adds model calls only to a request that asks for it, and the
 # night's requests never do.
 CHILD_SWITCHES = {
@@ -141,7 +142,7 @@ CHILD_SWITCHES = {
     "TOOL_RESEARCH_ENABLED": "false",
 }
 CHILD_FAMILIES = ("FEEDBACK_", "METRICS_", "ZOWE_MCP_", "TOOL_RESEARCH_",
-                  "OTEL_EXPORTER_OTLP_")
+                  "OTEL_EXPORTER_OTLP_", "GROUP_STATEMENT_", "PREVIOUS_GROUP_STATEMENT_")
 
 VERDICTS = ("pass", "fail")
 FINISH_REASONS = ("stop", "length", "content_filter", "tool_calls", "abort", "other")

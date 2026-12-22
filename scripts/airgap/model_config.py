@@ -240,6 +240,31 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
         "60f9df2",
         "remove it; an answer cut by the length limit after some text was shown always ends with the cut-off line",
     ),
+    (
+        "ZOS_READ_APPROVED_ROLES",
+        "d22cca9",
+        ("set ZOS_TOOL_GROUPS to the Open WebUI groups whose members may use z/OS reads, with every "
+         "OPENWEBUI_OIDC_ADMIN_ROLES value among them, and remove it; the agent now asks for the user's group on "
+         "every read"),
+    ),
+    (
+        "SPLUNK_GATEWAY_APPROVED_ROLES",
+        "d22cca9",
+        ("set SPLUNK_TOOL_GROUPS to the Open WebUI groups whose members may use the Splunk tools, with every "
+         "OPENWEBUI_OIDC_ADMIN_ROLES value among them, and remove it"),
+    ),
+    (
+        "GITLAB_GATEWAY_APPROVED_ROLES",
+        "d22cca9",
+        ("set GITLAB_TOOL_GROUPS to the Open WebUI groups whose members may use the GitLab tools, with every "
+         "OPENWEBUI_OIDC_ADMIN_ROLES value among them, and remove it"),
+    ),
+    (
+        "TEAM_TOOLS_GROUP_ID",
+        "d22cca9",
+        ("set SPLUNK_TOOL_GROUPS and GITLAB_TOOL_GROUPS to group names, not ids, and remove it; a Team model's tool "
+         "server is granted to the same groups"),
+    ),
 )
 
 
@@ -557,7 +582,6 @@ GITLAB_AUTH_MODES = ("oidc", "bearer")
 # rosetta.gateways.common: Limits.tool_timeout_s); the bastion cannot import them.
 GITLAB_JOB_LOG_READ_DEFAULT = 20
 GITLAB_TOOL_TIMEOUT_DEFAULT = 30
-_GROUP_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def _cidr_list(key: str, raw: str) -> list[str]:
@@ -666,44 +690,62 @@ def _gitlab_gateway_config(text: str, mode: str) -> None:
                          "(the only variable the chart sets, from Secret key token-exchange-client-secret)")
 
 
-# ADR-0014 D4 guard (b), which ADR-0015 D7 applies to the Splunk gateway; repeated by the chart
-# (rosetta.teamBearerGuard). In bearer mode a gateway knows no user, so who signs in to Open
-# WebUI, who administers it, and the team group's grant are the only controls on who reaches its
-# tools. One rule and one message family for every team gateway; each gateway has its own approved
-# list, because each list records another premise (ADR-0014 E4, ADR-0015 E1). The diagnostic names
-# keys, never roles or the group id.
-def _bearer_guard_message(gateway: str, decision: str) -> str:
-    return (f"{gateway}_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES "
-            f"must be listed in {gateway}_GATEWAY_APPROVED_ROLES, and every role in "
-            "OPENWEBUI_OIDC_ALLOWED_ROLES too unless TEAM_TOOLS_GROUP_ID names the team group "
-            f"({decision}); role names are not shown. Approve the roles after the premise "
-            f"review, or keep {gateway}_GATEWAY_ENABLED=false")
+# Who may use a live source (docs/agent.md#tool-groups), repeated by the chart (rosetta.toolGroups).
+# The three *_TOOL_GROUPS keys are the only statement of it: the agent asks for the user's group on
+# every request, and a Team model's tool server is granted to the same groups. Sign-in may be wider.
+# An Open WebUI admin can install code in that pod, so an admin role outside the groups is refused.
+# Diagnostics name keys, never groups or roles.
+TOOL_GROUP_KEYS = {"zos": "ZOS_TOOL_GROUPS", "splunk": "SPLUNK_TOOL_GROUPS", "gitlab": "GITLAB_TOOL_GROUPS"}
+# The Secret both pods read the group statement's key from (docs/agent.md#user-groups): one fixed
+# name, so it is no operator key.
+GROUP_STATEMENT_SECRET = "rag-group-statement"
+# What decides by the user's groups: a key here that is neither empty nor `false` needs the statement.
+# common.sh GROUP_STATEMENT_USERS is the same list.
+GROUP_STATEMENT_USERS = ("ZOS_READ_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED")
 
 
-_GITLAB_GUARD_B = _bearer_guard_message("GITLAB", "ADR-0014 D4 guard (b)")
-_SPLUNK_GUARD_B = _bearer_guard_message("SPLUNK", "ADR-0015 D7, ADR-0014 D4 guard (b)")
+def require_tool_groups(values: Mapping[str, str], source: str, switch: str) -> list[str]:
+    """The groups that may use `source`, which `switch` turns on; refused when none is named, so a
+    source never runs with nobody or everybody by accident."""
+    key = TOOL_GROUP_KEYS[source]
+    raw = values.get(key, "")
+    if not raw:
+        raise ValueError(f"{switch}=true refused without {key}: a live source is permitted only to the Open WebUI "
+                         f"groups the operator names, and to nobody by default. Set {key} to those groups, or keep "
+                         f"{switch}=false (docs/deploy.md#tool-groups)")
+    groups = str(tunables.BY_NAME[key].parse(raw)).split(",")
+    admins = [role.strip() for role in values.get("OPENWEBUI_OIDC_ADMIN_ROLES", "").split(",") if role.strip()]
+    if any(role not in groups for role in admins):
+        raise ValueError(f"{switch}=true refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be listed in {key}, "
+                         "because an Open WebUI admin can install code in that pod and reach the source whatever is "
+                         f"granted; names are not shown. List the admin role, or keep {switch}=false "
+                         "(docs/deploy.md#tool-groups)")
+    return groups
 
 
-def _approved_roles(key: str, values: Mapping[str, str]) -> list[str]:
-    """A gateway's approved team roles, first spelling kept once; the shape is checked whenever set."""
-    raw_roles = values.get(key, "")
-    if raw_roles and _NAME_LIST.fullmatch(raw_roles) is None:
-        raise ValueError(f"{key} must be a comma-separated list of role names")
-    return list(dict.fromkeys(raw_roles.split(","))) if raw_roles else []
+def _require_gateway_groups(config: str, key: str, groups: list[str]) -> None:
+    """In oidc mode the gateway admits by the token's groups: they may not be wider than the key."""
+    admitted = json.loads(config)["auth"].get("allowed_groups")
+    if not isinstance(admitted, list) or any(name not in groups for name in admitted):
+        raise ValueError(f"{key}_GATEWAY_CONFIG_FILE auth.allowed_groups must name only groups of {key}_TOOL_GROUPS: "
+                         "the gateway would admit others by their own token; names are not shown")
 
 
-def _require_bearer_guard(values: Mapping[str, str], approved: list[str], refusal: str) -> None:
-    """Both forms: every admin role is an approved team role, because an Open WebUI admin reaches a
-    tool server and the Team model whatever is granted. Form 2 is the team group's grant
-    (TEAM_TOOLS_GROUP_ID, shape-checked by the caller): the sign-in roles may then be wider than
-    the team. Form 1, without the group, is the z/OS role guard's rule (ADR-0012 D3(b)): every
-    sign-in role is approved too, and no role at all establishes nothing."""
-    team_group = bool(values.get("TEAM_TOOLS_GROUP_ID", ""))
-    role_keys = ("OPENWEBUI_OIDC_ADMIN_ROLES",) if team_group else (
-        "OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
-    team_only = [role.strip() for key in role_keys for role in values.get(key, "").split(",") if role.strip()]
-    if (not team_group and not team_only) or any(role not in approved for role in team_only):
-        raise ValueError(refusal)
+def group_statement(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The chart's `groupStatement` values while a key of GROUP_STATEMENT_USERS is set: without the
+    signed statement of a user's groups the agent permits nobody."""
+    needed = any(values.get(key, "") not in ("", "false") for key in GROUP_STATEMENT_USERS)
+    if not needed or not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
+        return None
+    if any(value == GROUP_STATEMENT_SECRET for key, value in values.items() if key.endswith("_SECRET")):
+        raise ValueError(f"no *_SECRET key may name {GROUP_STATEMENT_SECRET}: the group statement's key has its own "
+                         "Secret, rotation and readers")
+    return {"secretName": GROUP_STATEMENT_SECRET}
+
+
+def _agent_calls(values: Mapping[str, str], *tools: str) -> bool:
+    """Whether tool research lists one of `tools`: the agent is then a caller of their gateway."""
+    return any(tool in _zos_items(values.get("TOOL_RESEARCH_TOOLS", "")) for tool in tools)
 
 
 def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[str, object] | None:
@@ -721,20 +763,19 @@ def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[s
     idp_cidrs = _cidr_list("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", values.get("GITLAB_GATEWAY_IDP_EGRESS_CIDRS", ""))
     idp_port = _tcp_port("GITLAB_GATEWAY_IDP_EGRESS_PORT", values.get("GITLAB_GATEWAY_IDP_EGRESS_PORT", ""), 443)
     resources = _chart_resources(values, "GITLAB_GATEWAY")
-    approved = _approved_roles("GITLAB_GATEWAY_APPROVED_ROLES", values)
     if not enabled:
         return None
     if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
         raise ValueError("GITLAB_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
                          "reached only through Open WebUI")
-    if mode == "bearer":
-        _require_bearer_guard(values, approved, _GITLAB_GUARD_B)
+    groups = require_tool_groups(values, "gitlab", "GITLAB_GATEWAY_ENABLED")
     config_file = values.get("GITLAB_GATEWAY_CONFIG_FILE", "")
     ca_file = values.get("GITLAB_GATEWAY_CA_FILE", "")
     required: dict[str, object] = {
         "GITLAB_GATEWAY_SECRET": secret, "GITLAB_GATEWAY_CONFIG_FILE": config_file,
         "GITLAB_GATEWAY_CA_FILE": ca_file, "GITLAB_GATEWAY_EGRESS_CIDRS": gitlab_cidrs,
-        "TEAM_MODEL_EGRESS_CIDRS": model_cidrs,
+        # The LiteLLM addresses turn the Team model on; a gateway only the agent calls needs none.
+        "TEAM_MODEL_EGRESS_CIDRS": model_cidrs or _agent_calls(values, "read_file", "read_job_log"),
         "LLM_MODEL_REASONING": values.get("LLM_MODEL_REASONING", ""),
         "LLM_BASE_URL (or GATEWAY_BASE_URL)": values.get("LLM_BASE_URL", "") or values.get("GATEWAY_BASE_URL", ""),
         "GATEWAY_API_KEY_SECRET": values.get("GATEWAY_API_KEY_SECRET", ""),
@@ -747,6 +788,8 @@ def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[s
                          f"{', '.join(missing)}. Set them, or keep GITLAB_GATEWAY_ENABLED=false")
     config = _site_text("GITLAB_GATEWAY_CONFIG_FILE", config_file)
     _gitlab_gateway_config(config, mode)
+    if mode == "oidc":
+        _require_gateway_groups(config, "GITLAB", groups)
     ca_bundle = _site_text("GITLAB_GATEWAY_CA_FILE", ca_file)
     if not pem_certificates(ca_bundle):
         raise ValueError("GITLAB_GATEWAY_CA_FILE must hold only PEM certificates that load "
@@ -760,8 +803,6 @@ def _gitlab_gateway(values: Mapping[str, str], model_cidrs: list[str]) -> dict[s
         "gitlabEgress": {"cidrs": gitlab_cidrs, "port": gitlab_port},
         "idpEgress": {"cidrs": idp_cidrs, "port": idp_port},
         "resources": resources,
-        # Written only when set, so a site that names no approved role writes what it did.
-        **({"approvedRoles": approved} if approved else {}),
     }
 
 
@@ -771,9 +812,6 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     writes nothing, so an existing deployment renders what it did; Splunk alone writes what it did
     before the GitLab gateway existed."""
     enabled = parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False)
-    group = values.get("TEAM_TOOLS_GROUP_ID", "")
-    if group and _GROUP_ID.fullmatch(group) is None:
-        raise ValueError("TEAM_TOOLS_GROUP_ID must be an Open WebUI group id (a lowercase UUID)")
     mode = values.get("SPLUNK_GATEWAY_AUTH_MODE", "") or "oidc"
     if mode not in SPLUNK_AUTH_MODES:
         raise ValueError("SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer")
@@ -787,23 +825,22 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     idp_cidrs = _cidr_list("SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", values.get("SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", ""))
     idp_port = _tcp_port("SPLUNK_GATEWAY_IDP_EGRESS_PORT", values.get("SPLUNK_GATEWAY_IDP_EGRESS_PORT", ""), 443)
     resources = _chart_resources(values, "SPLUNK_GATEWAY")
-    approved = _approved_roles("SPLUNK_GATEWAY_APPROVED_ROLES", values)
     if not enabled:
         gitlab = _gitlab_gateway(values, model_cidrs)
         if gitlab is None:
             return None
-        return {"groupId": group, "model": {"egress": {"cidrs": model_cidrs, "port": model_port}}, "gitlab": gitlab}
+        return {"model": {"egress": {"cidrs": model_cidrs, "port": model_port}}, "gitlab": gitlab}
     if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
         raise ValueError("SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
                          "reached only through Open WebUI")
-    if mode == "bearer":
-        _require_bearer_guard(values, approved, _SPLUNK_GUARD_B)
+    groups = require_tool_groups(values, "splunk", "SPLUNK_GATEWAY_ENABLED")
     config_file = values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")
     ca_file = values.get("SPLUNK_GATEWAY_CA_FILE", "")
     required: dict[str, object] = {
         "SPLUNK_GATEWAY_SECRET": secret, "SPLUNK_GATEWAY_CONFIG_FILE": config_file,
         "SPLUNK_GATEWAY_CA_FILE": ca_file, "SPLUNK_EGRESS_CIDRS": splunk_cidrs,
-        "TEAM_MODEL_EGRESS_CIDRS": model_cidrs,
+        # The LiteLLM addresses turn the Team model on; a gateway only the agent calls needs none.
+        "TEAM_MODEL_EGRESS_CIDRS": model_cidrs or _agent_calls(values, "splunk_search",),
         "LLM_MODEL_REASONING": values.get("LLM_MODEL_REASONING", ""),
         "LLM_BASE_URL (or GATEWAY_BASE_URL)": values.get("LLM_BASE_URL", "") or values.get("GATEWAY_BASE_URL", ""),
         "GATEWAY_API_KEY_SECRET": values.get("GATEWAY_API_KEY_SECRET", ""),
@@ -816,13 +853,14 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
                          f"{', '.join(missing)}. Set them, or keep SPLUNK_GATEWAY_ENABLED=false")
     config = _site_text("SPLUNK_GATEWAY_CONFIG_FILE", config_file)
     _splunk_gateway_config(config, mode)
+    if mode == "oidc":
+        _require_gateway_groups(config, "SPLUNK", groups)
     ca_bundle = _site_text("SPLUNK_GATEWAY_CA_FILE", ca_file)
     if not pem_certificates(ca_bundle):
         raise ValueError("SPLUNK_GATEWAY_CA_FILE must hold only PEM certificates that load "
                          "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
     gitlab = _gitlab_gateway(values, model_cidrs)
     return {
-        "groupId": group,
         "model": {"egress": {"cidrs": model_cidrs, "port": model_port}},
         "splunk": {
             "enabled": True,
@@ -833,8 +871,6 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
             "splunkEgress": {"cidrs": splunk_cidrs, "port": splunk_port},
             "idpEgress": {"cidrs": idp_cidrs, "port": idp_port},
             "resources": resources,
-            # Written only when set, so a site that names no approved role writes what it did.
-            **({"approvedRoles": approved} if approved else {}),
         },
         **({"gitlab": gitlab} if gitlab is not None else {}),
     }
@@ -991,6 +1027,27 @@ def _ipv4(text: str) -> bool:
     return _IPV4.fullmatch(text) is not None and all(int(part) <= 255 for part in text.split("."))
 
 
+# Written in place of a list: the site's security product alone decides which names the bridge's
+# z/OS user may read (ADR-0012 D2 as proposed 2026-12-22). A word, never an empty key: a lost line
+# must not widen what is read. It is no valid data set name or prefix (a qualifier has at most 8).
+ZOS_SECURITY_PRODUCT = "security-product"
+
+
+def zos_security_product_decides(values: Mapping[str, str]) -> list[str]:
+    """The kinds of name (datasets, jobs) left to the security product; the other list of the kind
+    must then be empty."""
+    kinds = []
+    for kind, key, other in (("datasets", "ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_LIBRARY_ALLOWLIST"),
+                             ("jobs", "ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_JES_OWNER_PREFIXES")):
+        if values.get(key, "").strip() != ZOS_SECURITY_PRODUCT:
+            continue
+        if values.get(other, ""):
+            raise ValueError(f"{key}={ZOS_SECURITY_PRODUCT} needs an empty {other}: either the security product "
+                             "alone decides, or a list narrows what it permits")
+        kinds.append(kind)
+    return kinds
+
+
 def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     """The chart's `zosRead` values, or None while z/OS reads are off. Shapes are checked whenever a
     key is set; required keys, the refusals and the CA file only when enabled. Off writes nothing,
@@ -1015,11 +1072,9 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     audit_key = values.get("ZOS_READ_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
     if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
         raise ValueError("ZOS_READ_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
-    raw_roles = values.get("ZOS_READ_APPROVED_ROLES", "")
-    if raw_roles and _NAME_LIST.fullmatch(raw_roles) is None:
-        raise ValueError("ZOS_READ_APPROVED_ROLES must be a comma-separated list of role names")
-    approved = list(dict.fromkeys(raw_roles.split(","))) if raw_roles else []
-    allowlist = zos_dataset_allowlist("ZOS_READ_DATASET_ALLOWLIST", values.get("ZOS_READ_DATASET_ALLOWLIST", ""))
+    open_kinds = zos_security_product_decides(values)
+    allowlist = [] if "datasets" in open_kinds else zos_dataset_allowlist(
+        "ZOS_READ_DATASET_ALLOWLIST", values.get("ZOS_READ_DATASET_ALLOWLIST", ""))
     libraries = zos_library_allowlist("ZOS_READ_LIBRARY_ALLOWLIST", values.get("ZOS_READ_LIBRARY_ALLOWLIST", ""))
     tools_message = ("ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read "
                      "(ADR-0012 D7) and member_list (ADR-0012 D2 as amended); uss_read and any other tool stay "
@@ -1027,7 +1082,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     tools = zos_bridge_tools(values)
     if not tools or any(tool not in (*ZOS_APPROVED_TOOLS, *ZOS_LISTING_TOOLS) for tool in tools):
         raise ValueError(tools_message)
-    job_prefixes = zos_jes_prefixes("ZOS_READ_JES_JOBNAME_PREFIXES", values.get("ZOS_READ_JES_JOBNAME_PREFIXES", ""))
+    job_prefixes = [] if "jobs" in open_kinds else zos_jes_prefixes(
+        "ZOS_READ_JES_JOBNAME_PREFIXES", values.get("ZOS_READ_JES_JOBNAME_PREFIXES", ""))
     owner_prefixes = zos_jes_prefixes("ZOS_READ_JES_OWNER_PREFIXES", values.get("ZOS_READ_JES_OWNER_PREFIXES", ""))
     host = values.get("ZOS_FTP_HOST", "")
     if host and (len(host) > 253 or _ZOS_HOST.fullmatch(host) is None):
@@ -1074,8 +1130,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     if policy_namespaces:
         raise ValueError("ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: "
                          f"{_ZOS_GUARD_C}")
-    # ADR-0012 D3 guard (b): every sign-in and admin role is approved (an admin
-    # role alone signs a user in). The lists are the ones Open WebUI renders.
+    # ADR-0012 D3 guard (b) as proposed 2026-12-22: the groups that may read are named.
     if parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
         if not audit_secret:
             raise ValueError("ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET: the docs Pipe tags every "
@@ -1084,13 +1139,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         if audit_secret == secret:
             raise ValueError("ZOS_READ_AUDIT_SECRET must not be ZOS_READ_SECRET: the Open WebUI pod must not "
                              "reference the Secret that holds the z/OS ID")
-        signed_in = [role.strip() for key in ("OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
-                     for role in values.get(key, "").split(",") if role.strip()]
-        if any(role not in approved for role in signed_in):
-            raise ValueError("ZOS_READ_ENABLED=true refused: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
-                             "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 "
-                             "guard (b)); role names are not shown. Approve the role after the premise review, "
-                             "or keep ZOS_READ_ENABLED=false")
+        require_tool_groups(values, "zos", "ZOS_READ_ENABLED")
     elif not dry_run:
         raise ValueError("ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with "
                          "ZOS_READ_DRY_RUN=true: live reads need the docs Pipe's sign-in role list and audit tag "
@@ -1115,7 +1164,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     ca_file = values.get("ZOS_FTP_CA_FILE", "")
     # Either list admits reads; with both empty the existing message names the member list.
     required: dict[str, object] = {
-        "ZOS_READ_SECRET": secret, "ZOS_READ_DATASET_ALLOWLIST": allowlist or libraries, "ZOS_FTP_HOST": host,
+        "ZOS_READ_SECRET": secret, "ZOS_READ_DATASET_ALLOWLIST": allowlist or libraries or "datasets" in open_kinds,
+        "ZOS_FTP_HOST": host,
         "ZOS_FTP_HOST_IP": host_ip, "ZOS_FTP_PASSIVE_PORTS": passive,
     }
     if mode == "ftps":
@@ -1136,10 +1186,10 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         if not pem_certificates(ca_bundle):
             raise ValueError("ZOS_FTP_CA_FILE must hold only PEM certificates that load "
                              "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
-    if set(tools) & set(ZOS_JES_TOOLS) and not job_prefixes and not owner_prefixes:
+    if set(tools) & set(ZOS_JES_TOOLS) and not job_prefixes and not owner_prefixes and "jobs" not in open_kinds:
         raise ValueError("ZOS_READ_ENABLED_TOOLS names a JES tool but ZOS_READ_JES_JOBNAME_PREFIXES and "
                          "ZOS_READ_JES_OWNER_PREFIXES are both empty: the bridge would deny every job")
-    if set(tools) & set(ZOS_LISTING_TOOLS) and not libraries:
+    if set(tools) & set(ZOS_LISTING_TOOLS) and not libraries and "datasets" not in open_kinds:
         raise ValueError("ZOS_READ_ENABLED_TOOLS names member_list but ZOS_READ_LIBRARY_ALLOWLIST is empty: "
                          "the bridge would deny every listing")
     return {
@@ -1149,10 +1199,11 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         "auditKey": {"secretName": audit_secret, "key": audit_key},
         "bridgeToken": {"secretName": token_secret},
         "pipeSecret": {"secretName": pipe_secret},
-        "approvedRoles": approved,
         "datasetAllowlist": allowlist,
         "libraryAllowlist": libraries,
         "enabledTools": tools,
+        # Written only when the operator wrote the word in place of a list.
+        **({"securityProductDecides": open_kinds} if open_kinds else {}),
         # The chart renders MCP_DATASET_ATTRIBUTES only when true: false renders the bridge as before.
         "datasetAttributes": dataset_attributes,
         "jesJobnamePrefixes": job_prefixes,
@@ -1326,9 +1377,8 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
                           smf: dict[str, dict[str, object]]) -> dict[str, object]:
     """ADR-0017 D4's render guards of splunk_search, in the chart helper's order: the gateway
     is deployed, the agent has a bearer Secret of its own, at least one SMF source has its site
-    names, each SMF index is one the gateway may search, and every sign-in and admin role is an
-    approved role of the gateway, in either of its auth modes (the agent knows no group on the
-    Docs path)."""
+    names, and each SMF index is one the gateway may search. Who may use the tool is
+    SPLUNK_TOOL_GROUPS, which the gateway's own check requires (require_tool_groups)."""
     if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
         raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true: the tool "
                          "reads through the Splunk gateway, as its second caller (ADR-0017 D4; ADR-0015). Set "
@@ -1369,22 +1419,14 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
             raise ValueError(f"{TOOL_RESEARCH_SPLUNK_SMF_KEYS[source]} index must be listed in backend.allowed_indexes "
                              "of SPLUNK_GATEWAY_CONFIG_FILE: the gateway refuses to start otherwise (ADR-0015 D2); "
                              "the value is not shown")
-    approved = _approved_roles("SPLUNK_GATEWAY_APPROVED_ROLES", values)
-    signed_in = [role.strip() for key in ("OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
-                 for role in values.get(key, "").split(",") if role.strip()]
-    if any(role not in approved for role in signed_in):
-        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
-                         "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in SPLUNK_GATEWAY_APPROVED_ROLES, in either "
-                         "gateway auth mode (ADR-0017 D4); role names are not shown. Approve the role after the "
-                         "premise review, or remove splunk_search from TOOL_RESEARCH_TOOLS")
     return {"secretName": secret, "smf": smf}
 
 
 def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
     """ADR-0017 D4's render guards of read_file and read_job_log, in the chart helper's order:
     the agent is the GitLab gateway's second caller (ADR-0014 D4 as amended), with a bearer
-    Secret of its own, closed caller paths, and every sign-in and admin role an approved role of
-    the gateway, in either of its auth modes (the agent knows no group on the Docs path)."""
+    Secret of its own, closed caller paths and listed sign-in roles. Who may use the tools is
+    GITLAB_TOOL_GROUPS, which the gateway's own check requires (require_tool_groups)."""
     remove = "or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS"
     if not parse_strict_bool("GITLAB_GATEWAY_ENABLED", values.get("GITLAB_GATEWAY_ENABLED", ""), False):
         raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log without GITLAB_GATEWAY_ENABLED=true: the "
@@ -1414,13 +1456,6 @@ def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
         raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log without OPENWEBUI_OIDC_ALLOWED_ROLES: no "
                          "listed sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). "
                          f"Set the sign-in roles, {remove}")
-    approved = _approved_roles("GITLAB_GATEWAY_APPROVED_ROLES", values)
-    admins = [role.strip() for role in values.get("OPENWEBUI_OIDC_ADMIN_ROLES", "").split(",") if role.strip()]
-    if any(role not in approved for role in allowed + admins):
-        raise ValueError("TOOL_RESEARCH_TOOLS names read_file or read_job_log: every role in "
-                         "OPENWEBUI_OIDC_ALLOWED_ROLES and OPENWEBUI_OIDC_ADMIN_ROLES must be listed in "
-                         "GITLAB_GATEWAY_APPROVED_ROLES, in either gateway auth mode (ADR-0017 D4; ADR-0014 D4 guard "
-                         "(b), E4); role names are not shown. Approve the role after the premise review, " + remove)
 
 
 # The agent's start-up rule for the mode (config.Settings._tool_research_bounds), restated:
@@ -2166,6 +2201,7 @@ def main(argv: list[str] | None = None) -> int:
         openwebui_config(os.environ)
         team_tools_config(os.environ)
         zos_read_config(os.environ)
+        group_statement(os.environ)
         tool_research_config(os.environ)
         site_eval_config(os.environ)
         # Site tunables (tunables.py): each set key against its own range.

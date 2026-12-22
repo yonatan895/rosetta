@@ -86,8 +86,8 @@ Every rule in `checks.py` has a counterexample in
 unit tests use (`tests/fake_splunk_mcp.py`) runs in a pod on the lane's agent image, served over
 HTTPS with the run's CA (`scripts/ci/fake_splunk_mcp_server.py`, `kind-splunk.yaml`; synthetic
 templates, indexes and rows). Open WebUI is re-rendered from the chart with `teamTools` on in
-bearer mode: the shipped example configuration pointed at the fake, the team group's id read from
-Open WebUI, the lane's admin role approved for the gateway (`teamTools.splunk.approvedRoles`), the IdP CA inside the complete bundle (`gateway.caConfigMapName`, no
+bearer mode: the shipped example configuration pointed at the fake, the team group and the
+lane's admin role named in `tunables.agent.SPLUNK_TOOL_GROUPS` (the pod resolves the names, and the lane runs its `--check`), the IdP CA inside the complete bundle (`gateway.caConfigMapName`, no
 `openwebui.oidc.caBundle`), and a shared `gateway.apiKeySecretKey` (`api-key`, not a LiteLLM key)
 beside Open WebUI's own `openwebui-llm-api-key`. The lane's default-deny egress policy excludes the
 gateway pod as it excludes Open WebUI. Step 9's admin step is done through the admin API here.
@@ -118,8 +118,8 @@ patches the deployed Deployment into `--mock` mode with the synthetic fixtures i
 `kind-zos.yaml`, keeping its label, so the chart's own Service and NetworkPolicy are what the
 lane proves; the chart never renders mock mode. The agent gets its `ZOWE_MCP_*` entries exactly as
 rendered. A client pod calls the agent's `/v1/chat` in the Pipe's request shape, holding the
-Pipe's read secret from the lane's `rag-zos-pipe` Secret as a mounted file (ADR-0012
-D3(e); never in argv or output), so the docs Pipe itself and its audit tag are not exercised
+Pipe's read secret from the lane's `rag-zos-pipe` Secret and the group statement key from
+`rag-group-statement` as mounted files (ADR-0012 D3(e); never in argv or output), so the docs Pipe itself and its audit tag are not exercised
 here. The lane's default-deny egress policy
 excludes the bridge pod. Limit: the bridge's two "blocked" egress probes (to the agent and the
 API server) use Service names, count a name-resolution failure as blocked, and have no positive
@@ -128,7 +128,8 @@ probe by IP with a DNS control). The chart refuses reads while its docs Pipe lac
 tag. Checks: an allowlisted read (outcome `complete`, byte count equal to the
 fixture), an off-list read (`denied`, no fixture text), the next ordinary request (a cited answer
 with no z/OS fields), the allowlisted read without the Pipe secret and with a wrong one (answered
-as with reads off: no z/OS fields, no fixture text, no audit line), the bridge's 401 without the bearer or with a wrong one, and both
+as with reads off: no z/OS fields, no fixture text, no audit line), the same read from a user outside
+`ZOS_TOOL_GROUPS` (the documentation answer, refused as `not_in_group`), the bridge's 401 without the bearer or with a wrong one, and both
 NetworkPolicy directions.
 
 Not automated (site checks, [deploy.md step 9](deploy.md#splunk-gateway-deploy)): the admin UI
@@ -215,7 +216,7 @@ proxy images come from the bundle through `airgap:load`. It follows the
     `TOOL_RESEARCH_PIPE_SECRET` name (`rag-tools-pipe` holds tool research's own secret, a
     generated value of its own, never the read's) and applies the lane's
     stand-ins (`kind-zos.yaml`: the fixture members, the kubelet-probe policy the bridge needs to
-    turn Ready on Kind, and the client pod that holds the Pipe's two secrets as Open WebUI does);
+    turn Ready on Kind, and the client pod that holds the Pipe's two secrets and the group statement key as Open WebUI does);
   - `tools-env` prints the `airgap.env` lines: z/OS reads against those stand-ins, research mode,
     `TOOL_RESEARCH_TOOLS=dataset_read,manuals_search` and `TOOL_RESEARCH_PIPE_SECRET`, at the
     chart's request deadline;

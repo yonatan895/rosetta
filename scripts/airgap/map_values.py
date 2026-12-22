@@ -26,6 +26,7 @@ try:
         agent_resources,
         embedding_overrides,
         feedback_config,
+        group_statement,
         ingest_overrides,
         ingest_resources,
         lenient_bool,
@@ -61,6 +62,7 @@ except ModuleNotFoundError:
         agent_resources,
         embedding_overrides,
         feedback_config,
+        group_statement,
         ingest_overrides,
         ingest_resources,
         lenient_bool,
@@ -188,6 +190,18 @@ def refuse_retired_ui_value(values: dict) -> None:
     if "ui" in values:
         die("the release values set the retired chart value ui.enabled; the operator console was "
             "removed (ADR-0018): remove it")
+
+
+def refuse_retired_role_values(values: dict) -> None:
+    """No release value may select the role lists and the group id that the *_TOOL_GROUPS keys
+    replaced: the chart no longer reads them, so an old list would silently mean nothing."""
+    team = values.get("teamTools") or {}
+    if "groupId" in team or any("approvedRoles" in (block or {}) for block in (
+            team.get("splunk"), team.get("gitlab"), values.get("zosRead"))):
+        die("the release values set a retired chart value (teamTools.groupId, teamTools.splunk.approvedRoles, "
+            "teamTools.gitlab.approvedRoles or zosRead.approvedRoles); who may use a live source is "
+            "tunables.agent.SPLUNK_TOOL_GROUPS, tunables.agent.GITLAB_TOOL_GROUPS and "
+            "tunables.agent.ZOS_TOOL_GROUPS (docs/deploy.md#tool-groups)")
 
 
 def refuse_retired_condense_value(values: dict) -> None:
@@ -332,6 +346,12 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     # ADR-0017 tool-directed research, default off; after the z/OS owner, whose guards it needs.
     try:
         tool_research = tool_research_config(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+
+    # The Secret of the signed group statement, while a live source is on.
+    try:
+        statement = group_statement(os.environ)
     except ValueError as exc:
         die(str(exc))
 
@@ -614,6 +634,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         **({"teamTools": team_tools} if team_tools else {}),
         **({"zosRead": zos_read} if zos_read else {}),
         **({"toolResearch": tool_research} if tool_research else {}),
+        **({"groupStatement": statement} if statement else {}),
         **({"siteEval": site_eval} if site_eval else {}),
         **({"tunables": tunable_values} if tunable_values else {}),
         "route": {
@@ -682,6 +703,7 @@ def main(argv: list[str]) -> int:
     refuse_retired_values(values)
     refuse_retired_ui_value(values)
     refuse_retired_condense_value(values)
+    refuse_retired_role_values(values)
     namespace = values.pop("_meta")["namespace"]
     header = (
         "# Generated release values. Deployment input/evidence, "

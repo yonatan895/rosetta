@@ -48,6 +48,9 @@ CHOICE = tunables.Tunable("SAMPLE_CHOICE", "enum", "first", ("agent",), "operati
                           choices=("first", "second"))
 
 
+# Lists of group names as a directory writes them: any script, a backslash, blanks inside a name and
+# a semicolon, which every other list of names refuses.
+GROUP_KEYS = {"ZOS_TOOL_GROUPS", "SPLUNK_TOOL_GROUPS", "GITLAB_TOOL_GROUPS"}
 # Texts one list of names refuses beyond what every list refuses, written out per entry.
 MORE_REFUSED = {"QUERY_HEBREW_PREFIXES": ["true", "1", "\u05d4\u05d4\u05d4", "\u05d4a"]}
 
@@ -57,8 +60,10 @@ def is_number(entry: tunables.Tunable) -> bool:
 
 
 def supplied(entry: tunables.Tunable) -> str:
-    """SUPPLIED as text the entry refuses: with blanks for a list of names, which takes it, and
-    with slashes for a sentence, which takes blanks too."""
+    """SUPPLIED as text the entry refuses: with blanks for a list of names, which takes it, with
+    slashes for a sentence, which takes blanks too, and with a "$" for group names, which take both."""
+    if entry.name in GROUP_KEYS:
+        return f"{SUPPLIED}$"
     return SUPPLIED.replace("-", " " if entry.most else "/") if entry.kind == "str" else SUPPLIED
 
 
@@ -97,6 +102,11 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
         return {low: low, high: high, "A": "A"}, [  # type: ignore[dict-item]
             supplied(entry), " ", ",", f" {low}", f"{low} ", f"{low}\n", f"{low}\nQuery", f"{high}A",
             *[f"a{mark}b" for mark in "\"'$`\\:;#&|<>(){}*?!~=%\t\xe9"]]
+    if entry.name in GROUP_KEYS:
+        names = ["CORP\\Mainframe Team", "צוות מערכת,CORP\\équipe", "a;b", "A" * 120]
+        return {low: low, high: high, **{text: text for text in names}}, [  # type: ignore[dict-item]
+            supplied(entry), " ", f"{low},", f",{low}", f"{low},,{low}", f"{low}, {low}", f"{low} ,{low}", f" {low}",
+            f"{low} ", f"{low}\n", ",".join([str(low)] * 9), "A" * 121, *[f"a{mark}b" for mark in "\"'$\t\n"]]
     if entry.kind == "str":
         longest = ["A" * entry.id_chars] if entry.id_chars else []
         return {low: low, high: high, **{text: text for text in longest}}, [  # type: ignore[dict-item]
@@ -729,8 +739,8 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ("wiring", "set by the chart from the deployment's structure or from another key"): (
         "qdrant_url", "feedback_url", "feedback_store_path",
         "ingest_parse_tmp_dir", "bm25_cache_dir", "zowe_mcp_enabled", "zowe_mcp_base_url",
-        "zowe_mcp_dry_run", "context_cache_path", "tool_research_splunk_url", "tool_research_gitlab_url",
-        "llm_model_id",
+        "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "context_cache_path", "tool_research_splunk_url",
+        "tool_research_gitlab_url", "llm_model_id",
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
         "qdrant_api_key", "feedback_api_key", "feedback_service_token", "zowe_mcp_auth_token",

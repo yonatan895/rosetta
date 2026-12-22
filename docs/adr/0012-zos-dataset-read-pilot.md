@@ -99,6 +99,8 @@
   - **Bridge topology, transport & breaker (D4, D5, D9):** standalone `ClusterIP` Deployment (`app: rag-mcp-ftp`, `restricted-v2`), bearer auth + `app: rag-agent`-only ingress NetworkPolicy, explicit `ftp.set_pasv(True)`, one cluster-admin `EgressIP` bound in the site security product to the ID, pinned transport (`ftps` verified fail-closed or owner-accepted `plain`, no downgrade), and per-process 530 logon-failure breaker; an optional per-process FTP session cap `ZOS_FTP_MAX_SESSIONS` (unset or 0: no limit; [deploy](../deploy.md#zos-session-cap)); each tool call ends at a total deadline equal to the agent's `ZOWE_MCP_TIMEOUT_S` from its arrival (rendered as `MCP_FTP_CALL_TIMEOUT_S`, no key of its own), and the bridge closes the FTP control connection after every call, `QUIT` answered or not ([deploy](../deploy.md#zos-call-deadline)).
   - **Content & feedback boundary (D6):** `TYPE A` text (`latin-1` default), trailing-blank strip, 256 KiB cap (head/tail windowing for job logs with open-key redaction), screened and delimited as `[z/OS observation]`. Product code never writes read content to logs, traces, Qdrant or feedback (`_record_feedback` suppressed and `Answer reference:` omitted on observation turns/histories; `STATE_OF_PLAY_ZOS_STRIP_ENABLED=false` by default, confirmed 2026-12-19).
 - **Still proposed (off by default; not yet accepted by the maintainer):**
+  - **Tool groups and no name lists (proposed 2026-12-22, built):** `ZOS_TOOL_GROUPS` replaces `ZOS_READ_APPROVED_ROLES`, and the word `security-product` may stand in place of a list ([amendment](#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)).
+  - **Logon stop (proposed 2026-12-22, built):** after a refused logon none is sent until an operator acts; the former cool-down let one more through every 15 minutes ([amendment](#amendment-proposed-2026-12-22-a-refused-logon-stops-all-logons)).
   - **Worker-node egress topology (proposed 2026-12-11):** worker-node addresses as a second topology beside `EgressIP` (`ZOS_BRIDGE_NODES` node affinity, empty by default).
   - **Spool read by DD name (proposed 2026-12-20):** `jes_spool_read` takes `ddname` (`JESMSGLG` or `JESYSMSG`) in place of `spool_id`; same scope (ADR-0017's job tools).
   - **Library member listing & dataset attributes (proposed 2026-12-12):** `member_list` fifth operation (off unless named in `ZOS_READ_ENABLED_TOOLS`) and `ZOS_READ_DATASET_ATTRIBUTES` (`MCP_DATASET_ATTRIBUTES`, default `false`).
@@ -516,6 +518,8 @@
    cool-down passes, so repeated failures cannot revoke the ID. The breaker
    is per process: the D8(c) site probe holds its own and is bounded to one
    logon per run instead.
+   **Proposed amendment (2026-12-22, built):** no cool-down; [a refused logon stops all logons until an operator
+   acts](#amendment-proposed-2026-12-22-a-refused-logon-stops-all-logons), and the probe shares the bridge's count.
 
 ## Shared credentials (replaces ADR-0011's z/OS row for the pilot)
 
@@ -838,3 +842,58 @@ above with no open point remaining. The maintainer accepted this record on
   parser), `bridge.py` (policy, rendering, codes), `server.py` (schema and
   dispatch), `site_probe.py` (`zos.member_list`), `mock.py`;
   [docs/agent.md](../agent.md) (the bridge's operations).
+
+## Amendment (proposed 2026-12-22): tool groups and no name lists
+
+- **Status:** proposed, pending the maintainer's reading of this text. He directed that the permissions
+  of the one shared z/OS user alone decide what z/OS returns. The groups are decided in
+  [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).
+- **D3(b), who may read.** `ZOS_READ_APPROVED_ROLES` is replaced by `ZOS_TOOL_GROUPS`. The premise of E3 and
+  D3(a) is restated: every member of these groups may read, with their own ID, what the one z/OS user can.
+- **D2, which names.** The operator may write the word `security-product` in place of the data set list,
+  and in place of the job name prefixes. The bridge then has no list for that kind of name and the
+  site's security product decides alone. An empty list stays refused, so losing a line widens
+  nothing. A list that is set still narrows, and an existing site does not change.
+- **What stays:** the closed operations, no submit, no wildcard, one exact validated name for each read, size,
+  rate, session and logon limits, the pinned egress, the audit tag on every line.
+- **What a missing list opens, and what bounds it.**
+
+  | Risk | Bound |
+  |---|---|
+  | A model, or text in a manual, proposes a name | a data set or library that the planner names must stand in the question or in text already read in the turn (`answer_tools.dataset_named`) |
+  | Repeated refusals suspend the shared user | `mcp/refused_names.py`: a refused name is not sent again for 10 minutes; after 4 refused names of one person or 12 of all in 15 minutes no new name is sent. Names read lately keep working |
+  | The reply tells whether a data set exists | the server's one reply for "absent" and "not permitted" becomes one code, `not_readable`, with one text |
+  | A read of a load library or an archived data set | the bridge reads the directory entry first in this mode, whatever `MCP_DATASET_ATTRIBUTES` says |
+
+- **D1, D6.** The ordinary read is planned for the chat routes only; `/v1/answer` has no signed-in user.
+- **Limits.** The counts are in one process and a restart clears them, so a restart loop would allow
+  more. The numbers are chosen without knowing the site's threshold, which the
+  [procedure](../deploy.md#zos-no-lists) asks for; where it is lower, the site keeps the lists.
+- **Rejected:** *an empty list means no list* (a lost line would widen); *one limit for the whole bridge* (one
+  person's typing errors would stop everybody); *a separate switch* (one more key that can contradict the
+  list).
+
+## Amendment (proposed 2026-12-22): a refused logon stops all logons
+
+- **Status:** proposed, pending the maintainer. It replaces D9's cool-down and D8(c)'s separate count for the probe.
+- **Why.** After a refused logon D9 let one more through every 15 minutes. A wrong or expired password with
+  people asking so added a refusal each time, until the security product suspended the user that everybody
+  reads with. A reply that could not be decoded, or a refusal other than 530, was not counted at all.
+- **Decision.**
+  1. After one refused logon the bridge sends none until an operator acts. Time never starts them again.
+  2. Any reply to the user name or password other than success is a refusal, except `421`. The replies do not
+     tell a wrong password from an address that is not permitted, so both stop.
+  3. A password that went out and got no reply counts half: the second in a row stops. One alone
+     does not, so a single lost connection does not switch the reads off.
+  4. The count is on the pod's own `/tmp` volume, so a container restart keeps it, and the site probe in
+     that pod reads and writes the same count.
+  5. The stop is visible: the pod is not Ready (`GET /readyz`), and the log has one fixed line. The Service
+     keeps the address, so the agent still gets the code `logon_failed` and the user the same text as before.
+- **Guarantee.** One pod sends a refused password once; twice when a logon without a reply came before it. Who
+  can change that: an operator, with a new pod or `POST /admin/reset-logon-breaker`, which needs the bridge's bearer.
+- **Limits.** A new pod starts at zero, so each replacement with the same password adds one at the first
+  read. Keeping the count beyond the pod needs a volume or a cluster API permission, and the bridge has neither by
+  design. The [procedure](../deploy.md#zos-logon-stop) has the operator ask for the user's limit and correct the password before a new pod.
+- **Rejected:** *a longer cool-down* (it only spreads the refusals); *one automatic second attempt* (it can only succeed
+  if someone acted, and that person can start the logons); *a digest of the password in the file, so that a new
+  password starts the logons by itself* (a short password can be found from its digest).
