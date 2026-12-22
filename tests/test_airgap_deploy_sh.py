@@ -1714,10 +1714,13 @@ def test_zos_name_list_that_sourcing_changes_refuses_deploy_before_mutation(tree
     assert not _helm_log(tree)
 
 
-def test_openwebui_without_an_admin_key_says_the_pipe_is_not_installed(tree):
-    r = _owui_deploy(tree, admin_key=False)
+@pytest.mark.parametrize("feedback", [False, True])
+def test_openwebui_without_an_admin_key_says_the_pipe_is_not_installed(tree, feedback):
+    """The Pipe of an earlier release goes on answering, so the notice says what the feedback store may miss."""
+    r = _owui_deploy(tree, *(FEEDBACK_ENV if feedback else ()), admin_key=False)
     assert r.returncode == 0, r.stderr
-    assert "docs Pipe NOT installed" in r.stdout
+    assert "docs Pipe NOT installed" in r.stdout and "goes on answering with it." in r.stdout
+    assert ("chats may not be saved in the feedback store" in r.stdout) is feedback
     assert "exec" not in _helm_log(tree).split()
 
 

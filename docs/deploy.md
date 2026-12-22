@@ -573,10 +573,11 @@ Compatibility and lifecycle decisions:
   - **Rollout.** Deploy applies the Qdrant release first and this policy with the application
     release after it. The peers are admitted by the labels their pods already carry, so the policy
     may arrive before, while or after they form a cluster, and it restarts no pod. Deploying the
-    previous bundle removes it, like any object that release does not render.
+    previous bundle removes it, like any object that release does not render. Uninstalling the
+    application release while Qdrant keeps running removes it too and opens every port, 6335 included.
   - **Limits.** A label is not a credential: whoever may create pods in this namespace can take one
-    of these labels, so the API keys stay the control on 6333 and 6334. The peer port stays plain
-    text. Site-gated, as for the agent policy: enforcement by the site's CNI, and that no site
+    of these labels, so the API keys stay the control on 6333 and 6334. On 6335 the label is the
+    only control, and the traffic stays plain text. Site-gated, as for the agent policy: enforcement by the site's CNI, and that no site
     policy allows more. A site that turns the toggle off restricts the Qdrant ports itself.
 
 - Open WebUI docs front end (ADR-0007, ADR-0008, **default on**): `OPENWEBUI_*`
@@ -3013,8 +3014,9 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
    admin key on the admin-only Function listing (a refused key, including a non-admin one,
    fails there and nothing is written), creates the Function when the listing lacks it (v0.13.4
    answers an absent Function with 401, so a 401 on the Function itself never decides) or
-   updates it, reads it back by hash and activates it. Until the key exists, deploy prints
-   `docs Pipe NOT installed` and the front end offers no model.
+   updates it, reads it back by hash and activates it. Without the key, deploy prints
+   `docs Pipe NOT installed`: a first install offers no model, and an upgrade goes on answering with the Pipe
+   it had, whose chats may then be [missing from the feedback store](agent.md#temporary-chats).
    With ratings on (`openwebui.ratings.enabled`, which follows `feedback.enabled`
    when unset since the [default changes](#default-changes-1274); `airgap.env` `OPENWEBUI_RATINGS_ENABLED`) the same
    run also installs the hash-checked rating Action, active and global, and prints
@@ -3101,7 +3103,9 @@ all off by default; there is no `airgap.env` key for them yet.
   needs the browser's live socket registration, which the pod holds in memory (the chart has no
   Redis). A pod restart (deploy, rollout, eviction) therefore loses every open temporary chat: the
   conversation cannot continue and its text is gone; the user starts a new one (source
-  reading at v0.13.4). `temporaryEnforced`
+  reading at v0.13.4). The feedback store does not record them either
+  ([contract](agent.md#temporary-chats)), so with `temporaryEnforced` on it stays almost empty.
+  `temporaryEnforced`
   (`USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED`) stops non-admins from starting a saved chat: the
   server refuses to create or import one. Admins are exempt, and a chat saved earlier can still be
   continued and stays until the purge. To enforce for one group only, leave this off and set the group's permission in the
@@ -3637,12 +3641,16 @@ release value or script output changes, whatever the keys below hold.
   each SMF source, comma-separated `name=value`: `index` (one of the gateway's
   `backend.allowed_indexes`), `sourcetype`, `retention_days` (1 to 366), `job`, and for SMF 30
   `step`, `procstep`, `program`, `completion`, `abend`, `subtype`, for the others `dataset`
-  and `record_type`. There is no default: a source left unset offers none of its templates, and
-  at least one is required. While `splunk_search` is listed (and only then) the chart renders
+  and `record_type`. SMF 30 takes three more, all optional ([what they do](team-tools.md#splunk-agent-caller)):
+  `job_number`, the field that holds the JES job identifier (SMF30JNM), so that two runs of one job can be told apart;
+  `subtype_value` when a step-end record's subtype is not written `4`, and `good_code`, for example
+  `good_code=0000`, which makes the failed-steps search faster (copy it from one good step's record
+  in Splunk). For the names themselves there is no default: a source left unset offers none of its templates, and
+  one source or one template of the site's own with `offer_to_agent` is required. While `splunk_search` is listed (and only then) the chart renders
   the agent's `TOOL_RESEARCH_SPLUNK_URL` and secret, the gateway's `SPLUNK_GATEWAY_AGENT_SECRET`,
   its `smf.json` names file, and an ingress rule for agent pods on the gateway's
   NetworkPolicy. Validate, deploy and the chart refuse `splunk_search` without the Splunk gateway
-  (`SPLUNK_GATEWAY_ENABLED=true`), without the Secret or an SMF block, with a block whose keys
+  (`SPLUNK_GATEWAY_ENABLED=true`), without the Secret, with neither an SMF block nor such a template, with a block whose keys
   or values fall outside those rules or an index the gateway may not search, or with `AGENT_NETWORK_POLICY=false` or
   `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set: the caller paths of ADR-0012 D3 guard (c)
   are closed for this tool as for z/OS reads, so with it listed no agent ServiceMonitor is
@@ -4277,8 +4285,9 @@ signal to decide, not to widen the list by default.
 chart sets `ENABLE_API_KEYS=true`, `USER_PERMISSIONS_FEATURES_API_KEYS=false` (users cannot
 create keys; admins bypass the permission) and `ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS=true` with
 `API_KEYS_ALLOWED_ENDPOINTS=/api/v1/functions,/api/v1/prompts`, so a key works only on the
-Functions and Prompts APIs. Rotate or delete the key after an install if you prefer: `deploy.sh`
-prints the explicit not-done notices without it. The settings are pending run-2 of the Kind
+Functions and Prompts APIs. Rotate or delete the key after an install if you prefer, but
+put one back before each upgrade: without it `deploy.sh` prints the explicit not-done notices and
+leaves the old Pipe and prompts in place. The settings are pending run-2 of the Kind
 qualification.
 
 **Shared prompts.** The chat `/` commands are repository-owned templates in
@@ -4583,28 +4592,51 @@ is the site procedure for the service-account role.
 
    <a id="splunk-agent-site-template"></a>
    **A site template for tool research (optional).** With `splunk_search` listed for tool
-   research, a template marked `"offer_to_agent": true` is offered to the agent beside the SMF
-   templates, after a gateway and an agent restart; unmarked templates stay the Team model's
+   research, a template marked `"offer_to_agent": true` is offered to the agent, beside the SMF
+   templates or alone, after a gateway and an agent restart; unmarked templates stay the Team model's
    only ([bounds](team-tools.md#splunk-agent-templates)). Mark only a template whose every result
-   all tool-research users may read. A worked example, with invented index and field names
-   (add `app_batch` and `app_online` to `allowed_indexes`):
+   all tool-research users may read. From a search that works in Splunk to a template, with invented
+   index and field names:
+
+   1. Take the search as you run it:
+      `(index=app_batch OR index=app_online) earliest=-4h ((sourcetype="batch:end" smf.JOB="PAY#01") OR
+      (sourcetype="online:abend" TRANID="TX01")) | eval feed=... | stats count AS abends BY feed`.
+   2. Take out `index=` and `earliest=`: the gateway writes them from `indexes` and the call.
+   3. Put each value that changes in braces, inside double quotes, and give it a type. `mvs_name` is a job,
+      step or program name (it may hold `#`, `$` and `@`), `mvs_dataset` a full data set name.
+   4. Save it as `abends_by_feed.json`:
 
    ```json
    {
      "name": "abends_by_feed",
      "description": "Abend counts of one job and one transaction, one row per feed.",
      "indexes": ["app_batch", "app_online"],
-     "search": "(sourcetype=\"batch:end\" JOBNAME=\"{job}\") OR (sourcetype=\"online:abend\" TRANID=\"{tran}\") | eval feed=if(sourcetype=\"online:abend\", \"online\", \"batch\") | stats count AS abends BY feed",
+     "search": "(sourcetype=\"batch:end\" smf.JOB=\"{job}\") OR (sourcetype=\"online:abend\" TRANID=\"{tran}\") | eval feed=if(sourcetype=\"online:abend\", \"online\", \"batch\") | stats count AS abends BY feed",
      "params": {
-       "job": {"type": "identifier", "description": "The batch job name."},
+       "job": {"type": "mvs_name", "description": "The batch job name."},
        "tran": {"type": "identifier", "description": "The transaction id."}
      },
      "max_window_s": 86400,
      "offer_to_agent": true,
      "lag_s": 600,
-     "example": {"job": "PAYJOB1", "tran": "TX01", "earliest": "-4h", "latest": "now"}
+     "example": {"job": "PAY#01", "tran": "TX01", "earliest": "-4h", "latest": "now"}
    }
    ```
+
+   5. [Check it](team-tools.md#splunk-check-templates), before any deploy or restart. The first command needs no
+      cluster; the second runs the example in the gateway pod, once the gateway runs:
+
+   ```sh
+   PYTHONPATH=src python3 -m rosetta.gateways.splunk --check-templates abends_by_feed.json
+   oc exec -i deploy/rag-splunk-gateway -- \
+     python3 -m rosetta.gateways.splunk --check-templates - --run < abends_by_feed.json
+   ```
+
+      The commands name every fault and its place, and print the composed search to paste into Splunk. Repeat until it is right and fast.
+   6. Add it to `backend.templates` (and its indexes to `allowed_indexes`), check the whole file the same way and deploy.
+
+   For counts over long windows, a [counting template](team-tools.md#splunk-counting-templates) is faster when the fields are
+   indexed; `--run` says whether they are.
 
    The model then chooses `abends_by_feed` and gives `job`, `tran`, `earliest` and `latest`;
    the gateway composes the search. **`default_earliest`** (optional, for example
@@ -6670,9 +6702,24 @@ It records:
   (`blockOwnerDeletion: false`) is the run's `mfr-proof-owner-<run>` ConfigMap in its
   namespace, so no ReplicaSet, StatefulSet or Job adopts it and then deletes it or the
   real pod; the operator therefore needs configmap create and delete in both namespaces.
-  The run is marked by an annotation, never a label. A probe
-  pod in the production namespace that no policy selects is the negative control: a
-  blocked result counts only for a target the control reached. A DNS probe that comes back
+  The run is marked by an annotation, never a label on these pods.
+
+  A blocked result counts only for a target the **control** reached: a pod in the production
+  namespace, labelled `app: ingest` as the release's own ingest pods, so the release's default
+  [Qdrant policy](#qdrant-networkpolicy) admits it. A block says different things by target:
+  - **Qdrant and the agent** (`prod_qdrant`, `prod_agent`): the target answers in production and the
+    role cannot reach it. It does not say which side refused, because the release's ingress
+    policies refuse a CI pod too, and Qdrant's also the bastion.
+  - **The listener** (`prod_listener`): the role's own egress policies hold without that help. It is
+    a pod the run starts in the production namespace, which accepts and closes connections on the Qdrant and
+    agent ports, with a NetworkPolicy of its own that opens it, and no other pod, to every
+    source. So no ingress policy, the site's included, can explain a block there. An
+    egress rule that names only the Qdrant or agent pods does not show at the listener; the static
+    egress check refuses it.
+  - **The other classes**: the address answers from production, so the block is the role's egress.
+
+  The operator needs NetworkPolicy create and delete in the production namespace, and its quota
+  room for three probe pods. A DNS probe that comes back
   `unresolved` is looked up once more after `DNS_RETRY_DELAY_S` (2 s) and the result is
   marked `retried`; no other outcome is retried. A CIDR wider than one
   address is not probed; give such a class a `--probe-host CLASS=HOST`.
@@ -6683,32 +6730,32 @@ or env value.
 Exit 0 means proven, 1 a violation, 2 a usage or environment error, an inconclusive
 result, or a run without `--probe` (verdict `static-only`, never the full proof). Run one
 proof at a time: each run first deletes probe objects (`mfr-proof-*` pods and
-`mfr-proof-owner-*` ConfigMaps with the annotation `isolation-proof.mainframe-rag.io/run`)
+NetworkPolicies and `mfr-proof-owner-*` ConfigMaps with the annotation `isolation-proof.mainframe-rag.io/run`)
 that an earlier run left, and removes its own on every exit, SIGTERM and SIGHUP included;
 only a SIGKILL leaves them for the next run, and deleting a leftover owner ConfigMap also
-garbage-collects its probe pods.
+garbage-collects its probe pods and the listener's policy.
 Tests: `tests/test_isolation_proof.py` (a stub `oc`, canary leak assertions).
 
 **Kind lane** (`kind-workspace-isolation`, [workflow](../.github/workflows/workspace-isolation.yml),
 `scripts/ci/workspace_isolation_kind.sh`, task `local:workspace:isolation-kind`). It runs
 the proof with `--probe` against real NetworkPolicies: Kind's default CNI (kindnetd, pinned
 kind v0.32.0) enforces them. The lane renders both templates with the pinned `oc process
---local` and applies them, with stand-ins for what the site provides: a real Qdrant and an
-agent HTTP stand-in behind the chart's default agent ingress policy, registry, GitLab and
+--local` and applies them, with stand-ins for what the site provides: a real Qdrant with the
+vendored chart's labels and an agent HTTP stand-in, behind copies of the chart's default agent and
+Qdrant ingress policies (`tests/test_helm_chart_contracts.py` holds them to the chart), registry, GitLab and
 LiteLLM listeners at their own /32 addresses outside the cluster, CoreDNS moved to an
 `openshift-dns` namespace behind the kube-dns Service, a runner-manager pod and a runner
 job pod named and labelled as GitLab Runner makes them. The
 UBI Python base from `images.txt` stands in for the dev kit image. The proof must report
-`proven`; with `mfr-dev-egress` deleted, and with an extra CI allow policy to production
-Qdrant, it must fail on both the static policy check and the live probe; restored, it must
+`proven`; with `mfr-dev-egress` deleted, and with an extra CI allow policy to the production
+namespace on 6333, it must fail on both the static policy check and the live probe (at the listener); restored, it must
 report `proven` again. It runs on pull requests that change the proof, the templates, the
 contract or the lane, nightly on main, and on dispatch.
 A green lane does not prove what only the site can:
 - OVN-Kubernetes semantics (post-DNAT matching, cross-node paths, a shared VIP for GitLab
   and the registry);
 - OpenShift DNS (the 5353 path) and `restricted-v2` admission;
-- the real GitLab Runner Operator, its manager labels, and TLS to the real endpoints;
-- drift between the hand-copied agent ingress policy and the chart.
+- the real GitLab Runner Operator, its manager labels, and TLS to the real endpoints.
 
 A stand-in that is down answers "refused", which counts as a reach. Those are proven only
 by the recorded site run of `isolation_proof.py --probe` (ADR-0009 §2).

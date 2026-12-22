@@ -19,7 +19,7 @@ from weakref import WeakKeyDictionary
 
 from qdrant_client import models
 
-from rosetta.config import DenseQuantization, Settings
+from rosetta.config import DenseQuantization, Settings, StagingSettings
 from rosetta.ingest import stage_timing
 from rosetta.ingest.chunk import Chunk
 from rosetta.ingest.copy_passthrough import Passthrough, RawBatch, rest_remote
@@ -376,7 +376,7 @@ def stored_rules_version(client: QdrantReader, settings: Settings) -> str | None
     return str((points[0].payload or {}).get("rules_v") or "")
 
 
-def delete_by_revision(client: QdrantPoints, settings: Settings, source_rev: str) -> None:
+def delete_by_revision(client: QdrantPoints, settings: StagingSettings, source_rev: str) -> None:
     """Delete exactly one source revision's points; other revisions stay untouched."""
     client.delete(
         settings.qdrant_collection,

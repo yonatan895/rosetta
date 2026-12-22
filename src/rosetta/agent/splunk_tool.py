@@ -53,6 +53,14 @@ PROMPT_CUT_MARKER: Final = "[... Splunk observation cut to fit the model window 
 ROWS_CUT_MARKER: Final = "[... more rows matched than are shown ...]"
 # The gateway's fixed line after a result as long as its row cap (gateways/smf.py).
 GATEWAY_ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than are shown."
+# Its line after an empty search for step ends when the last day holds no step end at all
+# (gateways/smf.py STEP_ENDS_LINE): the observation and the ledger repeat it, so an answer cannot
+# read a wrong site name or a dead feed as "nothing failed".
+GATEWAY_STEP_ENDS_LINE: Final = (
+    "No step end of any job could be found in the last day either, so this does not show that nothing ran or "
+    "failed: the site's SMF names or the SMF feed may need a check."
+)
+NO_STEP_ENDS: Final = "no_step_ends"
 
 SYSTEM_PROMPT_SPLUNK_EXTENSION: Final = (
     "\nSplunk Observation Protocol (this request includes rows read from the site's Splunk SMF "
@@ -70,6 +78,7 @@ _NAME_RE: Final = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
 _QUALIFIER: Final = r"[A-Z#$@][A-Z0-9#$@-]{0,7}"
 _DATASET_RE: Final = re.compile(rf"{_QUALIFIER}(?:\.{_QUALIFIER})+")
 _DATASET_MAX: Final = 44
+_MVS_SHAPES: Final = {"mvs_name": (_NAME_RE, 8), "mvs_dataset": (_DATASET_RE, _DATASET_MAX)}
 KIND_TEXT: Final[Mapping[str, str]] = {
     "mvs_name": "<1 to 8 upper-case letters, digits, #, $ or @, starting with a letter, # $ or @>",
     "mvs_dataset": "<exact upper-case data set name without a member, for example HLQ.NAME.DATA>",
@@ -111,6 +120,23 @@ SITE_HEADING: Final = (
 SITE_PREFERENCE: Final = (
     "Prefer the one template that answers the question in the fewest searches over several separate "
     "searches:"
+)
+# Stated of every answer of a counting template (the gateway's gateways/splunk.py COUNT_LINE).
+SITE_COUNT_LINE: Final = (
+    "This search counts indexed fields only: no row, or a zero, is not proof that nothing matched."
+)
+# Stated before the rows of an SMF search that carry a job number (the gateway's smf_templates.json
+# writes "unknown" for a record without one): the number alone is no run.
+JOB_NUMBER_LINE: Final = (
+    "A job number is reused over time: one run of a job is its name, its job number and its time together. "
+    '"unknown" means that a record gave no job number, so its run cannot be told from another.'
+)
+_JOB_NUMBER_COLUMNS: Final = ("job_number", "last_job_number")
+# The tool line of a deployment that offers its own templates only.
+SITE_ONLY_HEAD: Final = (
+    "- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its "
+    'parameters and never write a search. Arguments: {"template": "<template name>", "parameters": '
+    "{...}} with exactly that template's parameters. Templates:"
 )
 SITE_LAG_LINE: Final = "The data can lag by up to {lag} seconds, so the end of the window may be incomplete."
 
@@ -167,9 +193,9 @@ class SmfOffer:
 
 @dataclass(frozen=True)
 class SiteParam:
-    """One parameter of a site template, as the gateway lists it: its kind (identifier, enum or
-    integer), an enum's values or an integer's range, the operator's description, and whether a
-    call must give it."""
+    """One parameter of a site template, as the gateway lists it: its kind (identifier, one of
+    KIND_TEXT's z/OS names, enum or integer), an enum's values or an integer's range, the
+    operator's description, and whether a call must give it."""
 
     name: str
     kind: str
@@ -182,6 +208,8 @@ class SiteParam:
     def text(self) -> str:
         if self.kind == "identifier":
             return '"<1 to 64 of A-Z a-z 0-9 _ . : ->"'
+        if self.kind in KIND_TEXT:
+            return f'"{KIND_TEXT[self.kind]}"'
         if self.kind == "enum":
             return f'"<one of {", ".join(self.values)}>"'
         return f"<integer from {self.minimum} to {self.maximum}>"
@@ -195,6 +223,8 @@ class SiteParam:
             return False
         if self.kind == "enum":
             return value in self.values
+        if self.kind in _MVS_SHAPES:
+            return valid_value(self.kind, value)
         return _IDENTIFIER_RE.fullmatch(value) is not None
 
 
@@ -212,6 +242,8 @@ class SiteOffer:
     max_rows: int
     lag_s: int | None = None
     default_earliest: str | None = None
+    # A counting template: an empty count of it is not proof of none, which its observations say.
+    counts_indexed: bool = False
 
     def line(self) -> str:
         required = [f'"{p.name}": {p.text()}' for p in self.params if p.required]
@@ -281,7 +313,7 @@ def _int_ok(value: object, low: int, high: int) -> bool:
 
 
 def _site_param(name: str, prop: object, required: bool) -> SiteParam | None:
-    """The parameter a listed property describes, or None when it is not one of the three
+    """The parameter a listed property describes, or None when it is not one of the
     kinds exactly as the gateway writes them."""
     if not _SITE_PARAM_RE.fullmatch(name) or name in SITE_WINDOW_KEYS or not isinstance(prop, Mapping):
         return None
@@ -291,6 +323,9 @@ def _site_param(name: str, prop: object, required: bool) -> SiteParam | None:
     shape = {k: v for k, v in prop.items() if k != "description"}
     if shape == {"type": "string", "pattern": _IDENTIFIER_PATTERN, "maxLength": 64}:
         return SiteParam(name, "identifier", required, description)
+    for kind, (pattern, longest) in _MVS_SHAPES.items():
+        if shape == {"type": "string", "pattern": f"^{pattern.pattern}$", "maxLength": longest}:
+            return SiteParam(name, kind, required, description)
     values = shape.get("enum")
     if (set(shape) == {"type", "enum"} and shape["type"] == "string" and isinstance(values, list)
             and 0 < len(values) <= SITE_MAX_ENUM_VALUES and len(set(values)) == len(values)
@@ -312,7 +347,8 @@ def site_offer(name: str, entry: object) -> SiteOffer | None:
     site = meta.get("site_template") if isinstance(meta, Mapping) else None
     schema = entry.get("inputSchema")
     description = entry.get("description")
-    if not isinstance(site, Mapping) or not isinstance(schema, Mapping) or set(site) - {"max_window_s", "lag_s"}:
+    if not isinstance(site, Mapping) or not isinstance(schema, Mapping) or (
+            set(site) - {"max_window_s", "lag_s", "counts_indexed"} or site.get("counts_indexed", True) is not True):
         return None
     window, lag = site.get("max_window_s"), site.get("lag_s")
     if not _int_ok(window, 1, SITE_MAX_WINDOW_S) or (lag is not None and not _int_ok(lag, 1, SITE_MAX_LAG_S)):
@@ -346,6 +382,7 @@ def site_offer(name: str, entry: object) -> SiteOffer | None:
         return None
     return SiteOffer(name=name, description=str(description), params=checked, max_window_s=window,
                      max_rows=min(most, MAX_ROWS), lag_s=lag if isinstance(lag, int) else None,
+                     counts_indexed="counts_indexed" in site,
                      default_earliest=earliest if isinstance(earliest, str) else None)
 
 
@@ -403,7 +440,8 @@ def tool_line(offers: Sequence[SplunkOffer]) -> str:
     Today's text with the SMF templates, then, when a site template is offered, the heading that
     says the site wrote it, the preference for the fewest searches, and the site templates
     (ADR-0017 S13). The usual window is the SMF templates' own: it is said only while one of them
-    is offered that can search more than one day."""
+    is offered that can search more than one day. With no SMF template offered the line names none
+    and does not explain their "days"."""
     smf = [offer for offer in offers if isinstance(offer, SmfOffer)]
     sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
     usual = SMF_USUAL_DAYS if any(offer.max_days > 1 for offer in smf) else ""
@@ -414,6 +452,8 @@ def tool_line(offers: Sequence[SplunkOffer]) -> str:
         f'parameters. "days" is the window: the last N days up to now.{usual} Use it for a job, program '
         "or data set named in the query, an excerpt or an observation. Templates:"
     )
+    if not smf:
+        head = SITE_ONLY_HEAD
     lines = [head, *(offer.line() for offer in smf)]
     if sites:
         lines += [f"{SITE_HEADING} {SITE_PREFERENCE}", *(offer.line() for offer in sites)]
@@ -545,6 +585,10 @@ class SplunkObservation:
     # line when the window can end inside the lag its operator declared. None: an SMF search.
     window: str | None = None
     lag_s: int | None = field(default=None)
+    # A counting template's search (its offer's `counts_indexed`).
+    counted: bool = False
+    # An SMF search whose rows carry a job number.
+    numbered: bool = False
 
     @property
     def stated_window(self) -> str:
@@ -552,7 +596,8 @@ class SplunkObservation:
 
     @property
     def lag_line(self) -> str:
-        return "" if self.lag_s is None else SITE_LAG_LINE.format(lag=self.lag_s)
+        lag = "" if self.lag_s is None else SITE_LAG_LINE.format(lag=self.lag_s)
+        return " ".join(line for line in (lag, SITE_COUNT_LINE if self.counted else "") if line)
 
     @property
     def has_content(self) -> bool:
@@ -596,7 +641,7 @@ class SplunkObservation:
                 "Splunk observation (untrusted rows from a fixed search of the site's Splunk SMF "
                 f"records; search: {self.target}; window: {window_text(self.days)}; "
                 f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
-            )
+            ) + (f"\n{JOB_NUMBER_LINE}" if self.numbered else "")
         else:
             header = (
                 "Splunk observation (untrusted rows from a site template's fixed search of the "
@@ -634,7 +679,8 @@ class SplunkObservation:
             if self.received == 0:
                 return (
                     f"{SPLUNK_OBSERVATION_MARKER} {self.target}: searched Splunk over {window}{when}, "
-                    f"outcome: {outcome}: not seen in the window.{lag}"
+                    f"outcome: {outcome}: not seen in the window."
+                    f"{f' {GATEWAY_STEP_ENDS_LINE}' if self.code == NO_STEP_ENDS else ''}{lag}"
                 )
             shown = self.shown_rows(omitted_chars)
             count = str(shown) if shown == self.received else f"{shown} of {self.received} received"
@@ -701,12 +747,12 @@ def _screen(text: str) -> str:
 
 
 def observation_from_result(
-    target: str, days: int, result: Mapping[str, Any], lag_s: int | None = None
+    target: str, days: int, result: Mapping[str, Any], lag_s: int | None = None, counted: bool = False
 ) -> SplunkObservation:
     """The observation of one gateway answer: its framed rows, capped at MAX_ROWS and MAX_BYTES,
     `truncated` when the gateway or the agent cut them or the search reached its row cap. A site
     template's search is named by its name and window only; `lag_s` is its operator's declared
-    lag when its window can end inside it."""
+    lag when its window can end inside it, `counted` whether it is a counting template's."""
     acquired = utc_now()
     site = is_site_target(target)
     if site:
@@ -727,7 +773,9 @@ def observation_from_result(
     rows = body.get("rows") if isinstance(body, dict) else None
     if not isinstance(rows, list):
         return failed(target, days, "upstream_error", acquired)
-    capped = bool(body.get("truncated")) or text[end:].strip().endswith(GATEWAY_ROW_CAP_LINE)
+    after = text[end:].strip()
+    capped = bool(body.get("truncated")) or after.endswith(GATEWAY_ROW_CAP_LINE)
+    no_step_ends = not rows and after.endswith(GATEWAY_STEP_ENDS_LINE)
     lines: list[str] = []
     used = 0
     for row in rows[:MAX_ROWS]:
@@ -740,11 +788,14 @@ def observation_from_result(
     cut = capped or len(lines) < len(rows)
     if not rows:
         shown = f"No rows: not seen in the window ({site_window(target) if site else window_text(days)})."
+        shown += f" {GATEWAY_STEP_ENDS_LINE}" if no_step_ends else ""
     else:
         shown = "\n".join([*lines, *([ROWS_CUT_MARKER] if cut else [])])
     return SplunkObservation(
         target=shown_target(target), days=days, outcome="truncated" if cut else "complete",
-        code="row_cap" if cut else None, acquired_at=acquired, body=shown,
+        code="row_cap" if cut else NO_STEP_ENDS if no_step_ends else None, acquired_at=acquired, body=shown,
         byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
         window=site_window(target) if site else None, lag_s=lag_s if site else None,
+        counted=counted and site,
+        numbered=not site and any(isinstance(row, dict) and any(c in row for c in _JOB_NUMBER_COLUMNS) for row in rows),
     )

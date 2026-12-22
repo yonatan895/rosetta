@@ -12,7 +12,7 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Any, Literal, cast, get_args, get_origin
+from typing import Annotated, Any, Literal, NewType, cast, get_args, get_origin
 from urllib.parse import urlsplit
 
 import httpx2
@@ -1259,3 +1259,9 @@ class Settings(BaseSettings):
 
 def load_settings() -> Settings:
     return Settings()
+
+
+# The Settings of one staging build: `qdrant_collection` names its staging collection, never the
+# serving alias or a served collection. Every ingest function that takes Settings and deletes
+# points or a collection takes this type, so mypy refuses the base Settings there.
+StagingSettings = NewType("StagingSettings", Settings)
