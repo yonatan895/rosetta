@@ -997,7 +997,7 @@ def test_byte_cap_truncates_with_suffix() -> None:
         ('PASSPHRASE("dq phrase val")', ["dq phrase val"], []),
         ("NEWPASSWORD(NPW77) PASSWD(PWD88) PWD(PW999) NEWPHRASE('np phrase')", ["NPW77", "PWD88", "PW999", "np phrase"], []),
         ("PASSWORD PASSWORD(OLDPW1 NEWPW2)", ["OLDPW1", "NEWPW2"], []),
-        ("//STEP1 EXEC PGM=X,PARM='PW=JCLPW1,PASS=JCLPW2,NEWPASSWORD=JCLPW3'", ["JCLPW1", "JCLPW2", "JCLPW3"], ["PGM=X"]),
+        ("//STEP1 EXEC PGM=X,PARM='PW=JCLPW1,PASS=JCLPW2,NEWPASSWORD=JCLPW3,PHRASE(''JCLPW4'')'", ["JCLPW1", "JCLPW2", "JCLPW3", "JCLPW4"], ["PGM=X"]),
         ("RDEFINE PTKTDATA APPL1 SSIGNON(KEYMASKED(0123456789ABCDEF))", ["0123456789ABCDEF"], ["RDEFINE PTKTDATA APPL1"]),
         ("LOGON IBMUSER/TSOPW1/TSONEW2 SIZE(4096)", ["TSOPW1", "TSONEW2"], ["LOGON IBMUSER", "SIZE(4096)"]),
         ("ALU IBMUSER NOPASSWORD NOPHRASE", [], ["ALU IBMUSER NOPASSWORD NOPHRASE"]),
@@ -1016,6 +1016,92 @@ def test_d6_redacts_zos_password_operand_forms(line: str, secrets: list[str], ke
         assert neighbour in text, neighbour
 
 
+_FTP_STEP = "//T EXEC PGM=FTP,PARM='ftp.example.test (EXIT'\n//INPUT DD *\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        (_FTP_STEP + "BOB QXJZ1\nPUT 'A.B' C\n/*", ["\nBOB [REDACTED]", "PUT 'A.B' C"]),
+        (
+            # The first line may be a user id, whatever a continued card seems to say.
+            "//T EXEC ACCT=A,".ljust(72) + "00010000\n//   PGM=FTP,PARM='h'   the host\n//SYSIN DD *,DLM=@@\nftp.example.test 21\nBOB\nQXJZ0\nQXJZ1\n@@",
+            ["\nftp.example.test [REDACTED]\n[REDACTED]\n[REDACTED]\n[REDACTED]\n"],
+        ),
+        (
+            "//T EXEC PGM=FTP,PARM=&P\n//INPUT DD *\nSYSTEM QXJZ1\nQUIT",  # a user id may be one too
+            ["SYSTEM [REDACTED]\nQUIT"],
+        ),
+        ("//T EXEC PGM=FTP\n//INPUT DD DSN=A.B\n//  DD *\nQXJZ1\nGET X", ["DSN=A.B", "GET X"]),
+        (
+            _FTP_STEP + "BOB QXJZ1\nOPEN h2 21\nUSER ANN QXJZ2\nQUOTE PASS QXJZ3\nCD X +\n(NOW\nUSER ANN\nPASS QXJZ4\nQUIT",
+            ["OPEN h2 21", "USER ANN [REDACTED]", "QUOTE PASS [REDACTED]", "CD X +\n(NOW", "PASS [REDACTED]\nQUIT"],
+        ),
+        (
+            "ftp.example.test\n" + "BOB QXJZ1 QXJZ2".ljust(72) + "00020000\nPUT 'A.B' +\nC\nQUIT",
+            ["ftp.example.test\n", "PUT 'A.B' +\nC\nQUIT"],
+        ),
+        ("//S EXEC FTPPROC\n//FTP.INPUT DD *\nh\nBOB QXJZ1\nTYPE E\nPUT A B\nMODE S", ["\nh\n", "TYPE E\nPUT A B"]),
+        (" PROFILE NOPREFIX\n FTP h (EXIT\nBOB QXJZ1\nGET X", [" PROFILE NOPREFIX\n FTP h (EXIT\nBOB ", "GET X"]),
+        ("machine h login BOB password is,QXJZ1 account QXJZ2\nmachine i", ["machine h login BOB password", "machine i"]),
+        ("SUBMIT PROC=P SNODEID=(BOB,QXJZ1,'QXJZ)2') X=Y", ["PROC=P SNODEID=(BOB,", ") X=Y"]),
+        (".LOGON production1/BOB, QXJZ1;\nSELECT 1;", ["production1/BOB", "SELECT 1;"]),
+        ("CONNECT TO D USER BOB USING 'QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
+        ("CONNECT TO D USER BOB USING".ljust(72) + "00010000\n 'QXJZ1'; COMMIT;", ["USER BOB USING ", "; COMMIT;"]),
+        ("machine h login BOB account".ljust(72) + "00010000\n = (QXJZ1 QXJZ2)\nmachine i", ["machine h login BOB account", "\nmachine i"]),
+        ("get https://BOB:QX@JZ1@h.example.test/x", ["https://BOB:[REDACTED]@h.example.test/x"]),
+        ("curl -s -u 'BOB:QXJZ1 X' \\\n --user A:QXJZ2 h", ["curl -s -u 'BOB:", " h"]),
+        ("ldapsearch -D cn=a -w QXJZ1 -b o=x", ["-D cn=a -w ", "-b o=x"]),
+        ("sshpass -p QXJZ1 ssh h", ["sshpass -p ", "ssh h"]),
+        ("DEFINE CLUSTER(NAME(A.B) MASTERPW(QXJZ1))", ["NAME(A.B) MASTERPW("]),
+    ],
+)
+def test_d6_redacts_logon_secrets_without_a_keyword(text: str, kept: list[str]) -> None:
+    fake = FakeFTP()
+    fake.files["'SYS1.PARMLIB'"] = (text + "\n").encode("ascii")
+    out = bridge.dataset_read(_session(fake), "SYS1.PARMLIB")["content"][0]["text"]
+    assert not re.search("QX|JZ", out)
+    for part in kept:
+        assert part in out, part
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Input of a step that does not run the FTP client, and an FTP step's other data.
+        "//S EXEC PGM=SORT\n//SYSIN DD *\n SORT FIELDS=COPY\n OPTION EQUALS\n/*\n//INPUT DD *\nAB 01\nCD 02\nXY 03\n/*",
+        "//S EXEC PGM=FTP,PARM='h'\n//SYSFTPD DD *\nSBSENDEOL CRLF\nDATATIMEOUT 120\n/*",
+        # Program source and commands that share words with FTP input.
+        "/* copy */\n DCL X CHAR(8);\n OPEN FILE(A.B);\n GET LIST(X);\n PUT LIST(X);",
+        "LOOP     EQU   *\n         GET   INDCB,AREA\n         MVC   OUT(80),AREA\n         PUT   OUTDCB,OUT\n         B     LOOP",
+        " EXEC SQL CONNECT TO :LOC USER :UID USING :PWD END-EXEC.\n THE USER GUIDE USING THE PANELS",
+        "Values of the nightly copy\nUSER = BOB\nPROMPT = X\nUSER NAME FIELD\nof the first panel\nPUT X INTO IT",
+        "machine learning\ncurl http://h:8080/a@b\nUSERID=(BOB)\nldapsearch -w ? -b o=x",
+    ],
+)
+def test_d6_leaves_ordinary_text_alone(text: str) -> None:
+    assert bridge.screen_zos_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "last"),
+    [
+        # No subcommand stands before the cut.
+        ("//S EXEC FTPPROC\n//INPUT DD *\nBOB\nQXJZ1\nPUT A B\n", "QXJ"),
+        ("ftp.example.test\nBOB QXJZ1\nTYPE E\nPUT A B\n", "PU"),  # nor a telling one here
+        ("set -x\necho start of the copy\nftp -n h <<EOF\nuser BOB QXJZ1\nput a b\n", "QXJ"),
+        ("SIGNON USERID=(BOB, -\n QXJZ1)\n", "QXJ"),
+        ("get https://BOB:QXJZ1@h/x\n", "QXJ"),
+    ],
+)
+def test_d6_redacts_logon_secrets_cut_open_by_the_byte_cap(text: str, last: str) -> None:
+    fake = FakeFTP()
+    fake.files["'BIG.DATA'"] = text.encode("ascii")
+    out = bridge.dataset_read(_session(fake, max_bytes=text.index(last) + len(last)), "BIG.DATA")
+    assert bridge.TRUNCATION_SUFFIX in out["content"][0]["text"]
+    assert "QXJ" not in out["content"][0]["text"]
+
+
 @pytest.mark.parametrize(
     ("operand", "leak"),
     [("PASSWORD(SECRETPW99)", "SECR"), ("PHRASE('cut phrase words')", "cut ph")],
@@ -1031,6 +1117,40 @@ def test_d6_redacts_operand_cut_open_by_the_byte_cap(operand: str, leak: str) ->
     text = out["content"][0]["text"]
     assert bridge.TRUNCATION_SUFFIX in text
     assert leak not in text
+
+
+@pytest.mark.parametrize(("text", "expected"), props.VALUES_OVER_CARDS)
+def test_d6_redacts_every_value_of_an_operand_over_its_cards(text: str, expected: str) -> None:
+    shown = [line.rstrip("0123456789 ") for line in bridge.screen_zos_text(text).split("\n")]
+    assert shown == [line.rstrip("0123456789 ") for line in expected.split("\n")]
+    for end in range(len(text)):  # the byte cap may cut anywhere
+        assert not re.search("QX|JZ", bridge.screen_zos_text(text[:end], cut=True)[:-1]), end
+    stream = f"log 0001 some words of a log\n{text}\nLAST LINE\n".encode("ascii")
+    for start in range(len(stream)):  # and so may the start of a tail
+        assert "QXJZ" not in bridge._screen_tail(stream[start:], "latin-1"), start
+
+
+def _key_rules_alone(text: str) -> str:
+    """The rules for a key and its value on their own, written out: what the bridge must hide
+    whatever other rules run before or after them."""
+    words = "new(?:password|passwd|passphrase|phrase|pass|pw)|password|passwd|passphrase|phrase|pass|pwd|pw|keymasked|keyencrypted|sesskey"
+    more = "secret|api[_-]?key|apikey|auth[_-]?token|access[_-]?token|bearer[_-]?token|token|credential"
+    quoted = r"'[^'\n]*'?|\"[^\"\n]*\"?|[^\s,;]+"
+    prose = "is|was|were|for|to|in|of|not|must|should|cannot|expired|revoked|changed|required|invalid|failed|error|length|rules?|policy"
+    for pattern in (
+        rf"(?i)((?<![A-Z0-9#$@])(?:{words})\s*\(\s*)(?:'(?:[^'\n]|'')*'?|\"[^\"\n]*\"?|[^)\n]*)",
+        r"(?i)(\bLOGON\s+[A-Z#$@][A-Z0-9#$@]{0,7}/)[^\s/]*(?:/[^\s/]*)?",
+        rf"(?i)(\b(?:{words}|{more})\s*[=:]\s*)(?:\([^)\n]*\)?|{quoted})",
+        rf"(?i)(\b(?:password|passwd|passphrase)\s+)(?!(?:{prose})\b)(?:{quoted})",
+        r"(?i)(\b(?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}",
+    ):
+        text = re.sub(pattern, r"\1[REDACTED]", text)
+    return text
+
+
+def test_d6_no_rule_order_shows_what_the_key_rules_alone_hide() -> None:
+    forms = props.rule_order_forms()
+    assert props.only_shown_by(bridge.screen_zos_text, _key_rules_alone, forms) == []
 
 
 @pytest.mark.parametrize(
@@ -1070,6 +1190,26 @@ def test_d6_redacts_private_key_cut_open_by_the_byte_cap() -> None:
     screened = bridge.screen_zos_text(tail_window)
     assert key_body not in screened
     assert "AFTER THE KEY" in screened
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "//T EXEC PGM=FTP,\n// PARM='(EXIT'\n//INPUT DD *\nftp.example.test\nBOB\nQXJZQXJZ\nTYPE E\nPUT A B +\n(NOW\nQUIT\n/*",
+        "//T EXEC PGM=FTP\n//INPUT DD DSN=A.B\n//  DD *\nQXJZQXJZ\nTYPE E\nMODE S\nSTRUCT F\n/*",
+        "CONNECT TO DB1\n  USER BOB USING\n  'QXJZQXJZ';",
+        " SIGNON USERID=( -\n  BOB, -\n  QXJZQXJZ, -\n  QXJZQXJZ) CASE=YES",
+        "machine h.example.test\n  login BOB\n  account QXJZ,QXJZ\n  password QXJZ;QXJZ\n",
+        "ftp h.example.test <<EOF\nBOB\nQXJZQXJZ\nput a b\nEOF\necho one\necho two\necho three",
+    ],
+)
+def test_no_tail_start_exposes_a_logon_secret(text: str) -> None:
+    # A tail ring may start at any byte: inside the lines that show the logon, or after them.
+    stream = ("log 0001 some words of a log\n" + text + "\nLAST LINE\n").encode("ascii")
+    assert "QXJZ" not in bridge.screen_zos_text(stream.decode("ascii"))
+    for start in range(len(stream)):
+        out = bridge._screen_tail(stream[start:], "latin-1")
+        assert "QXJZ" not in out, start
 
 
 # ------------------------------------------- jes_spool_read start-and-end window
@@ -1306,6 +1446,9 @@ _B1_PAIRS: dict[str, bytes] = {
     "kv_chain3": b"PASSWORD=\nTOKEN=\nPW=\nHUNTER2XYZ",
     "kv_chain5": b"SECRET=\nPASSWORD:\nTOKEN=\nPW=\nAPI_KEY=\nHUNTER2XYZ",
     "space_chain3": b"PASSWORD\nPASSWORD\nPASSWORD\nHUNTER2XYZ",
+    "node_id_next_line": b"SIGNON USERID=(BOB, -\n  HUNTER2XYZ)",
+    "sql_using": b"CONNECT TO DB1 USER BOB\n  USING HUNTER2XYZ",
+    "command_line": b"curl -s \\\n  -u BOB:HUNTER2XYZ x",
 }
 
 
@@ -1531,7 +1674,7 @@ def test_whole_text_screen_covers_these_secret_shapes() -> None:
     # Pins which families the z/OS screen redacts, so a property cannot go silently vacuous:
     # the spool and dataset properties discard a family not covered here.
     covered = props.screen_coverage(lambda raw: bridge.screen_zos_text(raw.decode("latin-1")))
-    assert covered == {name: "LWR" for name in props.FAMILIES} | {"kv_spaced": "", "url_credentials": ""}
+    assert covered == {name: "LWR" for name in props.FAMILIES} | {"kv_spaced": ""}
 
 
 @pytest.mark.parametrize(

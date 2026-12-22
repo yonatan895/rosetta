@@ -17,6 +17,7 @@ import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Final, Protocol
 from urllib.parse import quote
 
@@ -42,6 +43,7 @@ from rosetta.gateways.common import (
     key_runs_on,
     load_config,
 )
+from rosetta.mcp.logon_screen import redact_logons, redact_operands
 from rosetta.mcp.tool_auth import ASGIApp, JwksCache, Principal
 
 log = logging.getLogger("gateway.gitlab")
@@ -358,6 +360,68 @@ async def check_token_scopes(client: GitLabClient, token: str) -> list[str]:
     return sorted(held)
 
 
+# --- logon secrets written without a keyword (mcp/logon_screen.py) ----------------------
+
+_HUNK_RE: Final = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)")
+_DIFF_MARK_RE: Final = re.compile(r"[-+ ]?")
+# What a runner that stamps its log writes before each line.
+_LOG_MARK_RE: Final = re.compile(r"(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z \d\d[OE][+ ]?)?")
+
+
+class _Rule(Protocol):
+    def __call__(self, text: str, *, leading: bool, cut: bool) -> str: ...
+
+
+# The two rules of logon_screen.py for a repository's text, in the order `clean_text` runs them.
+_RULES: Final[tuple[_Rule, _Rule]] = (
+    partial(redact_operands, code=True),
+    partial(redact_logons, code=True),
+)
+
+
+def _clean(text: str, through: Callable[[_Rule, str], str]) -> str:
+    """`clean_text` with the logon rules, each run by `through` on the lines of the file."""
+    first, last = _RULES
+    return clean_text(text, (partial(through, first), partial(through, last)))
+
+
+def _past(mark: re.Pattern[str], rule: _Rule, text: str, *, leading: bool, cut: bool) -> str:
+    """A rule on the lines without the mark each may start with; the marks stay."""
+    lines = text.split("\n")
+    marks = [found.group() if (found := mark.match(line)) else "" for line in lines]
+    bare = "\n".join(line[len(m) :] for m, line in zip(marks, lines, strict=True))
+    screened = rule(bare, leading=leading, cut=cut).split("\n")
+    return "\n".join(m + line for m, line in zip(marks, screened, strict=True))
+
+
+def screened_text(text: str, *, leading: bool = False, cut: bool = False) -> str:
+    """`clean_text` with the logon rules, which keep the number of lines; `leading` and
+    `cut`: the file goes on before the text's first line or after its last."""
+    return _clean(text, lambda rule, kept: rule(kept, leading=leading, cut=cut))
+
+
+def _through_hunks(rule: _Rule, text: str) -> str:
+    """Each hunk is a window of its file, read without its +, - and blank marks, so a changed
+    line is judged beside the lines around it."""
+    out: list[str] = []
+    for part in re.split(r"(?m)^(?=@@ )", text):
+        hunk = _HUNK_RE.match(part)
+        head, newline, body = part.partition("\n") if hunk else ("", "", part)
+        leading = hunk is None or int(hunk.group(1)) > 1
+        out += [head, newline, _past(_DIFF_MARK_RE, rule, body, leading=leading, cut=True)]
+    return "".join(out)
+
+
+# The row fields that hold text people write; a search match is a window of its file.
+_SCREENS: Final[Mapping[str, Callable[[str], str]]] = {
+    "title": screened_text,
+    "description": screened_text,
+    "body": screened_text,
+    "data": partial(screened_text, leading=True, cut=True),
+    "diff": partial(_clean, through=_through_hunks),
+}
+
+
 # --- job logs ------------------------------------------------------------------------
 
 
@@ -435,10 +499,18 @@ def job_log_text(
             # context: from an empty context the first kept line is dropped.
             before = before[before.find(b"\n") + 1 :] if b"\n" in before else b""
         lead = _carry_free_start(before, data, more_before=more_before)
-        data, start = data[lead:], start + lead
+        before, data, start = before + data[:lead], data[lead:], start + lead
     skipped = start
     data = _redact_keys(data, start, keys)
-    text = clean_text(_ANSI_RE.sub("", data.decode("utf-8", errors="replace")))
+    # The logon rules read the lines before the kept ones too: a logon may have opened there.
+    context = _plain(before)
+    leading, cut = start > len(before), not read.complete
+
+    def through(rule: _Rule, kept: str) -> str:
+        screened = _past(_LOG_MARK_RE, rule, context + kept, leading=leading, cut=cut)
+        return screened.split("\n", context.count("\n"))[-1]
+
+    text = _clean(_ANSI_RE.sub("", data.decode("utf-8", errors="replace")), through) if data else ""
     text = _MARKER_LOOKALIKE_RE.sub(lambda m: m.group(1) + NEUTRALIZED_MARKER, text)
     unread = "" if read.complete else JOB_LOG_UNREAD.format(_about(read.total))
     stopped = "" if read.complete else JOB_LOG_STOPPED
@@ -468,6 +540,8 @@ def _pick(item: object, keys: Sequence[str]) -> dict[str, Any]:
         value = item.get(key)
         if key in ("author", "assignee", "user") and isinstance(value, Mapping):
             value = value.get("username")
+        if key in _SCREENS and isinstance(value, str):
+            value = _SCREENS[key](value)
         out[key] = value
     return out
 
@@ -735,7 +809,7 @@ class GitLabTools:
         )
         if b"\x00" in body:
             raise GatewayError("binary_content")
-        return ToolOutput(text=body.decode("utf-8", errors="replace"))
+        return ToolOutput(text=screened_text(body.decode("utf-8", errors="replace")))
 
     async def search_code(self, ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
         project_id, _ = await self._project(ctx, args["project"])

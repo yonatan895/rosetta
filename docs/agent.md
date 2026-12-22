@@ -3671,7 +3671,18 @@ trap queries stay on the manuals path.
   also when the byte cap cuts them open), TSO `LOGON user/password`, `=`/`:`
   password, secret and token assignments, `password <value>` and
   Bearer/Basic credentials, then wraps outputs in untrusted observation
-  delimiters.
+  delimiters. Logon secrets that batch input writes without such a keyword are recognised by
+  where they stand (`mcp/logon_screen.py`): the input of a step that runs the FTP client, a
+  block of lines followed by FTP subcommands, NETRC entries, Connect:Direct node ids, Teradata
+  `LOGON`, SQL `CONNECT`, user information in a URL, and the password options of `curl`, the
+  LDAP utilities and `sshpass`. Inside a recognised logon an unsure word is redacted, so a user
+  id, a port or a sequence number can go with the secret; the lines around it stay readable. At a
+  byte-cap cut or a job-log gap the lines that would show a logon can be missing, so less is
+  needed to recognise one there. The values of a password operand are read up to its closing
+  bracket: a pair of old and new value, and up to five further cards where the statement is
+  continued. The list of kinds is closed. Not recognised: the sign-on commands of other
+  subsystems and products, abbreviated keywords, a lone logon with nothing around it that shows
+  one, a secret built by a program or a CLIST, and a secret kept in a site's own format.
   `HttpZoweMCP` maps `isError` responses to fixed messages and stable codes only
   (never echoing upstream text).
 - **Feedback suppression (ADR-0012 Option 7A):** `_record_feedback` in

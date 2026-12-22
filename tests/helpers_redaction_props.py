@@ -6,6 +6,8 @@ land near the key, separator and value, where a uniformly random cut almost neve
 
 from __future__ import annotations
 
+import itertools
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -51,6 +53,10 @@ FAMILIES: dict[str, Family] = {
     "space_form_next_line": Family(b"PASSPHRASE\n\n  {v}", True),
     "bearer": Family(b"Authorization: Bearer {v}", False),
     "bearer_next_line": Family(b"HDR Bearer\n  {v}", True),
+    "ftp_input": Family(
+        b"//T EXEC PGM=FTP,PARM='(EXIT'\n//INPUT DD *\nftp.example.test\nBOB\n{v}\nPUT A B\nQUIT\n/*", True
+    ),
+    "node_id_next_line": Family(b" SIGNON USERID=(BOB, -\n  {v})", True),
     "url_credentials": Family(b"git clone https://deploy:{v}@gitlab.example.test/x.git", False),
 }
 SAME_LINE = tuple(name for name, family in FAMILIES.items() if not family.spans_lines)
@@ -162,3 +168,51 @@ def assert_no_secret_survives(result: str, whole_screened: str, secret: Secret) 
                 f"the cut: ...{result[max(0, at - 80) : at + 30]!r}..."
             )
     return checked
+
+
+def _card(text: str, number: int) -> str:
+    return f"{text.ljust(72)}{number:08d}\n"
+
+
+# Password operands with more than one value or over more than one card, each with what a
+# screen may leave of it: one mark for each line, and the neighbours.
+VALUES_OVER_CARDS: tuple[tuple[str, str], ...] = (
+    ("//J JOB (A),BOB,PASSWORD=(QXJZ1,QXJZ2),CLASS=A", "//J JOB (A),BOB,PASSWORD=[REDACTED],CLASS=A"),
+    ("//J JOB (A),BOB,PASSWORD=(QXJZ1,\n//             QXJZ2),CLASS=A",
+     "//J JOB (A),BOB,PASSWORD=[REDACTED]\n//             [REDACTED]),CLASS=A"),
+    ("ALU BOB PHRASE('QXJZ words -\n  and QXJZ') RESUME", "ALU BOB PHRASE([REDACTED]\n  [REDACTED]) RESUME"),
+    ("ALU BOB +\n PASSWORD(QXJZ1 -\n QXJZ2) -\n NAME('B')",
+     "ALU BOB +\n PASSWORD([REDACTED]\n [REDACTED]) -\n NAME('B')"),
+    (_card("ALU BOB PASSWORD( +", 10000) + _card("  QXJZ1 +", 20000) + "  QXJZ2) RESUME",
+     "ALU BOB PASSWORD( [REDACTED]\n  [REDACTED]\n  [REDACTED]) RESUME"),
+    # A quoted PARM goes on where its card is full, a statement without a mark does not.
+    ("//S EXEC PGM=X,\n" + ("// PARM='ALU BOB PHRASE(''" + "QXJZ" * 20)[:71] + "\n//             QXJZ words'') RESUME'",
+     "//S EXEC PGM=X,\n// PARM='ALU BOB PHRASE([REDACTED]\n//             [REDACTED]) RESUME'"),
+    ("ALU BOB PASSWORD(QXJZ1\n//S EXEC PGM=X", "ALU BOB PASSWORD([REDACTED]\n//S EXEC PGM=X"),
+)
+
+
+def rule_order_forms() -> list[str]:
+    """Texts where one key stands beside another, so that a rule can take away what a later
+    rule finds its secret by. Each secret is one of the words of `SECRET_WORD`."""
+    keys = ("PASSWORD", "pass", "PW", "PHRASE", "TOKEN", "LOGON", "USER", "machine h login a password", "Authorization: Basic")
+    joins = ("=", " = ", ":", " ", "(", " (", "=(", "='", "\n", " -\n")
+    ends = ("", "' QXJZB3QXJZ")
+    return [
+        f"{start}{one}{join}QXJZA1QXJZ{then}{two}{other}QXJZB2QXJZ{end}"
+        for start in ("", "ALU BOB ")
+        for one, join, then in itertools.product(keys, joins, (" ", "\n"))
+        for two, other in itertools.product(keys, joins)
+        for end in ends
+    ] + [
+        f"{one}{join}{two}{other}QXJZA1QXJZ{end}"
+        for one, join, two, other, end in itertools.product(keys, joins, keys, joins, ends)
+    ]
+
+
+SECRET_WORD = re.compile(r"QXJZ[AB]\dQXJZ")
+
+
+def only_shown_by(new: Callable[[str], str], old: Callable[[str], str], texts: Sequence[str]) -> list[str]:
+    """The texts of which `new` shows a secret that `old` hides."""
+    return [t for t in texts if set(SECRET_WORD.findall(new(t))) - set(SECRET_WORD.findall(old(t)))]

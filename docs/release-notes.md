@@ -2511,3 +2511,38 @@ To try it, copy the example, move the model settings into it, set the key and ru
 file, and deploy again. A release before this one does not know the key.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 z/OS and GitLab reads redact more forms of logon secrets
+
+No key turns this on or off: it extends the redaction these reads already had, and a deployment with
+both z/OS reads and the GitLab gateway off sees no change. Text the z/OS bridge returns from a data
+set or a job log now also has `[REDACTED]` in place of logon secrets that batch input writes without
+a password keyword ([agent](agent.md#source-observations-live-zos-state) lists the recognised kinds
+under the bridge's screening) and in place of VSAM and ACF2 password operands. A password operand is
+now redacted up to its closing bracket: every value of a list, a value whose quotes are doubled inside
+a quoted JCL value, and values on up to five further cards of a continued statement. The GitLab
+gateway applies the same logon rules to file text, search matches, diffs, titles, descriptions, notes
+and job logs ([team tools](team-tools.md#gitlab-gateway)), and redacts literal password operands of
+RACF, ACF2, Top Secret, TSO and IDCAMS commands there. What an operator can notice:
+
+- Inside a recognised logon a user id, a port or a sequence number can be redacted with the secret,
+  and so can a line that only looks like part of a logon. A logon at the start of the
+  input of an FTP client step keeps only the first word of its first line, which may be a host or a
+  user id. The recognised
+  subcommands after the logon stay as they were.
+- Each line of a redacted value has its own `[REDACTED]`, so the number of lines stays the same. A
+  continuation mark or a card number behind a value goes with it.
+- In GitLab text a rare line of ordinary source can be redacted too, mostly the first line of a
+  search match or a line of a diff, where the lines around it are not known. A value that only names
+  a variable stays, and line numbers stay right.
+- The last part of a windowed z/OS job log can start a few lines later inside the extra text the
+  bridge reads for this purpose, so that no value is shown apart from what marks it as a secret.
+- A prompt that carries such a line carries `[REDACTED]` there, so an answer cannot quote the secret.
+  The source on z/OS or in GitLab is only read, never changed.
+
+It recognises a closed list of common utilities. The sign-on commands of other subsystems and products
+and abbreviated keywords are among what it does not recognise: a password in a data set or a repository
+these tools may read is still best moved out of it. No setting, prompt text, stored chunk or rules
+version changes, and no re-ingest is needed.
+
+Nothing is removed from the extension surface.
