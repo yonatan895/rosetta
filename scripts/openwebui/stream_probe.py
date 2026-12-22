@@ -4,7 +4,8 @@
 
 ARGS_JSON: question, mode ("ordinary" | "research" | "tool"), and for tool mode tag (64 hex)
 and secret_file (the mount of tool research's own Pipe secret, not the z/OS read's); optional
-url and read_timeout_s. The request is the docs Pipe's: the same body keys and, in tool mode,
+statement_file (the mounted key) with groups, stated and signed as the Pipe does in every mode
+(without it no groups are stated), url and read_timeout_s. The request is the docs Pipe's: the same body keys and, in tool mode,
 the same two headers (the secret travels in the read secret's header). Every line is timed
 as this socket delivers it, so a silence is what a hop in front of the agent would see. Prints
 one STREAM_PROBE line of times and counts: never the question, answer text, a secret or an
@@ -12,10 +13,13 @@ address.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import http.client
 import json
 import re
+import secrets
 import sys
 import time
 from collections.abc import Iterable
@@ -27,6 +31,7 @@ KINDS = ("search", "planning", "answering", "read")
 STATES = ("started", "done")
 _WORD = re.compile(r"[a-z_]{1,40}")
 READ_TIMEOUT_S = 60.0
+PATH = "/v1/chat"
 
 
 def _cited_lines(text: str) -> int:
@@ -187,6 +192,14 @@ def summarize(headers_s: float, writes: Iterable[tuple[float, bytes]]) -> dict:
     return timeline.result()
 
 
+def group_statement(key: str, groups: list[str], path: str, body: bytes) -> str:
+    """The docs Pipe's x-rosetta-groups value for one request (checked by rosetta.agent.user_groups)."""
+    stamp, nonce = str(int(time.time())), secrets.token_hex(16)
+    stated = base64.urlsafe_b64encode(json.dumps({"groups": groups}).encode()).decode()
+    signed = "\n".join(("v1", stamp, nonce, path, hashlib.sha256(body).hexdigest(), stated))
+    return ".".join(("v1", stamp, nonce, stated, hmac.new(key.encode(), signed.encode(), hashlib.sha256).hexdigest()))
+
+
 def probe(args: dict) -> dict:
     mode = args.get("mode", "ordinary")
     out: dict = {"mode": mode, "status": None}
@@ -206,13 +219,23 @@ def probe(args: dict) -> dict:
             return {**out, "error": "pipe_secret_unreadable"}
     elif mode != "ordinary":
         return {**out, "error": "mode"}
+    payload = json.dumps(body).encode()
+    if "statement_file" in args:
+        try:
+            with open(args["statement_file"], encoding="ascii") as fh:
+                key = fh.read().strip()
+        except (OSError, UnicodeDecodeError):
+            key = ""
+        if not key:
+            return {**out, "error": "statement_key_unreadable"}
+        headers["x-rosetta-groups"] = group_statement(key, args["groups"], PATH, payload)
     url = urlsplit(args.get("url", "http://rag-agent:8080"))
     conn = http.client.HTTPConnection(url.hostname or "", url.port or 80,
                                       timeout=float(args.get("read_timeout_s", READ_TIMEOUT_S)))
     started = time.monotonic()
     timeline: Timeline | None = None
     try:
-        conn.request("POST", "/v1/chat", body=json.dumps(body).encode(), headers=headers)
+        conn.request("POST", PATH, body=payload, headers=headers)
         response = conn.getresponse()
         timeline = Timeline(time.monotonic() - started)
         out["status"] = response.status
