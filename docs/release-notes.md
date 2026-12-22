@@ -2845,3 +2845,19 @@ Nothing is removed from the extension surface.
   generation back first, as after any rules change.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Qdrant's ports are closed to every pod that is not a client or a peer
+
+- `airgap:deploy` now also creates `NetworkPolicy/rag-qdrant-ingress`, on by default with the agent's
+  policy (`AGENT_NETWORK_POLICY`). Qdrant's 6333 and 6334 answer only the agent, ingest, generations and
+  site evaluation pods of the release's namespace, and the peer port 6335, which asks for no key, only
+  the other Qdrant peers ([rules](deploy.md#qdrant-networkpolicy)).
+- Before you deploy, look for anything else that connects to Qdrant directly: a platform scrape of its
+  `/metrics`, a tool in another namespace, a maintenance pod of your own. Give a maintenance pod the
+  label `app: ingest`, and the others a policy of the site's own; the section above has the text of one.
+- Port-forwards, `oc exec` into an agent pod, ingest, the generations commands and a rolling restart of
+  Qdrant work as before. No pod restarts because of the policy.
+- To back it out: deploy the previous bundle, or set `AGENT_NETWORK_POLICY=false`, which also removes
+  the agent's policy and is refused with the feedback service, z/OS reads or live tool research on.
+
+Nothing is removed from the extension surface.
