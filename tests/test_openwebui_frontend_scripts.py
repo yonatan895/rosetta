@@ -1,6 +1,6 @@
-"""Open WebUI chart helper scripts: Pipe installer and retention purge.
+"""Open WebUI chart helper scripts: Pipe installer, retention purge and Team tool grants.
 
-Both ship in the chart ConfigMap and run under the Open WebUI image's interpreter, so they
+All ship in the chart ConfigMap and run under the Open WebUI image's interpreter, so they
 are loaded from the chart files; synthetic content only.
 """
 from __future__ import annotations
@@ -12,6 +12,7 @@ import json
 import sqlite3
 import ssl
 import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,6 +35,7 @@ def _load(name):
 provision = _load("provision_pipe")
 purge = _load("purge_chats")
 ca_trust = _load("ca_trust")
+tool_grants = _load("tool_grants")
 
 
 # ------------------------------------------------------------ Pipe installer
@@ -1282,3 +1284,108 @@ def test_purge_main_counts_a_status_file_too_deeply_nested_to_parse_as_empty(tmp
     recorded = json.loads((data / purge.STATUS_NAME).read_text())
     assert recorded["consecutive_failures"] == 1 and recorded["total_failures"] == 1
     assert capsys.readouterr().err == "chat purge FAILED (schema); consecutive failures 1\n"
+
+
+# --------------------------------------------- Team tool grants (docs/deploy.md#tool-groups)
+
+BEARER = "synthetic-gateway-bearer"
+TOOL_GROUPS = {"splunk": ["CORP\\ops tools", "CORP\\leads"], "gitlab": ["CORP\\leads"]}
+OPS, LEADS = ("g-ops", "CORP\\ops tools"), ("g-leads", "CORP\\leads")
+
+
+def _connections(**grants):
+    """TOOL_SERVER_CONNECTIONS as the chart renders it, with a read grant for each group id given."""
+    return [{"type": "mcp", "url": f"http://rag-{name}-gateway:8080/mcp", "path": "", "auth_type": "bearer", "key": BEARER,
+             "config": {"enable": True, "access_grants": [
+                 {"principal_type": "group", "principal_id": ident, "permission": "read"} for ident in grants.get(name, [])]},
+             "info": {"id": name, "name": name.title(), "description": "synthetic"}} for name in TOOL_GROUPS]
+
+
+def _group_db(data, *groups):
+    data.mkdir(exist_ok=True)
+    with sqlite3.connect(data / "webui.db") as conn:
+        conn.execute('CREATE TABLE "group" (id TEXT PRIMARY KEY, user_id TEXT, name TEXT, description TEXT)')
+        conn.executemany('INSERT INTO "group" (id, name) VALUES (?, ?)', groups)
+    conn.close()
+
+
+def _start_server(tmp_path):
+    """The container's command, with a python3 on PATH that prints what it was started with."""
+    stub = tmp_path / "bin" / "python3"
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" \"$TOOL_SERVER_CONNECTIONS\"\n", encoding="utf-8")
+    stub.chmod(0o755)
+    run = subprocess.run(
+        [sys.executable, "-I", str(FILES / "tool_grants.py"), "open_webui.main:app", "--port", "8080"],
+        env={"PATH": str(stub.parent), "DATA_DIR": str(tmp_path / "data"), "ROSETTA_TOOL_GROUPS": json.dumps(TOOL_GROUPS),
+             "TOOL_SERVER_CONNECTIONS": json.dumps(_connections())},
+        capture_output=True, text=True, check=False, timeout=60)
+    assert run.returncode == 0, run.stderr
+    command, connections = run.stdout.splitlines()
+    assert command == "-m uvicorn open_webui.main:app --port 8080"
+    assert BEARER not in run.stderr
+    return json.loads(connections), run.stderr.splitlines()
+
+
+@pytest.mark.parametrize(("groups", "splunk", "gitlab", "said"), [
+    ([OPS, LEADS, ("g-other", "corp\\leads")], ["g-ops", "g-leads"], ["g-leads"], ["one group, granted"] * 3),
+    ([LEADS], ["g-leads"], ["g-leads"], ["no group has this name, NOT granted", *["one group, granted"] * 2]),
+    ([OPS, LEADS, ("g-twin", "CORP\\leads")], ["g-ops"], [],
+     ["one group, granted", *["two groups have this name, NOT granted"] * 2]),
+], ids=["one-match", "no-match", "two-groups-with-one-name"])
+def test_tool_grants_gives_each_tool_server_the_one_group_of_each_of_its_names(tmp_path, groups, splunk, gitlab, said):
+    """Every other field of a connection reaches the server unchanged."""
+    _group_db(tmp_path / "data", *groups)
+    connections, lines = _start_server(tmp_path)
+    assert connections == _connections(splunk=splunk, gitlab=gitlab)
+    assert lines == [f"tool_grants: {who}: {what}" for who, what in zip(
+        ("splunk: CORP\\ops tools", "splunk: CORP\\leads", "gitlab: CORP\\leads"), said, strict=True)]
+
+
+@pytest.mark.parametrize("content", [None, b"not a database" * 100], ids=["missing", "not-a-database"])
+def test_tool_grants_starts_the_server_with_no_grant_when_the_group_table_cannot_be_read(tmp_path, content):
+    """The first start has no database: the server still starts, and the script does not create one."""
+    data = tmp_path / "data"
+    data.mkdir()
+    if content:
+        (data / "webui.db").write_bytes(content)
+    connections, lines = _start_server(tmp_path)
+    assert connections == _connections()
+    assert len(lines) == 3 and all(
+        line.endswith(": Open WebUI's group table cannot be read, NOT granted") for line in lines)
+    assert (data / "webui.db").exists() is bool(content)
+
+
+STALE = "the running server grants a group these names no longer mean; restart Open WebUI"
+
+
+@pytest.mark.parametrize(("groups", "running", "code", "lines"), [
+    ([OPS, LEADS], {"splunk": ["g-ops", "g-leads"], "gitlab": ["g-leads"]}, 0, [
+        "splunk: CORP\\ops tools: one group, granted", "splunk: CORP\\leads: one group, granted",
+        "gitlab: CORP\\leads: one group, granted"]),
+    ([OPS, LEADS], {"splunk": ["g-ops"], "gitlab": ["g-leads"]}, 1, [
+        "splunk: CORP\\ops tools: one group, granted",
+        "splunk: CORP\\leads: one group, NOT granted; restart Open WebUI to grant it",
+        "gitlab: CORP\\leads: one group, granted"]),
+    ([("g-ops", "CORP\\renamed"), LEADS], {"splunk": ["g-ops", "g-leads"], "gitlab": ["g-leads"]}, 1, [
+        "splunk: CORP\\ops tools: no group has this name, NOT granted", "splunk: CORP\\leads: one group, granted",
+        f"splunk: {STALE}", "gitlab: CORP\\leads: one group, granted"]),
+    ([OPS, LEADS, ("g-twin", "CORP\\ops tools")], {"splunk": ["g-ops", "g-leads"], "gitlab": ["g-leads"]}, 1, [
+        "splunk: CORP\\ops tools: two groups have this name, NOT granted", "splunk: CORP\\leads: one group, granted",
+        f"splunk: {STALE}", "gitlab: CORP\\leads: one group, granted"]),
+], ids=["all-granted", "group-made-after-the-start", "group-renamed-after-the-start", "second-group-after-the-start"])
+def test_tool_grants_check_compares_the_group_table_with_the_running_server(
+        tmp_path, capsys, monkeypatch, groups, running, code, lines):
+    """--check reads the running server's environment (process 1), not its own, and exits 0 only when
+    every name is granted there."""
+    data = tmp_path / "data"
+    _group_db(data, *groups)
+    environ = tmp_path / "environ"
+    environ.write_bytes(b"\0".join([b"HOME=/tmp", b"TOOL_SERVER_CONNECTIONS=" + json.dumps(_connections(**running)).encode(),
+                                    b"UVICORN_WORKERS=1", b""]))
+    monkeypatch.setattr(tool_grants, "Path", lambda path: environ if path == "/proc/1/environ" else Path(path))
+    monkeypatch.setenv("DATA_DIR", str(data))
+    monkeypatch.setenv("ROSETTA_TOOL_GROUPS", json.dumps(TOOL_GROUPS))
+    monkeypatch.setenv("TOOL_SERVER_CONNECTIONS", json.dumps(_connections()))  # the container's own, unfilled
+    assert tool_grants.main(["--check"]) == code
+    assert capsys.readouterr().out.splitlines() == lines

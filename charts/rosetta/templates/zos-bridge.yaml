@@ -129,6 +129,11 @@ spec:
             - name: MCP_LIBRARY_ALLOWLIST
               value: {{ join "," . | replace "$" "$$" | quote }}
             {{- end }}
+            {{- with $z.securityProductDecides }}
+            # No list for these kinds of name: the z/OS user's own permissions decide.
+            - name: MCP_SECURITY_PRODUCT_DECIDES
+              value: {{ join "," . | quote }}
+            {{- end }}
             - name: MCP_ENABLED_TOOLS
               value: {{ join "," $z.enabledTools | quote }}
             {{- if $z.datasetAttributes }}

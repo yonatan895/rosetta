@@ -923,14 +923,9 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
 
     # --- Team tools: Splunk gateway (default OFF) ---
     OperatorKey(
-        "TEAM_TOOLS_GROUP_ID", _SEC_TEAM, "str", "",
-        "Open WebUI group id (lowercase UUID) granted read on every team tool server (empty: admins only).",
-        _EX_MAP, helm_path="teamTools.groupId",
-        lifecycle="site-fact",
-    ),
-    OperatorKey(
         "TEAM_MODEL_EGRESS_CIDRS", _SEC_TEAM, "str", "",
-        "Comma-separated IPv4 CIDRs of the LiteLLM endpoint for Open WebUI's team model egress (required when enabled).",
+        "Comma-separated IPv4 CIDRs of the LiteLLM endpoint for Open WebUI's Team model: set, the Team model is on and "
+        "Open WebUI calls the gateways itself; empty, only the agent calls them (then tool research must list a tool of each).",
         _EX_MAP, helm_path="teamTools.model.egress.cidrs",
         lifecycle="site-fact",
     ),
@@ -957,13 +952,6 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Operator-created Secret name: splunk-mcp-token, bearer-secret (bearer), token-exchange-client-secret (optional).",
         _EX_MAP, helm_path="teamTools.splunk.secretName",
         lifecycle="site-fact",
-    ),
-    OperatorKey(
-        "SPLUNK_GATEWAY_APPROVED_ROLES", _SEC_TEAM, "str", "",
-        "Comma-separated team roles approved for bearer mode: every Open WebUI admin role, and every "
-        "sign-in role unless TEAM_TOOLS_GROUP_ID is set.",
-        _EX_MAP, helm_path="teamTools.splunk.approvedRoles",
-        lifecycle="interlock",
     ),
     OperatorKey(
         "SPLUNK_GATEWAY_CONFIG_FILE", _SEC_TEAM, "path", "",
@@ -1044,13 +1032,6 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Operator-created Secret name: gitlab-token, bearer-secret (bearer), token-exchange-client-secret (optional).",
         _EX_MAP, helm_path="teamTools.gitlab.secretName",
         lifecycle="site-fact",
-    ),
-    OperatorKey(
-        "GITLAB_GATEWAY_APPROVED_ROLES", _SEC_TEAM_GITLAB, "str", "",
-        "Comma-separated team roles approved for bearer mode: every Open WebUI admin role, and every "
-        "sign-in role unless TEAM_TOOLS_GROUP_ID is set.",
-        _EX_MAP, helm_path="teamTools.gitlab.approvedRoles",
-        lifecycle="interlock",
     ),
     OperatorKey(
         "GITLAB_GATEWAY_CONFIG_FILE", _SEC_TEAM_GITLAB, "path", "",
@@ -1157,14 +1138,8 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="derived",
     ),
     OperatorKey(
-        "ZOS_READ_APPROVED_ROLES", _SEC_ZOS, "str", "",
-        "Comma-separated roles approved for z/OS reads; every Open WebUI sign-in and admin role must be listed.",
-        _EX_MAP, helm_path="zosRead.approvedRoles",
-        lifecycle="interlock",
-    ),
-    OperatorKey(
         "ZOS_READ_DATASET_ALLOWLIST", _SEC_ZOS, "str", "",
-        "Comma-separated exact dataset or PDS(MEMBER) names the bridge may read (this or ZOS_READ_LIBRARY_ALLOWLIST is required when enabled).",
+        "Comma-separated exact dataset or PDS(MEMBER) names the bridge may read (this or ZOS_READ_LIBRARY_ALLOWLIST is required when enabled), or the word security-product: no list, the site's security product alone decides.",
         _EX_MAP, helm_path="zosRead.datasetAllowlist",
         lifecycle="interlock",
     ),
@@ -1190,7 +1165,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_READ_JES_JOBNAME_PREFIXES", _SEC_ZOS, "str", "",
-        "Comma-separated JES jobname prefixes for the opt-in JES tools.",
+        "Comma-separated JES jobname prefixes for the opt-in JES tools, or the word security-product: no list, the site's security product alone decides.",
         _EX_MAP, helm_path="zosRead.jesJobnamePrefixes",
         lifecycle="site-fact",
     ),

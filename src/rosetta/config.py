@@ -214,6 +214,12 @@ READ_WHOLE_NAME_RULES: dict[str, tuple[re.Pattern[str], int]] = {
 }
 
 
+# A *_TOOL_GROUPS key: at most 8 exact group names, comma-separated, or none. A quoted or padded name
+# would permit nobody without a word, so the agent does not start with one.
+_GROUP_NAME = r"""[^\s,"'$](?:[^,"'$\t\r\n]{0,118}[^\s,"'$])?"""
+TOOL_GROUPS_PATTERN = rf"^(?:|{_GROUP_NAME}(?:,{_GROUP_NAME}){{0,7}})$"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -456,9 +462,9 @@ class Settings(BaseSettings):
     tool_research_entry_secret: str | None = None
     # The Open WebUI groups whose members may use each live source (agent/tool_groups.py), comma
     # separated exact names. Empty: nobody.
-    zos_tool_groups: str = ""
-    splunk_tool_groups: str = ""
-    gitlab_tool_groups: str = ""
+    zos_tool_groups: str = Field(default="", pattern=TOOL_GROUPS_PATTERN)
+    splunk_tool_groups: str = Field(default="", pattern=TOOL_GROUPS_PATTERN)
+    gitlab_tool_groups: str = Field(default="", pattern=TOOL_GROUPS_PATTERN)
     # The key the docs Pipe signs a user's Open WebUI groups with (agent/user_groups.py), and the one
     # it replaces during a rotation. Unset: no request has groups. Never logged.
     group_statement_key: str | None = None

@@ -179,12 +179,29 @@ byte-identical to their blocks in files/openwebui/proxy.nginx.conf (tests pin it
 {{- end -}}
 {{- /* The proxy's 600 s idle limits never undercut the Route's timeout (ROUTE_TIMEOUT_S):
      above 600 s both take its value, after the removals above, whose text holds them too. */ -}}
+{{- if include "rosetta.liveSourceForSome" . -}}
+{{- $map := "        default $owui_installer_allowed;\n" -}}
+{{- $conf = replace $map (printf "%s%s" $map (include "rosetta.openwebuiShareDeny" .)) $conf -}}
+{{- end -}}
 {{- $route := int .Values.route.timeoutSeconds -}}
 {{- if gt $route 600 -}}
 {{- $conf = replace "proxy_read_timeout 600s;" (printf "proxy_read_timeout %ds;" $route) $conf -}}
 {{- $conf = replace "proxy_send_timeout 600s;" (printf "proxy_send_timeout %ds;" $route) $conf -}}
 {{- end -}}
 {{- $conf -}}
+{{- end -}}
+
+{{/* First in the allow-list map, where the first matching regex wins. DELETE of one's own shares
+     (/api/v1/chats/share/all) and the list of them stay. */}}
+{{- define "rosetta.openwebuiShareDeny" -}}
+{{- print `        # No chat is shared while a live source is on for only some of the
+        # people who may sign in (docs/deploy.md#tool-groups): links and grants
+        # made earlier are refused too.
+        ~^/s(/|$) 0;
+        ~^/api/v1/chats/share/(?!all$) 0;
+        ~^/api/v1/chats/shared/[^/]+/access 0;
+        ~^/api/v1/chats/[^/]+/(share|clone/shared)(/|$) 0;
+` -}}
 {{- end -}}
 
 {{/* The one owner of the Open WebUI chat-images switch: the Open WebUI env and the proxy body cap read it. */}}
@@ -244,39 +261,54 @@ lists the enabled ones as JSON specs that the shared templates range over.
 {{- define "rosetta.splunkGatewayConfigPath" -}}/etc/mainframe-rag/splunk-gateway{{- end -}}
 
 {{/*
-The bearer-mode guard of a team gateway: ADR-0014 D4 guard (b), which ADR-0015 D7
-applies to the Splunk gateway. In bearer mode the gateway knows no user. Every admin
-role is an approved team role in both forms, because an Open WebUI admin reaches a tool
-server and the Team model whatever is granted. Either the tool servers are granted to
-the team group (teamTools.groupId), or every sign-in role is an approved team role too
-(the z/OS role guard's rule); without the group, no role at all establishes nothing.
-One rule and one message for every gateway; each gateway has its own approvedRoles,
-because each list records another premise (ADR-0014 E4, ADR-0015 E1).
-Arguments: root (the chart context), gateway (the teamTools key), decision (the record
-the refusal cites). Renders nothing.
+Who may use a live source (docs/agent.md#tool-groups): the operator's *_TOOL_GROUPS tunable, as a
+JSON list. The agent permits a source to these groups only, and a Team model's tool server is
+granted to them. Refused here: a source that is on with no group named, an Open WebUI admin role
+outside the groups (an admin can install code in that pod), and no signed group statement, without
+which the agent permits nobody. Sign-in may be wider. Messages name keys, never groups or roles.
+Arguments: root (the chart context), source (zos, splunk or gitlab), switch (its enabling value).
 */}}
-{{- define "rosetta.teamBearerGuard" -}}
-{{- $t := .root.Values.teamTools | default dict -}}
-{{- $s := index $t .gateway | default dict -}}
-{{- $guardB := printf "teamTools.%s.enabled=true refused in bearer mode: every role in openwebui.oidc.adminRoles must be listed in teamTools.%s.approvedRoles, and every role in openwebui.oidc.allowedRoles too unless teamTools.groupId names the team group (%s); role names are not shown. Approve the roles after the premise review, or leave the gateway off (%s_GATEWAY_ENABLED=false in airgap.env)" .gateway .gateway .decision (upper .gateway) -}}
-{{- $approved := $s.approvedRoles | default list -}}
-{{- $oidc := .root.Values.openwebui.oidc | default dict -}}
-{{- $teamOnly := splitList "," (toString ($oidc.adminRoles | default "")) -}}
-{{- if not $t.groupId -}}
-{{- $teamOnly = concat (splitList "," (toString ($oidc.allowedRoles | default ""))) $teamOnly -}}
+{{- define "rosetta.toolGroups" -}}
+{{- $key := printf "%s_TOOL_GROUPS" (upper .source) -}}
+{{- $raw := toString (dig "agent" $key "" (.root.Values.tunables | default dict)) -}}
+{{- if not $raw -}}
+{{- fail (printf "%s=true refused without tunables.agent.%s: a live source is permitted only to the Open WebUI groups the operator names, and to nobody by default. Set %s in airgap.env, or turn the source off (docs/deploy.md#tool-groups)" .switch $key $key) -}}
 {{- end -}}
-{{- $checked := 0 -}}
-{{- range $raw := $teamOnly -}}
-{{- $role := trim $raw -}}
-{{- if $role -}}
-{{- $checked = add $checked 1 -}}
-{{- if not (has $role $approved) -}}
-{{- fail $guardB -}}
+{{- $groups := splitList "," $raw -}}
+{{- range $role := splitList "," (toString ((.root.Values.openwebui.oidc | default dict).adminRoles | default "")) -}}
+{{- if and (trim $role) (not (has (trim $role) $groups)) -}}
+{{- fail (printf "%s=true refused: every role in openwebui.oidc.adminRoles must be listed in tunables.agent.%s, because an Open WebUI admin can install code in that pod and reach the source whatever is granted; names are not shown (docs/deploy.md#tool-groups)" $.switch $key) -}}
 {{- end -}}
 {{- end -}}
+{{- if not (.root.Values.groupStatement | default dict).secretName -}}
+{{- fail (printf "%s=true refused without groupStatement.secretName: the agent permits a live source by the signed statement of the user's groups (docs/agent.md#user-groups), and nobody without it" .switch) -}}
 {{- end -}}
-{{- if and (not $t.groupId) (not $checked) -}}
-{{- fail $guardB -}}
+{{- toJson $groups -}}
+{{- end -}}
+
+{{/*
+Whether a live source is on for only part of the people who may sign in: a sign-in role that is
+not among the source's groups. Their chats may hold live text, so no chat is shared then: the two
+sharing values are refused, and the proxy refuses the share routes, for links made earlier too.
+*/}}
+{{- define "rosetta.liveSourceForSome" -}}
+{{- if .Values.openwebui.enabled -}}
+{{- $sources := dict "zos" (dict "on" (include "rosetta.zosReadEnabled" .) "switch" "zosRead.enabled") "splunk" (dict "on" (include "rosetta.splunkGatewayEnabled" .) "switch" "teamTools.splunk.enabled") "gitlab" (dict "on" (include "rosetta.gitlabGatewayEnabled" .) "switch" "teamTools.gitlab.enabled") -}}
+{{- $some := false -}}
+{{- range $source, $s := $sources -}}
+{{- if $s.on -}}
+{{- $groups := include "rosetta.toolGroups" (dict "root" $ "source" $source "switch" $s.switch) | fromJsonArray -}}
+{{- range $role := splitList "," (toString (($.Values.openwebui.oidc | default dict).allowedRoles | default "")) -}}
+{{- if and (trim $role) (not (has (trim $role) $groups)) -}}{{- $some = true -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $some -}}
+{{- if or .Values.openwebui.chats.share .Values.openwebui.chats.shareWithAllUsers -}}
+{{- fail "openwebui.chats.share and openwebui.chats.shareWithAllUsers are refused while a live source (z/OS, Splunk or GitLab) is on for only some of the people who may sign in: a shared chat would show live text to people outside the source's groups (docs/deploy.md#tool-groups)" -}}
+{{- end -}}
+true
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -291,9 +323,7 @@ the refusal cites). Renders nothing.
 {{- if not (has $mode (list "oidc" "bearer")) -}}
 {{- fail "teamTools.splunk.authMode must be oidc or bearer" -}}
 {{- end -}}
-{{- if eq $mode "bearer" -}}
-{{- include "rosetta.teamBearerGuard" (dict "root" . "gateway" "splunk" "decision" "ADR-0015 D7, ADR-0014 D4 guard (b)") -}}
-{{- end -}}
+{{- $groups := include "rosetta.toolGroups" (dict "root" . "source" "splunk" "switch" "teamTools.splunk.enabled") | fromJsonArray -}}
 {{- $model := $t.model | default dict -}}
 {{- $missing := list -}}
 {{- if not $s.secretName }}{{ $missing = append $missing "teamTools.splunk.secretName" }}{{ end -}}
@@ -301,7 +331,9 @@ the refusal cites). Renders nothing.
 {{- if not ($s.caBundle | default "" | trim) }}{{ $missing = append $missing "teamTools.splunk.caBundle" }}{{ end -}}
 {{- if not ($s.splunkEgress | default dict).cidrs }}{{ $missing = append $missing "teamTools.splunk.splunkEgress.cidrs" }}{{ end -}}
 {{- if and (eq $mode "oidc") (not ($s.idpEgress | default dict).cidrs) }}{{ $missing = append $missing "teamTools.splunk.idpEgress.cidrs" }}{{ end -}}
-{{- if not ($model.egress | default dict).cidrs }}{{ $missing = append $missing "teamTools.model.egress.cidrs" }}{{ end -}}
+{{- /* The LiteLLM addresses turn the Team model on; a gateway only the agent calls needs none. */ -}}
+{{- $listed := (.Values.toolResearch | default dict).tools | default list -}}
+{{- if not (or ($model.egress | default dict).cidrs (has "splunk_search" $listed)) }}{{ $missing = append $missing "teamTools.model.egress.cidrs" }}{{ end -}}
 {{- if not .Values.models.reasoning.baseUrl }}{{ $missing = append $missing "models.reasoning.baseUrl" }}{{ end -}}
 {{- if not .Values.models.reasoning.model }}{{ $missing = append $missing "models.reasoning.model" }}{{ end -}}
 {{- if not .Values.gateway.apiKeySecretName }}{{ $missing = append $missing "gateway.apiKeySecretName" }}{{ end -}}
@@ -344,6 +376,13 @@ to this render. The gateway checks the rest at start (exit 2 names the key). */ 
 {{- if and (eq $mode "oidc") (not $cfg.auth) -}}
 {{- fail "teamTools.splunk.config: key auth is required in oidc mode" -}}
 {{- end -}}
+{{- if eq $mode "oidc" -}}
+{{- range $name := (($cfg.auth).allowed_groups | default list) -}}
+{{- if not (has (toString $name) $groups) -}}
+{{- fail "teamTools.splunk.config: auth.allowed_groups must name only groups of tunables.agent.SPLUNK_TOOL_GROUPS: the gateway would admit others by their own token; names are not shown" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- with $cfg.token_exchange -}}
 {{- if ne (toString (. | default dict).client_secret_env) "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET" -}}
 {{- fail "teamTools.splunk.config: token_exchange.client_secret_env must be SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET (the chart feeds it from the Secret's token-exchange-client-secret)" -}}
@@ -366,9 +405,7 @@ true
 {{- if not (has $mode (list "oidc" "bearer")) -}}
 {{- fail "teamTools.gitlab.authMode must be oidc or bearer" -}}
 {{- end -}}
-{{- if eq $mode "bearer" -}}
-{{- include "rosetta.teamBearerGuard" (dict "root" . "gateway" "gitlab" "decision" "ADR-0014 D4 guard (b)") -}}
-{{- end -}}
+{{- $groups := include "rosetta.toolGroups" (dict "root" . "source" "gitlab" "switch" "teamTools.gitlab.enabled") | fromJsonArray -}}
 {{- $model := $t.model | default dict -}}
 {{- $missing := list -}}
 {{- if not $s.secretName }}{{ $missing = append $missing "teamTools.gitlab.secretName" }}{{ end -}}
@@ -376,7 +413,9 @@ true
 {{- if not ($s.caBundle | default "" | trim) }}{{ $missing = append $missing "teamTools.gitlab.caBundle" }}{{ end -}}
 {{- if not ($s.gitlabEgress | default dict).cidrs }}{{ $missing = append $missing "teamTools.gitlab.gitlabEgress.cidrs" }}{{ end -}}
 {{- if and (eq $mode "oidc") (not ($s.idpEgress | default dict).cidrs) }}{{ $missing = append $missing "teamTools.gitlab.idpEgress.cidrs" }}{{ end -}}
-{{- if not ($model.egress | default dict).cidrs }}{{ $missing = append $missing "teamTools.model.egress.cidrs" }}{{ end -}}
+{{- /* The LiteLLM addresses turn the Team model on; a gateway only the agent calls needs none. */ -}}
+{{- $listed := (.Values.toolResearch | default dict).tools | default list -}}
+{{- if not (or ($model.egress | default dict).cidrs (has "read_file" $listed) (has "read_job_log" $listed)) }}{{ $missing = append $missing "teamTools.model.egress.cidrs" }}{{ end -}}
 {{- if not .Values.models.reasoning.baseUrl }}{{ $missing = append $missing "models.reasoning.baseUrl" }}{{ end -}}
 {{- if not .Values.models.reasoning.model }}{{ $missing = append $missing "models.reasoning.model" }}{{ end -}}
 {{- if not .Values.gateway.apiKeySecretName }}{{ $missing = append $missing "gateway.apiKeySecretName" }}{{ end -}}
@@ -418,6 +457,13 @@ to this render. The gateway checks the rest at start (exit 2 names the key). */ 
 {{- end -}}
 {{- if and (eq $mode "oidc") (not $cfg.auth) -}}
 {{- fail "teamTools.gitlab.config: key auth is required in oidc mode" -}}
+{{- end -}}
+{{- if eq $mode "oidc" -}}
+{{- range $name := (($cfg.auth).allowed_groups | default list) -}}
+{{- if not (has (toString $name) $groups) -}}
+{{- fail "teamTools.gitlab.config: auth.allowed_groups must name only groups of tunables.agent.GITLAB_TOOL_GROUPS: the gateway would admit others by their own token; names are not shown" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- with $cfg.token_exchange -}}
 {{- if ne (toString (. | default dict).client_secret_env) "GITLAB_GATEWAY_TOKEN_EXCHANGE_SECRET" -}}
@@ -478,13 +524,11 @@ true
 {{/*
 v0.13.4 reads a bearer key only inline, so it is the dependent-variable reference
 $(ROSETTA_<NAME>_GATEWAY_KEY) and the manifest never holds it. config is always an
-object (null crashes v0.13.4 at start); empty access_grants are admin-only.
+object (null crashes v0.13.4 at start); empty access_grants are admin-only. v0.13.4 grants by
+group id, which the chart cannot know: files/openwebui/tool_grants.py fills the grants at start
+from the group names (rosetta.teamToolGroups).
 */}}
 {{- define "rosetta.teamToolServerConnections" -}}
-{{- $grants := list -}}
-{{- with (.Values.teamTools | default dict).groupId -}}
-{{- $grants = append $grants (dict "principal_type" "group" "principal_id" . "permission" "read") -}}
-{{- end -}}
 {{- $conns := list -}}
 {{- range $g := (include "rosetta.teamGateways" . | fromJsonArray) -}}
 {{- $bearer := eq $g.authMode "bearer" -}}
@@ -494,10 +538,26 @@ object (null crashes v0.13.4 at start); empty access_grants are admin-only.
   "path" ""
   "auth_type" (ternary "bearer" "system_oauth" $bearer)
   "key" (ternary (printf "$(ROSETTA_%s_GATEWAY_KEY)" (upper $g.name)) "" $bearer)
-  "config" (dict "enable" true "access_grants" $grants)
+  "config" (dict "enable" true "access_grants" list)
   "info" (dict "id" $g.name "name" $g.title "description" $g.description)) -}}
 {{- end -}}
 {{- toJson $conns -}}
+{{- end -}}
+
+{{/* Whether Open WebUI calls the gateways itself, for a Team model (ADR-0010): only while the
+     operator gave the LiteLLM addresses that model needs. Without them a gateway has one caller,
+     the agent: no tool server, no model connection and no path from the Open WebUI pod renders. */}}
+{{- define "rosetta.teamModels" -}}
+{{- if and (include "rosetta.teamGateways" . | fromJsonArray) (((.Values.teamTools | default dict).model | default dict).egress | default dict).cidrs -}}true{{- end -}}
+{{- end -}}
+
+{{/* The group names each Team tool server is granted to, by its connection id. */}}
+{{- define "rosetta.teamToolGroups" -}}
+{{- $out := dict -}}
+{{- range $g := (include "rosetta.teamGateways" . | fromJsonArray) -}}
+{{- $_ := set $out $g.name (include "rosetta.toolGroups" (dict "root" $ "source" $g.name "switch" (printf "teamTools.%s.enabled" $g.name)) | fromJsonArray) -}}
+{{- end -}}
+{{- toJson $out -}}
 {{- end -}}
 
 {{/*
@@ -532,14 +592,7 @@ code; without it reads would be unattributed. */ -}}
 {{- if not $audit.key -}}
 {{- fail "zosRead.auditKey.key must not be empty" -}}
 {{- end -}}
-{{- $approved := $z.approvedRoles | default list -}}
-{{- $oidc := .Values.openwebui.oidc | default dict -}}
-{{- range $raw := concat (splitList "," (toString ($oidc.allowedRoles | default ""))) (splitList "," (toString ($oidc.adminRoles | default ""))) -}}
-{{- $role := trim $raw -}}
-{{- if and $role (not (has $role $approved)) -}}
-{{- fail "zosRead.enabled=true refused: every role in openwebui.oidc.allowedRoles and openwebui.oidc.adminRoles must be listed in zosRead.approvedRoles (ADR-0012 D3 guard (b)); role names are not shown. Approve the role after the premise review, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
-{{- end -}}
-{{- end -}}
+{{- $_ := include "rosetta.toolGroups" (dict "root" . "source" "zos" "switch" "zosRead.enabled") -}}
 {{- else if not $z.dryRun -}}
 {{- fail "zosRead.enabled=true with openwebui.enabled=false is accepted only with zosRead.dryRun=true: live reads need the docs Pipe's sign-in role list and audit tag (ADR-0012 D3). Set ZOS_READ_DRY_RUN=true, or turn Open WebUI on" -}}
 {{- end -}}
@@ -566,8 +619,14 @@ code; without it reads would be unattributed. */ -}}
 {{- end -}}
 {{- $missing := list -}}
 {{- if not $z.secretName }}{{ $missing = append $missing "zosRead.secretName" }}{{ end -}}
+{{- /* The security product alone decides (ADR-0012 D2 as proposed 2026-12-22) only where the
+operator said so, never through an empty list, and never beside a list of the same kind. */ -}}
+{{- $open := $z.securityProductDecides | default list -}}
+{{- if or (and (has "datasets" $open) (or $z.datasetAllowlist $z.libraryAllowlist)) (and (has "jobs" $open) (or $z.jesJobnamePrefixes $z.jesOwnerPrefixes)) -}}
+{{- fail "zosRead.securityProductDecides names a kind (datasets, jobs) that has a list: either the security product alone decides, or a list narrows what it permits" -}}
+{{- end -}}
 {{- /* Either list admits reads; with both empty the message names the member list. */ -}}
-{{- if and (not $z.datasetAllowlist) (not $z.libraryAllowlist) }}{{ $missing = append $missing "zosRead.datasetAllowlist" }}{{ end -}}
+{{- if and (not $z.datasetAllowlist) (not $z.libraryAllowlist) (not (has "datasets" $open)) }}{{ $missing = append $missing "zosRead.datasetAllowlist" }}{{ end -}}
 {{- if not $f.host }}{{ $missing = append $missing "zosRead.ftp.host" }}{{ end -}}
 {{- if not $f.hostIp }}{{ $missing = append $missing "zosRead.ftp.hostIp" }}{{ end -}}
 {{- if or (not $pp.first) (not $pp.last) }}{{ $missing = append $missing "zosRead.ftp.passivePorts" }}{{ end -}}
@@ -599,10 +658,10 @@ code; without it reads would be unattributed. */ -}}
 {{- fail "zosRead.enabledTools must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7) and member_list (ADR-0012 D2 as amended)" -}}
 {{- end -}}
 {{- end -}}
-{{- if and (or (has "job_status" $tools) (has "jes_spool_read" $tools)) (not $z.jesJobnamePrefixes) (not $z.jesOwnerPrefixes) -}}
+{{- if and (or (has "job_status" $tools) (has "jes_spool_read" $tools)) (not $z.jesJobnamePrefixes) (not $z.jesOwnerPrefixes) (not (has "jobs" $open)) -}}
 {{- fail "zosRead.enabledTools names a JES tool but zosRead.jesJobnamePrefixes and zosRead.jesOwnerPrefixes are both empty: the bridge would deny every job" -}}
 {{- end -}}
-{{- if and (has "member_list" $tools) (not $z.libraryAllowlist) -}}
+{{- if and (has "member_list" $tools) (not $z.libraryAllowlist) (not (has "datasets" $open)) -}}
 {{- fail "zosRead.enabledTools names member_list but zosRead.libraryAllowlist is empty: the bridge would deny every listing" -}}
 {{- end -}}
 {{- /* ADR-0012 D6 cross-process bounds against rag-mcp-ftp's fixed runtime defaults
@@ -636,7 +695,7 @@ true
 {{/*
 The one owner of the chart's tool-research render refusals (ADR-0017 D4, D10); messages name
 keys, never values. A tool switch is refused without the mode switch, without the entry's own
-Secret and without its source's render guards. dataset_read's guards (approved roles, closed
+Secret and without its source's render guards. dataset_read's guards (the named groups, closed
 caller paths, the read's own Secrets) are the z/OS read's, and so are member_list's (the
 bridge's library list as well) and job_status's and jes_spool_read's (the bridge's JES prefix
 lists as well), so this helper asks that owner
@@ -723,10 +782,8 @@ in the same order; messages name keys and rules, never values (the SMF names are
 The agent is the Splunk gateway's second caller: the gateway is deployed, the agent has a
 bearer Secret of its own (never Open WebUI's, the mode's or a z/OS read's), the gateway's
 fixed SMF templates have their site names (no default) on indexes the gateway may search
-(it refuses to start otherwise), and everyone who can reach the mode
-can already search what the gateway returns: every sign-in and admin role is an approved role
-of the gateway, in either auth mode, with no group waiver (the agent sees no group on the
-Docs path). Renders nothing.
+(it refuses to start otherwise). Who may use the tool is SPLUNK_TOOL_GROUPS, which the
+gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 */}}
 {{- define "rosetta.toolResearchSplunkGuards" -}}
 {{- $t := .Values.toolResearch | default dict -}}
@@ -795,14 +852,6 @@ Docs path). Renders nothing.
 {{- fail (printf "toolResearch.splunk.smf.%s.index must be listed in backend.allowed_indexes of teamTools.splunk.config: the gateway refuses to start otherwise (ADR-0015 D2); the value is not shown (%s in airgap.env)" $source $key) -}}
 {{- end -}}
 {{- end -}}
-{{- $approved := $team.approvedRoles | default list -}}
-{{- $oidc := .Values.openwebui.oidc | default dict -}}
-{{- range $raw := concat (splitList "," (toString ($oidc.allowedRoles | default ""))) (splitList "," (toString ($oidc.adminRoles | default ""))) -}}
-{{- $role := trim $raw -}}
-{{- if and $role (not (has $role $approved)) -}}
-{{- fail "toolResearch.tools names splunk_search: every role in openwebui.oidc.allowedRoles and openwebui.oidc.adminRoles must be listed in teamTools.splunk.approvedRoles, in either gateway auth mode (ADR-0017 D4); role names are not shown. Approve the role after the premise review (SPLUNK_GATEWAY_APPROVED_ROLES in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
-{{- end -}}
-{{- end -}}
 {{- /* ADR-0017 D6 and D10 step 5: no Splunk tool is offered before the paced check and an
      approved operation deadline. The operation deadline is the agent's TOOL_RESEARCH_DEADLINE_S
      tunable when set, else requestDeadlineSeconds; it must exceed 300 s (and lie below
@@ -841,9 +890,9 @@ read_file's and read_job_log's render guards (ADR-0017 D4), the mapper's in
 model_config._tool_research_gitlab in the same order; messages name keys, never values. The
 agent is the GitLab gateway's second caller (ADR-0014 D4 as amended): the gateway is deployed,
 the agent's callers are closed to this namespace, the agent has a bearer Secret of its own
-(never Open WebUI's, the Splunk tool's, the mode's or a z/OS read's), sign-in roles are listed,
-and every sign-in and admin role is an approved role of the gateway, in either auth mode, with
-no group waiver (the agent sees no group on the Docs path). Renders nothing.
+(never Open WebUI's, the Splunk tool's, the mode's or a z/OS read's) and sign-in roles are listed.
+Who may use the tools is GITLAB_TOOL_GROUPS, which the gateway's own guard requires
+(rosetta.toolGroups). Renders nothing.
 */}}
 {{- define "rosetta.toolResearchGitlabGuards" -}}
 {{- $t := .Values.toolResearch | default dict -}}
@@ -871,13 +920,6 @@ no group waiver (the agent sees no group on the Docs path). Renders nothing.
 {{- /* Open WebUI's own guard and the schema already refuse an empty or blank list while it is on. */ -}}
 {{- if not ($oidc.allowedRoles | default "" | trim) -}}
 {{- fail "toolResearch.tools names read_file or read_job_log without openwebui.oidc.allowedRoles: no listed sign-in role establishes who reaches the tools (ADR-0017 D4; ADR-0014 D4 guard (b)). Set the sign-in roles (OPENWEBUI_OIDC_ALLOWED_ROLES in airgap.env), or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS" -}}
-{{- end -}}
-{{- $approved := $team.approvedRoles | default list -}}
-{{- range $raw := concat (splitList "," (toString ($oidc.allowedRoles | default ""))) (splitList "," (toString ($oidc.adminRoles | default ""))) -}}
-{{- $role := trim $raw -}}
-{{- if and $role (not (has $role $approved)) -}}
-{{- fail "toolResearch.tools names read_file or read_job_log: every role in openwebui.oidc.allowedRoles and openwebui.oidc.adminRoles must be listed in teamTools.gitlab.approvedRoles, in either gateway auth mode (ADR-0017 D4; ADR-0014 D4 guard (b), E4); role names are not shown. Approve the role after the premise review (GITLAB_GATEWAY_APPROVED_ROLES in airgap.env), or remove read_file and read_job_log from TOOL_RESEARCH_TOOLS" -}}
-{{- end -}}
 {{- end -}}
 {{- end -}}
 

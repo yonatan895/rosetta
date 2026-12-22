@@ -5,7 +5,8 @@ process memory, so a rollout never runs two pods.
 The backend check precedes the listener, so a refused check (exit 2
 configuration, 3 backend) restarts the pod and it never becomes Ready. The
 NetworkPolicy renders regardless of networkPolicy.enabled and admits ingress
-only from Open WebUI pods (ADR-0014 D4 guard (a)); needs an enforcing CNI.
+only from Open WebUI pods (ADR-0014 D4 guard (a)), and from those only while a Team
+model is on (rosetta.teamModels); needs an enforcing CNI.
 While tool research lists splunk_search, the Splunk gateway also takes the agent
 as its second caller (ADR-0017 D4): the agent's own bearer Secret, the SMF site
 names file, and agent pods in its ingress. While it lists read_file or read_job_log, the
@@ -196,6 +197,7 @@ spec:
     - Ingress
     - Egress
   ingress:
+    {{- if include "rosetta.teamModels" $ }}
     - from:
         - podSelector:
             matchLabels:
@@ -203,6 +205,7 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    {{- end }}
     {{- if or $agent $gitlabAgent }}
     - from:
         - podSelector:

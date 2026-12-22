@@ -153,6 +153,10 @@
       name: {{ .Values.zosRead.pipeSecret.secretName }}
 - name: ZOWE_MCP_DRY_RUN
   value: {{ .Values.zosRead.dryRun | default false | toString | quote }}
+{{- with .Values.zosRead.securityProductDecides }}
+- name: ZOWE_MCP_SECURITY_PRODUCT_DECIDES
+  value: {{ join "," . | quote }}
+{{- end }}
 {{- end }}
 {{- with (.Values.groupStatement | default dict).secretName }}
 # The key the docs Pipe signs a user's Open WebUI groups with, and the key it
