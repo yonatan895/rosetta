@@ -1,8 +1,9 @@
-"""Redaction of logon secrets that z/OS batch input writes without a PASSWORD keyword
-(ADR-0012 D6): FTP client logon lines, NETRC entries, Connect:Direct node ids, Teradata
-LOGON, SQL CONNECT, user information in URLs and command-line passwords.
+"""Redaction of logon secrets that z/OS batch input writes (ADR-0012 D6): password operands of RACF,
+TSO and IDCAMS commands, and the forms without a PASSWORD keyword: FTP client logon lines, NETRC
+entries, Connect:Direct node ids, Teradata LOGON, SQL CONNECT, user information in URLs and
+command-line passwords.
 
-The keyword forms stay in ``bridge.py``. A positional secret has no key of its own, so it is
+The key=value forms stay with each caller. A positional secret has no key of its own, so it is
 recognised by where it stands: the input of a step that runs the FTP client, or a block whose
 first lines are followed by FTP subcommands only. Inside such a block an unsure word is redacted;
 outside one, text is left alone. Every step reads a line a fixed number of times and every
@@ -122,6 +123,96 @@ def _mask(match: re.Match[str], *, code: bool) -> str:
     if code and "'" not in kept and _VARIABLE_RE.fullmatch(value.strip()):
         return match.group()
     return kept + "\n".join([REDACTED] * (value.count("\n") + 1))
+
+
+# Password keywords as RACF, TSO and JCL spell them (any case): ADDUSER/ALTUSER/
+# PASSWORD/LOGON operands, their NEW* forms, and PassTicket/session key operands.
+PASSWORD_WORDS = (
+    r"new(?:password|passwd|passphrase|phrase|pass|pw)|"
+    r"password|passwd|passphrase|phrase|pass|pwd|pw|"
+    r"(?:master|control|update|read)pw|"  # VSAM passwords (IDCAMS)
+    r"keymasked|keyencrypted|sesskey"
+)
+# Operand form: PASSWORD(x), PHRASE('a b c'), PW (x), quoted or bare; the closing ) or
+# quote is optional because the byte cap can cut the operand open before screening.
+_OPERAND_OPEN = rf"(?<![A-Z0-9#$@])({PASSWORD_WORDS})(\s*\(\s*)"
+# Inside a quoted JCL PARM the quotes are doubled.
+_OPERAND_VALUE = r"(?:''(?=[^)\s])[^'\n]*(?:'')?|'(?:[^'\n]|'')*'?|\"[^\"\n]*\"?|[^)\n]*)"
+_OPERAND_RE = re.compile(rf"(?i){_OPERAND_OPEN}{_OPERAND_VALUE}")
+_OPERAND_VALUE_RE = re.compile(_OPERAND_VALUE)
+# In a repository password(x) is mostly a call, so there the operand needs a statement that takes
+# one: a RACF, TSO or IDCAMS command, a JCL PARM or a CLIST PROC. A statement goes on over a line
+# that ends in - or +, or in a REXX string and a comma.
+_STATEMENT_STEP_RE = re.compile(
+    rf"(?i){_OPERAND_OPEN}"
+    r"|(?P<command>(?<![\w#$@.-])(?:"
+    r"(?:ADDUSER|ADDU|AU|ALTUSER|ALU|LOGON|RACDCERT|RDEFINE|RDEF|RALTER|RALT|ALTER)[ \t]{1,40}(?=[\w#$@&(\"'*])"
+    r"|(?:DEFINE|DEF)[ \t]{1,40}(?:CLUSTER|CL|ALTERNATEINDEX|AIX|PATH|USERCATALOG|UCAT)\b"
+    r"|(?:PASSWORD|PW)[ \t]{1,40}(?=(?:USER|PASSWORD|PW|PHRASE)\()"
+    r"|PARM(?:\.\w{1,8})?=|PROC[ \t]{1,40}\d{1,2}[ \t]))"
+    r"|(?:[-+]|[\"'][ \t]{0,40},)[ \t]{0,80}(?:\d{8}[ \t]{0,8})?\n"
+    r"|(?P<end>[;\n])"
+)
+# Without that statement in view: an upper-case operand on a line that starts with operands.
+_OPERANDS_BEFORE_RE = re.compile(r"[ \t]*[\"']?[ \t]*(?:[A-Z]{2,16}\((?:[^()\n]{0,80}\)[ \t]{1,40})?){0,8}")
+_OPERANDS_AFTER_RE = re.compile(r"\)?[ \t]*(?:[-+\"'A-Z]|$)", re.MULTILINE)
+_LITERAL_RE = re.compile(r"'(?:[^'\n]|'')+'|[^\s,:=;()\"']{2,}(?:[ \t]+[^\s,:=;()\"']{2,})?[ \t]*")
+# Not a literal: nothing, a prompt, a CLIST or JCL symbol, a placeholder.
+_SYMBOL_RE = re.compile(
+    r"(?P<quote>['\"]?)(?:(?:&[\w#$@]{1,80}\.?){1,8}|<[^<>\n]{1,80}>|\{\w{0,80}\}|%s|%\w{1,80}%)?(?P=quote)"
+    r"|\*"
+)
+_OPERAND_REACH = 250
+
+
+def _screen_operands(text: str) -> str:
+    """Password operands in a repository's text: literals in a statement that takes them."""
+    if not _OPERAND_RE.search(text):
+        return text
+    out: list[str] = []
+    done = pos = 0
+    in_command = False
+    while step := _STATEMENT_STEP_RE.search(text, pos):
+        pos = step.end()
+        if step["command"] or step["end"]:
+            in_command = step["command"] is not None
+        elif step[1]:
+            value = _OPERAND_VALUE_RE.match(text, pos, pos + _OPERAND_REACH)
+            assert value is not None
+            if not _is_variable(text, step.start(), value) and (
+                in_command or _is_operand_line(text, step, value)
+            ):
+                out.append(text[done:pos] + REDACTED)
+                operand = _OPERAND_RE.match(text, step.start())
+                assert operand is not None
+                done = pos = operand.end()
+    return "".join(out) + text[done:]
+
+
+def _line_before(text: str, at: int) -> str:
+    low = max(0, at - _OPERAND_REACH)
+    return text[max(low, text.rfind("\n", low, at) + 1) : at]
+
+
+def _is_operand_line(text: str, step: re.Match[str], value: re.Match[str]) -> bool:
+    return (
+        step[1].isupper()
+        and _OPERANDS_BEFORE_RE.fullmatch(_line_before(text, step.start())) is not None
+        and _LITERAL_RE.fullmatch(value.group()) is not None
+        and _OPERANDS_AFTER_RE.match(text, value.end()) is not None
+    )
+
+
+def _is_variable(text: str, at: int, value: re.Match[str]) -> bool:
+    word = value.group().strip()
+    if _SYMBOL_RE.fullmatch(word) or _VARIABLE_RE.fullmatch(word):
+        return True
+    quote = word[:1]
+    if quote not in ("'", '"') or word[1:2] == quote or " " in word:
+        return False
+    # REXX: "PASSWORD("pw")" closes its string before the name of a variable and opens it after.
+    after = text[value.end() : value.end() + _OPERAND_REACH].partition("\n")[0]
+    return _line_before(text, at).count(quote) % 2 == 1 and after.count(quote) % 2 == 1
 
 
 # The end of a line whose secret may stand on the next one: a tail may not start there.
@@ -464,4 +555,5 @@ def redact_logons(
             return mask(match)
         return match.group()
 
-    return _USER_USING_RE.sub(connect, text)
+    text = _USER_USING_RE.sub(connect, text)
+    return _screen_operands(text) if code else _OPERAND_RE.sub(rf"\1\2{REDACTED}", text)

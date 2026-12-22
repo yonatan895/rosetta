@@ -49,7 +49,7 @@ from rosetta.mcp.backend import (
     ZosBackendError,
     parse_zos_backend,
 )
-from rosetta.mcp.logon_screen import open_at_line_end, redact_logons
+from rosetta.mcp.logon_screen import PASSWORD_WORDS, open_at_line_end, redact_logons
 from rosetta.mcp.name_forms import (
     DATASET_FORM_ENV,
     DEFAULT_DATASET_FORM,
@@ -159,23 +159,9 @@ _PEM_OPEN_END_RE = re.compile(r"\A[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
 # One BEGIN or END line of those patterns, for tracking a key across a read.
 _PEM_MARKER_RE = re.compile(r"-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----")
 _PEM_END_RE = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
-# Password keywords as RACF, TSO and JCL spell them (any case): ADDUSER/ALTUSER/
-# PASSWORD/LOGON operands, their NEW* forms, and PassTicket/session key operands.
-_PASSWORD_WORDS = (
-    r"new(?:password|passwd|passphrase|phrase|pass|pw)|"
-    r"password|passwd|passphrase|phrase|pass|pwd|pw|"
-    r"(?:master|control|update|read)pw|"  # VSAM passwords (IDCAMS)
-    r"keymasked|keyencrypted|sesskey"
-)
-# Operand form: PASSWORD(x), PHRASE('a b c'), PW (x), quoted or bare; the closing ) or
-# quote is optional because the byte cap can cut the operand open before screening.
-_OPERAND_SECRET_RE = re.compile(
-    rf"(?i)(?<![A-Z0-9#$@])({_PASSWORD_WORDS})(\s*\(\s*)"
-    r"(?:'(?:[^'\n]|'')*'?|\"[^\"\n]*\"?|[^)\n]*)"
-)
 # Key words of the key-value form (shared with `_KEY_WORD_END_RE`).
 _KV_KEY_WORDS = (
-    rf"{_PASSWORD_WORDS}|secret|api[_-]?key|apikey|"
+    rf"{PASSWORD_WORDS}|secret|api[_-]?key|apikey|"
     r"auth[_-]?token|access[_-]?token|bearer[_-]?token|token|credential"
 )
 _KV_SECRET_RE = re.compile(
@@ -761,7 +747,6 @@ def _redact_zos_text(cleaned: str, *, leading: bool = False, cut: bool = False) 
     cleaned = _PEM_OPEN_BEGIN_RE.sub("[REDACTED]", cleaned)
     cleaned = _PEM_OPEN_END_RE.sub("[REDACTED]", cleaned)
     cleaned = redact_logons(cleaned, leading=leading, cut=cut)
-    cleaned = _OPERAND_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
     cleaned = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
     cleaned = _SPACE_PASSWORD_RE.sub(r"\1\2[REDACTED]", cleaned)
     return _AUTH_SCHEME_RE.sub(r"\1\2[REDACTED]", cleaned)

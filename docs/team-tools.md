@@ -438,7 +438,11 @@ names it fails at start-up as an unknown key.
 - File text, search matches, diffs, titles, descriptions, notes and job logs also go through the
   logon rules the z/OS bridge uses (`mcp/logon_screen.py`,
   [recognised kinds](agent.md#source-observations-live-zos-state)), after the shared redaction and
-  before any cap. The rules keep the number of lines. Repositories hold far more source, scripts
+  before any cap. The rules keep the number of lines. A password operand
+  (`PASSWORD(...)`, `PHRASE('...')` and the bridge's other keywords) is redacted when it holds a
+  literal and stands in a RACF, TSO or IDCAMS command, a JCL `PARM`, a CLIST `PROC` statement, or,
+  in upper case, on a line that starts with operands; a call, a declaration, a CLIST symbol and a
+  REXX variable stay. Repositories hold far more source, scripts
   and prose than FTP input, so here a block that no JCL marks as input needs a file-transfer
   subcommand to count as a logon, and a value that only names a variable or a template field stays.
   A search match counts as a window of its file, and so does each hunk of a diff, read without its

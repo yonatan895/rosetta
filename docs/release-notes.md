@@ -2378,9 +2378,10 @@ No key turns this on or off: it extends the redaction these reads already had, a
 both z/OS reads and the GitLab gateway off sees no change. Text the z/OS bridge returns from a data
 set or a job log now also has `[REDACTED]` in place of logon secrets that batch input writes without
 a password keyword ([agent](agent.md#source-observations-live-zos-state) lists the recognised kinds
-under the bridge's screening), and in place of VSAM password operands. The GitLab gateway applies the
-same logon rules to file text, search matches, diffs, titles, descriptions, notes and job logs
-([team tools](team-tools.md#gitlab-gateway)). What an operator can notice:
+under the bridge's screening), in place of VSAM password operands, and in place of a password operand
+whose quotes are doubled inside a quoted JCL value. The GitLab gateway applies the same logon rules to file text, search matches, diffs, titles, descriptions, notes and job logs
+([team tools](team-tools.md#gitlab-gateway)), and redacts literal password operands of RACF, TSO and
+IDCAMS commands there, as the bridge already did. What an operator can notice:
 
 - Inside a recognised logon a user id, a port or a sequence number can be redacted with the secret,
   and so can a line that only looks like part of a logon. The recognised subcommands after the logon

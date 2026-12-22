@@ -586,6 +586,28 @@ def test_logon_secrets_without_a_keyword_are_redacted_on_every_text_route(
 
 
 @pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("//S EXEC PGM=IKJEFT01\n//SYSTSIN DD *\n alu bob password(qxjz1) noexpired\n/*",
+         "//S EXEC PGM=IKJEFT01\n//SYSTSIN DD *\n alu bob password([REDACTED]) noexpired\n/*"),
+        ("altuser bob -\n  name('b') -\n  phrase('QX '' PW(JZ1') resume", "altuser bob -\n  name('b') -\n  phrase([REDACTED]) resume"),
+        ("PASSWORD USER(BOB) PASSWORD(QXJZ1 QXJZ2)", "PASSWORD USER(BOB) PASSWORD([REDACTED])"),
+        ("run(\"rdefine ptktdata a ssignon(keymasked(QXJZ1))\")", "run(\"rdefine ptktdata a ssignon(keymasked([REDACTED]))\")"),
+        ("\"alu bob\",\n \"password(QXJZ1)\"", "\"alu bob\",\n \"password([REDACTED])\""),
+        ("// PARM='USER(BOB) PW(QXJZ1) PHRASE(''QXJZ2'')'\necho 'ALU BOB PHRASE('QX JZ1')'",
+         "// PARM='USER(BOB) PW([REDACTED]) PHRASE([REDACTED])'\necho 'ALU BOB PHRASE([REDACTED])'"),
+        ("PROC 1 ID NEWPW(QXJZ1)\nDEF CL(NAME(A.B) MASTERPW(QXJZ1))",
+         "PROC 1 ID NEWPW([REDACTED])\nDEF CL(NAME(A.B) MASTERPW([REDACTED]))"),
+        # The command stands above the lines in view, or a call's own bracket is still open.
+        ("  OWNER(SYS1) PASSWORD(QXJZ1) -", "  OWNER(SYS1) PASSWORD([REDACTED]) -"),
+        ("password(tso(\"ALU BOB PASSWORD(QXJZ1)\"))", "password(tso(\"ALU BOB PASSWORD([REDACTED])\"))"),
+    ],
+)
+def test_literal_password_operands_are_redacted_in_mainframe_statements(text: str, expected: str) -> None:
+    assert gitlab.screened_text(text) == expected
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "    except OSError:\n        pass\n\ndef f(user):\n    open(user)",
@@ -594,6 +616,11 @@ def test_logon_secrets_without_a_keyword_are_redacted_on_every_text_route(
         "curl -u \"$USER:${TOKEN}\" https://h.example.test/a@b\nldapsearch -w {{ value }} -b o=x",
         "The user can open a file and get the account\nCONNECT TO db USER :uid USING :pw",
         "machine learning on the login page\nuser: app\nput: true",
+        # Calls, declarations and variables that share the password operand's shape.
+        "def password(self, value: str) -> str:\n    return hashed.password('abc')\nsetup(user, password(value))\nalu bob\n  password(value)",
+        "#define PASSWORD(x) x\nString PASS(INDEX);\n  PASSWORD(value) {\n    MOVE PASS(IDX) TO WS-PASS.\n  PASSWORD(1:8)",
+        "ALU &USER PASSWORD(&PW) -\n  PHRASE('&PHRASE.') PASSWORD()\nPROC 1 ID PASSWORD()",
+        "\"ALU \"user\" PASSWORD(\"pw\")\"\ntsocmd \"ALU $U PASSWORD($PW)\"\nSETROPTS -\n  PASSWORD(HISTORY(8))",
     ],
 )
 def test_ordinary_repository_text_keeps_its_bytes(text: str) -> None:
@@ -1291,7 +1318,7 @@ def test_job_log_window_or_stop_never_leaks_a_private_key(tmp_path: Path):
 def test_job_log_window_or_stop_never_leaks_a_key_value_secret(tmp_path: Path):
     """Key/value, auth-header and URL-credential secrets with the value on the key's line or a
     later one (clean_text's separator spans a line end)."""
-    families = [name for name in props.FAMILIES if not name.startswith(("zos_", "space_"))]
+    families = [name for name in props.FAMILIES if not name.startswith("space_")]
     _check_job_log_property(tmp_path, lambda eol: props.kv_secrets(families, eol, props.SHORT_LEADS))
 
 
@@ -1332,10 +1359,10 @@ def test_whole_text_screen_covers_these_secret_shapes() -> None:
         "kv_next_line": "LWR",
         "kv_chain": "R",
         "kv_chain_spaced": "",
-        "zos_operand": "",
-        "zos_operand_next_line": "",
-        "zos_phrase": "",
-        "zos_phrase_next_line": "",
+        "zos_operand": "LWR",
+        "zos_operand_next_line": "LWR",
+        "zos_phrase": "LWR",
+        "zos_phrase_next_line": "LWR",
         "tso_logon": "LWR",
         "tso_logon_next_line": "LWR",
         "space_form_next_line": "",
