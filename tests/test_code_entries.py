@@ -267,7 +267,10 @@ _CAUSES = "\n".join(f"The invented step {i} of the program check names what the 
 @pytest.mark.parametrize(
     "heading, first, last, stored",
     [
-        ("System completion codes", f"0C4\nExplanation:\n{_CAUSES}\n104\nThe reason code of a loop.", "0C5", ["0C4"]),
+        ("System completion codes", f"0C4\nExplanation:\n{_CAUSES}\n14\nThe reason code of a loop.", "0C5", ["0C4"]),
+        # The next code's line, though no label follows it.
+        ("System completion codes", f"0C4\nExplanation:\nA loop.\n0C6\nA specification exception.\n{_CAUSES}", "0D3", []),
+        ("System completion codes", f"0C4\nExplanation:\nA loop.\nS0C6\n{_CAUSES}", "0D3", []),
         # A family's member has no label of its own; its text runs on all the same.
         ("System completion codes", f"0Cx\nExplanation:\nA program check.\n0C4\n{_CAUSES}", "0D3", ["0C4"]),
         ("Wait state codes", f"064\nExplanation:\n{_CAUSES}", "065", ["W064"]),
@@ -280,7 +283,7 @@ _CAUSES = "\n".join(f"The invented step {i} of the program check names what the 
         # A labelled value under a heading that names no completion codes is a return code.
         ("Service return codes", f"104\nExplanation:\n{_CAUSES}", "108", []),
     ],
-    ids=["entry", "family member", "wait state", "family text", "reason codes", "return codes"],
+    ids=["entry", "unlabelled code", "code with its letter", "family member", "wait state", "family text", "reason codes", "return codes"],
 )
 def test_the_part_that_says_what_to_do_carries_its_own_completion_code(heading, first, last, stored):
     from rosetta.ingest.chunk import make_chunks

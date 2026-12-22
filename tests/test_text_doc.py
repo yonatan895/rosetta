@@ -22,6 +22,7 @@ from rosetta.ingest.chunk import SECTION_MAX_CHARS, Chunk, make_chunks
 from rosetta.ingest.identity import parsed_source_rev, prescan_doc_ids
 from rosetta.ingest.text_doc import TextDocumentNotUtf8, read_text_document
 from rosetta.ingest.walk import is_text_document, walk_documents, walk_pdfs
+from rosetta.regexes import find_message_ids
 
 LRM = "\N{LEFT-TO-RIGHT MARK}"
 RLM = "\N{RIGHT-TO-LEFT MARK}"
@@ -187,6 +188,17 @@ def test_plain_text_has_no_structure_one_page_and_its_id_as_title(tmp_path):
     assert (text.parsed.title, text.parsed.toc, text.parsed.page_count) == ("SITE-ESTATE-DASD-1", (), 1)
     assert text.page_texts == (source.rstrip("\n"),)
     assert [(c.heading_path, c.page_start) for c in _chunks(path)] == [("SITE-ESTATE-DASD-1", 0)]
+
+
+@pytest.mark.parametrize("name", ["site-messages.txt", "site-messages.md"])
+def test_a_message_id_never_runs_on_past_its_own_chunk(tmp_path, name):
+    """Nothing in a text document says where a list of entries ends, so a later chunk carries only
+    the identifiers its own text or heading names."""
+    lines = "\n".join(f"The invented widget checks step {i} of the start and records it." for i in range(90))
+    entries = "".join(f"WID{n}I WIDGET FULL\nExplanation: {lines}\nOperator response: Reply {n}.\n\n" for n in (100, 200, 300))
+    chunks = _chunks(_write(tmp_path, name, f"# Site messages\n\n## Messages of the site\n\n{entries}"))
+    assert len(chunks) > 6
+    assert all(chunk.message_ids == find_message_ids(chunk.text) for chunk in chunks)
 
 
 def test_identity_and_labels_never_come_from_the_text(tmp_path):

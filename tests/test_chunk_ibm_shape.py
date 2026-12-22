@@ -2103,11 +2103,12 @@ def test_same_page_bookmarks_keep_outline_order_for_heading_paths():
 # --- The entry a chunk's text continues -------------------------------------------------------
 _ENTRY_TEXT = "\n".join(f"The invented widget checks step {i} of the start and records what it found." for i in range(70))
 _ENTRY_ACTION = "Operator response: vary the spare widget online, then reply U."
-# The first is told from an entry by the entry's next label after it, the second by its words.
+# Told from an entry by the words around them.
 _ENTRY_CITATIONS = (
     f"The console also shows\nWID300I when it ends.\nSystem action: {_ENTRY_TEXT}\n"
     f"The console shows message\nWID301I again.\n{_ENTRY_TEXT}"
 )
+_OTHER_SUBJECT = "Call the team that owns the spare widget."
 _NEXT_ENTRIES = (
     f"WID200I WIDGET READY\nExplanation: {_ENTRY_TEXT}\nUser response: none for the ready widget.\n"
     "WID201I WIDGET GONE\nExplanation: Gone."
@@ -2181,15 +2182,30 @@ def test_an_entry_printed_with_a_dollar_and_no_severity_runs_on_too():
         (f"0985\nExplanation: {_ENTRY_TEXT}", _ENTRY_ACTION),
         # The same after a message this entry refers to by the title of another book.
         (f"Related information:\nWID300I (Messages and Codes)\n0986\nExplanation: {_ENTRY_TEXT}", _ENTRY_ACTION),
+        (f"Related information:\nWID300I\n0986\nExplanation: {_ENTRY_TEXT}", _ENTRY_ACTION),
         # The next heading is on the page, but no line of the page prints its title.
         (_ENTRY_TEXT, f"WIDGET CODE LIST\n{_ENTRY_ACTION}"),
+        # The last entry's text ends somewhere before the document does.
+        ("", _OTHER_SUBJECT),
+        # Another subject between two entries, under a heading the outline does not name.
+        ("Month end jobs", f"{_OTHER_SUBJECT}\n{_ENTRY_TEXT}\nWID300I WIDGET GONE\nExplanation: Gone."),
+        # Another entry, told by its identifier or by labels that are not this book's.
+        (f"WID300I WIDGET GONE\nOperator response: {_ENTRY_TEXT}", _OTHER_SUBJECT),
+        (f"0125E WIDGET GONE\nOperator response: {_ENTRY_TEXT}", _OTHER_SUBJECT),
+        (f"WIDGET GONE\nMeaning: {_ENTRY_TEXT}", _ENTRY_ACTION),
+        (f"הודעה WID300I ההתקן מלא\nפעולה: {_ENTRY_TEXT}", _ENTRY_ACTION),
+        # One entry does not say what the operator does twice.
+        (f"Operator response: None.\nWIDGET GONE\nOperator response: {_ENTRY_TEXT}", _OTHER_SUBJECT),
     ],
-    ids=["unread family", "unlabelled identifier", "numbered entry", "related reading", "unplaced heading"],
+    ids=[
+        "unread family", "unlabelled identifier", "numbered entry", "related reading", "related entry", "unplaced heading", "document's end",
+        "unnamed heading", "later label only", "number and letter", "another book's label", "hebrew label", "label again",
+    ],
 )
 def test_text_that_may_belong_to_another_entry_carries_no_message_id(between, last):
     toc = [[1, "Widget messages", 1]] + ([[1, "Widget codes", 2]] if "CODE LIST" in last else [])
-    first = f"Widget messages\nWID100I WIDGET FULL\nExplanation: Full.\nWID200I WIDGET READY\nExplanation: {_ENTRY_TEXT}"
-    assert all(ids == [] for ids in _ids_beside(toc, [f"{first}\n{between}", last], _ENTRY_ACTION))
+    first = f"Widget messages\nWID100I WIDGET FULL\nExplanation: Full.\nUser response: None.\nWID200I WIDGET READY\nExplanation: {_ENTRY_TEXT}"
+    assert all(ids == [] for ids in _ids_beside(toc, [f"{first}\n{between}", last], "spare widget"))
 
 
 @pytest.mark.parametrize(

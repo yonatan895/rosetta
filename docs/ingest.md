@@ -1009,13 +1009,17 @@ for citations and filters.
   completion, system or user codes; the members of a family (`0C4` in `0Cx`)
   start at their own line and end at the family's next label. A reason code with an
   explanation of its own (two or eight digits, or in a table headed `Code` and
-  `Explanation:`) stays part of the entry. An entry ends where the next begins, at any outline title, and wherever the
-  text may no longer be its own: another message named by its book's title
-  (`ABC123I (Messages and Codes)`), a second opening label under a first line the
-  patterns do not read, an unlabelled identifier at a line start that no
-  wording shows to be a cross-reference, a page whose outline title is not
-  found on it, a skipped page, and, without an outline, a page led by a
-  heading. There no identifier is stored: a missing one costs a filter match, a wrong
+  `Explanation:`) stays part of the entry. An entry runs only in a PDF with an outline;
+  in a text document or without an outline nothing says where a list of entries ends.
+  An entry ends where the next begins, at any outline title, and wherever the
+  text may no longer be its own: a second opening label under a first line the
+  patterns do not read, a label that opens entries in other books (`Meaning:`, `Cause:`) or any
+  Hebrew label, the same advice label a second time, a line shaped like an identifier of any
+  family that no wording shows to be a cross-reference, any code line in a section of
+  completion codes, a line standing alone that reads as a heading, a page whose outline title is not
+  found on it, and a skipped page. Where the next entry's own first line or title does not close it, it
+  counts only up to its last label; where one does, only up to a line after that label that may be a heading
+  or another entry's first line. Beyond, no identifier is stored: a missing one costs a filter match, a wrong
   one answers about another message. Entries whose labels carry no colon run
   only under an outline title that names them, and of two identifiers that head
   one entry on separate lines the last one runs.

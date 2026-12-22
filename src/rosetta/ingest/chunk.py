@@ -1496,7 +1496,10 @@ def _entry_marks(
     parsed: ParsedDoc, page_texts: list[str], sections: list[tuple[Section, list[tuple[int, str]], bool]]
 ) -> RunningEntries:
     """The entry running at each place of the document (entries.running_entries), from the
-    outline titles, the text and each section's code gate."""
+    outline titles, the text and each section's code gate. None runs in a text document or a PDF
+    without an outline: nothing there says where a list of entries ends and another subject begins."""
+    if parsed.text_kind or not parsed.toc:
+        return RunningEntries([0] * len(sections), [], [])
     titles: dict[int, list[tuple[str, str | None]]] = {}
     for position, (_, raw_title, page_1based) in enumerate(parsed.toc):
         title = _clean_title(raw_title)
@@ -1515,7 +1518,6 @@ def _entry_marks(
             for section, paras, code_section in sections
         ],
         titles,
-        None if parsed.toc else _FALLBACK_HEADING_RE,
     )
 
 

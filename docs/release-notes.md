@@ -2777,7 +2777,8 @@ the corrections; what changes in answers after the rebuild:
 - **Continued entries.** A manual prints a message id or completion code once, at the start of its entry.
   The later parts of a long entry (system action, operator and programmer response, reason codes) now
   carry the id too. A question that names `ABC123I` or `S0C4` used to leave them out; now it
-  reaches them. Where a passage may belong to another entry it carries no id, as before
+  reaches them. This holds for PDF manuals with an outline. Where a passage may belong to another entry
+  or subject, and in text documents, it carries no id, as before
   ([ingest](ingest.md#4-chunking-chunkpy)).
 - **JES3, JES2 and XL C/C++ messages.** `IAT6140`, `$HASP395` (also written `HASP395`) and `CCN3012` are
   read as message ids, in the manuals and in questions, with or without a severity letter
