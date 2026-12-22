@@ -46,8 +46,8 @@ AREAS = {
     'airgap': 'airgap chart_lifecycle check_live check_pod_images e2e image kube_forward '
               'local_gateway local_openobserve local_stack posix_shells run_local_vllm signing_closure '
               'sim_qdrant task_artifact',
-    'answer': 'agent answer budget chat earlier_reads evidence feedback live logging logs metric metrics ops '
-              'probe_gateway prompt redaction_props request_bounds sanitize serving_gate state_of_play stream '
+    'answer': 'agent answer budget chat earlier_reads evidence feedback groups live logging logs metric metrics '
+              'ops probe_gateway prompt redaction_props request_bounds sanitize served serving_gate state_of_play stream '
               'telemetry_privacy timeouts tokenizer tracing turn_record vllm_server_contract',
     'ci': 'acceptance agent_context agent_doctor ci devtools failfast hazard_sensitivity hygiene local_selection '
           'local_verify parallel_guard review_tooling suite_ceiling taskfile_contracts tooling_local',
