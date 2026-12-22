@@ -80,7 +80,9 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   Stage counts: the terminal response of `/v1/answer` and the chat routes (the JSON body,
   the stream's `final` event, the chat finish chunk) adds `select_offered` (candidates
   offered to the [selection](#candidate-selection) call, pinned hits excluded; absent when no
-  call was made), `window_added` (chunks the [reading window](#reading-window) appended) and
+  call was made), `window_added` (chunks the [reading window](#reading-window) appended),
+  `front_added` (chunks the [document front](#document-front) appended; 0 when the question
+  named one document and the stage added none) and
   `read_whole_documents` (documents or members the [read-whole](#read-whole) stage took
   whole, before the prompt's trim; the answer's own read-whole line counts after it),
   `rerank_passes`, `rerank_scored` and `rerank_identifier_passes` (the turn's rerank passes,
@@ -1660,6 +1662,7 @@ readers:
 | `answer_select_timeout_s` | 0, no bound (0..299) | [candidate selection](#candidate-selection): seconds an ordinary turn's selection call may take before it is cancelled and the turn packs the failure order with reason `timeout`; a research turn that keeps selection takes the smaller of this and `research_stage_budget_s`. 0 is no bound of the stage's own (the model client's `answer_timeout_s` and the request deadline, as before). An operational [site tunable](deploy.md#site-tunables) of its own name, `ANSWER_SELECT_TIMEOUT_S` (1..299; unset keeps 0) |
 | `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `true` / 16 (0..128) / 4 (1..16) | [neighbour expansion](#neighbour-expansion): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical to a deployment without expansion. On by default. Operator key `ANSWER_EXPAND_ENABLED` (chart `models.reasoning.answerExpandEnabled`; unset renders no variable); `ANSWER_EXPAND_BUDGET` (operator range 1..128; 0 is reachable only through the environment, the switch turns expansion off) and `ANSWER_EXPAND_PER_HIT` are measured [site tunables](deploy.md#site-tunables) of their own names |
 | `answer_window_enabled` / `answer_window_per_side` / `answer_window_budget` / `answer_window_hits` | `false` / 8 (1..32) / 256 (0..1024) / 8 (1..100) | [reading window](#reading-window): with neighbour expansion on, one of the first `answer_window_hits` hits whose document stores `reading_position` on every point gets the chunks within `answer_window_per_side` positions either side instead of the two-page walk, at most `answer_window_budget` per turn (0 adds none); packing plans them after every other entry and drops the farthest first. Default off (byte-identical when off). [Site tunables](deploy.md#reading-window), each with an operator key of its own name |
+| `answer_document_front_chunks` | 0, off (0..128) | [document front](#document-front): a question that names exactly one stored document and nothing inside it gets that document's first this-many chunks in reading order beside its hits, in the prompt room those leave. Off is byte-identical. A [site tunable](deploy.md#document-front) of its own name, `ANSWER_DOCUMENT_FRONT_CHUNKS` |
 | `research_mode_enabled` / `research_max_rounds` / `research_max_searches` / `research_stage_budget_s` / `research_max_packed_excerpts` / `research_plan_max_excerpts` / `research_plan_excerpt_chars` / `research_plan_max_tokens` | `false` / 2 (1..6) / 3 (1..7) / 30.0 (0..900) / 24 (1..256) / 16 (1..64) / 2000 (100..4000) / 8192 (32..32768) | [research mode](#research-mode) (ADR-0013): bounded model-directed follow-up search stage on opted-in `/v1/chat*` turns. Default off (byte-identical when off or not requested). Ceilings ([what each protects](#answer-path-ceilings)): `research_max_rounds <= 6`, `research_max_searches <= 7` (first retrieval included; a round makes at most one search). Enabling refuses startup unless `request_deadline_s > 0` and `research_stage_budget_s + embed_timeout_s + qdrant_timeout_s (+ rerank_timeout_s * max(1, requests - 1) if rerank_enabled, requests = ceil(rerank_candidates / rerank_batch_size), the search's sequential rerank requests) < request_deadline_s`; one rerank request's timeout is not counted (2 requests and 1 timeout counted at the defaults, as before the rerank keys), every request the keys add is. Operator key `RESEARCH_MODE_ENABLED`, chart `models.reasoning.researchModeEnabled`, which also lists the docs Pipe's research entry ([deploy](deploy.md#owui-research-mode)). `research_select_enabled` (`false`) lets a research turn keep [candidate selection](#candidate-selection) while `answer_select_enabled` is on (off: selection bypasses on research turns, byte-identical to a deployment without it). The other research Settings are [site tunables](deploy.md#site-tunables): each has an operator key of its own name, set in the operator file or the environment (the packed cap: [deploy](deploy.md#research-packed-cap)). `research_max_packed_excerpts` also bounds the hits the manuals searches of a [tool-research](#tool-directed-research) turn add, whether or not research mode is on |
 | `chat_stream_progress_enabled` | `false` | [stream progress](#3-streaming-sse) (ADR-0017 D6): progress frames on streaming `/v1/chat*` turns that are not tool research (an ordinary turn's search, read and answer call; a research-mode turn's planning calls and follow-up searches too). Default off: such a stream carries no progress frame, and the switch changes nothing else of it. The keepalive comment and the stream-first response do not depend on it. A tool-research stream states its steps by its own mode switch (`tool_research_enabled`), whatever this one says. Operator key `CHAT_STREAM_PROGRESS_ENABLED`, a [site tunable](deploy.md#site-tunables); the docs Pipe shows progress frames on its tool-research entry only |
 | `tool_research_enabled` / `tool_research_tools` / `tool_research_max_steps` / `tool_research_max_zos_calls` / `tool_research_listing_rows` / `tool_research_max_searches` / `tool_research_stage_budget_s` / `tool_research_answer_reserve_s` / `tool_research_plan_max_tokens` / `tool_research_deadline_s` | `false` / empty / 6 (1..12) / 2 (1..6) / 50 (1..100) / 2 (1..4) / 20.0 (0..900) / 232.0 (0..3600) / 8192 (32..32768) / 0.0 (0 keeps `request_deadline_s`; below 300, below 3600 with `tool_research_splunk_paced_check`) | [tool-directed research](#tool-directed-research) (ADR-0017): bounded model-directed read stage on opted-in streaming `/v1/chat*` turns that carry the mode's own secret and an audit tag. Default off (byte-identical when off or not requested). `tool_research_tools` is the operator's comma-separated tool list (the start-up row of that section names the catalogue). `tool_research_listing_rows` (default 50, 1..100) is the member rows one `member_list` observation keeps for the planning call, newest first. `tool_research_deadline_s` is the mode's own [operation deadline](#6a-request-admission-total-deadline-and-embed-input-bound). Hard ceilings in code; start-up rules in that section. The hits its manuals searches add are bounded by research mode's `research_max_packed_excerpts` (the row above). `tool_research_earlier_reads_enabled` / `tool_research_earlier_reads_max` (`false` / 12, 1..24) list earlier answers' reads in the planning prompt (the tool-research table's Earlier reads row). `tool_research_plan_effort` (`lowest`; or `low`/`medium`/`high`/`xhigh`, one `llm_reasoning_efforts` lists, refused with `llm_effort_transport` `none`) is the effort of every planning call, its prompt-fit count and its retry cap (the tool-research table's Planning call row). Operator keys `TOOL_RESEARCH_ENABLED` and `TOOL_RESEARCH_TOOLS`, chart `toolResearch.enabled` and `toolResearch.tools`, which also list the docs Pipe's tool-research entry ([deploy](deploy.md#owui-tool-research)); the other tool-research Settings are [site tunables](deploy.md#site-tunables), each with an operator key of its own name |
@@ -1994,7 +1997,8 @@ bound, so concurrent turns never share one.
   search reported; a model-written search also adds `new_items`, the hits new to the turn (for
   searches one tool-research step ran together it is set once all have ended, in the order
   named).
-  `identifier_lookups`, `neighbour_expansion` and `read_whole` carry their outcome only.
+  `identifier_lookups`, `neighbour_expansion`, `document_front` and `read_whole` carry their
+  outcome only.
   `dataset_read` (the docs-path read: no `step` in an ordinary turn, `step` 0 in tool
   research), `member_list`, `splunk_search`, `read_file` and `read_job_log` add `items` (rows,
   members, or 1 for a text), `chars` of the text held, `bytes` read when the source states
@@ -2590,6 +2594,46 @@ fits. The window and the ceilings: a cap of 1,024 whole chunks fills the largest
 rounds) and still ends after three rounds that do not fall; the supplied-evidence text
 total is sized from the hits offered, as for any appended hits.
 
+<a id="document-front"></a>
+## Document front
+
+**Status: implemented, default off** (`answer_document_front_chunks`, 0; operator key
+`ANSWER_DOCUMENT_FRONT_CHUNKS`, a [site tunable](deploy.md#document-front)). **Decision
+owners:** `agent/answer_front.py` (which questions, the read, the refusals),
+`answer_core.retrieve_for_answer` (when the stage runs) and `agent/answer.py` (the prompt
+budget, by the reading window's rule).
+
+A question that names a manual by its number and asks what it is or covers is searched inside
+that manual and ranked by the question's words, so its hits lie scattered over the book; the
+title page, overview and summary stand in its first chunks. Neighbour expansion adds nothing on
+such a turn (its identifier rule), and [read whole](#read-whole) reads text documents and
+library members, never a manual.
+
+At 0 every request is byte-identical to one without the stage: no read, the same hits, prompt
+and response keys, no span attribute. Above 0, `/v1/answer` and `/v1/chat*` (never
+`/v1/search`, MCP search or ranking) run it after neighbour expansion, whether that is on or
+off, and before read whole. A question that names no document, or more than one, makes no read
+and its turn is unchanged; one that names a document the rules below refuse keeps its hits and
+prompt, and its response says `front_added: 0`.
+
+| Step | Rule |
+|---|---|
+| Question | Read from the user's message and the turn's searched texts (an anchored antecedent included). Together they name one document number, with or without its edition, and no message id, member, or system or abend code (`names_identifier` on the text without the number). Every other name-shaped word (`chat_topic.name_words`: mostly capitals or digits, as `MAXUSER`) must be a word of the document's stored title, product, version or vendor; otherwise the question is about something the document describes, and nothing is added. A parameter typed in lower case is not recognised as a name. A document named by title alone, or by a file name that is not a document number, does not qualify |
+| Document | One of the turn's retrieved hits must be from the named document, else no read is made. Exactly one stored document revision may match the number within the request's scope: two stored editions of a number given without its edition add nothing |
+| Lookup | One `scroll` on the request's bound physical collection, filtered on the indexed `doc_id` and the scope conditions, and on `reading_position` below N or empty; limit N+1 (N = the setting), under `evidence_timeout_s`. No search and no model call |
+| No reading positions | A document with a chunk that stores no [`reading_position`](ingest.md#reading-position) (a generation built before the field) adds nothing; order is never guessed. Nor does a document whose first positions are not unbroken from 0 |
+| Placement | After every other entry, in reading order; a chunk the turn already holds keeps its place and is not repeated. Each is a `NeighbourHit`: its own cite and text, the `score` and `neighbour_of` of the document's best hit. The citation rules are those of any excerpt, and the packed-excerpt caps of research and identifier lookups do not count it |
+| Prompt budget | The [reading window](#reading-window)'s rule: every other entry is planned first, so no hit is displaced or cut for a front chunk; front chunks are then packed whole, first chunk first, before any reading-window chunk, and a prompt over the limit drops window chunks, then the last front chunks, before anything else |
+| Failure | A timeout or a read error returns the hits as they were; the error class alone is logged. Cancellation propagates |
+
+The terminal response carries `front_added` ([stage counts](#1-endpoints)) when the question
+named one document. The root span then carries `rag.document_front_mode` (`read` | `skipped` |
+`fallback`), `rag.document_front_added` and `rag.document_front_reason` (`no_hit` |
+`several_documents` | `no_positions` | `incomplete` | `other_name` | `no_reader` | `timeout` |
+`lookup_error`; absent when read), and, when chunks were offered to packing,
+`rag.document_front_token_cut` (those the prompt budget left out); the read is an
+`answer.document_front` child span. **Evidence:** `tests/test_answer_expand.py`.
+
 <a id="read-whole"></a>
 ## Read whole
 
@@ -2603,7 +2647,7 @@ Off, every request is byte-identical to one without the stage: no stored-point r
 same hits, prompt, response keys and log lines, no line and no span attribute; the other
 `READ_WHOLE_*` keys are read only by the stage. On, `/v1/answer` and `/v1/chat*` (never
 `/v1/search`, MCP search, retrieval ranking or candidate selection) run it last: retrieve,
-select, identifier lookups, expand, read whole. It adds no point and changes nothing at
+select, identifier lookups, expand, document front, read whole. It adds no point and changes nothing at
 ingest: it reads the chunks ingest already stores, so it is not the closed parent-child
 item (ROADMAP PR-07, children as points). The stage itself needs no re-embed, but text
 documents carry `text_kind` only in a generation built by a release with text-document

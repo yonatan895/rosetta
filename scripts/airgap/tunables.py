@@ -306,6 +306,16 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="the site night's ANSWER_WINDOW_ENABLED arm result (goes or stays with that key)",
             review_by="2027-02-01"),
+    # The document front (docs/deploy.md#document-front).
+    Tunable("ANSWER_DOCUMENT_FRONT_CHUNKS", "int", 0, _AGENT, "measured",
+            "A question that names exactly one stored document and nothing inside it gets that "
+            "document's first this-many chunks in reading order beside its hits, in the prompt room "
+            "those leave; 20 is a first value to try. 0 is off. A generation built before the reading "
+            "position adds none (docs/deploy.md#document-front).",
+            minimum=0, maximum=128,
+            lifecycle="rollout",
+            exit_evidence="a paired answer run over questions that name one document: 0 against 20",
+            review_by="2027-02-01"),
     # Research mode (ADR-0013).
     Tunable("RESEARCH_STAGE_BUDGET_S", "float", 30.0, _AGENT, "operational",
             "Seconds a research-mode turn may spend planning and starting follow-up searches.",

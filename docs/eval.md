@@ -1570,7 +1570,8 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   The two rerank counts come from `rerank_passes`, `rerank_scored` and
   `rerank_identifier_passes` in the terminal frame. Questions that name no identifier cannot
   show either identifier key: a sample without one closes void. `RETRIEVE_SPLIT_MERGE` is no
-  arm: no row count shows which merge ran.
+  arm: no row count shows which merge ran. Nor is `ANSWER_DOCUMENT_FRONT_CHUNKS`: the question
+  writer is not shown the document's number, so a generated question does not name one.
   The candidate count, the window, whole-reading, research-selection and call-bound kinds are read from the agent's terminal frame, each only when its stage ran
   (`select_offered`, `window_added`, `read_whole_documents` and `select_fallback`
   `timeout`, [agent](agent.md#1-endpoints)); a frame without one reads 0. The candidate count beside a

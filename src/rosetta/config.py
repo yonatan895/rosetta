@@ -389,6 +389,10 @@ class Settings(BaseSettings):
     # Only the first answer_window_hits hits, in the order packing labels them, get a window; the
     # rest keep the walk. At or above the number of hits, every hit; 100 is answer_hit_limit's ceiling.
     answer_window_hits: int = Field(default=8, ge=1, le=100)
+    # Document front (docs/agent.md#document-front): a question naming exactly one stored document
+    # and nothing inside it gets that document's first this-many chunks in reading order beside
+    # its hits, in the prompt room those leave. 0: off, no read. Needs stored reading_position.
+    answer_document_front_chunks: int = Field(default=0, ge=0, le=128)
     # A chat answer citing a document with a stored header ends with one code-written currency
     # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
     # Off: no header field is read and nothing changes.

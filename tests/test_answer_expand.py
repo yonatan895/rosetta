@@ -1143,3 +1143,134 @@ async def test_at_a_32k_window_the_reading_window_never_displaces_a_retrieved_hi
     assert 0 < len(kept) < len(window) and kept == list(range(len(kept)))
     assert attributes["rag.expand_window_token_cut"] == len(window) - len(kept)
     assert "rag.expand_window_token_cut" not in off_attributes
+
+
+# Document front (docs/agent.md#document-front): with ANSWER_DOCUMENT_FRONT_CHUNKS above 0, a
+# question naming exactly one stored document and nothing inside it gets that document's first
+# chunks. qdrant-client's local store evaluates the stage's filter.
+
+_BOOK = "SC99-0001-00"
+_ABOUT_Q = "What does SC99-0001 cover?"
+_FRONT = {"answer_document_front_chunks": 4, "answer_expand_enabled": False}
+
+
+def _book(doc_id=_BOOK, *, rev=REV, heading="A", chunks=8, positioned=True, text="") -> Corpus:
+    """One stored document of one-chunk pages; its title and product name z/OS and WIDGET."""
+    fields = {"doc_id": doc_id, "title": "WIDGET Planning Guide"}
+    return Corpus().add([(heading, [(n, n) for n in range(chunks)])], rev=rev, positioned=positioned,
+                        scope={f"{heading}#{n}": {**fields, **({"text": f"{heading}#{n}. {text}"} if text else {})}
+                               for n in range(chunks)})
+
+
+class _LocalStore:
+    """The corpora in qdrant-client's local store, counting scrolls."""
+
+    def __init__(self, *corpora: Corpus) -> None:
+        from qdrant_client import QdrantClient, models
+
+        self.client, self.scrolls = QdrantClient(":memory:"), 0
+        self.client.create_collection(_settings().qdrant_collection, vectors_config=models.VectorParams(
+            size=1, distance=models.Distance.DOT))
+        for corpus in corpora:
+            self.client.upsert(_settings().qdrant_collection, [
+                models.PointStruct(id=i, vector=[1.0], payload=p) for i, p in corpus.payloads.items()])
+
+    async def scroll(self, collection, **kwargs):
+        self.scrolls += 1
+        return self.client.scroll(collection, **kwargs)
+
+    async def retrieve(self, *args, **kwargs):
+        raise AssertionError("the document front reads by one scroll")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("query,anchor", [
+    pytest.param(_ABOUT_Q, None, id="the-number-without-its-edition"),
+    pytest.param("Is sc99-0001-00, the z/OS WIDGET guide, for operators?", None, id="with-words-of-its-title"),
+    pytest.param("And who is it for?", _ABOUT_Q, id="a-follow-up-on-the-document"),
+])
+async def test_a_question_naming_one_document_gets_its_first_chunks_in_reading_order(query, anchor):
+    corpus = _book()
+    store = _LocalStore(corpus, _book("SC99-0002-00", rev="rev-b", heading="B"))
+    retrieved, found, _, _ = await _expand(corpus, ["A#6", "A#1"], store, query=query, anchor=anchor, **_FRONT)
+    assert found.hits[:2] == retrieved
+    assert _texts(found.hits[2:]) == ["A#0", "A#2", "A#3"]    # A#1 keeps its ranked place
+    assert {hit.neighbour_of for hit in found.hits[2:]} == {retrieved[0].chunk_id}
+    assert (found.front_added, store.scrolls) == (3, 1)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("query,others,book,product,scrolls,front_added", [
+    pytest.param(PLAIN_Q, [], {}, None, 0, None, id="no-document-named"),
+    pytest.param("What does IEA500I in SC99-0001 mean?", [], {}, None, 0, None, id="a-message-id-beside-it"),
+    pytest.param("Does SC99-0001 or SC99-0002 cover it?", [], {}, None, 0, None, id="two-documents-named"),
+    pytest.param("What does MAXDIAL do in SC99-0001?", [], {}, None, 1, 0, id="a-parameter-beside-it"),
+    pytest.param(_ABOUT_Q, [("SC99-0001-01", True)], {}, None, 1, 0, id="two-stored-editions"),
+    pytest.param(_ABOUT_Q, [("SC99-0001-01", False)], {}, None, 1, 0, id="another-edition-without-positions"),
+    pytest.param(_ABOUT_Q, [], {"positioned": False}, None, 1, 0, id="no-stored-reading-positions"),
+    pytest.param("What does SC99-0003 cover?", [("SC99-0003-00", True)], {}, None, 0, 0,
+                 id="no-hit-of-the-named-document"),
+    pytest.param(_ABOUT_Q, [], {}, "Other", 1, 0, id="outside-the-requests-product"),
+])
+async def test_a_question_that_is_not_about_one_stored_document_keeps_its_hits(
+    query, others, book, product, scrolls, front_added
+):
+    corpus = _book(**book)
+    store = _LocalStore(corpus, *(_book(doc_id, rev=f"rev-{n}", heading=f"B{n}", positioned=positioned)
+                                  for n, (doc_id, positioned) in enumerate(others)))
+    retrieved, found, _, _ = await _expand(corpus, ["A#6"], store, query=query, product=product, **_FRONT)
+    assert found.hits == retrieved
+    assert (store.scrolls, found.front_added) == (scrolls, front_added)
+
+
+@pytest.mark.anyio
+async def test_a_failed_front_read_keeps_the_hits(caplog):
+    class _Down(_LocalStore):
+        async def scroll(self, collection, **kwargs):
+            raise ConnectionError(CANARY)
+
+    corpus = _book()
+    retrieved, found, _, _ = await _expand(corpus, ["A#6"], _Down(corpus), query=_ABOUT_Q, **_FRONT)
+    assert (found.hits, found.front_added) == (retrieved, 0)
+    assert "document front failed (ConnectionError)" in caplog.text and CANARY not in caplog.text
+
+
+async def _front_answer(corpus, labels, reader, **overrides):
+    """One answer to the document question; (output, prompts sent, root attributes)."""
+    from rosetta.agent.tokenizer import FallbackTokenizer
+
+    llm, root = _AnswerLLM(), _root()
+    out = await execute_answer_core(AnswerCoreInput(query=_ABOUT_Q), AnswerCoreDeps(
+        settings=_settings(answer_expand_enabled=False, **overrides), llm=ModelAdapter(llm),
+        retrieve=_Search([corpus.hit(label) for label in labels]), neighbours=reader,
+        tokenizer=FallbackTokenizer()), parent_span=root)
+    return out, llm.calls, dict(root.attributes)
+
+
+@pytest.mark.anyio
+async def test_the_front_takes_only_the_prompt_room_the_hits_leave():
+    """The budget binds: the hits are packed exactly as with the key off and the front chunks
+    supplied are the first ones, whole, each with its text in the response."""
+    corpus = _book(chunks=60, text=_PROSE)
+    labels = [f"A#{n}" for n in range(40, 48)]
+    runs = [await _front_answer(corpus, labels, _LocalStore(corpus), llm_max_model_len=32768,
+                                answer_document_front_chunks=count) for count in (0, 40)]
+    (off, _, _), (on, _, attributes) = runs
+
+    def packed(out, count):
+        return [(e.prompt_index, e.chunk_id, e.included_chars) for e in out.evidence.entries[:count]]
+
+    assert packed(on, 8) == packed(off, 8) and len(packed(off, 99)) == 8
+    front = [e.chunk_id for e in on.evidence.entries[8:]]
+    assert 0 < len(front) < 40 and front == [corpus.ids[f"A#{n}"] for n in range(len(front))]
+    assert attributes["rag.document_front_token_cut"] == 40 - len(front)
+    assert all(s.text and not s.text_clipped for s in on.supplied) and len(on.supplied) == 8 + len(front)
+
+
+@pytest.mark.anyio
+async def test_with_the_front_off_a_question_naming_one_document_reads_and_sends_nothing_new():
+    corpus = _book()
+    out, prompts, attributes = await _front_answer(corpus, ["A#6"], _Untouchable())
+    bare, bare_prompts, bare_attributes = await _front_answer(corpus, ["A#6"], None)
+    assert (out.hits, prompts, attributes) == (bare.hits, bare_prompts, bare_attributes)
+    assert _texts(out.hits) == ["A#6"] and not any("front" in key for key in attributes)

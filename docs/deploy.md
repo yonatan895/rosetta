@@ -3369,6 +3369,33 @@ release values, the output of validate and deploy, and every answer are unchange
 - **What to watch.** Spans carry `rag.read_whole_*` counts; `evidence_omitted` counts
   excerpts the prompt trimmed. **Going back.** Remove the lines and re-run `airgap:deploy`.
 
+<a id="document-front"></a>
+**Document front.** Off by default. One optional `airgap.env` key, a
+[site tunable](#site-tunables) of the agent: `ANSWER_DOCUMENT_FRONT_CHUNKS` (0 to 128, default
+0, off). Unset renders no variable: manifests, release values, the output of validate and
+deploy, and every answer are unchanged.
+- **What it does.** A question that names one stored manual by its document number and nothing
+  inside it ("What does SC99-0001 cover?") gets that manual's first N chunks, in reading order,
+  beside its ranked hits: the title page, overview and summary, which the question's own words
+  rarely rank. A question that also names a message, a member, a code or another name that is
+  not in the manual's title is unchanged ([agent contract](agent.md#document-front)). No model
+  call and no search is added: at most one Qdrant read, on those questions only.
+- **What it needs.** A generation that stores the reading position
+  ([ingest](ingest.md#reading-position)); on an older one the key adds nothing and
+  `front_added` is 0. The key itself needs no re-ingest.
+- **The number.** 20 is a first value to try, about 20,000 prompt tokens. The ranked hits keep
+  their room at any value: front chunks take only what the prompt has left, the first chunk
+  first, so a small `LLM_MAX_MODEL_LEN` gets fewer of them. 128 bounds the read.
+- **Trying it at a site.** Set `ANSWER_DOCUMENT_FRONT_CHUNKS=20`, run `airgap:validate` (it names
+  the key as a measured key away from its default) and `airgap:deploy`. Ask what a manual covers,
+  naming it by number, and compare the answer with the key unset. `front_added` in the response
+  says how many chunks were added; at 0 the trace's `rag.document_front_reason` says why.
+- **What is not measured.** Whether answers improve. The scheduled site evaluation cannot show
+  it: its questions are written from one passage by a model that is not shown the document's
+  number, so the key is not one `SITE_EVAL_ARMS` may set. Compare two answer passes over
+  questions that name a manual.
+- **Going back.** Remove the line and re-run `airgap:deploy`.
+
 <a id="reading-window"></a>
 **Reading window.** Off by default. Four optional `airgap.env` keys, all [site
 tunables](#site-tunables) of the agent. Unset (the default) renders no variable: manifests,
@@ -5392,8 +5419,8 @@ and the example's filled lines cannot drift apart; every other key may stay unse
 <a id="evidence-supply"></a>
 **Sending the answer model more of what retrieval found.** Every key here is off or at its
 release default when unset. Change one step at a time and compare it on the site's own model,
-for example as a [`SITE_EVAL_ARMS`](#scheduled-site-evaluation) arm; more text is not
-always a better answer. A token is about four characters of English prose, and tables, dumps and
+for example as a [`SITE_EVAL_ARMS`](#scheduled-site-evaluation) arm (the document front takes
+none); more text is not always a better answer. A token is about four characters of English prose, and tables, dumps and
 Hebrew take more; a chunk is at most about 3,500 characters, so count about 1,000 tokens each.
 
 | Order | Key | What it does | Prompt cost |
@@ -5403,7 +5430,8 @@ Hebrew take more; a chunk is at most about 3,500 characters, so count about 1,00
 | 3 | `RETRIEVE_PREFETCH_LIMIT`, or `RERANK_CANDIDATES` while the reranker runs | a deeper pool to fill those places from | none in a model prompt; the reranker scores more texts |
 | 4 | `ANSWER_SELECT_CANDIDATES` (to 100) | more candidates the selection call chooses from | about 250 tokens per extra candidate in the selection call, at 600 characters each |
 | 5 | `ANSWER_SELECT_EXCERPT_CHARS` (to 8192) | how much of each candidate that call reads | candidates x extra characters / 4 tokens in the selection call; the check that decides whether the prompt fits counts more, about half a token per character of prose and up to one for dumps |
-| 6 | `ANSWER_WINDOW_ENABLED` and its sizes | the text around the best hits ([reading window](#reading-window)) | at most `ANSWER_WINDOW_HITS` x 2 x `ANSWER_WINDOW_PER_SIDE` chunks, and at most `ANSWER_WINDOW_BUDGET`, about 1,000 tokens each |
+| 6 | `ANSWER_DOCUMENT_FRONT_CHUNKS` (to 128) | the first chunks of a manual, for a question that names that manual and nothing inside it ([document front](#document-front)) | about 1,000 tokens per chunk, on those questions only |
+| 7 | `ANSWER_WINDOW_ENABLED` and its sizes | the text around the best hits ([reading window](#reading-window)) | at most `ANSWER_WINDOW_HITS` x 2 x `ANSWER_WINDOW_PER_SIDE` chunks, and at most `ANSWER_WINDOW_BUDGET`, about 1,000 tokens each |
 
 - **Selection turns itself off** when `ANSWER_HIT_LIMIT` reaches `ANSWER_SELECT_CANDIDATES` (40
   unset): nothing is left to choose. To keep it at 60 hits, set the candidates above 60 as well.

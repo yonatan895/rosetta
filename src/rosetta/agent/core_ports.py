@@ -41,6 +41,8 @@ class RetrievalResult:
     followup_queries: dict[str, str] | None = None
     # Chunks the reading window appended; None when the window did not run.
     window_added: int | None = None
+    # Chunks the document front appended; None when the question did not name one document.
+    front_added: int | None = None
 
 
 class Retriever(Protocol):

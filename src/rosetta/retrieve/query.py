@@ -301,7 +301,8 @@ class NeighbourHit(SearchHit):
     neighbour_of: str
     # The reading window's slot (docs/agent.md#reading-window): the order in which window
     # chunks were kept, nearest first then by hit rank, so packing drops the highest slot
-    # first. None for a neighbour of the page-limited walk. Private: never dumped.
+    # first; the document front's chunks take the slots below 0, before every window chunk.
+    # None for a neighbour of the page-limited walk. Private: never dumped.
     _window_slot: int | None = PrivateAttr(default=None)
 
     def window_slot(self) -> int | None:

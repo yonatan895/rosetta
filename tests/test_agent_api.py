@@ -343,6 +343,31 @@ def test_read_whole_on_packs_the_whole_text_document_under_the_request_deadline(
             "not found or incomplete: 0.") in resp.text
 
 
+@pytest.mark.parametrize("path,payload,final", [
+    pytest.param("/v1/answer", {"query": "What does SC99-0001 cover?"}, lambda resp: resp.json(), id="answer"),
+    pytest.param("/v1/chat", {"messages": [{"role": "user", "content": "What does SC99-0001 cover?"}],
+                              "stream": True}, _chat_final, id="chat-stream"),
+])
+def test_the_document_front_reaches_the_terminal_response_with_its_count(
+    monkeypatch, servable_representation_gate, path, payload, final
+):
+    """The operator's key, both handlers: the added chunks are returned as evidence after the hit
+    and `front_added` counts them."""
+    from tests.test_answer_expand import _book, _LocalStore
+
+    corpus = _book()
+
+    def search(*_args, **_kwargs):
+        return [corpus.hit("A#6")], "identifier", {"embed_ms": 1, "qdrant_ms": 2}
+
+    with agent_client(monkeypatch, llm=FakeLLM(), search=search,
+                      env={"ANSWER_DOCUMENT_FRONT_CHUNKS": "2", "ANSWER_EXPAND_ENABLED": "false"}) as c:
+        monkeypatch.setattr(app_mod, "qdrant", _LocalStore(corpus))
+        body = final(c.post(path, json=payload))
+    assert body["front_added"] == 2
+    assert [item["text"] for item in body["supplied_evidence"]] == ["A#6", "A#0", "A#1"]
+
+
 def test_answer_surfaces_inferred_citation_provenance(client, monkeypatch):
     monkeypatch.setattr(app_mod, "llm", ChatStub("Reissue the command after initialization completes [1]."))
     resp = client.post("/v1/answer", json={"query": "IEA500I"})

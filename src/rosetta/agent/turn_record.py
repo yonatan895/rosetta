@@ -53,7 +53,7 @@ MODEL_KINDS: Final = frozenset({
 TOOL_NAMES: Final = frozenset({
     "retrieval", "manuals_search", "dataset_read", "member_list", "splunk_search", "read_file",
     "read_job_log", "job_status", "jes_spool_read", "identifier_lookups", "neighbour_expansion",
-    "read_whole",
+    "document_front", "read_whole",
 })
 OUTCOMES: Final = frozenset({
     "ok", "empty", "refused", "unavailable", "timeout", "cancelled", "error", "fallback",

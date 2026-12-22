@@ -1173,10 +1173,11 @@ def supplied_evidence_max_chars(hit_limit: int) -> int:
 
 def _projection_hit_count(settings: Settings, offered: int) -> int:
     """`answer_hit_limit`, or the larger count offered to packing while a stage that appends
-    hits is on (neighbour expansion, research mode, tool research, read whole: one rule for
-    the four), so appended hits the prompt carried are not clipped from the response."""
+    hits is on (neighbour expansion, research mode, tool research, read whole, the document
+    front: one rule for the five), so appended hits the prompt carried are not clipped from the response."""
     if (settings.answer_expand_enabled or settings.research_mode_enabled
-            or settings.tool_research_enabled or settings.read_whole_enabled):
+            or settings.tool_research_enabled or settings.read_whole_enabled
+            or settings.answer_document_front_chunks):
         return max(settings.answer_hit_limit, offered)
     return settings.answer_hit_limit
 
@@ -2140,7 +2141,8 @@ def _build_prompt(
         budget_tokens = max(100, model_len - reserved - thinking_reserve - margin - fixed_tokens)
         window_tokens = max(100, int((model_len - margin) * 0.85) - fixed_tokens)
 
-        # Reading-window chunks by label, with their slots (docs/agent.md#reading-window).
+        # Reading-window and document-front chunks by label, with their slots
+        # (docs/agent.md#reading-window, #document-front).
         reading = {
             i: slot for i, hit in enumerate(hits, 1) if (slot := window_slot(hit)) is not None
         }
