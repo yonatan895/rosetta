@@ -1475,7 +1475,8 @@ The maintainer decided all five on 2026-12-03, each as recommended.
    differ from the Team models' for the same index. The Team-model caller's listing and calls are
    unchanged, mark or no mark.
 2. **Bounds, checked when the gateway's configuration is loaded.** A marked template has
-   parameters of the identifier, enum and integer kinds only and no index parameter; at most 6
+   parameters of the identifier, enum and integer kinds only (proposed 2026-12-22: also the two z/OS
+   name kinds of the SMF templates) and no index parameter; at most 6
    parameters, an enum at most 16 values; a description of 1 to 300 and parameter descriptions of
    at most 120 printable ASCII characters, with no backtick, angle or square bracket, that the
    agent's frame neutraliser leaves unchanged; a name no repository template has; a macro call only

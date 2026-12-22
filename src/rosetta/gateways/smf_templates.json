@@ -1,5 +1,5 @@
 {
-  "about": "The fixed SMF search templates of the tool-research Splunk tool (ADR-0017 D3, ADR-0015 D2). Template text is fixed at build; site names (index, sourcetype, field names, retention) come from operator keys and fill the <<source.name>> slots; <<*.name>> joins a name over the template's configured sources. {param} placeholders take only validated parameter values, inside the template's double quotes. The gateway composes the search, the agent reads the names and parameter kinds. No site fact belongs here.",
+  "about": "The fixed SMF search templates of the tool-research Splunk tool (ADR-0017 D3, ADR-0015 D2). Template text is fixed at build; site names (index, sourcetype, field names, retention) come from operator keys and fill the <<source.name>> slots; <<*.name>> joins a name over the template's configured sources, and <<e:source.name>> is a name in an eval expression, where one with a dot is written in single quotes. A source's optional names have a pattern of their own and a default or none; one without a pattern is a site field name; its step_end is the search terms of any step end (the site probe and the check behind an empty result). A template's with_name adds terms, and <<?source.name>>...<<?>> in a pipeline keeps its text, when the site gives that optional name. {param} placeholders take only validated parameter values, inside the template's double quotes. The gateway composes the search, the agent reads the names and parameter kinds. No site fact belongs here.",
   "sources": {
     "smf30": {
       "title": "SMF 30 step-end records",
@@ -11,7 +11,22 @@
         "completion",
         "abend",
         "subtype"
-      ]
+      ],
+      "optional": {
+        "subtype_value": {
+          "about": "The value the subtype field has on a step-end record.",
+          "pattern": "[A-Za-z0-9_.:-]{1,64}",
+          "default": "4"
+        },
+        "good_code": {
+          "about": "The completion code of a good step as the records write it, zeros only, so a filter on it can never leave out a code above zero. Unset: the failed-steps search reads every step end.",
+          "pattern": "0{1,8}"
+        },
+        "job_number": {
+          "about": "The field that holds the JES job identifier (SMF30JNM); no pattern: a site field name. Unset: the searches and their rows are as without it."
+        }
+      },
+      "step_end": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"<<smf30.subtype_value>>\""
     },
     "smf14_15": {
       "title": "SMF 14 and 15 non-VSAM data set records",
@@ -32,7 +47,7 @@
   },
   "site_field_names": {
     "about": "The one rule for a site field name in the sources' slots, read by the gateway and by validate and the deploy mapper: the pattern, then refused (compared in lower case) a search keyword or a field the gateway's own terms set, a name the gateway's template lint reads as an index or time bound, and a name the templates themselves assign, unless it is the name the template assigns to that same field.",
-    "pattern": "[A-Za-z][A-Za-z0-9_]{0,63}",
+    "pattern": "(?=.{1,64}$)[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z0-9_]+)*",
     "reserved": [
       "index",
       "earliest",
@@ -69,6 +84,10 @@
       "last_seen",
       "use",
       "mfr_cc",
+      "mfr_jnum",
+      "mfr_jnums",
+      "mfr_last_jnum",
+      "mfr_unnumbered",
       "mfr_type"
     ],
     "own_names": {
@@ -94,9 +113,9 @@
       },
       "optional": {},
       "terms": {
-        "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"4\" <<smf30.program>>=\"{program}\""
+        "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"<<smf30.subtype_value>>\" <<smf30.program>>=\"{program}\""
       },
-      "pipeline": "| stats count AS steps, min(_time) AS first_seen, max(_time) AS last_seen BY <<smf30.job>> | rename <<smf30.job>> AS job | sort 0 - last_seen | eval first_seen=strftime(first_seen, \"%Y-%m-%dT%H:%M:%S%z\"), last_seen=strftime(last_seen, \"%Y-%m-%dT%H:%M:%S%z\") | table job, steps, first_seen, last_seen"
+      "pipeline": "<<?smf30.job_number>>| eval mfr_jnum=if(isnull(<<e:smf30.job_number>>) OR trim(tostring(<<e:smf30.job_number>>))=\"\", \"unknown\", <<e:smf30.job_number>>) <<?>>| stats count AS steps, min(_time) AS first_seen, max(_time) AS last_seen<<?smf30.job_number>>, dc(mfr_jnum) AS mfr_jnums, latest(mfr_jnum) AS mfr_last_jnum, count(eval(mfr_jnum=\"unknown\")) AS mfr_unnumbered<<?>> BY <<smf30.job>> | rename <<smf30.job>> AS job<<?smf30.job_number>>, mfr_last_jnum AS last_job_number | eval different_job_numbers=if(mfr_unnumbered>0, \"unknown\", mfr_jnums)<<?>> | sort 0 - last_seen | eval first_seen=strftime(first_seen, \"%Y-%m-%dT%H:%M:%S%z\"), last_seen=strftime(last_seen, \"%Y-%m-%dT%H:%M:%S%z\") | table job, steps, <<?smf30.job_number>>different_job_numbers, last_job_number, <<?>>first_seen, last_seen"
     },
     {
       "name": "job-steps",
@@ -111,12 +130,15 @@
       },
       "optional": {},
       "terms": {
-        "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"4\" <<smf30.job>>=\"{job}\""
+        "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"<<smf30.subtype_value>>\" <<smf30.job>>=\"{job}\""
       },
-      "pipeline": "| sort 0 - _time | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS proc_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code | table ended, job, step, proc_step, program, completion_code, abend_code"
+      "pipeline": "<<?smf30.job_number>>| eval mfr_jnum=if(isnull(<<e:smf30.job_number>>) OR trim(tostring(<<e:smf30.job_number>>))=\"\", \"unknown\", <<e:smf30.job_number>>) <<?>>| sort 0 - _time<<?smf30.job_number>>, + mfr_jnum<<?>> | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS proc_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code<<?smf30.job_number>>, mfr_jnum AS job_number<<?>> | table ended, job, <<?smf30.job_number>>job_number, <<?>>step, proc_step, program, completion_code, abend_code"
     },
     {
       "name": "failed-steps",
+      "with_name": {
+        "smf30.good_code": "(NOT <<smf30.completion>>=\"<<smf30.good_code>>\" OR <<smf30.abend>>=*)"
+      },
       "tool": "smf_failed_steps",
       "description": "Steps that ended with a non-zero completion code or an abend, optionally for one job.",
       "sources": [
@@ -131,9 +153,9 @@
         }
       },
       "terms": {
-        "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"4\""
+        "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"<<smf30.subtype_value>>\""
       },
-      "pipeline": "| eval mfr_cc=tonumber(<<smf30.completion>>) | where (isnotnull(<<smf30.abend>>) AND <<smf30.abend>>!=\"\") OR mfr_cc>0 | sort 0 - _time | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS proc_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code | table ended, job, step, proc_step, program, completion_code, abend_code"
+      "pipeline": "| eval mfr_cc=tonumber(<<e:smf30.completion>>) | where (isnotnull(<<e:smf30.abend>>) AND <<e:smf30.abend>>!=\"\") OR mfr_cc>0 <<?smf30.job_number>>| eval mfr_jnum=if(isnull(<<e:smf30.job_number>>) OR trim(tostring(<<e:smf30.job_number>>))=\"\", \"unknown\", <<e:smf30.job_number>>) <<?>>| sort 0 - _time<<?smf30.job_number>>, + mfr_jnum<<?>> | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS proc_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code<<?smf30.job_number>>, mfr_jnum AS job_number<<?>> | table ended, job, <<?smf30.job_number>>job_number, <<?>>step, proc_step, program, completion_code, abend_code"
     },
     {
       "name": "jobs-by-dataset",
@@ -152,7 +174,7 @@
         "smf14_15": "sourcetype=\"<<smf14_15.sourcetype>>\" <<smf14_15.dataset>>=\"{dataset}\"",
         "smf62_64": "sourcetype=\"<<smf62_64.sourcetype>>\" <<smf62_64.dataset>>=\"{dataset}\""
       },
-      "pipeline": "| eval job=coalesce(<<*.job>>), mfr_type=tonumber(coalesce(<<*.record_type>>)) | eval use=case(mfr_type=14, \"input\", mfr_type=15, \"output\", mfr_type=62, \"vsam_open\", mfr_type=64, \"vsam_close\", true(), \"other\") | stats count AS records, min(_time) AS first_seen, max(_time) AS last_seen BY job, use | sort 0 - last_seen | eval first_seen=strftime(first_seen, \"%Y-%m-%dT%H:%M:%S%z\"), last_seen=strftime(last_seen, \"%Y-%m-%dT%H:%M:%S%z\") | table job, use, records, first_seen, last_seen"
+      "pipeline": "| eval job=coalesce(<<e:*.job>>), mfr_type=tonumber(coalesce(<<e:*.record_type>>)) | eval use=case(mfr_type=14, \"input\", mfr_type=15, \"output\", mfr_type=62, \"vsam_open\", mfr_type=64, \"vsam_close\", true(), \"other\") | stats count AS records, min(_time) AS first_seen, max(_time) AS last_seen BY job, use | sort 0 - last_seen | eval first_seen=strftime(first_seen, \"%Y-%m-%dT%H:%M:%S%z\"), last_seen=strftime(last_seen, \"%Y-%m-%dT%H:%M:%S%z\") | table job, use, records, first_seen, last_seen"
     }
   ]
 }

@@ -2921,6 +2921,75 @@ There is no key for the sentence: to go back, deploy the release before this one
 
 Nothing is removed from the extension surface.
 
+## 2026-12-22 The built-in SMF 30 searches fit more sites and say when the feed looks empty
+
+- `TOOL_RESEARCH_SPLUNK_SMF30` takes two more names, both optional. `subtype_value` is what the subtype
+  field holds on a step-end record, for a site where it is not `4`. `good_code` is the completion code of
+  a good step as the records write it, zeros only (`0000` or `0`): the failed-steps search then drops
+  good steps before its pipeline and returns the same rows. Without them each search keeps every byte.
+- When one of these searches finds nothing, the gateway now also looks for one step end of any job in
+  the last day. If there is none, the answer's list of searches says that the empty result does not show
+  that nothing ran or failed, and that the site's SMF names or feed may need a check
+  ([contract](team-tools.md#splunk-step-ends)). An empty search can cost one more search.
+- The site probe has a new check, `splunk.smf_step_ends`, when the SMF 30 names are set.
+- To try it: set `good_code`, deploy, ask which steps failed today, and compare the rows and the
+  time with the same search without the key. To see the warning, set a wrong `subtype_value` in a development
+  deployment and ask again.
+
+To go back, remove the two names and deploy. There is no key for the check of an empty search.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk templates can be written and checked at the site
+
+- New command: `python -m rosetta.gateways.splunk --check-templates FILE` checks templates with no running
+  gateway and no deploy. It names every fault with its place and prints the composed search to paste into Splunk; `--run` runs each
+  example, and `--compare` shows the rows a faster form loses against a slow one
+  ([contract](team-tools.md#splunk-check-templates), [worked example](deploy.md#splunk-agent-site-template)).
+- Any template may now carry an `example`, so that `--run` can try a template of the Team model too. The gateway checks it at its start.
+- A template offered to the agent may take `mvs_name` and `mvs_dataset` parameters: names with `#`, `$` and
+  `@`, and full data set names. Templates of the Team model may use them too.
+- Tool research can run on the site's own templates alone: `splunk_search` no longer needs a
+  `TOOL_RESEARCH_SPLUNK_SMF…` key when a template has `"offer_to_agent": true`.
+- Field names in those keys may hold dots (`smf.JOB`).
+- The refusals of `splunk_search` with nothing to search with, of a field name, and of a parameter type
+  have new texts. Nothing changes for a configuration that uses none of this.
+
+To go back, remove the new types, dotted names, any `example` on a template without `offer_to_agent` and the own-templates-only setting before deploying the release before this one: it refuses them.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk counting templates
+
+- A site template may carry a `tstats` object: filters and the fields to count by. The gateway writes the whole
+  command, the index, the time range and the row limit ([contract](team-tools.md#splunk-counting-templates)).
+  `tstats` stays refused in every search text and macro.
+- It counts indexed fields only. A filter over a field that is not indexed finds nothing, without an error, so each answer says
+  that no row is no proof. Run `--check-templates FILE --run` first: it names each field that is not indexed.
+- An excluding filter (`"not": true`) counts only events that hold the field. A step without a completion code is
+  left out of a count of failed steps; the check says how many such events the example's window has.
+- `no_indexed_value` in a row: the index holds no value of that field for those events.
+- To try it: write one beside an ordinary template that counts the same, and run the check with `--compare`.
+- No gain has been measured. Nothing changes without such a template.
+
+To go back, remove the templates with a `tstats` object: the release before this one refuses to start with them.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The built-in SMF 30 searches show the job number
+
+- To turn it on, add one name to `TOOL_RESEARCH_SPLUNK_SMF30` and deploy: `job_number=<field>`, the Splunk field that
+  holds SMF30JNM, the JES job identifier.
+- The steps of a job and the failed steps then show a `job_number` column, so a failed run and its rerun can be told
+  apart. The search for jobs that ran a program keeps one row per job and adds `different_job_numbers` and `last_job_number`.
+- A record without a number shows `unknown`. Numbers are reused: a run is the job name, the number and the time
+  together, and the model reads that before the rows ([contract](team-tools.md#splunk-job-numbers)).
+- Without the name nothing changes and nothing is refused. The check command, run in the gateway pod, says that it is missing.
+- To try it: ask for the failed steps of a job that was rerun, and look for two numbers. If every row shows `unknown`,
+  the field name is wrong.
+
+To go back, remove the name before deploying the release before this one: it refuses a name it does not know.
+
 ## 2026-12-22 Tool research keeps its answer when a search fails, and waits its turn at a full source
 
 - **A follow-up search of the manuals that fails no longer ends the answer.** The reads beside it are kept,

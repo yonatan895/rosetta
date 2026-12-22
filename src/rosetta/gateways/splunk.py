@@ -72,8 +72,8 @@ AGENT_SECRET_ENV: Final = "SPLUNK_GATEWAY_AGENT_SECRET"
 AGENT_LIMITS: Final = {"max_concurrent_per_user": 3, "rate_per_minute": 60}
 
 _IDENTIFIER_RE: Final = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
-# z/OS names (the SMF templates, ADR-0017 D3): a job or program name, and a data set name of
-# up to 44 characters without a member. Upper case only; '#', '$' and '@' are national
+# z/OS names: a job or program name, and a data set name of up to 44 characters without a
+# member. Upper case only; '#', '$' and '@' are national
 # characters and literal inside the template's double quotes; no wildcard, quote or space.
 _MVS_NAME_RE: Final = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
 _MVS_QUALIFIER: Final = r"[A-Z#$@][A-Z0-9#$@-]{0,7}"
@@ -97,9 +97,7 @@ _HEX16_RE: Final = re.compile(r"[0-9a-f]{16}")
 _HEX32_RE: Final = re.compile(r"[0-9a-f]{32}")
 _TEMPLATE_CHARS_RE: Final = re.compile(r"[\x20-\x7e]*")
 BUILTIN_PARAMS: Final = ("earliest", "latest", "rows")
-PARAM_TYPES: Final = ("identifier", "enum", "integer", "index")
-# The SMF templates' kinds besides those (smf.py): fixed repository templates, not operator ones.
-SMF_PARAM_TYPES: Final = (*PARAM_TYPES, "mvs_name", "mvs_dataset")
+PARAM_TYPES: Final = ("identifier", "mvs_name", "mvs_dataset", "enum", "integer", "index")
 RESULT_SOURCES: Final = ("auto", "structured", "text_json", "text")
 
 # Template lint (ADR-0015 D3): only the gateway writes the index clause and time
@@ -126,6 +124,30 @@ REFUSED_COMMANDS: Final = frozenset(
         "appendcols", "join", "set", "makeresults", "gentimes", "typeahead", "walklex",
         # aliases and add-on commands with the same effect
         "summaryindex", "dbxquery", "dbxoutput", "ldapsearch", "fit", "outputtelemetry",
+    }
+)  # fmt: skip
+
+
+# The counting kind of template (ADR-0015, amended 2026-12-22): the gateway writes the whole
+# `tstats` command, and the template names only what to filter on and what to count by, as data
+# (never SPL). `tstats` itself stays refused in every search text and macro.
+COUNT_MAX_FILTERS: Final = 8
+COUNT_MAX_VALUES: Final = 16
+COUNT_MAX_BY: Final = 4
+# What an event is counted under when Splunk's index holds no value of a `by` field for it (the event
+# has none, or the field is not indexed); else tstats leaves the event out silently. It is read in
+# the rows, so it says what it means.
+COUNT_NO_VALUE: Final = "no_indexed_value"
+_COUNT_FIELD_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+_COUNT_VALUE_RE: Final = re.compile(r"[A-Za-z0-9_.:#$@/ -]{1,128}")
+# Words with a meaning in the command's own grammar or for the scope the gateway writes; the
+# index and time names of the template lint are refused with them.
+_COUNT_RESERVED: Final = frozenset(
+    {
+        "as", "by", "groupby", "or", "and", "not", "xor", "in", "like", "true", "false", "null",
+        "where", "from", "datamodel", "nodename", "sid", "count", "span", "term", "prefix", "cidrmatch",
+        "prestats", "local", "append", "summariesonly", "include_reduced_buckets", "allow_old_summaries",
+        "chunk_size", "fillnull_value", "splunk_server", "splunk_server_group", "tag",
     }
 )  # fmt: skip
 
@@ -237,6 +259,40 @@ class Param:
 
 
 @dataclass(frozen=True)
+class CountFilter:
+    """One filter of a counting template: the field equals one of `values`, or the parameter's
+    value. `negated`: the field is there and equals none of them; a bare NOT would also keep every
+    event without the field, so over a field that is not indexed it would count all events as
+    matches. No values and no parameter (the check command's own searches): the field is there, or not."""
+
+    field: str
+    values: tuple[str, ...] = ()
+    param: str | None = None
+    negated: bool = False
+
+    def spl(self, given: Mapping[str, str]) -> str:
+        values = self.values if self.param is None else (given[self.param],)
+        if not values:
+            return f"NOT ({self.field}=*)" if self.negated else f"({self.field}=*)"
+        text = " OR ".join(f'{self.field}="{value}"' for value in values)
+        return f"({self.field}=* NOT ({text}))" if self.negated else f"({text})"
+
+
+@dataclass(frozen=True)
+class IndexedCount:
+    """What a counting template gives: filters, all of which must hold, and the fields to count by."""
+
+    where: tuple[CountFilter, ...]
+    by: tuple[str, ...]
+
+    def spl(self, scope: str, given: Mapping[str, str]) -> str:
+        """The whole command; `scope` is the index clause and time bounds the gateway wrote."""
+        terms = "".join(f" {one.spl(given)}" for one in self.where)
+        by = f" by {', '.join(self.by)}" if self.by else ""
+        return f'| tstats fillnull_value="{COUNT_NO_VALUE}" count where {scope}{terms}{by}'
+
+
+@dataclass(frozen=True)
 class Template:
     """One site search template (operator-authored, trusted). `search` is the
     SPL after the index clause and time bounds the gateway writes."""
@@ -260,6 +316,8 @@ class Template:
     offer_to_agent: bool = False
     lag_s: int | None = None
     example: tuple[tuple[str, str | int], ...] = ()
+    # Set on a counting template: `search` is then only what follows the count.
+    count: IndexedCount | None = None
 
     def param(self, name: str) -> Param:
         for param in self.params:
@@ -268,11 +326,21 @@ class Template:
         raise KeyError(name)
 
 
+class SearchFault(GatewayConfigError):
+    """A fault in a template's search, and the offset of the character it stands at. The message
+    is the start-up error's; only the template check command shows the text around the offset."""
+
+    def __init__(self, message: str, at: int) -> None:
+        super().__init__(message)
+        self.at = at
+
+
 def _quoted_mask(text: str, where: str) -> list[bool]:
     """Per character, whether it is inside a double-quoted SPL string (quotes included)."""
     mask: list[bool] = []
     inside = escaped = False
-    for char in text:
+    opened = 0
+    for at, char in enumerate(text):
         if inside:
             mask.append(True)
             if escaped:
@@ -283,9 +351,10 @@ def _quoted_mask(text: str, where: str) -> list[bool]:
                 inside = False
         else:
             inside = char == '"'
+            opened = at if inside else opened
             mask.append(inside)
     if inside:
-        raise GatewayConfigError(f"{where} has an unbalanced double quote")
+        raise SearchFault(f"{where} has an unbalanced double quote", opened)
     return mask
 
 
@@ -331,10 +400,10 @@ def backtick_spans(text: str, mask: Sequence[bool], where: str) -> list[tuple[in
     at = 0
     while (start := text.find("`", at)) >= 0:
         if mask[start]:
-            raise GatewayConfigError(f"{where} may not use a backtick inside a string")
+            raise SearchFault(f"{where} may not use a backtick inside a string", start)
         end = text.find("`", start + 1)
         if end < 0:
-            raise GatewayConfigError(f"{where} has an unbalanced backtick")
+            raise SearchFault(f"{where} has an unbalanced backtick", start)
         spans.append((start, end + 1))
         at = end + 1
     return spans
@@ -377,57 +446,64 @@ def lint_search(
     calls: list[MacroCall] = []
     scrubbed = list(text)
     for start, end in backtick_spans(text, mask, where):
-        name, args = parse_macro_call(text[start + 1 : end - 1], allowed_macros, where)
+        try:
+            name, args = parse_macro_call(text[start + 1 : end - 1], allowed_macros, where)
+        except GatewayConfigError as exc:
+            raise SearchFault(str(exc), start) from None
         for arg in args:
             if arg.startswith("{"):
                 param = params.get(arg[1:-1])
                 if param is None:
-                    raise GatewayConfigError(f"{where} names an undeclared parameter")
+                    raise SearchFault(f"{where} names an undeclared parameter", start)
                 if param.kind == "index":
-                    raise GatewayConfigError(f"{where} uses index parameter {param.name} outside index_param")
+                    raise SearchFault(f"{where} uses index parameter {param.name} outside index_param", start)
+                if param.kind in ("mvs_name", "mvs_dataset"):   # their $ would meet the macro's own $arg$
+                    raise SearchFault(f"{where} passes z/OS name parameter {param.name} to a macro", start)
                 used.add(param.name)
         calls.append(MacroCall(name, args, in_terms=start < pipe))
         scrubbed[start:end] = " " * (end - start)
     rest = "".join(scrubbed)
     unquoted = "".join(" " if quoted else char for char, quoted in zip(rest, mask, strict=True))
     if "\\" in unquoted:
-        raise GatewayConfigError(f"{where} may not use a backslash outside a string")
-    if "[" in unquoted or "]" in unquoted:
-        raise GatewayConfigError(f"{where} may not use a subsearch")
-    depth = 0
-    for char in unquoted:
-        depth += {"(": 1, ")": -1}.get(char, 0)
-        if depth < 0:
-            break
-    if depth != 0:
-        raise GatewayConfigError(f"{where} has unbalanced parentheses")
-    if _TIME_OR_INDEX_RE.search(rest.replace('"', " ")):
-        raise GatewayConfigError(f"{where} may not name an index or a time bound")
-    for command in _COMMAND_RE.findall(unquoted):
-        if command.lower() in REFUSED_COMMANDS:
-            raise GatewayConfigError(f"{where} uses a refused command")
+        raise SearchFault(f"{where} may not use a backslash outside a string", unquoted.index("\\"))
+    if bracket := re.search(r"[\[\]]", unquoted):
+        raise SearchFault(f"{where} may not use a subsearch", bracket.start())
+    open_at: list[int] = []
+    for at, char in enumerate(unquoted):
+        if char == "(":
+            open_at.append(at)
+        elif char == ")":
+            if not open_at:
+                raise SearchFault(f"{where} has unbalanced parentheses", at)
+            open_at.pop()
+    if open_at:
+        raise SearchFault(f"{where} has unbalanced parentheses", open_at[-1])
+    if named := _TIME_OR_INDEX_RE.search(rest.replace('"', " ")):
+        raise SearchFault(f"{where} may not name an index or a time bound", named.start())
+    for command in _COMMAND_RE.finditer(unquoted):
+        if command.group(1).lower() in REFUSED_COMMANDS:
+            raise SearchFault(f"{where} uses a refused command", command.start(1))
     for match in _PLACEHOLDER_RE.finditer(rest):
         name = match.group(1)
         param = params.get(name)
         if param is None:
-            raise GatewayConfigError(f"{where} names an undeclared parameter")
+            raise SearchFault(f"{where} names an undeclared parameter", match.start())
         if param.kind == "index":
-            raise GatewayConfigError(f"{where} uses index parameter {name} outside index_param")
+            raise SearchFault(f"{where} uses index parameter {name} outside index_param", match.start())
         if param.kind != "integer" and not mask[match.start()]:
-            raise GatewayConfigError(f"{where} must put parameter {name} inside double quotes")
+            raise SearchFault(f"{where} must put parameter {name} inside double quotes", match.start())
         used.add(name)
     return used, tuple(calls)
 
 
 def _param_from_doc(
-    name: str, doc: object, allowed_indexes: Sequence[str], where: str,
-    param_types: Sequence[str] = PARAM_TYPES,
+    name: str, doc: object, allowed_indexes: Sequence[str], where: str
 ) -> Param:
     if not _PARAM_NAME_RE.fullmatch(name) or name in BUILTIN_PARAMS:
         raise GatewayConfigError(f"{where} has an invalid parameter name")
     at = f"{where}.{name}"
-    if not isinstance(doc, dict) or doc.get("type") not in param_types:
-        raise GatewayConfigError(f"{at}.type must be one of {', '.join(param_types)}")
+    if not isinstance(doc, dict) or doc.get("type") not in PARAM_TYPES:
+        raise GatewayConfigError(f"{at}.type must be one of {', '.join(PARAM_TYPES)}")
     kind = doc["type"]
     allowed = {"type", "description", "default"} | {
         "identifier": set(),
@@ -500,14 +576,15 @@ _TEMPLATE_KEYS: Final = frozenset(
         "offer_to_agent",
         "lag_s",
         "example",
+        "tstats",
     }
 )
 
 # The bounds of a template offered to the agent's caller (ADR-0017 S13, proposed), checked when
 # the configuration loads: its description sits in every planning prompt, so it is short,
-# printable and left unchanged by the agent's frame neutraliser; its parameters are of the three
+# printable and left unchanged by the agent's frame neutraliser; its parameters are of the
 # kinds the agent can state and check.
-AGENT_PARAM_TYPES: Final = ("identifier", "enum", "integer")
+AGENT_PARAM_TYPES: Final = ("identifier", "mvs_name", "mvs_dataset", "enum", "integer")
 AGENT_MAX_TEMPLATES: Final = 12
 AGENT_MAX_PARAMS: Final = 6
 AGENT_MAX_ENUM_VALUES: Final = 16
@@ -518,6 +595,65 @@ AGENT_MAX_LAG_S: Final = 7 * 86400
 _AGENT_TEXT_RE: Final = re.compile(r"[ -;=?-Z\\^_a-~]*")
 # The rows' cap line after a result as long as its row cap (the SMF tools' and a site template's).
 ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than are shown."
+# What a counting template's result cannot show: a filter over a field Splunk does not index, an
+# excluding one included, finds nothing.
+COUNT_LINE: Final = "This search counts indexed fields only: no row, or a zero, is not proof that nothing matched."
+
+
+def _count_field(value: object, at: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not _COUNT_FIELD_RE.fullmatch(value)
+        or value.lower() in _COUNT_RESERVED
+        or _TIME_OR_INDEX_RE.match(f"{value}=")
+    ):
+        raise GatewayConfigError(
+            f"{at} must be a plain field name: a letter, then A-Z a-z 0-9 or _, and no name that sets"
+            " the index, the time or an option of the command"
+        )
+    return value
+
+
+def _count_from_doc(doc: object, params: Mapping[str, Param], where: str) -> IndexedCount:
+    """A counting template's `tstats` object: a closed form with no SPL text in it."""
+    if not isinstance(doc, dict) or set(doc) - {"where", "by"}:
+        raise GatewayConfigError(f'{where} must be an object with only "where" and "by"')
+    filters, by = doc.get("where", []), doc.get("by")
+    if not isinstance(filters, list) or len(filters) > COUNT_MAX_FILTERS:
+        raise GatewayConfigError(f"{where}.where must be a list of at most {COUNT_MAX_FILTERS} filters")
+    if not isinstance(by, list) or not 0 < len(by) <= COUNT_MAX_BY:
+        raise GatewayConfigError(f"{where}.by must be a list of 1 to {COUNT_MAX_BY} fields")
+    names = tuple(_count_field(name, f"{where}.by[{i}]") for i, name in enumerate(by))
+    if len(set(names)) != len(names):
+        raise GatewayConfigError(f"{where}.by names a field twice")
+    built = []
+    for i, one in enumerate(filters):
+        at = f"{where}.where[{i}]"
+        if not isinstance(one, dict) or set(one) - {"field", "values", "param", "not"}:
+            raise GatewayConfigError(f'{at} must be an object with only "field", "values" or "param", and "not"')
+        if ("values" in one) == ("param" in one):
+            raise GatewayConfigError(f'{at} needs exactly one of "values" and "param"')
+        field_name, negated = _count_field(one.get("field"), f"{at}.field"), one.get("not", False)
+        if not isinstance(negated, bool):
+            raise GatewayConfigError(f"{at}.not must be true or false")
+        if "param" in one:
+            param = params.get(one["param"]) if isinstance(one["param"], str) else None
+            if param is None or param.kind == "index":
+                raise GatewayConfigError(f"{at}.param must name a declared parameter that is not of type index")
+            built.append(CountFilter(field_name, param=param.name, negated=negated))
+            continue
+        values = one["values"]
+        if (
+            not isinstance(values, list)
+            or not 0 < len(values) <= COUNT_MAX_VALUES
+            or not all(isinstance(v, str) and _COUNT_VALUE_RE.fullmatch(v) for v in values)
+        ):
+            raise GatewayConfigError(
+                f"{at}.values must be a list of 1 to {COUNT_MAX_VALUES} texts of A-Z a-z 0-9 _ . : # $ @ / - and"
+                " space (no wildcard)"
+            )
+        built.append(CountFilter(field_name, tuple(values), negated=negated))
+    return IndexedCount(tuple(built), names)
 
 
 def _agent_text_ok(text: str, longest: int, *, empty: bool) -> bool:
@@ -533,23 +669,23 @@ def _agent_text_ok(text: str, longest: int, *, empty: bool) -> bool:
 
 
 def _agent_offer(template: Template, doc: Mapping[str, Any], where: str, max_rows: int) -> Template:
-    """`template` with its agent keys checked: the mark, and for a marked template the S13 bounds,
-    its freshness and its example. Messages name keys and positions, never a value."""
+    """`template` with its example, which any template may have for the check command's trial, and its
+    agent keys checked: the mark, and for a marked template the S13 bounds and its freshness.
+    Messages name keys and positions, never a value."""
     marked = doc.get("offer_to_agent", False)
     if not isinstance(marked, bool):
         raise GatewayConfigError(f"{where}.offer_to_agent must be true or false")
-    for key in ("lag_s", "example"):
-        if key in doc and not marked:
-            raise GatewayConfigError(f"{where}.{key} is set only on a template offered to the agent")
     if not marked:
-        return template
+        if "lag_s" in doc:
+            raise GatewayConfigError(f"{where}.lag_s is set only on a template offered to the agent")
+        return _with_example(template, doc, where, max_rows) if "example" in doc else template
     from rosetta.gateways import smf
 
     if template.name in {t.tool for t in smf.load_templates()[1]}:
         raise GatewayConfigError(f"{where}.name is a repository template's name")
     if template.index_param is not None or any(p.kind not in AGENT_PARAM_TYPES for p in template.params):
         raise GatewayConfigError(
-            f"{where} is offered to the agent: parameters must be of type identifier, enum or integer"
+            f"{where} is offered to the agent: parameters must be of type {', '.join(AGENT_PARAM_TYPES[:-1])} or integer"
         )
     if len(template.params) > AGENT_MAX_PARAMS:
         raise GatewayConfigError(f"{where} is offered to the agent: at most {AGENT_MAX_PARAMS} parameters")
@@ -573,14 +709,18 @@ def _agent_offer(template: Template, doc: Mapping[str, Any], where: str, max_row
         raise GatewayConfigError(f"{where}.lag_s must be an integer in [1, {AGENT_MAX_LAG_S}]")
     if "example" not in doc:
         raise GatewayConfigError(f"{where}.example is required on a template offered to the agent")
+    return dataclasses.replace(
+        _with_example(template, doc, where, max_rows), offer_to_agent=True, lag_s=lag
+    )
+
+
+def _with_example(template: Template, doc: Mapping[str, Any], where: str, max_rows: int) -> Template:
     example = doc["example"]
     if not _example_ok(template, example, max_rows):
         raise GatewayConfigError(
             f"{where}.example must hold valid values for the template's parameters, window and rows"
         )
-    return dataclasses.replace(
-        template, offer_to_agent=True, lag_s=lag, example=tuple(example.items())
-    )
+    return dataclasses.replace(template, example=tuple(example.items()))
 
 
 def _example_ok(template: Template, example: object, max_rows: int) -> bool:
@@ -616,7 +756,6 @@ def template_from_doc(
     max_window_s: int,
     max_rows: int,
     allowed_macros: Sequence[str] = (),
-    param_types: Sequence[str] = PARAM_TYPES,
     where: str | None = None,
 ) -> Template:
     where = where or f"backend.templates[{position}]"
@@ -634,12 +773,23 @@ def template_from_doc(
     if not isinstance(raw_params, dict):
         raise GatewayConfigError(f"{where}.params must be an object")
     params = {
-        n: _param_from_doc(n, spec, allowed_indexes, f"{where}.params", param_types)
+        n: _param_from_doc(n, spec, allowed_indexes, f"{where}.params")
         for n, spec in raw_params.items()
     }
-    used, calls = lint_search(
-        doc.get("search"), params, f"{where}.search", allowed_macros  # type: ignore[arg-type]
-    )
+    count = _count_from_doc(doc["tstats"], params, f"{where}.tstats") if "tstats" in doc else None
+    search = doc.get("search", None if count is None else "")
+    if count is not None:
+        # Only the pipeline after the count is text: it starts with its pipe, so no term of it can
+        # reach the command the gateway writes, and it calls no macro.
+        if not isinstance(search, str) or (search and not search.startswith("|")):
+            raise SearchFault(f"{where}.search of a tstats template is what follows the count: start it with a pipe", 0)
+        if "`" in search:
+            raise SearchFault(f"{where}.search of a tstats template may not call a macro", search.index("`"))
+        if "indexes" not in doc:
+            raise GatewayConfigError(f"{where} is a tstats template: it needs indexes")
+    used, calls = lint_search(search, params, f"{where}.search", allowed_macros)  # type: ignore[arg-type]
+    if count is not None:
+        used |= {one.param for one in count.where if one.param is not None}
     indexes, index_param = doc.get("indexes"), doc.get("index_param")
     from_macro = doc.get("index_from_macro", False)
     if not isinstance(from_macro, bool):
@@ -681,7 +831,7 @@ def template_from_doc(
     built = Template(
         name=name,
         description=description,
-        search=doc["search"],
+        search=search,  # type: ignore[arg-type]
         params=tuple(params.values()),
         indexes=tuple(indexes) if indexes is not None else (),
         index_param=index_param,  # type: ignore[arg-type]
@@ -691,6 +841,7 @@ def template_from_doc(
         default_rows=rows,
         macros=calls,
         index_from_macro=from_macro,
+        count=count,
     )
     return _agent_offer(built, doc, where, max_rows)
 
@@ -838,8 +989,30 @@ def _check_scalars(doc: Mapping[str, Any]) -> None:
         raise GatewayConfigError(f"backend.result_source must be one of {', '.join(RESULT_SOURCES)}")
 
 
+def template_set_faults(templates: Sequence[tuple[int, Template]], allow_unverified: bool) -> list[str]:
+    """What is wrong between templates that are each right: (position, template) pairs."""
+    faults = []
+    if len({t.name for _, t in templates}) != len(templates):
+        faults.append("backend.templates names must be unique")
+    if sum(t.offer_to_agent for _, t in templates) > AGENT_MAX_TEMPLATES:
+        faults.append(f"backend.templates offers at most {AGENT_MAX_TEMPLATES} templates to the agent")
+    # A value the model chose may reach a macro only through a body the start-up check read and
+    # linted (ADR-0015 D9): with unverified macros allowed it may not, so the mark refuses them.
+    # Nested macros need no rule of their own: they are reached only through a template's call.
+    faults += [
+        f"backend.templates[{i}] is offered to the agent: it may call a macro only while"
+        " backend.allow_unverified_macros is false"
+        for i, t in templates if allow_unverified and t.offer_to_agent and t.macros
+    ]
+    return faults
+
+
 def backend_from_config(config: GatewayConfig) -> SplunkBackend:
-    doc = dict(config.backend)
+    return backend_from_doc(config.backend)
+
+
+def backend_from_doc(given: Mapping[str, Any]) -> SplunkBackend:
+    doc = dict(given)
     unknown = sorted(set(doc) - _BACKEND_KEYS)
     if unknown:
         raise GatewayConfigError(f"backend has unknown keys: {', '.join(unknown)}")
@@ -905,20 +1078,8 @@ def backend_from_config(config: GatewayConfig) -> SplunkBackend:
         )
         for i, t in enumerate(templates)
     )
-    if len({t.name for t in built}) != len(built):
-        raise GatewayConfigError("backend.templates names must be unique")
-    if sum(t.offer_to_agent for t in built) > AGENT_MAX_TEMPLATES:
-        raise GatewayConfigError(f"backend.templates offers at most {AGENT_MAX_TEMPLATES} templates to the agent")
-    # A value the model chose may reach a macro only through a body the start-up check read and
-    # linted (ADR-0015 D9): with unverified macros allowed it may not, so the mark refuses them.
-    # Nested macros need no rule of their own: they are reached only through a template's call.
-    if doc.get("allow_unverified_macros", False):
-        for i, template in enumerate(built):
-            if template.offer_to_agent and template.macros:
-                raise GatewayConfigError(
-                    f"backend.templates[{i}] is offered to the agent: it may call a macro only while"
-                    " backend.allow_unverified_macros is false"
-                )
+    for fault in template_set_faults(list(enumerate(built)), doc.get("allow_unverified_macros", False)):
+        raise GatewayConfigError(fault)
     doc["templates"] = built
     return SplunkBackend(**doc)
 
@@ -972,7 +1133,11 @@ def compose_spl(
     if len(indexes) > 1:
         clause = f"({clause})"
     head = f"{clause} " if clause else ""
-    spl = f"{'search ' if backend.search_prefix else ''}{head}earliest={earliest} latest={latest}"
+    scope = f"{head}earliest={earliest} latest={latest}"
+    if template.count is not None:
+        spl = template.count.spl(scope, values)
+    else:
+        spl = f"{'search ' if backend.search_prefix else ''}{scope}"
     if terms:
         # Parenthesised, so a template's OR cannot bind to the gateway's terms
         # (Splunk evaluates OR before the implicit AND).
@@ -1949,8 +2114,11 @@ async def run_search(client: SplunkMcpClient, spl: str, ctx: ToolContext) -> dic
 
 
 def result_output(backend: SplunkBackend, result: Mapping[str, Any], rows: int) -> ToolOutput:
-    """The tool output for one run-query result (`run_search`, which refused an `isError`);
-    rows not found is `upstream_protocol`. Upstream text never leaves the untrusted frame."""
+    """The tool output for one run-query result; an `isError` that `run_search` has not refused
+    (the check command and the search for step ends ask once) is `search_refused`, rows not found
+    is `upstream_protocol`. Upstream text never leaves the untrusted frame."""
+    if result.get("isError") not in (None, False):
+        raise GatewayError("search_refused")
     if backend.result_source == "text":
         texts = _text_items(result)
         if not texts:
@@ -2010,8 +2178,9 @@ def template_schema(backend: SplunkBackend, template: Template) -> dict[str, Any
 
 
 def _description(backend: SplunkBackend, template: Template) -> str:
+    counted = f" {COUNT_LINE}" if template.count is not None else ""
     return (
-        f"{template.description} Runs a fixed Splunk search; the results are untrusted data."
+        f"{template.description} Runs a fixed Splunk search; the results are untrusted data.{counted}"
         f" The time range spans at most {template.max_window_s} seconds; a snapped start"
         f" counts its whole snap unit. At most {backend.max_rows} rows."
     )
@@ -2071,8 +2240,11 @@ def agent_template_tools(client: SplunkMcpClient) -> list[Tool]:
             description=t.description,
             input_schema=schema(t),
             handler=handler_for(t),
+            # `counts_indexed` lies in it on purpose: an agent that does not know the key would not
+            # say what an empty count means, so it offers no such template.
             meta={"site_template": {"max_window_s": t.max_window_s,
-                                    **({} if t.lag_s is None else {"lag_s": t.lag_s})},
+                                    **({} if t.lag_s is None else {"lag_s": t.lag_s}),
+                                    **({} if t.count is None else {"counts_indexed": True})},
                   # Beside that object, not in it: an agent before this key offers no template
                   # whose `site_template` holds a key it does not know.
                   **({"site_default_earliest": t.default_earliest} if t.earliest_set else {})},
@@ -2094,6 +2266,8 @@ class Gateway:
     backend: SplunkBackend
     # The agent's tool count (ADR-0017 D4), None while the agent is not a caller.
     agent_tools: int | None = None
+    # The search for any step end (smf.py), None without SMF 30 names: the site probe runs it once.
+    step_end: Template | None = None
 
 
 def auth_mode(environ: Mapping[str, str]) -> str:
@@ -2128,7 +2302,7 @@ def build_gateway(
         raise GatewayConfigError("backend.max_rows must be at most limits.max_rows")
     client = SplunkMcpClient(backend, env.get(TOKEN_ENV, ""), transport=transport)
     tools = template_tools(client)
-    agent = _agent_caller(env, client, config.limits)
+    agent, step_end = _agent_caller(env, client, config.limits)
     if mode == "bearer":
         secret = env.get(BEARER_SECRET_ENV, "")
         if not secret:
@@ -2144,21 +2318,23 @@ def build_gateway(
         )
     return Gateway(
         app=app, client=client, mode=mode, limits=config.limits, backend=backend,
-        agent_tools=len(agent.get("agent_tools", ())) if agent else None,
+        agent_tools=len(agent.get("agent_tools", ())) if agent else None, step_end=step_end,
     )
 
 
-def _agent_caller(env: Mapping[str, str], client: SplunkMcpClient, limits: Limits) -> dict[str, Any]:
+def _agent_caller(
+    env: Mapping[str, str], client: SplunkMcpClient, limits: Limits
+) -> tuple[dict[str, Any], Template | None]:
     """The agent's caller (ADR-0017 D4), or nothing while its secret is unset: its secret, its
     SMF tools (smf.py) built from the site names file, then the operator templates marked for it
-    (ADR-0017 S13, proposed), and its own per-caller limits. The
+    (ADR-0017 S13, proposed), and its own per-caller limits; and the search for any step end. The
     secret and the names file come together; neither alone starts."""
     from rosetta.gateways import smf
 
     secret = env.get(AGENT_SECRET_ENV, "")
     names_file = env.get(smf.NAMES_FILE_ENV, "")
     if not secret and not names_file:
-        return {}
+        return {}, None
     if not secret or not names_file:
         raise GatewayConfigError(f"{AGENT_SECRET_ENV} and {smf.NAMES_FILE_ENV} are set together or not at all")
     try:
@@ -2175,7 +2351,7 @@ def _agent_caller(env: Mapping[str, str], client: SplunkMcpClient, limits: Limit
         "agent_secret": secret,
         "agent_tools": [*smf.smf_tools(client, built), *agent_template_tools(client)],
         "agent_limits": dataclasses.replace(limits, **own),
-    }
+    }, next((tool.step_end for tool in built if tool.step_end is not None), None)
 
 
 async def _checked(gateway: Gateway) -> BackendReport:
@@ -2215,14 +2391,19 @@ def _site_probe(argv: Sequence[str]) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     """Start-up: configuration, then the backend check, then serve. Any
     failure exits non-zero with a fixed reason; the token is never logged.
-    `--site-probe` runs the read-only site probe instead of serving."""
+    `--site-probe` runs the read-only site probe, and `--check-templates` the check of
+    candidate templates (splunk_check.py), instead of serving."""
     from rosetta.gateways.common import serve
 
     args = list(sys.argv[1:] if argv is None else argv)
     if args:
         if "--site-probe" in args:
             return _site_probe(args)
-        print("splunk gateway: the only option is --site-probe", file=sys.stderr)
+        if any(arg.split("=")[0] == "--check-templates" for arg in args):
+            from rosetta.gateways import splunk_check
+
+            return splunk_check.main(args)
+        print("splunk gateway: the options are --site-probe and --check-templates", file=sys.stderr)
         return 2
     configure_gateway_logging()
     try:

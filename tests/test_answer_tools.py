@@ -56,7 +56,7 @@ from tests.fake_splunk_mcp import FakeSplunkMcp, _rows
 from tests.test_gateway_gitlab import FakeGitLab
 from tests.test_gateway_gitlab import _config_doc as _gitlab_config_doc
 from tests.test_gateway_gitlab import _env as _gitlab_env
-from tests.test_gateway_splunk import AGENT_SECRET, _agent_env
+from tests.test_gateway_splunk import AGENT_SECRET, SMF_NAMES, _agent_env
 from tests.test_gateway_splunk import TAG as SPLUNK_TAG
 
 pytestmark = pytest.mark.anyio
@@ -2533,14 +2533,35 @@ async def test_each_template_answers_as_an_untrusted_observation_with_its_window
     assert len(smf.fake.queries) == 1
 
 
+async def test_a_failed_run_and_its_rerun_minutes_later_stay_two_runs(tmp_path: Path):
+    """Kills: two runs of one job shown as one, or a row whose record gave no number read as a run of its own; the
+    line about job numbers said where no row has one."""
+    names = {"smf30": {**SMF_NAMES["smf30"], "job_number": "F_JNM"}}
+    row = {"job": "PAY01", "step": "S1", "completion_code": "0012"}
+    runs = [{"ended": f"2026-12-01T02:{minute}:00+0000", "job_number": number, **row}
+            for minute, number in (("19", "unknown"), ("14", "JOB00131"), ("05", "JOB00123"))]
+    said = ('A job number is reused over time: one run of a job is its name, its job number and its time together. '
+            '"unknown" means that a record gave no job number, so its run cannot be told from another.')
+    for given, rows in ((names, runs), (None, [row])):
+        smf = await _Smf(tmp_path, names=given).start()
+        smf.fake.result = lambda query, rows=rows: {"content": [], "isError": False, "structuredContent": {"results": rows}}
+        obs = await smf.search("failed-steps", days=1)
+        block, _ = obs.prompt_block(4000)
+        assert [json.loads(line) for line in obs.body.split("\n")] == rows
+        assert (f"outcome: complete):\n{said}\n--- BEGIN" in block) is (given is not None) is ("reused" in block)
+        assert said not in obs.ledger_line()
+
+
 async def test_an_empty_window_is_stated_as_not_seen_in_it(tmp_path: Path):
     smf = await _Smf(tmp_path).start()
     smf.fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": []}}
     obs = await smf.search("job-steps", job="PAY01", days=5)
     assert (obs.outcome, obs.rows) == ("complete", 0)
-    assert obs.body == "No rows: not seen in the window (the last 5 days)."
+    # The fake holds no step end at all: the gateway's line says so, in the prompt and in the ledger.
+    assert obs.body == f"No rows: not seen in the window (the last 5 days). {splunk_tool.GATEWAY_STEP_ENDS_LINE}"
     assert obs.ledger_line().endswith("searched Splunk over the last 5 days, "
-                                      f"acquired_at {obs.acquired_at}, outcome: complete: not seen in the window.")
+                                      f"acquired_at {obs.acquired_at}, outcome: complete: not seen in the window. "
+                                      + splunk_tool.GATEWAY_STEP_ENDS_LINE)
 
 
 async def test_a_search_at_its_row_cap_is_truncated_and_says_more_may_match(tmp_path: Path):
@@ -2749,11 +2770,12 @@ async def test_every_template_the_gateway_accepts_at_its_bounds_is_offered_by_th
             "lag_s": gw.AGENT_MAX_LAG_S,
             "search": 'a="{a}" b="{b}" c="{c}" d="{d}" | where x >= {e} AND y <= {f}',
             "params": {
-                **{k: {"type": "identifier", "description": "p" * gw.AGENT_PARAM_DESCRIPTION_MAX} for k in "abc"},
+                **{k: {"type": t, "description": "p" * gw.AGENT_PARAM_DESCRIPTION_MAX}
+                   for k, t in (("a", "mvs_name"), ("b", "mvs_dataset"), ("c", "identifier"))},
                 "d": {"type": "enum", "values": values},
                 "e": {"type": "integer", "minimum": -10**9, "maximum": 10**9},
                 "f": {"type": "integer", "minimum": -10**9, "maximum": 10**9, "default": 10**9}},
-            "example": {"a": "x", "b": "y", "c": "z", "d": "V15", "e": -10**9, "earliest": "-366d", "latest": "now"},
+            "example": {"a": "PAY#01", "b": "SYS1.A-B.C$", "c": "z", "d": "V15", "e": -10**9, "earliest": "-366d", "latest": "now"},
         }
     assert len(template(0)["description"]) == gw.AGENT_DESCRIPTION_MAX
     marked = [template(n) for n in range(gw.AGENT_MAX_TEMPLATES)]
@@ -2769,8 +2791,11 @@ async def test_every_template_the_gateway_accepts_at_its_bounds_is_offered_by_th
     assert (refused, len(sites)) == (0, gw.AGENT_MAX_TEMPLATES)
     assert (sites[0].max_window_s, sites[0].lag_s) == (366 * 86400, gw.AGENT_MAX_LAG_S)
     action = answer_tools.Action("tool", tool="splunk_search", args={"template": "site_max_11", "parameters": {
-        "a": "x", "b": "y", "c": "z", "d": "V15", "e": -10**9, "earliest": "-366d", "latest": "now"}})
-    assert answer_tools.validated_target(action, ("splunk_search",), offers) is not None
+        "a": "PAY#01", "b": "SYS1.A-B.C$", "c": "z", "d": "V15", "e": -10**9, "earliest": "-366d", "latest": "now"}})
+    assert isinstance(answer_tools.validated_target(action, ("splunk_search",), offers), tuple)
+    for name, value in (("a", "pay01"), ("a", 'PAY"'), ("b", "SYS1"), ("b", "SYS1.*")):
+        args = {"template": "site_max_11", "parameters": {**action.args["parameters"], name: value}}
+        assert splunk_tool.validated_target(args, offers) is None
 
 
 _SITE_ASK = {"tran": "QX01", "severity": "HIGH", "min_count": 5, "earliest": "-4h", "latest": "now"}
@@ -2813,8 +2838,11 @@ async def test_the_tool_line_keeps_its_bytes_without_a_site_template_and_states_
     one_day = [replace(offer, max_days=1) for offer in smf]
     unsaid = _SMF_HEAD.replace(
         " Use 1 unless the question needs a longer window; if nothing is found, search again with more days.", "")
-    for offers in (one_day, site.offers[4:]):
-        assert splunk_tool.tool_line(offers).split("\n")[0] == unsaid != _SMF_HEAD
+    assert splunk_tool.tool_line(one_day).split("\n")[0] == unsaid != _SMF_HEAD
+    assert splunk_tool.tool_line(site.offers[4:]).split("\n")[:2] == [
+        ("- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its parameters "
+        'and never write a search. Arguments: {"template": "<template name>", "parameters": {...}} with exactly '
+        "that template's parameters. Templates:"), _SITE_HEADING]
     assert splunk_tool.tool_line([*one_day[:3], replace(smf[3], max_days=2)]).split("\n")[0] == _SMF_HEAD
     line = splunk_tool.tool_line(site.offers)
     assert line.startswith(today + "\n")
@@ -2917,6 +2945,7 @@ def _entry(**change: object) -> dict:
     _entry(description="x" * 301),
     _entry(_meta={}),
     _entry(_meta={"site_template": {"max_window_s": 0}}),
+    _entry(_meta={"site_template": {"max_window_s": 86400, "counts_indexed": False}}),
     _entry(_meta={"site_template": {"max_window_s": 86400}, "site_default_earliest": "-2d"}),
     _entry(props={"idx": {"type": "string", "enum": ["a", "b"], "x-index": True}}),
     _entry(props={"tran": {"type": "string", "pattern": "^.*$", "maxLength": 64}}),
@@ -2933,6 +2962,26 @@ def test_a_listed_template_the_agent_cannot_represent_is_not_offered_and_the_oth
 def test_at_most_twelve_site_templates_are_offered():
     offers, refused = splunk_tool.offers_from_listing({f"t{i:02d}": _entry() for i in range(14)})
     assert (len(offers), refused, offers[-1].name) == (12, 2, "t11")
+
+
+@pytest.mark.parametrize(("latest", "lagged"), [("now", True), ("-1h", False)])
+async def test_a_counting_templates_search_says_that_no_row_is_no_proof(tmp_path: Path, latest: str, lagged: bool):
+    """Kills: an empty count over a field Splunk does not index read as "none", in the prompt, the ledger or a
+    later turn's list of earlier reads."""
+    from rosetta.agent import earlier_reads
+    from tests.test_gateway_splunk import _counting
+
+    site = await _Site(tmp_path, site=_counting(lag_s=300)).start()
+    assert (site.refused, site.offers[-1].counts_indexed) == (0, True)
+    site.fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": []}}
+    target = splunk_tool.validated_target({"template": "ends_by_job", "parameters": {
+        "job": "PAY#1", "earliest": "-4h", "latest": latest}}, site.offers)
+    obs = await splunk_gateway.search(site.client, site.offers, target, SPLUNK_TAG, 5.0)
+    line = "This search counts indexed fields only: no row, or a zero, is not proof that nothing matched."
+    assert obs.ledger_line().endswith(f" {line}") and f"{line}\n--- BEGIN" in obs.prompt_block(4000)[0]
+    assert ("lag by up to 300" in obs.ledger_line()) is lagged
+    for offers, read in ((site.offers, True), ([replace(site.offers[-1], counts_indexed=False)], False)):
+        assert (earlier_reads.parse_line(obs.ledger_line(), offers) is not None) is read
 
 
 @pytest.mark.parametrize(("latest", "lagged"), [("now", True), ("-4m", True), ("-5m", False), ("-1h", False)])

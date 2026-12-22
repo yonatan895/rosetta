@@ -433,8 +433,10 @@ toolResearch:
     # Site names of the gateway's fixed SMF templates, no default: smf30,
     # smf14_15 and smf62_64, each with exactly its names (index, sourcetype,
     # retention_days, job, and for smf30 step, procstep, program, completion,
-    # abend, subtype; else dataset, record_type). A source left out offers none
-    # of its templates; at least one is required.
+    # abend, subtype and, optionally, subtype_value, good_code and job_number; else dataset,
+    # record_type). A source left out offers none
+    # of its templates; one source, or one template of the site's own with offer_to_agent
+    # in teamTools.splunk.config, is required.
     smf: {}
     # ADR-0017 D6: the operator's record that the paced check passed at this site.
     # splunk_search is refused unless it is true and the operation deadline exceeds
