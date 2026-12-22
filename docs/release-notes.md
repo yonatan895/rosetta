@@ -2616,3 +2616,81 @@ To back it out, remove the line and re-run `airgap:deploy`. A release before thi
 key, so take it out before going back, and its Pipe sends stored summaries as chat text.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 The docs Pipe can state a user's groups to the agent, off by default
+
+- With the chart value `groupStatement.secretName` set, the docs Pipe sends the names of the user's
+  Open WebUI groups with each question, signed for that question, and the agent checks them
+  ([user groups](agent.md#user-groups)). By itself this permits nothing and changes no answer.
+- With the value empty, the default, both pods and every request are as before. The installed docs
+  Pipe is a new file, so `airgap:deploy` installs it again.
+- Going back to a release before this one: remove `groupStatement` from your values first; that
+  release's chart does not know it.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Live tools are permitted by group, and the z/OS name lists can be left to the security product
+
+With Splunk, GitLab and z/OS reads all off, the default, every request, prompt and manifest is as
+before, except that a key named in the `- removed` lines below is refused. With a source on, act before
+you deploy ([who may use a live tool](deploy.md#tool-groups)):
+
+- **Three new keys.** `SPLUNK_TOOL_GROUPS`, `GITLAB_TOOL_GROUPS` and `ZOS_TOOL_GROUPS` name the Open
+  WebUI groups whose members may use a source. Unset permits nobody, so `airgap:validate` and
+  `airgap:deploy` refuse a source that is on without its key, before any change. Each key must hold every
+  `OPENWEBUI_OIDC_ADMIN_ROLES` value; sign-in may be wider.
+- **The agent asks on every read.** It permits a source only to a user whose signed group statement
+  names one of the groups. Everybody else gets the documentation answer; tool research that has no tool
+  left for the user says so in one fixed line. A refusal is logged as `tool_permission` with the source
+  and a fixed reason, never with a group name.
+- **A new Secret.** Create `rag-group-statement` (key `statement-key`) first. Validate and deploy refuse
+  it missing, malformed, or equal to a value in another Secret that `airgap.env` names.
+- **Team models.** A Team model's tool server is granted to the same groups, by name: the Open WebUI
+  pod looks up their ids when it starts, and a name with no group or with two grants nothing.
+  `TEAM_MODEL_EGRESS_CIDRS` set turns the Team model on, as today. Left empty while tool research lists a
+  tool of each gateway that is on, there is no Team model and Open WebUI cannot reach a gateway.
+- **Chat sharing.** While a source is on for only some of the sign-in roles, the chart refuses
+  `openwebui.chats.share` and `openwebui.chats.shareWithAllUsers`, and the proxy refuses share links,
+  also those made before.
+- **z/OS lists.** `ZOS_READ_DATASET_ALLOWLIST` and `ZOS_READ_JES_JOBNAME_PREFIXES` also take the one word
+  `security-product`: no list, and the z/OS user's own permissions decide
+  ([no lists](deploy.md#zos-no-lists)). An empty value is refused as before, and an existing list keeps
+  its meaning. Without a data set list the bridge stops sending new names after repeated refusals.
+- **A refused z/OS logon stops all logons.** The bridge used to try again every 15 minutes, which could
+  get the shared user suspended. Now it sends none until an operator corrects the Secret and replaces the pod; the pod
+  shows not Ready meanwhile ([what to do](deploy.md#zos-logon-stop)). `MCP_FTP_LOGON_COOLDOWN_S` is gone; the chart never set it.
+- **`/v1/answer` no longer reads z/OS.** It has no signed-in user. The chat routes keep the read.
+
+Going back to a release before this one: take the three `*_TOOL_GROUPS` keys and the word
+`security-product` out of `airgap.env`, put the lists and the four removed keys back, and deploy; that
+release refuses to run a source without them.
+
+- removed `airgap_env_keys:ZOS_READ_APPROVED_ROLES`; replaced by `ZOS_TOOL_GROUPS`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:SPLUNK_GATEWAY_APPROVED_ROLES`; replaced by `SPLUNK_TOOL_GROUPS`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:GITLAB_GATEWAY_APPROVED_ROLES`; replaced by `GITLAB_TOOL_GROUPS`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `airgap_env_keys:TEAM_TOOLS_GROUP_ID`; replaced by `SPLUNK_TOOL_GROUPS`; migration: retired-key in `scripts/airgap/model_config.py`
+- removed `chart_values:mainframe-rag:zosRead.approvedRoles`; replaced by `tunables.agent.ZOS_TOOL_GROUPS`; migration: refusal in `scripts/airgap/map_values.py`
+- removed `chart_values:mainframe-rag:teamTools.splunk.approvedRoles`; replaced by `tunables.agent.SPLUNK_TOOL_GROUPS`; migration: refusal in `scripts/airgap/map_values.py`
+- removed `chart_values:mainframe-rag:teamTools.gitlab.approvedRoles`; replaced by `tunables.agent.GITLAB_TOOL_GROUPS`; migration: refusal in `scripts/airgap/map_values.py`
+- removed `chart_values:mainframe-rag:teamTools.groupId`; replaced by `tunables.agent.SPLUNK_TOOL_GROUPS`; migration: refusal in `scripts/airgap/map_values.py`
+
+## 2026-12-22 With several models, long chats and live tools follow the model that is asked
+
+- With `LLM_MODELS_FILE` set, `CHAT_COMPACT_AT_TOKENS`, `LLM_LARGE_PROMPT_BUDGET_ENABLED` and
+  `ANSWER_DOCUMENT_FRONT_CHUNKS` are fields of a model (`compact_at`, `request.large_prompt_budget`,
+  `evidence.document_front`) and are refused in `airgap.env`.
+- Each model summarises a long chat at its own `compact_at`, and writes the summary itself. The size limit
+  of a chat, for every model with `compact_at`, follows the largest one.
+- A chat changed to a model with a smaller threshold is answered from the newest messages that fit, says that earlier ones
+  were not sent, and is summarised after that answer. Changed back to the larger model, the chat is
+  sent whole again while it is under that model's threshold ([agent](agent.md#chat-auto-compact)).
+- With `CHAT_COMPACT_AT_TOKENS` set, also with one model, a response whose prompt had no room for older
+  exchanges carries their number as `turns_omitted`, and Open WebUI shows "Earlier messages in this chat were not sent".
+- A live tool needs both the model's `tools` and the user's groups ([agent](agent.md#tool-groups)). The line "Live tools
+  are not permitted for your account" is shown only where the model has a live tool.
+
+With neither key set, nothing in this entry applies.
+
+To back it out, remove `compact_at` from the models and deploy again.
+
+Nothing is removed from the extension surface.

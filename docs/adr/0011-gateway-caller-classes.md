@@ -265,3 +265,10 @@ agent entry points with distinct audiences and groups).
   each with its own rotation.
 - Verification: the prose row of
   [live-stack](../live-stack.md#verification-minimums) for this record.
+
+## Proposed amendment: the entitlement premise is stated for each source's groups
+
+- **Status:** proposed 2026-12-22, pending the maintainer; decided in [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).
+- D1's rule, that every user who can reach a shared credential's data has the same entitlement, is
+  applied to the members of the source's `*_TOOL_GROUPS` key and no longer to everybody who may sign in.
+  The policy matrix and the caller classes are unchanged.

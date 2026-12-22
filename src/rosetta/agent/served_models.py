@@ -44,7 +44,6 @@ class ServedModel:
     llm: LLMClient
     tokenizer: Tokenizer
     settings_digest: str
-    tool_catalogue: tuple[str, ...]
     admission: AdmissionController
 
 

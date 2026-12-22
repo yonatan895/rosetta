@@ -561,8 +561,8 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
     # Drop a key from _RETIRED_ENV_KEYS in common.sh: the exported retired-key
     # guard must match model_config.RETIRED_KEYS, not a hand-kept copy.
     before = common.read_text(encoding="utf-8")
-    assert before.count(' UI_ENABLED VLLM_BASE_URL"') == 1
-    common.write_text(before.replace(' UI_ENABLED VLLM_BASE_URL"', ' UI_ENABLED"'), encoding="utf-8")
+    assert before.count(" UI_ENABLED VLLM_BASE_URL ") == 1
+    common.write_text(before.replace(" UI_ENABLED VLLM_BASE_URL ", " UI_ENABLED "), encoding="utf-8")
     findings = check_sync(tmp_path)
     assert any("_RETIRED_ENV_KEYS" in f and "VLLM_BASE_URL" in f for f in findings)
 
@@ -713,10 +713,9 @@ def test_config_check_mirrors_the_splunk_gateway_refusals(tmp_path):
         "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24",
         "LLM_MODEL_REASONING": "reasoner", "GATEWAY_BASE_URL": "https://llm.example.test/v1",
         "GATEWAY_API_KEY_SECRET": "gw-keys",
-        # Bearer mode with every sign-in and admin role approved (the bearer-mode guard's first
-        # form; no team group).
-        "OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-team", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-leads",
-        "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team,zq-leads",
+        # The groups hold the admin role; the sign-in role is wider.
+        "OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-leads",
+        "SPLUNK_TOOL_GROUPS": "zq-team,zq-leads",
     }
 
     def team_errors(values):
@@ -726,32 +725,24 @@ def test_config_check_mirrors_the_splunk_gateway_refusals(tmp_path):
     assert team_errors({"OPENWEBUI_ENABLED": "false"}) == []
     # GATEWAY_BASE_URL stands in for LLM_BASE_URL, as everywhere else.
     assert team_errors(enabled) == []
-    # The bearer-mode guard (ADR-0015 D7, the guards of ADR-0014 D4): every admin role approved in
-    # this gateway's own list, and every sign-in role too without the team group; oidc mode and
-    # a gateway that is off are not subject to it.
-    guard_b = ("SPLUNK_GATEWAY_ENABLED=true (bearer mode) refused: every role in OPENWEBUI_OIDC_ADMIN_ROLES must be "
-               "listed in SPLUNK_GATEWAY_APPROVED_ROLES, and every role in OPENWEBUI_OIDC_ALLOWED_ROLES too unless "
-               "TEAM_TOOLS_GROUP_ID names the team group (ADR-0015 D7, ADR-0014 D4 guard (b)); role names are not shown")
-    group = {"TEAM_TOOLS_GROUP_ID": "0f8fad5b-d9cb-469f-a165-70867728950e"}
-    elsewhere = {"SPLUNK_GATEWAY_APPROVED_ROLES": "", "GITLAB_GATEWAY_APPROVED_ROLES": "zq-team,zq-leads",
-                 "ZOS_READ_APPROVED_ROLES": "zq-team,zq-leads"}
-    for chosen in ({"SPLUNK_GATEWAY_APPROVED_ROLES": ""}, {"SPLUNK_GATEWAY_APPROVED_ROLES": "zq-leads"}, elsewhere,
-                   {"OPENWEBUI_OIDC_ALLOWED_ROLES": "", "OPENWEBUI_OIDC_ADMIN_ROLES": ""},
-                   {**group, "SPLUNK_GATEWAY_APPROVED_ROLES": ""}, {**group, "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team"},
-                   {**group, "SPLUNK_GATEWAY_APPROVED_ROLES": "ZQ-LEADS"}, {**group, **elsewhere}):
+    # Who may use the source (docs/deploy.md#tool-groups): its own groups key, with every admin role
+    # among them; a gateway that is off needs none.
+    for chosen, rule in (
+        ({"SPLUNK_TOOL_GROUPS": "", "GITLAB_TOOL_GROUPS": "zq-leads", "ZOS_TOOL_GROUPS": "zq-leads"},
+         "SPLUNK_GATEWAY_ENABLED=true refused without SPLUNK_TOOL_GROUPS"),
+        ({"SPLUNK_TOOL_GROUPS": "zq-team"},
+         "every role in OPENWEBUI_OIDC_ADMIN_ROLES must be listed in SPLUNK_TOOL_GROUPS"),
+    ):
         errors = team_errors({**enabled, **chosen})
-        assert any(guard_b in e for e in errors), (chosen, errors)
-        assert not any("zq-" in e or "ZQ-" in e or "0f8fad5b" in e for e in errors), errors
+        assert any(rule in e for e in errors), (chosen, errors)
+        assert not any("zq-" in e for e in errors), errors
         assert team_errors({**enabled, **chosen, "SPLUNK_GATEWAY_ENABLED": "false"}) == []
-    assert team_errors({**enabled, **group, "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-leads"}) == []
-    assert any("SPLUNK_GATEWAY_APPROVED_ROLES must be a comma-separated list of role names" in e
-               for e in team_errors({"SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team, zq-leads"}))
     for chosen, rule in (
         ({"OPENWEBUI_ENABLED": "false"}, "SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
         ({"SPLUNK_GATEWAY_SECRET": ""}, "required inputs are missing: SPLUNK_GATEWAY_SECRET."),
         ({"SPLUNK_GATEWAY_AUTH_MODE": "oidc"}, "required inputs are missing: SPLUNK_GATEWAY_IDP_EGRESS_CIDRS."),
         ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
-        ({"TEAM_TOOLS_GROUP_ID": "splunk-team"}, "TEAM_TOOLS_GROUP_ID must be an Open WebUI group id"),
+        ({"TEAM_MODEL_EGRESS_CIDRS": ""}, "required inputs are missing: TEAM_MODEL_EGRESS_CIDRS."),
         ({"SPLUNK_GATEWAY_CA_FILE": str(config)}, "SPLUNK_GATEWAY_CA_FILE must hold only PEM certificates"),
     ):
         errors = team_errors({**enabled, **chosen})
@@ -779,17 +770,15 @@ def test_config_check_mirrors_the_gitlab_gateway_refusals(tmp_path):
         "GITLAB_GATEWAY_EGRESS_CIDRS": "192.0.2.30/32", "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24",
         "LLM_MODEL_REASONING": "reasoner", "GATEWAY_BASE_URL": "https://llm.example.test/v1",
         "GATEWAY_API_KEY_SECRET": "gw-keys",
-        # Bearer mode with the team group's grant (ADR-0014 D4 guard (b), second form); no admin
-        # role is set here, so there is none to approve.
-        "TEAM_TOOLS_GROUP_ID": "0f8fad5b-d9cb-469f-a165-70867728950e",
+        # The groups hold the admin role; the sign-in role is wider.
+        "OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-all", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-leads",
+        "GITLAB_TOOL_GROUPS": "zq-team,zq-leads",
     }
     with_splunk = {
         **enabled, "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "bearer",
         "SPLUNK_GATEWAY_SECRET": "splunk-gw", "SPLUNK_GATEWAY_CONFIG_FILE": str(splunk_config),
         "SPLUNK_GATEWAY_CA_FILE": str(ca), "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32",
-        # The Splunk gateway's own list approves both roles used below, so the GitLab gateway's
-        # rule is the one that answers.
-        "SPLUNK_GATEWAY_APPROVED_ROLES": "zq-team,zq-leads",
+        "SPLUNK_TOOL_GROUPS": "zq-leads",
     }
 
     def team_errors(values):
@@ -799,35 +788,18 @@ def test_config_check_mirrors_the_gitlab_gateway_refusals(tmp_path):
     assert team_errors({"OPENWEBUI_ENABLED": "false"}) == []
     assert team_errors(enabled) == []
     assert team_errors(with_splunk) == []
-    # ADR-0014 D4 guard (b) as enforced: bearer mode needs every admin role approved, and every
-    # sign-in role too without the team group; oidc mode and a gateway that is off are not
-    # subject to it.
-    guard_b = "unless TEAM_TOOLS_GROUP_ID names the team group (ADR-0014 D4 guard (b)); role names are not shown"
-    sign_in = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "zq-team", "OPENWEBUI_OIDC_ADMIN_ROLES": "zq-leads"}
+    # Who may use the source: its own groups key, also beside a Splunk gateway whose key is right.
     for base in (enabled, with_splunk):
-        no_group = {**base, **sign_in, "TEAM_TOOLS_GROUP_ID": ""}
-        for chosen in ({}, {"GITLAB_GATEWAY_APPROVED_ROLES": "zq-team"}, {"ZOS_READ_APPROVED_ROLES": "zq-team,zq-leads"}):
-            errors = team_errors({**no_group, **chosen})
-            assert any(guard_b in e for e in errors), (chosen, errors)
+        for chosen, rule in (
+            ({"GITLAB_TOOL_GROUPS": "", "ZOS_TOOL_GROUPS": "zq-leads"},
+             "GITLAB_GATEWAY_ENABLED=true refused without GITLAB_TOOL_GROUPS"),
+            ({"GITLAB_TOOL_GROUPS": "zq-team"},
+             "every role in OPENWEBUI_OIDC_ADMIN_ROLES must be listed in GITLAB_TOOL_GROUPS"),
+        ):
+            errors = team_errors({**base, **chosen})
+            assert any(rule in e for e in errors), (chosen, errors)
             assert not any("zq-" in e for e in errors), errors
-        # No role at all establishes neither form. Beside a bearer-mode Splunk gateway, that
-        # gateway's refusal (the same rule, its own key) answers first.
-        errors = team_errors({**no_group, "OPENWEBUI_OIDC_ALLOWED_ROLES": "", "OPENWEBUI_OIDC_ADMIN_ROLES": ""})
-        first = guard_b if base is enabled else guard_b.replace("(ADR-0014", "(ADR-0015 D7, ADR-0014")
-        assert any(first in e for e in errors), errors
-        assert not any("zq-" in e for e in errors), errors
-        assert team_errors({**no_group, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-leads,zq-team"}) == []
-        # With the team group, the admin role still has to be approved; the sign-in role does not.
-        for chosen in ({}, {"GITLAB_GATEWAY_APPROVED_ROLES": "zq-team"}, {"GITLAB_GATEWAY_APPROVED_ROLES": "ZQ-LEADS"},
-                       {"ZOS_READ_APPROVED_ROLES": "zq-team,zq-leads"}):
-            errors = team_errors({**base, **sign_in, **chosen})
-            assert any(guard_b in e for e in errors), (chosen, errors)
-            assert not any("zq-" in e or "ZQ-" in e or "0f8fad5b" in e for e in errors), errors
-        assert team_errors({**base, **sign_in, "GITLAB_GATEWAY_APPROVED_ROLES": "zq-leads"}) == []
-        assert team_errors({**no_group, "GITLAB_GATEWAY_ENABLED": "false"}) == []
-        assert team_errors({**base, **sign_in, "GITLAB_GATEWAY_ENABLED": "false"}) == []
-    assert any("GITLAB_GATEWAY_APPROVED_ROLES must be a comma-separated list of role names" in e
-               for e in team_errors({"GITLAB_GATEWAY_APPROVED_ROLES": "zq-team, zq-leads"}))
+            assert team_errors({**base, **chosen, "GITLAB_GATEWAY_ENABLED": "false"}) == []
     for base in (enabled, with_splunk):
         for chosen, rule in (
             ({"OPENWEBUI_ENABLED": "false"}, "requires OPENWEBUI_ENABLED=true"),
@@ -850,7 +822,7 @@ def test_config_check_mirrors_the_zos_read_refusals():
 
     enabled = {
         "OPENWEBUI_ENABLED": "true", "OPENWEBUI_OIDC_ALLOWED_ROLES": "staff", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins",
-        "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_READ_APPROVED_ROLES": "staff,docs-admins",
+        "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_TOOL_GROUPS": "zos-readers,docs-admins",
         "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge",
         "ZOS_READ_PIPE_SECRET": "zos-pipe",
         "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)", "ZOS_FTP_HOST": "192.0.2.44",
@@ -863,8 +835,11 @@ def test_config_check_mirrors_the_zos_read_refusals():
 
     assert zos_errors({}) == []
     assert zos_errors(enabled) == []
+    assert zos_errors({**enabled, "ZOS_READ_DATASET_ALLOWLIST": "security-product"}) == []
     for chosen, rule in (
-        ({"OPENWEBUI_OIDC_ADMIN_ROLES": "zq-site-admins"}, "must be listed in ZOS_READ_APPROVED_ROLES"),
+        ({"ZOS_TOOL_GROUPS": ""}, "ZOS_READ_ENABLED=true refused without ZOS_TOOL_GROUPS"),
+        ({"OPENWEBUI_OIDC_ADMIN_ROLES": "zq-site-admins"}, "must be listed in ZOS_TOOL_GROUPS"),
+        ({"ZOS_READ_DATASET_ALLOWLIST": "security-product,ZQ1.PARMLIB"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact"),
         ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),
         ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"}, "refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"),
         ({"ZOS_FTP_TRANSPORT_MODE": "zq-auto"}, "ZOS_FTP_TRANSPORT_MODE must be ftps or plain"),
@@ -1127,10 +1102,7 @@ def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
         "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS",
         "GITLAB_GATEWAY_EGRESS_CIDRS",
         "GITLAB_GATEWAY_IDP_EGRESS_CIDRS",
-        "GITLAB_GATEWAY_APPROVED_ROLES",
-        "SPLUNK_GATEWAY_APPROVED_ROLES",
         # Comma-separated strings in airgap.env, lists or a FIRST-LAST object in values.yaml.
-        "ZOS_READ_APPROVED_ROLES",
         "ZOS_READ_DATASET_ALLOWLIST",
         "ZOS_READ_LIBRARY_ALLOWLIST",
         "ZOS_READ_ENABLED_TOOLS",

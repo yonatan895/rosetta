@@ -1763,7 +1763,10 @@ with the mode off: the module switches the mode on for its own process only.
   environment less every `FEEDBACK_`, `METRICS_`, `OTEL_EXPORTER_OTLP_` and `ZOWE_MCP_`
   variable and the pod's `TOOL_RESEARCH_SPLUNK_URL`, `TOOL_RESEARCH_SPLUNK_SECRET`,
   `TOOL_RESEARCH_GITLAB_URL` and `TOOL_RESEARCH_GITLAB_SECRET`, with tool research on for
-  `--tools` and an entry secret made for the run; a listed GitLab tool gets the fixture gateway's
+  `--tools` and an entry secret made for the run. The pod's own `*_TOOL_GROUPS` and group statement keys are
+  replaced as well: the run permits every source to one fixed group, and signs each of its requests with a
+  statement key that never leaves the process, so it needs no signed-in user and opens no way in for one
+  ([which live tools](agent.md#tool-groups)); a listed GitLab tool gets the fixture gateway's
   address and a secret made for the run. With [several models](agent.md#served-models) the run is one
   model's: the first, or the one `--model-id` names, with its own settings but its `tools`; the receipt
   carries its `model_id`, and a pass holds for that model alone. The site's other

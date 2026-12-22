@@ -965,8 +965,8 @@ newline, e.g. `openssl rand -hex 32 | tr -d '\n' | oc -n "$NAMESPACE" create sec
 holds the docs Pipe's secret, which validate and deploy require whenever reads are on: the agent
 makes the ordinary Docs read only for requests that carry it (a read made in tool-directed
 research is admitted by that mode's own secret, §4.4.5). Validate and deploy
-refuse unless every Open WebUI sign-in and admin role is in
-`ZOS_READ_APPROVED_ROLES`. They also refuse with
+refuse without `ZOS_TOOL_GROUPS`, the groups whose members may use the reads, and while an Open WebUI admin role is
+missing from it ([who may use a live tool](deploy.md#tool-groups)). They also refuse with
 `AGENT_NETWORK_POLICY=false` or extra agent namespaces, and when the transport is
 not pinned; with Open WebUI off they accept only a dry run, and with it on
 they need a release whose docs Pipe carries the audit tag. The procedure, the probes, the refusals and the rollback

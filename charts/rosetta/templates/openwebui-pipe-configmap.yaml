@@ -35,6 +35,9 @@ data:
   {{- if $ratings }}
   rating_action.py: {{ $action | quote }}
   {{- end }}
+  {{- if include "rosetta.teamModels" . }}
+  tool_grants.py: {{ .Files.Get "files/openwebui/tool_grants.py" | quote }}
+  {{- end }}
   prompts.json: {{ $prompts | quote }}
   provision_prompts.py: {{ $promptsInstaller | quote }}
 {{- end }}

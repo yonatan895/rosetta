@@ -430,14 +430,15 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     assert referencing("_attach_zos_observation") == ["agent/app.py"]
     app_source = Path(app_mod.__file__).read_text(encoding="utf-8")
     assert "call_tool" not in app_source and "fetch_live" not in app_source
-    # Exactly four places attach a read, each in a Docs route body: /v1/answer, buffered chat,
-    # and inside a chat stream the ordinary turn's read and a tool-research turn's step 0
-    # (ADR-0017). A fifth place fails here until it is reviewed and counted.
-    sites = {app_mod._answer_response: 1, app_mod._chat_response: 1, app_mod._chat_stream: 2}
+    # Exactly three places attach a read, each in a chat route body: buffered chat, and inside a
+    # chat stream the ordinary turn's read and a tool-research turn's step 0 (ADR-0017); /v1/answer
+    # proves no user's groups and attaches none. A fourth place fails here until it is reviewed and
+    # counted.
+    sites = {app_mod._answer_response: 0, app_mod._chat_response: 1, app_mod._chat_stream: 2}
     for docs_route, count in sites.items():
         assert inspect.getsource(docs_route).count("await _attach_zos_observation(") == count
-    assert app_source.count("await _attach_zos_observation(") == sum(sites.values()) == 4
-    assert app_source.count("_attach_zos_observation(") == 5  # the four calls and the definition
+    assert app_source.count("await _attach_zos_observation(") == sum(sites.values()) == 3
+    assert app_source.count("_attach_zos_observation(") == 4  # the three calls and the definition
     stream = inspect.getsource(app_mod._chat_stream)
     step0, ordinary = stream.split("await _attach_zos_observation(")[1:]
     assert re.search(r"\bstep=0\b", step0.split(")")[0])
@@ -774,6 +775,61 @@ def test_the_bridges_attribute_refusals_reach_the_answer_as_fixed_outcomes(
     assert obs.fields()["outcome"] == outcome and obs.fields()["code"] == code
     assert obs.notice() == (
         f"z/OS read of {target} not used, acquired_at {obs.acquired_at}, outcome: {outcome} ({code}): "
+        f"{message}. This answer uses the manuals only.")
+
+
+@pytest.mark.parametrize(("decides", "carried"), [
+    ("", False), (" , ", False), ("datasets", True), ("jobs", True), ("datasets,jobs", True)])
+def test_the_bridge_is_told_the_audit_tag_only_when_it_has_no_list_of_its_own(decides, carried) -> None:
+    """The bridge counts refused names per tag while the site's security product decides; with the
+    setting empty the request is the one it always got, byte for byte."""
+    sent: list[bytes] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request.content)
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {
+            "content": [{"type": "text", "text": "PARM=1"}], "isError": False}})
+
+    settings = _settings(zowe_mcp_security_product_decides=decides)
+    client = HttpZoweMCP(settings, client=httpx2.Client(transport=_transport(handler)))
+    tag = "ab" * 32
+    obs = live_state.observe_docs_question(settings, client, "req-1", "Read USER.TEST.DATA", tag)
+    assert obs is not None and obs.outcome == "complete"
+    # Every other way to the bridge, with and without a shorter timeout.
+    live_state.read_named_dataset(settings, client, "req-1", "USER.TEST.DATA", tag, step=1, timeout_s=5.0)
+    for tool, job in (("job_status", "JOB00123"), ("jes_spool_read", "JOB00123(JESMSGLG)")):
+        live_state.read_named_job(settings, client, "req-1", tool, job, tag, step=1)
+    for timeout_s in (None, 5.0):
+        live_state.list_named_library(settings, client, "req-1", "USER.LIB(*)", tag, step=1, max_rows=5,
+                                      max_chars=500, timeout_s=timeout_s)
+    client.close()
+    meta = b',"_meta":{"rosetta/audit-tag":"' + b"ab" * 32 + b'"}' if carried else b""
+    assert sent[0] == (b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dataset_read",'
+                       b'"arguments":{"dataset":"USER.TEST.DATA"}' + meta + b"}}")
+    calls = [json.loads(body)["params"] for body in sent]
+    assert [call["name"] for call in calls] == [
+        "dataset_read", "dataset_read", "job_status", "jes_spool_read", "member_list", "member_list"]
+    assert [call.get("_meta") for call in calls] == [{"rosetta/audit-tag": tag} if carried else None] * 6
+
+
+@pytest.mark.parametrize(("code", "outcome", "message"), [
+    ("not_readable", "not_found", ("the target was not found, or the z/OS user may not read it; "
+                                   "the same name is not tried again for 10 minutes")),
+    ("names_held", "denied", "too many names were refused, so no new name is tried; try again in 15 minutes"),
+])
+def test_a_name_the_security_product_refused_reaches_the_answer_as_its_fixed_text(code, outcome, message) -> None:
+    """From the bridge's error text to the notice: the code alone crosses, never the text behind it."""
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {
+            "content": [{"type": "text", "text": f"{code}: 550 READER secret-detail"}], "isError": True}})
+
+    settings = _settings(zowe_mcp_security_product_decides="datasets")
+    client = HttpZoweMCP(settings, client=httpx2.Client(transport=_transport(handler)))
+    obs = live_state.observe_docs_question(settings, client, "req-1", "Read USER.TEST.DATA", "ab" * 32)
+    client.close()
+    assert obs is not None and (obs.outcome, obs.code, obs.body) == (outcome, code, "")
+    assert obs.notice() == (
+        f"z/OS read of USER.TEST.DATA not used, acquired_at {obs.acquired_at}, outcome: {outcome} ({code}): "
         f"{message}. This answer uses the manuals only.")
 
 
@@ -1186,6 +1242,7 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
 
     from rosetta.agent import app as app_mod
     from rosetta.agent.answer_core import AnswerCoreInput
+    from tests.helpers_groups import GROUP, PROVEN
 
     released = threading.Event()
     waited: list[bool] = []
@@ -1197,11 +1254,12 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
         screened_with.append(settings)
         return None
 
-    agent_settings = _settings(query_hebrew_trap_screen_enabled=True)
+    agent_settings = _settings(query_hebrew_trap_screen_enabled=True, zos_tool_groups=GROUP)
     monkeypatch.setattr(app_mod, "settings", agent_settings, raising=False)
     monkeypatch.setattr(app_mod, "docs_question_target", target)
     monkeypatch.setattr(app_mod, "observe_docs_question", lambda *args, **kwargs: None)
-    request = SimpleNamespace(state=SimpleNamespace(request_id="req-1", zos_history=False))
+    request = SimpleNamespace(state=SimpleNamespace(
+        request_id="req-1", zos_history=False, user_groups=PROVEN))
     owner = SimpleNamespace(request=request, span=trace.INVALID_SPAN)
     core_input = AnswerCoreInput(query="Read USER.TEST.DATA", hits=[object()])  # type: ignore[list-item]
     asyncio.get_running_loop().call_later(0.05, released.set)
@@ -1236,6 +1294,7 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
     from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput
     from rosetta.ports import ChatResult
     from rosetta.retrieve.query import SearchHit
+    from tests.helpers_groups import GROUP, PROVEN
 
     answered = threading.Event()
 
@@ -1254,14 +1313,14 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
         llm_base_url="http://llm.test/v1", llm_model_reasoning="reasoning-test",
         tool_research_enabled=True, tool_research_tools="dataset_read,member_list",
         request_deadline_s=270.0, tool_research_reads_per_step=2, tool_research_zos_in_flight=1,
-        zowe_mcp_timeout_s=0.2)
+        zowe_mcp_timeout_s=0.2, zos_tool_groups=GROUP)
     flight = answer_tools.InFlight(agent_settings)
     for name, value in {"settings": agent_settings, "zowe_mcp": Bridge({tool: "PARM=1\n"}),
                         "tool_catalogue": ("dataset_read", "member_list"),
                         "tool_reads_in_flight": flight}.items():
         monkeypatch.setattr(app_mod, name, value, raising=False)
     request = SimpleNamespace(scope={"headers": []}, state=SimpleNamespace(
-        request_id="req-1", tool_research_decided=True, tool_research_tag="audit"))
+        request_id="req-1", tool_research_decided=True, tool_research_tag="audit", user_groups=PROVEN))
     owner = SimpleNamespace(request=request, span=trace.INVALID_SPAN, remaining=lambda: None,
                             endpoint="chat")
     hit = SearchHit(chunk_id="h1", doc_id="SA23-1380-00", title="Synthetic Reference", heading="LFAREA",

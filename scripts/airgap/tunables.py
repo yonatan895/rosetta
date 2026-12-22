@@ -234,6 +234,10 @@ _INGEST = ("ingest",)
 _PAIRED_MEASUREMENT = ("a paired retrieval measurement at a deployment decides the value: graduate to the "
                        "default or retire the key")
 _PAIRED_REVIEW_BY = "2027-02-01"
+# One Open WebUI group name of the *_TOOL_GROUPS keys: any script, a backslash and inner blanks.
+_GROUP_NAME = r"[^\s,\"'$](?:[^,\"'$\t\r\n]{0,118}[^\s,\"'$])?"
+_GROUP_SHAPE = ("at most 8 group names of 1 to 120 characters, comma-separated, without quotes, '$' or blanks at "
+                "either end of a name")
 TUNABLES: tuple[Tunable, ...] = (
     # Answer depth beside ANSWER_HIT_LIMIT (docs/agent.md#candidate-selection and
     # #neighbour-expansion); each switch keeps its own key.
@@ -544,6 +548,26 @@ TUNABLES: tuple[Tunable, ...] = (
             shape="at most 64 document ids of at most 128 characters, comma-separated",
             example="SITE-PROCLIB-SYSA",
             lifecycle="site-fact"),
+    # Who may use a live source (docs/agent.md#tool-groups): the agent permits a source to these
+    # groups and to nobody else, whatever its switches and a model's tool list say.
+    Tunable("ZOS_TOOL_GROUPS", "str", "", _AGENT, "operational",
+            "The Open WebUI groups whose members may use z/OS reads, comma-separated exact names (domain-qualified "
+            "where the forest has several domains, docs/deploy.md#user-group-names), in single quotes when a name "
+            "holds a backslash or a blank. Every OPENWEBUI_OIDC_ADMIN_ROLES value must be among them.",
+            unset_means="permits nobody",
+            pattern=_GROUP_NAME, most=8, shape=_GROUP_SHAPE, example="CORP\\mainframe-team", lifecycle="site-fact"),
+    Tunable("SPLUNK_TOOL_GROUPS", "str", "", _AGENT, "operational",
+            "The Open WebUI groups whose members may use the Splunk tools, comma-separated exact names (domain-qualified "
+            "where the forest has several domains, docs/deploy.md#user-group-names), in single quotes when a name "
+            "holds a backslash or a blank. Every OPENWEBUI_OIDC_ADMIN_ROLES value must be among them.",
+            unset_means="permits nobody",
+            pattern=_GROUP_NAME, most=8, shape=_GROUP_SHAPE, example="CORP\\mainframe-team", lifecycle="site-fact"),
+    Tunable("GITLAB_TOOL_GROUPS", "str", "", _AGENT, "operational",
+            "The Open WebUI groups whose members may use the GitLab tools, comma-separated exact names (domain-qualified "
+            "where the forest has several domains, docs/deploy.md#user-group-names), in single quotes when a name "
+            "holds a backslash or a blank. Every OPENWEBUI_OIDC_ADMIN_ROLES value must be among them.",
+            unset_means="permits nobody",
+            pattern=_GROUP_NAME, most=8, shape=_GROUP_SHAPE, example="CORP\\mainframe-team", lifecycle="site-fact"),
     Tunable("READ_WHOLE_COMPANIONS", "str", "", _AGENT, "measured",
             "Text document ids or LIBRARY(MEMBER) names, comma-separated, read whole after the hits' "
             "documents when an answer read a library member whole, from the budget left, each once.",

@@ -106,7 +106,6 @@ def _zos_chart_values(extra: dict[str, Any] | None = None) -> dict[str, Any]:
         "bridgeToken": {"secretName": "zos-bridge-token"},
         "pipeSecret": {"secretName": "zos-pipe-secret"},
         "auditKey": {"secretName": "zos-audit-key", "key": "audit-key"},
-        "approvedRoles": ["team-users", "team-admins"],
         "datasetAllowlist": ["SYS1.PARMLIB(IEASYS00)"],
         "enabledTools": ["dataset_read"],
         "ftp": {
@@ -119,6 +118,8 @@ def _zos_chart_values(extra: dict[str, Any] | None = None) -> dict[str, Any]:
             "encoding": "latin-1",
         },
     }
+    values["tunables"] = {"agent": {"ZOS_TOOL_GROUPS": "team-users,team-admins"}}
+    values["groupStatement"] = {"secretName": "rag-group-statement"}
     if extra:
         merge_values(values, extra)
     return values
@@ -164,7 +165,7 @@ def _base_zos_env(tmp_path: Path) -> dict[str, str]:
         "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge-token",
         "ZOS_READ_PIPE_SECRET": "zos-pipe-secret",
         "ZOS_READ_AUDIT_SECRET": "zos-audit-key",
-        "ZOS_READ_APPROVED_ROLES": "team-users,team-admins",
+        "ZOS_TOOL_GROUPS": "team-users,team-admins",
         "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
         "ZOS_FTP_HOST": "zos.example.invalid",
         "ZOS_FTP_HOST_IP": "192.0.2.44",
@@ -540,7 +541,6 @@ def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeou
                     "enabled": True,
                     "authMode": "bearer",
                     "secretName": "splunk-gw-secret",
-                    "approvedRoles": ["team-users", "team-admins"],
                     "config": splunk_cfg,
                     "caBundle": VALID_PEM_CA,
                     "splunkEgress": {"cidrs": ["192.0.2.20/32"], "port": 8089},
@@ -549,7 +549,6 @@ def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeou
                     "enabled": True,
                     "authMode": "bearer",
                     "secretName": "gitlab-gw-secret",
-                    "approvedRoles": ["team-users", "team-admins"],
                     "config": gitlab_cfg,
                     "caBundle": VALID_PEM_CA,
                     "gitlabEgress": {"cidrs": ["192.0.2.30/32"], "port": 443},
@@ -585,8 +584,11 @@ def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeou
                     "TOOL_RESEARCH_DEADLINE_S": 360,
                     "TOOL_RESEARCH_SPLUNK_TIMEOUT_S": 75,
                     "TOOL_RESEARCH_GITLAB_TIMEOUT_S": 45,
+                    "SPLUNK_TOOL_GROUPS": "team-users,team-admins",
+                    "GITLAB_TOOL_GROUPS": "team-users,team-admins",
                 }
             },
+            "groupStatement": {"secretName": "rag-group-statement"},
         },
     )
     docs = run_new_template(values)

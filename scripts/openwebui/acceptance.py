@@ -58,6 +58,12 @@ ZOS_PIPE_SECRET_FILE = "/etc/rosetta/zos-pipe/pipe-secret"
 # The same pod's mount of Secret rag-tools-pipe: tool research's own secret, which the Pipe's
 # tool-research entry sends in the read secret's header (ADR-0017 D4). Another value.
 TOOLS_PIPE_SECRET_FILE = "/etc/rosetta/tools-pipe/pipe-secret"
+# And its mount of Secret rag-group-statement, the key the Pipe signs a user's groups with.
+STATEMENT_KEY_FILE = "/etc/rosetta/group-statement/statement-key"
+# Sign-in roles of the lane: acceptance.sh's ZOS_TOOL_GROUPS holds the first in both lanes; the
+# zos-read phase's leaves the second out.
+ZOS_READERS = [TEAM_GROUP]
+ZOS_OUTSIDERS = [client.USERS["docs-user"][0]]
 STREAM_PROBE = os.path.join(HERE, "stream_probe.py")
 # Inside the agent pod (the one pod the bridge admits): the bearer is read from the agent's own env.
 ZOS_AUTH_CODE = (
@@ -616,8 +622,8 @@ class Acceptance:
     # -------------------------------------------------------------- z/OS dataset reads (ADR-0012)
     def zos_read(self) -> bool:
         """After acceptance.sh zos-read (the chart's bridge in mock mode, the agent with the chart's
-        ZOWE_MCP_*): Docs-path turns from a pod outside the agent with no, the right and a wrong Pipe
-        secret; audit lines for exactly the allowlisted and the denied read, the bridge's bearer, both
+        z/OS read settings): Docs-path turns from a pod outside the agent with no, the right and a wrong Pipe
+        secret, and from a user outside ZOS_TOOL_GROUPS; audit lines for exactly the allowlisted and the denied read, the bridge's bearer, both
         NetworkPolicy directions, clean logs."""
         render = os.path.join(self.state, "render-zos")
         rendered = json.loads(read_text(os.path.join(render, "bridge-deployment.json")))
@@ -645,6 +651,8 @@ class Acceptance:
         self.add(checks.check_zos_denied(self.zos_chat(ask.format(ZOS_DENIED), tag, markers), ZOS_DENIED))
         self.add(checks.check_zos_ordinary(self.zos_chat(QUESTION, tag, markers)))
         self.add(checks.check_zos_bypass(self.zos_chat(ask.format(ZOS_TARGET), tag, markers, "wrong"), "wrong"))
+        outside = self.zos_chat(ask.format(ZOS_TARGET), tag, markers, groups=ZOS_OUTSIDERS)
+        self.add(checks.check_zos_outside_groups(outside, ZOS_OUTSIDERS, agent_logs(), tag))
         self.add(checks.check_zos_audit(agent_logs(), tag, ZOS_TARGET, ZOS_DENIED, fixture_bytes))
         self.add(checks.check_zos_bridge_auth(self.zos_auth()))
         self.add(checks.check_zos_network(self.zos_probes()))
@@ -656,11 +664,14 @@ class Acceptance:
         self.add(self.zos_log_scan(markers))
         return checks.overall(self.verdicts)
 
-    def zos_chat(self, question: str, tag: str, markers: list[str], secret: str = "file") -> dict:
-        """One zos_chat.py turn in the client pod; SECRET is its Pipe-secret mode (file, none, wrong): the
-        value stays in the pod's mount, never in argv or this process."""
+    def zos_chat(self, question: str, tag: str, markers: list[str], secret: str = "file",
+                 groups: list[str] = ZOS_READERS) -> dict:
+        """One zos_chat.py turn in the client pod; SECRET is its Pipe-secret mode (file, none, wrong),
+        GROUPS what it states and signs as the user's: both values stay in the pod's mounts, never in
+        argv or this process."""
         args = json.dumps({"question": question, "tag": tag, "markers": markers, "secret": secret,
-                           "secret_file": ZOS_PIPE_SECRET_FILE})
+                           "secret_file": ZOS_PIPE_SECRET_FILE,
+                           "groups": groups, "statement_file": STATEMENT_KEY_FILE})
         proc = kc("exec", "-i", ZOS_CLIENT, "--", "python3", "-", args, stdin=read_bytes(ZOS_CHAT))
         for line in proc.stdout.decode("utf-8", "replace").splitlines():
             if line.startswith("ZOS_CHAT "):
@@ -829,7 +840,8 @@ class Acceptance:
         turn sends tool research's own secret, as the Pipe's entry does; the z/OS read's secret
         on it would be refused. The kubectl wait covers the agent's deadline, which ends a turn
         that hangs with its own frame."""
-        args = json.dumps({"question": question, "mode": mode, "tag": tag, "secret_file": TOOLS_PIPE_SECRET_FILE})
+        args = json.dumps({"question": question, "mode": mode, "tag": tag, "secret_file": TOOLS_PIPE_SECRET_FILE,
+                           "groups": ZOS_READERS, "statement_file": STATEMENT_KEY_FILE})
         proc = kc("exec", "-i", ZOS_CLIENT, "--", "python3", "-", args, stdin=read_bytes(STREAM_PROBE), timeout=360)
         for line in proc.stdout.decode("utf-8", "replace").splitlines():
             if line.startswith("STREAM_PROBE "):

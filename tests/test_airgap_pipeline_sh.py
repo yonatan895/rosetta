@@ -918,7 +918,7 @@ def _site_with_every_mode(pipe_tree) -> dict[str, str]:
         "ROUTE_DESTINATION_CA_FILE": str(ca), "CORPUS_PVC": "test-corpus", "LLM_BASE_URL": "http://gateway:4000/v1",
         "RESEARCH_MODE_ENABLED": "true", "TOOL_RESEARCH_ENABLED": "true",
         "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search", "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe",
-        "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_READ_APPROVED_ROLES": "staff,docs-admins",
+        "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_TOOL_GROUPS": "zos-readers,docs-admins",
         "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge",
         "ZOS_READ_PIPE_SECRET": "zos-pipe", "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
         "ZOS_FTP_HOST": "192.0.2.44", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain",

@@ -258,3 +258,12 @@ Unchanged, and checked by the T4 acceptance checks:
   gateway runtime and gateways; the packaging/deploy row and the Open WebUI
   Kind lane for registration (T4), per
   [live-stack](../live-stack.md#verification-minimums).
+
+## Proposed amendment: tool servers are granted by group name, and a Team model is optional
+
+- **Status:** proposed 2026-12-22, pending the maintainer; decided in [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).
+- The one group id for both tool servers is replaced by `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS`. The
+  Open WebUI pod turns the names into ids when it starts (`files/openwebui/tool_grants.py`), and a name that is not
+  exactly one group grants nothing.
+- TD1: with `TEAM_MODEL_EGRESS_CIDRS` empty there is no Team model, no tool server and no network path from Open
+  WebUI to a gateway. The agent is then the gateway's one caller.

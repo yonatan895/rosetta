@@ -197,6 +197,7 @@ from rosetta.agent.sse import (
     output_final_payload,
 )
 from rosetta.agent.tokenizer import build_tokenizer, check_count_source
+from rosetta.agent.tool_groups import LIVE_SOURCES, NOT_PERMITTED_NOTICE, refusal
 from rosetta.agent.user_groups import GroupStatements
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.agent.where_used import WhereUsedRequest, WhereUsedResponse
@@ -1129,12 +1130,30 @@ async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SplunkOffer, ...
     return offers
 
 
+def _permitted(request: Request, source: str, tag: str | None) -> bool:
+    """Whether the user behind the request may use a live source (agent/tool_groups.py), asked where
+    a source is offered and again where it is called. A request without the docs Pipe's proven
+    statement has no groups, so no route but `/v1/chat*` reaches a source. Each refused source is
+    logged once a request: a fixed reason beside the keyed tag, never a group name."""
+    groups: frozenset[str] = getattr(getattr(request.state, "user_groups", None), "names", frozenset())
+    reason = refusal(settings, source, groups)
+    if reason is None:
+        return True
+    noted = getattr(request.state, "sources_refused", ())
+    if source not in noted:
+        request.state.sources_refused = (*noted, source)
+        log.info(json_log(request.state.request_id, "tool_permission", outcome="refused",
+                          source=source, reason=reason, audit_tag=tag))
+    return False
+
+
 def _zos_read_tag(request: Request) -> str | None:
-    """The request's z/OS read audit tag (`live_state.docs_read_tag`), decided once so the read and
-    the response fields agree; None takes the reads-off path."""
+    """The request's z/OS read audit tag (`live_state.docs_read_tag`) when its user may read z/OS,
+    decided once so the read and the response fields agree; None takes the reads-off path."""
     state = request.state
     if not getattr(state, "zos_read_decided", False):
-        state.zos_read_tag = docs_read_tag(settings, request.scope.get("headers") or ())
+        tag = docs_read_tag(settings, request.scope.get("headers") or ())
+        state.zos_read_tag = tag if tag is not None and _permitted(request, "zos", tag) else None
         state.zos_read_decided = True
     return state.zos_read_tag
 
@@ -1153,17 +1172,29 @@ def _tool_research_tag(request: Request) -> str | None:
     return state.tool_research_tag
 
 
-def _mode_catalogue(request: Request) -> tuple[str, ...]:
-    """The tools an admitted tool-research turn may use (ADR-0017 D3, D4): the start-up
-    catalogue, with a z/OS tool only while z/OS reads are on. Nothing of the request is
-    asked: the mode's secret admitted it, and which sources are open is the deployment's to
-    say (the z/OS switch with its render and deploy guards, and the operator's tool list). The
-    request's model may have fewer of them (LLM_TOOLS), never another."""
-    other = _served(request)
-    tools = tool_catalogue if other is None else other.tool_catalogue
+def _model_catalogue(request: Request) -> tuple[str, ...]:
+    """The tools this deployment offers the request's model in the mode (ADR-0017 D3, D4): the
+    start-up catalogue, with a z/OS tool only while z/OS reads are on. The model may have fewer of
+    them (LLM_TOOLS), never another."""
     model_settings = _settings_of(request)
-    return tuple(name for name in tools if model_settings.offers_tool(name)
+    return tuple(name for name in tool_catalogue if model_settings.offers_tool(name)
                  and (settings.zowe_mcp_enabled or SOURCE_TOOLS[name] != "zos"))
+
+
+def _mode_catalogue(request: Request) -> tuple[str, ...]:
+    """The tools this tool-research turn may use: its model's, less those of a source its user may
+    not use. A tool needs both."""
+    tag = _tool_research_tag(request)
+    return tuple(name for name in _model_catalogue(request) if _permitted(request, SOURCE_TOOLS[name], tag))
+
+
+def _no_live_tool_left(request: Request) -> bool:
+    """Whether the model has live tools in the mode and the user may use none of them: a model
+    without one says nothing about the user's account."""
+    def live(names: Sequence[str]) -> bool:
+        return any(SOURCE_TOOLS[name] in LIVE_SOURCES for name in names)
+
+    return live(_model_catalogue(request)) and not live(_mode_catalogue(request))
 
 
 async def _attach_zos_observation(
@@ -1186,7 +1217,7 @@ async def _attach_zos_observation(
     settings = _settings_of(request)
     if tag is None:
         tag = _zos_read_tag(request)
-    if tag is None:
+    if tag is None or not _permitted(request, "zos", tag):
         return
     if getattr(request.state, "zos_history", False):
         core_input.answer_notice = ZOS_HISTORY_NOTICE
@@ -1245,7 +1276,8 @@ async def _attach_tool_research(
     catalogue = _mode_catalogue(request)
 
     async def read(tool: str, target: str, step: int, timeout_s: float) -> Observation:
-        if tool not in catalogue or SOURCE_TOOLS.get(tool) not in ("zos", "splunk", "gitlab"):
+        if (tool not in catalogue or SOURCE_TOOLS.get(tool) not in LIVE_SOURCES
+                or not _permitted(request, SOURCE_TOOLS[tool], tag)):
             raise RuntimeError("tool is not offered")
         if SOURCE_TOOLS[tool] == "splunk":
             return await _splunk_search(request, target, step, timeout_s, tag)
@@ -1679,7 +1711,7 @@ async def lifespan(_app: FastAPI):
                 id=name, label=label, settings=model_settings, llm=client,
                 tokenizer=build_tokenizer(model_settings, http_sync, check=False),
                 settings_digest=answer_settings_digest(model_settings),
-                tool_catalogue=tool_catalogue, admission=_model_slots(model_settings),
+                admission=_model_slots(model_settings),
             )
         other_models, model_admission = others, _model_slots(settings)
         model_discovery = None
@@ -2868,7 +2900,7 @@ def require_tool_research(request: Request, req: ChatRequest) -> bool:
     if (
         not settings.tool_research_enabled
         or _tool_research_tag(request) is None
-        or not _mode_catalogue(request)
+        or not _model_catalogue(request)
     ):
         raise AppError(
             422, "tool_research_disabled", "tool research is not enabled on this deployment"
@@ -2887,6 +2919,8 @@ def require_tool_research(request: Request, req: ChatRequest) -> bool:
         raise AppError(
             422, "tool_research_stream_only", "tool research needs a streaming request"
         )
+    if not _mode_catalogue(request):
+        return False  # an ordinary documentation answer, which says so (_no_live_tool_left)
     request.state.tool_research_turn = True
     return True
 
@@ -3164,8 +3198,7 @@ def _answer_final_frames(
     log.info(json_log(request_id, "answer", **fields))
     _record_feedback(owner.request, "answer_stream", output, fields)
 
-    final = {**output_final_payload(request_id, output, kind),
-             **_zos_fields(owner.request, output), **_stage_fields(owner.request)}
+    final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner.request)}
     if cut_off := _cut_off_text(output):
         final["answer"] += cut_off
     root_span.set_attributes(
@@ -3251,7 +3284,6 @@ async def _answer_response(req, response, is_stream, owner):
         identifier_lookups=found.identifier_lookups,
         read_whole=found.read_whole,
     )
-    await _attach_zos_observation(owner, core_input, req.query)
 
     if not is_stream:
         output = await _execute_core_or_raise(
@@ -3303,7 +3335,7 @@ async def _answer_response(req, response, is_stream, owner):
             request_id=request_id,
             answer=output.answer + _cut_off_text(output),
             **_answer_metadata(output),
-        ), {**_zos_fields(request, output), **_stage_fields(request)})
+        ), _stage_fields(request))
 
     headers = {
         "Cache-Control": "no-cache",
@@ -3839,6 +3871,8 @@ async def _chat_stream(
                 await _attach_zos_observation(
                     owner, core_input, core_input.query, on_step=steps
                 )
+            if req.tool_research and _no_live_tool_left(request):
+                core_input.answer_notice = NOT_PERMITTED_NOTICE
             return core_input
         finally:
             frames.put_nowait(_WORK_ENDED)

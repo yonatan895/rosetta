@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hmac
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -40,6 +42,8 @@ PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
+# The tools/call `_meta` key that carries the agent's audit tag (agent/zowe_mcp.py sends it).
+CALLER_META = "rosetta/audit-tag"
 
 
 def _error(id: Any, code: int, message: str) -> dict:
@@ -134,6 +138,7 @@ def _run_tool(
     *,
     session_call: bridge.SessionCall | None = None,
     deadline: float | None = None,
+    caller: str | None = None,
 ) -> dict:
     """Dispatch one tools/call: unknown tools and bad args raise KeyError/ValueError (-32602);
     policy denials and backend failures return isError tool results with stable codes.
@@ -145,15 +150,36 @@ def _run_tool(
     `MCP_FTP_MAX_SESSIONS`) the call takes a session slot before its connection is opened, then
     the logon slot within what is left of the same deadline, and gives the session slot back
     after the backend's close(), when its connection is closed. No slot by the deadline is the
-    `timeout` a logon-slot wait answers."""
+    `timeout` a logon-slot wait answers. A name only the security product decides about is sent
+    under `caller`'s limits (`bridge.send_unlisted`), so a bridge that leaves any kind of name to
+    the product refuses every call without a caller."""
     if name not in config.enabled_tools:
         raise KeyError(name)
+    if caller is None and config.security_product_decides:
+        print("mcp bridge: a call that named no caller was refused", file=sys.stderr, flush=True)
+        raise ValueError("no caller named")
     parsed_args = _extract_tool_args(name, args)
 
     policy_error = bridge.validate_tool_policy(name, parsed_args, config)
     if policy_error is not None:
         return policy_error
+    send = functools.partial(
+        _send_call, name, parsed_args, config, connect, breaker, session_call, deadline
+    )
+    asked = bridge.asked_name(name, parsed_args, config)
+    return send() if asked is None or caller is None else bridge.send_unlisted(config, asked, caller, send)
 
+
+def _send_call(
+    name: str,
+    parsed_args: dict[str, Any],
+    config: bridge.FTPConfig,
+    connect: ConnectFn,
+    breaker: LogonBreaker | None,
+    session_call: bridge.SessionCall | None,
+    deadline: float | None,
+) -> dict:
+    """A call that passed the policy, under its total deadline when it has one."""
     if deadline is None and config.call_timeout_s is not None:
         deadline = time.monotonic() + config.call_timeout_s
     if deadline is None:
@@ -334,6 +360,14 @@ TOOL_SCHEMAS: dict[str, dict] = {
 }
 
 
+def _caller(params: dict) -> str | None:
+    """The agent's audit tag of the person asking (`_meta`), for the limits on refused names only;
+    None without a well-formed one."""
+    meta = params.get("_meta")
+    tag = meta.get(CALLER_META) if isinstance(meta, dict) else None
+    return tag if isinstance(tag, str) and re.fullmatch(r"[0-9a-f]{64}", tag) else None
+
+
 def _result_bytes(result: dict) -> int:
     """Count text bytes across result content (ids/counts on spans, never
     dataset/spool text)."""
@@ -414,7 +448,7 @@ def handle_request(
             try:
                 result = _run_tool(
                     tool_name, arguments, config, connect, breaker=breaker,
-                    session_call=session_call, deadline=deadline,
+                    session_call=session_call, deadline=deadline, caller=_caller(params),
                 )
             except (KeyError, ValueError) as exc:
                 return _error(msg_id, INVALID_PARAMS, f"invalid tool call: {exc}")
@@ -437,10 +471,7 @@ def serve_stdio(
 ) -> None:
     """Newline-delimited JSON-RPC loop. stdout carries replies only;
     everything else (including tracebacks) goes to stderr."""
-    active_breaker = breaker or LogonBreaker(
-        threshold=config.logon_breaker_threshold,
-        cooldown_s=config.logon_breaker_cooldown_s,
-    )
+    active_breaker = breaker or LogonBreaker()
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
@@ -501,18 +532,16 @@ def create_app(
     breaker: LogonBreaker | None = None,
 ) -> FastAPI:
     """Streamable-HTTP transport: unary JSON-RPC POSTs at /mcp, run in a worker thread.
-    With `auth_token`, constant-time bearer auth on every path but `GET /healthz`;
-    `POST /admin/reset-logon-breaker` resets the logon breaker."""
+    With `auth_token`, constant-time bearer auth on every path but `GET /healthz` and
+    `GET /readyz`, which answers 503 while logons are stopped, so the pod shows it;
+    `POST /admin/reset-logon-breaker` lets logons start again."""
     expected_auth: bytes | None = None
     if auth_token is not None:
         if not auth_token.strip():
             raise RuntimeError("MCP_BRIDGE_AUTH_TOKEN must not be empty")
         expected_auth = _expected_bearer(auth_token)
 
-    active_breaker = breaker or LogonBreaker(
-        threshold=config.logon_breaker_threshold,
-        cooldown_s=config.logon_breaker_cooldown_s,
-    )
+    active_breaker = breaker or LogonBreaker()
     sessions = bridge.session_cap(config)
     app = FastAPI(
         title="mainframe-ftp-bridge",
@@ -538,7 +567,7 @@ def create_app(
 
         @app.middleware("http")
         async def authorize(request: Request, call_next):  # type: ignore[no-untyped-def]
-            if request.url.path == "/healthz" and request.method == "GET":
+            if request.url.path in ("/healthz", "/readyz") and request.method == "GET":
                 return await call_next(request)
             supplied = request.headers.get("authorization", "")
             if not _valid_bearer(supplied, expected_bytes):
@@ -551,6 +580,11 @@ def create_app(
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
         return {"status": "ok", "logon_breaker_open": active_breaker.is_open()}
+
+    @app.get("/readyz")
+    async def readyz() -> JSONResponse:
+        stopped = active_breaker.is_open()
+        return JSONResponse({"status": "logons_stopped" if stopped else "ok"}, status_code=503 if stopped else 200)
 
     @app.post("/admin/reset-logon-breaker")
     async def reset_logon_breaker() -> dict[str, str]:

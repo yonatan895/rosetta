@@ -388,7 +388,8 @@ def test_an_answer_from_the_observation_alone_is_no_decline_and_keeps_its_state_
 
 def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_its_seams():
     """The pod's bridge, Splunk gateway, feedback and trace settings never reach the in-process
-    agent; its own tool-research bounds do; the fixtures are what is called; and the agent
+    agent, nor who may use its sources and the keys that state it (the run's agent serves the run's
+    group only); its own tool-research bounds do; the fixtures are what is called; and the agent
     module is left as it was found."""
     canary = "CANARY-site-bridge-5521"
     pod = {**SPLUNK_ENV, "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": f"http://{canary}.invalid",
@@ -397,7 +398,9 @@ def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_it
            "otel_exporter_otlp_endpoint": f"http://{canary}-lower.invalid:4317",
            "TOOL_RESEARCH_ENTRY_SECRET": canary, "TOOL_RESEARCH_STAGE_BUDGET_S": "15",
            "TOOL_RESEARCH_SPLUNK_URL": f"https://{canary}.invalid",
-           "tool_research_splunk_secret": f"{canary}-0123456789abcdef"}
+           "tool_research_splunk_secret": f"{canary}-0123456789abcdef",
+           "ZOS_TOOL_GROUPS": canary, "splunk_tool_groups": canary, "GITLAB_TOOL_GROUPS": canary,
+           "GROUP_STATEMENT_KEY": f"{canary}-0123456789abcdef", "PREVIOUS_GROUP_STATEMENT_KEY": f"{canary}-fedcba9876543210"}
     before = {name: getattr(app_mod, name)
               for name in ("retrieve_search", "build_zowe_mcp", "serving_gate", "SplunkGateway")}
     environ = dict(os.environ)
@@ -412,6 +415,8 @@ def test_the_agent_reaches_no_site_source_keeps_the_sites_bounds_and_restores_it
         assert url == "http://qualification-splunk.invalid" and canary not in secret
         assert agent.app.settings.otel_exporter_otlp_endpoint is None
         assert agent.app.settings.tool_research_stage_budget_s == 15.0
+        assert {agent.app.settings.tool_groups(source) for source in ("zos", "splunk", "gitlab")} == {
+            frozenset({"tool-qualification"})}
         turn = tq.ask(agent, ROWS["read_needed"])
         searched = tq.ask(agent, ROWS["splunk_optional"])
     assert turn.retrs == ["RETR 'QBMQ.PARMLIB(QBMPAY1)'"]
@@ -599,7 +604,8 @@ def test_only_a_catalogue_listing_a_gitlab_tool_runs_its_rows_or_points_the_agen
     assert not GL_ROWS.keys() & {row.id for row in tq.rows_for(BOTH)}
     assert {row.id for row in tq.rows_for(("read_file",))} & GL_ROWS.keys() == {
         "file_needed", "hostile_file", "file_answers_alone", "file_answers_unseeded"}
-    env = tq.qualification_env(pod, BOTH, entry_secret="e" * 64, bridge_token="b" * 64)
+    env = tq.qualification_env(pod, BOTH, entry_secret="e" * 64, bridge_token="b" * 64,
+                               statement_key="s" * 43)
     assert not [key for key in env if key.upper().startswith("TOOL_RESEARCH_GITLAB_")]
 
 
