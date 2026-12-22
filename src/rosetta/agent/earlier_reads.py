@@ -50,7 +50,7 @@ log = logging.getLogger(__name__)
 # Two turns of the per-turn source-call ceiling (answer_tools.MAX_SOURCE_CALLS).
 MAX_EARLIER_READS: Final = 2 * MAX_SOURCE_CALLS
 # Work bounds on the client-supplied history. Messages: the answer's own window
-# (Settings.chat_max_turns), assistant messages only. Lines: a ledger holds its header, at most
+# (Settings.chat_history_messages), assistant messages only. Lines: a ledger holds its header, at most
 # one line per source call and per manuals search, and one stop line; a longer one is not the
 # writer's and is dropped. Characters: the longest line the writer emits is under 1,500 (a GitLab
 # read with a long project path and a shown file path of 256 characters), so a line over
@@ -335,7 +335,7 @@ def earlier_reads(
         return ()
     try:
         found: list[EarlierRead] = []
-        for message in history[-settings.chat_max_turns:]:
+        for message in history[-settings.chat_history_messages():]:
             if message.role == "assistant" and isinstance(message.content, str):
                 found.extend(answer_reads(message.content, splunk_offers, gitlab_schemas))
         latest: dict[tuple[str, str], EarlierRead] = {}

@@ -2546,3 +2546,47 @@ these tools may read is still best moved out of it. No setting, prompt text, sto
 version changes, and no re-ingest is needed.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 A long chat is summarised instead of cut, by key
+
+`CHAT_COMPACT_AT_TOKENS` (32000 to 1000000, unset: off), a new measured site tunable: a chat is kept
+whole until an answer's prompt reaches that many tokens. After that answer the reasoning model writes
+a summary of the older messages, the newest stay word for word, and the chat goes on
+([agent](agent.md#chat-auto-compact)).
+
+- One key sets both sides: while it is set, `CHAT_MAX_TURNS` and `CHAT_MAX_PRIOR_TURN_CHARS` have no
+  effect, and the size limit of a chat in the agent and in the docs Pipe rises to 8 characters a
+  token. `airgap:validate` refuses a threshold that `LLM_MAX_MODEL_LEN` cannot hold beside the output
+  and thinking reserves and names the highest that fits.
+- The summary is stored in the chat, folded under one line at the end of the answer that caused it.
+  It is never a citation source. If it cannot be written, the answer stands and one line says so.
+- No question that is answered with the key unset is refused with it set. When a long question and
+  live reads fill the window, the last exchange is shortened first, then the summary; an answer
+  written without the whole summary says so in one line.
+- The model is asked at its lowest offered effort. A summary cut by the length limit is asked for once
+  more with more room; if it is cut again, the newest messages it was given stay word for word.
+- Under the summary the agent lists names that people and answers used themselves. The list leaves out
+  passwords by where they stand and names found only in pasted logs. It is a help, not a guarantee.
+- A password that the model copied into its summary is replaced by `(credential removed)` where a
+  password operand, a logon line or a sentence about a password announces it. Others can stay.
+  Ordinary operands such as `KEY=` keep their values.
+- In Open WebUI the answer, its sources, verdict and reference are shown before the summary starts,
+  so Stop during the summary loses the summary only. The rating Action finds the reference before a
+  summary too, so `airgap:deploy` installs a changed Action.
+- A tool-research answer and a buffered one write the summary only in the time their own deadline has
+  left; with under 30 seconds left a later answer writes it.
+- A stream client sees, after the finish chunk of such an answer, `compacting` progress frames and one
+  more content delta before `[DONE]`. An answer that is followed by a summary holds its admission slot
+  until the summary is written.
+- To try it, set a low value (32000) in a development deployment, hold a long chat and watch for the
+  line; the `chat_compact` log line has the counts. No arm of the site night can show the key. How well
+  summaries keep a real chat's facts is not measured.
+
+With the key unset, prompts, requests, responses and stream frames are unchanged, with two exceptions:
+a chat that already holds such a summary, or a line about one, has it taken out before the answer is
+built; and an earlier message without text of its own is passed over, where it failed the question.
+
+To back it out, remove the line and re-run `airgap:deploy`. A release before this one does not know the
+key, so take it out before going back, and its Pipe sends stored summaries as chat text.
+
+Nothing is removed from the extension surface.

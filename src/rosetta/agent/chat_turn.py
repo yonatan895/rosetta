@@ -46,15 +46,15 @@ def validate_request_text(
 ) -> None:
     """Bound and UTF-8-check caller prompt text before retrieval or any model call.
 
-    Raises ValueError (RequestTooLarge for chat bodies over chat_max_body_chars)
+    Raises ValueError (RequestTooLarge for chat bodies over chat_body_limit)
     with a fixed message that never echoes the input."""
     for value in (product, version):
         if value is not None and len(value) > settings.query_max_chars:
             raise ValueError("field exceeds the character limit")
     if messages is not None and (
-        chat_body_chars(messages, splunk_context, product, version) > settings.chat_max_body_chars
+        chat_body_chars(messages, splunk_context, product, version) > settings.chat_body_limit()
     ):
-        raise RequestTooLarge(settings.chat_max_body_chars)
+        raise RequestTooLarge(settings.chat_body_limit())
     texts = [query, product, version, splunk_context, *(m.content for m in messages or [])]
     if any(t is not None and has_lone_surrogate(t) for t in texts):
         raise ValueError("field contains an unpaired surrogate")
@@ -110,13 +110,16 @@ def prepare_chat_turn(
 
     Raw body size is checked before any entry is excluded; caller system
     messages never enter the model prompt."""
-    if settings is not None and chat_body_chars(messages, splunk_context) > settings.chat_max_body_chars:
-        raise RequestTooLarge(settings.chat_max_body_chars)
+    if settings is not None and chat_body_chars(messages, splunk_context) > settings.chat_body_limit():
+        raise RequestTooLarge(settings.chat_body_limit())
     active = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].role == "user"), None)
     if active is None:
         raise InvalidChatTurn("a user message is required")
     if is_unsearchable_query(messages[active].content):
         raise InvalidChatTurn("the active user message is blank or has control characters")
+    if settings is not None and len(messages[active].content) > settings.chat_max_body_chars:
+        # Only auto-compact raises the chat's limit above this one, which one message keeps.
+        raise RequestTooLarge(settings.chat_max_body_chars)
     # No length refusal below the request-size guard: long messages are budgeted, not rejected.
     return PreparedChatTurn(
         query=messages[active].content.strip(),

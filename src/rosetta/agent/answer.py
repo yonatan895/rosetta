@@ -14,8 +14,8 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass, field
-from typing import Any, Literal
+from dataclasses import dataclass, field, replace
+from typing import Any, Final, Literal
 
 import anyio
 import httpx2
@@ -47,9 +47,12 @@ from rosetta.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION, SplunkObse
 from rosetta.agent.tokenizer import PromptWindowExceededError, estimate_tokens, proven_count
 from rosetta.agent.user_message import (
     MESSAGE_WINDOW_SHARE,
+    UNCOUNTED_MARGIN,
+    bound_tokens,
     conservative_tokens,
     derive_retrieval_query,
     fit_message,
+    uncounted_prompt_tokens,
 )
 from rosetta.config import Settings, bearer_auth_headers
 from rosetta.ingest.chunk import (
@@ -1282,6 +1285,21 @@ class PreparedPrompt:
     zos_omitted_chars: int = 0
     # The same count for each observation block of a tool-research turn, in prompt order.
     zos_omitted_each: tuple[int, ...] = ()
+    # Older turns of the chat left out to fit the window.
+    turns_omitted: int = 0
+    # Some of what the summary of the chat's earlier part says is not in the prompt.
+    summary_cut: bool = False
+
+
+@dataclass(frozen=True)
+class CompactedChat:
+    """What chat auto-compact adds to a chat prompt (docs/agent.md#chat-auto-compact): the
+    threshold, the summary, and the last turn as the prompt holds it without the key. The summary
+    and the rest of the last turn take only room that the question and the live reads leave."""
+
+    threshold: int
+    summary: str | None
+    last_turn: list[ChatMessage]
 
 
 def _prompt_evidence(packed: list[PackedExcerpt], total_hits: int) -> PromptEvidence:
@@ -1886,6 +1904,10 @@ def resolved_code_note(query: str) -> str:
     return f"{RESOLVED_CODE_LABEL} " + "; ".join(pairs) if pairs else ""
 
 
+# With auto-compact on, each message of the last turn gets at most this share of the threshold.
+LAST_TURN_SHARE: Final = 8
+
+
 def _build_prompt(
     query: str,
     hits: list[SearchHit],
@@ -1909,12 +1931,19 @@ def _build_prompt(
     spl: bool = False,
     images: TurnImages | None = None,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
+    compacted: CompactedChat | None = None,
 ) -> PreparedPrompt:
     is_chat = history is not None
     # The latest turn is the mandatory antecedent; older turns rank below current evidence.
     history_turns = _split_history_turns(history) if history is not None else []
     antecedent: list[ChatMessage] = history_turns[-1] if history_turns else []
     older_turns: list[list[ChatMessage]] = history_turns[:-1]
+    turns_given = len(older_turns)
+    whole_turn = antecedent
+    summary_cut = False
+    if compacted is not None:
+        # The reads and the question are sized as they are without the key.
+        antecedent = compacted.last_turn
     # Anchoring, the code note and complexity read what retrieval searched; the model still
     # reads the user's own words.
     if search_query is not None:
@@ -2088,6 +2117,22 @@ def _build_prompt(
         )
         instructions = STABLE_CACHE_INSTRUCTIONS
 
+    if compacted is not None and settings is not None:
+        thinking = (
+            settings.llm_thinking_reserve_tokens_complex
+            if complexity == "complex"
+            else settings.llm_thinking_reserve_tokens_simple
+        )
+        entry, summary_cut, antecedent = _fit_compacted(
+            compacted, whole_turn, hits,
+            [system_content, "\n\n".join([*parts, tail_part]), instructions],
+            settings.llm_max_model_len - settings.llm_reserved_output_tokens - thinking
+            - settings.llm_token_safety_margin - image_tokens,
+        )
+        if entry:
+            context_entries.insert(0, entry)
+            parts = [*context_entries, question_text]
+
     packed: list[PackedExcerpt] = []
     requested = _requested_identifiers(search_text)
 
@@ -2106,6 +2151,10 @@ def _build_prompt(
             used = tokenizer.count_messages(messages, reasoning_effort=reasoning_effort)
         if message_drift and not getattr(tokenizer, "remote_confirmed", False):
             used += message_drift
+        if compacted is not None and not getattr(tokenizer, "remote_confirmed", False):
+            # A whole chat fills the window: an estimate below the true count would be refused by
+            # the endpoint, so a count no server confirmed is held to its upper bound.
+            used = max(used, uncounted_prompt_tokens(m.content for m in messages))
         return used + image_tokens
 
     def candidate() -> list[ChatMessage]:
@@ -2298,7 +2347,44 @@ def _build_prompt(
         message_omitted_chars=message_omitted,
         zos_omitted_chars=zos_omitted,
         zos_omitted_each=tuple(zos_omitted_each),
+        turns_omitted=turns_given - len(older_turns),
+        summary_cut=summary_cut,
     )
+
+
+def _fit_compacted(
+    compacted: CompactedChat, whole_turn: list[ChatMessage], hits: list[SearchHit],
+    fixed: list[str], limit: int,
+) -> tuple[str, bool, list[ChatMessage]]:
+    """The summary's prompt entry, whether some of what it says is left out, and the last turn, in
+    the room that `fixed` and the last turn as the key off sends it leave under `limit` tokens,
+    priced by the upper bound. The summary takes up to half of it, or what the excerpts leave if that
+    is more; the last turn grows only in what both leave, so it gives way first, never below its form
+    with the key off."""
+    from rosetta.agent import chat_compact
+
+    turn = list(compacted.last_turn)
+    room = max(0, int(limit / (1 + UNCOUNTED_MARGIN)) - 16
+               - sum(bound_tokens(text) + 8 for text in [*fixed, *(m.content for m in turn)]))
+    excerpts = uncounted_prompt_tokens(hit.text for hit in hits)
+    entry, cut = "", False
+    if compacted.summary is not None:
+        entry, cut = chat_compact.prompt_entry(
+            compacted.summary,
+            min(compacted.threshold // chat_compact.SUMMARY_SHARE, room - min(room // 2, excerpts)))
+        room -= bound_tokens(entry) + 2 if entry else 0
+    room = max(0, room - excerpts)
+    if len(whole_turn) != len(turn):
+        return entry, cut, turn
+    longer = [i for i, m in enumerate(whole_turn) if len(m.content) > len(turn[i].content)]
+    for done, i in enumerate(longer):
+        held = bound_tokens(turn[i].content)
+        budget = min(compacted.threshold // LAST_TURN_SHARE, held + room // (len(longer) - done))
+        text = fit_message(whole_turn[i].content, budget)[0]
+        if budget > held and len(text) > len(turn[i].content):
+            room -= max(0, bound_tokens(text) - held)
+            turn[i] = ChatMessage(role=turn[i].role, content=text)
+    return entry, cut, turn
 
 
 def _user_content(
@@ -3089,47 +3175,75 @@ def build_chat_messages(
     spl: bool = False,
     images: TurnImages | None = None,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
+    earlier_chat: str | None = None,
+    plain: bool = False,
 ) -> PreparedPrompt:
     """Build multi-turn chat messages plus the supplied-evidence manifest. Older whole turns drop
     oldest-first before excerpts are trimmed; the last turn is never dropped
-    (PromptBudgetExceeded). Evidence covers only active-turn excerpts, never prior turns."""
+    (PromptBudgetExceeded). Evidence covers only active-turn excerpts, never prior turns.
+
+    With auto-compact on, `earlier_chat` is the summary of the chat's earlier part. A prompt that
+    does not fit with it, or leaves no excerpt, is built as with the key off, so the key never
+    refuses a question; `plain` asks for that form at once."""
     turn = prepare_chat_turn(messages, settings, splunk_context)
     active_query = turn.query
 
-    max_turns = settings.chat_max_turns if settings is not None else 10
-    max_prior_chars = _max_prior_turn_chars(settings)
+    def prior(*, whole: bool) -> list[ChatMessage]:
+        """The earlier messages: all of them whole, or as many and as much as the key off sends."""
+        most = settings.chat_max_turns if settings is not None else 10
+        max_chars = _max_prior_turn_chars(settings)
+        kept: list[ChatMessage] = []
+        for m in turn.history if whole else turn.history[-most:]:
+            text = m.content.strip()
+            if m.role == "assistant" and EXCERPTS_HEADER in text:
+                parts = text.split(EXCERPTS_HEADER)
+                text = parts[0].strip()
+            if not text:
+                continue
+            if not whole and len(text) > max_chars:
+                text = text[:max_chars] + " ... [history truncated]"
+            kept.append(ChatMessage(role=m.role, content=text))
+        return kept
 
-    prior_messages: list[ChatMessage] = []
-    raw_history = turn.history[-max_turns:]
-    for m in raw_history:
-        text = m.content.strip()
-        if m.role == "assistant" and EXCERPTS_HEADER in text:
-            parts = text.split(EXCERPTS_HEADER)
-            text = parts[0].strip()
-        if len(text) > max_prior_chars:
-            text = text[:max_prior_chars] + " ... [history truncated]"
-        prior_messages.append(ChatMessage(role=m.role, content=text))
+    def build(history: list[ChatMessage], compacted: CompactedChat | None = None) -> PreparedPrompt:
+        return _build_prompt(
+            active_query,
+            hits,
+            product=product,
+            version=version,
+            splunk_context=splunk_context,
+            max_context_chars=max_context_chars,
+            max_chunk_chars=max_chunk_chars,
+            max_chunk_chars_narrative=max_chunk_chars_narrative,
+            splunk_context_max_chars=splunk_context_max_chars,
+            complexity=complexity,
+            tokenizer=tokenizer,
+            settings=settings,
+            order=order,
+            history=history,
+            reasoning_effort=reasoning_effort,
+            temperature=temperature,
+            search_query=search_query,
+            coding=coding,
+            spl=spl,
+            images=images,
+            zos=zos,
+            compacted=compacted,
+        )
 
-    return _build_prompt(
-        active_query,
-        hits,
-        product=product,
-        version=version,
-        splunk_context=splunk_context,
-        max_context_chars=max_context_chars,
-        max_chunk_chars=max_chunk_chars,
-        max_chunk_chars_narrative=max_chunk_chars_narrative,
-        splunk_context_max_chars=splunk_context_max_chars,
-        complexity=complexity,
-        tokenizer=tokenizer,
-        settings=settings,
-        order=order,
-        history=prior_messages,
-        reasoning_effort=reasoning_effort,
-        temperature=temperature,
-        search_query=search_query,
-        coding=coding,
-        spl=spl,
-        images=images,
-        zos=zos,
-    )
+    without_key = prior(whole=False)
+    if plain or settings is None or not settings.chat_compact_at_tokens:
+        return build(without_key)
+    every = prior(whole=True)
+    last = _split_history_turns(without_key)
+    try:
+        prepared = build(every, CompactedChat(
+            settings.chat_compact_at_tokens, earlier_chat, last[-1] if last else []))
+        if not hits or any(entry.included_chars > 0 for entry in prepared.evidence.entries):
+            return prepared
+    except PromptBudgetExceeded:
+        log.info("compacted chat does not fit beside the question; built without it")
+    prepared = build(without_key)
+    return replace(
+        prepared, summary_cut=earlier_chat is not None,
+        turns_omitted=(prepared.turns_omitted + len(_split_history_turns(every)) - len(last)))

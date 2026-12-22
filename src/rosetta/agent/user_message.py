@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 import string
+import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -261,6 +263,26 @@ def conservative_tokens(text: str) -> int:
         else:
             total += len(run.encode("utf-8", "surrogatepass"))
     return total
+
+
+# Added to the bound of a whole prompt: the word price above is an observation, not a proof.
+UNCOUNTED_MARGIN = 0.02
+
+
+def uncounted_prompt_tokens(texts: Iterable[str]) -> int:
+    """The price of a prompt no server has counted: the upper bound of each message, also as a
+    tokenizer that composes text first (NFC, which can lengthen it) reads it, its template
+    overhead, and a margin."""
+    total = sum(bound_tokens(text) + 8 for text in texts)
+    return total + int(total * UNCOUNTED_MARGIN)
+
+
+def bound_tokens(text: str) -> int:
+    """The upper bound of one text, as written and as composed."""
+    price = conservative_tokens(text)
+    if not unicodedata.is_normalized("NFC", text):
+        price = max(price, conservative_tokens(unicodedata.normalize("NFC", text)))
+    return price
 
 
 def fit_message(

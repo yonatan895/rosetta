@@ -88,7 +88,7 @@ def _free_port() -> int:
 # its headers. The reader gives one verdict with or without the first two, names the third by its
 # code, and ends a turn that never answers at the request's own read timeout, which a keepalive
 # would otherwise reset for ever. The vocabulary is written out, not imported: a new kind fails here.
-CHAT_PROGRESS_KINDS = ("search", "planning", "answering", "read")
+CHAT_PROGRESS_KINDS = ("search", "planning", "answering", "read", "compacting")
 CHAT_PROGRESS_STATES = ("started", "done")
 CHAT_STREAM_STALLED = "chat stream stalled: no answer chunk within the request's read timeout"
 CHAT_STREAM_MALFORMED = "chat stream malformed: a line or frame outside the chat stream contract"

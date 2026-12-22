@@ -53,7 +53,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 from starlette.routing import BaseRoute
 
-from rosetta.agent import state_of_play, turn_record, where_used
+from rosetta.agent import chat_compact, state_of_play, turn_record, where_used
 from rosetta.agent.admission import (
     AdmissionController,
     AdmissionRejected,
@@ -76,6 +76,7 @@ from rosetta.agent.answer import (
 )
 from rosetta.agent.answer_core import (
     CUT_OFF_SUFFIX,
+    SUMMARY_CUT_LINE,
     AnswerCoreDeps,
     AnswerCoreInput,
     AnswerCoreOutput,
@@ -949,10 +950,12 @@ def _output_log_fields(
 
 
 def _cut_off_text(output: AnswerCoreOutput) -> str:
-    """The fixed line that ends an answer's shown text when it ended on the length limit
-    (docs/agent.md#length-recovery), else nothing. Added where the response is written, never
+    """The fixed lines that end an answer's shown text: that it ended on the length limit
+    (docs/agent.md#length-recovery), that the chat's summary was shortened for it
+    (docs/agent.md#chat-auto-compact); else nothing. Added where the response is written, never
     to the parsed answer, its citations or the feedback record."""
-    return CUT_OFF_SUFFIX if output.cut_off else ""
+    return (CUT_OFF_SUFFIX if output.cut_off else "") + (
+        f"\n\n{SUMMARY_CUT_LINE}" if output.summary_cut else "")
 
 
 def _start_tool_catalogue(
@@ -1129,7 +1132,7 @@ async def _attach_zos_observation(
 
 async def _attach_tool_research(
     owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps,
-    on_step: Callable[[str, str], None] | None = None,
+    on_step: Callable[[str, str], None] | None = None, summary: str | None = None,
 ) -> None:
     """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0,
     inside the response stream: the loop's reads join the turn's ledger, the hits of its
@@ -1213,7 +1216,8 @@ async def _attach_tool_research(
         # reads this request could name itself: its tools, offered templates and schemas
         # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
         earlier=tuple(read.line() for read in earlier_reads(
-            (core_input.messages or [])[:-1], settings, catalogue,
+            [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
+            settings, catalogue,
             splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
             gitlab_schemas=gitlab_schemas,
         )),
@@ -1785,6 +1789,8 @@ class ChatRequest(BoundedRequestText):
     state_of_play: StrictBool | None = None
     # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
+    # The chat with its summary applied (docs/agent.md#chat-auto-compact).
+    _history: chat_compact.History = PrivateAttr(default=chat_compact.History([]))
 
     @field_validator("state_of_play", mode="before")
     @classmethod
@@ -1805,6 +1811,10 @@ class ChatRequest(BoundedRequestText):
     def images(self) -> tuple[TurnImage, ...]:
         return self._images
 
+    @property
+    def history(self) -> chat_compact.History:
+        return self._history
+
     @model_validator(mode="after")
     def _one_effort_selector(self) -> ChatRequest:
         if self.reasoning_depth is not None and self.reasoning_effort is not None:
@@ -1814,8 +1824,11 @@ class ChatRequest(BoundedRequestText):
     @model_validator(mode="after")
     def _agent_lines_left_out(self) -> ChatRequest:
         # Before any reader of the history: no prompt is built from the agent's own fixed
-        # lines a client sends back (docs/agent.md#length-recovery).
-        self.messages = client_history(self.messages)
+        # lines a client sends back (docs/agent.md#length-recovery), a summary block included;
+        # a state of play reads the whole chat, so it keeps the messages a summary covers.
+        self._history = chat_compact.read_history(
+            self.messages, enabled=settings.chat_compact_at_tokens > 0 and not self.state_of_play)
+        self.messages = client_history(self._history.messages)
         return self
 
 
@@ -3413,6 +3426,7 @@ async def _prepare_chat_remote(
     research_mode: bool = False,
     tool_research: bool = False,
     on_step: Callable[[str, str], None] | None = None,
+    summary: str | None = None,
 ) -> AnswerCoreInput:
     """The rest of a chat turn up to the answer core: every wait on the model, the embedder or
     Qdrant before the answer.
@@ -3428,7 +3442,9 @@ async def _prepare_chat_remote(
     )
 
     owner.request.state.feedback_query = turn.query
-    _mark_observation_history(owner.request, messages)
+    # A summary names the live reads of the messages it stands for, so it is looked at with them.
+    _mark_observation_history(owner.request, messages if summary is None else [
+        ChatMessage(role="assistant", content=summary), *messages])
     core_input = AnswerCoreInput(
         query=turn.query,
         messages=turn.messages,
@@ -3440,6 +3456,7 @@ async def _prepare_chat_remote(
         reasoning_effort=reasoning_effort,
         research_mode=research_mode,
         tool_research=tool_research,
+        earlier_chat=summary,
     )
     # An image turn searches typed text plus image reads, as the active message, so
     # condensation, anchoring and the identifier bypass see it.
@@ -3447,7 +3464,9 @@ async def _prepare_chat_remote(
     if turn_images is not None:
         core_input.images = turn_images
         # The body cap counts caller text only; the search turn gets the room history leaves.
-        room = settings.chat_max_body_chars - chat_body_chars(list(turn.history), splunk_context)
+        room = min(
+            settings.chat_max_body_chars,
+            settings.chat_body_limit() - chat_body_chars(list(turn.history), splunk_context))
         searched = turn_images.search_text(room)
         if searched and searched != turn.query:
             search_input = replace(
@@ -3554,6 +3573,11 @@ class _StepFrames:
             self._open = kind
             self._frame(kind, state)
 
+    def next(self) -> int:
+        """The number of a step whose frames its caller writes."""
+        self._number += 1
+        return self._number
+
     def close(self) -> None:
         """State the open step, if any, as ended."""
         if self._open is not None:
@@ -3616,7 +3640,7 @@ async def _chat_stream(
                 product=req.product, version=req.version, temperature=req.temperature,
                 reasoning_effort=effort, images=req.images,
                 research_mode=bool(req.research_mode), tool_research=tool_research,
-                on_step=steps,
+                on_step=steps, summary=req.history.summary,
             )
             steps.close()
             owner.query_class = core_input.query_kind or "unknown"
@@ -3633,7 +3657,8 @@ async def _chat_stream(
                         tag=_tool_research_tag(request),
                         unseeded=without_excerpts(settings, _mode_catalogue()),
                     )
-                await _attach_tool_research(owner, core_input, deps, on_step=steps)
+                await _attach_tool_research(owner, core_input, deps, on_step=steps,
+                                            summary=req.history.summary)
                 # A manuals search of the stage may have added hits and retrieval time.
                 owner.hits = len(core_input.hits or [])
             else:
@@ -3703,6 +3728,13 @@ async def _chat_stream(
             yield item
     kind, timings = core_input.query_kind or "unknown", core_input.timings or {}
     images = core_input.images
+    answered: list[AnswerCoreOutput] = []
+
+    def final_frames(output: AnswerCoreOutput) -> Iterator[str]:
+        answered.append(output)
+        return _chat_final_frames(owner, chat_id, kind, timings, llm_model, output, images)
+
+    done = format_openai_done()
     answer = _stream_answer_core(
         core_input,
         deps,
@@ -3712,18 +3744,97 @@ async def _chat_stream(
         kind=kind,
         hit_count=len(core_input.hits or []),
         token_frame=lambda delta: format_openai_chunk(chat_id, llm_model, delta_content=delta),
-        final_frames=lambda output: _chat_final_frames(
-            owner, chat_id, kind, timings, llm_model, output, images
-        ),
+        final_frames=final_frames,
         error_frames=lambda code, message: (
             format_openai_error(code, message), format_openai_done()
         ),
     )
     try:
         async for frame in answer:
+            if (frame == done and answered and (due := _compaction_due(req, answered[0])) is not None
+                    and (seconds := _summary_seconds(owner, own_period=not tool_research)) is not None):
+                # The answer's own finish frame is out: what follows can only add to it.
+                added = _summary_frames(
+                    owner, due, deps, chat_id, llm_model, steps.next(), seconds)
+                try:
+                    async for extra in added:
+                        yield extra
+                finally:
+                    await added.aclose()
             yield frame
     finally:
         await answer.aclose()
+
+
+# What an answer keeps of its deadline, after a summary, to be sent.
+COMPACT_SEND_MARGIN_S = 2.0
+# With less than this left of a turn's own deadline no summary is started: a later turn writes it.
+COMPACT_MIN_S = 30.0
+
+
+def _summary_seconds(owner: _RequestSpan, *, own_period: bool) -> float | None:
+    """How long a summary may take; None: not on this turn. An ordinary stream gives it a period
+    of its own, as long as the turn's. A buffered answer is not sent before it, and a tool-research
+    turn's operation deadline holds the whole turn (ADR-0017 D6): both have what is left."""
+    left = owner.remaining()
+    if left is None:
+        return settings.answer_timeout_s
+    if own_period:
+        # The delivery of its frames is bounded by the same new period, plus the time to send them.
+        budget = owner.deadline_s or settings.answer_timeout_s
+        owner.rebound(time.monotonic() - owner.started + budget + COMPACT_SEND_MARGIN_S)
+        return budget
+    left -= COMPACT_SEND_MARGIN_S
+    return left if left >= COMPACT_MIN_S else None
+
+
+def _compaction_due(req: ChatRequest, output: AnswerCoreOutput) -> chat_compact.Plan | None:
+    """The compaction this answer makes due (docs/agent.md#chat-auto-compact). The count is the
+    model server's own of the answer's prompt; without one, the prompt builder's."""
+    if not settings.chat_compact_at_tokens:
+        return None
+    return chat_compact.plan(
+        req.history, settings.chat_compact_at_tokens,
+        prompt_tokens=output.usage.prompt_tokens or output.prompt_tokens or 0,
+        omitted=output.turns_omitted,
+    )
+
+
+async def _write_summary(
+    owner: _RequestSpan, due: chat_compact.Plan, deps: AnswerCoreDeps, until: float,
+) -> chat_compact.Outcome:
+    """The chat's summary, written until `until` (monotonic) at the latest; one line of counts."""
+    started = time.monotonic()
+    with use_span(owner.span, end_on_exit=False):
+        outcome = await chat_compact.write_summary(
+            due, turn_record.named("chat_compact", deps.llm.chat), settings,
+            lambda: until - time.monotonic())
+    log.info(json_log(owner.request.state.request_id, "chat_compact",
+                      elapsed_ms=int((time.monotonic() - started) * 1000), **outcome.log_fields()))
+    return outcome
+
+
+async def _summary_frames(
+    owner: _RequestSpan, due: chat_compact.Plan, deps: AnswerCoreDeps, chat_id: str,
+    llm_model: str, step: int, seconds: float,
+) -> AsyncGenerator[str]:
+    """The frames between a finished answer and [DONE] while its chat is summarised: one step, the
+    keepalive, and the block (or the failure line) as one content delta. A client that leaves
+    cancels it."""
+    yield format_openai_progress(chat_id, llm_model, step, "compacting", "started")
+    work = asyncio.ensure_future(_write_summary(owner, due, deps, time.monotonic() + seconds))
+    try:
+        while not (await asyncio.wait({work}, timeout=KEEPALIVE_INTERVAL_S))[0]:
+            yield KEEPALIVE_FRAME
+        try:
+            text = work.result().text
+        except Exception as exc:  # noqa: BLE001 - the answer is complete: nothing may fail it now
+            log.error(json_log(owner.request.state.request_id, "chat_compact", error=error_type(exc)))
+            text = f"\n\n{chat_compact.FAILED_LINE}"
+    finally:
+        await _stop_work(work)
+    yield format_openai_chunk(chat_id, llm_model, delta_content=text)
+    yield format_openai_progress(chat_id, llm_model, step, "compacting", "done")
 
 
 async def _chat_response(req, response, owner):
@@ -3761,6 +3872,7 @@ async def _chat_response(req, response, owner):
         reasoning_effort=effort,
         images=req.images,
         research_mode=bool(req.research_mode),
+        summary=req.history.summary,
     )
     hits, kind, timings = core_input.hits, core_input.query_kind, core_input.timings
     images = core_input.images
@@ -3816,6 +3928,9 @@ async def _chat_response(req, response, owner):
         log.info(json_log(request_id, "chat", **fields))
         _record_feedback(owner.request, "chat", output, fields)
     _record_answered(owner, "chat", kind, output, llm_model)
+    if ((due := _compaction_due(req, output)) is not None
+            and (seconds := _summary_seconds(owner, own_period=False)) is not None):
+        content += (await _write_summary(owner, due, deps, time.monotonic() + seconds)).text
 
     return _chat_json(images, ChatCompletionsResponse(
         id=f"chatcmpl-{request_id}",

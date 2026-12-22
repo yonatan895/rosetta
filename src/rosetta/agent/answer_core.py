@@ -9,12 +9,14 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
+from functools import partial
 from itertools import zip_longest
 from typing import Any, Final, Literal, Protocol, TypedDict
 
+import httpx2
 from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.trace import SpanKind, Status, StatusCode
@@ -133,6 +135,10 @@ class AnswerCoreInput:
     identifier_lookups: identifier_lookups.LookupOutcome | None = None
     # The turn's read-whole stage (READ_WHOLE_ENABLED); None when it did not run.
     read_whole: answer_whole.WholeOutcome | None = None
+    # The summary of the chat's earlier part (agent/chat_compact.py).
+    earlier_chat: str | None = None
+    # Build the chat prompt as with auto-compact off: the endpoint refused a longer one.
+    plain_chat: bool = False
 
 
 class ComplexityClassifier(Protocol):
@@ -257,7 +263,7 @@ def _topic_anchor(literal: str, history: list[ChatMessage], settings: Settings) 
     identifier = names_subject(literal)
     if identifier and not chat_topic.asks_about_an_earlier_topic(literal):
         return None
-    earlier = [m.content for m in reversed(history[-settings.chat_max_turns:]) if m.role == "user"]
+    earlier = [m.content for m in reversed(history[-settings.chat_history_messages():]) if m.role == "user"]
     previous: str | None = None
     topic: str | None = None
     for text in earlier[:chat_topic.LOOKBACK_MESSAGES]:
@@ -576,6 +582,12 @@ class AnswerCoreOutput:
     # The answer ended on the length limit after model text reached the client: the transports
     # end what they show with CUT_OFF_LINE (always; docs/agent.md#length-recovery). Never parsed or stored.
     cut_off: bool = False
+    # The final prompt's count (None on the no-tokenizer path) and the older turns left out of it:
+    # what chat auto-compact decides on.
+    prompt_tokens: int | None = None
+    turns_omitted: int = 0
+    # Some of the chat's summary did not reach the prompt: the transports say so (SUMMARY_CUT_LINE).
+    summary_cut: bool = False
 
 
 class CoreToken(TypedDict):
@@ -715,7 +727,7 @@ async def _prepare_prompt(
             build_chat_fn = deps.build_chat_messages_fn or build_chat_messages
             # A literal plan's search_text is exactly derive_retrieval_query(query).
             searched = _search_text(input_data, settings)
-            extra = (
+            extra: dict[str, Any] = (
                 {"search_query": searched}
                 if searched != derive_retrieval_query(input_data.query, settings)
                 else {}
@@ -723,6 +735,10 @@ async def _prepare_prompt(
             image_kw: dict[str, Any] = (
                 {"images": input_data.images} if input_data.images is not None else {}
             )
+            if input_data.earlier_chat is not None:
+                extra["earlier_chat"] = input_data.earlier_chat
+            if input_data.plain_chat:
+                extra["plain"] = True
             return await asyncio.to_thread(
                 build_chat_fn,
                 input_data.messages,
@@ -841,6 +857,9 @@ def _finalize_answer(
         reasoning_effort=reasoning_effort,
         message_omitted_chars=prepared.message_omitted_chars,
         observations_only=observations_only,
+        prompt_tokens=prepared.prompt_tokens,
+        turns_omitted=prepared.turns_omitted,
+        summary_cut=prepared.summary_cut,
     )
 
 
@@ -1048,12 +1067,19 @@ def _empty_output(query: str, kind: str, timings: dict[str, int], complexity: st
 # limit; a blank line before it. A client's copy of it in history is dropped before any prompt.
 CUT_OFF_LINE: Final = "[The answer was cut off at the length limit before it finished.]"
 CUT_OFF_SUFFIX: Final = f"\n\n{CUT_OFF_LINE}"
+# Shown the same way after an answer whose prompt had no room for all of the chat's summary
+# (docs/agent.md#chat-auto-compact). Approved wording.
+SUMMARY_CUT_LINE: Final = (
+    "[The whole summary of the earlier chat did not fit beside this question, so the answer may miss "
+    "something said earlier.]"
+)
 # The line as a client holding the shown text sends it back: its own paragraph, followed by the
 # citations list or nothing.
-# The cut-off line as a whole line of an assistant message a client sends back, with up to the
+# Each of the two as a whole line of an assistant message a client sends back, with up to the
 # two line ends before it: wherever a client placed it, and whatever it trimmed around it.
 _CUT_OFF_IN_HISTORY: Final = re.compile(
-    r"(?:\r?\n){0,2}^[ \t]*" + re.escape(CUT_OFF_LINE) + r"[ \t]*(?=\r?$)", re.MULTILINE)
+    rf"(?:\r?\n){{0,2}}^[ \t]*(?:{re.escape(CUT_OFF_LINE)}|{re.escape(SUMMARY_CUT_LINE)})[ \t]*(?=\r?$)",
+    re.MULTILINE)
 
 
 # The ledger's stop line of a loop a cut planning call ended (LLM_LENGTH_RETRY_ENABLED), and the
@@ -1066,8 +1092,8 @@ _PLAN_LENGTH_IN_HISTORY: Final = re.compile(
 
 def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     """The messages a chat request sends, as every prompt is built from them. An assistant
-    message loses each line that is exactly the agent's cut-off line (CUT_OFF_LINE), with the
-    line ends before it, and states the ledger's plan_length stop line as the malformed_reply
+    message loses each line that is exactly the agent's cut-off line (CUT_OFF_LINE) or its line on
+    a shortened summary (SUMMARY_CUT_LINE), with the line ends before it, and states the ledger's plan_length stop line as the malformed_reply
     one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
     them. An assistant message left blank, one that held nothing but the cut-off line, is left
     out. Any other message is returned as it is."""
@@ -1075,7 +1101,7 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     for message in messages:
         content = message.content
         if message.role == "assistant":
-            if CUT_OFF_LINE in content:
+            if CUT_OFF_LINE in content or SUMMARY_CUT_LINE in content:
                 content = _CUT_OFF_IN_HISTORY.sub("", content)
                 if not content.strip():
                     continue
@@ -1191,6 +1217,28 @@ def _kept(first: ChatResult, again: ChatResult, prepared: PreparedPrompt) -> boo
     return again.finish_reason != "length" or len(text) >= len(first_text)
 
 
+async def _shorter_prompt(
+    input_data: AnswerCoreInput, deps: AnswerCoreDeps, prepared: PreparedPrompt, exc: BaseException,
+    build: Callable[[AnswerCoreInput], Awaitable[PreparedPrompt]],
+) -> PreparedPrompt | None:
+    """With auto-compact on, the prompt of a turn the endpoint refused (HTTP 400: a count, or the
+    bound that stood in for one, was too low for its window), built again from the question and the
+    chat's last exchange as the key off sends it; None when that leaves nothing out. The turn is
+    then asked once more, and its chat summarised."""
+    if not (deps.settings.chat_compact_at_tokens and input_data.is_chat
+            and isinstance(exc, httpx2.HTTPStatusError) and exc.response.status_code == 400):
+        return None
+    messages = input_data.messages or []
+    last = next((i for i in range(len(messages) - 2, -1, -1) if messages[i].role == "user"), 0)
+    shorter = await build(replace(
+        input_data, messages=messages[last:], earlier_chat=None, plain_chat=True))
+    if sum(len(m.content) for m in shorter.messages) >= sum(len(m.content) for m in prepared.messages):
+        return None
+    log.warning("answer prompt refused by the endpoint; asked again without the older chat")
+    return replace(shorter, summary_cut=input_data.earlier_chat is not None,
+                   turns_omitted=prepared.turns_omitted + (1 if last else 0))
+
+
 async def execute_answer_core(
     input_data: AnswerCoreInput,
     deps: AnswerCoreDeps,
@@ -1230,9 +1278,10 @@ async def execute_answer_core(
     temperature = (
         input_data.temperature if input_data.temperature is not None else settings.llm_temperature
     )
-    prepared = await _build_prepared_prompt(
-        input_data, deps, hits, complexity, effort, root_ctx, temperature, coding, spl
-    )
+    rebuilt = partial(
+        _build_prepared_prompt, deps=deps, hits=hits, complexity=complexity, effort=effort,
+        root_ctx=root_ctx, temperature=temperature, coding=coding, spl=spl)
+    prepared = await rebuilt(input_data)
     if not observed:
         _require_supplied_evidence(prepared, len(hits))
     elif not _prompted_text(input_data, prepared):
@@ -1244,7 +1293,15 @@ async def execute_answer_core(
 
     t0 = time.monotonic()
     cap = _output_cap(settings, complexity, prepared)
-    chat_res = await _answer_call(deps, prepared, effort, temperature, cap, llm_model, root_ctx)
+    try:
+        chat_res = await _answer_call(deps, prepared, effort, temperature, cap, llm_model, root_ctx)
+    except LLMChatError as exc:
+        shorter = await _shorter_prompt(input_data, deps, prepared, exc.__cause__ or exc, rebuilt)
+        if shorter is None:
+            raise
+        prepared = shorter
+        cap = _output_cap(settings, complexity, prepared)
+        chat_res = await _answer_call(deps, prepared, effort, temperature, cap, llm_model, root_ctx)
     # Nothing of a buffered answer has reached the client: a length finish may be asked again.
     lower = _length_retry_effort(
         settings, input_data, effort, chat_res.finish_reason, deadline_left, deadline_s
@@ -1337,9 +1394,10 @@ async def execute_answer_core_stream(
     temperature = (
         input_data.temperature if input_data.temperature is not None else settings.llm_temperature
     )
-    prepared = await _build_prepared_prompt(
-        input_data, deps, hits, complexity, effort, root_ctx, temperature, coding, spl
-    )
+    rebuilt = partial(
+        _build_prepared_prompt, deps=deps, hits=hits, complexity=complexity, effort=effort,
+        root_ctx=root_ctx, temperature=temperature, coding=coding, spl=spl)
+    prepared = await rebuilt(input_data)
     if not observed:
         _require_supplied_evidence(prepared, len(hits))
     elif not _prompted_text(input_data, prepared):
@@ -1364,10 +1422,23 @@ async def execute_answer_core_stream(
     if on_answer is not None:
         on_answer()
     # Closed with the turn: a client that leaves closes the model's stream at once.
-    async with aclosing(_stream_call(deps, prepared, effort, temperature, cap, llm_model,
-                                     root_ctx, t0, call)) as first_events:
-        async for event in first_events:
-            yield event
+    try:
+        async with aclosing(_stream_call(deps, prepared, effort, temperature, cap, llm_model,
+                                         root_ctx, t0, call)) as first_events:
+            async for event in first_events:
+                yield event
+    except httpx2.HTTPStatusError as exc:
+        shorter = None if call.content_parts else await _shorter_prompt(
+            input_data, deps, prepared, exc, rebuilt)
+        if shorter is None:
+            raise
+        prepared = shorter
+        cap = _output_cap(settings, complexity, prepared)
+        call = _StreamCall()
+        async with aclosing(_stream_call(deps, prepared, effort, temperature, cap, llm_model,
+                                         root_ctx, t0, call)) as shorter_events:
+            async for event in shorter_events:
+                yield event
     finish_reason = call.finish_reason
     # Only a call that ended on length before any of its text reached the client is asked again;
     # blank deltas are no text, as for the buffered answer.

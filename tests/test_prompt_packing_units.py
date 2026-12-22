@@ -7,6 +7,8 @@ omission, never suffix presence."""
 from __future__ import annotations
 
 import json
+import random
+from collections import Counter
 
 import httpx2
 import pytest
@@ -20,6 +22,7 @@ from rosetta.agent.answer import (
     parse_answer,
 )
 from rosetta.agent.tokenizer import FallbackTokenizer, VllmTokenizer
+from rosetta.config import Settings
 from rosetta.ingest.chunk import UnitSpan, units_for_text
 from rosetta.ingest.ibm_pdf import ParsedDoc
 from rosetta.ports import ChatMessage
@@ -1564,3 +1567,93 @@ def test_entries_after_the_window_chunks_are_planned_before_them():
     assert _packed(full, {"p0", "p1", "p2", "p3", "p4", "p5", "s0", "s1"}) == [
         (shift[i], *rest) for i, *rest in _packed(alone)]
     assert 0 < len(full.evidence.entries) - 8 < 40
+
+
+# --- Chat auto-compact (docs/agent.md#chat-auto-compact) -------------------------------------------
+
+_SCRIPTS = {"jcl": "//STEP1 EXEC PGM=IEFBR14,COND=(0,NE) RC=0008\n", "hex": "4F5A9C3E 00000008 ",
+            "hebrew": "העבודה הסתיימה בשגיאה ולכן מפעילים שוב\n", "english": "the job ended and the operator ran it again\n"}
+
+
+class _Confirming(FallbackTokenizer):
+    """A server count: about the true size of dense text, and confirmed."""
+
+    remote_confirmed = True
+
+    def count_tokens(self, text):
+        return len(text.encode()) // 2 + 1
+
+    def count_messages(self, messages, reasoning_effort=None):
+        return sum(self.count_tokens(m.content) + 8 for m in messages)
+
+
+def _built(chat, hits, **kw):
+    """The prompt; None when it is refused or holds none of the excerpts."""
+    try:
+        made = build_chat_messages(chat, hits, **kw)
+    except PromptBudgetExceeded:
+        return None
+    return made if not hits or made.evidence.entries else None
+
+
+def test_an_earlier_message_without_text_is_passed_over():
+    """A client may send a blank earlier message: the prompt is the one without it, no error."""
+    said = [ChatMessage(role="user", content="What is IEA500I?"), ChatMessage(role="assistant", content="A reply."),
+            ChatMessage(role="user", content="And now?")]
+    blank = ChatMessage(role="assistant", content=" \n")
+    settings = Settings(**settings_kw())
+    made = [build_chat_messages(chat, [], settings=settings).messages for chat in (said, [*said[:2], blank, said[2]])]
+    assert made[0] == made[1]
+
+
+@pytest.mark.parametrize("window, threshold, chats", [(65_536, 49_190, 100), (262_144, 235_000, 40)])
+def test_auto_compact_never_refuses_what_is_answered_without_it(window, threshold, chats):
+    """Generated chats (last exchange, question, summary, a live read, excerpts; prose, Hebrew and
+    dense text; counted by a server or not): each one that builds with the key off builds with it
+    on, holding the same question and as much of the read. What gives way is the last exchange,
+    down to its form without the key, then the summary at a line end, then the whole summary; the
+    prompt says so exactly when the model's own text was shortened."""
+    from rosetta.agent import chat_compact
+    from rosetta.agent.live_state import ZosObservation
+
+    rng = random.Random(20261222)
+    off = Settings(**settings_kw(llm_max_model_len=window, chat_max_body_chars=1_048_576))
+    on = off.model_copy(update={"chat_compact_at_tokens": threshold})
+    seen = Counter()
+    for _ in range(chats):
+        def text(most, start=""):
+            line = _SCRIPTS[rng.choice(sorted(_SCRIPTS))]
+            size = int(most * rng.random() ** 2)
+            return start + (line * (size // len(line) + 1))[:size]
+
+        scale = window / 65_536
+        chat = [ChatMessage(role=r, content=c) for r, c in (
+            ("user", text(6000, "OLD: ")), ("assistant", text(6000, "OLD: ")), ("user", text(20_000 * scale, "LAST: ")),
+            ("assistant", text(20_000 * scale, "REPLY: ")), ("user", text(60_000 * scale, "NOW: ")))]
+        own = [f"- line {n} {text(300)}".replace("\n", " ").strip() for n in range(rng.choice((3, 30)))]
+        summary = "\n".join(["Goal: restart the system after the change", *own]) + (
+            f"\n\n{chat_compact.NAMES_LABEL} {', '.join(f'ABC{n:04}I' for n in range(200))}")
+        read = {"zos": ZosObservation(target="A.B(C)", outcome="complete", acquired_at="2026-12-10T02:15:00Z",
+                                      body=text(65_536, "READ "))} if rng.random() < 0.7 else {}
+        hits = [_hit(f"EXCERPT{n} " + "manual text " * 200, index=f"c{n}", page=str(n)) for n in range(rng.choice((0, 1, 16)))]
+        same = {"tokenizer": rng.choice((FallbackTokenizer, _Confirming))(), **read}
+        plain = _built(chat, hits, settings=off, **same)
+        made = _built(chat, hits, settings=on, earlier_chat=summary, **same)
+        if plain is None:
+            seen["refused"] += 1
+            continue
+        assert made is not None
+        assert (made.message_omitted_chars, made.zos_omitted_each) == (plain.message_omitted_chars, plain.zos_omitted_each)
+        questions = [p.messages[-1].content.partition("Question: ")[2].partition("\n\n")[0] for p in (plain, made)]
+        assert questions[0] == questions[1] and questions[0].startswith("NOW:")
+        exchange = [next(m.content for m in p.messages if m.content.startswith("REPLY:")) for p in (plain, made)]
+        assert len(exchange[1]) >= len(exchange[0])
+        prompt = made.messages[-1].content
+        shown = sum(line in prompt for line in own)
+        assert made.summary_cut == (shown < len(own))
+        assert shown == len(own) or not any(line in prompt for line in own[shown:])
+        seen["grown" if len(exchange[1]) > len(exchange[0]) else "kept"] += 1
+        seen["whole" if not made.summary_cut else "shortened" if shown else "left out"] += 1
+    # Nothing here fills the large window so far that the whole summary must go.
+    reached = ("grown", "kept", "whole", "shortened", "left out")[:5 if window == 65_536 else 4]
+    assert min(seen[k] for k in reached) > 0, seen
