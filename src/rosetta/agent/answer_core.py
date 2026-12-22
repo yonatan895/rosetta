@@ -43,7 +43,7 @@ from rosetta.agent.answer import (
     build_messages,
     classify_query_complexity,
     coding_mode_applies,
-    names_identifier,
+    names_subject,
     parse_answer,
     spl_mode_applies,
     verification_state_for,
@@ -232,7 +232,7 @@ def _anchor_query(input_data: AnswerCoreInput, settings: Settings) -> str | None
     literal = derive_retrieval_query(input_data.query, settings)
     if settings.chat_followup_topic_enabled:
         return _topic_anchor(literal, messages[:-1], settings)
-    if names_identifier(literal) or screen_query(literal, settings=settings) == "trap":
+    if names_subject(literal) or screen_query(literal, settings=settings) == "trap":
         return None
     earlier = next((m.content for m in reversed(messages[:-1]) if m.role == "user"), "")
     if is_unsearchable_query(earlier):
@@ -252,7 +252,7 @@ def _topic_anchor(literal: str, history: list[ChatMessage], settings: Settings) 
     A trap met on the way ends the search, as a trap antecedent does without the key."""
     if screen_query(literal, settings=settings) == "trap":
         return None
-    identifier = names_identifier(literal)
+    identifier = names_subject(literal)
     if identifier and not chat_topic.asks_about_an_earlier_topic(literal):
         return None
     earlier = [m.content for m in reversed(history[-settings.chat_max_turns:]) if m.role == "user"]
@@ -424,12 +424,11 @@ async def retrieve_for_answer(
     return found
 
 
-async def _widen_filled(
+async def _widen(
     plan: SearchPlan, source: AnswerCoreInput, deps: AnswerCoreDeps, found: RetrievalResult, wide: int,
-) -> tuple[RetrievalResult, list[SearchHit]]:
-    """(the candidates, the pinned hits) of an identifier question whose free places other hits
-    fill: its ordinary result `found`, then further hits of a search for `wide` of them, so a
-    selection call that fails packs exactly `found`. Pinned are the hits that carry a named identifier."""
+) -> RetrievalResult:
+    """The candidates of an identifier question: its ordinary result `found`, then further hits of a
+    search for `wide` of them, so a selection call that fails packs exactly `found`."""
     more = await retrieve_planned(plan, source, deps, wide)
     held = {hit.chunk_id for hit in found.hits}
     hits = (found.hits + [hit for hit in more.hits if hit.chunk_id not in held])[:wide]
@@ -439,7 +438,7 @@ async def _widen_filled(
     }
     if "identifier_filled" in timings:
         timings["identifier_filled"] = found.timings.get("identifier_filled", 0)
-    return RetrievalResult(hits, found.kind, timings), [h for h in found.hits if not h.fills_free_place()]
+    return RetrievalResult(hits, found.kind, timings)
 
 
 async def _retrieve_selected(
@@ -467,17 +466,24 @@ async def _retrieve_selected(
     wide = settings.answer_select_candidates
     found: RetrievalResult | None = None
     pinned: list[SearchHit] = []
+    places: list[SearchHit] = []
     if reason is not None:
         found = await retrieve_planned(plan, source, deps)
-        if (
-            reason == "identifier"
-            and wide > settings.answer_hit_limit
-            and any(hit.fills_free_place() for hit in found.hits)
-        ):
-            # The identifiers left places free and other hits fill them: those are chosen, the
-            # hits that carry a named identifier are kept (docs/agent.md, candidate selection).
-            found, pinned = await _widen_filled(plan, source, deps, found, wide)
-            reason = None
+        if reason == "identifier" and wide > settings.answer_hit_limit:
+            if any(hit.fills_free_place() for hit in found.hits):
+                # The identifiers left places free and other hits fill them: those are chosen, the
+                # hits that carry a named identifier are kept (docs/agent.md, candidate selection).
+                pinned = [hit for hit in found.hits if not hit.fills_free_place()]
+                found = await _widen(plan, source, deps, found, wide)
+                reason = None
+            elif len(found.hits) == settings.answer_hit_limit and answer_select.selects_identifier_question(
+                plan.query, plan.anchor, settings
+            ):
+                # A full list: the call chooses within it, place by place. A shorter one is all there is.
+                places = found.hits
+                found = await _widen(plan, source, deps, found, wide)
+                found = replace(found, hits=answer_select.place_candidates(found.hits, places))
+                reason = None
     if found is not None and reason is not None:
         outcome = answer_select.SelectOutcome("bypass", len(found.hits), reason=reason)
     else:
@@ -496,13 +502,15 @@ async def _retrieve_selected(
             attributes={"rag.select_candidates": len(found.hits)},
         ), turn_record.model_kind("candidate_selection"):
             hits, outcome = await answer_select.select_candidates(
-                deps.llm, settings, plan.query, plan.anchor, found.hits, pinned, budget_s=budget_s
+                deps.llm, settings, plan.query, plan.anchor, found.hits, pinned, budget_s=budget_s,
+                places=places,
             )
+        # Offered: only when the call was made; a prompt too large for the window makes none.
+        called = outcome.mode != "bypass" and outcome.reason != "prompt_budget"
         found = RetrievalResult(
-            hits, found.kind, found.timings,
-            # Offered: only when the call was made; a prompt too large for the window makes none.
-            select_offered=None if outcome.mode == "bypass" or outcome.reason == "prompt_budget"
-            else outcome.candidates - outcome.pinned,
+            hits, found.kind,
+            {**found.timings, "select_identifier_calls": 1} if places and called else found.timings,
+            select_offered=outcome.candidates - outcome.pinned if called else None,
             select_fallback=outcome.reason if outcome.mode == "fallback" else None)
     if parent_span is not None:
         parent_span.set_attributes(outcome.span_attributes())

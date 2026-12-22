@@ -366,6 +366,9 @@ class Settings(BaseSettings):
     # One lowest-effort call picks the answer's hits from a wider retrieval (docs/agent.md).
     answer_select_enabled: bool = True
     answer_select_candidates: int = Field(default=40, ge=2, le=100)
+    # A question that names an identifier goes through selection too: a place in its list goes only to
+    # a hit carrying the same named identifiers (docs/agent.md#candidate-selection). Never a trap.
+    answer_select_identifiers_enabled: bool = False
     # Seconds an ordinary turn's selection call may take before the turn packs the failure
     # order (reason "timeout"); 0 is no bound of the stage's own (answer_timeout_s and the
     # request deadline, as before). A research turn's call takes the smaller of this and its

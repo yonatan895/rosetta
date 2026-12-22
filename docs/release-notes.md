@@ -2371,3 +2371,42 @@ To back a key out, remove its line and re-run `airgap:deploy`. A release before 
 know either key: take both out before going back.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 SMF30 and similar names are no longer read as members; identifier questions can use selection, by key
+
+One correction applies with no key ([retrieval](retrieval.md#identifier-patterns)):
+- A question's `SMF`, `SVC`, `CICS`, `IMS`, `MVS` or `ZOS` followed by two digits (`SMF30`, `SVC99`,
+  `CICS56`) no longer filters the search to chunks that list that name as a member. Manuals mostly
+  spell these in words ("record type 30"), and the filter left those chunks out. A question that names
+  only such a name is now an ordinary question: `query_kind` is `nl`, both search legs weigh as
+  for any other question, a comparison may split, the reranker (when on) and candidate selection run,
+  and its neighbours are added without the identifier rule. That is one selection call more on such a
+  turn at the default settings. Beside a real identifier, only that identifier filters. As a follow-up
+  such a question is still searched alone; an earlier question that names only such a name is no
+  longer pinned when the next one is anchored to it.
+- The name stays a member when it is written as one: `SYS1.PROCLIB(CICS01)`, `member CICS01`.
+  `IEASYS00`, `PROG01`, `SMFPRM00` and every other stem are read as before.
+- With `IDENTIFIER_LOOKUPS_ENABLED` on, such a name in a long message gets no lookup of its own and
+  is not named in the line about identifiers without an entry.
+
+Stored data and the extraction rules version are unchanged: no ingest run is needed.
+
+New key, off by default; unset, it changes nothing:
+- `ANSWER_SELECT_IDENTIFIERS_ENABLED` (measured, default false): with `ANSWER_SELECT_ENABLED` on, a
+  question that names an identifier goes through candidate selection when its list is full. Each place
+  goes only to a hit that carries the same named identifiers as the hit that held it, so a chunk that
+  carries the identifier is never replaced by one that does not. A trap question, an anchored
+  follow-up, and a code no stored field can match keep the bypass, and so does every such question
+  when `ANSWER_HIT_LIMIT` is at or above `ANSWER_SELECT_CANDIDATES`. A list whose free places
+  `RETRIEVE_IDENTIFIER_FILL_ENABLED` filled is chosen from as that key already does, whether or not
+  this one is on. With `RERANK_IDENTIFIERS_ENABLED` both searches of the turn are reranked. Such a turn
+  makes one more search and the selection call
+  ([agent](agent.md#candidate-selection)). To try it, set it in a development deployment and ask a
+  question naming one message that many chunks mention, or list
+  `ANSWER_SELECT_IDENTIFIERS_ENABLED:true` in `SITE_EVAL_ARMS`: the terminal response of a turn that
+  made the call carries `select_identifier_calls`, and a unit gains the count `selected_identifiers`.
+
+To back the key out, remove its line and re-run `airgap:deploy`. A release before this one does not
+know it: take it out before going back.
+
+Nothing is removed from the extension surface.
