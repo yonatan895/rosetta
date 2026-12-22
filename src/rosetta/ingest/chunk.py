@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import pairwise
+from itertools import pairwise, takewhile
 from typing import TYPE_CHECKING
 
 from rosetta.ingest.classify import (
@@ -501,27 +501,34 @@ def _page_pieces(
     same-page parent's intro stays with its first child, issue #577) or
     when it holds nothing but its own title line. Nothing is split when two
     pieces would share a heading path (the chunk key would collide).
-    A book's index (_INDEX_PATH) is not stored, so no other bookmark's text folds into it.
+    No other bookmark's text folds into a book's index (_INDEX_PATH), most of which is not stored.
     """
+    def span(title: str, path: str, start: int = 0, alone: bool = False) -> tuple[int, int] | None:
+        if path.startswith(_INDEX_PATH):
+            return _index_span(page_text, title, start)
+        return _title_span(page_text, title, start, alone)
+
     # A line of running text may open with a title such as "Trace"; only an identifier's own line
     # goes on after it ("WID101E WIDGET FULL").
-    first = _title_span(page_text, group[0][1], alone=_IDENTIFIER_TITLE_RE.match(group[0][1]) is None)
-    last = next((path for _, _, path in reversed(group) if path != _INDEX_PATH), _INDEX_PATH)
+    first = span(group[0][1], group[0][2], alone=_IDENTIFIER_TITLE_RE.match(group[0][1]) is None)
+    last = next((path for _, _, path in reversed(group) if not path.startswith(_INDEX_PATH)), group[-1][2])
     whole = [(last, first[0] if first else 0)]
     group = [group[0], *(
         entry for before, entry in pairwise(group)
-        if _title_key(entry[1]) in unique_titles or _INDEX_PATH in (before[2], entry[2])
+        if _title_key(entry[1]) in unique_titles or any(e[2].startswith(_INDEX_PATH) for e in (before, entry))
     )]
     spans = [first or (0, 0)]
-    for _, title, _ in group[1:]:
-        found = _title_span(page_text, title, spans[-1][1] if len(spans) > 1 else 0)
+    for _, title, path in group[1:]:
+        found = span(title, path, spans[-1][1] if len(spans) > 1 else 0)
         if found is None:
             return whole
         spans.append(found)
     if len(spans) > 1 and spans[0][1] > spans[1][0]:
         spans[0] = (0, 0)  # the line belongs to a later bookmark: the page top prints no title
+        if last.startswith(_INDEX_PATH):
+            return whole  # one line cannot open two indexes
         whole = [(last, 0)]
-        if any(path == _INDEX_PATH for _, _, path in group):
+        if any(path.startswith(_INDEX_PATH) for _, _, path in group):
             return whole
     pieces: list[tuple[str, int]] = []
     for idx, (level, title, path) in enumerate(group):
@@ -529,7 +536,7 @@ def _page_pieces(
         if idx + 1 < len(group):
             body = page_text[spans[idx][1] : spans[idx + 1][0]]
             rest = [ln for ln in body.splitlines() if ln.strip() and _title_key(ln) != _title_key(title)]
-            if group[idx + 1][2] != _INDEX_PATH and (group[idx + 1][0] > level or not rest):
+            if not group[idx + 1][2].startswith(_INDEX_PATH) and (group[idx + 1][0] > level or not rest):
                 pieces.append(("", start))
                 continue
         if any(p == path for p, _ in pieces):
@@ -558,20 +565,125 @@ def _named_skip(title: str, page_1based: int, front_matter_limit: int) -> bool:
 
 # The bookmarks below a book's index: one a letter, and one each for what sorts before them.
 _INDEX_LETTER_RE = re.compile(r"(?:\w|numerics|numbers|symbols|special characters)$", re.IGNORECASE)
-_INDEX_PATH = "\0index"  # never a heading path: titles hold no control character
+# Fewer such bookmarks are the sub-topics of an entry named INDEX as easily as a book's index.
+_INDEX_LETTERS_MIN = 3
+_INDEX_PATH = "\0index"  # begins no heading path: titles hold no control character
+# The pages an index entry names, on a line of their own ("7", "9, 12", "xi", "3-14, B-2"). A lone
+# "v" is the bullet of a list as often as a page.
+_PAGE = r"(?:\d+(?:[-.]\d+)*|[ivxlcdm]+|[A-Z]{1,2}-\d+)"
+_PAGES_LINE_RE = re.compile(rf"(?!v$){_PAGE}(?:\s*[,\u2013-]\s*{_PAGE})*,?$")
+_LAST_NUMBER_RE = re.compile(r"\d+(?:[-.]\d+)*$")
+# At least this share of an index page's lines name pages or another entry; the others are an
+# entry's words, which may wrap. A full page has 0.3 to 0.6, the few lines on an index's last 0.2.
+_INDEX_SHARE_MIN = 0.2
+# More lines in a row than this without a page are not entries.
+_INDEX_WORDS_MAX = 10
 
 
-def _is_book_index(entries: list[tuple[int, str, int]], n: int) -> bool:
-    """Entry `n` is titled as an index and the entry after it is one of its letter headings. An
-    "Index" without them may be a command or a chapter, and is only skipped by name."""
-    level, title, _ = entries[n]
-    return (
-        n + 1 < len(entries)
-        and _clean_title(title).casefold().endswith("index")
-        and bool(SKIP_ALWAYS_RE.search(_clean_title(title)))
-        and entries[n + 1][0] > level
-        and bool(_INDEX_LETTER_RE.match(_clean_title(entries[n + 1][1])))
-    )
+def _is_index_line(line: str) -> bool:
+    words = line.split()
+    return bool(_PAGES_LINE_RE.match(line) or _LAST_NUMBER_RE.match(words[-1])) or words[0].casefold() == "see"
+
+
+def _reads_as_index(text: str) -> bool:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return bool(lines) and sum(map(_is_index_line, lines)) >= _INDEX_SHARE_MIN * len(lines)
+
+
+def _index_end(text: str) -> int:
+    """Where the index surely still runs on its last page `text`: the end of the last line that names
+    pages, before any sentence and any long run of lines that name none."""
+    end = offset = words = 0
+    for raw in text.splitlines(keepends=True):
+        offset += len(raw)
+        line = raw.strip()
+        if not line:
+            continue
+        if _is_index_line(line):
+            end, words = offset, 0
+            continue
+        words += 1
+        if words > _INDEX_WORDS_MAX or line[-1] in ".:?!":
+            break
+    return end
+
+
+def _index_span(text: str, opening: str, start: int = 0) -> tuple[int, int] | None:
+    """The one line at or after `start` that prints an index's title right above its first letter
+    heading (`opening` is both, one a line). A table's column head may read "Index" too."""
+    want = [_title_key(part) for part in opening.split("\n")]
+    lines: list[tuple[int, int, str]] = []
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        if offset >= start and line.strip():
+            lines.append((offset, offset + len(line), _title_key(line)))
+        offset += len(line)
+    found = [(a[0], a[1]) for a, b in pairwise(lines) if [a[2], b[2]] == want]
+    return found[0] if len(found) == 1 else None
+
+
+def _index_letters(entries: list[tuple[int, str, int]], n: int) -> list[tuple[str, int]]:
+    """The letter headings right below entry `n`, as (title, page), when it is titled as an index and
+    has enough of them for a book's; else none."""
+    level, title = entries[n][0], _clean_title(entries[n][1])
+    if not (title.casefold().endswith("index") and SKIP_ALWAYS_RE.search(title)):
+        return []
+    below = takewhile(lambda e: e[0] > level and _INDEX_LETTER_RE.match(_clean_title(e[1])), entries[n + 1 :])
+    letters = [(_clean_title(name), page) for _, name, page in below]
+    return letters if len(letters) >= _INDEX_LETTERS_MIN else []
+
+
+def _index_start(
+    page_texts: list[str], title: str, page: int, letters: list[tuple[str, int]], following: int
+) -> tuple[str, int] | None:
+    """Where the index titled `title` on 1-based `page` starts, as (the lines that open it, page):
+    at its title line; on the next page when that line is not certain, so this page stays whole;
+    None when its pages do not read as an index. `following` is the page of the next heading."""
+    if not 0 < page <= len(page_texts):
+        return None
+    opening = f"{title}\n{letters[0][0]}"
+    if (span := _index_span(page_texts[page - 1], opening)) and _reads_as_index(page_texts[page - 1][span[0] :]):
+        return opening, page
+    if page < min(following, letters[-1][1], len(page_texts)) and _reads_as_index(page_texts[page]):
+        return "", page + 1
+    return None
+
+
+def _split_index(
+    section: Section, page_texts: list[str], path: str, letters: list[tuple[str, int]]
+) -> tuple[list[Section], list[int]]:
+    """The parts of a book's index section that are stored, under `path`, and the 0-based pages with
+    text that is not. Left out is only what reads as the index: up to the page of the last letter
+    heading by its lines, after it also by going on with that letter. In doubt the text is stored."""
+    letter, last = letters[-1][0][0].casefold(), letters[-1][1] - 1
+    bodies: list[tuple[int, int, str]] = []  # page, offset and text of each page that holds any
+    for page in range(section.page_start, min(section.page_end, len(page_texts))):
+        text = page_texts[page][: section.end_char if page == section.page_end - 1 else None]
+        start = section.start_char if page == section.page_start else 0
+        if text[start:].strip():
+            bodies.append((page, start, text[start:]))
+    listed: list[bool] = []
+    for page, _, text in bodies:
+        goes_on = page <= last or (listed[-1:] == [True] and text.lstrip()[0].casefold() == letter)
+        listed.append(goes_on and _reads_as_index(text))
+    parts: list[Section] = []
+    left_out: list[int] = []
+    part: Section | None = None  # the stored part that runs to the section's end so far
+    name = _title_key(path.rsplit(" > ", 1)[-1])
+    for n, (page, start, text) in enumerate(bodies):
+        cut = 0
+        if listed[n]:
+            cut = len(text) if listed[n + 1 : n + 2] == [True] else _index_end(text)
+            if all(_title_key(line) in ("", name) for line in text[cut:].splitlines()):
+                cut = len(text)  # nothing but the index's name at the page's foot
+        if cut:
+            left_out.append(page)
+            if part is not None:
+                parts.append(replace(part, page_end=bodies[n - 1][0] + 1, end_char=None))
+                part = None
+        if part is None and cut < len(text):
+            part = Section(path, page, section.page_end, start + cut, section.end_char, leaf="")
+    return ([*parts, part] if part is not None else parts), left_out
 
 
 def _leading_sections(
@@ -608,8 +720,18 @@ def _leading_sections(
 
 
 def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> list[Section]:
+    return _read_outline(parsed, page_texts)[0]
+
+
+def index_pages_left_out(parsed: ParsedDoc, page_texts: list[str]) -> tuple[int, ...]:
+    """The 1-based pages whose text, all or part of it, `make_chunks` leaves out as a book's index."""
+    return tuple(page + 1 for page in _read_outline(parsed, page_texts)[1])
+
+
+def _read_outline(parsed: ParsedDoc, page_texts: list[str] | None) -> tuple[list[Section], list[int]]:
+    """The document's sections, and the 0-based pages with text left out as a book's index."""
     if not parsed.toc:
-        return [Section(heading_path=parsed.title, page_start=0, page_end=parsed.page_count)]
+        return [Section(heading_path=parsed.title, page_start=0, page_end=parsed.page_count)], []
 
     front_matter_limit = max(
         FRONT_MATTER_MIN_PAGES, int(FRONT_MATTER_FRACTION * parsed.page_count)
@@ -629,22 +751,26 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
     kept_leaf: list[str] = []
     # The titles skipped by name on each page (0-based): the section before ends above them too.
     skipped_on: dict[int, list[str]] = {}
-    # A book's index bounds the section before it like a kept entry; its own sections go.
-    index_at: set[int] = set()
-    index_level: int | None = None
+    # A book's index bounds the section before it like a kept entry; its letter headings go. Per
+    # kept entry that is one: its title and letter headings.
+    index_at: dict[int, tuple[str, list[tuple[str, int]]]] = {}
+    index_until = 0
     for n, (position, (level, raw_title, page_1based)) in enumerate(zip(order, entries, strict=True)):
         title = _clean_title(raw_title)
-        if index_level is not None and level > index_level and _INDEX_LETTER_RE.match(title):
+        if n < index_until:
             continue
-        index_level = None
-        if _is_book_index(entries, n):
-            index_level = level
-            page = page_texts[page_1based - 1] if page_texts and 0 < page_1based <= len(page_texts) else ""
-            if _title_span(page, title, alone=True):
-                index_at.add(len(kept))
-                kept.append((level, title, page_1based))
+        # The author's sections in a text document are never a book's index.
+        if page_texts and not parsed.text_kind and (letters := _index_letters(entries, n)):
+            after = n + 1 + len(letters)
+            following = entries[after][2] if after < len(entries) else parsed.page_count + 1
+            # Two indexes that start on one page are not told apart: the second is no index then.
+            again = len(kept) - 1 in index_at and kept[-1][2] >= page_1based
+            if not again and (opened := _index_start(page_texts, title, page_1based, letters, following)):
+                index_at[len(kept)] = (title, letters)
+                kept.append((level, *opened))
                 kept_leaf.append("")
-            continue
+                index_until = after
+                continue
         if not title or _named_skip(title, page_1based, front_matter_limit):
             skipped_on.setdefault(page_1based - 1, []).append(title)
             continue
@@ -666,10 +792,13 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
     first_kept = min(parsed.page_count, max(0, kept[0][2] - 1)) if kept else parsed.page_count
     sections.extend(_leading_sections(parsed, entries, first_kept, front_matter_limit))
 
+    indexes: dict[str, tuple[str, list[tuple[str, int]]]] = {}
     for idx, (level, title, page_1based) in enumerate(kept):
 
         if idx in index_at:
-            heading_path = _INDEX_PATH
+            heading_path = f"{_INDEX_PATH}{idx}"
+            name, letters = index_at[idx]
+            indexes[heading_path] = (_join_heading_path([*(t for above, t in stack if above < level), name]), letters)
         else:
             while stack and stack[-1][0] >= level:
                 stack.pop()
@@ -690,9 +819,9 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
             if page_texts is not None and start < len(page_texts):
                 pieces = _page_pieces(group, page_texts[start], unique_titles)
                 top = pieces[0][1]
-                for name in skipped_on.get(start, ()) if pieces[0][0] != _INDEX_PATH else ():
-                    # Text under a skipped title stays with this page's first piece, never an
-                    # index, which is not stored.
+                for name in skipped_on.get(start, ()) if pieces[0][0] not in indexes else ():
+                    # Text under a skipped title stays with this page's first piece, never with
+                    # an index.
                     if found := _title_span(page_texts[start][:top], name, alone=True):
                         top = found[0]
                 pieces[0] = (pieces[0][0], top)
@@ -708,7 +837,7 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
                         and all(path != before.heading_path for path, _ in pieces)
                     ):
                         sections[-1] = replace(before, page_end=start + 1, end_char=top)
-                    elif pieces[0][0] == _INDEX_PATH:
+                    elif pieces[0][0] in indexes:
                         sections.append(Section(parsed.title, start, start + 1, 0, top))
                     else:
                         pieces[0] = (pieces[0][0], 0)
@@ -719,7 +848,18 @@ def outline_sections(parsed: ParsedDoc, page_texts: list[str] | None = None) -> 
             group = []
             leaf_of = {}
 
-    return [s for s in sections if s.heading_path != _INDEX_PATH]
+    stored: list[Section] = []
+    left_out: list[int] = []
+    for section in sections:
+        parts = [section]
+        if section.heading_path in indexes and page_texts is not None:
+            parts, pages = _split_index(section, page_texts, *indexes[section.heading_path])
+            left_out += pages
+            if parts and stored and stored[-1].heading_path == parts[0].heading_path and stored[-1].page_end > parts[0].page_start:
+                # Two indexes of one name meet on a page: one part of it, or the chunk keys collide.
+                stored[-1] = replace(stored[-1], page_end=parts[0].page_end, end_char=parts.pop(0).end_char)
+        stored += parts
+    return stored, left_out
 
 
 def _split_jcl_statements(text: str) -> list[str]:

@@ -2788,17 +2788,23 @@ the corrections; what changes in answers after the rebuild:
 - **A message and a completion code in one question.** For a pasted line such as `ABC450I PAYROLL STEP1 -
   ABEND=SB37`, the passages of the message and those of the code are now both found when no passage carries
   both. A job, step or data set name in the line (`STEP01`) changes nothing in that. This one is in the
-  search and changes no stored passage; like the rest, it takes effect with this release's agent, which is deployed
-  after the rebuild. Every other question, also one that names
-  a parmlib member beside a message or a code, is searched as before
+  search, not in the index; it still starts with the rebuilt index, because the new release answers from no
+  other. Every other question, also one that names a parmlib member beside a message or a code, is searched
+  as before
   ([filters](retrieval.md#2-prefetch-and-filters)).
 - **Text above a heading.** When a section ends on the page where the next one starts, its last lines were stored
   and cited under the next heading: the operator response of one message under the message after it. They now
   stay with their own section. Citations change with it: such a passage names its own section, and its page
   range includes the shared page. Where the page does not print the next title clearly, the page stays as it was
   ([ingest](ingest.md#4-chunking-chunkpy)).
-- **Index pages.** The pages of a book's index are no longer stored, so a search no longer finds them and they
-  take no place among the results. This needs an `Index` bookmark with letter headings below it.
+- **Index pages.** The printed index of a book (words with page numbers) is no longer stored, so a search no
+  longer finds it and it takes no place among the results. This needs an `Index` bookmark with at least three
+  letter headings below it, and pages that read as an index. Notices, comment forms and an appendix behind the
+  index are stored, under the index's heading when they have no bookmark, and so is every page in doubt. Still
+  not stored, as before: contents pages and other skipped front matter, running heads and feet, page numbers.
+  Text documents have no index rule ([the exact rule](ingest.md#4-chunking-chunkpy)). The ingest log has a line
+  `"action":"index_pages_left_out"` per manual with the number of pages and the first and last of them; the
+  `done` line has the total.
 - **Page numbers.** Only the page's own number is removed. The numbers of a table at the foot of a page, such
   as return codes, stay in the text.
 - **Headings.** A topic whose title ends in "index" or "notice", and a topic whose long title wraps on a page
@@ -2818,9 +2824,11 @@ What to do: one rebuild with `INGEST_REINGEST=true`
    `INGEST_DENSE_REUSE=report`. That run costs a full embed, as without the key, and logs what `reuse` would have saved
    ([dense reuse](deploy.md#dense-reuse)).
 3. Take `INGEST_REINGEST` out again after the switch.
-4. Chunk ids that were saved outside the index, in notes or as `gold_chunk_ids` of evaluation questions, no
-   longer resolve for the passages that changed. Generate or mark those questions again before comparing
-   a night's rows with an earlier one.
+4. Do not use chunk ids that were saved from an earlier index, in notes or as `gold_chunk_ids` of evaluation
+   questions. An id is made from the source, the heading, the page and the position, so most saved ids still exist,
+   but many now name another text: a list of expected ids then scores against the wrong passages, without an
+   error. Generate or mark those questions again on the rebuilt index before comparing a night's rows with an
+   earlier one.
 
 Until the switch the running release answers from its own index as before. An agent never answers from an
 index built by other rules: it does not start on it, or answers with the fixed 503

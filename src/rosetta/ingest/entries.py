@@ -120,15 +120,16 @@ def title_lines(
     the title or (unless `alone`) opens with it, or, on a page with no line that does either, the
     one place where consecutive lines are the title and nothing more (a long title wraps; table
     headings may read alike). None with `alone` when a wrapped title stands above the whole one,
-    which may be the page's foot. Whole words; `keys` are the page's lines, blanks collapsed and
-    case folded."""
+    which may be the page's foot, or when it is the page's last line: a foot may print it whole
+    below a title wrapped over short lines. Whole words; `keys` are the page's lines, blanks
+    collapsed and case folded."""
     want = _key(title)
     if not want:
         return None
     printed = [n for n, key in enumerate(keys) if key == want or key.startswith(want + " ")]
     if printed:
         found = next((n for n in printed if n >= start and (not alone or keys[n] == want)), None)
-        if found is None or (alone and any(_wrapped(keys, want, n) for n in range(start, found))):
+        if found is None or (alone and found == len(keys) - 1) or (alone and any(_wrapped(keys, want, n) for n in range(start, found))):
             return None
         return found, found + 1
     wrapped = [span for first in range(len(keys)) if (span := _wrapped(keys, want, first))]
@@ -382,4 +383,3 @@ def _next_label(events: list[_Event], n: int) -> _Event | None:
         if event.kind in ("code", "family") and event.value:
             return None
     return None
-

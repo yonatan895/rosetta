@@ -738,15 +738,38 @@ for citations and filters.
   skip only at or before the limit — a mid-book same-named section is kept
   by design. A skipped heading drops pages only before the first kept
   entry, where no kept section can absorb them, and only inside the limit;
-  after it the section before absorbs them. A book's index is the exception:
-  under an `Index` heading whose first child is a letter heading (one letter,
-  `Numerics`, `Symbols`, `Special characters`), the letter headings are skipped with it, and the
-  text from its title line to the next kept heading is not stored. When the
-  page does not print the title, how much of it is the index is not known,
-  so the section before absorbs the pages. A page that prints the title below
-  that of a later heading stays whole under that heading. No text above
-  an index is dropped with it, also when that text's own heading is a parent
-  of the index or occurs more than once in the outline.
+  after it the section before absorbs them.
+- Not stored of a PDF's text: running heads, feet and page numbers (section 3),
+  the skipped front-matter pages above, and a book's printed index. For the
+  index every condition must hold, and in doubt the text is stored:
+  - the outline has a heading `Index` (or one that rule skips and that ends in
+    `index`) with at least three letter headings (one letter, `Numerics`,
+    `Numbers`, `Symbols`, `Special characters`) right below it;
+  - the page prints the title directly above the first letter heading, once. A
+    column head `Index` in a table is not that line. When no such line is found,
+    that page stays whole with the section before it and the index starts on the
+    next page;
+  - at least a fifth of a page's lines name pages (`7`, `9, 12`, `xi`, `3-14`,
+    `alloc, 7`) or point to another entry (`See ...`). A page after the one of
+    the last letter heading must also begin with that letter and follow a page
+    of the index.
+
+  What is left out runs from the title line to the end of the last line that
+  names pages. All other text up to the next kept heading is stored under the
+  index's own heading path: notices, comment forms, an appendix without a
+  bookmark, on the index's last page (from the first sentence, or after more
+  than ten lines without a page) as well as on the pages after it. When a later
+  heading's title is printed above the index's, the page stays whole under that
+  heading. A document without an outline, an outline without the letter headings
+  and every text document keep their index text. Still lost is short text that
+  reads as index lines itself: a list of numbers without a sentence on the
+  index's last page, or a page of them that begins with the last letter.
+  Ingest logs one line per document with such pages,
+  `{"doc_id", "action": "index_pages_left_out", "pages", "first_page", "last_page"}`:
+  the number of PDF pages with text left out, all or part of it, and the first
+  and last of them, never the text. The run's `done` line has the total over
+  the documents it parsed, `index_pages_left_out`; carried and skipped documents
+  are not parsed and not counted.
 - Pages before the first kept entry: every page there that is
   not under a named skip heading inside the front-matter limit is chunked
   under the document title. That covers un-bookmarked covers, a partial or
@@ -790,8 +813,8 @@ for citations and filters.
   it stays with this page's first piece, unless that is a book's index. The
   title must stand alone on its line or lines (an identifier's line may go on
   after it). The page keeps its text whole from the top when the title is not
-  found, when lines above it read as the title too (a heading that wraps,
-  repeated whole at the foot), when the pages before it are
+  found, when the title is only the page's last line (the running foot repeats
+  it), when lines above it read as the title too, when the pages before it are
   skipped, or when the section before it has the heading path of a piece of
   this page (one chunk key). The cut between entries, measured on all 452 corpus
   PDFs when it was introduced: message chunks titled by the single message they define

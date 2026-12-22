@@ -112,6 +112,9 @@ class ParsedDoc:
     # A count for the ingest log and reports, never stored: tag characters the sanitizer dropped
     # from the page text (a text document: from the whole file).
     tag_characters_dropped: int = 0
+    # For the ingest log too: the 1-based pages with text left out as a book's index
+    # (chunk.index_pages_left_out); always empty for a text document.
+    index_pages: tuple[int, ...] = ()
 
 
 def sha256_file(path: Path) -> str:
