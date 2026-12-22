@@ -1,10 +1,10 @@
-"""Executable spec of the advisor's notes, from candidate to acknowledgement.
+"""Executable spec of the paced start queue, duplicate detection and start's name refusal.
 
-The fixed model (main's advisor, relay and readers) must hold every property of
-each configuration except the violations pinned as expected, and reach every
-witness; each Broken flag reproduces a real past defect and must be caught by
-exactly the property named for it. Model: tests/specs/agent_notes.py; its trace
-conformance against the real code: tests/test_specs_agent_notes_conformance.py;
+The fixed model (main's StartQueue, supervise's queue part and start) must hold every
+property of each configuration except the violations pinned as expected, and reach
+every witness; each Broken flag reproduces a real past defect and must be caught by
+exactly the property named for it. Model: tests/specs/agent_start_queue.py; its trace
+conformance against the real code: tests/specs_agent_start_queue_conformance.py;
 practice: tests/specs/__init__.py.
 """
 
@@ -16,8 +16,8 @@ from typing import Any
 
 import pytest
 
-from tests.specs import agent_notes
-from tests.specs.agent_notes import (
+from tests.specs import agent_start_queue
+from tests.specs.agent_start_queue import (
     BROKEN,
     CONFIGS,
     INVARIANTS,
@@ -31,13 +31,21 @@ from tests.specs.checker import CRASH, Report, check
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
 EXPECTED = {
-    "core": (33596, 23),
-    "planted": (588, 13),
-    "state-lost": (2997, 16),
+    "queue": (11313, 31),
+    "late-entry": (178, 15),
+    "start": (1288, 32),
+    "restart": (254, 21),
+    "batches": (27, 23),
+    "interleaved": (76, 13),
+    "pruned": (40, 14),
+    "pruned-deleted": (13, 12),
 }
 # The expected violations on main and the last step of their shortest trace.
 EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {
-    ("state-lost", "EveryNoteReachesTheController"): (3, "E: relayed.json becomes unreadable"),
+    ("queue", "AtMostMaxParallelRun"): (18, "Q2: starts its worker"),
+    ("late-entry", "OldestLiveTicketStartsFirst"): (5, "Q1: writes last-start"),
+    ("late-entry", "StartsAreStaggered"): (8, "Q1: writes last-start"),
+    ("batches", "NoTaskRunsTwice"): (20, "S0: hc run --bg x-a"),
 }
 
 
@@ -83,36 +91,51 @@ def test_every_property_is_checked_by_some_configuration() -> None:
     assert caught <= names and {b.config for b in BROKEN.values()} <= set(CONFIGS)
 
 
-def _reachable(name: str) -> list[agent_notes.State]:
+def _reachable(name: str) -> list[agent_start_queue.State]:
     cfg = CONFIGS[name]
-    seen = [agent_notes.initial(cfg)]
+    seen = [agent_start_queue.initial(cfg)]
     index = set(seen)
     for state in seen:
-        for step in agent_notes.successors(cfg, state):
+        for step in agent_start_queue.successors(cfg, state):
             if step.target not in index:
                 index.add(step.target)
                 seen.append(step.target)
     return seen
 
 
-def test_every_advisor_and_relay_step_can_be_killed() -> None:
-    cfg = CONFIGS["core"]
-    for state in _reachable("core"):
-        if state.kills:
-            continue
-        labels = {step.label for step in agent_notes.successors(cfg, state) if step.kind == CRASH}
-        assert labels == {f"{actor}: killed" for actor, busy in (("A", state.adv), ("R", state.rly))
-                          if busy is not None}, state
+def test_every_supervisor_and_start_step_can_be_killed() -> None:
+    """A supervisor can be killed in every phase from its entry to its worker's run; a start
+    between any two of its steps after the check (before it, a kill writes nothing)."""
+    for name in ("queue", "start"):
+        cfg = CONFIGS[name]
+        for state in _reachable(name):
+            if state.kills:
+                continue
+            labels = {step.label for step in agent_start_queue.successors(cfg, state) if step.kind == CRASH}
+            want = {f"Q{i}: killed" for i, t in enumerate(state.tickets) if t.phase in ("in", *agent_start_queue.HOLDING)}
+            want |= {f"S{j}: killed" for j, run in enumerate(state.runs) if run is not None and run.pc != "check"}
+            assert labels == want, state
 
 
 # --- sensitivity probes (guards that are no past defect) ---------------------------
 
 PROBES: dict[str, tuple[str, str, Callable[..., Any], str]] = {
-    # The advisor appends a candidate without re-checking its evidence.
-    "append-without-the-evidence-recheck": ("core", "_evidence_holds", lambda s, k: True, "OnlyValidatedNotesLeave"),
-    # The relay ends a pass on a busy terminal and marks the note handled.
-    "settle-a-busy-controller": ("core", "_typed_or_settled", lambda cfg, s: "typed" if s.ctl == "idle" else "settled",
-                                 "EveryNoteReachesTheController"),
+    # _slot tries one slot too many (range(self.slots + 1)).
+    "one-slot-too-many": ("queue", "_free_slot",
+                          lambda cfg, s: next((k for k in range(cfg.slots + 1)
+                                               if k not in {t.slot for t in s.tickets
+                                                            if t.phase in agent_start_queue.HOLDING}), None),
+                          "AtMostMaxParallelPastTheQueue"),
+    # _head ignores a live older ticket.
+    "head-ignores-older-tickets": ("queue", "_head", lambda cfg, s, i: ("pass", -1), "OldestLiveTicketStartsFirst"),
+    # _alive never takes the lock of a dead waiter: its file blocks every younger one for good.
+    "a-dead-ticket-blocks": ("queue", "_head",
+                             lambda cfg, s, i: next((("wait", j) for j in range(i) if s.tickets[j].wait != "none"),
+                                                    ("pass", -1)), "QueueDrains"),
+    # The stagger is never waited for.
+    "no-stagger": ("queue", "_stagger_running", lambda cfg, s: False, "StartsAreStaggered"),
+    # refuse_duplicates compares nothing.
+    "duplicates-allowed": ("batches", "_duplicate", lambda cfg, lines: False, "ADuplicateBatchIsRefused"),
 }
 
 
@@ -120,6 +143,6 @@ PROBES: dict[str, tuple[str, str, Callable[..., Any], str]] = {
 def test_a_removed_guard_is_caught(probe: str, monkeypatch: pytest.MonkeyPatch) -> None:
     config, attr, mutant, catches = PROBES[probe]
     fixed = _fixed(config)  # cached: compute it before the guard is removed
-    monkeypatch.setattr(agent_notes, attr, mutant)
+    monkeypatch.setattr(agent_start_queue, attr, mutant)
     report = check(spec(CONFIGS[config]))
     assert catches in report.violations and catches not in fixed.violations, report.summary()

@@ -571,6 +571,15 @@ boundary. Updating a modelled machine updates its model, Broken flags and tests
 together; main violations are reported, not fixed in the model, and flags carry
 no issue, PR or commit references.
 
+The agents VM's four process models (`tests/specs_agent_*.py`) are not in the
+unit collection, which admits no skip. `scripts/agent_models.py` runs them in one
+unit job when a changed file reaches them by the selection of `qa:local`: the
+agents VM's tools, `checker.py`, the models. They also run without a merge base
+(main, nightly, dispatched, tag and release runs), on an unreadable change list, a
+broad input, or a file no test maps to. Otherwise the job prints `SKIPPED, not run`
+and GitHub shows the run step as skipped; that is never evidence that they passed.
+Run them with `python scripts/agent_models.py run` (no `--base`: always).
+
 Two models without a tie to the code were retired: the agent's serving gate and
 the site disposal launcher. A fault planted in the real code for each of their
 properties fails the ordinary test named here (`tests/test_serving_gate.py` and
