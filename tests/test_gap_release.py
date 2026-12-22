@@ -212,7 +212,7 @@ def _build_fixture(
         "qdrant: docker.io/qdrant/qdrant:v1.19.2-unprivileged",
         f"qdrant_digest: {qd}",
         f"qdrant_config_digest: {qcfg}",
-        "openobserve: public.ecr.aws/zinclabs/openobserve:v1.1.2",
+        "openobserve: public.ecr.aws/zinclabs/openobserve:v1.2.0",
         f"openobserve_digest: {ood}",
         f"openobserve_config_digest: {oocfg}",
         "otelcol: ghcr.io/open-telemetry/otelcol:0.160.0",

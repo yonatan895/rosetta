@@ -957,7 +957,7 @@ checksums **after**.
 - Load re-verifies the signature, then checksums, then the `IMAGE_SHA`
   against the manifest, then every packed image digest (five, seven with the Open WebUI pair) — and pushes under fixed
   names: `qdrant/qdrant:v1.19.2-unprivileged`,
-  `openobserve/openobserve:v1.1.2`,
+  `openobserve/openobserve:v1.2.0`,
   `otel/opentelemetry-collector-contrib:0.160.0`,
   `rosetta-ingest:<SHA>`, `rosetta-agent:<SHA>`, and, when the bundle carries them,
   `rosetta-openwebui:v0.13.4-slim` and `nginxinc/nginx-unprivileged:1.30.6-alpine`; an older bundle's
@@ -2135,7 +2135,7 @@ and CI tooling have different owners and pull credentials.
 | Agent | `rosetta-agent:<IMAGE_SHA>` | packed config digest, then deployed by registry manifest digest | `load.sh` | cluster pods |
 | Ingest | `rosetta-ingest:<IMAGE_SHA>` | as the agent | `load.sh` | ingest Job |
 | Qdrant | `qdrant/qdrant:v1.19.2-unprivileged` | tag (the vendored chart cannot render a digest); running `imageID` compared | `load.sh` | cluster pods |
-| OpenObserve OSS (ADR-0006) | `openobserve/openobserve:v1.1.2` | packed config digest at its registry tag; the chart references it by tag and the running pod's `imageID` is compared with the verified registry digest | `load.sh` | cluster pods when tracing is on with an empty `tracing.endpoint` |
+| OpenObserve OSS (ADR-0006) | `openobserve/openobserve:v1.2.0` | packed config digest at its registry tag; the chart references it by tag and the running pod's `imageID` is compared with the verified registry digest | `load.sh` | cluster pods when tracing is on with an empty `tracing.endpoint` |
 | otelcol-contrib (ADR-0006) | `otel/opentelemetry-collector-contrib:0.160.0` | as OpenObserve | `load.sh` | cluster pod (`Deployment/otelcol`, container `otelcol`) beside OpenObserve when `METRICS_ENABLED=true` |
 | Open WebUI front end (default on, ADR-0007/ADR-0008) | `rosetta-openwebui:v0.13.4-slim` | as the agent; absent while `images.txt` says `sha256:PENDING` (the factory records the pushed manifest digest of the image built from `images/openwebui/Containerfile`, the recipe the `scripts/openwebui/` dev environment and acceptance lane also build); the upstream `open-webui/open-webui:v0.13.4-slim` line is factory build provenance, never pushed | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `openwebui`) when `openwebui.enabled` |
 | Open WebUI allow-list proxy (ADR-0007 E1, **Verifier-owned** where the workflow builds or mirrors images) | `nginxinc/nginx-unprivileged:1.30.6-alpine` | pinned by digest in `images.txt`; bundled as `openwebui-proxy-image.tar` exactly when the Open WebUI member is | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `proxy`) when `openwebui.enabled` |
@@ -2638,14 +2638,14 @@ enforcing CNI. The console is reached by port-forward only.
 
 Settings (tracing off needs none of them):
 
-- `images.openobserve` (`v1.1.2`) and `images.otelcol` (`0.160.0`): repository plus tag, like the
+- `images.openobserve` (`v1.2.0`) and `images.otelcol` (`0.160.0`): repository plus tag, like the
   other images; the digest pin lives in `images.txt` and is enforced at pack/load.
 - `openobserve.runAsId` (operator key `OPENOBSERVE_RUN_AS_ID`, default unset): on plain Kubernetes such as the Kind lanes the image runs as root, so set one non-root id used as runAsUser/runAsGroup/fsGroup; leave unset on OpenShift, where restricted-v2 assigns the identity.
 - `openobserve.credentialsSecretName` (default `openobserve-credentials`; an emptied name fails the
   render): the Secret must exist at deploy time (`deploy.sh` checks it) with keys
   `root-user-email`, `root-user-password`, `otlp-headers` (`Authorization=Basic <b64>`, read by the
   agent and ingest Job as `OTEL_EXPORTER_OTLP_HEADERS`) and `metrics-auth` (`Basic <b64>`, read by
-  the collector). No credential value is in values or the ConfigMap. `deploy.sh` refuses a weak password before any mutation (`E_OPENOBSERVE_WEAK_PASSWORD`, value never printed). OpenObserve v1.1.2 refuses to start with a weak root password: `root-user-password` must be 8-128 characters with a lowercase letter, an uppercase letter, a digit and a special character.
+  the collector). No credential value is in values or the ConfigMap. `deploy.sh` refuses a weak password before any mutation (`E_OPENOBSERVE_WEAK_PASSWORD`, value never printed). OpenObserve v1.2.0 refuses to start with a weak root password: `root-user-password` must be 8-128 characters with a lowercase letter, an uppercase letter, a digit and a special character.
 
 `tracing.endpoint` set is the generic OTLP/HTTP escape hatch: the agent exports there, and no
 OpenObserve or collector renders. Export stays fail-open.

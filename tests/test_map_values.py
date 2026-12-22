@@ -1221,7 +1221,7 @@ def test_openobserve_and_otelcol_images_follow_tracing(monkeypatch, mapper_env, 
         assert load_values(out)["tracing"]["endpoint"] == (endpoint if endpoint != "off" else "")
         return
     assert images["openobserve"] == {
-        "repository": "reg.internal/openobserve/openobserve", "tag": "v1.1.2",
+        "repository": "reg.internal/openobserve/openobserve", "tag": "v1.2.0",
         "pullPolicy": "IfNotPresent"}
     assert images["otelcol"] == {
         "repository": "reg.internal/otel/opentelemetry-collector-contrib", "tag": "0.160.0",

@@ -62,7 +62,7 @@ def o2_backend(tmp_path_factory):
     tag, digest = line.split()[:2]
     image = tag.rsplit(":", 1)[0] + "@" + digest
     subprocess.run(["docker", "image", "inspect", image], check=True, capture_output=True)
-    user, password = "probe@openobserve.invalid", uuid.uuid4().hex + uuid.uuid4().hex + "Aa1!"  # v1.1.2 refuses a weak root password
+    user, password = "probe@openobserve.invalid", uuid.uuid4().hex + uuid.uuid4().hex + "Aa1!"  # v1.2.0 refuses a weak root password
     env_file = tmp_path_factory.mktemp("o2") / "o2.env"
     env_file.touch(mode=0o600)
     env_file.write_text(
@@ -398,7 +398,7 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
                 time.sleep(0.2)
         assert len(roots) == 1
         root = roots[0]
-        # OpenObserve v1.0.4/v1.1.2 flatten attributes to underscore column names.
+        # OpenObserve v1.1.2/v1.2.0 flatten attributes to underscore column names.
         assert root["trace_id"] == trace_id and root["duration"] > 0
         assert root["reference_parent_span_id"] == parent_id
         assert root["rag_stream_aborted"] in (True, "true")

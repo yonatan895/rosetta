@@ -2735,7 +2735,7 @@ def test_openobserve_backend_contract():
     pod = dep["spec"]["template"]["spec"]
     assert pod["securityContext"] == {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}}
     c = pod["containers"][0]
-    assert c["image"] == "reg.internal/openobserve/openobserve:v1.1.2"
+    assert c["image"] == "reg.internal/openobserve/openobserve:v1.2.0"
     assert c["securityContext"] == {
         "allowPrivilegeEscalation": False,
         "readOnlyRootFilesystem": True,

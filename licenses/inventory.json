@@ -54,13 +54,13 @@
     {
       "approval_ref": "gh:yonatan895/qdrant-pdf-rag#956 maintainer approval 2026-10-23; ADR-0006",
       "bind": {
-        "digest": "sha256:4a154849432f75c4fb024de32fe34163c02406c905dab22bf8d213d2e3386392",
-        "images_txt": "docker.io/openobserve/openobserve:v1.1.2"
+        "digest": "sha256:896361d533cac56ef346d940b1ddd6664e04d5f9606bd80b4a2e28069a33020e",
+        "images_txt": "docker.io/openobserve/openobserve:v1.2.0"
       },
       "class": "network-copyleft",
       "decision": {
         "date": "2026-10-23",
-        "disposition": "AGPL-3.0 accepted in ADR-0006 for the unmodified upstream OSS binary run as a separate service; no modification of Enterprise behaviour or limits; v1.1.2 (released 2026-10-20, repository LICENSE read at tag v1.1.2 is GNU AGPL-3.0) replaces v1.0.4 under the 2026-10-23 scope decision on #956",
+        "disposition": "AGPL-3.0 accepted in ADR-0006 for the unmodified upstream OSS binary run as a separate service; no modification of Enterprise behaviour or limits; v1.2.0 (released 2026-11-24, repository LICENSE read at tag v1.2.0 is GNU AGPL-3.0, byte-identical to the v1.1.2 LICENSE) replaces v1.1.2 under the 2026-10-23 scope decision on #956, as a dedicated pin bump approved by the maintainer 2026-12-22",
         "owner": "yonatan895"
       },
       "distributed_by_repo": true,
@@ -68,8 +68,8 @@
       "kind": "image",
       "license_declared": "AGPL-3.0 upstream OSS edition; Enterprise features are not enabled or modified",
       "license_spdx": "AGPL-3.0-only",
-      "name": "OpenObserve OSS v1.1.2",
-      "obligation": "AGPL-3.0 sections 4-6: the image is transferred unmodified with its notices and license; the Corresponding Source is the upstream v1.1.2 source and is not bundled here. Section 13 applies only if the program is modified, which ADR-0006 forbids. Base layer and bundled-module licenses inside the image are not enumerated (#371).",
+      "name": "OpenObserve OSS v1.2.0",
+      "obligation": "AGPL-3.0 sections 4-6: the image is transferred unmodified with its notices and license; the Corresponding Source is the upstream v1.2.0 source and is not bundled here. Section 13 applies only if the program is modified, which ADR-0006 forbids. Base layer and bundled-module licenses inside the image are not enumerated (#371).",
       "ships_in": [
         "openobserve-image.tar"
       ],

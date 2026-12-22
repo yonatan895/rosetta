@@ -940,7 +940,7 @@ def set_unit_line(doc, line):
 # The tags scripts/airgap/load.sh pushes for the two service images: true names of the runtime
 # images, never of a job service.
 QDRANT_TAG = '${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged'
-OPENOBSERVE_TAG = '${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.1.2'
+OPENOBSERVE_TAG = '${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.2.0'
 NEGATIVE_CONTROLS = {
     'allow_failure on unit lane': lambda d: d['test'].update(allow_failure=True),
     'allow_failure on the child trigger': lambda d: d['lanes'].update(allow_failure=True),
@@ -2199,7 +2199,7 @@ def test_every_job_service_is_the_images_txt_pin_in_digest_form():
     images = (ROOT / 'images.txt').read_text()
     expected = {}
     # A second reading of images.txt, by its lines, independent of image_pins.
-    for repository, tag in (('qdrant/qdrant', 'v1.19.2-unprivileged'), ('openobserve/openobserve', 'v1.1.2')):
+    for repository, tag in (('qdrant/qdrant', 'v1.19.2-unprivileged'), ('openobserve/openobserve', 'v1.2.0')):
         (digest,) = re.findall(rf'(?m)^docker\.io/{re.escape(repository)}:{re.escape(tag)}\s+(sha256:[0-9a-f]{{64}})$',
                                images)
         expected[repository] = '${CI_APPROVED_REGISTRY}/' + repository + '@' + digest

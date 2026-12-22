@@ -128,7 +128,7 @@ def test_recorded_decisions_match_the_maintainer_dispositions():
     assert by_id["image:openobserve"]["status"] == "approved" and by_id["image:openobserve"]["obligation"]
     assert by_id["image:otelcol-contrib"]["license_spdx"] == "Apache-2.0"
     assert "image:jaeger" not in by_id  # OpenObserve is the only trace backend (ADR-0006)
-    assert by_id["image:openobserve"]["bind"]["images_txt"].endswith("openobserve:v1.1.2")
+    assert by_id["image:openobserve"]["bind"]["images_txt"].endswith("openobserve:v1.2.0")
     assert "image:oauth-proxy" not in by_id  # the console sidecar is retired (ADR-0018)
     assert by_id["model:bm25-sparse-weights"]["license_spdx"] == "Apache-2.0"
     rpm_list = REPO / "licenses/ubi9-python-314-minimal.rpms.txt"

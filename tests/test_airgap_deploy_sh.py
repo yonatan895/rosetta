@@ -664,7 +664,7 @@ def test_agent_qdrant_write_key_fails_closed(tree):
 ROLE_REFS = {
     "qdrant": "reg.internal/qdrant/qdrant:v1.19.2-unprivileged",
     "agent": f"reg.internal/rosetta-agent:{IMAGE_SHA}",
-    "openobserve": "reg.internal/openobserve/openobserve:v1.1.2",
+    "openobserve": "reg.internal/openobserve/openobserve:v1.2.0",
     "otelcol": "reg.internal/otel/opentelemetry-collector-contrib:0.160.0",
 }
 ROLE_REPOS = {
@@ -1011,7 +1011,7 @@ def test_tracing_on_deploys_openobserve_and_off_removes_it(tree):
     assert r.returncode == 0, r.stderr
     oo = (tree[0] / "dist" / "openobserve-rendered.yaml").read_text()
     agent = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    assert "reg.internal/openobserve/openobserve:v1.1.2" in oo
+    assert "reg.internal/openobserve/openobserve:v1.2.0" in oo
     assert "namespace: ns" in oo
     assert_no_placeholders(oo)
     assert_no_placeholders(agent)
@@ -1057,7 +1057,7 @@ def test_missing_registry_image_refuses_before_any_mutation(tree, role):
     assert _run(tree, *metrics).returncode == 0
 
 
-# OpenObserve v1.1.2 crash-loops on a weak root password: refuse it up front with a
+# OpenObserve v1.2.0 crash-loops on a weak root password: refuse it up front with a
 # stable code and never echo the value.
 @pytest.mark.parametrize("password", ["abcdef0123456789abcdef", "Short1!", "NOLOWER-123", "nodigit-Aaaa",
                                      "NoSpecial123x", "x" * 129 + "Aa1!"])
@@ -1978,7 +1978,7 @@ def test_release_renders_first_party_images_by_verified_digest(tree):
     # Chart values carry repository and tag only; the digests are enforced at
     # pack/load and by the registry and running-pod checks.
     assert 'repository: "reg.internal/openobserve/openobserve"' in values
-    assert 'tag: "v1.1.2"' in values
+    assert 'tag: "v1.2.0"' in values
     assert digests["openobserve"] not in values and digests["otelcol"] not in values
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert f"image: reg.internal/rosetta-agent@{digests['agent']}" in rendered

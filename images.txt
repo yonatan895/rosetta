@@ -6,12 +6,13 @@
 #
 # name                                                                  digest
 docker.io/qdrant/qdrant:v1.19.2-unprivileged                           sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
-# ADR-0006 trace/metrics backend (#956): OpenObserve OSS v1.1.2 (AGPL-3.0,
-# unmodified upstream binary, released 2026-10-20) and the stateless otelcol-contrib
+# ADR-0006 trace/metrics backend (#956): OpenObserve OSS v1.2.0 (AGPL-3.0,
+# unmodified upstream binary, released 2026-11-24) and the stateless otelcol-contrib
 # scraper/forwarder from the #782 qualification trial. Both digests are manifest
-# lists; the OpenObserve one was read with skopeo inspect --raw on docker.io.
+# lists; the OpenObserve one is the manifest-list digest recorded from the connected
+# host's own pull (docker image inspect RepoDigests), not a public-registry fetch.
 # OpenObserve is the only trace backend (#956); Jaeger is no longer pinned.
-docker.io/openobserve/openobserve:v1.1.2                               sha256:4a154849432f75c4fb024de32fe34163c02406c905dab22bf8d213d2e3386392
+docker.io/openobserve/openobserve:v1.2.0                               sha256:896361d533cac56ef346d940b1ddd6664e04d5f9606bd80b4a2e28069a33020e
 docker.io/otel/opentelemetry-collector-contrib:0.160.0                 sha256:799dc6cf12c96192af37b5bdba804da8c10b3bc563b43cb90c3f3c58d9572ad6
 registry.access.redhat.com/ubi9/python-314-minimal:9.9                 sha256:30a3131dd35d3af85092047a9ad8cd5b292563a6755332be4d35ac73f3559b11
 # ADR-0007/ADR-0008 docs front end (#1074, on by default; OPENWEBUI_ENABLED=false opts out):

@@ -714,7 +714,7 @@ def test_load_signed_missing_task_member_refuses_before_push(load_tree):
 REGISTRY = "reg.internal:5000"
 REF = {
     "qdrant": f"{REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged",
-    "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.1.2",
+    "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.2.0",
     "otelcol": f"{REGISTRY}/otel/opentelemetry-collector-contrib:0.160.0",
     "ingest": f"{REGISTRY}/rosetta-ingest:{IMAGE_SHA}",
     "agent": f"{REGISTRY}/rosetta-agent:{IMAGE_SHA}",
