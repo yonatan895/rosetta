@@ -611,7 +611,7 @@ def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypa
         )
 
     def _req(request_id: str, *, suppressed: bool = False):
-        state = SimpleNamespace(request_id=request_id, feedback_query="What is LFAREA?")
+        state = SimpleNamespace(request_id=request_id, feedback_query="What is LFAREA?", chat_recordable=True)
         if suppressed:
             state.feedback_suppressed = True
         return SimpleNamespace(state=state)

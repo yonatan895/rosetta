@@ -101,8 +101,8 @@ class _Call:
             "raw_path": self.path.encode(),
             "query_string": self.query,
             "root_path": "",
-            "headers": [(b"content-type", self.content_type), *self._framing_headers(),
-                        *self.extra_headers],
+            "headers": [(b"content-type", self.content_type), (b"x-rosetta-chat", b"ordinary"),
+                        *self._framing_headers(), *self.extra_headers],
             "client": ("127.0.0.1", 1),
             "server": ("test", 80),
         }

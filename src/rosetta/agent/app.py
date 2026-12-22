@@ -1484,6 +1484,13 @@ def _json_with(response: Response | None, body: BaseModel, extra: dict):
     )
 
 
+def _states_ordinary_chat(request: Request) -> bool:
+    """The docs Pipe's statement that a turn may be recorded (docs/agent.md#temporary-chats). A Pipe
+    from before it cannot tell a temporary chat, and its calls look like any other caller's, so a
+    `/v1/chat*` turn without exactly this header is not recorded."""
+    return request.headers.getlist("x-rosetta-chat") == ["ordinary"]
+
+
 def _record_feedback(
     request: Request, endpoint: FeedbackEndpoint, output: AnswerCoreOutput, fields: dict
 ) -> None:
@@ -1491,6 +1498,8 @@ def _record_feedback(
     client = feedback
     query = getattr(request.state, "feedback_query", None)
     if client is None or not isinstance(query, str):
+        return
+    if endpoint in ("chat", "chat_stream") and not getattr(request.state, "chat_recordable", False):
         return
     # Every source's marker, from the one frame table (z/OS's included), read when called.
     if getattr(request.state, "feedback_suppressed", False) or any(
@@ -1990,6 +1999,9 @@ class ChatRequest(BoundedRequestText):
     # an ordinary turn, an explicit null the fixed 422 a body without the field had for it, and
     # any boolean while STATE_OF_PLAY_ENABLED is off a 422 before any model call.
     state_of_play: StrictBool | None = None
+    # A temporary chat's turn, stated by the docs Pipe (docs/agent.md#temporary-chats): never
+    # recorded. Null and false are absent.
+    temporary_chat: StrictBool | None = None
     # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
     # The chat with its summary applied (docs/agent.md#chat-auto-compact).
@@ -3443,6 +3455,7 @@ async def chat_completions(request: Request, response: Response):
 
 async def _chat_from_body(request: Request, response: Response, owner: _RequestSpan):
     req = await _read_chat_request(request, owner)
+    request.state.chat_recordable = not req.temporary_chat and _states_ordinary_chat(request)
     owner.span.set_attribute("rag.stream", req.stream)
     return await _chat_response(req, response, owner)
 

@@ -126,6 +126,9 @@ def _messages(*turns: tuple[str, Any]) -> list[dict[str, Any]]:
     return [{"role": role, "content": content} for role, content in turns]
 
 
+SAVED_CHAT = "3f2f6f0e-6a86-4a55-9c55-0d6f3b1f3a11"  # as Open WebUI's `str(uuid4())`
+
+
 async def owui_stream(result: Any, events: list[dict[str, Any]]) -> str:
     """Open WebUI v0.13.4's Pipe stream wrapper: a dict becomes a `data:` frame, a `data:` string is
     forwarded raw, any other string is a content chunk; a frame with a top-level `event` is emitted
@@ -178,7 +181,7 @@ def run_pipe(fake: FakeAgent | None, *, messages: list[dict[str, Any]] | None = 
     async def main() -> str:
         result = await pipe.pipe(body, __user__=user or {"id": "u1"},
                                  __event_emitter__=emit, __task__=task,
-                                 __metadata__=metadata or {})
+                                 __metadata__={"chat_id": SAVED_CHAT} if metadata is None else metadata)
         if isinstance(result, str):
             return result
         assert stream, "a non-streaming call must get one string, not a generator"
@@ -1409,6 +1412,20 @@ def test_no_answer_reference_without_a_finished_agent_answer(references_on, fram
     assert "Answer reference" not in content
 
 
+@pytest.mark.parametrize(("metadata", "stated", "field"), [
+    ({"chat_id": ""}, "ordinary", None),  # an API call without a chat
+    ({"chat_id": f"channel:{SAVED_CHAT}"}, "ordinary", None),
+    ({"chat_id": f"incognito:{SAVED_CHAT}"}, None, True),  # a prefix this Pipe does not know
+    ({}, None, None),  # no id at all: neither statement, so the agent records nothing
+])
+def test_the_chat_id_decides_the_statement_and_the_reference(references_on, metadata, stated, field):
+    fake = FakeAgent([f.replace("chatcmpl-x", "chatcmpl-0123456789ab") for f in _frames("Answer.")])
+    content, _ = run_pipe(fake, metadata=metadata)
+    (request,), (body,) = fake.requests, fake.bodies()
+    assert (request.headers.get("x-rosetta-chat"), body.get("temporary_chat")) == (stated, field)
+    assert content.endswith(REFERENCE) is (stated is not None)
+
+
 def test_answer_reference_never_follows_a_failure_text(references_on):
     content, _ = run_pipe(FakeAgent(status=502, body=b'{"code":"upstream_error","message":"x"}'))
     assert "Answer reference" not in content
@@ -2403,6 +2420,7 @@ def _recorded_headers() -> list[tuple[bytes, bytes]]:
             (b"Connection", b"keep-alive"),
             (b"User-Agent", library["user-agent"].encode()),
             (b"accept", b"text/event-stream"),
+            (b"X-Rosetta-Chat", b"ordinary"),
             (b"Content-Length", b"87"),
             (b"Content-Type", b"application/json")]
 
@@ -2456,7 +2474,7 @@ def test_audit_on_adds_only_the_tag_header_and_no_identity(audit_on, monkeypatch
     (request,) = fake.requests
     recorded = _recorded_headers()
     assert request.headers.raw == [
-        *recorded[:5], (b"X-Zos-Audit-Tag", USER_TAG.encode()), *recorded[5:]]
+        *recorded[:6], (b"X-Zos-Audit-Tag", USER_TAG.encode()), *recorded[6:]]
     assert request.content == RECORDED_BODY
     wire = (str(request.url).encode() + b"\n" + request.content + b"\n"
             + b"\n".join(name + b": " + value for name, value in request.headers.raw))
@@ -2480,8 +2498,8 @@ def test_audit_on_sends_the_read_secret_after_the_tag_and_shows_it_nowhere(
     (request,) = fake.requests
     recorded = _recorded_headers()
     assert request.headers.raw == [
-        *recorded[:5], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
-        (b"X-Zos-Pipe-Secret", PIPE_SECRET.encode()), *recorded[5:]]
+        *recorded[:6], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
+        (b"X-Zos-Pipe-Secret", PIPE_SECRET.encode()), *recorded[6:]]
     assert request.content == RECORDED_BODY
     shown = content + json.dumps(events) + "\n".join(r.getMessage() for r in caplog.records)
     assert PIPE_SECRET not in shown and AUDIT_KEY not in shown
@@ -2499,7 +2517,7 @@ def test_audit_on_with_an_unusable_read_secret_sends_only_the_tag(audit_on, monk
     content, _ = run_pipe(fake, user=AUDIT_USER)
     (request,) = fake.requests
     recorded = _recorded_headers()
-    assert request.headers.raw == [*recorded[:5], (b"X-Zos-Audit-Tag", USER_TAG.encode()), *recorded[5:]]
+    assert request.headers.raw == [*recorded[:6], (b"X-Zos-Audit-Tag", USER_TAG.encode()), *recorded[6:]]
     assert content != AUDIT_UNAVAILABLE
 
 
@@ -2745,9 +2763,9 @@ def test_tool_research_entry_sends_the_opt_in_with_the_secret_and_the_tag(
     assert (request.method, str(request.url)) == ("POST", "http://rag-agent:8080/v1/chat")
     recorded = _recorded_headers()
     assert request.headers.raw == [
-        *recorded[:5], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
+        *recorded[:6], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
         (b"X-Zos-Pipe-Secret", ENTRY_SECRET.encode()),
-        (b"Content-Length", str(len(TOOLS_BODY)).encode()), recorded[6]]
+        (b"Content-Length", str(len(TOOLS_BODY)).encode()), recorded[7]]
     assert PIPE_SECRET.encode() not in [value for _, value in request.headers.raw]
     assert request.content == TOOLS_BODY
     body = json.loads(request.content)
@@ -2771,9 +2789,9 @@ def test_tool_research_entry_with_zos_reads_off_sends_its_own_secret_and_one_tag
     (request,) = fake.requests
     recorded = _recorded_headers()
     assert request.headers.raw == [
-        *recorded[:5], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
+        *recorded[:6], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
         (b"X-Zos-Pipe-Secret", ENTRY_SECRET.encode()),
-        (b"Content-Length", str(len(TOOLS_BODY)).encode()), recorded[6]]
+        (b"Content-Length", str(len(TOOLS_BODY)).encode()), recorded[7]]
     assert request.content == TOOLS_BODY
     shown = content + json.dumps(events) + "\n".join(r.getMessage() for r in caplog.records)
     for hidden in (ENTRY_SECRET, AUDIT_KEY, USER_TAG, USER_ID):
@@ -3654,7 +3672,8 @@ def test_an_answer_can_be_rated_whatever_becomes_of_its_summary(compact_on, monk
 
     async def consume():
         async for text in await pipe.pipe({"model": "docs", "stream": True, "messages": _messages(("user", QUESTION))},
-                                          __user__={"id": "u1"}, __event_emitter__=emit, __task__=None, __metadata__={}):
+                                          __user__={"id": "u1"}, __event_emitter__=emit, __task__=None,
+                                          __metadata__={"chat_id": SAVED_CHAT}):
             shown.append(text if isinstance(text, str) else text["choices"][0]["delta"].get("content") or "")
 
     async def main():

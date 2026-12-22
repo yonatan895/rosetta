@@ -3101,7 +3101,9 @@ all off by default; there is no `airgap.env` key for them yet.
   needs the browser's live socket registration, which the pod holds in memory (the chart has no
   Redis). A pod restart (deploy, rollout, eviction) therefore loses every open temporary chat: the
   conversation cannot continue and its text is gone; the user starts a new one (source
-  reading at v0.13.4). `temporaryEnforced`
+  reading at v0.13.4). The feedback store does not record them either
+  ([contract](agent.md#temporary-chats)), so with `temporaryEnforced` on it stays almost empty.
+  `temporaryEnforced`
   (`USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED`) stops non-admins from starting a saved chat: the
   server refuses to create or import one. Admins are exempt, and a chat saved earlier can still be
   continued and stays until the purge. To enforce for one group only, leave this off and set the group's permission in the

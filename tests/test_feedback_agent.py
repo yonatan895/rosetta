@@ -179,6 +179,21 @@ def test_zos_observation_history_suppresses_feedback_and_next_manual_turn_record
     assert record.query == QUERY
 
 
+@pytest.mark.parametrize(("headers", "field"), [
+    ([], {}),  # a docs Pipe from before the statement, or any other caller
+    ([("X-Rosetta-Chat", "temporary")], {}),
+    ([("X-Rosetta-Chat", "ordinary"), ("X-Rosetta-Chat", "temporary")], {}),
+    ([("X-Rosetta-Chat", "ordinary")], {"temporary_chat": True}),
+])
+def test_a_chat_turn_not_stated_as_an_ordinary_chats_is_answered_and_not_recorded(feedback_client, headers, field):
+    """ADR-0005: the agent cannot tell a temporary chat by itself, so silence is never consent."""
+    del feedback_client.headers["x-rosetta-chat"]
+    body = {"messages": [{"role": "user", "content": QUERY}], **field}
+    response = feedback_client.post("/v1/chat", json=body, headers=headers)
+    assert response.status_code == 200 and response.json()["choices"][0]["message"]["content"]
+    assert _records() == []
+
+
 def test_splunk_observation_history_suppresses_feedback_with_the_tool_unlisted(feedback_client):
     """A chat whose history carries a Splunk observation stays out of the store whatever the
     tool switch says (rows are never stored), as the z/OS marker does: here the tool is off."""
