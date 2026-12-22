@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 log = logging.getLogger(__name__)
 
-from rosetta.agent import turn_record
+from rosetta.agent import caller_key, turn_record
 from rosetta.agent.chat_turn import prepare_chat_turn
 from rosetta.agent.excerpt_numbers import without_numbers
 from rosetta.agent.gitlab_tool import SYSTEM_PROMPT_GITLAB_EXTENSION, GitLabObservation
@@ -2652,7 +2652,8 @@ class HttpxLLMClient:
 
     def _auth(self, credential: ModelCredential | None) -> dict[str, str]:
         """This call's own credential; without one (tools that call the client directly) the
-        configured key."""
+        configured key. A caller's key that this turn has lost ends the call here."""
+        caller_key.still_usable(credential)
         return bearer_auth_headers(self._settings.llm_api_key if credential is None else credential.key)
 
     def _pool_limits(self) -> httpx2.Limits:
@@ -2670,6 +2671,7 @@ class HttpxLLMClient:
             self._cached_sync_client = httpx2.Client(
                 timeout=self._settings.answer_timeout_s,
                 transport=httpx2.HTTPTransport(retries=0, limits=self._pool_limits()),
+                cookies=caller_key.cookie_jar(self._settings),
             )
         return self._cached_sync_client
 
@@ -2680,6 +2682,7 @@ class HttpxLLMClient:
             self._cached_async_client = httpx2.AsyncClient(
                 timeout=self._settings.answer_timeout_s,
                 transport=httpx2.AsyncHTTPTransport(retries=0, limits=self._pool_limits()),
+                cookies=caller_key.cookie_jar(self._settings),
             )
         return self._cached_async_client
 
@@ -2735,6 +2738,7 @@ class HttpxLLMClient:
         base_url: str,
         headers: dict[str, str],
         body_stream: dict[str, Any],
+        credential: ModelCredential | None,
     ) -> ChatResult:
         """One buffered answer read over a stream: a gateway forwards client disconnects to the
         engine for streams only. Total `answer_timeout_s` wait (a stream timeout renews per frame),
@@ -2753,6 +2757,7 @@ class HttpxLLMClient:
                     headers=headers,
                 ) as stream_resp,
             ):
+                await caller_key.acheck(stream_resp, credential)
                 stream_resp.raise_for_status()
                 if _is_json_response(stream_resp):
                     json_body = await stream_resp.aread()
@@ -2786,6 +2791,7 @@ class HttpxLLMClient:
                 base_url,
                 headers,
                 _chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=True),
+                credential,
             )
         try:
             t0 = time.monotonic()
@@ -2797,6 +2803,7 @@ class HttpxLLMClient:
                 json=body_stream,
                 headers=headers,
             ) as stream_resp:
+                await caller_key.acheck(stream_resp, credential)
                 stream_resp.raise_for_status()
                 async for line in stream_resp.aiter_lines():
                     _feed_sse_line(state, line, t0)
@@ -2827,6 +2834,7 @@ class HttpxLLMClient:
             json=body,
             headers=headers,
         )
+        await caller_key.acheck(resp, credential)
         resp.raise_for_status()
         return _chat_result_from_response(resp.json())
 
@@ -2853,6 +2861,7 @@ class HttpxLLMClient:
             json=body,
             headers=headers,
         ) as stream_resp:
+            await caller_key.acheck(stream_resp, credential)
             stream_resp.raise_for_status()
             async for line in stream_resp.aiter_lines():
                 delta = _feed_sse_line(state, line, t0)
@@ -2893,6 +2902,7 @@ class HttpxLLMClient:
                 json=fallback_body,
                 headers=headers,
             )
+            await caller_key.acheck(resp, credential)
             resp.raise_for_status()
             result = _chat_result_from_response(resp.json())
             if not result.content:
@@ -2943,6 +2953,7 @@ class HttpxLLMClient:
                 json=_chat_body(model, serialized, reasoning_effort, temperature, args=self._request_args, max_tokens=max_tokens, stream=True),
                 headers=headers,
             ) as stream_resp:
+                caller_key.check(stream_resp, credential)
                 stream_resp.raise_for_status()
                 if _is_json_response(stream_resp):
                     json_body = stream_resp.read()
@@ -2969,6 +2980,7 @@ class HttpxLLMClient:
                     json=body_stream,
                     headers=headers,
                 ) as stream_resp:
+                    caller_key.check(stream_resp, credential)
                     stream_resp.raise_for_status()
                     for line in stream_resp.iter_lines():
                         _feed_sse_line(state, line, t0)
@@ -2997,6 +3009,7 @@ class HttpxLLMClient:
             json=body,
             headers=headers,
         )
+        caller_key.check(resp, credential)
         resp.raise_for_status()
         return _chat_result_from_response(resp.json())
 

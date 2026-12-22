@@ -972,3 +972,27 @@ true
 {{- range .root.Values.toolResearch.tools -}}{{- if or (not $.own) (has . $own) -}}true{{- end -}}{{- end -}}
 {{- end -}}
 {{- end -}}
+
+{{/* The caller's model key (docs/agent.md#caller-model-keys): "true" while the site tunable
+     CALLER_MODEL_KEYS_ENABLED is on and Open WebUI, where users enter a key, is deployed. Everything
+     it renders follows from this. Without Open WebUI the agent alone reads the switch and refuses. */}}
+{{- define "rosetta.callerModelKeys" -}}
+{{- $agent := (.Values.tunables | default dict).agent | default dict -}}
+{{- if include "rosetta.openwebuiEnabled" . -}}
+{{- $on := eq (toString (get $agent "CALLER_MODEL_KEYS_ENABLED")) "true" -}}
+{{- if and (get $agent "DEPARTMENT_KEY_GROUPS") (not $on) -}}
+{{- fail "DEPARTMENT_KEY_GROUPS needs CALLER_MODEL_KEYS_ENABLED=true" -}}
+{{- end -}}
+{{- if and (get $agent "DEPARTMENT_KEY_GROUPS") (not (.Values.groupStatement | default dict).secretName) -}}
+{{- fail "DEPARTMENT_KEY_GROUPS needs groupStatement.secretName: the agent takes a user's groups only when Open WebUI signs them" -}}
+{{- end -}}
+{{- if $on -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "true" while a department key can be used: the agent then mounts Secret rag-department-keys. */}}
+{{- define "rosetta.departmentKeys" -}}
+{{- if and (include "rosetta.callerModelKeys" .) (dig "agent" "DEPARTMENT_KEY_GROUPS" "" (.Values.tunables | default dict)) -}}
+true
+{{- end -}}
+{{- end -}}

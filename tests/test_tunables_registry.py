@@ -367,24 +367,38 @@ def test_a_switch_that_needs_another_is_refused_true_alone_everywhere(monkeypatc
     assert str(caught.value) == entry.message()
 
 
-@pytest.mark.parametrize(("env", "message"), [
-    ({"TOOL_RESEARCH_PLAN_EFFORT": "high"}, "TOOL_RESEARCH_PLAN_EFFORT must be one of LLM_REASONING_EFFORTS or lowest"),
+SERVED_AND_SENT = {"LLM_REASONING_EFFORTS": "low,medium,high", "LLM_EFFORT_TRANSPORT": "top_level"}
+
+
+@pytest.mark.parametrize(("env", "message", "cure"), [
+    ({"TOOL_RESEARCH_PLAN_EFFORT": "high"}, "TOOL_RESEARCH_PLAN_EFFORT must be one of LLM_REASONING_EFFORTS or lowest",
+     SERVED_AND_SENT),
     ({"TOOL_RESEARCH_PLAN_EFFORT": "medium", "LLM_EFFORT_TRANSPORT": "none"},
      ("TOOL_RESEARCH_PLAN_EFFORT other than lowest needs LLM_EFFORT_TRANSPORT top_level or chat_template: "
-      "with none no effort is sent")),
-], ids=["not-listed", "not-sent"])
-def test_a_planning_effort_the_pod_would_refuse_stops_validate_the_mapper_and_config_check(env, message, tmp_path):
-    """The agent's start-up rule between TOOL_RESEARCH_PLAN_EFFORT and the effort keys, restated:
-    the same names-only message at validate, in the mapper and in airgap:config check; listed
-    and sent, the same effort passes."""
+      "with none no effort is sent"), SERVED_AND_SENT),
+    ({"CALLER_MODEL_KEYS_ENABLED": "true", "LLM_MODEL_REASONING": "m", "LLM_BASE_URL": "http://llm.example.invalid/v1"},
+     ("CALLER_MODEL_KEYS_ENABLED=true needs an https:// LLM_BASE_URL (or GATEWAY_BASE_URL): the model keys of users "
+      "and departments would cross the network unencrypted. Set the gateway's https:// address, with "
+      "GATEWAY_CA_CONFIGMAP for a site CA, or CALLER_MODEL_KEYS_ENABLED=false"),
+     {"LLM_BASE_URL": "https://llm.example.invalid/v1"}),
+], ids=["effort-not-listed", "effort-not-sent", "callers-keys-in-plain"])
+def test_a_combination_the_pod_would_refuse_stops_validate_the_mapper_and_config_check(
+    env, message, cure, tmp_path, monkeypatch
+):
+    """The agent's start-up rules between keys, restated: the same names-only message at validate,
+    in the mapper, in airgap:config check and from the agent; with the cure it passes."""
     from scripts.airgap.config_tool import check_config
 
     out = tmp_path / "values.yaml"
     for done in (run_tool("model_config.py", env=env), run_tool("map_values.py", "--out", str(out), env=env)):
         assert (done.returncode, done.stderr, done.stdout) == (1, f"FAIL: {message}\n", "") and not out.exists()
     assert message in check_config({"OPENWEBUI_ENABLED": "false", **env})[0]
-    served = {**env, "LLM_REASONING_EFFORTS": "low,medium,high", "LLM_EFFORT_TRANSPORT": "top_level"}
-    assert run_tool("model_config.py", env=served).returncode == 0
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError) as refused:
+        Settings(_env_file=None)
+    assert message in str(refused.value)
+    assert run_tool("model_config.py", env={**env, **cure}).returncode == 0
 
 
 @pytest.mark.parametrize(("env", "most"), [
@@ -754,7 +768,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "qdrant_url", "feedback_url", "feedback_store_path",
         "ingest_parse_tmp_dir", "bm25_cache_dir", "zowe_mcp_enabled", "zowe_mcp_base_url",
         "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "context_cache_path", "tool_research_splunk_url",
-        "tool_research_gitlab_url", "llm_model_id", "llm_models",
+        "tool_research_gitlab_url", "department_keys_path", "llm_model_id", "llm_models",
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
         "qdrant_api_key", "feedback_api_key", "feedback_service_token", "zowe_mcp_auth_token",

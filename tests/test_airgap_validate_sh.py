@@ -200,6 +200,9 @@ def test_unknown_dryrun_values_are_refused_before_any_stage(tree, value):
                  id='validate_gateway_secret_bad_name_fails_closed'),
     pytest.param({'GATEWAY_BASE_URL': 'sample-api/v1'}, None, ('GATEWAY_BASE_URL must begin with http:// or https://',),
                  id='shared_gateway_invalid_url_refuses'),
+    pytest.param({'CALLER_MODEL_KEYS_ENABLED': 'true', 'LLM_MODEL_REASONING': 'm', 'GATEWAY_BASE_URL': 'http://sample-api/v1'}, None,
+                 ('CALLER_MODEL_KEYS_ENABLED=true needs an https:// LLM_BASE_URL (or GATEWAY_BASE_URL)',),
+                 id='callers_model_keys_refuse_a_plain_shared_gateway'),
     pytest.param({'AGENT_ROUTE': 'maybe'}, None, ('AGENT_ROUTE (retired in ',),
                  id='validate_retired_route_key_refused_even_in_dryrun'),
     pytest.param({'AGENT_NETWORK_POLICY': 'maybe'}, None, ('AGENT_NETWORK_POLICY must be true/false',),
@@ -3059,6 +3062,29 @@ def test_validate_dry_run_route_render_uses_the_stand_in_ca_unless_one_is_given(
     r = _openwebui_run(tree, ROUTE_DESTINATION_CA_FILE=str(given))
     assert r.returncode == 0, r.stderr
     assert "stand-in CA" not in r.stdout
+
+
+# --- Department model keys (docs/agent.md#caller-model-keys) ---
+
+
+def test_validate_reads_every_department_key_and_refuses_a_group_name_sh_would_change(tree):
+    """The agent pod cannot start without the Secret, a user's department is known only from the signed
+    statement of their groups, and a wrong name matches no group. No refusal shows a group."""
+    write_stub(tree / "bin" / "kubectl", ZOS_KUBECTL)
+    groups = tree / "groups.env"
+    groups.write_text("DEPARTMENT_KEY_GROUPS='CORP\\Storage Team=storage,CORP\\Network=network'\n")
+    env = {**OWUI_OPERATOR_ENV, "AIRGAP_ENV": str(groups), "AIRGAP_DRYRUN": "0"}
+    r = _run(tree, {**env, "STATEMENT_ABSENT": "1"})
+    assert r.returncode != 0 and "E_GROUP_STATEMENT_SECRET: DEPARTMENT_KEY_GROUPS is set" in r.stderr
+    env["STATEMENT_B64"] = _b64(GROUP_STATEMENT.encode())
+    r = _run(tree, {**env, "MISSING_KEY": "network"})
+    assert r.returncode != 0
+    assert "required Secret key is missing or empty: network" in r.stderr and "CORP" not in r.stderr
+    groups.write_text("DEPARTMENT_KEY_GROUPS=CORP\\Storage=storage\n")
+    r = _run(tree, env)
+    assert r.returncode != 0
+    assert "DEPARTMENT_KEY_GROUPS in " in r.stderr and "has a backslash outside single quotes" in r.stderr
+    assert "CORP" not in r.stderr
 
 
 # --- Tool-directed research (ADR-0017 D10): default off ---

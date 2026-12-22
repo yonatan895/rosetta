@@ -586,6 +586,20 @@ request and of a chat stream refused before its response starts.
 | `method_not_allowed` / `method not allowed` | 405 | Wrong method |
 | `http_error` / `request failed` | framework's | Framework-raised `HTTPException` (nothing in `src/` raises it; `detail` is stripped) |
 
+<a id="model-key-refusals"></a>With `CALLER_MODEL_KEYS_ENABLED=true` ([the caller's model key](#caller-model-keys)), on
+`/v1/chat*` and `/v1/answer`; a refusal by the gateway after a stream has begun is an error frame with
+the same code and message:
+
+| Code / message | Status | When |
+|---|---|---|
+| `model_key_missing` / `a model key is required on this deployment` | 401 | no key was sent and no group of the user has a department key |
+| `model_key_insecure` / `a model key is accepted over TLS only` | 400 | a key, or a group with a department key, on the plain port |
+| `model_key_rejected` / `the model key was not accepted` | 401 | the user's own key is malformed, sent twice, or unknown, expired or blocked at the gateway |
+| `model_key_not_allowed` / `the model key may not use this model` | 403 | the gateway does not allow this model to the key |
+| `model_key_budget_exceeded` / `the model key's budget is used up` | 402 | the gateway's budget error, whatever its status |
+| `model_key_rate_limited` / `the model key's rate limit was reached` | 429 | the gateway's rate limit for the key |
+| `department_key_unavailable` / `the department model key is not available` | 403 | the mapped entry is absent, empty or malformed, or the gateway does not know its key |
+
 Server side keeps error types (`error_type`, the exception class name) in
 logs and span events/status — never exception bodies.
 The 502/500 split is deliberate:
@@ -1804,6 +1818,8 @@ readers:
 | `chat_image_read_max_tokens` / `chat_image_read_max_chars` / `chat_image_read_timeout_s` | 4096 / 4000 / 60 | the transcription call: completion cap, characters kept of the reply, and its timeout (also at most half of what the request deadline has left). Its effort is not a setting: it is the `quick` depth's, the lowest `LLM_REASONING_EFFORTS` offers, so turning images on never conflicts with the effort list |
 | `llm_image_token_reserve` | 6144 (256..65536) | tokens priced per image in the answer prompt (counts are text-only). The default is an estimate (2048x2048 px at 28x28 px per token is about 5,350); set the `image_tokens` the site's `probe_gateway.py --probe-image` measured. Operator input `LLM_IMAGE_TOKEN_RESERVE` (chart `models.reasoning.imageTokenReserve`), unset renders no variable |
 | `llm_base_url` / `llm_model_reasoning` / `llm_api_key` | unset (answer stays disabled; key unset = keyless) | per-request assertion, LLM client, tokenizer |
+| `caller_model_keys_enabled` | `false` | [the caller's model key](#caller-model-keys): `llm_api_key` is then used for the start-up token count and the model list only; site tunable `CALLER_MODEL_KEYS_ENABLED` |
+| `department_key_groups` / `department_keys_path` | unset / unset | `Group name=entry` pairs in order, and the mounted Secret of the entries (set by the chart); site tunable `DEPARTMENT_KEY_GROUPS` |
 | `answer_timeout_s` | 300.0 | reasoning client wait per model I/O (not a total on a stream; a buffered caller still gets a total), expiry is `504 model_timeout`; no transport retries, explicit fallback policy below; budgets in §6 |
 | `llm_reasoning_effort_simple` / `_complex` / `llm_temperature` | medium / medium / 0.2 | answer path |
 | `llm_reasoning_efforts` | `low,medium,xhigh` | served template's effort domain (Qwen3.8): the efforts `/v1/chat*` accepts; both efforts above must be members |
@@ -3529,7 +3545,7 @@ only; the PR lints and types this file directly.
 | Completion | Complete only with a non-null `finish_reason` frame **and** `[DONE]`. A missing finish, a missing `[DONE]` or a malformed frame appends the fixed "stream ended before it completed" text with the incomplete banner |
 | Citations | One `source` event per validated citation in the terminal frame: `source{name: citation, id: doc_id}`, `document[]` = the `supplied_evidence[].text` entries carrying that citation (the excerpt the prompt actually held, never a new search), parallel `metadata[]` with `[index] citation`, doc id, page label, product, version and `label` (`source-matched`, or `inferred, not grounding` when `citations_inferred`). No URLs: a name or id that Open WebUI could render as a link (a scheme such as `http:` or `javascript:`, a bare `http` prefix, `//` or `www.`) is prefixed with `Citation: `. Supplied but uncited excerpts are not sources |
 | Verification | One final `status` event (`done: true`): "Source-matched · N citation(s)" only for `accepted` with non-inferred citations, with " (incl. house guidance)" appended when a validated citation's supplied doc id starts with `HOUSE-` (AI-drafted house guides, `HOUSE-AI-DRAFT-<topic>` / `HOUSE-REVIEWED-<topic>`; on the same condition that source entry's name gains " (house guidance)" and its label ", house guidance"); otherwise "Insufficient evidence — not operational guidance", "Unverified draft — no eligible citation", "Incomplete generation — output was cut off", or "Unverified — verification state unknown" for anything else. Inferred citations and `script_review_required` append their fixed warnings. Abstention text is the agent's own content; banners never enter the message content, so they are not sent back as history. An answer whose prompt held observation text adds one fixed part after the state, in every verification state, so it never shows "Source-matched" alone (ADR-0017 D7, G7): each entry of the final frame's `observations` with outcome `complete` or `truncated` counts under its source's label (`OBSERVATION_LABELS`: `z/OS`, `Splunk`, `GitLab`; a source missing from the table counts under `live`), and a `zos_observation` with such an outcome counts as one z/OS read when the list holds none ([source observations](#source-observations)). One observation reads "Includes a z/OS observation — live text, not a manual citation" (unchanged) , "Includes a Splunk observation — live text, not a manual citation" or "Includes a GitLab observation — live text, not a manual citation"; several read, for example, "Includes 2 z/OS observations and a Splunk observation — live text, not manual citations", labels in the order the list first names them. **Proposed text, the maintainer's to approve**, except the unchanged z/OS text. A call that brought no text, and a follow-up in a marked chat, add nothing |
-| Errors | An error envelope's stable `code` selects a fixed message (`invalid_request`, `prompt_budget_exceeded`, `upstream_error`, `model_timeout`, `deadline_exceeded`, `overloaded`, `not_configured`, `representation_unavailable`, `internal`, `unsupported_reasoning_effort`, `unsupported_image`, `research_mode_disabled`, `tool_research_disabled`, `state_of_play_disabled`, `state_of_play_observation_chat`; `not_found`/`method_not_allowed`/`http_error` = configuration). An in-stream error frame uses the same table; the final status is the incomplete banner when answer text was shown before it and "Request failed" when none was (the agent reports a failure before its answer call in the stream), as for an HTTP error. Unknown codes, non-JSON bodies, transport failures and any internal fault give one fixed "could not be reached" text: the agent's `message`, upstream bodies and exception text are never shown, and the Pipe never raises into Open WebUI (which would display the exception) |
+| Errors | An error envelope's stable `code` selects a fixed message (`invalid_request`, `prompt_budget_exceeded`, `upstream_error`, `model_timeout`, `deadline_exceeded`, `overloaded`, `not_configured`, `representation_unavailable`, `internal`, `unsupported_reasoning_effort`, `unsupported_image`, `research_mode_disabled`, `tool_research_disabled`, `state_of_play_disabled`, `state_of_play_observation_chat`, the seven [model key codes](#model-key-refusals); `not_found`/`method_not_allowed`/`http_error` = configuration). An in-stream error frame uses the same table; the final status is the incomplete banner when answer text was shown before it and "Request failed" when none was (the agent reports a failure before its answer call in the stream), as for an HTTP error. Unknown codes, non-JSON bodies, transport failures and any internal fault give one fixed "could not be reached" text: the agent's `message`, upstream bodies and exception text are never shown, and the Pipe never raises into Open WebUI (which would display the exception) |
 | Images | On only when the Open WebUI pod has `RAG_CHAT_IMAGES=true` (the chart sets it with `models.reasoning.chatImagesEnabled`). Every turn's `<attached_files>` text part is stripped, with images on or off: it appears only when a file is attached, and uploads are off, so with images off requests for messages without attachments are unchanged by the stripping. Off, a last user turn with any image part gets the fixed `IMAGES_OFF` text and no agent call. On, the last turn's `data:image/` parts are forwarded as content parts (image-only allowed); a non-`data:` image (a saved chat's file reference) gets `IMAGE_UNUSABLE`, and more than `MAX_IMAGES` or one over `MAX_IMAGE_BYTES` (valves pinned to the agent's defaults, checked by base64 length) get fixed texts, all without an agent call. The agent's `image_reads` render as a collapsed `<details>` block ("What Rosetta read from your image", each read in a backtick fence longer than any run in it, `&<>` entity-escaped) before the answer reference line; on the next turn the Pipe moves each block's text back into the preceding user turn as `[Image n, as read by the model]: ...`, removes the block and drops that turn's images; an earlier image with no block is dropped with the status "An earlier image was not re-sent". `image_read_failed` adds a fixed status note; `unsupported_image` has a fixed text. Text-only request bodies are byte-identical with images on or off ([chat images](#chat-images)) |
 | History trim | Open WebUI resends the whole chat each turn, so the Pipe fits the body to the agent's cap before sending, counted as the agent counts it (`chat_body_chars`: message characters plus `product` plus `version`, not JSON bytes). It drops the oldest turns first, then any leading assistant turn (history never starts with an answer to a dropped question); the last user turn is always kept. If that turn alone exceeds the cap, the Pipe returns its fixed too-long text, which states the valve's limit, and makes no agent call. When turns were dropped it emits the fixed status "Earlier messages in this chat were not sent" (no content) and appends it to the final banner. When the agent reports `message_omitted_chars` > 0 the final banner also carries the fixed note "Your message was too long for the model; its middle part was not read" (no count, no text). The agent has no turn-count cap on the request, so the character cap is the only limit. A long last turn under the cap is sent whole and unchanged; the agent answers it ([long messages](#long-messages)) |
 | Chat auto-compact | Only with `RAG_CHAT_COMPACT_AT_TOKENS` a whole number up to 1,000,000 (the chart sets it with the agent's `CHAT_COMPACT_AT_TOKENS`): the cap of the row above becomes 8 characters a token for the chat, the newest summary block that fits the chat's messages is sent in place of the messages it covers, and a trim drops the messages after the block first. A connection lost while the summary is written leaves the complete answer. Blocks are always taken out of the other messages, with the key unset too ([contract](#chat-auto-compact)) |
@@ -3664,6 +3680,55 @@ a change at the identity provider applies at the next sign-in; an open session l
 value: a returning user whose claim is missing or empty signs in and keeps the stored groups. The
 condition, its proof with a test account and the way to cut access at once are in
 [deploy](deploy.md#user-group-names).
+
+<a id="caller-model-keys"></a>
+## The caller's model key
+
+**Status:** built, off by default, proposed ([ADR-0026](adr/0026-callers-model-key.md)).
+**Code:** `agent/caller_key.py` (the one place a credential is chosen and put on a reasoning-model
+call; `app.model_credential` asks it once per request), `agent/serve.py` (the TLS listener), `_model_key` in `docs_pipe.py`. **Operations:**
+[deploy](deploy.md#caller-model-keys). **Evidence:** the key tests in
+[telemetry privacy](../tests/test_telemetry_privacy.py), [the docs Pipe](../tests/test_openwebui_docs_pipe.py)
+and [the cross-process contracts](../tests/test_cross_process_contracts.py).
+
+With `CALLER_MODEL_KEYS_ENABLED=true` every reasoning-model call made for a `/v1/chat*` or
+`/v1/answer` request carries the caller's LiteLLM key and never the site's. LiteLLM decides what a
+key may use; nothing here holds a list of who may use a model.
+
+- **Which calls.** The answer and its retries, selection, planning, image reading, the
+  [chat summary](#chat-auto-compact), and the token count when it goes to the gateway. Embedding, reranking, search, ingest, readiness, the start-up token
+  count, the [model list](#served-models) and the scheduled site evaluation keep the site's keys. Admission limits, timeouts and output
+  caps do not change.
+- **Whose key.** The user's own key, else the department key of the first group in
+  `DEPARTMENT_KEY_GROUPS` that the user is in ([user groups](#user-groups)), else the turn ends with
+  `model_key_missing` before any search. There is no fallback: a key that is refused, malformed or
+  unreadable ends the turn and is not replaced by the next one, because the user would not learn of
+  it and the department would pay. A group that was renamed or is missing matches nobody.
+  `/v1/answer` takes no group statement, so a department key cannot serve it: it needs the user's own.
+- **A department entry** is read from the mounted Secret for each request, so a replaced key is used
+  without a restart once the kubelet has refreshed the mount. An entry that is absent, empty or not a
+  usable key gives `department_key_unavailable`, and so does one the gateway does not know.
+- **Shape.** 16 to 512 characters of `A-Za-z0-9._~+/=-`, checked by the Pipe and the agent.
+- **Transport.** The Pipe sends `X-Model-Key` only to `https://rag-agent.<namespace>.svc:8443`,
+  verified by name against the OpenShift service CA; the `AGENT_URL` valve is then not used, by the
+  rating action neither. The agent takes a key only from its TLS listener: a key, or a department key
+  chosen by group, on port 8080 is `model_key_insecure`. Port 8080 keeps the probes, the scrape and
+  every other route. From the agent to LiteLLM the key travels over TLS too: with the switch on and a
+  reasoning model set, `airgap:validate`, the values mapper and the agent's start refuse an
+  `LLM_BASE_URL` that does not begin with `https://`. One address serves every model of the
+  [models file](#served-models). No setting lifts the rule and a local address is no exception: the
+  local simulation and the Kind lanes run with the switch off, and the tests give their local gateway
+  a certificate, trusted through `SSL_CERT_FILE` as a site CA is.
+- **Refusals** ([codes](#model-key-refusals)) follow the gateway's error type, whatever the status, else
+  its status; its message is never read. Older LiteLLM releases answer an expired key and a used-up
+  budget with 400; a 400 of any other type stays `upstream_error`. Except for a rate limit, the first
+  refusal ends the turn's later model calls. A refusal changes nothing another caller reads: the token
+  count of the refused turn is estimated, and the shared state of the gateway's count stays as it was.
+- **Records.** The key is taken off the request before anything reads its headers. It is in no log,
+  trace, metric, feedback record, error or exception text. The turn's log line has
+  `"model_key": "personal"` or `"department"`.
+
+Off, the header is ignored and every request, prompt and log line is as without this feature.
 
 <a id="openwebui-ratings"></a>
 ## Open WebUI ratings

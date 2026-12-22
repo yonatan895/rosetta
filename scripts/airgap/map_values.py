@@ -36,6 +36,7 @@ try:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_callers_keys_encrypted,
         require_chat_compact_fits,
         require_every_model_starts,
         require_no_retired_keys,
@@ -73,6 +74,7 @@ except ModuleNotFoundError:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_callers_keys_encrypted,
         require_chat_compact_fits,
         require_every_model_starts,
         require_no_retired_keys,
@@ -391,13 +393,15 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         require_research_mode_starts(os.environ)
     except ValueError as exc:
         die(str(exc))
-    # The planning effort a pod would refuse to start with (listed, and sent), after the tunables.
+    # The planning effort and the plain model address a pod would refuse to start with, after the
+    # tunables.
     # With a models file, every rule for every model, the first one's too: the call above holds a
     # fixed set of keys. Judged against the site's own switches, so only for the deploy render:
     # ingest and generations render their Job with the answer path switched off, and that Job
     # reads no model of the file.
     try:
         require_plan_effort_sent(os.environ)
+        require_callers_keys_encrypted(os.environ)
         if deploy_only and os.environ.get(tunables.MODELS_ENV):
             validate_model_config(os.environ)
             require_every_model_starts(os.environ)

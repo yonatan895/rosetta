@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import subprocess
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
@@ -55,6 +57,14 @@ def agent_hit(
         message_ids=("IEA500I",),
         **overrides,
     )
+
+
+def write_certificate(directory: Path, name: str) -> Path:
+    """`tls.key` and `tls.crt`, a self-signed certificate for `name`, in `directory`; its path."""
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-keyout", "tls.key", "-out", "tls.crt", "-days", "2", "-subj", f"/CN={name}",
+                    "-addext", f"subjectAltName=DNS:{name}"], cwd=directory, check=True, capture_output=True)
+    return directory / "tls.crt"
 
 
 def set_agent_env(monkeypatch, **overrides) -> None:

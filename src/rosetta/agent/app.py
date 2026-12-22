@@ -54,7 +54,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 from starlette.routing import BaseRoute
 
-from rosetta.agent import chat_compact, state_of_play, turn_record, where_used
+from rosetta.agent import caller_key, chat_compact, state_of_play, turn_record, where_used
 from rosetta.agent.admission import (
     AdmissionController,
     AdmissionRejected,
@@ -870,8 +870,10 @@ def named_settings(model_id: object) -> Settings:
 
 def model_credential(request: Request) -> ModelCredential:
     """What this request's reasoning-model calls and prompt counts authenticate with: the one
-    place it is decided. Today the agent's own key for every request."""
-    return ModelCredential(_settings_of(request).llm_api_key)
+    place it is decided. The agent's own key, or with CALLER_MODEL_KEYS_ENABLED the caller's
+    (agent/caller_key.py); raises ModelKeyRefused for a request without a usable one."""
+    stated = getattr(request.state, "user_groups", None)
+    return caller_key.credential(_settings_of(request), stated.names if stated else frozenset())
 
 
 def resources(request: Request | None = None) -> AgentResources:
@@ -1039,6 +1041,8 @@ def _output_log_fields(
         fields["cites_repaired"] = output.parsed.cites_repaired
     if output.excerpt_numbers_unsupplied:
         fields["excerpt_numbers_unsupplied"] = output.excerpt_numbers_unsupplied
+    if (key_class := caller_key.used()) is not None:
+        fields["model_key"] = key_class
     return fields | _identity_fields(request)
 
 
@@ -1651,6 +1655,7 @@ async def lifespan(_app: FastAPI):
         http_sync_client = httpx2.Client(
             timeout=settings.embed_timeout_s,
             transport=httpx2.HTTPTransport(retries=settings.http_connect_retries, limits=http_limits),
+            cookies=caller_key.cookie_jar(settings),  # the token counts carry a caller's key
         )
         owned.push_async_callback(_close_client, http_sync_client)
         http_sync = http_sync_client
@@ -1703,12 +1708,12 @@ async def lifespan(_app: FastAPI):
         group_statements = GroupStatements(settings.group_statement_key, settings.previous_group_statement_key)
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that
         # later replaced a published name.
-        llm_client = HttpxLLMClient(settings)
+        llm_client = HttpxLLMClient(caller_key.client_settings(settings))
         owned.push_async_callback(_close_client, llm_client)
         llm = llm_client
         others: dict[str, ServedModel] = {}
         for name, (label, model_settings) in extra.items():
-            client = HttpxLLMClient(model_settings)
+            client = HttpxLLMClient(caller_key.client_settings(model_settings))
             owned.push_async_callback(_close_client, client)
             others[name] = ServedModel(
                 id=name, label=label, settings=model_settings, llm=client,
@@ -2265,7 +2270,11 @@ class RequestIdentityMiddleware:
             # a turn's owner writes it once, at its end (_RequestSpan.end).
             with turn_record.bound(state["request_id"], state["started"]) as record:
                 state["turn_record"] = record
-                await self.app(scope, receive, send)
+                if settings.caller_model_keys_enabled:
+                    with caller_key.bound(scope):
+                        await self.app(scope, receive, send)
+                else:
+                    await self.app(scope, receive, send)
             return
         await self.app(scope, receive, send)
 
@@ -2864,13 +2873,22 @@ async def _sources_response(owner, limit, cursor, product, version):
 
 
 def _require_reasoning_model(request: Request, action: str) -> None:
-    """Fail fast before retrieval unless the reasoning model is configured; fixed client message,
-    exception text to the log only."""
+    """Fail fast before retrieval unless the reasoning model is configured and, where each caller
+    brings a model key, this one did; fixed client message, exception text to the log only."""
     try:
         assert_reasoning_model(_settings_of(request))
     except RuntimeError as exc:
         log.warning(json_log(request.state.request_id, action, error=error_type(exc)))
         raise AppError(503, "not_configured", "reasoning model is not configured") from exc
+    try:
+        model_credential(request)
+    except caller_key.ModelKeyRefused as refused:
+        log.warning(json_log(request.state.request_id, action, outcome=refused.code, reason=refused.reason or None))
+        raise _model_key_error(refused) from None
+
+
+def _model_key_error(refused: caller_key.ModelKeyRefused) -> AppError:
+    return AppError(refused.status, refused.code, refused.message)
 
 
 def require_offered_effort(effort: ReasoningEffort | None, model_settings: Settings) -> None:
@@ -3004,19 +3022,23 @@ async def _execute_core_or_raise(
         ) from exc
     except LLMChatError as exc:
         timed_out = is_model_timeout(exc.original)
-        _span_error(root_span, exc.original)
+        refused = exc.original if isinstance(exc.original, caller_key.ModelKeyRefused) else None
+        if refused is None:
+            _span_error(root_span, exc.original)
         with use_span(root_span, end_on_exit=False):
-            (log.warning if timed_out else log.error)(
+            (log.warning if timed_out or refused else log.error)(
                 json_log(request_id, action, error=error_type(exc))
             )
         _record_endpoint(
             owner.request,
             endpoint,
-            "model_timeout" if timed_out else "upstream_error",
+            refused.code if refused else "model_timeout" if timed_out else "upstream_error",
             owner.started,
             query_class=kind,
             hits=hit_count,
         )
+        if refused is not None:
+            raise _model_key_error(refused) from exc
         if timed_out:
             raise AppError(504, MODEL_TIMEOUT_CODE, MODEL_TIMEOUT_MESSAGE) from exc
         raise AppError(502, "upstream_error", "answer failed") from exc
@@ -3079,7 +3101,9 @@ def _record_stream_failure(
     """Terminal observation of a stream that failed after headers (budget, deadline or model
     timeout, else upstream); the alert carries a fixed reason label, never response text."""
     request_id = owner.request.state.request_id
-    _span_error(owner.span, exc)
+    refused = exc if isinstance(exc, caller_key.ModelKeyRefused) else None
+    if refused is None:
+        _span_error(owner.span, exc)
     budget = isinstance(exc, PromptBudgetExceeded)
     expired = isinstance(exc, RequestDeadlineExceeded)
     timed_out = is_model_timeout(exc)
@@ -3097,7 +3121,9 @@ def _record_stream_failure(
     _record_endpoint(
         owner.request,
         endpoint,
-        "prompt_budget_exceeded"
+        refused.code
+        if refused
+        else "prompt_budget_exceeded"
         if budget
         else "deadline_exceeded"
         if expired
@@ -3109,14 +3135,17 @@ def _record_stream_failure(
         hits=hit_count,
         verification_state="generation_incomplete",
     )
-    (log.warning if budget or expired or timed_out else log.error)(
+    (log.warning if refused or budget or expired or timed_out else log.error)(
         json_log(request_id, action, error=error_type(exc))
     )
 
 
 def stream_error_fields(exc: BaseException) -> tuple[str, str]:
     """Fixed (code, message) of a stream's terminal error frame: `model_timeout` for an expired
-    model wait, else the generic failure; never exception text."""
+    model wait, the gateway's refusal of the caller's key by its own code, else the generic
+    failure; never exception text."""
+    if isinstance(exc, caller_key.ModelKeyRefused):
+        return exc.code, exc.message
     if is_model_timeout(exc):
         return MODEL_TIMEOUT_CODE, MODEL_TIMEOUT_MESSAGE
     return SSE_ERROR_CODE, SSE_ERROR_MESSAGE
@@ -3738,8 +3767,11 @@ async def _read_turn_images(
     log.info(json_log(request_id, "image_read", **turn.log_fields()))
     if turn.typed or turn.usable_reads:
         return turn
+    refused = caller_key.turn_refusal()
     failure = (
-        AppError(504, MODEL_TIMEOUT_CODE, MODEL_TIMEOUT_MESSAGE)
+        _model_key_error(refused)
+        if refused is not None
+        else AppError(504, MODEL_TIMEOUT_CODE, MODEL_TIMEOUT_MESSAGE)
         if turn.timed_out
         else AppError(502, "upstream_error", IMAGE_READ_FAILED_MESSAGE)
     )

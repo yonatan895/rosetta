@@ -8,26 +8,31 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import ssl
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Self
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from scripts.airgap import operator_keys, served_window
+from scripts.openwebui.stream_probe import group_statement
 
 from rosetta.agent import answer_research, answer_tools, chat_compact
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION
 from rosetta.agent.excerpt_numbers import NUMBERS_HEADING
+from rosetta.agent.serve import _TlsMark
 from rosetta.agent.served_models import listed_state, other_model_settings
 from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.answer_settings import answer_settings_digest
 from rosetta.config import Settings
-from rosetta.ports import ModelCredential
-from tests.helpers_agent_local import agent_client, agent_hit
+from rosetta.ports import ChatMessage, ModelCredential
+from tests.helpers_agent_local import agent_client, agent_hit, write_certificate
 from tests.test_chat_api import _ENTRY_SECRET, _TOOL_HEADERS
 from tests.test_chat_images import _parts, _png, _url
 from tests.test_openwebui_docs_pipe import FUNCTION_ID, run_pipe
@@ -87,7 +92,9 @@ def effort_of(body: dict) -> str | None:
 
 
 class Gateway:
-    def __init__(self) -> None:
+    """`certificate`: speak TLS with it, as `https://localhost`."""
+
+    def __init__(self, certificate: Path | None = None) -> None:
         self.calls: list[dict] = []
         self.gate = threading.Event()
         self.gate.set()
@@ -99,6 +106,10 @@ class Gateway:
         self.summarising = lambda: None  # called while a chat's summary is being written
         self.count = lambda _body: 50  # the prompt size a count request gets
         self.says = ""  # the end of every answer's text
+        self.plans: list[str] = []  # the planning replies before the one that ends the planning
+        self.refusal: tuple[int, str] | None = None  # status and error type of every other call
+        self.cookies: dict[str, str] = {}  # bearer key -> the cookie set on each answer to it
+        self.empty_streams = False  # a stream ends without a word; the client asks again without one
         gateway = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -111,6 +122,9 @@ class Gateway:
                 self.send_response(status)
                 self.send_header("content-type", kind)
                 self.send_header("content-length", str(len(body)))
+                key = (self.headers.get("authorization") or "").removeprefix("Bearer ")
+                if key in gateway.cookies:
+                    self.send_header("set-cookie", f"{gateway.cookies[key]}; Path=/")
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -127,12 +141,16 @@ class Gateway:
                 if self.path.endswith("/tokenize"):  # a gateway without that route
                     self.reply(404, b"{}")
                     return
-                gateway.calls.append({"path": self.path, "key": key, "body": body})
+                gateway.calls.append({"path": self.path, "key": key, "body": body, "cookie": self.headers.get("cookie")})
                 if body.get("max_tokens") == 1:
                     if body["model"] in gateway.count_gates:
                         gateway.count_gates[body["model"]].wait(10)
                     status = gateway.refuse.get(key, 200)
                     self.reply(status, json.dumps({"usage": {"prompt_tokens": gateway.count(body)}}).encode())
+                    return
+                if gateway.refusal is not None:
+                    status, kind = gateway.refusal
+                    self.reply(status, json.dumps({"error": {"message": "refused", "type": kind}}).encode())
                     return
                 if body["model"] in gateway.held:
                     gateway.gate.wait(10)
@@ -142,8 +160,15 @@ class Gateway:
                 summary = opening == chat_compact.SYSTEM_PROMPT
                 if summary:
                     gateway.summarising()
-                text = '{"done": true}' if planning else f"Goal: {SUMMARY} by {body['model']}." if summary else (
+                text = (gateway.plans.pop(0) if gateway.plans else '{"done": true}') if planning else f"Goal: {SUMMARY} by {body['model']}." if summary else (
                     f"Written by {body['model']}.{gateway.says}\n\nCitations:\n- {agent_hit().cite}\n")
+                if gateway.empty_streams:
+                    if body.get("stream"):
+                        self.reply(200, b"data: [DONE]\n\n", "text/event-stream")
+                    else:
+                        self.reply(200, json.dumps({"choices": [{
+                            "message": {"content": text}, "finish_reason": "stop"}]}).encode())
+                    return
                 frames = [{"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]},
                           {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
                 if effort_of(body) in gateway.cut_at and not planning:
@@ -153,6 +178,11 @@ class Gateway:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
+        if certificate is not None:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(certificate, certificate.with_suffix(".key"))
+            self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+            self.url = f"https://localhost:{self.server.server_port}/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def bodies(self, name: str) -> list[dict]:
@@ -162,6 +192,17 @@ class Gateway:
 @pytest.fixture
 def gateway():
     found = Gateway()
+    yield found
+    found.server.shutdown()
+    found.server.server_close()
+
+
+@pytest.fixture
+def tls_gateway(tmp_path, monkeypatch):
+    """The gateway as callers' keys need it, its certificate trusted as the chart sets a site CA."""
+    certificate = write_certificate(tmp_path, "localhost")
+    monkeypatch.setenv("SSL_CERT_FILE", str(certificate))
+    found = Gateway(certificate)
     yield found
     found.server.shutdown()
     found.server.server_close()
@@ -525,7 +566,7 @@ class Switching:
     first) summarises at 400,000 tokens, `small` at 32,000. `through` is the docs Pipe, with the
     thresholds the chart gives it, or a client that sends the whole chat every time."""
 
-    def __init__(self, monkeypatch, gateway: Gateway, through: str, *, numbers: str = "") -> None:
+    def __init__(self, monkeypatch, gateway: Gateway, through: str, *, numbers: str = "", **env: str) -> None:
         def settings(name: str, window: int, at: int) -> dict[str, str]:
             return {"LLM_MODEL_REASONING": f"gateway-{name}", "LLM_MAX_MODEL_LEN": str(window),
                     "CHAT_COMPACT_AT_TOKENS": str(at), "LLM_TOKEN_COUNT_SOURCE": "completion_usage",
@@ -539,7 +580,7 @@ class Switching:
             env={**SITE, "ANSWER_SELECT_ENABLED": "false", "LLM_BASE_URL": gateway.url, "LLM_MODEL_ID": "large",
                  **settings("large", 450_000, 400_000), "LLM_MODELS": json.dumps({"keys": KEYS, "models": [
                      {"id": "small", "label": "Small", "settings": settings("small", 48_000, 32_000)
-                      | {"LLM_MAX_CONCURRENT": "1"}}]})})
+                      | {"LLM_MAX_CONCURRENT": "1"}}]}), **env})
         monkeypatch.setenv("RAG_CHAT_COMPACT_AT_TOKENS", "400000")
         monkeypatch.setenv("RAG_MODELS", json.dumps([{"id": "small", "name": "Small", "compact_at": 32_000}]))
 
@@ -672,3 +713,110 @@ def test_each_model_gets_the_earlier_answers_in_its_own_form_of_the_excerpt_numb
             for text in earlier:
                 assert text.split("\n")[0].partition(".")[2] == left
                 assert "[#" not in text and NUMBERS_HEADING not in text and "not a supplied excerpt" not in text
+
+
+def with_key(client: TestClient, key: str | None = None) -> TestClient:
+    """This running agent asked with a caller's key, or none, as its TLS listener passes a request on."""
+    found = TestClient(_TlsMark(app_mod.app), headers={"x-model-key": key} if key else {})
+    found.portal = client.portal  # one event loop for the gateway's pooled TLS connections
+    return found
+
+
+def test_with_callers_keys_on_every_model_call_of_every_kind_of_turn_carries_the_callers(
+    monkeypatch, tls_gateway, servable_representation_gate
+):
+    """docs/agent.md#caller-model-keys: the first model and another one, which reads no images, TLS on
+    both sides of the agent. The agent's own key makes the start-up counts and nothing else: a call
+    that lost its caller's key goes out without one."""
+    key, gateway = "sk-one-callers-own-key", tls_gateway
+    with agent(monkeypatch, gateway, 1, 2, CALLER_MODEL_KEYS_ENABLED="true") as plain:
+        assert {call["key"] for call in gateway.calls} <= {"agent-key"}
+        client = with_key(plain, key)
+        for mode in REQUESTS:
+            for name, served in (("m1", "gateway-1"), ("m2", "gateway-2"))[:1 if mode == "image" else 2]:
+                gateway.calls.clear()
+                assert ask(client, mode, model_id=name).status_code == 200, mode
+                assert {(call["key"], call["body"]["model"]) for call in gateway.calls} == {(key, served)}, mode
+        for client in (app_mod.llm, app_mod.other_models["m2"].llm):
+            gateway.calls.clear()
+            client.chat([ChatMessage(role="user", content="x")])
+            assert [call["key"] for call in gateway.calls] == [""]
+
+
+@pytest.mark.parametrize("own", ["sk-one-callers-own-key", None], ids=["personal", "department"])
+def test_a_turn_with_a_permitted_tool_and_a_due_summary_makes_every_call_with_the_callers_key(
+    monkeypatch, tls_gateway, servable_representation_gate, tmp_path, caplog, own
+):
+    """A further model plans, has a data set read, answers and summarises the chat, for a member of
+    the group that may read z/OS and has a department key: the user's own key, else that one."""
+    monkeypatch.setattr(app_mod.log, "handlers", [caplog.handler])
+    (tmp_path / "storage").write_text("sk-the-departments-key\n")
+    statement_key, group, reads = "statement-key_" + "x" * 30, "CORP\\Storage Team", []
+    with Switching(
+        monkeypatch, tls_gateway, "client", CALLER_MODEL_KEYS_ENABLED="true", DEPARTMENT_KEYS_PATH=str(tmp_path),
+        DEPARTMENT_KEY_GROUPS=f"{group}=storage", GROUP_STATEMENT_KEY=statement_key, ZOS_TOOL_GROUPS=group,
+        ZOWE_MCP_ENABLED="true", ZOWE_MCP_BASE_URL="http://127.0.0.1:9", ZOWE_MCP_AUTH_TOKEN="bridge-token",
+        ZOWE_MCP_PIPE_SECRET="read-secret_" + "y" * 32, TOOL_RESEARCH_TOOLS="dataset_read",
+    ) as chat:
+        monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read",))  # what the bridge lists at the start
+        monkeypatch.setattr(app_mod.zowe_mcp, "call_tool", lambda name, arguments, **_options: (
+            reads.append(name), {"content": [{"type": "text", "text": "MAXUSER=500\n"}], "isError": False})[1])
+        chat.grow("early", 8)
+        tls_gateway.calls.clear()
+        tls_gateway.plans = ['{"tool": "dataset_read", "args": {"dataset": "SYS1.PARMLIB(IEASYS00)"}}']
+        body = json.dumps({"messages": [*chat.messages, {
+            "role": "user", "content": "What does MAXUSER in SYS1.PARMLIB(IEASYS00) mean?"}],
+            "model_id": "small", "stream": True, "tool_research": True}).encode()
+        stated = group_statement(statement_key, [group], "/v1/chat", _TOOL_HEADERS["X-Zos-Audit-Tag"], body)
+        client = with_key(chat.client, own) if own else with_key(chat.client)
+        res = client.post("/v1/chat", content=body, headers={
+            **_TOOL_HEADERS, "content-type": "application/json", "x-rosetta-groups": stated})
+    assert "Written by gateway-small." in res.text and f"{SUMMARY} by gateway-small" in res.text
+    assert reads == ["dataset_read"] and tls_gateway.plans == []
+    openings = [str(call["body"]["messages"][0]["content"]) for call in tls_gateway.calls]
+    assert any(map(answer_tools.is_planning_prompt, openings)) and chat_compact.SYSTEM_PROMPT in openings
+    assert {(call["key"], call["body"]["model"]) for call in tls_gateway.calls} == {
+        (own or "sk-the-departments-key", "gateway-small")}
+    classes = {json.loads(r.getMessage()).get("model_key") for r in caplog.records if '"model_key"' in r.getMessage()}
+    assert classes == {"personal" if own else "department"}
+
+
+@pytest.mark.parametrize("status, kind, ends", [
+    (400, "expired_key", True), (400, "budget_exceeded", True), (429, "rate_limit_error", False)])
+def test_a_refused_key_ends_its_turn_at_the_first_refusal_and_a_rate_limit_does_not(
+    monkeypatch, tls_gateway, servable_representation_gate, status, kind, ends
+):
+    """Every kind of turn, with the 400 older LiteLLM releases give an expired key and a used-up
+    budget: no count and no answer is asked for after it."""
+    with agent(monkeypatch, tls_gateway, 1, CALLER_MODEL_KEYS_ENABLED="true") as plain:
+        client = with_key(plain, "sk-one-callers-own-key")
+        tls_gateway.refusal = (status, kind)
+        for mode in REQUESTS if ends else ("research", "tools"):
+            tls_gateway.calls.clear()
+            ask(client, mode)
+            refused = [n for n, call in enumerate(tls_gateway.calls, 1) if call["body"].get("max_tokens") != 1]
+            assert (refused == [len(tls_gateway.calls)]) is ends, mode
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["callers-keys", "switch-off"])
+def test_a_cookie_set_on_one_callers_call_is_sent_on_no_later_call(
+    monkeypatch, tls_gateway, servable_representation_gate, on
+):
+    """Counts, streams, the second request after an empty stream and whole answers of two models, on
+    both of a model's clients. Off, the site's one caller keeps a load balancer's cookie as before."""
+    keys = ("sk-first-callers-own-key", "sk-second-callers-own-key")
+    with agent(monkeypatch, tls_gateway, 1, 3, CALLER_MODEL_KEYS_ENABLED=str(on).lower()) as plain:
+        tls_gateway.cookies = dict.fromkeys((keys[0], "agent-key"), "seat=one")
+        for name, llm in (("m1", app_mod.llm), ("m3", app_mod.other_models["m3"].llm)):
+            tls_gateway.calls.clear()
+            for key in keys:
+                client = with_key(plain, key)
+                for mode, tls_gateway.empty_streams in (("chat-stream", True), ("answer", False)):
+                    assert ask(client, mode, model_id=name).status_code == 200
+            for key in keys:
+                llm.chat([ChatMessage(role="user", content="x")], credential=ModelCredential(key if on else "agent-key"))
+            assert {call["key"] for call in tls_gateway.calls} == ({*keys} if on else {"agent-key"})
+            assert not on or {call["cookie"] for call in tls_gateway.calls} == {None}
+            last = {(call["body"].get("max_tokens") == 1, bool(call["body"].get("stream"))): call["cookie"]
+                    for call in tls_gateway.calls}
+            assert last == dict.fromkeys([(True, False), (False, True), (False, False)], None if on else "seat=one")

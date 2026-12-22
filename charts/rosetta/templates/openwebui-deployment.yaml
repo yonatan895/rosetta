@@ -270,6 +270,15 @@ spec:
                   name: {{ .Values.zosRead.pipeSecret.secretName }}
                   key: pipe-secret
             {{- end }}
+            {{- if include "rosetta.callerModelKeys" . }}
+            # The caller's model key: users enter it in the Rosetta settings, which Open
+            # WebUI then stores encrypted under webui-secret-key, and the Pipe sends it to
+            # the agent over TLS only.
+            - name: ENABLE_VALVE_ENCRYPTION
+              value: "true"
+            - name: RAG_AGENT_TLS_URL
+              value: {{ printf "https://rag-agent.%s.svc:8443" .Release.Namespace | quote }}
+            {{- end }}
             {{- with (.Values.groupStatement | default dict).secretName }}
             # The docs Pipe states the user's Open WebUI groups to the agent, signed
             # with this key (the same Secret the agent references).
@@ -611,6 +620,11 @@ spec:
               mountPath: /etc/rosetta/ca-trust
               readOnly: true
             {{- end }}
+            {{- if include "rosetta.callerModelKeys" . }}
+            - name: service-ca
+              mountPath: /etc/rosetta/service-ca
+              readOnly: true
+            {{- end }}
             {{- if and $teamGateways .Values.gateway.caConfigMapName }}
             - name: gateway-ca
               mountPath: /etc/gateway-ca
@@ -713,6 +727,15 @@ spec:
         - name: pipe
           configMap:
             name: rag-openwebui-pipe
+        {{- if include "rosetta.callerModelKeys" . }}
+        # OpenShift keeps this ConfigMap in every namespace.
+        - name: service-ca
+          configMap:
+            name: openshift-service-ca.crt
+            items:
+              - key: service-ca.crt
+                path: service-ca.crt
+        {{- end }}
         {{- if $idpCA }}
         - name: idp-ca
           configMap:

@@ -25,9 +25,10 @@ from typing import Any, get_args
 import httpx
 import pytest
 
+from rosetta.agent import caller_key
 from rosetta.agent.answer import SuppliedExcerpt
 from rosetta.agent.sse import format_openai_chunk, format_openai_done, format_openai_error
-from tests.helpers_openwebui import docs_pipe
+from tests.helpers_openwebui import docs_pipe, fresh_docs_pipe
 
 QUESTION = "How do I recover from IEA500I?"
 CITE_A = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
@@ -1321,12 +1322,12 @@ def test_open_webui_pin_and_install_header():
     # `hashlib` and `hmac` compute the audit tag, and with the others of the standard library
     # the group statement.
     assert imports <= {"__future__", "base64", "collections", "contextlib", "hashlib", "hmac", "json", "os", "re",
-                       "secrets", "time", "typing", "httpx", "pydantic"}
+                       "secrets", "ssl", "time", "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "MODELS_ENV", "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
-        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "GROUP_KEY_ENV",
-        "COMPACT_ENV"}
+        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
+        "VALVE_ENCRYPTION_ENV", "COMPACT_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 
 
@@ -3739,3 +3740,84 @@ def test_round_trip_at_the_size_a_site_sets(tokens, window, monkeypatch, request
     run_pipe(None, transport=transport, messages=_next(messages, content))
     assert sum(len(m["content"]) for m in bodies[1]["messages"]) < tokens and llm.summaries >= 1
     assert "הקמת CICS" in llm.prompts[-1][-1].content
+
+
+# --- The caller's model key (docs/agent.md#caller-model-keys) ---
+
+_KEY = "sk-canary-user-key-Q7xx81"
+_CIPHERTEXT = "gAAAAA" + "x" * 154  # settings Open WebUI stored encrypted
+_AGENT_TLS = "https://rag-agent.docs.svc:8443"
+
+
+@pytest.fixture
+def keys_on(monkeypatch) -> Any:
+    """The Pipe as the chart's switch starts it; the service CA is checked by the TLS test."""
+    monkeypatch.setenv("RAG_AGENT_TLS_URL", _AGENT_TLS)
+    monkeypatch.setenv("ENABLE_VALVE_ENCRYPTION", "true")
+    module = fresh_docs_pipe()
+    monkeypatch.setattr(module.ssl, "create_default_context", lambda cafile: True)
+    return module
+
+
+def _key_user(module: Any, stored: object = _CIPHERTEXT, **valves: Any) -> dict[str, Any]:
+    """__user__ as Open WebUI builds it: the user's row, with the settings form's values."""
+    return {"id": "u1", "valves": module.Pipe.UserValves(**valves),
+            "settings": {"functions": {"valves": {"mainframe_rag_docs": stored}}}}
+
+
+def _ask_with(module: Any, user: dict[str, Any]) -> tuple[FakeAgent, str, str]:
+    fake = FakeAgent()
+    pipe = module.Pipe()
+    pipe.valves.AGENT_URL = "http://elsewhere.example:8080"
+    content, events = run_pipe(fake, pipe=pipe, user=user,
+                               body_extra={"model": "mainframe_rag_docs.standard"})
+    return fake, content, json.dumps(events)
+
+
+def test_the_users_model_key_goes_to_the_charts_tls_address_only(keys_on):
+    """Never to the AGENT_URL valve, and a user without a key is still asked for by group."""
+    fake, content, events = _ask_with(keys_on, _key_user(keys_on, MODEL_KEY=f" {_KEY}\n"))
+    assert [(str(r.url), r.headers.get("x-model-key")) for r in fake.requests] == [
+        (f"{_AGENT_TLS}/v1/chat", _KEY)]
+    assert _KEY not in content + events and _KEY.encode() not in fake.requests[0].content
+    fake, _, _ = _ask_with(keys_on, _key_user(keys_on, stored=None))
+    assert [(str(r.url), r.headers.get("x-model-key")) for r in fake.requests] == [
+        (f"{_AGENT_TLS}/v1/chat", None)]
+
+
+@pytest.mark.parametrize("stored,encryption,valves,text", [
+    ({"MODEL_KEY": _KEY}, "true", {"MODEL_KEY": _KEY}, "KEY_NOT_ENCRYPTED"),
+    (_CIPHERTEXT, "false", {"MODEL_KEY": _KEY}, "KEY_NOT_ENCRYPTED"),
+    (_CIPHERTEXT, "true", {}, "KEY_UNREADABLE"),
+    (_CIPHERTEXT, "true", {"MODEL_KEY": f"{_KEY} two"}, "model_key_rejected"),
+], ids=["stored-in-plain", "encryption-off", "secret-changed", "malformed"])
+def test_a_model_key_that_cannot_be_used_ends_the_turn_and_is_not_shown(
+    keys_on, monkeypatch, stored, encryption, valves, text
+):
+    """No call at all: the department's key would hide the problem from the user."""
+    monkeypatch.setenv("ENABLE_VALVE_ENCRYPTION", encryption)
+    fake, content, events = _ask_with(keys_on, _key_user(keys_on, stored=stored, **valves))
+    assert fake.requests == []
+    assert content == (keys_on.ERROR_MESSAGES.get(text) or getattr(keys_on, text))
+    assert _KEY not in content + events
+
+
+def test_a_model_key_is_not_sent_to_a_plain_http_address(keys_on, monkeypatch):
+    monkeypatch.setenv("RAG_AGENT_TLS_URL", "http://rag-agent.docs.svc:8443")
+    fake, content, events = _ask_with(keys_on, _key_user(keys_on, MODEL_KEY=_KEY))
+    assert fake.requests == [] and keys_on.ERROR_MESSAGES["model_key_insecure"] in content
+    assert _KEY not in content + events
+
+
+def test_the_model_key_field_is_a_password_that_never_raises_or_prints(keys_on):
+    """Open WebUI logs a validation error with the value it refused."""
+    field = keys_on.Pipe.UserValves.model_json_schema()["properties"]["MODEL_KEY"]
+    assert (field["type"], field["input"]) == ("string", {"type": "password"})
+    assert keys_on.Pipe.UserValves(MODEL_KEY=[_KEY]).MODEL_KEY == ""
+    assert _KEY not in repr(keys_on.Pipe.UserValves(MODEL_KEY=_KEY))
+    assert "MODEL_KEY" not in docs_pipe.Pipe.UserValves.model_fields  # the switch off
+
+
+def test_every_model_key_refusal_of_the_agent_has_its_own_text():
+    codes = set(re.findall(r'"((?:model|department)_key_[a-z_]+)"', Path(caller_key.__file__).read_text("utf-8")))
+    assert len(codes) == 7 and codes <= set(docs_pipe.ERROR_MESSAGES)
