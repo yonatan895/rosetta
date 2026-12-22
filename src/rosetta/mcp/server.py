@@ -138,7 +138,7 @@ def _run_tool(
     *,
     session_call: bridge.SessionCall | None = None,
     deadline: float | None = None,
-    caller: str = "",
+    caller: str | None = None,
 ) -> dict:
     """Dispatch one tools/call: unknown tools and bad args raise KeyError/ValueError (-32602);
     policy denials and backend failures return isError tool results with stable codes.
@@ -151,9 +151,13 @@ def _run_tool(
     the logon slot within what is left of the same deadline, and gives the session slot back
     after the backend's close(), when its connection is closed. No slot by the deadline is the
     `timeout` a logon-slot wait answers. A name only the security product decides about is sent
-    under `caller`'s limits (`bridge.send_unlisted`)."""
+    under `caller`'s limits (`bridge.send_unlisted`), so a bridge that leaves any kind of name to
+    the product refuses every call without a caller."""
     if name not in config.enabled_tools:
         raise KeyError(name)
+    if caller is None and config.security_product_decides:
+        print("mcp bridge: a call that named no caller was refused", file=sys.stderr, flush=True)
+        raise ValueError("no caller named")
     parsed_args = _extract_tool_args(name, args)
 
     policy_error = bridge.validate_tool_policy(name, parsed_args, config)
@@ -163,7 +167,7 @@ def _run_tool(
         _send_call, name, parsed_args, config, connect, breaker, session_call, deadline
     )
     asked = bridge.asked_name(name, parsed_args, config)
-    return send() if asked is None else bridge.send_unlisted(config, asked, caller, send)
+    return send() if asked is None or caller is None else bridge.send_unlisted(config, asked, caller, send)
 
 
 def _send_call(
@@ -356,12 +360,12 @@ TOOL_SCHEMAS: dict[str, dict] = {
 }
 
 
-def _caller(params: dict) -> str:
+def _caller(params: dict) -> str | None:
     """The agent's audit tag of the person asking (`_meta`), for the limits on refused names only;
-    without a well-formed one all such calls share one place."""
+    None without a well-formed one."""
     meta = params.get("_meta")
     tag = meta.get(CALLER_META) if isinstance(meta, dict) else None
-    return tag if isinstance(tag, str) and re.fullmatch(r"[0-9a-f]{64}", tag) else ""
+    return tag if isinstance(tag, str) and re.fullmatch(r"[0-9a-f]{64}", tag) else None
 
 
 def _result_bytes(result: dict) -> int:

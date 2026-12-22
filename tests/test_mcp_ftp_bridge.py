@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import ftplib
 import io
+import itertools
 import json
 import re
 import socket
@@ -575,11 +576,13 @@ class _Host:
         self.now = 0.0
         self.sent: list[str] = []
         self.files = set(files)
-        self.cfg = _config(dataset_allowlist=(), enabled_tools=("dataset_read", "member_list", "job_status"),
+        self.cfg = _config(dataset_allowlist=(),
+                           enabled_tools=("dataset_read", "member_list", "job_status", "jes_spool_read"),
                            security_product_decides=("datasets", "jobs"))
         self.cfg.refused_names._clock = lambda: self.now
 
     def read(self, name: str, caller: str = "a" * 64) -> str:
+        """`LIB(*)` lists the library's members, any other name is read."""
         library = name.partition("(")[0]
         held = {file.partition("(")[0] for file in self.files}
 
@@ -594,7 +597,9 @@ class _Host:
         before = len(self.sent)
         reply = server.handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                "name": "dataset_read", "arguments": {"dataset": name}, "_meta": {server.CALLER_META: caller}}},
+                **({"name": "member_list", "arguments": {"library": library}} if name.endswith("(*)")
+                   else {"name": "dataset_read", "arguments": {"dataset": name}}),
+                "_meta": {server.CALLER_META: caller}}},
             self.cfg, connect)
         text = reply["result"]["content"][0]["text"]
         if text.startswith("names_held:"):
@@ -633,9 +638,9 @@ def test_one_persons_guesses_stop_only_their_new_names_until_the_bridges_own_lim
     host = _Host("PAY.PARMLIB(IEASYS00)", "NEW.LIB(M)")
     assert host.read("PAY.PARMLIB(IEASYS00)") == "read"
     people = [letter * 64 for letter in "abcd"]
-    for n in range(4):
-        assert host.read(f"GUESS.A{n}", people[0]) == REFUSED
-    assert host.read("NEW.LIB(M)", people[0]) == HELD
+    for n in range(4):  # a listing and a read take from the one budget of the person
+        assert host.read(f"GUESS.A{n}" + ("(*)" if n % 2 else ""), people[0]) == REFUSED
+    assert host.read("NEW.LIB(M)", people[0]) == host.read("NEW.LIB(*)", people[0]) == HELD
     assert host.read("PAY.PARMLIB(IEASYS00)", people[0]) == "read"  # known to read: keeps working
     assert host.read("NEW.LIB(M)", people[1]) == "read"
     for person in people[1:3]:
@@ -645,6 +650,23 @@ def test_one_persons_guesses_stop_only_their_new_names_until_the_bridges_own_lim
     assert host.read("NEW.LIB(M)", people[3]) == "read"
     host.now = 901.0
     assert host.read("OTHER.LIB(M)", people[0]) == REFUSED
+
+
+def test_without_a_list_a_call_that_does_not_say_who_asks_is_refused_and_logged(capsys) -> None:
+    """Such calls would share one budget, and one person could use it up for everybody."""
+    host = _Host()
+    opened: list[FTPConfig] = []
+    calls = (("dataset_read", {"dataset": "PAY.PARMLIB(IEASYS00)"}), ("member_list", {"library": "PAY.PARMLIB"}),
+             ("job_status", {"job_id": "JOB00123"}), ("jes_spool_read", {"job_id": "JOB00123", "spool_id": "2"}))
+    metas: tuple[dict, ...] = ({}, {"_meta": {}}, {"_meta": "a" * 64}, {"_meta": {server.CALLER_META: ""}},
+                               {"_meta": {server.CALLER_META: "A" * 64}})
+    for (name, arguments), meta in itertools.product(calls, metas):
+        reply = server.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+             "params": {"name": name, "arguments": arguments, **meta}}, host.cfg, opened.append)
+        assert reply["error"] == {"code": server.INVALID_PARAMS, "message": "invalid tool call: no caller named"}
+        assert "mcp bridge: a call that named no caller was refused" in capsys.readouterr().err
+    assert opened == [] and host.read("NEW.LIB(M)") == REFUSED
 
 
 def test_a_source_that_starts_to_be_refused_counts_as_new_again() -> None:
@@ -2287,22 +2309,34 @@ _READ_CALL = {
 }
 
 
-@pytest.mark.parametrize(("reply", "passwords"), [
-    (b"530 PASS command failed\r\n", 1),
-    (b"530 \xf9\xe2\xe9\xe0\xe4\r\n", 1),  # a refusal in the site's own language
-    (b"501 invalid password\r\n", 1),
-    (b"430 try later\r\n", 1),
-    (b"", 2),  # no reply: it may have been counted, so one more and no further
-    (b"421 service not available\r\n", 4),
-], ids=["530", "530-undecodable", "501", "430", "no-reply", "421"])
-def test_a_password_the_server_may_have_refused_is_sent_twice_at_most(reply: bytes, passwords: int) -> None:
-    with _MiniFTPSServer(pass_replies=[reply] * 4) as srv:
-        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=0.3)
-        breaker = LogonBreaker()
-        for _ in range(4):
-            assert server.handle_request(_READ_CALL, cfg, ftp_backend.connect_backend, breaker=breaker)["result"]["isError"]
-        sent = [c for c in srv.received_commands if c.startswith("PASS ")]
-    assert len(sent) == passwords and breaker.is_open() is (passwords < 4)
+# Every kind of reply that is neither success nor 421: each first digit, no code at all, an empty line,
+# a line past the client's limit, and a refusal in the site's own language.
+_LOGON_REFUSALS = [line + b"\r\n" for line in (
+    b"530 PASS command failed", b"530 \xf9\xe2\xe9\xe0\xe4", b"501 invalid password", b"430 try later", b"120 wait",
+    b"030 no", b"630 no", b"999 no", b"password not accepted", b"", b" 530 no", b"530 " + b"x" * 9000)]
+
+
+@pytest.mark.parametrize(("step", "replies", "logons"), [
+    ("USER", _LOGON_REFUSALS, 1),
+    ("PASS", _LOGON_REFUSALS, 1),
+    ("ACCT", _LOGON_REFUSALS, 1),
+    ("PASS", [b""], 2),  # no reply: it may have been counted, so one more and no further
+    ("ACCT", [b""], 2),
+    ("USER", [b"421 service not available\r\n"], 4),
+    ("PASS", [b"421 service not available\r\n"], 4),
+], ids=["user-refused", "password-refused", "account-refused", "password-no-reply", "account-no-reply", "user-421",
+        "password-421"])
+def test_a_logon_the_server_may_have_refused_is_sent_twice_at_most(step: str, replies: list[bytes], logons: int) -> None:
+    for reply in replies:
+        with _MiniFTPSServer(pass_replies=[reply if step == "PASS" else b"332 account\r\n"] * 4,
+                             replies={} if step == "PASS" else {{"USER": "USER READER"}.get(step, step): reply}) as srv:
+            cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=0.3)
+            breaker = LogonBreaker()
+            for _ in range(4):
+                answer = server.handle_request(_READ_CALL, cfg, ftp_backend.connect_backend, breaker=breaker)
+                assert answer["result"]["isError"]
+            sent = [c for c in srv.received_commands if c.startswith("USER ")]
+        assert (reply, len(sent), breaker.is_open()) == (reply, logons, logons < 4)
 
 
 def test_a_container_restart_and_the_site_probe_keep_the_count_of_refused_logons(monkeypatch, tmp_path: Path, capsys) -> None:

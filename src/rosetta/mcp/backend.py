@@ -46,9 +46,9 @@ class JesUnavailable(ZosBackendError):
     """The JES query interface is unavailable or refused the request."""
 
 
-# A note on the exception of a logon that ended without a readable reply after its password went
-# out: the security product may have counted it (`bridge.LogonBreaker`).
-PASSWORD_SENT = "the logon's password was sent"
+# A note on the exception of a logon that ended with a reply that is not text, or with none after its
+# password went out: the security product may have counted it (`bridge.LogonBreaker`).
+LOGON_MAY_COUNT = "the security product may have counted this logon"
 
 
 class Timeout(ZosBackendError, TimeoutError):

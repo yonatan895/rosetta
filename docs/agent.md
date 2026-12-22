@@ -3382,7 +3382,8 @@ and the user's groups, all three together.
   written by the chart from `zosRead.securityProductDecides`; `datasets`, `jobs`) tells the agent that
   the bridge has no list for that kind of name ([deploy](deploy.md#zos-no-lists)). For data sets, a name
   that the planner writes must then stand in the question or in text already read in the turn, else the call is not made. The agent also sends the
-  audit tag with each call, so that the bridge can hold back one person's refused names. Two codes come only from such a
+  audit tag with each call, so that the bridge can hold back one person's refused names; such a bridge refuses a
+  call without one, and logs that. Two codes come only from such a
   bridge: `not_readable` (absent, or not permitted) and `names_held` (no new name is sent for up to 15
   minutes).
 

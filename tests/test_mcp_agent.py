@@ -792,12 +792,24 @@ def test_the_bridge_is_told_the_audit_tag_only_when_it_has_no_list_of_its_own(de
 
     settings = _settings(zowe_mcp_security_product_decides=decides)
     client = HttpZoweMCP(settings, client=httpx2.Client(transport=_transport(handler)))
-    obs = live_state.observe_docs_question(settings, client, "req-1", "Read USER.TEST.DATA", "ab" * 32)
+    tag = "ab" * 32
+    obs = live_state.observe_docs_question(settings, client, "req-1", "Read USER.TEST.DATA", tag)
+    assert obs is not None and obs.outcome == "complete"
+    # Every other way to the bridge, with and without a shorter timeout.
+    live_state.read_named_dataset(settings, client, "req-1", "USER.TEST.DATA", tag, step=1, timeout_s=5.0)
+    for tool, job in (("job_status", "JOB00123"), ("jes_spool_read", "JOB00123(JESMSGLG)")):
+        live_state.read_named_job(settings, client, "req-1", tool, job, tag, step=1)
+    for timeout_s in (None, 5.0):
+        live_state.list_named_library(settings, client, "req-1", "USER.LIB(*)", tag, step=1, max_rows=5,
+                                      max_chars=500, timeout_s=timeout_s)
     client.close()
     meta = b',"_meta":{"rosetta/audit-tag":"' + b"ab" * 32 + b'"}' if carried else b""
-    assert sent == [b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dataset_read",'
-                    b'"arguments":{"dataset":"USER.TEST.DATA"}' + meta + b"}}"]
-    assert obs is not None and obs.outcome == "complete"
+    assert sent[0] == (b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dataset_read",'
+                       b'"arguments":{"dataset":"USER.TEST.DATA"}' + meta + b"}}")
+    calls = [json.loads(body)["params"] for body in sent]
+    assert [call["name"] for call in calls] == [
+        "dataset_read", "dataset_read", "job_status", "jes_spool_read", "member_list", "member_list"]
+    assert [call.get("_meta") for call in calls] == [{"rosetta/audit-tag": tag} if carried else None] * 6
 
 
 @pytest.mark.parametrize(("code", "outcome", "message"), [

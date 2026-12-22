@@ -33,7 +33,7 @@ from rosetta.agent.prompt_frames import (
 )
 from rosetta.mcp.backend import (
     DEFAULT_ZOS_BACKEND,
-    PASSWORD_SENT,
+    LOGON_MAY_COUNT,
     SUPPORTED_ZOS_BACKENDS,
     ZOS_BACKEND_ENV,
     DatasetAttributes,
@@ -504,7 +504,7 @@ def _logon_count(exc: Exception) -> int:
         return _LOGON_STOP
     link: BaseException | None = exc
     while link is not None:
-        if PASSWORD_SENT in getattr(link, "__notes__", ()):
+        if LOGON_MAY_COUNT in getattr(link, "__notes__", ()):
             return 1 if isinstance(link, (OSError, EOFError)) else _LOGON_STOP
         link = link.__cause__
     return 0
