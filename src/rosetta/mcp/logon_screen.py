@@ -6,12 +6,14 @@ The keyword forms stay in ``bridge.py``. A positional secret has no key of its o
 recognised by where it stands: the input of a step that runs the FTP client, or a block whose
 first lines are followed by FTP subcommands only. Inside such a block an unsure word is redacted;
 outside one, text is left alone. Every step reads a line a fixed number of times and every
-pattern is bounded, so the cost grows with the length of the text."""
+pattern is bounded, so the cost grows with the length of the text. The number of lines never
+changes. This is the one owner of these rules, for the z/OS bridge and the GitLab gateway."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import partial
 from typing import Literal
 
 REDACTED = "[REDACTED]"
@@ -40,6 +42,13 @@ _TELLING = frozenset({
     "LOCSITE", "LS", "MDELETE", "MGET", "MKDIR", "MPUT", "PROMPT", "PUT", "QUIT", "QUOTE",
     "SENDSITE", "SITE",
 })
+# Subcommands no shell, build file or program source starts a line with by habit: in a repository
+# an unnamed block needs one of them too.
+_TRANSFER = frozenset({
+    "ASCII", "BINARY", "EBCDIC", "GET", "LCD", "LOCSITE", "MDELETE", "MGET", "MPUT", "PUT", "QUOTE",
+    "SENDSITE",
+})
+_NAME_RE = re.compile(r"[\w$#@.\\:-]+")
 # A logon is at most a host, a user id, a password and an account, each on a line of its own.
 _LOGON_LINES = 4
 _LOGON_WORDS = 3
@@ -87,13 +96,33 @@ _URL_USER_CUT_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]{1,20}://[^\s/:@'\"<>]{0,
 _QUOTE_PASS_RE = re.compile(r"(?i)\b(QUOTE[ \t]{1,80}(?:PASS|ACCT)[ \t]{1,80})[^\n]+")
 
 _TOOL_RE = re.compile(r"(?i)\b(?:(curl)|ldap(?:search|modify|add|delete|modrdn|exop|compare)|(sshpass))\b")
-_CLI_VALUE = r"(?:\"[^\"\n]*\"?|'[^'\n]*'?|\S+)"
+# A template field or a command substitution may hold blanks.
+_CLI_WORD = r"(?:(?:\{\{[^}\n]{1,80}\}\}|\$\([^)\n]{1,80}\))\S*|\S+)"
+_CLI_VALUE = rf"(?:\"[^\"\n]*\"?|'[^'\n]*'?|{_CLI_WORD})"
 _CURL_USER_RE = re.compile(
     r"(\s(?:-u|-U|--user|--proxy-user)[ \t=]{0,40})"
-    r"(?:(\"[^\"\n:]{1,128}:)[^\"\n]*|('[^'\n:]{1,128}:)[^'\n]*|([^\s:\"']{1,128}:)\S+)"
+    rf"(?:(\"[^\"\n:]{{1,128}}:)[^\"\n]*|('[^'\n:]{{1,128}}:)[^'\n]*|([^\s:\"']{{1,128}}:){_CLI_WORD})"
 )
 _LDAP_PASSWORD_RE = re.compile(rf"(\s-w[ \t]{{0,40}})(?!\?){_CLI_VALUE}")
 _SSHPASS_RE = re.compile(rf"(\s-p[ \t]{{0,40}}){_CLI_VALUE}")
+
+# TSO: LOGON userid/password[/newpassword].
+_TSO_LOGON_RE = re.compile(r"(?i)\b(LOGON\s+[A-Z#$@][A-Z0-9#$@]{0,7}/)[^\s/]*(?:/[^\s/]*)?")
+# A value that only names a variable or a template field, as scripts in a repository write it. In
+# single quotes a shell takes $NAME as it stands, so there it can be the secret itself.
+_VARIABLE_RE = re.compile(
+    r"\"?\$\w{1,80}\"?|[\"']?(?:\$\{[^}\s]{1,80}\}|\$\([^)\n]{1,80}\)|\{\{[^}\n]{1,80}\}\})[\"']?"
+)
+
+
+def _mask(match: re.Match[str], *, code: bool) -> str:
+    """The groups of a match kept, the rest redacted line by line."""
+    kept = "".join(group for group in match.groups() if group)
+    value = match.group()[len(kept) :]
+    if code and "'" not in kept and _VARIABLE_RE.fullmatch(value.strip()):
+        return match.group()
+    return kept + "\n".join([REDACTED] * (value.count("\n") + 1))
+
 
 # The end of a line whose secret may stand on the next one: a tail may not start there.
 _OPEN_WORD_RE = re.compile(r"(?i)\b(?:USING|ACCOUNT|ACCT|QUOTE)\Z")
@@ -164,8 +193,10 @@ def _is_port(words: list[str], at: int) -> bool:
 class _Block:
     """One run of lines between JCL statements, screened in place."""
 
-    def __init__(self, lines: list[str], start: int, end: int) -> None:
+    def __init__(self, lines: list[str], start: int, end: int, *, code: bool) -> None:
         self._lines = lines
+        self._code = code
+        self._script = False  # inside a shell script's logon, where a variable is no secret
         self._at = [i for i in range(start, end) if lines[i].strip()]
         self._words = [_words(lines[i]) for i in self._at]
 
@@ -193,7 +224,7 @@ class _Block:
         elif self._shows_logon(in_stream=in_stream, input_dd=input_dd, middle=middle, cut=cut):
             self._logon(0, "secret" if middle else "user")
         else:
-            self._embedded_logons(cut=cut)
+            self._embedded_logons(in_stream=in_stream, cut=cut)
 
     def _shows_logon(self, *, in_stream: bool, input_dd: bool, middle: bool, cut: bool) -> bool:
         logon = 0
@@ -205,26 +236,32 @@ class _Block:
                 logon += 1
                 if logon > _LOGON_LINES or len(self._words[n]) > _LOGON_WORDS:
                     return False
+                if self._code and logon == 1 and not _NAME_RE.fullmatch(self._words[n][0]):
+                    return False  # no host or user id
             n += 1
         judged = range(n, min(len(self._at), n + _JUDGED_LINES))
         if any(self._words[i][-1].endswith(";") for i in judged):
             return False  # program source or SQL
         telling = sum(self._first(i) in _TELLING for i in judged)
         fitting = sum(map(self._fits, judged))
-        if middle and telling:
+        if self._code and not input_dd:
+            if not any(self._first(i) in _TRANSFER for i in judged):
+                return False
+        elif middle and telling:
             return True
         if (cut or middle) and judged.stop == len(self._at):
             # The subcommands may stand after the cut, which may also cut the last line short.
-            whole_lines = judged[:-1] if cut else judged
+            whole_lines = judged[:-1] if cut and not self._code else judged
             if all(map(self._fits, whole_lines)):
-                return len(judged) > 0 or in_stream
+                return len(judged) > 0 or (input_dd if self._code else in_stream)
         if input_dd and telling and 2 * fitting > len(judged):
             return True
         return 4 * fitting >= 3 * len(judged) and (telling >= 2 or (telling > 0 and len(judged) < 3))
 
-    def _embedded_logons(self, *, cut: bool) -> None:
+    def _embedded_logons(self, *, in_stream: bool, cut: bool) -> None:
         """A logon inside other text (a here-document, a TSO FTP command): OPEN host, FTP host
         or USER, with an FTP subcommand (or the cut) within the lines a logon takes."""
+        self._script = self._code and not in_stream
         n = 0
         while n < len(self._at):
             words = self._words[n]
@@ -238,7 +275,11 @@ class _Block:
             between = (0 if len(words) > 2 else 2) if word == "USER" else _LOGON_LINES
             near = range(n + 1, min(len(self._at), n + 2 + between))
             if opens and len(words) <= 2 * _LOGON_WORDS and (
-                (cut and near.stop == len(self._at))
+                (
+                    cut
+                    and near.stop == len(self._at)
+                    and (not self._code or (n > 0 and self._first(n - 1) in ("FTP", "OPEN")))
+                )
                 or any(self._first(i) in _TELLING or self._first(i) == "PASS" for i in near)
             ):
                 n = self._logon(n, None, stop=True)
@@ -290,10 +331,13 @@ class _Block:
         return "secret"
 
     def _redact(self, index: int, keep: int) -> None:
-        self._lines[index] = _keep_words(self._lines[index], keep)
+        line = self._lines[index]
+        secrets = [word.group() for word in _WORD_RE.finditer(line)][keep:]
+        if not (self._script and all(map(_VARIABLE_RE.fullmatch, secrets))):
+            self._lines[index] = _keep_words(line, keep)
 
 
-def _screen_netrc(lines: list[str], *, leading: bool) -> None:
+def _screen_netrc(lines: list[str], *, leading: bool, code: bool) -> None:
     """NETRC entries: the word after password or account, on the same line or the next."""
     inside, pending = leading, False
     for index, line in enumerate(lines):
@@ -301,6 +345,8 @@ def _screen_netrc(lines: list[str], *, leading: bool) -> None:
         if not head:
             continue
         first = head[0].lower()
+        if inside and code and index == 0 and len(head) > 2 and first != "login":
+            inside = False  # a sentence, not an entry whose start was cut
         if not pending and first not in _NETRC_KEYS:
             inside = (first == "machine" and len(head) > 1 and (len(head) == 2 or head[2].lower() in _NETRC_KEYS)) or (
                 first == "default" and len(head) > 1 and head[1].lower() == "login"
@@ -327,7 +373,7 @@ def _screen_netrc(lines: list[str], *, leading: bool) -> None:
             lines[index] = "".join(out) + line[done:]
 
 
-def _screen_command_lines(lines: list[str]) -> None:
+def _screen_command_lines(lines: list[str], *, code: bool) -> None:
     """Passwords given to curl, the LDAP utilities and sshpass, over backslash continuations."""
     pattern: re.Pattern[str] | None = None
     for index, line in enumerate(lines):
@@ -338,16 +384,12 @@ def _screen_command_lines(lines: list[str]) -> None:
             continue
         start = tool.end() if tool else 0
         # A leading blank stands for the line end of a continued line.
-        lines[index] = line[:start] + pattern.sub(_kept_groups, " " + line[start:])[1:]
+        lines[index] = line[:start] + pattern.sub(partial(_mask, code=code), " " + line[start:])[1:]
         if not line.rstrip().endswith("\\"):
             pattern = None
 
 
-def _kept_groups(match: re.Match[str]) -> str:
-    return "".join(group for group in match.groups() if group) + REDACTED
-
-
-def _screen_ftp_input(lines: list[str], *, leading: bool, cut: bool) -> None:
+def _screen_ftp_input(lines: list[str], *, leading: bool, cut: bool, code: bool) -> None:
     step = _Step()
     seen_step = False
     ddname = ""
@@ -360,7 +402,7 @@ def _screen_ftp_input(lines: list[str], *, leading: bool, cut: bool) -> None:
         if index < len(lines) and not statement and not line.startswith("/*"):
             continue
         if index > start:
-            _Block(lines, start, index).screen(
+            _Block(lines, start, index, code=code).screen(
                 first,
                 in_stream=in_stream,
                 input_dd=input_dd,
@@ -379,7 +421,9 @@ def _screen_ftp_input(lines: list[str], *, leading: bool, cut: bool) -> None:
             ddname = dd.group(1).upper().rpartition(".")[2] or ddname
             in_stream = dd.group(2) is not None
             unread = leading and not seen_step  # the EXEC statement stood before the text
-            input_dd = in_stream and (ddname == "INPUT" or (unread and ddname == "SYSIN"))
+            input_dd = in_stream and (
+                ddname == "INPUT" or (unread and not code and ddname == "SYSIN")
+            )
             if in_stream and (
                 (step.ftp and ddname in _FTP_INPUT_DDS) or (unread and ddname in ("INPUT", ""))
             ):
@@ -389,23 +433,26 @@ def _screen_ftp_input(lines: list[str], *, leading: bool, cut: bool) -> None:
             step.add(line[2:].strip())
 
 
-def redact_logons(text: str, *, leading: bool = False, cut: bool = False) -> str:
+def redact_logons(
+    text: str, *, leading: bool = False, cut: bool = False, code: bool = False
+) -> str:
     """Redact the positional logon secrets in normalized z/OS text (line ends ``\n``).
 
     `leading`: the text starts inside a file, after a part that was not kept; `cut`: it ends
     before the file does. Near such an edge the lines that would show a logon may be missing,
-    so a short run of logon-shaped lines is redacted there."""
+    so a short run of logon-shaped lines is redacted there. `code`: the text is a repository's or
+    a build log's, cut only at line ends, where shell, build files and prose share words with FTP
+    input: a block no JCL names needs a transfer subcommand, and a variable is no secret."""
+    mask = partial(_mask, code=code)
     lines = text.split("\n")
-    _screen_ftp_input(lines, leading=leading, cut=cut)
-    _screen_netrc(lines, leading=leading)
-    _screen_command_lines(lines)
+    _screen_ftp_input(lines, leading=leading, cut=cut, code=code)
+    _screen_netrc(lines, leading=leading, code=code)
+    _screen_command_lines(lines, code=code)
     text = "\n".join(lines)
-    text = _NODE_ID_RE.sub(rf"\1{REDACTED}", text)
-    text = _LOGON_COMMA_RE.sub(rf"\1\2{REDACTED}", text)
-    text = _QUOTE_PASS_RE.sub(rf"\1{REDACTED}", text)
-    text = _URL_USER_RE.sub(rf"\1{REDACTED}", text)
-    if cut:
-        text = _URL_USER_CUT_RE.sub(rf"\1{REDACTED}", text)
+    for pattern in (_NODE_ID_RE, _LOGON_COMMA_RE, _TSO_LOGON_RE, _QUOTE_PASS_RE, _URL_USER_RE):
+        text = pattern.sub(mask, text)
+    if cut and not code:
+        text = _URL_USER_CUT_RE.sub(mask, text)
 
     def connect(match: re.Match[str]) -> str:
         """Redact only in a CONNECT statement, whose keyword may stand before a cut start."""
@@ -414,7 +461,7 @@ def redact_logons(text: str, *, leading: bool = False, cut: bool = False) -> str
         if _CONNECT_RE.search(statement) or (
             leading and match.start() < _CONNECT_REACH and statement == before
         ):
-            return match.group(1) + REDACTED
+            return mask(match)
         return match.group()
 
     return _USER_USING_RE.sub(connect, text)

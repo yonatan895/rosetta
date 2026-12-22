@@ -173,8 +173,6 @@ _OPERAND_SECRET_RE = re.compile(
     rf"(?i)(?<![A-Z0-9#$@])({_PASSWORD_WORDS})(\s*\(\s*)"
     r"(?:'(?:[^'\n]|'')*'?|\"[^\"\n]*\"?|[^)\n]*)"
 )
-# TSO logon positional form: LOGON userid/password[/newpassword].
-_TSO_LOGON_RE = re.compile(r"(?i)\b(LOGON\s+[A-Z#$@][A-Z0-9#$@]{0,7})/[^\s/]*(?:/[^\s/]*)?")
 # Key words of the key-value form (shared with `_KEY_WORD_END_RE`).
 _KV_KEY_WORDS = (
     rf"{_PASSWORD_WORDS}|secret|api[_-]?key|apikey|"
@@ -735,8 +733,8 @@ def current_call_deadline() -> CallDeadline | None:
 def screen_zos_text(text: str, *, cut: bool = False) -> str:
     """Screen raw z/OS text before returning it (ADR-0012 D6): normalize line ends, drop
     control and format characters but newline and tab, and redact PEM keys, RACF/TSO/JCL
-    password operands, TSO LOGON, secret key-values, Bearer/Basic values and the logon secrets
-    batch input writes without a keyword (`logon_screen`). `cut`: the text ends before its
+    password operands, secret key-values, Bearer/Basic values and the logon secrets written
+    without a keyword, TSO LOGON's among them (`logon_screen`). `cut`: the text ends before its
     file does."""
     return _redact_zos_text(_normalize_zos_text(text), cut=cut)
 
@@ -764,7 +762,6 @@ def _redact_zos_text(cleaned: str, *, leading: bool = False, cut: bool = False) 
     cleaned = _PEM_OPEN_END_RE.sub("[REDACTED]", cleaned)
     cleaned = redact_logons(cleaned, leading=leading, cut=cut)
     cleaned = _OPERAND_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
-    cleaned = _TSO_LOGON_RE.sub(r"\1/[REDACTED]", cleaned)
     cleaned = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", cleaned)
     cleaned = _SPACE_PASSWORD_RE.sub(r"\1\2[REDACTED]", cleaned)
     return _AUTH_SCHEME_RE.sub(r"\1\2[REDACTED]", cleaned)

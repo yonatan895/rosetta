@@ -435,6 +435,17 @@ names it fails at start-up as an unknown key.
 - Rows carry selected fields only; people appear as usernames, never e-mail
   addresses.
 - `read_file` returns text; a body with a NUL byte is `binary_content`.
+- File text, search matches, diffs, titles, descriptions, notes and job logs also go through the
+  logon rules the z/OS bridge uses (`mcp/logon_screen.py`,
+  [recognised kinds](agent.md#source-observations-live-zos-state)), after the shared redaction and
+  before any cap. The rules keep the number of lines. Repositories hold far more source, scripts
+  and prose than FTP input, so here a block that no JCL marks as input needs a file-transfer
+  subcommand to count as a logon, and a value that only names a variable or a template field stays.
+  A search match counts as a window of its file, and so does each hunk of a diff, read without its
+  `+` and `-` marks; a job-log line is read without the runner's time stamp. For a cut job log
+  the rules also read the context lines before the window, which are never returned. Not
+  recognised: a line-by-line logon in a text whose line ends are bare CRs, and what the bridge does
+  not recognise either.
 - `read_job_log` streams `GET /projects/:id/jobs/:job_id/trace` and keeps only
   the last `tail_bytes` in memory. `tail_bytes` defaults to half of
   `max_result_bytes` (64 KiB at the GitLab default of 128 KiB), and a larger

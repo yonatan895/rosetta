@@ -317,7 +317,7 @@ src/rosetta/
     knowledge.py      # Read-only knowledge MCP adapter over the agent's search, evidence and sources routes
     backend.py        # Typed read-only ZosBackend protocol, records/errors and MCP_ZOS_BACKEND selector
     bridge.py         # Shared z/OS bridge policy, screening, redaction, windowing and framing above ZosBackend
-    logon_screen.py   # Redaction of logon secrets batch input writes without a password keyword
+    logon_screen.py   # Redaction of logon secrets batch input writes without a password keyword (also the GitLab gateway's)
     directory.py      # DirectoryBackend types and DIR listing parsers (member_list, dataset attributes)
     ftp_backend.py    # Default FTP/FTPS ZosBackend implementation (TYPE A, SITE pins, passive mode, name forms, FtpDirectory)
     name_forms.py     # Quoted FTP wire name forms and bounded auto discovery

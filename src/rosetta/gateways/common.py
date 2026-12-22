@@ -421,9 +421,10 @@ _REDACTIONS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
 _MAX_DEPTH: Final = 4
 
 
-def clean_text(text: str) -> str:
+def clean_text(text: str, screen: Callable[[str], str] | None = None) -> str:
     """Drop control, format (bidi, zero-width), surrogate and private-use
-    characters, keeping newline and tab; then redact secret-shaped strings."""
+    characters, keeping newline and tab; then redact secret-shaped strings. A gateway's
+    own `screen` runs last, for the secrets its texts write in other shapes."""
     kept = "".join(
         c
         for c in text
@@ -431,7 +432,7 @@ def clean_text(text: str) -> str:
     )
     for pattern, replacement in _REDACTIONS:
         kept = pattern.sub(replacement, kept)
-    return kept
+    return kept if screen is None else screen(kept)
 
 
 # Where a clean_text match can run on across a line end: through the
