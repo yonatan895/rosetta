@@ -121,6 +121,10 @@ SITE_PREFERENCE: Final = (
     "Prefer the one template that answers the question in the fewest searches over several separate "
     "searches:"
 )
+# Stated of every answer of a counting template (the gateway's gateways/splunk.py COUNT_LINE).
+SITE_COUNT_LINE: Final = (
+    "This search counts indexed fields only: no row, or a zero, is not proof that nothing matched."
+)
 # The tool line of a deployment that offers its own templates only.
 SITE_ONLY_HEAD: Final = (
     "- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its "
@@ -231,6 +235,8 @@ class SiteOffer:
     max_rows: int
     lag_s: int | None = None
     default_earliest: str | None = None
+    # A counting template: an empty count of it is not proof of none, which its observations say.
+    counts_indexed: bool = False
 
     def line(self) -> str:
         required = [f'"{p.name}": {p.text()}' for p in self.params if p.required]
@@ -334,7 +340,8 @@ def site_offer(name: str, entry: object) -> SiteOffer | None:
     site = meta.get("site_template") if isinstance(meta, Mapping) else None
     schema = entry.get("inputSchema")
     description = entry.get("description")
-    if not isinstance(site, Mapping) or not isinstance(schema, Mapping) or set(site) - {"max_window_s", "lag_s"}:
+    if not isinstance(site, Mapping) or not isinstance(schema, Mapping) or (
+            set(site) - {"max_window_s", "lag_s", "counts_indexed"} or site.get("counts_indexed", True) is not True):
         return None
     window, lag = site.get("max_window_s"), site.get("lag_s")
     if not _int_ok(window, 1, SITE_MAX_WINDOW_S) or (lag is not None and not _int_ok(lag, 1, SITE_MAX_LAG_S)):
@@ -368,6 +375,7 @@ def site_offer(name: str, entry: object) -> SiteOffer | None:
         return None
     return SiteOffer(name=name, description=str(description), params=checked, max_window_s=window,
                      max_rows=min(most, MAX_ROWS), lag_s=lag if isinstance(lag, int) else None,
+                     counts_indexed="counts_indexed" in site,
                      default_earliest=earliest if isinstance(earliest, str) else None)
 
 
@@ -570,6 +578,8 @@ class SplunkObservation:
     # line when the window can end inside the lag its operator declared. None: an SMF search.
     window: str | None = None
     lag_s: int | None = field(default=None)
+    # A counting template's search (its offer's `counts_indexed`).
+    counted: bool = False
 
     @property
     def stated_window(self) -> str:
@@ -577,7 +587,8 @@ class SplunkObservation:
 
     @property
     def lag_line(self) -> str:
-        return "" if self.lag_s is None else SITE_LAG_LINE.format(lag=self.lag_s)
+        lag = "" if self.lag_s is None else SITE_LAG_LINE.format(lag=self.lag_s)
+        return " ".join(line for line in (lag, SITE_COUNT_LINE if self.counted else "") if line)
 
     @property
     def has_content(self) -> bool:
@@ -727,12 +738,12 @@ def _screen(text: str) -> str:
 
 
 def observation_from_result(
-    target: str, days: int, result: Mapping[str, Any], lag_s: int | None = None
+    target: str, days: int, result: Mapping[str, Any], lag_s: int | None = None, counted: bool = False
 ) -> SplunkObservation:
     """The observation of one gateway answer: its framed rows, capped at MAX_ROWS and MAX_BYTES,
     `truncated` when the gateway or the agent cut them or the search reached its row cap. A site
     template's search is named by its name and window only; `lag_s` is its operator's declared
-    lag when its window can end inside it."""
+    lag when its window can end inside it, `counted` whether it is a counting template's."""
     acquired = utc_now()
     site = is_site_target(target)
     if site:
@@ -776,4 +787,5 @@ def observation_from_result(
         code="row_cap" if cut else NO_STEP_ENDS if no_step_ends else None, acquired_at=acquired, body=shown,
         byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
         window=site_window(target) if site else None, lag_s=lag_s if site else None,
+        counted=counted and site,
     )

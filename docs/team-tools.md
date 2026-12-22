@@ -665,7 +665,7 @@ nobody: run the [check command](#splunk-check-templates) before a deploy.
 At most 12 templates are marked. `lag_s` and `example` are refused on an unmarked
 template. The agent's listing gives a marked template its own description and
 parameter descriptions (not the Team listing's appended sentence) and
-`_meta.site_template` (`max_window_s`, `lag_s` when set), and `_meta.site_default_earliest`
+`_meta.site_template` (`max_window_s`, `lag_s` when set, `counts_indexed` on a counting template), and `_meta.site_default_earliest`
 when the operator wrote `default_earliest`. The agent then adds to that template's line in
 the planning prompt, after its window: `Use "earliest": "-4h" unless the question needs a
 longer window.`, with the operator's value. The model must still give `earliest` and
@@ -756,6 +756,7 @@ the site writes its own indexes and templates.
 |---|---|
 | `name` | the tool name: a lower-case identifier, unique |
 | `description` | 1 to 1024 characters; the tool description starts with it |
+| `tstats` | optional: makes it a [counting template](#splunk-counting-templates); `search` is then only what follows the count, and may be left out |
 | `search` | the SPL after the index clause and time bounds; printable ASCII, at most 4096 characters, may be empty |
 | `indexes`, `index_param` or `index_from_macro` | exactly one: a list of entries of `allowed_indexes`, the name of a parameter of type `index`, or `true` when an allowlisted macro in the search terms defines the index (the macro check must prove it) |
 | `params` | an object of typed parameters (below) |
@@ -813,6 +814,37 @@ failure is a start-up error naming the template's position:
 The check is a lint over operator-written text; the token user's role is the
 boundary (ADR-0015 D3).
 
+<a id="splunk-counting-templates"></a>
+**Counting templates (ADR-0015, accepted 2026-12-22).** A template with a `tstats` object counts events from
+Splunk's index alone, without reading them, which is fast over long windows. The gateway writes the whole
+command; the template gives data, never SPL:
+
+```json
+"tstats": {
+  "where": [{"field": "KIND", "values": ["END"]},
+            {"field": "CODE", "values": ["0000", "0"], "not": true},
+            {"field": "JOB", "param": "job"}],
+  "by": ["JOB", "CODE"]
+},
+"search": "| where count > {least} | sort 0 - count"
+```
+
+becomes `| tstats fillnull_value="-" count where <index clause> earliest=… latest=… (KIND="END") NOT (CODE="0000" OR
+CODE="0") (JOB="…") by JOB, CODE | where … | sort … | head <rows>`.
+
+- All filters must hold (at most 8). One has either `values` (1 to 16 texts of `A-Za-z0-9_.:#$@/-` and
+  space, any of them) or `param`, a declared parameter; `"not": true` turns it round. No wildcard.
+- `by` names 1 to 4 fields; the count column is `count`. An event without the field is counted under `-`.
+- A field name is a letter, then letters, digits or `_` (at most 64), never the index, the time or a word of the command.
+- `search` is empty or starts with a pipe, takes the commands of an ordinary template, and calls no macro;
+  `indexes` is required (no `index_param`, no `index_from_macro`). `tstats` stays refused in every search text and macro.
+
+It sees **indexed fields only**: `host`, `source`, `sourcetype` and the fields the Splunk owner indexes when the data comes
+in. Most fields are found at search time and are not indexed. Over such a field it finds nothing, with no
+error. So every description and every answer's list of searches says `COUNT_LINE` ("This search counts indexed fields only: …"), and
+the check command's `--run` tests each field in each index and says which one is not indexed. Compare
+it with `--compare` against an ordinary template that counts the same.
+
 <a id="splunk-check-templates"></a>
 **Checking templates before a deploy.** `python -m rosetta.gateways.splunk --check-templates
 FILE|DIR|-` (`splunk_check.py`) checks templates with the gateway's own code, with no running gateway,
@@ -823,7 +855,7 @@ for each right one prints the search its `example` composes, ready to paste into
 prompt would hold. The indexes, macros and caps come from `--config FILE`, else the input's own
 `backend`, else `GATEWAY_CONFIG_FILE`; with none it says that they were not checked.
 
-- `--run` also runs each example once, one second apart, through the deployed configuration, token,
+- `--run` also runs each example once (for a counting template also one or two searches per field and index), one second apart, through the deployed configuration, token,
   time limit and row cap, and prints rows and seconds. Run it in the gateway pod; its searches count
   against the token user's quota.
 - `--compare SLOW.json` (with `--run`) takes templates of the same names in a slow form the author trusts,

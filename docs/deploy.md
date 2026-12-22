@@ -4521,8 +4521,8 @@ is the site procedure for the service-account role.
    index and field names:
 
    1. Take the search as you run it:
-      `index=app_batch OR index=app_online earliest=-4h (sourcetype="batch:end" smf.JOB="PAY#01") OR
-      (sourcetype="online:abend" TRANID="TX01") | eval feed=...  | stats count AS abends BY feed`.
+      `(index=app_batch OR index=app_online) earliest=-4h ((sourcetype="batch:end" smf.JOB="PAY#01") OR
+      (sourcetype="online:abend" TRANID="TX01")) | eval feed=... | stats count AS abends BY feed`.
    2. Take out `index=` and `earliest=`: the gateway writes them from `indexes` and the call.
    3. Put each value that changes in braces, inside double quotes, and give it a type. `mvs_name` is a job,
       step or program name (it may hold `#`, `$` and `@`), `mvs_dataset` a full data set name.
@@ -4556,6 +4556,9 @@ is the site procedure for the service-account role.
 
       The commands name every fault and its place, and print the composed search to paste into Splunk. Repeat until it is right and fast.
    6. Add it to `backend.templates` (and its indexes to `allowed_indexes`), check the whole file the same way and deploy.
+
+   For counts over long windows, a [counting template](team-tools.md#splunk-counting-templates) is faster when the fields are
+   indexed; `--run` says whether they are.
 
    The model then chooses `abends_by_feed` and gives `job`, `tran`, `earliest` and `latest`;
    the gateway composes the search. **`default_earliest`** (optional, for example

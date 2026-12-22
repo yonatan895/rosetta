@@ -2870,6 +2870,7 @@ def _entry(**change: object) -> dict:
     _entry(description="x" * 301),
     _entry(_meta={}),
     _entry(_meta={"site_template": {"max_window_s": 0}}),
+    _entry(_meta={"site_template": {"max_window_s": 86400, "counts_indexed": False}}),
     _entry(_meta={"site_template": {"max_window_s": 86400}, "site_default_earliest": "-2d"}),
     _entry(props={"idx": {"type": "string", "enum": ["a", "b"], "x-index": True}}),
     _entry(props={"tran": {"type": "string", "pattern": "^.*$", "maxLength": 64}}),
@@ -2886,6 +2887,26 @@ def test_a_listed_template_the_agent_cannot_represent_is_not_offered_and_the_oth
 def test_at_most_twelve_site_templates_are_offered():
     offers, refused = splunk_tool.offers_from_listing({f"t{i:02d}": _entry() for i in range(14)})
     assert (len(offers), refused, offers[-1].name) == (12, 2, "t11")
+
+
+@pytest.mark.parametrize(("latest", "lagged"), [("now", True), ("-1h", False)])
+async def test_a_counting_templates_search_says_that_no_row_is_no_proof(tmp_path: Path, latest: str, lagged: bool):
+    """Kills: an empty count over a field Splunk does not index read as "none", in the prompt, the ledger or a
+    later turn's list of earlier reads."""
+    from rosetta.agent import earlier_reads
+    from tests.test_gateway_splunk import _counting
+
+    site = await _Site(tmp_path, site=_counting(lag_s=300)).start()
+    assert (site.refused, site.offers[-1].counts_indexed) == (0, True)
+    site.fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": []}}
+    target = splunk_tool.validated_target({"template": "ends_by_job", "parameters": {
+        "job": "PAY#1", "earliest": "-4h", "latest": latest}}, site.offers)
+    obs = await splunk_gateway.search(site.client, site.offers, target, SPLUNK_TAG, 5.0)
+    line = "This search counts indexed fields only: no row, or a zero, is not proof that nothing matched."
+    assert obs.ledger_line().endswith(f" {line}") and f"{line}\n--- BEGIN" in obs.prompt_block(4000)[0]
+    assert ("lag by up to 300" in obs.ledger_line()) is lagged
+    for offers, read in ((site.offers, True), ([replace(site.offers[-1], counts_indexed=False)], False)):
+        assert (earlier_reads.parse_line(obs.ledger_line(), offers) is not None) is read
 
 
 @pytest.mark.parametrize(("latest", "lagged"), [("now", True), ("-4m", True), ("-5m", False), ("-1h", False)])

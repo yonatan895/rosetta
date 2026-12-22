@@ -2844,3 +2844,17 @@ Nothing is removed from the extension surface.
 To go back, remove the new types, dotted names and the own-templates-only setting before deploying the release before this one: it refuses them.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk counting templates
+
+- A site template may carry a `tstats` object: filters and the fields to count by. The gateway writes the whole
+  command, the index, the time range and the row limit ([contract](team-tools.md#splunk-counting-templates)).
+  `tstats` stays refused in every search text and macro.
+- It counts indexed fields only. Over a field that is not indexed it finds nothing, without an error, so each answer says
+  that no row is no proof. Run `--check-templates FILE --run` first: it names each field that is not indexed.
+- To try it: write one beside an ordinary template that counts the same, and run the check with `--compare`.
+- No gain has been measured. Nothing changes without such a template.
+
+To go back, remove the templates with a `tstats` object: the release before this one refuses to start with them.
+
+Nothing is removed from the extension surface.

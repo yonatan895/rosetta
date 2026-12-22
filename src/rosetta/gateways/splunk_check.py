@@ -32,6 +32,9 @@ SHOWN_ROWS: Final = 20
 _CALLER: Final = Principal(sub="template-check", groups=frozenset())
 # What to do about a fault, by a part of its message.
 _HINTS: Final[Mapping[str, str]] = {
+    "tstats template may not call a macro": "Write the macro's text in the pipeline, or use an ordinary template.",
+    ".tstats": 'The form is "tstats": {"where": [{"field": "F", "values": ["A"]}, {"field": "G", "param": "g"}], '
+               '"by": ["H"]}; the gateway writes the command, the index and the time.',
     "refused command": "This command can write, or read outside the indexes the gateway sets. Most join and "
                        "append searches can be one search over several indexes with stats ... BY.",
     "subsearch": "A search in square brackets runs outside the gateway's index and time. Use one search over "
@@ -222,7 +225,8 @@ class Ran:
     capped: bool = False
 
 
-async def _run(client: splunk.SplunkMcpClient, template: splunk.Template, args: Mapping[str, Any], what: str) -> Ran:
+async def _run(client: splunk.SplunkMcpClient, template: splunk.Template, args: Mapping[str, Any], what: str,
+               *, shown: bool = True) -> Ran:
     """One composed search, timed. Its rows, or None after printing why there are none."""
     spl, most = splunk.compose_spl(client.backend, template, args, _context())
     deadline = asyncio.get_running_loop().time() + client.backend.timeout_s
@@ -240,6 +244,8 @@ async def _run(client: splunk.SplunkMcpClient, template: splunk.Template, args: 
         _say(json.dumps(output.text)[:2000], 6)
         return Ran(None)
     rows, capped = list(output.rows), len(output.rows) >= most
+    if not shown:
+        return Ran(rows, capped)
     _say(f"{what}: {len(rows)} rows in {took:.1f} s" + (f" (the cap of {most}: more may match)" if capped else ""), 4)
     return Ran(rows, capped)
 
@@ -269,6 +275,42 @@ def _compare(fast: Ran, slow: Ran, latest: object) -> bool:
     return True
 
 
+async def _indexed(client: splunk.SplunkMcpClient, template: splunk.Template, args: Mapping[str, Any]) -> bool:
+    """Whether Splunk indexes each field a counting template uses, in each of its indexes that
+    holds it, over the example's window: the count itself cannot tell, since a field that is not
+    indexed simply finds nothing."""
+    if template.count is None:
+        return True
+    window = {**{k: args[k] for k in ("earliest", "latest") if k in args}, "rows": 1}
+    good = True
+    for name in dict.fromkeys([*(one.field for one in template.count.where), *template.count.by]):
+        found = missed = 0
+        for index in template.indexes:
+            one = dataclasses.replace(template, params=(), indexes=(index,))
+            count = splunk.IndexedCount((), (name,))
+            here = f"{name} in {index}"
+            await asyncio.sleep(EXAMPLE_PACE_S)
+            counted = await _run(client, dataclasses.replace(
+                one, count=count, search=f'| where {name}!="{splunk.COUNT_NO_VALUE}"'), window, f"Is {here} indexed", shown=False)
+            await asyncio.sleep(EXAMPLE_PACE_S)
+            held = counted if counted.rows else await _run(client, dataclasses.replace(
+                one, count=None, search=f"{name}=*"), window, f"Does an event hold {here}", shown=False)
+            if counted.rows is None or held.rows is None:
+                good = False
+            elif counted.rows:
+                found += 1
+                _say(f"{here}: indexed", 4)
+            elif held.rows:
+                missed += 1
+                _say(f"{here} is NOT an indexed field: events hold it, but this template finds none of them, whatever "
+                     "the data says. Use an ordinary template for it, or ask the Splunk owner to index it.", 4)
+        if not found and not missed:
+            _say(f"{name}: no event of the example's window is known to hold it, so whether it is indexed is not known. "
+                 "Check the spelling, or widen the example's window.", 4)
+        good = good and found > 0 and not missed
+    return good
+
+
 async def run_examples(client: splunk.SplunkMcpClient, templates: Sequence[splunk.Template],
                        slow: Mapping[str, splunk.Template]) -> bool:
     """Each example once, one at a time and paced, after the gateway's own start-up check."""
@@ -290,7 +332,7 @@ async def run_examples(client: splunk.SplunkMcpClient, templates: Sequence[splun
             await asyncio.sleep(EXAMPLE_PACE_S)
             ran = await _run(client, template, args, "The search")
             _print_rows([json.dumps(row) for row in ran.rows or ()])
-            good = good and ran.rows is not None
+            good = await _indexed(client, template, args) and good and ran.rows is not None
             if (other := slow.get(template.name)) is not None:
                 await asyncio.sleep(EXAMPLE_PACE_S)
                 names = {p.name for p in other.params} | set(splunk.BUILTIN_PARAMS)
@@ -357,6 +399,9 @@ def main(argv: Sequence[str]) -> int:
     if any("`" in json.dumps(c.doc) for c in candidates) and not args.run:
         _say("Macro definitions are NOT read here: the gateway reads them at its start, and --run does.")
     good = _checked(candidates, backend, shown=True)
+    if not args.run and any(c.template is not None and c.template.count is not None for c in candidates):
+        _say("Whether Splunk indexes the fields of a tstats template is NOT checked here; --run checks it. Over a "
+             "field that is not indexed it finds nothing, and that looks like an empty result.")
     if slow:
         good = _checked(slow, backend, shown=False) and good
     built = [c.template for c in candidates if c.template is not None]

@@ -128,4 +128,5 @@ async def search(
     except SplunkToolError as exc:
         return failed(target, days, exc.code, utc_now())
     lag = offer.lag_s if isinstance(offer, SiteOffer) and offer.lags_into(arguments["latest"]) else None
-    return observation_from_result(target, days, result, lag)
+    counted = isinstance(offer, SiteOffer) and offer.counts_indexed
+    return observation_from_result(target, days, result, lag, counted)

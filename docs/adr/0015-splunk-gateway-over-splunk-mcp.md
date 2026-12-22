@@ -383,6 +383,29 @@ defaults: keep it at the site.
 - One wrong template still stops the start. *Alternative considered:* skip it and serve the rest (rejected:
   the loss would show only as a question answered worse).
 
+## Amendment: counting templates, a restricted tstats
+
+- **Status:** accepted for exactly this form (approved by the maintainer 2026-12-22); it needs its own security
+  review before it ships. Anything wider is a new decision.
+- D3 refuses `tstats` because its text can name an index, a time range or a data model of its own. A site
+  that holds the data still needs it: it counts from the index without reading events.
+- **The form.** A second, explicit kind of template carries a `tstats` object of two lists. The gateway writes
+  the command, its one option (`fillnull_value`), the function (`count`), the index clause, the time range
+  and the row limit. The template gives only:
+  - filters, all of which must hold: a field equal to one of a few fixed values of a closed character set, or to a
+    typed parameter, or the reverse;
+  - one to four fields to count by.
+- **Bounds.** No SPL text in the object. No index, time, `datamodel`, `from`, `prestats`, `append`, `summariesonly`,
+  `allow_old_summaries`, `include_reduced_buckets`, `span`, `PREFIX`, `TERM`, wildcard, subsearch or macro; field names by the strict
+  rule (letters, digits, `_`), never a word of the command. What follows is a pipeline of the commands
+  ordinary templates may use. `tstats` stays in the refused list for every search text and macro.
+  The index allowlist, groups, caps, timeout, pacing and audit are unchanged.
+- **Honesty.** Over a field that is not indexed the command finds nothing and reports no error. The tool
+  description and every observation say that no row is no proof, the agent offers no such template
+  unless the gateway marks it, and the check command tests each field in each index.
+- *Alternatives considered:* taking `tstats` off the refused list (rejected: a lint over its options is what D3
+  avoids); a gateway check of the fields at every start (rejected: a start must not depend on the data of the day).
+
 ## Proposed amendment: guard (b) reads SPLUNK_TOOL_GROUPS
 
 - **Status:** proposed 2026-12-22, pending the maintainer; decided in [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).

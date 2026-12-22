@@ -123,6 +123,28 @@ REFUSED_COMMANDS: Final = frozenset(
 )  # fmt: skip
 
 
+# The counting kind of template (ADR-0015, amended 2026-12-22): the gateway writes the whole
+# `tstats` command, and the template names only what to filter on and what to count by, as data
+# (never SPL). `tstats` itself stays refused in every search text and macro.
+COUNT_MAX_FILTERS: Final = 8
+COUNT_MAX_VALUES: Final = 16
+COUNT_MAX_BY: Final = 4
+# What a counted event without the field is counted under; else tstats leaves it out silently.
+COUNT_NO_VALUE: Final = "-"
+_COUNT_FIELD_RE: Final = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+_COUNT_VALUE_RE: Final = re.compile(r"[A-Za-z0-9_.:#$@/ -]{1,128}")
+# Words with a meaning in the command's own grammar or for the scope the gateway writes; the
+# index and time names of the template lint are refused with them.
+_COUNT_RESERVED: Final = frozenset(
+    {
+        "as", "by", "groupby", "or", "and", "not", "xor", "in", "like", "true", "false", "null",
+        "where", "from", "datamodel", "nodename", "sid", "count", "span", "term", "prefix", "cidrmatch",
+        "prestats", "local", "append", "summariesonly", "include_reduced_buckets", "allow_old_summaries",
+        "chunk_size", "fillnull_value", "splunk_server", "splunk_server_group",
+    }
+)  # fmt: skip
+
+
 class BackendCheckError(Exception):
     """The start-up check refused the backend. `reason` is a fixed code;
     `macro` names the allowlisted macro a macro check refused (never its
@@ -230,6 +252,35 @@ class Param:
 
 
 @dataclass(frozen=True)
+class CountFilter:
+    """One filter of a counting template: the field equals one of `values`, or the parameter's
+    value; `negated` turns it round."""
+
+    field: str
+    values: tuple[str, ...] = ()
+    param: str | None = None
+    negated: bool = False
+
+    def spl(self, given: Mapping[str, str]) -> str:
+        values = self.values if self.param is None else (given[self.param],)
+        text = " OR ".join(f'{self.field}="{value}"' for value in values)
+        return f"NOT ({text})" if self.negated else f"({text})"
+
+
+@dataclass(frozen=True)
+class IndexedCount:
+    """What a counting template gives: filters, all of which must hold, and the fields to count by."""
+
+    where: tuple[CountFilter, ...]
+    by: tuple[str, ...]
+
+    def spl(self, scope: str, given: Mapping[str, str]) -> str:
+        """The whole command; `scope` is the index clause and time bounds the gateway wrote."""
+        terms = "".join(f" {one.spl(given)}" for one in self.where)
+        return f'| tstats fillnull_value="{COUNT_NO_VALUE}" count where {scope}{terms} by {", ".join(self.by)}'
+
+
+@dataclass(frozen=True)
 class Template:
     """One site search template (operator-authored, trusted). `search` is the
     SPL after the index clause and time bounds the gateway writes."""
@@ -253,6 +304,8 @@ class Template:
     offer_to_agent: bool = False
     lag_s: int | None = None
     example: tuple[tuple[str, str | int], ...] = ()
+    # Set on a counting template: `search` is then only what follows the count.
+    count: IndexedCount | None = None
 
     def param(self, name: str) -> Param:
         for param in self.params:
@@ -511,6 +564,7 @@ _TEMPLATE_KEYS: Final = frozenset(
         "offer_to_agent",
         "lag_s",
         "example",
+        "tstats",
     }
 )
 
@@ -529,6 +583,64 @@ AGENT_MAX_LAG_S: Final = 7 * 86400
 _AGENT_TEXT_RE: Final = re.compile(r"[ -;=?-Z\\^_a-~]*")
 # The rows' cap line after a result as long as its row cap (the SMF tools' and a site template's).
 ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than are shown."
+# What a counting template's result cannot show: a field Splunk does not index counts as nothing.
+COUNT_LINE: Final = "This search counts indexed fields only: no row, or a zero, is not proof that nothing matched."
+
+
+def _count_field(value: object, at: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not _COUNT_FIELD_RE.fullmatch(value)
+        or value.lower() in _COUNT_RESERVED
+        or _TIME_OR_INDEX_RE.match(f"{value}=")
+    ):
+        raise GatewayConfigError(
+            f"{at} must be a plain field name: a letter, then A-Z a-z 0-9 or _, and no name that sets"
+            " the index, the time or an option of the command"
+        )
+    return value
+
+
+def _count_from_doc(doc: object, params: Mapping[str, Param], where: str) -> IndexedCount:
+    """A counting template's `tstats` object: a closed form with no SPL text in it."""
+    if not isinstance(doc, dict) or set(doc) - {"where", "by"}:
+        raise GatewayConfigError(f'{where} must be an object with only "where" and "by"')
+    filters, by = doc.get("where", []), doc.get("by")
+    if not isinstance(filters, list) or len(filters) > COUNT_MAX_FILTERS:
+        raise GatewayConfigError(f"{where}.where must be a list of at most {COUNT_MAX_FILTERS} filters")
+    if not isinstance(by, list) or not 0 < len(by) <= COUNT_MAX_BY:
+        raise GatewayConfigError(f"{where}.by must be a list of 1 to {COUNT_MAX_BY} fields")
+    names = tuple(_count_field(name, f"{where}.by[{i}]") for i, name in enumerate(by))
+    if len(set(names)) != len(names):
+        raise GatewayConfigError(f"{where}.by names a field twice")
+    built = []
+    for i, one in enumerate(filters):
+        at = f"{where}.where[{i}]"
+        if not isinstance(one, dict) or set(one) - {"field", "values", "param", "not"}:
+            raise GatewayConfigError(f'{at} must be an object with only "field", "values" or "param", and "not"')
+        if ("values" in one) == ("param" in one):
+            raise GatewayConfigError(f'{at} needs exactly one of "values" and "param"')
+        field_name, negated = _count_field(one.get("field"), f"{at}.field"), one.get("not", False)
+        if not isinstance(negated, bool):
+            raise GatewayConfigError(f"{at}.not must be true or false")
+        if "param" in one:
+            param = params.get(one["param"]) if isinstance(one["param"], str) else None
+            if param is None or param.kind == "index":
+                raise GatewayConfigError(f"{at}.param must name a declared parameter that is not of type index")
+            built.append(CountFilter(field_name, param=param.name, negated=negated))
+            continue
+        values = one["values"]
+        if (
+            not isinstance(values, list)
+            or not 0 < len(values) <= COUNT_MAX_VALUES
+            or not all(isinstance(v, str) and _COUNT_VALUE_RE.fullmatch(v) for v in values)
+        ):
+            raise GatewayConfigError(
+                f"{at}.values must be a list of 1 to {COUNT_MAX_VALUES} texts of A-Z a-z 0-9 _ . : # $ @ / - and"
+                " space (no wildcard)"
+            )
+        built.append(CountFilter(field_name, tuple(values), negated=negated))
+    return IndexedCount(tuple(built), names)
 
 
 def _agent_text_ok(text: str, longest: int, *, empty: bool) -> bool:
@@ -647,9 +759,20 @@ def template_from_doc(
         n: _param_from_doc(n, spec, allowed_indexes, f"{where}.params")
         for n, spec in raw_params.items()
     }
-    used, calls = lint_search(
-        doc.get("search"), params, f"{where}.search", allowed_macros  # type: ignore[arg-type]
-    )
+    count = _count_from_doc(doc["tstats"], params, f"{where}.tstats") if "tstats" in doc else None
+    search = doc.get("search", None if count is None else "")
+    if count is not None:
+        # Only the pipeline after the count is text: it starts with its pipe, so no term of it can
+        # reach the command the gateway writes, and it calls no macro.
+        if not isinstance(search, str) or (search and not search.startswith("|")):
+            raise SearchFault(f"{where}.search of a tstats template is what follows the count: start it with a pipe", 0)
+        if "`" in search:
+            raise SearchFault(f"{where}.search of a tstats template may not call a macro", search.index("`"))
+        if "indexes" not in doc:
+            raise GatewayConfigError(f"{where} is a tstats template: it needs indexes")
+    used, calls = lint_search(search, params, f"{where}.search", allowed_macros)  # type: ignore[arg-type]
+    if count is not None:
+        used |= {one.param for one in count.where if one.param is not None}
     indexes, index_param = doc.get("indexes"), doc.get("index_param")
     from_macro = doc.get("index_from_macro", False)
     if not isinstance(from_macro, bool):
@@ -691,7 +814,7 @@ def template_from_doc(
     built = Template(
         name=name,
         description=description,
-        search=doc["search"],
+        search=search,  # type: ignore[arg-type]
         params=tuple(params.values()),
         indexes=tuple(indexes) if indexes is not None else (),
         index_param=index_param,  # type: ignore[arg-type]
@@ -701,6 +824,7 @@ def template_from_doc(
         default_rows=rows,
         macros=calls,
         index_from_macro=from_macro,
+        count=count,
     )
     return _agent_offer(built, doc, where, max_rows)
 
@@ -992,7 +1116,11 @@ def compose_spl(
     if len(indexes) > 1:
         clause = f"({clause})"
     head = f"{clause} " if clause else ""
-    spl = f"{'search ' if backend.search_prefix else ''}{head}earliest={earliest} latest={latest}"
+    scope = f"{head}earliest={earliest} latest={latest}"
+    if template.count is not None:
+        spl = template.count.spl(scope, values)
+    else:
+        spl = f"{'search ' if backend.search_prefix else ''}{scope}"
     if terms:
         # Parenthesised, so a template's OR cannot bind to the gateway's terms
         # (Splunk evaluates OR before the implicit AND).
@@ -1890,8 +2018,9 @@ def template_schema(backend: SplunkBackend, template: Template) -> dict[str, Any
 
 
 def _description(backend: SplunkBackend, template: Template) -> str:
+    counted = f" {COUNT_LINE}" if template.count is not None else ""
     return (
-        f"{template.description} Runs a fixed Splunk search; the results are untrusted data."
+        f"{template.description} Runs a fixed Splunk search; the results are untrusted data.{counted}"
         f" The time range spans at most {template.max_window_s} seconds; a snapped start"
         f" counts its whole snap unit. At most {backend.max_rows} rows."
     )
@@ -1963,8 +2092,11 @@ def agent_template_tools(client: SplunkMcpClient) -> list[Tool]:
             description=t.description,
             input_schema=schema(t),
             handler=handler_for(t),
+            # `counts_indexed` lies in it on purpose: an agent that does not know the key would not
+            # say what an empty count means, so it offers no such template.
             meta={"site_template": {"max_window_s": t.max_window_s,
-                                    **({} if t.lag_s is None else {"lag_s": t.lag_s})},
+                                    **({} if t.lag_s is None else {"lag_s": t.lag_s}),
+                                    **({} if t.count is None else {"counts_indexed": True})},
                   # Beside that object, not in it: an agent before this key offers no template
                   # whose `site_template` holds a key it does not know.
                   **({"site_default_earliest": t.default_earliest} if t.earliest_set else {})},

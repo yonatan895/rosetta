@@ -1933,6 +1933,70 @@ def test_the_site_probe_runs_each_marked_templates_example_and_lists_what_the_ag
     assert (rc, check["status"], check["reason"], check["examples_ran"]) == (1, "fail", "example_failed", 0)
 
 
+# --- counting templates (the restricted tstats) -------------------------------------------------------
+
+
+def _counting(where: object = None, by: object = None, **change: object) -> dict[str, Any]:
+    """A template whose count the gateway writes; `where` and `by` replace its own when given."""
+    return {k: v for k, v in {
+        "name": "ends_by_job", "description": "Step ends per job and code.", "indexes": ["app_test", "app_other"],
+        "tstats": {
+            "where": [{"field": "KIND", "values": ["END"]}, {"field": "CODE", "values": ["0000", "0"], "not": True},
+                      {"field": "JOB", "param": "job"}] if where is None else where,
+            "by": ["JOB", "CODE"] if by is None else by},
+        "search": "| where count > {least} | sort 0 - count",
+        "params": {"job": {"type": "mvs_name"}, "least": {"type": "integer", "minimum": 0, "maximum": 9, "default": 0}},
+        "max_window_s": 86400, "offer_to_agent": True,
+        "example": {"job": "PAY#1", "earliest": "-4h", "latest": "now"}, **change}.items() if v is not None}
+
+
+def test_the_gateway_writes_the_whole_count_and_says_what_an_empty_one_cannot_show(tmp_path: Path):
+    """ADR-0015, the counting template. Kills: a command, index, time range or row limit that is not the
+    gateway's; a counted event without the field left out silently; a parameter sent as it came;
+    a listing that does not say that only indexed fields are counted."""
+    fake = FakeSplunkMcp()
+    gateway = splunk.build_gateway(_site_env(tmp_path, site=_counting()), transport=fake.transport())
+    args = {"job": "PAY$1", "earliest": "-4h", "latest": "now", "rows": 7}
+    _post(gateway.app, [_call("ends_by_job", **args)], _AGENT)
+    assert fake.queries[-1].partition(" ```")[0] == (
+        '| tstats fillnull_value="-" count where (index="app_test" OR index="app_other") earliest=-4h latest=now '
+        '(KIND="END") NOT (CODE="0000" OR CODE="0") (JOB="PAY$1") by JOB, CODE | where count > 0 | sort 0 - count | head 7')
+    sent = len(fake.queries)
+    for bad in ({"job": 'P" OR index="x'}, {"job": "PAY*"}, {"earliest": "-2d"}, {"rows": 101}, {"index": "x"}):
+        _post(gateway.app, [_call("ends_by_job", **{**args, **bad})], _AGENT)
+    assert len(fake.queries) == sent
+    team = {t["name"]: t for t in _tools(gateway.app, {"Authorization": f"Bearer {BEARER}"})}["ends_by_job"]
+    assert f" {splunk.COUNT_LINE} " in team["description"]
+    assert _tools(gateway.app, _AGENT)[-1]["_meta"]["site_template"] == {"max_window_s": 86400, "counts_indexed": True}
+
+
+@pytest.mark.parametrize(("templates", "message"), [
+    ([_counting(by=[name]) for name in (
+        "index", "_time", "Splunk_Server", "earliest", "prestats", "a.b", "J*", "JOB span=1h", "PREFIX(JOB)", "FROM")],
+     ".tstats.by[0] must be a plain field name"),
+    ([_counting(where=[{"field": "summariesonly", "values": ["t"]}])], ".tstats.where[0].field must be a plain"),
+    ([_counting(where=[{"field": "KIND", "values": [value]}]) for value in ('E" OR index="x', "E*", "E\\", "", "`m`")],
+     ".tstats.where[0].values must be a list"),
+    ([_counting(where=[{"field": "KIND", "values": ["E"], "param": "job"}])], "needs exactly one of"),
+    ([_counting(where=[{"field": "KIND", "spl": "x"}])], ".tstats.where[0] must be an object with only"),
+    ([_counting(tstats={"by": ["JOB"], "from": "datamodel=x"})], '.tstats must be an object with only "where" and "by"'),
+    ([_counting(by=[]), _counting(by=list("ABCDE"))], ".tstats.by must be a list of 1 to 4 fields"),
+    ([_counting(search='index="x" | where count > {least}')], "start it with a pipe"),
+    ([_counting(search="| where count > {least} | tstats count")], "uses a refused command"),
+    ([_counting(search="| where count > {least} | `app_errors()`")], "may not call a macro"),
+    ([_counting(indexes=["idx_far"])], ".indexes names an index outside allowed_indexes"),
+    ([_counting(indexes=None, index_param="job")], "is a tstats template: it needs indexes"),
+])
+def test_a_counting_template_holds_no_search_text_of_its_own_before_the_pipe(
+        tmp_path: Path, templates: list[dict[str, Any]], message: str):
+    """Kills: an index, time range, option, data model, wildcard, quote or macro reaching the command
+    the gateway writes; the command allowed anywhere else."""
+    for template in templates:
+        env = _site_env(tmp_path, site=template, allowed_macros=["app_errors"])
+        with pytest.raises(common.GatewayConfigError, match=re.escape(message)):
+            splunk.build_gateway(env, transport=FakeSplunkMcp().transport())
+
+
 # --- the template check command -----------------------------------------------------------------------
 
 
@@ -1993,3 +2057,27 @@ def test_the_check_command_runs_an_example_and_compares_it_with_its_slow_form(
     assert f"The search: {len(fast)} rows in " in out and '      {"JOB": "A"}\n' in out
     assert len(fake.queries) == 2 and all("earliest=-4h latest=now" in q and "| head 100 " in q for q in fake.queries)
     assert "QX01" not in caplog.text and '"JOB"' not in caplog.text
+
+
+@pytest.mark.parametrize(("indexed_in", "rc", "said"), [
+    (("app_test", "app_other"), 0, "ends_by_job:"),
+    (("app_test",), 1, "CODE in app_other is NOT an indexed field: events hold it"),
+])
+def test_the_check_command_says_when_a_counted_field_is_not_indexed(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        indexed_in: tuple[str, ...], rc: int, said: str):
+    """A count over such a field finds nothing, which looks like an answer. Kills: the empty count passed
+    as right, or as right because one of the template's indexes has the field indexed."""
+    def result(query: str) -> dict[str, object]:
+        hit = (not query.startswith("| tstats") or "by CODE |" not in query
+               or any(f'where index="{name}" earliest' in query for name in indexed_in))
+        return {"content": [], "isError": False, "structuredContent": {"results": [{"JOB": "A"}] if hit else []}}
+
+    fake = FakeSplunkMcp()
+    fake.result = result
+    env = _env(tmp_path, "bearer", _config_doc(tmp_path))
+    monkeypatch.setattr(splunk, "build_gateway", lambda: _REAL_BUILD(env, transport=fake.transport()))
+    monkeypatch.setattr(splunk_check, "EXAMPLE_PACE_S", 0)
+    got, out = _check_command(tmp_path, capsys, _counting(), "--run")
+    assert (got, said in out) == (rc, True), out
+    assert out.count("NOT an indexed field") == 2 - len(indexed_in)
