@@ -3314,13 +3314,14 @@ events as documented.
 <a id="user-groups"></a>
 ## User groups
 
-**Status:** built, off by default, proposed ([ADR-0017](adr/0017-tool-directed-research.md),
-"the docs Pipe states the user's groups"). **Decision owner:** `src/rosetta/agent/user_groups.py`;
+**Status:** built, off by default ([ADR-0017](adr/0017-tool-directed-research.md), "Amendment: the
+docs Pipe states the user's groups"). **Decision owner:** `src/rosetta/agent/user_groups.py`;
 the Pipe's side is `_group_headers` in `docs_pipe.py`. **Evidence:** the group tests in
 [the cross-process contracts](../tests/test_cross_process_contracts.py).
 
 Which Open WebUI groups is the user behind this request in? A consumer reads
-`request.state.user_groups` of a `/v1/chat*` request: `names`, empty unless proven, and `cause`.
+`request.state.user_groups` of a `/v1/chat*` request: `names`, empty unless proven, and `cause`. It is
+false in a condition while it holds no name.
 The statement permits nothing by itself, and every other route and client has no groups.
 
 - **On** when the chart value `groupStatement.secretName` names a Secret with the data key
@@ -3332,9 +3333,10 @@ The statement permits nothing by itself, and every other route and client has no
   the server signed in: never the request body, a valve or a user setting. A parent group is not
   stated for a member of its child.
 - **Sent** as `X-Rosetta-Groups: v1.<unix seconds>.<nonce>.<statement>.<HMAC-SHA256>`. The statement is
-  base64url JSON: `{"groups": [...]}` or `{"cause": "..."}`. The signature covers the version, time,
-  nonce, route, SHA-256 of the exact body and the statement. The Pipe signs each call anew. No user id is
-  sent.
+  base64url JSON: `{"groups": [...]}` or `{"cause": "..."}`. The signature covers, one per line, the
+  version, time, nonce, route, audit tag (`X-Zos-Audit-Tag`, empty without one), SHA-256 of the exact
+  body in hex and the statement. So a proven group and the tag a tool read is attributed by belong to
+  one call. The Pipe signs each call anew. No user id is sent.
 - **Names** are compared exactly, in any script, with commas and blanks. Open WebUI itself trims
   the ends of a name when a group is created.
 - **Fails closed.** Every cause below gives no groups and no error; the turn goes on without them.
@@ -3344,7 +3346,7 @@ The statement permits nothing by itself, and every other route and client has no
 | Cause | Meaning |
 |---|---|
 | `not_configured`, `absent` | no key on the agent; no header (any client but the Pipe) |
-| `malformed`, `signature` | not one well-formed header; not signed for this route and body with a key held here |
+| `malformed`, `signature` | not one well-formed header; not signed for this route, audit tag and body with a key held here |
 | `clock` | stated more than 60 s before or after the request arrived, on this pod's clock: check the nodes' time |
 | `late` | the request waited more than 600 s before the check |
 | `used` | this process already took it |

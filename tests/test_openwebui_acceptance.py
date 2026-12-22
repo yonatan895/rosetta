@@ -2174,7 +2174,7 @@ def test_zos_chat_sends_the_mounted_pipe_secret_as_the_pipe_does_and_never_print
 
         # Any key of the right shape would do; the pipe's stands in, so chat() checks it is not printed.
         result, sent = chat(groups=["docs-readers"], statement_file=str(tmp_path / "pipe-secret"))
-        proven = GroupStatements(value).of([(b"x-rosetta-groups", sent[0]["x-rosetta-groups"].encode())],
+        proven = GroupStatements(value).of([(name.encode(), text.encode()) for name, text in sent[0].items()],
                                            "/v1/chat", bodies[-1])
         assert (proven.names, proven.cause) == ({"docs-readers"}, None) and result["groups"] == ["docs-readers"]
         for unread in ("absent", "blank"):
@@ -2496,11 +2496,13 @@ def test_probe_times_a_stream_on_its_own_socket_and_sends_what_the_pipe_sends(tm
         headers, body = seen[-1]
         assert set(body) == {"messages", "stream"} and not any(name.startswith("x-zos") for name in headers)
         assert "x-rosetta-groups" not in headers
-        _run_probe(server, mode="ordinary", groups=["internal-team"], statement_file=str(tmp_path / "pipe-secret"))
-        headers, body = seen[-1]
-        proven = GroupStatements(value).of([(b"x-rosetta-groups", headers["x-rosetta-groups"].encode())],
-                                           "/v1/chat", json.dumps(body).encode())
-        assert (proven.names, proven.cause) == ({"internal-team"}, None)
+        for mode in ({"mode": "ordinary"},
+                     {"mode": "tool", "tag": TAGS[0], "secret_file": str(tmp_path / "pipe-secret")}):
+            _run_probe(server, **mode, groups=["internal-team"], statement_file=str(tmp_path / "pipe-secret"))
+            headers, body = seen[-1]
+            proven = GroupStatements(value).of([(name.encode(), text.encode()) for name, text in headers.items()],
+                                               "/v1/chat", json.dumps(body).encode())
+            assert (proven.names, proven.cause) == ({"internal-team"}, None)
 
         before = len(seen)
         for extra in ({"mode": "tool", "tag": TAGS[0], "secret_file": str(tmp_path / "absent")}, {"mode": "other"},

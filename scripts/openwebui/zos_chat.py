@@ -23,11 +23,11 @@ ZOS_LINE_PREFIXES = (MARKER, "z/OS read of ")
 PATH = "/v1/chat"
 
 
-def group_statement(key: str, groups: list[str], path: str, body: bytes) -> str:
+def group_statement(key: str, groups: list[str], path: str, audit: str, body: bytes) -> str:
     """The docs Pipe's x-rosetta-groups value for one request (checked by rosetta.agent.user_groups)."""
     stamp, nonce = str(int(time.time())), secrets.token_hex(16)
     stated = base64.urlsafe_b64encode(json.dumps({"groups": groups}).encode()).decode()
-    signed = "\n".join(("v1", stamp, nonce, path, hashlib.sha256(body).hexdigest(), stated))
+    signed = "\n".join(("v1", stamp, nonce, path, audit, hashlib.sha256(body).hexdigest(), stated))
     return ".".join(("v1", stamp, nonce, stated, hmac.new(key.encode(), signed.encode(), hashlib.sha256).hexdigest()))
 
 
@@ -61,7 +61,7 @@ if "statement_file" in args:
         statement_key = ""
     if statement_key:
         stated = args["groups"]
-        headers["x-rosetta-groups"] = group_statement(statement_key, stated, PATH, body)
+        headers["x-rosetta-groups"] = group_statement(statement_key, stated, PATH, headers["x-zos-audit-tag"], body)
     else:
         out["error"] = "statement_key_unreadable"
 request = urllib.request.Request(args.get("url", "http://rag-agent:8080") + PATH, data=body,

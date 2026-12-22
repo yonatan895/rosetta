@@ -732,6 +732,8 @@ def _stated(monkeypatch: pytest.MonkeyPatch, table: _GroupTable, *, at: float = 
     monkeypatch.setitem(sys.modules, "open_webui.models", ModuleType("open_webui.models"))
     monkeypatch.setitem(sys.modules, "open_webui.models.groups", module)
     monkeypatch.setenv(docs_pipe.GROUP_KEY_ENV, key)
+    monkeypatch.setenv(docs_pipe.ZOS_AUDIT_ENV, "true")
+    monkeypatch.setenv(docs_pipe.ZOS_AUDIT_KEY_ENV, "a" * 32)
     monkeypatch.setattr(docs_pipe.time, "time", lambda: at)
     fake = FakeAgent()
     run_pipe(fake, user=user or {"id": "u1", "groups": ["claimed"]},
@@ -741,7 +743,10 @@ def _stated(monkeypatch: pytest.MonkeyPatch, table: _GroupTable, *, at: float = 
 
 def _checked(statements: user_groups.GroupStatements, request: httpx.Request, *,
              path: str | None = None, body: bytes | None = None, waited_s: float = 0.0,
-             copies: int = 1) -> user_groups.UserGroups:
+             copies: int = 1, audit_tag: str | None = None) -> user_groups.UserGroups:
+    if audit_tag is not None:
+        assert request.headers["x-zos-audit-tag"] != audit_tag
+        request.headers["x-zos-audit-tag"] = audit_tag
     return statements.of(request.headers.raw * copies, path or request.url.path,
                          request.content if body is None else body, waited_s=waited_s)
 
@@ -770,12 +775,15 @@ def test_the_signed_in_users_groups_reach_the_agent_exactly(monkeypatch: pytest.
 def test_groups_the_pipe_cannot_state_whole_are_none_with_a_cause(
     monkeypatch: pytest.MonkeyPatch, table: _GroupTable, cause: str
 ) -> None:
-    assert _checked(_statements(), _stated(monkeypatch, table)) == user_groups.UserGroups(cause=cause)
+    found = _checked(_statements(), _stated(monkeypatch, table))
+    assert found == user_groups.UserGroups(cause=cause)
+    assert not found  # "if user_groups" is no way in
 
 
 @pytest.mark.parametrize("agent,seen,cause", [
     ({}, {"path": "/v1/chat/completions"}, "signature"),
     ({}, {"body": b"{}"}, "signature"),
+    ({}, {"audit_tag": "f" * 64}, "signature"),
     ({"key": STATEMENT_KEY[::-1]}, {}, "signature"),
     ({}, {"copies": 2}, "malformed"),
     # The Pipe's clock behind and ahead of the agent's: 60 s either way.
@@ -787,7 +795,7 @@ def test_groups_the_pipe_cannot_state_whole_are_none_with_a_cause(
     ({"at": NOW + 700}, {"waited_s": 700.0}, "late"),
     # A rotation: the agent already holds the new key and still takes the old.
     ({"key": STATEMENT_KEY[::-1], "previous": STATEMENT_KEY}, {}, None),
-], ids=["other-route", "other-body", "other-key", "two-headers", "pipe-behind", "pipe-ahead", "pipe-ahead-within",
+], ids=["other-route", "other-body", "other-audit-tag", "other-key", "two-headers", "pipe-behind", "pipe-ahead", "pipe-ahead-within",
         "queued", "queued-too-long", "previous-key"])
 def test_a_group_statement_serves_its_own_request_only(
     monkeypatch: pytest.MonkeyPatch, agent: dict[str, Any], seen: dict[str, Any], cause: str | None

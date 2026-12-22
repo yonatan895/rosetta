@@ -52,10 +52,10 @@
   named to the planner, under D1's "What a planning call reads"; built
   behind a site key that is off by default, and D1 stands as written until
   he accepts the wording and the prompt bytes.
-  **Proposed amendment (pending the maintainer, 2026-12-22):** "Proposed
-  amendment: the docs Pipe states the user's groups" at the end of this
-  record. It reverses two rejected alternatives of the role-tier amendment;
-  both stand as written until he accepts it.
+  **Amended 2026-12-22 (maintainer):** "Amendment: the docs Pipe states the
+  user's groups" at the end of this record. It reverses two rejected
+  alternatives of the role-tier amendment, on one condition on the identity
+  provider.
   **Amended 2026-12-08 (maintainer):** D4's entry is the mode's own
   Pipe-held secret, not the z/OS read's, and that secret admits a read made
   in the mode; it is marked "Decided 2026-12-08" in D4. The build's
@@ -1849,11 +1849,15 @@ compared with one with it off before any default decision.
   short names, often ordinary words of a question or an excerpt): there the
   bridge's prefix lists are the guard.
 
-## Proposed amendment: the docs Pipe states the user's groups
+## Amendment: the docs Pipe states the user's groups
 
-- **Status:** proposed 2026-12-22, pending the maintainer. It is built and off: no request
-  has groups until an operator names the statement key's Secret, and the statement by itself
-  permits nothing. The contract is [user groups](../agent.md#user-groups).
+- **Status:** accepted by the maintainer on 2026-12-22 (in session, relayed by the coordinating
+  session: "yes, accept the signed group approach", confirmed the same day with the condition
+  below). Accepted are the signed statement of groups, the reversal of the two alternatives, and the
+  condition that the identity provider always sends at least one group value. Accepting it enables
+  nothing: no request has groups until an operator names the statement key's Secret, and the
+  statement by itself permits nothing. What a group permits is decided elsewhere. The contract is
+  [user groups](../agent.md#user-groups).
 - **What it reverses.** The role-tier amendment, accepted 2026-12-03, rejected two
   alternatives, and this uses a form of both:
   1. "A user or role header signed by Open WebUI".
@@ -1870,7 +1874,7 @@ compared with one with it off before any default decision.
    group table for the user the server signed in, and sends all of them. It selects nothing. The
    operator's mapping from a group to a permission is configuration of the agent.
 2. **The statement is signed for one request.** The key is its own Secret, held by the two pods.
-   The signature covers the route, the exact body, a time and a nonce.
+   The signature covers the route, the audit tag, the exact body, a time and a nonce.
 3. **Deny is the default.** No statement, an unproven one, a failed table read, two groups of one
    name or a list too long to send all give no groups, with a fixed cause in the agent's log.
 4. **One resolver.** Consumers read `request.state.user_groups`. The user's own verified token
@@ -1911,13 +1915,8 @@ compared with one with it off before any default decision.
   group claims. The ID token carries them, but its audience is Open WebUI.
 - **A plain group list beside a static secret.** Rejected: one captured request would let its
   holder state any group for as long as the secret lives.
-- **One entry per group (T1, T2).** Works for one model. Rejected for the reasons above; if this
-  amendment is refused, T1 and T2 stand and the consumers use them.
-
-### For the maintainer to decide
-
-Whether to accept the two reversals. Refusing them leaves the key unset and changes nothing that
-works today.
+- **One entry per group (T1, T2).** Works for one model. Rejected for the reasons above; T1 and
+  T2 stay as written for the tiers.
 
 ## Proposed amendment: live tools are permitted by group
 

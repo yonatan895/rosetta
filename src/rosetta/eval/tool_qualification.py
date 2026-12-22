@@ -2100,12 +2100,12 @@ def qualification_env(pod_env: Mapping[str, str], catalogue: Sequence[str], *,
 
 def _sign(request: Any, key: str) -> None:
     """State the qualification group on one request of the client, as the docs Pipe states a user's
-    groups: signed over the route and the exact body."""
+    groups: signed over the route, the audit tag and the exact body."""
     from rosetta.agent import user_groups
 
     stamp, nonce = str(int(time.time())), secrets.token_hex(16)
     stated = base64.urlsafe_b64encode(json.dumps({"groups": [QUALIFICATION_GROUP]}).encode()).decode()
-    mac = user_groups.signature(key.encode(), stamp, nonce, request.url.path,
+    mac = user_groups.signature(key.encode(), stamp, nonce, request.url.path, request.headers.get("X-Zos-Audit-Tag", ""),
                                 hashlib.sha256(request.read()).hexdigest(), stated)
     request.headers[user_groups.HEADER.decode()] = f"{user_groups.VERSION}.{stamp}.{nonce}.{stated}.{mac}"
 
