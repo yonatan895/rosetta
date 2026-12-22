@@ -37,9 +37,8 @@
   **Amended 2026-12-22 (maintainer):** "yes, raise the Splunk maximum to 4":
   D2's Splunk ceiling becomes 4, in place of the "Splunk left at 2" above; the
   default stays 2 and the total 12. Marked "Amended 2026-12-22" in D2.
-  **Amended 2026-12-22 (maintainer; three outcomes approved, their constants
-  proposed):** "Amendment: a failing search, a full source and a dead source"
-  at the end of this record (S14 to S16).
+  **Amended 2026-12-22 (maintainer):** "Amendment: a failing search, a full
+  source and a dead source" at the end of this record (S14 to S16).
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -2027,8 +2026,9 @@ then the keys are site facts with no default, so none graduates to a default val
   every read, with a short wait in place of an immediate refusal (S15); and a
   five-second connection limit in place of a rule that skips a dead source
   (S16: "yes, approve both the connection limit and the time range line").
-  **Proposed, pending the maintainer:** the constants of S15 and the two of
-  S16's count. No text a user or a model reads is new.
+  Approved the same day: the two texts of S14 and S15's `QUEUE_WAIT_SHARE` and
+  `QUEUE_PER_SLOT`. The build's own, no ruling: S15's `ANSWER_MARGIN_S` and its
+  rule for a full queue, and the two values of S16's count.
 
 ### Why
 
@@ -2043,12 +2043,16 @@ connection held a call for the call's whole time.
 ### Decisions
 
 - **S14. A search of the loop that fails is an unavailable search.** It is one
-  entry of the ledger and one of the list of calls the planner reads, under the
-  words the loop already had for a search it could not use, counts against the
+  entry of the ledger and one of the list of calls the planner reads: "Follow-up
+  search of the manuals not used, outcome: unavailable: the search failed.", or
+  the line the loop already had when it ran out of time. It counts against the
   search ceiling, and its query cannot be asked again in the turn
   (`duplicate_query`). The search is then withdrawn for the rest of the turn:
   embedding and Qdrant serve every search, and one that failed says the next
-  would likely fail too. The reads beside it finish and are kept, and the
+  would likely fail too. When that leaves no tool to offer, or the model asks for
+  a search again, the loop ends as `search_failed` ("a follow-up search of the
+  manuals failed"), never as `no_new_hits`: no search says what the manuals hold.
+  The reads beside it finish and are kept, and the
   answer is written from what the turn holds. The first retrieval still fails
   the turn (D2), research mode is unchanged (ADR-0013 D6), and a client that
   leaves or an expired deadline ends the turn as before.
@@ -2060,8 +2064,12 @@ connection held a call for the call's whole time.
     the gateway's `tool_timeout_s`. So a call that waited longest still has as
     long to run as it waited. After that it is `busy`, as before.
   - *How many:* at most three waiting calls per slot of the caller's cap
-    (`QUEUE_PER_SLOT = 3`), and twice that per slot of the gateway-wide cap. A call
-    beyond that is `busy` at once.
+    (`QUEUE_PER_SLOT = 3`), and twice that per slot of the gateway-wide cap.
+  - *When it is full:* the turn that holds the most calls, running and waiting,
+    gives up the place of its newest waiting call, which is then `busy`, while it
+    holds at least two more than the turn that asks. Otherwise the new call is `busy` at
+    once. So a user with nothing running or waiting finds a place unless every
+    turn with a waiting call holds that one only.
   - *Who is next:* the caller with the fewest calls running, then the turn (by its audit tag)
     with the fewest, then the one that waited longest. So Open WebUI's users and
     the agent's do not starve each other, nor does one turn of many reads the others.
