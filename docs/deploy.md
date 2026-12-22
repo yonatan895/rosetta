@@ -5259,7 +5259,7 @@ What this release sends without a good logon in between must stay fewer than tha
 |---|---|
 | Bridge pod with a refused password, whatever users ask, however often the container restarts, a site probe in the same moment included | 1 |
 | The same after one logon without a recorded answer: no reply, or the container or the probe was stopped during it | 2 |
-| Each new pod with the same password: a restart, a deploy that changes the pod, a drained node | Starts at zero: 1 more at the first read, 2 at most |
+| Each new pod with the same password: a restart, a deploy that changes the pod, a drained node, at worst a node that lost power | Starts at zero: 1 more at the first read, 2 at most |
 | `POST /admin/reset-logon-breaker` (503 `not_reset`: a logon is under way or the count cannot be written; nothing changed) | As a new pod |
 | `--probe`, start-up, validate, deploy, the tool qualification, the other name forms of one read | 0 |
 
