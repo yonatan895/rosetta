@@ -42,6 +42,7 @@ from rosetta.mcp.bridge import (
     parse_enabled_tools,
     parse_jes_prefixes,
     parse_library_allowlist,
+    parse_open_kinds,
 )
 from rosetta.mcp.ftp_backend import connect_backend, probe_transport
 from rosetta.mcp.http import serve_http
@@ -112,6 +113,7 @@ def _config_from_env() -> FTPConfig:
         enabled_tools=enabled_tools,
         jes_jobname_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_JOBNAME_PREFIXES", "")),
         jes_owner_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_OWNER_PREFIXES", "")),
+        security_product_decides=parse_open_kinds(os.environ.get("MCP_SECURITY_PRODUCT_DECIDES", "")),
         logon_breaker_cooldown_s=_float("MCP_FTP_LOGON_COOLDOWN_S", 900.0),
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),
         spool_stream_max_s=_float("MCP_FTP_SPOOL_STREAM_MAX_S", 8.0),

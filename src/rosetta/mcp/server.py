@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hmac
 import json
 import os
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -40,6 +42,8 @@ PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
+# The tools/call `_meta` key that carries the agent's audit tag (agent/zowe_mcp.py sends it).
+CALLER_META = "rosetta/audit-tag"
 
 
 def _error(id: Any, code: int, message: str) -> dict:
@@ -134,6 +138,7 @@ def _run_tool(
     *,
     session_call: bridge.SessionCall | None = None,
     deadline: float | None = None,
+    caller: str = "",
 ) -> dict:
     """Dispatch one tools/call: unknown tools and bad args raise KeyError/ValueError (-32602);
     policy denials and backend failures return isError tool results with stable codes.
@@ -145,7 +150,8 @@ def _run_tool(
     `MCP_FTP_MAX_SESSIONS`) the call takes a session slot before its connection is opened, then
     the logon slot within what is left of the same deadline, and gives the session slot back
     after the backend's close(), when its connection is closed. No slot by the deadline is the
-    `timeout` a logon-slot wait answers."""
+    `timeout` a logon-slot wait answers. A name only the security product decides about is sent
+    under `caller`'s limits (`bridge.send_unlisted`)."""
     if name not in config.enabled_tools:
         raise KeyError(name)
     parsed_args = _extract_tool_args(name, args)
@@ -153,7 +159,23 @@ def _run_tool(
     policy_error = bridge.validate_tool_policy(name, parsed_args, config)
     if policy_error is not None:
         return policy_error
+    send = functools.partial(
+        _send_call, name, parsed_args, config, connect, breaker, session_call, deadline
+    )
+    asked = bridge.asked_name(name, parsed_args, config)
+    return send() if asked is None else bridge.send_unlisted(config, asked, caller, send)
 
+
+def _send_call(
+    name: str,
+    parsed_args: dict[str, Any],
+    config: bridge.FTPConfig,
+    connect: ConnectFn,
+    breaker: LogonBreaker | None,
+    session_call: bridge.SessionCall | None,
+    deadline: float | None,
+) -> dict:
+    """A call that passed the policy, under its total deadline when it has one."""
     if deadline is None and config.call_timeout_s is not None:
         deadline = time.monotonic() + config.call_timeout_s
     if deadline is None:
@@ -334,6 +356,14 @@ TOOL_SCHEMAS: dict[str, dict] = {
 }
 
 
+def _caller(params: dict) -> str:
+    """The agent's audit tag of the person asking (`_meta`), for the limits on refused names only;
+    without a well-formed one all such calls share one place."""
+    meta = params.get("_meta")
+    tag = meta.get(CALLER_META) if isinstance(meta, dict) else None
+    return tag if isinstance(tag, str) and re.fullmatch(r"[0-9a-f]{64}", tag) else ""
+
+
 def _result_bytes(result: dict) -> int:
     """Count text bytes across result content (ids/counts on spans, never
     dataset/spool text)."""
@@ -414,7 +444,7 @@ def handle_request(
             try:
                 result = _run_tool(
                     tool_name, arguments, config, connect, breaker=breaker,
-                    session_call=session_call, deadline=deadline,
+                    session_call=session_call, deadline=deadline, caller=_caller(params),
                 )
             except (KeyError, ValueError) as exc:
                 return _error(msg_id, INVALID_PARAMS, f"invalid tool call: {exc}")

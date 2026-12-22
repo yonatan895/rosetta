@@ -564,6 +564,111 @@ def test_library_allowlist_is_read_from_its_own_variable(monkeypatch) -> None:
         _config_from_env()
 
 
+# ------------------------------------------- D2: no list, the security product decides
+
+
+class _Host:
+    """One bridge process against a host that reads the names in `files` and answers 550 to any
+    other; `sent` holds every name-carrying command, across sessions."""
+
+    def __init__(self, *files: str) -> None:
+        self.now = 0.0
+        self.sent: list[str] = []
+        self.files = set(files)
+        self.cfg = _config(dataset_allowlist=(), enabled_tools=("dataset_read", "member_list", "job_status"),
+                           security_product_decides=("datasets", "jobs"))
+        self.cfg.refused_names._clock = lambda: self.now
+
+    def read(self, name: str, caller: str = "a" * 64) -> str:
+        library = name.partition("(")[0]
+        held = {file.partition("(")[0] for file in self.files}
+
+        def connect(_cfg: FTPConfig) -> FakeFTP:
+            fake = FakeFTP()
+            entry = [DS_HEADER, f"CPDLB1 2026/11/11      1         2  FB      80  3120  PO  {library}"]
+            fake.mvs_lists = {f"'{library}'": entry if library in held else ftplib.error_perm("550 refused")}
+            fake.files = {f"'{file}'": b"TEXT" for file in self.files}
+            fake.commands = self.sent
+            return fake
+
+        before = len(self.sent)
+        reply = server.handle_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "dataset_read", "arguments": {"dataset": name}, "_meta": {server.CALLER_META: caller}}},
+            self.cfg, connect)
+        text = reply["result"]["content"][0]["text"]
+        if text.startswith("names_held:"):
+            assert len(self.sent) == before  # nothing was opened, not even a session
+        return "read" if not reply["result"]["isError"] else text
+
+
+REFUSED = "not_readable: the target was not found, or the z/OS user may not read it"
+HELD = "names_held: too many names were refused; no new name is sent for up to 15 minutes"
+
+
+def test_without_a_list_an_exact_name_is_the_security_products_to_decide() -> None:
+    host = _Host("PAY.PARMLIB(IEASYS00)")
+    assert host.read("PAY.PARMLIB(IEASYS00)") == "read"
+    # One reply for a missing and for a forbidden name, and a migrated one is never recalled.
+    assert host.read("PAY.SECRET.DATA") == REFUSED
+    assert not any("RETR 'PAY.SECRET" in cmd for cmd in host.sent)
+    sent = len(host.sent)
+    for bad in ("PAY.*", "'PAY.PARMLIB'", "PAY.PARMLIB(IEA%)", "PAY.GDG(-1)", "/etc/passwd"):
+        assert host.read(bad) == "invalid_params: invalid target or parameters"
+    assert len(host.sent) == sent
+
+
+def test_a_refused_name_is_not_sent_again_for_ten_minutes() -> None:
+    host = _Host()
+    assert host.read("PAY.SECRET.DATA") == REFUSED
+    sent = len(host.sent)
+    host.now = 599.0
+    assert host.read("PAY.SECRET.DATA", caller="b" * 64) == REFUSED and len(host.sent) == sent
+    host.now = 601.0
+    host.files = {"PAY.SECRET.DATA"}  # the permission was corrected
+    assert host.read("PAY.SECRET.DATA") == "read"
+
+
+def test_one_persons_guesses_stop_only_their_new_names_until_the_bridges_own_limit() -> None:
+    host = _Host("PAY.PARMLIB(IEASYS00)", "NEW.LIB(M)")
+    assert host.read("PAY.PARMLIB(IEASYS00)") == "read"
+    people = [letter * 64 for letter in "abcd"]
+    for n in range(4):
+        assert host.read(f"GUESS.A{n}", people[0]) == REFUSED
+    assert host.read("NEW.LIB(M)", people[0]) == HELD
+    assert host.read("PAY.PARMLIB(IEASYS00)", people[0]) == "read"  # known to read: keeps working
+    assert host.read("NEW.LIB(M)", people[1]) == "read"
+    for person in people[1:3]:
+        for n in range(4):
+            assert host.read(f"GUESS.{person[0].upper()}{n}", person) == REFUSED
+    assert host.read("OTHER.LIB(M)", people[3]) == HELD  # 12 refusals: nobody's new name is sent
+    assert host.read("NEW.LIB(M)", people[3]) == "read"
+    host.now = 901.0
+    assert host.read("OTHER.LIB(M)", people[0]) == REFUSED
+
+
+def test_a_source_that_starts_to_be_refused_counts_as_new_again() -> None:
+    host = _Host("PAY.PARMLIB(IEASYS00)")
+    assert host.read("PAY.PARMLIB(IEASYS00)") == "read"
+    host.files = set()  # the permission was taken away
+    answers = [host.read(f"PAY.PARMLIB(M{n})") for n in range(8)]
+    assert answers == [REFUSED] * 7 + [HELD]
+
+
+def test_a_list_and_the_open_setting_for_one_kind_never_stand_together(monkeypatch) -> None:
+    from rosetta.mcp.__main__ import _config_from_env
+
+    monkeypatch.setenv("MCP_DATASET_ALLOWLIST", "")
+    monkeypatch.setenv("MCP_SECURITY_PRODUCT_DECIDES", "datasets")
+    cfg = _config_from_env()
+    assert bridge._check_dataset_policy(cfg, "any.name") == ("ANY.NAME", None)
+    with pytest.raises(bridge._DeniedError):  # jobs have no list and no setting: nothing is open
+        bridge._check_job_status_policy(cfg, job_id="JOB00123")
+    monkeypatch.setenv("MCP_LIBRARY_ALLOWLIST", "SITE.PARMLIB")
+    with pytest.raises(ValueError, match="names datasets while a list of them is set"):
+        _config_from_env()
+
+
 # ------------------------------------------- D1/D7: MCP_ENABLED_TOOLS
 
 

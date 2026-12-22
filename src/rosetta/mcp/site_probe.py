@@ -128,7 +128,8 @@ def validate_targets(
             jid = bridge._validate_job_id(job_id)
         except bridge._InvalidParamsError:
             raise ValueError("--job-id must be an exact JOBnnnnn id") from None
-        if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
+        if not (config.jes_jobname_prefixes or config.jes_owner_prefixes
+                or bridge.JOBS in config.security_product_decides):
             raise ValueError("--job-id needs MCP_JES_JOBNAME_PREFIXES or MCP_JES_OWNER_PREFIXES")
     lib: str | None = None
     pfx: str | None = None

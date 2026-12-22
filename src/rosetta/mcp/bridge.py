@@ -58,6 +58,7 @@ from rosetta.mcp.name_forms import (
     check_form,
     render,
 )
+from rosetta.mcp.refused_names import AskedName, RefusedNames
 
 # Closed tool vocabulary (ADR-0003 decision 2): the four reads, and member_list as the
 # proposed amendment of ADR-0003 and ADR-0012 adds it. Any other tool is a new decision record.
@@ -110,6 +111,11 @@ INVALID_PARAMS = "invalid_params"
 NOT_CONFIGURED = "not_configured"
 NOT_TEXT = "not_text"
 NOT_ONLINE = "not_online"
+# Without a list of its own the bridge says what the server's one reply can mean, and no more.
+NOT_READABLE = "not_readable"
+NOT_READABLE_MESSAGE = "the target was not found, or the z/OS user may not read it"
+NAMES_HELD = "names_held"
+NAMES_HELD_MESSAGE = "too many names were refused; no new name is sent for up to 15 minutes"
 NOT_TEXT_MESSAGE = "z/OS data set is not text (undefined record format); it was not read"
 NOT_ONLINE_MESSAGE = "z/OS data set is not confirmed on disk; it was not read or recalled"
 
@@ -360,6 +366,20 @@ def parse_jes_prefixes(raw: str | Sequence[str]) -> tuple[str, ...]:
     return tuple(entries)
 
 
+# The kinds of name a site may leave to its security product (MCP_SECURITY_PRODUCT_DECIDES).
+DATASETS = "datasets"
+JOBS = "jobs"
+OPEN_KINDS: tuple[str, ...] = (DATASETS, JOBS)
+
+
+def parse_open_kinds(raw: str | Sequence[str]) -> tuple[str, ...]:
+    """The kinds of name the security product alone decides (ADR-0012 D2 as proposed 2026-12-22)."""
+    kinds = _split_list(raw)
+    if any(kind not in OPEN_KINDS for kind in kinds):
+        raise ValueError("MCP_SECURITY_PRODUCT_DECIDES must name only datasets and jobs")
+    return tuple(dict.fromkeys(kinds))
+
+
 @dataclass(frozen=True, slots=True)
 class FTPConfig:
     """Connection settings and ADR-0012 policy bounds; the password arrives via env only.
@@ -382,6 +402,9 @@ class FTPConfig:
     enabled_tools: tuple[str, ...] = DEFAULT_ENABLED_TOOLS
     jes_jobname_prefixes: tuple[str, ...] = ()
     jes_owner_prefixes: tuple[str, ...] = ()
+    # The kinds of name with no list here on purpose: what the z/OS user may read is then the
+    # security product's to say. An empty list alone still denies, so a lost value never widens.
+    security_product_decides: tuple[str, ...] = ()
     logon_breaker_cooldown_s: float = 900.0
     logon_breaker_threshold: int = 1
     # jes_spool_read stream ceilings: past either, the read stops head-only.
@@ -404,6 +427,8 @@ class FTPConfig:
     # The forms in use for the life of this configuration (one per bridge process): with
     # `auto` it holds the learned form per kind. Built from the two fields above.
     name_forms: NameForms = field(init=False, repr=False, compare=False)
+    # The refused names of this process (refused_names.py), used only for an open kind.
+    refused_names: RefusedNames = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "backend", parse_zos_backend(self.backend))
@@ -447,6 +472,16 @@ class FTPConfig:
         object.__setattr__(
             self, "jes_owner_prefixes", parse_jes_prefixes(self.jes_owner_prefixes)
         )
+        object.__setattr__(
+            self, "security_product_decides", parse_open_kinds(self.security_product_decides)
+        )
+        for kind, lists in (
+            (DATASETS, (self.dataset_allowlist, self.library_allowlist)),
+            (JOBS, (self.jes_jobname_prefixes, self.jes_owner_prefixes)),
+        ):
+            if kind in self.security_product_decides and any(lists):
+                raise ValueError(f"MCP_SECURITY_PRODUCT_DECIDES names {kind} while a list of them is set")
+        object.__setattr__(self, "refused_names", RefusedNames())
         check_form(DATASET_FORM_ENV, self.dataset_form, member=False)
         check_form(MEMBER_FORM_ENV, self.member_form, member=True)
         object.__setattr__(self, "name_forms", NameForms(self.dataset_form, self.member_form))
@@ -1108,12 +1143,18 @@ def _check_dataset_policy(
     dsn, mem = parse_dataset_target(dataset, member)
     canonical = canonical_dataset_name(dsn, mem)
     listed_member = mem is not None and dsn in config.library_allowlist
-    if canonical not in config.dataset_allowlist and not listed_member:
+    if (
+        canonical not in config.dataset_allowlist
+        and not listed_member
+        and DATASETS not in config.security_product_decides
+    ):
         raise _DeniedError("dataset is not on the allowlist")
     return dsn, mem
 
 
 def _matches_jes_prefixes(config: FTPConfig, job_name: str, owner: str) -> bool:
+    if JOBS in config.security_product_decides:
+        return True
     if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
         return False
     upper_name = job_name.upper()
@@ -1180,6 +1221,8 @@ def _check_job_status_policy(
     )
     if clean_id is None and not (clean_name and clean_owner):
         raise _InvalidParamsError("job_status requires an exact job_id or exact job_name + owner")
+    if JOBS in config.security_product_decides:
+        return clean_name, clean_owner, clean_id
     if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
         raise _DeniedError("JES prefix allowlist is not configured")
     if clean_name and config.jes_jobname_prefixes and not any(
@@ -1214,6 +1257,8 @@ def _check_jes_spool_policy(
         raise _InvalidParamsError("jes_spool_read takes exactly one of spool_id and ddname")
     clean_sid = _validate_spool_id(spool_id) if spool_id else None
     clean_dd = _validate_spool_ddname(ddname) if ddname else None
+    if JOBS in config.security_product_decides:
+        return clean_id, clean_sid, clean_dd
     if not config.jes_jobname_prefixes and not config.jes_owner_prefixes:
         raise _DeniedError("JES prefix allowlist is not configured")
     return clean_id, clean_sid, clean_dd
@@ -1250,6 +1295,43 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
     return None
 
 
+def asked_name(name: str, args: dict[str, Any], config: FTPConfig) -> AskedName | None:
+    """What a call that passed the policy would ask the server for, when only the security product
+    decides about it; None when a list of the bridge admitted it, and for a job's status, which
+    lists jobs and opens nothing."""
+    if DATASETS in config.security_product_decides:
+        if name == "dataset_read":
+            dsn, member = parse_dataset_target(args["dataset"], args["member"])
+            return AskedName(canonical_dataset_name(dsn, member), dsn)
+        if name == "member_list":
+            library, _ = parse_dataset_target(args["library"])
+            return AskedName(f"{library}(*)", library)
+    if JOBS in config.security_product_decides and name == "jes_spool_read":
+        return AskedName(None, _validate_job_id(args["job_id"]))
+    return None
+
+
+def send_unlisted(
+    config: FTPConfig, name: AskedName, caller: str, call: Callable[[], dict[str, Any]]
+) -> dict[str, Any]:
+    """`call` under the limits of refused_names.py. A refusal reads as `not_readable`, sent now or
+    remembered; a new name past a limit is `names_held` and nothing is sent."""
+    verdict, charge = config.refused_names.ask(name, caller)
+    if verdict == "repeated":
+        return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
+    if verdict == "held":
+        print("mcp bridge: a new name was not sent: too many refused names", file=sys.stderr, flush=True)
+        return _tool_error(NAMES_HELD, NAMES_HELD_MESSAGE)
+    refused = read = False
+    try:
+        result = call()
+        read = not result["isError"]
+        refused = not read and result["content"][0]["text"].startswith(f"{NOT_FOUND}:")
+    finally:
+        config.refused_names.settle(name, charge, refused=refused, read=read)
+    return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE) if refused else result
+
+
 def dataset_read(
     backend: ZosBackend,
     dataset: str,
@@ -1266,7 +1348,9 @@ def dataset_read(
     ``backend.describe_dataset`` by default) is read first and returned closed-form in
     ``structuredContent``. The read fails closed: content is read only when the entry
     confirms the data set on disk; any other entry is ``not_online``, one of undefined
-    record format ``not_text``, both before any content read."""
+    record format ``not_text``, both before any content read. With no list of names of its
+    own the bridge always looks first: any name can be asked for then, and a read of a
+    migrated data set would recall it."""
     cfg = _resolve_config(backend, config)
     try:
         dsn, mem = _check_dataset_policy(cfg, dataset, member)
@@ -1277,7 +1361,7 @@ def dataset_read(
     canonical = canonical_dataset_name(dsn, mem)
     try:
         attributes: dict[str, str | int] | None = None
-        if cfg.dataset_attributes:
+        if cfg.dataset_attributes or DATASETS in cfg.security_product_decides:
             dir_backend: DirectoryBackend = directory if directory is not None else backend
             attributes = _attributes_for_read(dir_backend, dsn)
             if attributes["location"] != "online":
@@ -1292,7 +1376,7 @@ def dataset_read(
             truncated = True
         text = raw.decode(cfg.encoding, errors="replace")
         result = _tool_result(text, truncated, frame_tool="dataset_read", frame_target=canonical)
-        if attributes is not None:
+        if attributes is not None and cfg.dataset_attributes:
             result["structuredContent"] = {"attributes": attributes}
         return result
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
@@ -1347,7 +1431,7 @@ def _check_member_list_policy(
         raise _InvalidParamsError("library must be one exact library name without a member")
     dsn, _ = parse_dataset_target(library)
     clean_prefix = _validate_member_prefix(prefix)
-    if dsn not in config.library_allowlist:
+    if dsn not in config.library_allowlist and DATASETS not in config.security_product_decides:
         raise _DeniedError("library is not on the library list")
     return dsn, clean_prefix
 
