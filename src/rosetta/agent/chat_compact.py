@@ -20,7 +20,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+import time
 import unicodedata
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -48,7 +50,9 @@ from rosetta.agent.user_message import (
     bound_tokens,
     conservative_tokens,
     fit_message,
+    is_prose_line,
     pasted_identifiers,
+    uncounted_prompt_tokens,
 )
 from rosetta.config import Settings
 from rosetta.logs import error_type
@@ -110,7 +114,11 @@ KEEP_SHARE: Final = 8
 MAX_SUMMARY_CHARS: Final = 16_000
 MIN_SUMMARY_CHARS: Final = 40
 SUMMARY_MAX_TOKENS: Final = 4096
-MAX_NAMES_CHARS: Final = 4_000
+MAX_NAMES_CHARS: Final = 2_000
+# A message of at most this many lines, none longer than this, is its writer's own words whatever
+# the lines look like.
+OWN_MESSAGE_LINES: Final = 3
+OWN_LINE_CHARS: Final = 1_000
 MAX_CITED: Final = 40
 MAX_CITED_CHARS: Final = 8_000
 MAX_READS_CHARS: Final = 8_000
@@ -120,6 +128,8 @@ MAX_BLOCK_CHARS: Final = 40_000
 SUMMARY_SHARE: Final = 4
 # Blocks tried, newest first: each costs a digest of the chat.
 MAX_BLOCKS_TRIED: Final = 4
+# A reply cut by the length limit is asked for once more with this many times the room.
+RETRY_ROOM: Final = 2
 # No new attempt while one of this many newest answers says that one failed.
 FAILED_WAIT_ANSWERS: Final = 3
 
@@ -131,6 +141,19 @@ _FENCE: Final = re.compile(r"`{3,}")
 _COVERS: Final = re.compile(r"covers=([1-9][0-9]{0,6}) kept=([1-9][0-9]{0,6}) check=([0-9a-f]{64})", re.ASCII)
 _ESCAPES: Final = (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"))
 _LEDGER_NUMBER: Final = re.compile(r"[1-9][0-9]?\. ", re.ASCII)
+# A word that says a password, a key or a logon stands on this line, and what stands right before a
+# value there. A logon block (an FTP or NETRC input, a logon DD) goes on for up to four lines.
+_SECRET_WORD: Final = re.compile(
+    r"(?<![a-z0-9])(?:(?:new|master|control|update|read)?(?:password|passwd|passphrase|passcode|phrase|pass|pwd|pw)"
+    r"|ps|pin|secret|token|(?:api[_-]?)?key)(?=['\"]?\s{0,8}[=:(])"
+    r"|(?<![a-z0-9])(?:new)?(?:password|passwd|passphrase|passcode|secret|credential|logon|login|signon|cesn|bearer)"
+    r"s?(?![a-z0-9])|סיסמ\w{0,4}", re.IGNORECASE)
+_VALUE_FOLLOWS: Final = re.compile(r"(?:[=:(/'\"]|(?<!\w)(?:is|was|to|היא|הוא))\s*['\"]?\Z", re.IGNORECASE)
+_NO_VALUE_YET: Final = re.compile(r"(?:\s(?:is|was|to|היא|הוא)|[\s=:('\",+-])*", re.IGNORECASE)
+_LOGON_BLOCK: Final = re.compile(
+    r"//\S*(?:LOGIN|LOGON|SIGNON|INPUT|NETRC)\S*\s+DD(?!\S)|\s*(?:ftp|open|user|machine)\s+\S+(?:\s+\S+)?\s*\Z",
+    re.IGNORECASE)
+_LOGON_LINES: Final = 4
 _DATASET: Final = re.compile(
     r"(?<![\w.#$@-])[A-Z#$@][A-Z0-9#$@-]{0,7}(?:\.[A-Z#$@][A-Z0-9#$@-]{0,7})+"
     r"(?:\([A-Z#$@][A-Z0-9#$@]{0,7}\))?(?![\w#$@])", re.ASCII)
@@ -363,6 +386,64 @@ def _shown(message: ChatMessage) -> str:
         return LEFT_OUT
 
 
+def _line_names(line: str) -> list[tuple[str, bool]]:
+    """The names in a line, and whether each has the shape of a member name."""
+    return [(i.value, i.family == "member") for i in pasted_identifiers(line)] + [
+        (match.group(), False) for match in _DATASET.finditer(line)]
+
+
+def _names(text: str) -> tuple[set[str], set[str]]:
+    """The names a message uses in its own words, and those that may be a password.
+
+    Own words: its sentences, or all of it when it is at most a few lines; a name that stands only
+    in a pasted log is not one. This is the one place that keeps a credential out of the list, by
+    where a name stands: after a word such as PASSWORD or LOGON on its line, or in a logon block.
+    A password can have the shape of a member name, so there a member name is always taken for one;
+    another name only as a value. It is a small guard: the full rules for logon text belong to the
+    screening of z/OS text under mcp/, and this is the one function that has to ask them."""
+    lines = [line for line in text.split("\n") if line.strip()]
+    own: set[str] = set()
+    secret: set[str] = set()
+    block = 0
+    hanging = False
+    for line in lines:
+        word = _SECRET_WORD.search(line)
+        start = 0 if hanging else word.end() if word else len(line)
+        spoken = _is_own_line(line) or (len(lines) <= OWN_MESSAGE_LINES and len(line) <= OWN_LINE_CHARS)
+        if spoken or start < len(line):
+            for name, member in _line_names(line):
+                at = line.upper().rfind(name)
+                if at >= start and (member or _VALUE_FOLLOWS.search(line[start:at]) or not line[start:at].strip()):
+                    secret.add(name)
+                elif spoken and not block and not (member and word):
+                    own.add(name)
+        block = _LOGON_LINES if _LOGON_BLOCK.match(line) else max(0, block - 1)
+        hanging = word is not None and _NO_VALUE_YET.fullmatch(line, word.end()) is not None
+    return own - secret, secret
+
+
+def _is_own_line(line: str) -> bool:
+    """A sentence: also one in a script without case, whose capitals are only the names in it."""
+    return is_prose_line(line) or sum(
+        any(ch.isalpha() and not ch.isupper() and not ch.islower() for ch in word) for word in line.split()) >= 3
+
+
+def _carried_names(previous: Sequence[str], shown: Sequence[str]) -> tuple[str, ...]:
+    """The names people and answers used themselves, those used in most messages first in line for
+    the room, then the newest. A help for the model, no guarantee: the room is small, and a name
+    that nobody mentioned outside a pasted log is not in it."""
+    used = Counter(previous)
+    latest = {name: 0 for name in previous}
+    secret: set[str] = set()
+    for at, text in enumerate(shown, start=1):
+        own, hidden = _names(text)
+        secret |= hidden
+        used.update(own)
+        latest.update(dict.fromkeys(sorted(own), at))
+    ranked = sorted((n for n in used if n not in secret), key=lambda n: (used[n], latest[n], n))
+    return _newest(ranked, MAX_NAMES_CHARS, MAX_NAMES_CHARS)
+
+
 def _newest(items: Iterable[str], most: int, most_chars: int | None = None) -> tuple[str, ...]:
     """Each item once at its latest place, the newest at most `most` and `most_chars`."""
     latest: dict[str, None] = {}
@@ -381,10 +462,6 @@ def _newest(items: Iterable[str], most: int, most_chars: int | None = None) -> t
 
 def carry(previous: Carried, covered: Sequence[ChatMessage], shown: Sequence[str]) -> Carried:
     """The previous lines with those of the newly covered messages, each list bounded."""
-    names = list(previous.names)
-    for text in shown:
-        names.extend(i.value for i in pasted_identifiers(text))
-        names.extend(match.group() for match in _DATASET.finditer(text))
     answers = [m for m in covered if m.role == "assistant"]
     cited, _ = state_of_play._carried_citations(answers)
     reads = [line for m in answers for line in _read_lines(m.content)]
@@ -393,7 +470,7 @@ def carry(previous: Carried, covered: Sequence[ChatMessage], shown: Sequence[str
     lost = [READ_BEFORE.format(marker=marker) for marker in observation_markers()
             if (any(marker in m.content for m in covered) or any(marker in r for r in previous.reads))
             and not any(marker in r for r in every)]
-    return Carried(_newest(names, MAX_NAMES_CHARS, MAX_NAMES_CHARS),
+    return Carried(_carried_names(previous.names, shown),
                    _newest([*previous.cited, *cited], MAX_CITED, MAX_CITED_CHARS), (*lost, *every))
 
 
@@ -454,11 +531,13 @@ class Outcome:
         return fields if self.error is None else {**fields, "error": self.error}
 
 
-def clean(text: str, finish_reason: str) -> str:
-    """The model's text as a summary, "" when it is none: no citations section, no repeated line,
-    cut at its last full line when it ended early or is too long."""
+def clean(text: str, finish_reason: str) -> tuple[str, bool]:
+    """The model's text as a summary, "" when it is none, and whether its end is missing: no
+    citations section, no repeated line, cut at its last full line when it ended early or is too
+    long."""
     body = state_of_play.draft_body(text).strip()
-    if finish_reason == "length" or len(body) > MAX_SUMMARY_CHARS:
+    ended_early = finish_reason == "length" or len(body) > MAX_SUMMARY_CHARS
+    if ended_early:
         cut = body[:MAX_SUMMARY_CHARS]
         body = cut[:cut.rfind("\n")] if "\n" in cut else cut
     seen: set[str] = set()
@@ -470,7 +549,20 @@ def clean(text: str, finish_reason: str) -> str:
         seen.add(key)
         lines.append(line.rstrip())
     body = "\n".join(lines).strip()
-    return body if len(body) >= MIN_SUMMARY_CHARS else ""
+    return (body if len(body) >= MIN_SUMMARY_CHARS else ""), ended_early
+
+
+def _before_newest(messages: Sequence[ChatMessage], share: int) -> int:
+    """How many of the messages a summary without its end may cover: all but the last exchange and
+    the whole exchanges before it that together price under `share`."""
+    cut, size = 0, 0
+    for index in range(len(messages) - 1, -1, -1):
+        size += conservative_tokens(messages[index].content)
+        if cut and size > share:
+            break
+        if messages[index].role == "user":
+            cut = index
+    return cut
 
 
 def _next_part(
@@ -510,8 +602,14 @@ async def write_summary(
 ) -> Outcome:
     """Summarise the covered messages, oldest first, in as many calls as the window needs, each
     given the summary so far. Never raises for a model fault: the parts finished in `left()` seconds
-    are used, and with none the outcome is the failure line."""
-    cap = SUMMARY_MAX_TOKENS + settings.llm_thinking_reserve_tokens_simple
+    are used, and with none the outcome is the failure line.
+
+    A reply cut by the length limit lacks its last headings, the corrections and open points. It is
+    asked for once more with more room, while there is time for that; a reply still cut is used as
+    the last part, and the newest messages it was given stay in the chat word for word."""
+    cap = SUMMARY_MAX_TOKENS + max(settings.llm_thinking_reserve_tokens_simple,
+                                   settings.llm_thinking_reserve_tokens_complex)
+    effort = settings.reasoning_depth_effort("quick")
     room = settings.llm_max_model_len - cap - settings.llm_token_safety_margin
     room -= int(room * UNCOUNTED_MARGIN)
     previous, carried = split_text(due.summary) if due.summary is not None else (None, Carried())
@@ -522,22 +620,41 @@ async def write_summary(
     blocks = await asyncio.to_thread(_blocks, shown, due.covered, first, room)
     at = parts = 0
     error: str | None = None
+
+    async def ask(messages: list[ChatMessage], max_tokens: int) -> tuple[str, bool, int]:
+        """The cleaned text, whether its end is missing, and the prompt's size by the server."""
+        async with asyncio.timeout(max(0.0, left())):
+            result = await chat(messages, reasoning_effort=effort, temperature=0.0, max_tokens=max_tokens)
+        return *clean(result.content or "", result.finish_reason), result.usage.prompt_tokens or 0
+
     while at < len(blocks) and error is None:
         messages, end = await asyncio.to_thread(_next_part, blocks, at, first, previous, room)
+        started = time.monotonic()
         try:
-            async with asyncio.timeout(max(0.0, left())):
-                result = await chat(messages, reasoning_effort=settings.llm_reasoning_effort_simple,
-                                    temperature=0.0, max_tokens=cap)
-        except TimeoutError:
-            error = "TimeoutError"
-            break
+            text, cut, size = await ask(messages, cap)
         except Exception as exc:  # noqa: BLE001 - the answer is already written; the chat goes on
             error = error_type(exc)
             break
-        text = clean(result.content or "", result.finish_reason)
+        if cut and left() > time.monotonic() - started:
+            size = size or uncounted_prompt_tokens(m.content for m in messages)
+            more = min(RETRY_ROOM * cap, settings.llm_max_model_len - settings.llm_token_safety_margin - size)
+            if more > cap:
+                try:
+                    again, again_cut, _ = await ask(messages, more)
+                    if again and (not again_cut or len(again) > len(text)):
+                        text, cut = again, again_cut
+                except Exception as exc:  # noqa: BLE001 - the first reply is still held
+                    error = error_type(exc)
         if not text:
-            error = "EmptySummary"
+            error = error or "EmptySummary"
             break
+        if cut:
+            error = error or "SummaryCut"
+            end = at + _before_newest(due.covered[at:end], settings.chat_compact_at_tokens // KEEP_SHARE)
+            if end == at:
+                break
+        else:
+            error = None
         previous, at, parts = text, end, parts + 1
     if not at or previous is None:
         return Outcome(f"\n\n{FAILED_LINE}", parts, 0, error)

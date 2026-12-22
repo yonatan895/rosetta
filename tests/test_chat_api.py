@@ -16,8 +16,10 @@ from rosetta.agent import app as app_mod
 from rosetta.agent import chat_compact
 from rosetta.agent.answer import build_chat_messages
 from rosetta.agent.answer_core import CUT_OFF_LINE, CUT_OFF_SUFFIX, SUMMARY_CUT_LINE
+from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
+from tests.fakes import settings_kw
 from tests.helpers_agent_local import (
     StreamStubLLM,
     agent_client,
@@ -4888,6 +4890,7 @@ class CompactLLM:
         self.refused: list[list[ChatMessage]] = []
         self.answers: list[list[ChatMessage]] = []
         self.summaries: list[list[ChatMessage]] = []
+        self.asked: list[tuple[str | None, int | None]] = []  # effort and cap of each summary call
 
     def _answered(self, messages) -> None:
         if self.refuse:
@@ -4907,6 +4910,7 @@ class CompactLLM:
             return ChatResult(content=f"Answer {len(self.answers)}.", finish_reason="stop",
                               usage=TokenUsage(prompt_tokens=self.prompt_tokens))
         self.summaries.append(messages)
+        self.asked.append((reasoning_effort, max_tokens))
         outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
         if outcome == "hang":
             await asyncio.sleep(60)
@@ -5055,15 +5059,74 @@ def test_a_failed_summary_costs_the_answer_nothing_and_the_user_is_told(compacti
     assert content.endswith(f"\n\n{chat_compact.FAILED_LINE}") and "upstream text" not in chat.raw
     chat.ask("next", at=AT, stream=stream)
     assert "question1 about" in chat.prompt() and chat_compact.FAILED_LINE not in chat.prompt()
-    assert len(chat.llm.summaries) == 1
+    assert len(chat.llm.summaries) == (2 if isinstance(outcome, ChatResult) else 1)  # a cut reply is asked for again
 
 
-def test_a_summary_cut_by_its_length_ends_at_its_last_full_line(compacting):
-    """And a citations section or a repeated line of the model's own never reaches the block."""
-    text = f"{SUMMARY}\n- The PTF is not applied yet.\n- a line that was cut in the mid"
-    chat = compacting(ChatResult(content=text, finish_reason="length", usage=TokenUsage()))
+_CUT_SUMMARY = ChatResult(content=f"{SUMMARY}\n- The PTF is not applied yet.\n- a line that was cut in the mid",
+                          finish_reason="length", usage=TokenUsage())
+
+
+@pytest.mark.parametrize("second", ["The whole summary, with its open points at the end.", _CUT_SUMMARY, RuntimeError()])
+def test_a_summary_cut_by_its_length_is_asked_for_once_more_with_more_room(compacting, second):
+    """At the lowest effort offered, the larger thinking reserve beside the text, then twice that.
+    A reply still cut ends at its last full line and never stands for the newest messages it was
+    given: they stay word for word. A repeated line of the model's own never reaches the block."""
+    chat = compacting(_CUT_SUMMARY, second, LLM_THINKING_RESERVE_TOKENS_COMPLEX="10000")
     block = chat_compact.take_blocks(chat.ask("q", at=AT))[1]
-    assert block.text.startswith(SUMMARY + "\n\n") and "cut in the mid" not in block.text
+    assert chat.llm.asked == [("low", 14_096), ("low", 28_192)]
+    whole = isinstance(second, str)
+    assert block.text.startswith((second if whole else SUMMARY) + "\n\n") and "cut in the mid" not in block.text
+    chat.ask("next")
+    assert [f"question{n} about" in chat.prompt() for n in (4, 5, 6)] == [False, not whole, True]
+
+
+@pytest.mark.parametrize("left, calls", [([10.0, 10.0, 10.0], 2), ([10.0, 0.0], 1)])
+def test_a_cut_summary_is_not_asked_for_again_without_the_time(left, calls):
+    """The second call runs inside what is left of the summary's time, or not at all."""
+    turns = [ChatMessage(role=r, content=_long(f"{r}{n}")) for n in range(6) for r in ("user", "assistant")]
+    history = chat_compact.read_history([*turns, ChatMessage(role="user", content="q")], enabled=True)
+    llm, times = CompactLLM(_CUT_SUMMARY), iter(left)
+    settings = Settings(**settings_kw(chat_compact_at_tokens=AT))
+    outcome = asyncio.run(chat_compact.write_summary(
+        chat_compact.plan(history, AT, prompt_tokens=AT, omitted=0), llm.chat, settings, lambda: next(times)))
+    assert len(llm.summaries) == calls and outcome.error == "SummaryCut" and outcome.messages == 8
+
+
+@pytest.mark.parametrize("place, repeated", [
+    ("//J JOB (1),USER=TSTUSR,PASSWORD=HZWTQ32", True), ("LOGON KRFMN1/HZWTQ32 NEW", True),
+    ("LOGON APPLID(TSO) DATA('NETOPR/HZWTQ32')", True), ("ALTUSER TSTUSR PASSWORD('HZWTQ32') NOEXPIRED", True),
+    ("The password of the batch user is HZWTQ32, it still works", True), ("הסיסמה של המשתמש היא HZWTQ32", True),
+    ("HZWTQ32 is the password", False), ("the password is\nHZWTQ32", True),
+    ("//LOGIN DD *\n IMSADM HZWTQ32", False), ("//INPUT DD *\nhost.example\nuser1\nHZWTQ32", False)])
+def test_a_password_shaped_like_a_member_name_is_not_a_name(place, repeated):
+    """The names under a summary are kept for the rest of the chat. What stands as a password is
+    none of them, nor where the chat repeats it when it stood as a value; other names still are."""
+    said = ["Look at PROGAB12 in ABC.DEF.PARMLIB", place, *(["I tried HZWTQ32 again"] if repeated else [])]
+    messages = [ChatMessage(role="user", content=text) for text in said]
+    before = chat_compact.Carried(names=("HZWTQ32",) if repeated else ())
+    names = chat_compact.carry(before, messages, said).names
+    assert "HZWTQ32" not in names and {"PROGAB12", "ABC.DEF.PARMLIB"} <= set(names)
+
+
+def test_names_people_use_are_not_pushed_out_by_a_pasted_log():
+    """Logs of a thousand names around a few that sentences use, in English and in Hebrew: those
+    are in the list, in a message with a log too, and no name that stands only in a log is. With
+    more of them than the room, the ones used in several messages stay."""
+    log = ["\n".join(f"12.01.{n % 60:02} JOB04417 IEF{100 + n + 200 * m}I PAYR{m}{n:03}N STEP0{n % 9} ENDED CC 0000 "
+                     f"XAB{m}.LOG{n:03}.DATA" for n in range(200)) for m in range(5)]
+    said = [f"The job stops in PROGAB12 after the change we made to it.\n{log[0]}", log[1],
+            f"הקובץ ABC1.PARMLIB(IEASYS07) הוחלף אתמול על ידי הצוות\n{log[2]}", "DFHSM0131I?", log[3],
+            f"That message comes from CSVLLA05, look there first.\n{log[4]}"]
+
+    def names(texts):
+        return chat_compact.carry(
+            chat_compact.Carried(), [ChatMessage(role="user", content=t) for t in texts], texts).names
+
+    assert {"PROGAB12", "ABC1.PARMLIB(IEASYS07)", "CSVLLA05"} <= set(names(said))
+    assert not [n for n in names(said) if n.startswith(("PAYR", "XAB")) or n in log[1]]
+    many = [f"Please look at the member TST{a}{b}{n:02} as well." for a in "ABCDE" for b in "ABCDE" for n in range(20)]
+    kept = names([said[0], *many, "and PROGAB12 again, in the other job"])
+    assert "PROGAB12" in kept and sum(len(n) + 2 for n in kept) <= chat_compact.MAX_NAMES_CHARS
 
 
 def test_a_live_read_never_reaches_the_summary_call_but_stays_named(compacting, monkeypatch):

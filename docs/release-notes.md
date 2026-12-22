@@ -2388,6 +2388,10 @@ a summary of the older messages, the newest stay word for word, and the chat goe
 - No question that is answered with the key unset is refused with it set. When a long question and
   live reads fill the window, the last exchange is shortened first, then the summary; an answer
   written without the whole summary says so in one line.
+- The model is asked at its lowest offered effort. A summary cut by the length limit is asked for once
+  more with more room; if it is cut again, the newest messages it was given stay word for word.
+- Under the summary the agent lists names that people and answers used themselves. The list leaves out
+  passwords by where they stand and names found only in pasted logs. It is a help, not a guarantee.
 - In Open WebUI the answer, its sources, verdict and reference are shown before the summary starts,
   so Stop during the summary loses the summary only. The rating Action finds the reference before a
   summary too, so `airgap:deploy` installs a changed Action.
