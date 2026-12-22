@@ -3357,11 +3357,11 @@ a new one in `statement-key`; restart `rag-agent`, then Open WebUI; remove
 `statement-key-previous` and restart `rag-agent`.
 
 **How long a removed person keeps a group.** Open WebUI copies the group claim at sign-in only, so
-a change at the identity provider applies at the next sign-in, at most 8 hours later for an open
-session (`JWT_EXPIRES_IN`). A sign-in whose claim is missing or empty keeps the stored groups: the
-identity provider must always send at least one value. To cut access at once, an admin removes the person
-from the group in Open WebUI, which applies to their next question, and the identity provider
-removes them too, or the next sign-in adds them back.
+a change at the identity provider applies at the next sign-in; an open session lasts at most 8 hours
+(`JWT_EXPIRES_IN`). This holds only while the identity provider always sends at least one group
+value: a returning user whose claim is missing or empty signs in and keeps the stored groups. The
+condition, its proof with a test account and the way to cut access at once are in
+[deploy](deploy.md#user-group-names).
 
 <a id="openwebui-ratings"></a>
 ## Open WebUI ratings

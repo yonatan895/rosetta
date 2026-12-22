@@ -1896,10 +1896,13 @@ compared with one with it off before any default decision.
   already hold the full request. It costs one more answer and returns that answer.
 - **When a membership ends (T11).** Two of T11's build checks were run on the pinned image. A
   removal in the group table applies to the next question of an open session, because the
-  Pipe reads the table each time. A sign-in whose group claim is missing or empty **keeps** the
-  stored groups, with no time limit: the sync removes a membership only when the claim names at
-  least one value. So a person removed from their last group loses it at the next sign-in only if
-  the identity provider always sends some value, and at-once removal is an admin's act in Open WebUI.
+  Pipe reads the table each time. A sign-in whose claim names other values removes the groups it no
+  longer names, also when only a baseline value is left.
+- **The condition this rests on.** The identity provider must always send at least one group value. A
+  returning user whose group claim is missing or an empty list still signs in, and **keeps** every stored
+  group with no time limit. AD FS Token-Groups meets the condition: it always holds the primary group
+  ([deploy](../deploy.md#user-group-names)). The product cannot check it: such a sign-in leaves no
+  trace in Open WebUI, and a required baseline group would stay stored like the others.
 
 ### Alternatives
 
