@@ -33,6 +33,7 @@ from tests.fake_splunk_mcp import (
     FakeSplunkMcp,
     _rows,
 )
+from tests.helpers_virtual_loop import run_virtual
 
 BEARER = "s" * 40
 ISSUER = "https://idp.example.test/adfs"
@@ -603,7 +604,7 @@ def test_only_supported_protocol_versions_are_accepted_and_echoed(tmp_path: Path
 
 
 @pytest.mark.parametrize(("status", "code"), [(401, "upstream_refused"), (403, "upstream_refused"),
-                                              (500, "upstream_unavailable"), (429, "upstream_unavailable"),
+                                              (500, "upstream_unavailable"),
                                               (400, "upstream_error")])
 def test_backend_statuses_map_to_fixed_codes_without_upstream_text(tmp_path: Path, status: int, code: str):
     fake = FakeSplunkMcp()
@@ -632,6 +633,276 @@ def test_a_search_splunk_refuses_is_a_fixed_code_never_its_text(tmp_path: Path, 
     assert _error(reply) == {"code": "search_refused",
                              "message": "the backend refused or could not finish the search; try a narrower time range"}
     assert CANARY not in json.dumps(reply) and CANARY not in caplog.text
+
+
+_FULL = f"Search not executed: The maximum number of concurrent historical searches has been reached {CANARY}"
+_DISK = (f"Search not executed: The maximum disk usage quota for this user has been reached {CANARY}, "
+         'concurrency_category="historical", concurrency_context="user_instance-wide"')
+
+
+def _raises(error: type[httpx2.HTTPError]) -> Any:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        raise error(CANARY, request=request)
+    return respond
+
+
+def _after(seconds: float, respond: Any) -> Any:
+    async def later(request: httpx2.Request) -> httpx2.Response:
+        await asyncio.sleep(seconds)
+        return respond(request)
+    return later
+
+
+async def _endless() -> Any:
+    while True:
+        yield b"x"
+        await asyncio.sleep(1.0)
+
+
+def _reply(**body: object) -> Any:
+    return lambda request: httpx2.Response(200, headers={"content-type": "application/json"}, json={
+        "jsonrpc": "2.0", "id": json.loads(request.content)["id"], **body})
+
+
+def _is_error(text: str) -> Any:
+    return _reply(result={"isError": True, "content": [{"type": "text", "text": text}]})
+
+
+class _Troubled:
+    """The fake Splunk, whose `answer(n, request)` replaces its answer to the n-th search asked
+    (None: its own), on a gateway of a virtual clock."""
+
+    def __init__(self, tmp_path: Path, answer: Any, **limits: object) -> None:
+        self.fake, self.answer, self.asked = FakeSplunkMcp(), answer, []
+        self.fake.call_delay = 5.0
+        env = _env(tmp_path, "bearer", _config_doc(tmp_path, limits=limits, timeout_s=50))
+        self.gateway = splunk.build_gateway(env, transport=httpx2.MockTransport(self._respond))
+
+    async def _respond(self, request: httpx2.Request) -> httpx2.Response:
+        if json.loads(request.content)["method"] == "tools/call":
+            self.asked.append(asyncio.get_running_loop().time())
+            respond = self.answer(len(self.asked), request)
+            if respond is not None:
+                answer = respond(request)
+                return await answer if asyncio.iscoroutine(answer) else answer
+        return await self.fake.handler(request)
+
+    async def search(self) -> tuple[str, float]:
+        """The outcome of one search and when it came."""
+        transport = httpx2.ASGITransport(app=self.gateway.app)  # type: ignore[arg-type]
+        async with httpx2.AsyncClient(transport=transport, base_url="http://gw", timeout=None) as client:
+            reply = await client.post("/mcp", headers={"Authorization": f"Bearer {BEARER}"},
+                                      content=json.dumps(_call("errors_by_host", host="h")).encode())
+        result = reply.json()["result"]
+        return (_error(result)["code"] if result["isError"] else "ok"), asyncio.get_running_loop().time()
+
+
+def _status(status: int, text: str = CANARY, **headers: str) -> Any:
+    return lambda request: httpx2.Response(status, text=text, headers=headers)
+
+
+@pytest.mark.parametrize(("trouble", "cause", "code"), [
+    (_raises(httpx2.ConnectError), "not_connected", None),
+    (_status(429), "rate", None),
+    (_status(503), "overloaded", None),
+    (_after(0.1, lambda _: httpx2.Response(503, content=_endless())), "overloaded", None),
+    (_after(20.0, _status(503, _FULL)), "search_quota", None),
+    (_is_error(_FULL), "search_quota", None),
+    (_reply(error={"code": -32000, "message": _FULL}), "search_quota", None),
+    # Splunk did not run it, but no pause frees a disk; its text names the concurrency fields too.
+    (_status(503, _DISK), "disk_quota", "upstream_unavailable"),
+    (_is_error(_DISK), "disk_quota", "search_refused"),
+    # An address that does not answer is not waited for twice.
+    (_after(5.0, _raises(httpx2.ConnectTimeout)), "not_connected", "upstream_unavailable"),
+    # It may have run, or would fail the same way again.
+    (_after(20.0, _status(503)), "overloaded", "upstream_unavailable"),
+    (_is_error(f"Search exceeded 1000 events {CANARY}"), "search_error", "search_refused"),
+    (_reply(error={"code": -32000, "message": CANARY}), "rpc_error", "upstream_error"),
+    (_status(500), "status", "upstream_unavailable"),
+    (_raises(httpx2.RemoteProtocolError), "broken", "upstream_unavailable"),
+    (_raises(httpx2.ReadTimeout), "timeout", "upstream_timeout"),
+], ids=["refused connection", "429", "503", "503 endless text", "late 503 full quota", "error full quota",
+        "rpc full quota", "503 full disk", "error full disk", "no connection", "late 503", "error", "rpc error", "500",
+        "broken", "timeout"])
+def test_only_a_search_splunk_surely_did_not_run_is_asked_again(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, trouble: Any, cause: str, code: str | None,
+):
+    """The first ask fails and a second would answer. The decision line names the class of a
+    failure that ends the call, or the tries of one that was asked again; Splunk's text is in
+    neither. Kills: a second search beside one that may still run; advice to wait for a full disk."""
+    splunk_side = _Troubled(tmp_path, lambda n, _: trouble if n == 1 else None)
+    with caplog.at_level(logging.INFO):
+        outcome, _ = run_virtual(splunk_side.search())
+    line = json.loads([m for m in caplog.messages if '"decision"' in m][-1])
+    if code is None:
+        assert (outcome, len(splunk_side.asked), line["tries"]) == ("ok", 2, 2) and "cause" not in line
+    else:
+        assert (outcome, len(splunk_side.asked), line["cause"]) == (code, 1, cause) and "tries" not in line
+    assert CANARY not in caplog.text
+
+
+@pytest.mark.parametrize(("until", "limits", "asks"), [
+    (4.0, {}, 40),     # the quota is free again after four seconds
+    (1e9, {}, 40),     # never: every search ends in a stated failure
+    (1e9, {"rate_per_minute_total": 12}, 12),  # a repeat counts under the rate, which stays hard
+], ids=["recovers", "stays full", "rate"])
+def test_ten_searches_at_once_all_end_in_their_time_and_ask_a_troubled_splunk_little(
+    tmp_path: Path, until: float, limits: dict[str, object], asks: int,
+):
+    """Ten searches at once on a Splunk that has no room for the first seconds. At most three are
+    ever asked together, each asks at most four times, and all have an answer or a failure
+    within a minute. Kills: retries that multiply an outage; a burst when it ends."""
+    splunk_side = _Troubled(
+        tmp_path, lambda n, _: _is_error(_FULL) if asyncio.get_running_loop().time() < until else None, **limits)
+
+    async def ten() -> list[tuple[str, float]]:
+        return await asyncio.gather(*(splunk_side.search() for _ in range(10)))
+
+    ended = run_virtual(ten())
+    assert all(at <= 60.0 for _, at in ended) and splunk_side.fake.peak <= 3
+    assert len(splunk_side.asked) <= min(asks, 10 + common.AGAIN_PER_MINUTE)
+    assert (sum(outcome == "ok" for outcome, _ in ended) >= 5) == (until < 60)
+
+
+@pytest.mark.parametrize(("retry_after", "outcome"), [("7", "ok"), ("55", "upstream_unavailable")])
+def test_splunks_own_retry_after_is_kept_or_the_search_is_not_asked_again(
+    tmp_path: Path, retry_after: str, outcome: str,
+):
+    """A stated time is waited for in full with the call's own pause, one to two seconds, after it;
+    when too little of the call's time is left then, no search is started and the call ends at once."""
+    splunk_side = _Troubled(tmp_path, lambda n, _: _status(429, **{"Retry-After": retry_after}) if n == 1 else None)
+    ended, at = run_virtual(splunk_side.search())
+    assert ended == outcome
+    assert at < 1 if outcome != "ok" else 8.0 <= splunk_side.asked[1] <= 9.0
+
+
+def test_a_further_try_ends_with_its_call_and_its_slot_goes_to_the_next(tmp_path: Path):
+    """One slot. A search waits 25 seconds in line, is refused with a stated 15 and would then take 45;
+    another user asks at 40 seconds and starts as soon as the first has its answer. Kills: a try with
+    a whole time of its own; the call's time counted from its slot and not from its arrival."""
+    def answer(n: int, _: object) -> Any:
+        splunk_side.fake.call_delay = {1: 25.0, 3: 45.0}.get(n, 5.0)
+        return _status(429, **{"Retry-After": "15"}) if n == 2 else None
+
+    splunk_side = _Troubled(tmp_path, answer, max_concurrent_total=1)
+
+    async def later(at: float) -> tuple[str, float]:
+        await asyncio.sleep(at)
+        return await splunk_side.search()
+
+    async def run() -> list[tuple[str, float]]:
+        return await asyncio.gather(later(0.0), later(0.0), later(40.0))
+
+    assert run_virtual(run()) == [("ok", 25.0), ("upstream_timeout", 60.0), ("ok", 65.0)]
+    assert 41.0 <= splunk_side.asked[2] <= 42.0 and splunk_side.asked[3] == 60.0
+
+
+@pytest.mark.parametrize("asks", [1, 0], ids=["during a pause", "while the session is set up"])
+def test_no_search_is_started_for_a_caller_that_left(tmp_path: Path, asks: int):
+    splunk_side = _Troubled(tmp_path, lambda n, _: _status(429, **{"Retry-After": "7"}) if n == 1 else None)
+    splunk_side.fake.init_delay = 0.0 if asks else 5.0
+
+    body = [{"type": "http.request", "body": json.dumps(_call("errors_by_host", host="h")).encode()}]
+
+    async def receive() -> dict[str, object]:  # as the HTTP server reports a client that left
+        if body:
+            return body.pop()
+        await asyncio.sleep(3)
+        return {"type": "http.disconnect"}
+
+    async def send(message: object) -> None:
+        raise AssertionError("nobody is there")
+
+    async def run() -> None:
+        headers = [(b"authorization", f"Bearer {BEARER}".encode())]
+        await splunk_side.gateway.app({"type": "http", "method": "POST", "path": "/mcp", "headers": headers},
+                                      receive, send)
+        await asyncio.sleep(30)
+
+    run_virtual(run())
+    assert len(splunk_side.asked) == asks
+
+
+def test_a_search_out_of_time_is_called_off_once_and_never_asked_again(tmp_path: Path):
+    """Splunk is told that nobody waits for the request it still holds, by that request's id."""
+    splunk_side = _Troubled(tmp_path, lambda *_: None)
+    splunk_side.fake.call_delay = 1000.0
+
+    async def run() -> tuple[str, float]:
+        ended = await splunk_side.search()
+        await asyncio.sleep(5)
+        return ended
+
+    assert run_virtual(run()) == ("upstream_timeout", 50.0)
+    (called,) = [m for m in splunk_side.fake.messages if m["method"] == "tools/call"]
+    (off,) = [m for m in splunk_side.fake.messages if m["method"] == "notifications/cancelled"]
+    assert off["params"] == {"requestId": called["id"]} and len(splunk_side.asked) == 1
+
+
+def test_the_agent_is_told_where_the_time_of_a_search_went(tmp_path: Path):
+    """One slot and two searches: the first opens the session with Splunk, the second waits for
+    the slot, is refused once with a stated time and then answered with a body that takes two
+    seconds to arrive. The parts of each add up to its time, the server's own figures come with
+    them, and Open WebUI's caller gets the result alone. Kills: parts that overlap, a pause counted as work."""
+    from rosetta.agent import turn_record
+    from rosetta.agent.splunk_gateway import SplunkGateway
+
+    fake, asked = FakeSplunkMcp(), []
+    fake.init_delay, fake.call_delay = 1.0, 5.0
+
+    async def respond(request: httpx2.Request) -> httpx2.Response:
+        if json.loads(request.content)["method"] != "tools/call":
+            return await fake.handler(request)
+        asked.append(request)
+        if len(asked) == 2:
+            return httpx2.Response(429, headers={"Retry-After": "3"})
+        doc = json.loads((await fake.handler(request)).content)
+        doc["result"]["structuredContent"] |= {"run_duration": 4.5, "scan_count": 900, "event_count": "12",
+                                               "messages": [CANARY]}
+        body = json.dumps(doc).encode()
+
+        async def slowly() -> Any:
+            yield body[:20]
+            await asyncio.sleep(2.0)
+            yield body[20:]
+
+        return httpx2.Response(200, headers={"content-type": "application/json"}, content=slowly())
+
+    env = _agent_env(tmp_path, limits={"max_concurrent_total": 1}, timeout_s=50)
+    gateway = splunk.build_gateway(env, transport=httpx2.MockTransport(respond))
+    transport = httpx2.ASGITransport(app=gateway.app)  # type: ignore[arg-type]
+    agent = SplunkGateway("http://gw", AGENT_SECRET, transport=transport)
+    record = turn_record.TurnRecord("r", 0.0)
+
+    async def search() -> tuple[dict[str, Any], float]:
+        with turn_record.tool_call("splunk_search") as call:
+            await agent.call("smf_failed_steps", {"days": 1}, TAG, 60.0)
+        return dict(call.fields), asyncio.get_running_loop().time() * 1000
+
+    async def both() -> list[tuple[dict[str, Any], float]]:
+        return await asyncio.gather(search(), search())
+
+    token = turn_record._TURN.set(record)
+    try:
+        (first, first_ms), (second, second_ms) = run_virtual(both())
+    finally:
+        turn_record._TURN.reset(token)
+    counts = {"run_ms": 4500, "scanned": 900, "events": 12}
+    assert first == {"legs": {"queue_ms": 0, "session_ms": 1000, "source_ms": 5000, "transfer_ms": 2000},
+                     "tries": 1, **counts}
+    pause = second["legs"].pop("pause_ms")
+    assert 4000 <= pause <= 5000
+    assert second == {"legs": {"queue_ms": 8000, "source_ms": 5000, "transfer_ms": 2000}, "tries": 2, **counts}
+    assert abs(sum(first["legs"].values()) - first_ms) <= 5
+    assert abs(sum(second["legs"].values()) + pause - second_ms) <= 5
+    assert "_meta" not in run_virtual(_service_result(transport))
+
+
+async def _service_result(transport: httpx2.ASGITransport) -> dict[str, Any]:
+    async with httpx2.AsyncClient(transport=transport, base_url="http://gw", timeout=None) as client:
+        reply = await client.post("/mcp", headers={"Authorization": f"Bearer {BEARER}"},
+                                  content=json.dumps(_call("errors_by_host", host="h")).encode())
+    return reply.json()["result"]
 
 
 @pytest.mark.parametrize(("backend", "result", "rows"), [
@@ -1636,6 +1907,35 @@ def test_the_agent_caller_configuration_fails_closed(tmp_path: Path, change: dic
     """Kills: the agent sharing Open WebUI's secret, or a half-configured agent caller starting."""
     with pytest.raises(common.GatewayConfigError, match=message):
         splunk.build_gateway({**_agent_env(tmp_path), **change}, transport=FakeSplunkMcp().transport())
+
+
+@pytest.mark.parametrize(("limits", "agent", "team"), [
+    ({}, 3, 3), ({"max_concurrent_total": 6}, 6, 3), ({"max_concurrent_total": 2}, 2, 2)],
+    ids=["unset", "raised", "lowered"])
+def test_the_agents_searches_at_once_follow_the_sites_total(
+        tmp_path: Path, limits: dict[str, int], agent: int, team: int):
+    """Thirty searches of a second at once: the caller's cap run and three times it wait. Kills: the
+    agent held to three under a raised total; its line longer than a lowered total serves; Open
+    WebUI's own limit raised with the agent's."""
+    async def ask(gateway: splunk.Gateway, secret: str, body: dict[str, Any]) -> bool:
+        transport = httpx2.ASGITransport(app=gateway.app)  # type: ignore[arg-type]
+        async with httpx2.AsyncClient(transport=transport, base_url="http://gw", timeout=None) as client:
+            headers = {"Authorization": f"Bearer {secret}", **({"X-Rag-Audit-Tag": TAG} if secret == AGENT_SECRET else {})}
+            reply = await client.post("/mcp", headers=headers, content=json.dumps(body).encode())
+        return not reply.json()["result"]["isError"]
+
+    async def burst(gateway: splunk.Gateway, secret: str, body: dict[str, Any]) -> int:
+        return sum(await asyncio.gather(*(ask(gateway, secret, body) for _ in range(30))))
+
+    peaks = []
+    for secret, body in ((AGENT_SECRET, _call("smf_failed_steps", days=1)), (BEARER, _call("errors_by_host", host="h"))):
+        fake = FakeSplunkMcp()
+        fake.call_delay = 1.0
+        gateway = splunk.build_gateway(_agent_env(tmp_path, limits=limits), transport=fake.transport())
+        answered = run_virtual(burst(gateway, secret, body))
+        peaks.append(fake.peak)
+        assert secret == BEARER or answered == 4 * agent
+    assert peaks == [agent, team]
 
 
 def test_a_search_the_agent_gave_up_keeps_its_slot_from_the_team_caller_until_it_ended(tmp_path: Path):

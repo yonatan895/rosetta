@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import logging
 import re
@@ -20,6 +21,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import ProxyTracer, Tracer
 
+from rosetta import call_parts
 from rosetta import tracing as tracing_mod
 from rosetta.agent import turn_record
 from rosetta.agent.answer import HttpxLLMClient
@@ -376,6 +378,42 @@ def test_a_fault_inside_the_record_leaves_the_turn_as_it_was(recorded, monkeypat
     assert recorded_turn.summary["steps"] == 7
     faults = [json.loads(raw) for raw in handler.raw if "turn_record_fault" in raw]
     assert [(f["request_id"], f["error"]) for f in faults] == [(faulted.request_id, "RuntimeError")]
+
+
+@pytest.mark.parametrize(("meta", "fields"), [
+    (None, {}),
+    ({"other": 1}, {}),
+    ({call_parts.META_KEY: ["queue_ms"]}, {}),
+    ({call_parts.META_KEY: {"queue_ms": 7, "tries": 2, "source_ms": "12", "transfer_ms": -1, "session_ms": True,
+                            "events": 10**18, MARK: 5}}, {"legs": {"queue_ms": 7}, "tries": 2}),
+], ids=["older service", "another key", "no object", "only whole numbers under known names"])
+def test_the_parts_a_service_states_are_recorded_only_as_known_numbers(meta: object, fields: dict):
+    with turn_record.bound("r", 0.0), turn_record.tool_call("dataset_read") as call:
+        turn_record.note_parts({"content": [], **({} if meta is None else {"_meta": meta})})
+        assert call.fields == fields
+
+
+def test_the_summary_names_the_largest_part_of_each_source(monkeypatch, capsys):
+    """The operator's command: one line per source over the whole log, whatever else is in it. A
+    call that waited in the agent counts with that wait; one whose service sent no parts is not
+    guessed at."""
+    def call(tool: str, ms: int, **fields: object) -> dict:
+        return {"type": "tool", "tool": tool, "ms": ms, "outcome": "ok", **fields}
+
+    turns = [[call("splunk_search", 9000, legs={"queue_ms": 6000, "source_ms": 2900}),
+              call("splunk_search", 3000, legs={"queue_ms": 0, "source_ms": 2900}, slot_ms=2000),
+              call("manuals_search", 400, legs={"embed_ms": 300})],
+             [call("dataset_read", 100, legs={"session_ms": 80, "source_ms": 20}),
+              call("splunk_search", 1000, legs={"source_ms": 1000}), call("read_file", 50)]]
+    log = ["not json", json.dumps({"action": "answer"}),
+           *(json.dumps({"request_id": "r", "action": "turn_calls", "calls": calls}) for calls in turns)]
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(log)))
+    assert turn_record.main() == 0
+    assert [re.split(r"\s{2,}", line) for line in capsys.readouterr().out.splitlines()[1:]] == [
+        ["gitlab", "1", "50", "50", "not stated 100%"],
+        ["splunk", "3", "5000", "9000", "the source's own work 45%"],
+        ["zos", "1", "100", "100", "connection and logon 80%"],
+    ]
 
 
 def test_a_capture_gets_every_line_and_prints_it_when_the_run_level_does():

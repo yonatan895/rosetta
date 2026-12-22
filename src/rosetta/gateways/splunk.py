@@ -7,10 +7,13 @@ are rejected, never escaped. Contract: docs/team-tools.md#splunk-gateway."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import logging
+import math
 import os
+import random
 import re
 import sys
 from collections.abc import Mapping, Sequence
@@ -20,6 +23,7 @@ from typing import Any, Final
 
 import httpx2
 
+from rosetta import call_parts
 from rosetta.gateways.common import (
     GatewayConfig,
     GatewayConfigError,
@@ -62,7 +66,8 @@ LIMIT_DEFAULTS: Final = {"tool_timeout_s": 60.0, "max_concurrent_total": 3, "rat
 # per-caller limits are instance-wide, sized to the same quota.
 BEARER_LIMIT_DEFAULTS: Final = {"max_concurrent_per_user": 3, "rate_per_minute": 60}
 # The agent as a second caller (ADR-0017 D4): its own secret, its own SMF tools and, for itself,
-# the same instance-wide sizing; the gateway-wide caps above count it with the other caller.
+# the same instance-wide sizing; the gateway-wide caps above count it with the other caller. Its
+# searches at once are the site's `max_concurrent_total` when that is written (`_agent_caller`).
 AGENT_SECRET_ENV: Final = "SPLUNK_GATEWAY_AGENT_SECRET"
 AGENT_LIMITS: Final = {"max_concurrent_per_user": 3, "rate_per_minute": 60}
 
@@ -1012,17 +1017,24 @@ class ResponseReader:
         self.msg_id = msg_id
         self.message: dict[str, Any] | None = None
         self.events = 0
+        self._json = False
         self._buffer = bytearray()
         self._data: list[bytes] = []
         self._event = b""
 
     def feed(self, content_type: str, chunk: bytes) -> bool:
         if content_kind(content_type) != "sse":
+            self._json = True
             return False
         if self.message is None:
             self._buffer += chunk
             self._drain()
         return self.message is not None
+
+    def arriving(self) -> bool:
+        """Whether what was fed last may be part of the response: an event of the stream that has
+        begun and not ended, or a JSON body."""
+        return self._json or bool(self._buffer or self._data)
 
     def consider_body(self, body: bytes) -> None:
         self._consider(body)
@@ -1110,6 +1122,28 @@ def _info(value: object) -> str | None:
     return clean_text(value)[:128] if isinstance(value, str) else None
 
 
+# The longest the notice of a call that ran out of time may take.
+CANCEL_NOTICE_S: Final = 2.0
+
+# Splunk's texts for a search it did not run, matched here and never kept. A full disk is no
+# passing load, though its text names the same concurrency fields as a full search quota.
+_DISK_LIMIT_RE: Final = re.compile(r"(?i)maximum disk usage quota|minimum free disk space")
+_SEARCH_LIMIT_RE: Final = re.compile(r"(?i)maximum number of concurrent")
+
+
+def _limit_in(text: str) -> str | None:
+    """The limit of Splunk's that `text` states: `disk_quota`, `search_quota` or None."""
+    if _DISK_LIMIT_RE.search(text):
+        return "disk_quota"
+    return "search_quota" if _SEARCH_LIMIT_RE.search(text) else None
+
+
+def _refused(status: int, retry_after: str | None, text: str) -> GatewayError:
+    cause = _limit_in(text) or ("rate" if status == 429 else "overloaded")
+    named = retry_after is not None and re.fullmatch(r"[0-9]{1,5}", retry_after.strip())
+    return GatewayError("upstream_unavailable", cause, float(retry_after) if named and retry_after else None)
+
+
 class SplunkMcpClient:
     """POST-only MCP client: one shared session per process, re-initialized once
     when the server expires it (404 on a request carrying its id). Each call's
@@ -1136,6 +1170,7 @@ class SplunkMcpClient:
         self._session: McpSession | None = None
         self._lock = asyncio.Lock()
         self._next_id = 0
+        self._telling: set[asyncio.Task[None]] = set()
         self.answer_kinds: set[str] = set()
         self.last_answer_kind: str | None = None
 
@@ -1153,7 +1188,7 @@ class SplunkMcpClient:
     def _remaining(self, deadline: float) -> float:
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
-            raise GatewayError("upstream_timeout")
+            raise GatewayError("upstream_timeout", "timeout")
         return remaining
 
     async def _exchange(
@@ -1162,14 +1197,23 @@ class SplunkMcpClient:
         self._next_id += 1
         message = {"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": dict(params)}
         reader = ResponseReader(self._next_id)
-        response = await self.upstream.request_until(
-            "POST",
-            self.backend.mcp_path,
-            json_body=message,
-            headers=self._headers(session),
-            deadline_s=self._remaining(deadline),
-            until=reader.feed,
-        )
+        try:
+            response = await self.upstream.request_until(
+                "POST",
+                self.backend.mcp_path,
+                json_body=message,
+                headers=self._headers(session),
+                deadline_s=self._remaining(deadline),
+                until=reader.feed,
+                refused=_refused,
+                arriving=reader.arriving,
+            )
+        except GatewayError as exc:
+            if exc.cause == "timeout" and method == "tools/call" and session is not None:
+                told = asyncio.create_task(self._cancelled(message["id"], session))
+                self._telling.add(told)
+                told.add_done_callback(self._telling.discard)
+            raise
         kind = content_kind(response.content_type)
         if kind == "json":
             reader.consider_body(response.body)
@@ -1180,6 +1224,21 @@ class SplunkMcpClient:
         self.answer_kinds.add(kind)
         self.last_answer_kind = kind
         return reader.message, response, kind
+
+    async def _cancelled(self, request_id: object, session: McpSession) -> None:
+        """Tell the server that nobody waits for a call that ran out of time (a closed connection
+        does not say so in MCP). Nothing rests on it: the call's slot is already given back, and
+        whether the server stops the search is not known."""
+        with contextlib.suppress(GatewayError):
+            await self.upstream.request_until(
+                "POST",
+                self.backend.mcp_path,
+                json_body={"jsonrpc": "2.0", "method": "notifications/cancelled",
+                           "params": {"requestId": request_id}},
+                headers=self._headers(session),
+                deadline_s=CANCEL_NOTICE_S,
+                until=_never,
+            )
 
     async def _initialize(self, deadline: float) -> McpSession:
         params = {"protocolVersion": CLIENT_PROTOCOL, "capabilities": {}, "clientInfo": CLIENT_INFO}
@@ -1230,17 +1289,19 @@ class SplunkMcpClient:
         current = self._session
         if current is not None:
             return current
-        async with self._lock:
-            if self._session is None:
-                self._session = await self._initialize(deadline)
-            return self._session
+        return await self._opened(None, deadline)
 
-    async def _renew(self, expired: McpSession, deadline: float) -> McpSession:
-        async with self._lock:
-            if self._session is expired or self._session is None:
-                self._session = None
-                self._session = await self._initialize(deadline)
-            return self._session
+    async def _opened(self, expired: McpSession | None, deadline: float) -> McpSession:
+        """The shared session other than `expired`, opened by one call while the others wait."""
+        try:
+            with call_parts.during("session"):
+                async with asyncio.timeout_at(deadline), self._lock:
+                    if self._session is expired or self._session is None:
+                        self._session = None
+                        self._session = await self._initialize(deadline)
+                    return self._session
+        except TimeoutError:
+            raise GatewayError("upstream_timeout", "timeout") from None
 
     async def request(self, method: str, params: Mapping[str, Any], deadline: float) -> dict[str, Any]:
         """One request's result. A 404 with a session id re-initializes and retries
@@ -1254,7 +1315,7 @@ class SplunkMcpClient:
                 raise
             if session.session_id is None:
                 raise GatewayError("upstream_protocol") from None
-            session = await self._renew(session, deadline)
+            session = await self._opened(session, deadline)
             try:
                 reply, _, _ = await self._exchange(method, params, session, deadline)
             except GatewayError as again:
@@ -1262,7 +1323,7 @@ class SplunkMcpClient:
                     raise GatewayError("upstream_protocol") from None
                 raise
         if "error" in reply:
-            raise GatewayError("upstream_error")
+            raise GatewayError("upstream_error", _limit_in(json.dumps(reply["error"])) or "rpc_error")
         result = reply.get("result")
         if not isinstance(result, dict):
             raise GatewayError("upstream_protocol")
@@ -1800,12 +1861,96 @@ def find_rows_at(result: Mapping[str, Any], source: str, path: Sequence[str]) ->
     return None
 
 
+# A search refused for one of these surely did not run, and the reason passes with time. Any
+# other failure is never tried again: a timeout or a broken connection may have left it running.
+TRIED_AGAIN: Final = frozenset({"rate", "search_quota"})
+# These too, when they came within `AT_ONCE_S` of the request. A proxy says the same 503 when
+# Splunk went away under a search that ran, and an address that does not answer costs the whole
+# time for a connection at each try.
+TRIED_AGAIN_AT_ONCE: Final = frozenset({"not_connected", "overloaded"})
+AT_ONCE_S: Final = 1.0
+# The most a call pauses before each further try; the pause is a random time between half of it
+# and the whole, so that Splunk has a moment and searches refused together do not come back together.
+RETRY_PAUSES_S: Final = (2.0, 4.0, 8.0)
+# The least time a further try must have before its call ends.
+LEAST_TRY_S: Final = 10.0
+
+
+def _may_ask_again(refused: GatewayError) -> bool:
+    return refused.cause in TRIED_AGAIN or (
+        refused.cause in TRIED_AGAIN_AT_ONCE and refused.after_s <= AT_ONCE_S)
+
+
+# What a server may state of the search it ran, by the names Splunk uses (as job properties and in
+# snake case), and the factor to the count kept: the run's seconds become milliseconds.
+_SEARCH_FIGURES: Final = {
+    "run_duration": ("run_ms", 1000), "runDuration": ("run_ms", 1000),
+    "scan_count": ("scanned", 1), "scanCount": ("scanned", 1),
+    "event_count": ("events", 1), "eventCount": ("events", 1),
+}
+
+
+def search_figures(result: Mapping[str, Any]) -> dict[str, int]:
+    """The run time and the event counts the server's answer states beside its rows, at its top
+    or one object below; {} when it states none. Never a row's own field."""
+    answers: list[object] = [result.get("structuredContent")]
+    for text in _text_items(result):
+        with contextlib.suppress(ValueError, RecursionError):
+            answers.append(json.loads(text))
+    found: dict[str, int] = {}
+    for answer in answers:
+        if not isinstance(answer, dict):
+            continue
+        for level in (answer, *(value for value in answer.values() if isinstance(value, dict))):
+            for name, (kept, factor) in _SEARCH_FIGURES.items():
+                value = level.get(name)
+                if isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}(\.[0-9]{1,9})?", value):
+                    value = float(value)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e12:
+                    found.setdefault(kept, int(value * factor))
+    return found
+
+
+async def run_search(client: SplunkMcpClient, spl: str, ctx: ToolContext) -> dict[str, Any]:
+    """The run-query result of `spl`, asked again only when Splunk surely did not run it. The one
+    place a search is repeated. A further try comes after the server's own `Retry-After` when it
+    named one, inside the gateway's limit of repeats, only while the caller waits and with
+    `LEAST_TRY_S` left; it ends with the call, so its slot is free once the caller has its answer. The call keeps its slot while it pauses: the slot stands for
+    room at Splunk, and Splunk just said there is none for another search. `isError` (Splunk's
+    one-minute and 1000-event failures, guardrail refusals) is `search_refused`."""
+    loop = asyncio.get_running_loop()
+    ends_at = math.inf if ctx.ends_at is None else ctx.ends_at
+    for tries, most_s in enumerate((*RETRY_PAUSES_S, None), 1):
+        call_parts.count("tries", tries)
+        deadline = loop.time() + client.backend.timeout_s
+        if tries > 1:
+            deadline = min(deadline, ends_at)
+        try:
+            await client.session(deadline)
+            if ctx.abandoned.is_set():
+                raise GatewayError("upstream_timeout")  # nobody waits: the search is not started
+            result = await client.run_query(spl, deadline)
+            if result.get("isError") in (None, False):
+                for name, figure in search_figures(result).items():
+                    call_parts.count(name, figure)
+                return result
+            refused = GatewayError("search_refused", _limit_in("\n".join(_text_items(result))) or "search_error")
+        except GatewayError as exc:
+            refused = exc
+        if most_s is None or not _may_ask_again(refused):
+            break
+        pause_s = random.uniform(most_s / 2, most_s) + (refused.retry_after_s or 0.0)
+        if loop.time() + pause_s + LEAST_TRY_S > ends_at or ctx.abandoned.is_set() or not ctx.again():
+            break
+        with contextlib.suppress(TimeoutError), call_parts.during("pause"):
+            await asyncio.wait_for(ctx.abandoned.wait(), pause_s)
+            break  # nobody waits for the answer
+    raise refused
+
+
 def result_output(backend: SplunkBackend, result: Mapping[str, Any], rows: int) -> ToolOutput:
-    """The tool output for one run-query result. `isError` (Splunk's one-minute and
-    1000-event failures, guardrail refusals) is `search_refused`; rows not found is
-    `upstream_protocol`. Upstream text never leaves the untrusted frame."""
-    if result.get("isError") not in (None, False):
-        raise GatewayError("search_refused")
+    """The tool output for one run-query result (`run_search`, which refused an `isError`);
+    rows not found is `upstream_protocol`. Upstream text never leaves the untrusted frame."""
     if backend.result_source == "text":
         texts = _text_items(result)
         if not texts:
@@ -1878,13 +2023,7 @@ def template_tools(client: SplunkMcpClient) -> list[Tool]:
     def handler_for(template: Template) -> Any:
         async def handler(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
             spl, rows = compose_spl(backend, template, args, ctx)
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + backend.timeout_s
-            try:
-                async with asyncio.timeout_at(deadline):
-                    result = await client.run_query(spl, deadline)
-            except TimeoutError:
-                raise GatewayError("upstream_timeout") from None
+            result = await run_search(client, spl, ctx)
             return result_output(backend, result, rows)
 
         return handler
@@ -1912,13 +2051,7 @@ def agent_template_tools(client: SplunkMcpClient) -> list[Tool]:
     def handler_for(template: Template) -> Any:
         async def handler(ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
             spl, rows = compose_spl(backend, template, args, ctx)
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + backend.timeout_s
-            try:
-                async with asyncio.timeout_at(deadline):
-                    result = await client.run_query(spl, deadline)
-            except TimeoutError:
-                raise GatewayError("upstream_timeout") from None
+            result = await run_search(client, spl, ctx)
             output = result_output(backend, result, rows)
             if output.rows is not None and len(output.rows) >= rows:
                 return ToolOutput(rows=output.rows, continuation=lambda _shown: ROW_CAP_LINE)
@@ -2035,10 +2168,13 @@ def _agent_caller(env: Mapping[str, str], client: SplunkMcpClient, limits: Limit
     sources, templates = smf.load_templates()
     names = smf.site_names_from_doc(doc, sources, client.backend.allowed_indexes)
     built = smf.build_smf_tools(names, client.backend, templates)
+    own = {**AGENT_LIMITS}
+    if limits.max_concurrent_total is not None:  # its default is the agent's own
+        own["max_concurrent_per_user"] = limits.max_concurrent_total
     return {
         "agent_secret": secret,
         "agent_tools": [*smf.smf_tools(client, built), *agent_template_tools(client)],
-        "agent_limits": dataclasses.replace(limits, **AGENT_LIMITS),
+        "agent_limits": dataclasses.replace(limits, **own),
     }
 
 

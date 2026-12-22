@@ -1134,7 +1134,7 @@ def test_tool_code_never_sees_open_webui_headers_or_identity():
     ctx, _ = handler.calls[0]
     assert ctx.principal.sub == "user-1"
     assert [f.name for f in dataclasses.fields(gw.ToolContext)] == [
-        "gateway", "principal", "request_id", "sub_hash", "limits", "ends_at", "abandoned"
+        "gateway", "principal", "request_id", "sub_hash", "limits", "ends_at", "abandoned", "again"
     ]
 
 
@@ -1381,13 +1381,13 @@ class _Watched(gw.UserLimiter):
 
         rivals, mine, before = full(), self.holds(sub, turn), self._waiting[:]
         most = max((self.holds(w.sub, w.turn) for w in rivals), default=0)
+        newest = [w for w in rivals if self.holds(w.sub, w.turn) == most][-1:]
         room = super()._place(sub, turn, own)
         lost = [w for w in before if w not in self._waiting]
         assert room is (not rivals or most >= mine + 2), "a place refused or given wrongly"
         assert not room or not full(), "a queue over its bound"
-        assert len(lost) == (room and bool(rivals)), "a place lost for nothing"
+        assert lost == (newest if room else []), "a place lost by another than the newest of who holds most"
         self.lost += len(lost)
-        assert all(self.holds(w.sub, w.turn) == most - 1 for w in lost), "lost by one who held fewer"
         return room
 
 
