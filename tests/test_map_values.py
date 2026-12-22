@@ -2791,6 +2791,27 @@ def test_group_names_reach_the_values_file_and_both_pods_exactly(monkeypatch, ma
     assert _admin_outside(source) in r.stderr and "CORP" not in r.stderr
 
 
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
+def test_department_keys_alone_turn_the_group_statement_on(monkeypatch, mapper_env, tmp_path):
+    """No live source is on: both pods still hold the statement's key, and the agent gets the mapping
+    as written. The switch alone needs no group."""
+    _owui_env(monkeypatch, tmp_path)
+    groups = "CORP\\Storage Team=storage,צוות מערכת=systems"
+    for key, value in {"CALLER_MODEL_KEYS_ENABLED": "true", "LLM_MODEL_REASONING": "reasoner",
+                       "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys"}.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0 and "groupStatement" not in load_values(out), r.stderr
+    monkeypatch.setenv("DEPARTMENT_KEY_GROUPS", groups)
+    r, out = mapper_env()
+    assert r.returncode == 0 and load_values(out)["groupStatement"] == {"secretName": "rag-group-statement"}, r.stderr
+    rendered = _helm(out)
+    assert rendered.returncode == 0, rendered.stderr
+    agent = _pod_env(rendered.stdout, "rag-agent")
+    assert agent["DEPARTMENT_KEY_GROUPS"] == groups and "GROUP_STATEMENT_KEY" in agent
+    assert "RAG_GROUP_STATEMENT_KEY" in _pod_env(rendered.stdout, "rag-openwebui")
+
+
 def test_no_other_secret_key_names_the_group_statements_secret(monkeypatch, mapper_env, tmp_path):
     """The statement's key has its own Secret: whoever may read another one signs no groups. The
     deploy checks that Secret for exactly the keys that make the mapper name it."""

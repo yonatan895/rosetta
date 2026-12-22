@@ -3537,6 +3537,7 @@ def test_selection_prompt_holds_ordinary_candidates_byte_for_byte_inside_the_dat
 # Every launch target the repository names is classified as serving entry or PDF scope.
 SERVING_ENTRY_MODULES = (
     "rosetta.agent.app",
+    "rosetta.agent.serve",
     "rosetta.feedback.service",
     "rosetta.feedback.exchange",
     "rosetta.feedback.report",

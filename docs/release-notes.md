@@ -2477,18 +2477,6 @@ know it: take it out before going back.
 
 Nothing is removed from the extension surface.
 
-## 2026-12-22 The docs Pipe can state a user's groups to the agent, off by default
-
-- With the chart value `groupStatement.secretName` set, the docs Pipe sends the names of the user's
-  Open WebUI groups with each question, signed for that question, and the agent checks them
-  ([user groups](agent.md#user-groups)). By itself this permits nothing and changes no answer.
-- With the value empty, the default, both pods and every request are as before. The installed docs
-  Pipe is a new file, so `airgap:deploy` installs it again.
-- Going back to a release before this one: remove `groupStatement` from your values first; that
-  release's chart does not know it.
-
-Nothing is removed from the extension surface.
-
 ## 2026-12-22 Several reasoning models, each with its settings in one file, models.yaml, by key
 
 With `LLM_MODELS_FILE` unset this entry changes three things: a `models.yaml` that lies beside the
@@ -2752,5 +2740,27 @@ With none of these keys set, nothing in this entry applies, except that a list o
 option that an earlier answer still holds no longer enter the next prompt.
 
 To back it out, remove `compact_at` and `excerpt_numbers` from the models and deploy again.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A question can use the user's or the department's model key, off by default
+
+- `CALLER_MODEL_KEYS_ENABLED` (operational, default false): with `true`, the reasoning-model calls of a
+  question carry the LiteLLM key the user entered in the Rosetta settings of Open WebUI, else the key of
+  the user's department, and never the site's. A user with neither, or with a key LiteLLM refuses, gets
+  a text that says what to do. Open WebUI then stores Function settings encrypted and calls the agent
+  over TLS ([deploy](deploy.md#caller-model-keys), [contract](agent.md#caller-model-keys)).
+- `DEPARTMENT_KEY_GROUPS` (operational, unset by default): which Open WebUI group uses which entry of
+  the Secret `rag-department-keys`. It needs the switch above and Open WebUI, and turns the signed group
+  statement on, whose Secret `rag-group-statement` you create first.
+- The switch needs an `https://` address of the reasoning model (`LLM_BASE_URL` or `GATEWAY_BASE_URL`).
+  With `http://`, `airgap:validate`, `airgap:deploy` and the agent's start refuse it.
+- With neither set, both pods and every request are as before. The installed docs Pipe and rating
+  action are new files, so `airgap:deploy` installs them again.
+- To try it: in a development deployment set the switch, ask a question without a key and read the
+  text, enter a key under Controls, Valves, Functions, Rosetta and ask again. The agent's log line of the
+  turn says `"model_key": "personal"`.
+- Going back to a release before this one: take both keys out and deploy first. Keys that users saved
+  stay in Open WebUI's database, encrypted; revoke them in LiteLLM.
 
 Nothing is removed from the extension surface.

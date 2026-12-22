@@ -247,7 +247,7 @@ def test_open_webui_pin_and_install_header():
     assert rating_action.OPEN_WEBUI_VERSION == "0.13.4" == fields["required_open_webui_version"]
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
-    assert imports <= {"__future__", "collections", "contextlib", "json", "re", "typing", "httpx",
+    assert imports <= {"__future__", "collections", "contextlib", "json", "os", "re", "ssl", "typing", "httpx",
                        "pydantic"}
     # Two message buttons with inline icons: no remote asset (ADR-0007 R2).
     assert [a["id"] for a in rating_action.Action.actions] == ["up", "down"]

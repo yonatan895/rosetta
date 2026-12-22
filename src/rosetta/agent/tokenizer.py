@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import httpx2
 
-from rosetta.agent import turn_record
+from rosetta.agent import caller_key, turn_record
 from rosetta.config import bearer_auth_headers
 from rosetta.model_args import DEFAULT_MODEL_REQUEST_ARGS, ModelRequestArgs, chat_request_body
 from rosetta.ports import ChatMessage, ModelCredential
@@ -243,6 +243,8 @@ class _RemoteCount:
     _label = "remote token count"
     # The output cap a count request sends (the turn record states it): none for /tokenize.
     _count_cap: int | None = None
+    # Whether the route names the model, so that "not found" can be about one caller's key.
+    _asks_a_model = False
 
     def __init__(
         self,
@@ -315,6 +317,8 @@ class _RemoteCount:
         ``size`` is the text's byte bound. Raises PromptWindowExceededError when
         ``over_window_check`` matches an HTTP 400.
         """
+        if self._credential.callers and caller_key.turn_refusal() is not None:
+            return None  # this turn has lost its key: no further call with it
         large = size >= LARGE_PROMPT_BYTES
         with self._lock:
             if self._pinned:
@@ -372,11 +376,12 @@ class _RemoteCount:
                     )
                     turn_record.ended(call, "refused")
                     raise over_window
-            if status in _ABSENT_STATUSES:
+            own_key = self._credential.callers
+            if status in _ABSENT_STATUSES and not (own_key and self._asks_a_model and status == 404):
                 self._downgrade(url, f"status {status}", mode="absent")
             elif status in (408, 504) and ask.large:
                 self._large_was_slow(url, f"status {status}", ask)
-            elif self._credential.callers and status < 500 and status != 408:
+            elif own_key and status < 500 and status != 408:
                 # This caller's key was refused (or is over its own limit), not the source: the
                 # others keep counting, and a claimed probe is due again for the next of them.
                 with self._lock:
@@ -580,6 +585,7 @@ class CompletionUsageTokenizer(_RemoteCount):
 
     _label = "completion usage count"
     _count_cap: int | None = COUNT_MAX_TOKENS
+    _asks_a_model = True
     # Duck-typed capability: the builder passes the request's temperature.
     counts_request_temperature = True
 

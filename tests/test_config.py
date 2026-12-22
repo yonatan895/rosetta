@@ -422,6 +422,9 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "gitlab_tool_groups": "",
     "group_statement_key": None,
     "previous_group_statement_key": None,
+    "caller_model_keys_enabled": False,
+    "department_key_groups": "",
+    "department_keys_path": "",
     "tool_research_max_steps": 6,
     "tool_research_max_zos_calls": 2,
     "tool_research_listing_rows": 50,
@@ -939,6 +942,8 @@ def test_every_setting_is_classed_as_shaping_answers_or_not():
         # other routes, a start-up check, telemetry
         "evidence_max_bytes", "name_sweep_enabled", "name_sweep_max_chunks", "name_sweep_timeout_s",
         "tool_research_splunk_paced_check", "log_level", "metrics_enabled",
+        # whose key a model call carries
+        "caller_model_keys_enabled", "department_key_groups",
         # the operator's name for the settings, and the other served models, whose answers have
         # their own digests; the settings themselves are in the digest
         "llm_model_id", "llm_models",

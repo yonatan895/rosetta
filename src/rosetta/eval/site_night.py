@@ -142,8 +142,10 @@ CHILD_SWITCHES = {
     "ZOWE_MCP_ENABLED": "false",
     "TOOL_RESEARCH_ENABLED": "false",
 }
+# The night asks for no user, so its agent process keeps the site's model key.
 CHILD_FAMILIES = ("FEEDBACK_", "METRICS_", "ZOWE_MCP_", "TOOL_RESEARCH_",
-                  "OTEL_EXPORTER_OTLP_", "LLM_MODELS", "GROUP_STATEMENT_", "PREVIOUS_GROUP_STATEMENT_")
+                  "OTEL_EXPORTER_OTLP_", "LLM_MODELS", "GROUP_STATEMENT_", "PREVIOUS_GROUP_STATEMENT_",
+                  "CALLER_MODEL_KEYS_", "DEPARTMENT_KEY")
 
 VERDICTS = ("pass", "fail")
 FINISH_REASONS = ("stop", "length", "content_filter", "tool_calls", "abort", "other")

@@ -34,6 +34,10 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+        {{- if include "rosetta.callerModelKeys" . }}
+        - protocol: TCP
+          port: 8443
+        {{- end }}
     - to:
         - namespaceSelector:
             matchExpressions:

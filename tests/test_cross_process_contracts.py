@@ -22,6 +22,8 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import uuid
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -34,7 +36,16 @@ from scripts.airgap import config_tool, model_config, models_file, tunables
 from scripts.airgap.operator_keys import OPERATOR_KEYS_BY_NAME
 
 from rosetta.agent import app as agent_app
-from rosetta.agent import evidence, gitlab_tool, live_state, splunk_tool, user_groups, zowe_mcp
+from rosetta.agent import (
+    caller_key,
+    evidence,
+    gitlab_tool,
+    live_state,
+    splunk_tool,
+    user_groups,
+    zowe_mcp,
+)
+from rosetta.agent import serve as agent_serve
 from rosetta.agent.served_models import other_model_settings
 from rosetta.config import Settings
 from rosetta.gateways import common as gw_common
@@ -42,6 +53,7 @@ from rosetta.gateways import gitlab as gw_gitlab
 from rosetta.gateways import splunk as gw_splunk
 from rosetta.mcp import __main__ as mcp_main
 from rosetta.mcp import bridge, knowledge
+from tests.helpers_agent_local import write_certificate
 from tests.helpers_helm import (
     CHART,
     FAKE_CA,
@@ -53,8 +65,9 @@ from tests.helpers_helm import (
     run,
     run_new_template,
 )
-from tests.helpers_openwebui import docs_pipe
+from tests.helpers_openwebui import docs_pipe, fresh_docs_pipe, rating_action
 from tests.test_openwebui_docs_pipe import FakeAgent, run_pipe
+from tests.test_openwebui_rating_action import run_action
 from tests.test_served_models import model as served_model
 
 VALUES_YAML = CHART / "values.yaml"
@@ -930,6 +943,81 @@ def test_a_used_group_statement_is_refused_until_it_has_expired(monkeypatch: pyt
     assert _checked(statements, first, waited_s=590.0).cause == "used"
     clock[0] = NOW + 661
     assert _checked(statements, _stated(monkeypatch, table, at=clock[0])).names
+
+
+# --- The caller's model key, from Open WebUI's pod to the agent (docs/agent.md#caller-model-keys) ---
+
+
+@pytest.fixture
+def served(tmp_path: Path) -> Any:
+    """`serve(name)`: the agent's two listeners around an app that records what reached it, with a
+    certificate for `name`; returns the server and the record."""
+    running: list[tuple[Any, threading.Thread]] = []
+
+    def serve(name: str) -> tuple[Any, list[tuple[str, bool, str | None]]]:
+        write_certificate(tmp_path, name)
+        reached: list[tuple[str, bool, str | None]] = []
+
+        async def app(scope: Any, receive: Any, send: Any) -> None:
+            if scope["type"] != "http":
+                return
+            headers = {k.decode(): v.decode() for k, v in scope["headers"]}
+            reached.append((scope["path"], scope.get(caller_key.TLS_SCOPE_KEY) is True, headers.get("x-model-key")))
+            while (await receive()).get("more_body"):
+                pass
+            chat = scope["path"] == docs_pipe.CHAT_PATH
+            reply = FakeAgent().handler(httpx.Request("POST", "http://agent")).content if chat else b"{}"
+            await send({"type": "http.response.start", "status": 200 if chat else 201,
+                        "headers": [(b"content-type", b"text/event-stream")]})
+            await send({"type": "http.response.body", "body": reply})
+
+        server = agent_serve.build_server(app, tmp_path, host="127.0.0.1", http_port=0, tls_port=0)
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        running.append((server, thread))
+        deadline = time.monotonic() + 10
+        while len(server.servers if server.started else ()) < 2:
+            assert time.monotonic() < deadline, "the agent's listeners did not start"
+            time.sleep(0.01)
+        return server, reached
+
+    yield serve
+    for server, thread in running:
+        server.should_exit = True
+        thread.join(10)
+        assert not thread.is_alive()
+
+
+@pytest.mark.parametrize("name,works", [("localhost", True), ("rag-agent.docs.svc", False)],
+                         ids=["its-own-name", "another-name"])
+def test_a_model_key_and_a_rating_reach_the_agent_over_tls_verified_by_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, served: Any, name: str, works: bool
+) -> None:
+    """The real Pipe, Action, sockets and server. A certificate for another name gets no request."""
+    server, reached = served(name)
+    port = server.servers[1].sockets[0].getsockname()[1]
+    monkeypatch.setenv("RAG_AGENT_TLS_URL", f"https://localhost:{port}")
+    monkeypatch.setenv("ENABLE_VALVE_ENCRYPTION", "true")
+    pipe_file = fresh_docs_pipe()
+    for module in (pipe_file, rating_action):
+        monkeypatch.setattr(module, "SERVICE_CA", str(tmp_path / "tls.crt"))
+    key = "sk-canary-user-key-Q7xx81"
+    user = {"id": "u1", "valves": pipe_file.Pipe.UserValves(MODEL_KEY=key),
+            "settings": {"functions": {"valves": {"mainframe_rag_docs": "g" * 160}}}}
+    content, _ = run_pipe(None, pipe=pipe_file.Pipe(), user=user,
+                          body_extra={"model": "mainframe_rag_docs.standard"})
+    _, emitted, _ = run_action(None, "up")
+    assert reached == ([(docs_pipe.CHAT_PATH, True, key), ("/v1/feedback", True, None)] if works else [])
+    assert (content == pipe_file.UNREACHABLE) is not works and key not in content
+    assert emitted[-1]["data"]["type"] == ("success" if works else "error")
+
+
+def test_the_plain_listener_marks_no_request_as_tls(served: Any) -> None:
+    """Whatever the client claims: a forwarded scheme is not the TLS listener."""
+    server, reached = served("localhost")
+    port = server.servers[0].sockets[0].getsockname()[1]
+    httpx.post(f"http://127.0.0.1:{port}/v1/chat", headers={"x-forwarded-proto": "https"}, trust_env=False)
+    assert reached == [("/v1/chat", False, None)]
 
 
 # ---------------------------------------------------------------------------

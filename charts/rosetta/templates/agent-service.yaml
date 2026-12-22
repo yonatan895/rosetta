@@ -7,6 +7,10 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     app: rag-agent
+  {{- if include "rosetta.callerModelKeys" . }}
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: rag-agent-serving-cert
+  {{- end }}
 spec:
   type: ClusterIP
   selector:
@@ -15,3 +19,8 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+    {{- if include "rosetta.callerModelKeys" . }}
+    - name: https
+      port: 8443
+      targetPort: https
+    {{- end }}

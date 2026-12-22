@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
+import ssl
 from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar
 
@@ -36,6 +38,10 @@ from pydantic import BaseModel, Field
 OPEN_WEBUI_VERSION = "0.13.4"
 FEEDBACK_PATH = "/v1/feedback"
 ERROR_BODY_MAX_BYTES = 65536
+# The docs Pipe's TLS address of the agent and its CA (docs/agent.md#caller-model-keys); while the
+# chart sets the address, ratings go there too and the AGENT_URL valve is not used.
+AGENT_TLS_URL_ENV = "RAG_AGENT_TLS_URL"
+SERVICE_CA = "/etc/rosetta/service-ca/service-ca.crt"
 
 Emitter = Callable[[dict[str, Any]], Awaitable[Any]]
 
@@ -179,8 +185,10 @@ class Action:
             if len(comment) > REASON_MAX_CHARS:
                 return False, TOO_LONG
         timeout = httpx.Timeout(self.valves.TIMEOUT_S, connect=min(self.valves.TIMEOUT_S, 10.0))
+        tls_url = os.environ.get(AGENT_TLS_URL_ENV, "")
+        verify = ssl.create_default_context(cafile=SERVICE_CA) if tls_url else True
         async with httpx.AsyncClient(
-            base_url=self.valves.AGENT_URL.rstrip("/"), timeout=timeout,
+            base_url=tls_url or self.valves.AGENT_URL.rstrip("/"), timeout=timeout, verify=verify,
             transport=self._transport, trust_env=False, follow_redirects=False,
         ) as client:
             response = await client.post(FEEDBACK_PATH, json={
