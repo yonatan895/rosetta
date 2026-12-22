@@ -240,7 +240,8 @@ as current, and documents ingested later can hold text read differently. A pull 
 changes the `pymupdf` pin records a compared extraction sample: the same documents parsed
 with the old and with the new version, page texts, outlines and chunks compared, reported
 as counts only and never as text. If anything differs, the release needs a re-ingest of the
-whole corpus (`INGEST_REINGEST=true`), and its release note says so.
+whole corpus (`INGEST_REINGEST=true`), and its release note says so. If the last build was itself a forced
+one, run one ordinary ingest first: a second forced run right after it can take the stored documents as done.
 
 ### Offline candidate-lock check (required before approval)
 
