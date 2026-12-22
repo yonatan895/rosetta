@@ -5129,6 +5129,51 @@ def test_the_currency_line_ends_a_chat_answer_that_cites_a_document_with_a_store
     assert [t for t in texts if t][-2:] == [f"\n\n{line}", listed]
 
 
+def test_a_chat_answer_lists_what_its_excerpt_numbers_name_before_the_validated_citations(client, monkeypatch):
+    """With ANSWER_EXCERPT_NUMBERS_ENABLED a buffered and a streamed chat show the same numbers and
+    the same list of them, marked as unchecked, and still end in the validated list; the JSON
+    answer shows the numbers and leaves the list to its supplied excerpts."""
+    cite = _hit().cite
+    monkeypatch.setattr(app_mod.settings, "answer_excerpt_numbers_enabled", True)
+    monkeypatch.setattr(app_mod, "llm", ChatStub(f"Release the jobs [1]. Then wait [4].\n\nCitations:\n- {cite}\n"))
+    turn = {"messages": [{"role": "user", "content": "What is IEA500I?"}]}
+    shown = "Release the jobs [#1]. Then wait [4: not a supplied excerpt]."
+    block = f"\n\n**Excerpt numbers in the text** (placed by the model, not checked):\n- [#1] {cite}"
+    listed = f"\n\n**Citations:**\n- {cite}"
+    assert client.post("/v1/answer", json={"query": "IEA500I"}).json()["answer"] == shown
+    buffered = client.post("/v1/chat/completions", json={**turn, "stream": False}).json()
+    assert buffered["choices"][0]["message"]["content"] == shown + block + listed
+    content, deltas = _chat_stream_content(client.post("/v1/chat/completions", json={**turn, "stream": True}).text)
+    assert content.startswith(shown) and deltas[-2:] == [block, listed]
+
+
+def test_a_follow_up_prompt_holds_the_numbers_as_the_model_wrote_them(client, monkeypatch):
+    """With no key a chat shows [1] as [#1]; the shown answer sent back gives the next prompt the
+    bytes the model's own text gives, so the model sees no [#n] to copy."""
+    cite, prompts = _hit().cite, []
+
+    class Recording(ChatStub):
+        def chat(self, messages, *args, **kwargs):
+            prompts.append([(m.role, m.content) for m in messages])
+            return super().chat(messages, *args, **kwargs)
+
+    written = "Release the jobs [1]. Then wait [4]."
+    monkeypatch.setattr(app_mod, "llm", Recording(f"{written}\n\nCitations:\n- {cite}\n"))
+
+    def ask(*earlier):
+        turns = [{"role": "user", "content": "What is IEA500I?"}, *earlier]
+        if earlier:
+            turns.append({"role": "user", "content": "And IEA500I after that?"})
+        return client.post("/v1/chat/completions", json={"messages": turns, "stream": False}).json()
+
+    shown = ask()["choices"][0]["message"]["content"]
+    listed = f"\n\n**Citations:**\n- {cite}"
+    assert shown == "Release the jobs [#1]. Then wait [4]." + listed
+    ask({"role": "assistant", "content": shown})
+    ask({"role": "assistant", "content": written + listed})
+    assert prompts[-1] == prompts[-2] and written in repr(prompts[-1])
+
+
 def _currency_line_of(**header: str) -> str:
     from rosetta.agent.currency import currency_lines
     from rosetta.retrieve.query import hit_from_payload

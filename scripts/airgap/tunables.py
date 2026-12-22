@@ -229,6 +229,8 @@ _PAIRED_REVIEW_BY = "2027-02-01"
 _GROUP_NAME = r"[^\s,\"'$](?:[^,\"'$\t\r\n]{0,118}[^\s,\"'$])?"
 _GROUP_SHAPE = ("at most 8 group names of 1 to 120 characters, comma-separated, without quotes, '$' or blanks at "
                 "either end of a name")
+_ANSWER_MEASUREMENT = ("a paired answer measurement on the deployed model and the maintainer's sign-off of the prompt "
+                       "bytes: graduate to the default or retire the key")
 TUNABLES: tuple[Tunable, ...] = (
     # Answer depth beside ANSWER_HIT_LIMIT (docs/agent.md#candidate-selection and
     # #neighbour-expansion); each switch keeps its own key.
@@ -422,6 +424,12 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="a tool-qualification run with it on and the maintainer's sign-off of the prompt bytes",
             review_by="2027-02-01"),
+    # Excerpt numbers in the answer text (docs/agent.md#excerpt-numbers).
+    Tunable("ANSWER_EXCERPT_NUMBERS_ENABLED", "bool", False, _AGENT, "measured",
+            "The answer prompt asks for the excerpt's number after each statement; the reader sees [#n] for a "
+            "supplied excerpt and plain words for any other number, and a chat answer lists what each number "
+            "names. The closing citation list and its check are unchanged.",
+            lifecycle="rollout", exit_evidence=_ANSWER_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     # Identifier lookups of a long pasted message (docs/agent.md#long-messages).
     Tunable("IDENTIFIER_LOOKUPS_ENABLED", "bool", False, _AGENT, "measured",
             "A message over the query length gets one exact lookup per distinct identifier its "

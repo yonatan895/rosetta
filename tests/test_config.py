@@ -384,6 +384,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_document_front_chunks": 0,
     "answer_currency_line_enabled": False,
     "answer_observation_evidence_enabled": False,
+    "answer_excerpt_numbers_enabled": False,
     "identifier_lookups_enabled": False,
     "identifier_lookups_max": 24,
     "identifier_lookups_concurrency": 4,

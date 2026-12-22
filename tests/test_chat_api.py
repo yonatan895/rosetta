@@ -5140,6 +5140,7 @@ class CompactLLM:
     def __init__(self, *outcomes) -> None:
         self.outcomes = list(outcomes) or [SUMMARY]
         self.prompt_tokens = 10
+        self.says = ""  # after "Answer N."
         self.refuse: list[Exception] = []  # raised by the next answer calls, one each
         self.refused: list[list[ChatMessage]] = []
         self.answers: list[list[ChatMessage]] = []
@@ -5154,14 +5155,14 @@ class CompactLLM:
 
     async def chat_stream(self, messages, reasoning_effort=None, temperature=None, **_):
         self._answered(messages)
-        yield {"type": "token", "delta": f"Answer {len(self.answers)}.", "ttft_ms": 1}
+        yield {"type": "token", "delta": f"Answer {len(self.answers)}.{self.says}", "ttft_ms": 1}
         yield {"type": "done", "finish_reason": "stop", "ttft_ms": 1,
                "usage": TokenUsage(prompt_tokens=self.prompt_tokens, completion_tokens=2, total_tokens=2)}
 
     async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
         if messages[0].content != chat_compact.SYSTEM_PROMPT:
             self._answered(messages)
-            return ChatResult(content=f"Answer {len(self.answers)}.", finish_reason="stop",
+            return ChatResult(content=f"Answer {len(self.answers)}.{self.says}", finish_reason="stop",
                               usage=TokenUsage(prompt_tokens=self.prompt_tokens))
         self.summaries.append(messages)
         self.asked.append((reasoning_effort, max_tokens))
@@ -5601,6 +5602,26 @@ def test_a_prompt_the_endpoint_refuses_is_asked_again_without_the_older_chat(com
     alone.llm.refuse = [refusal]
     res = alone.client.post("/v1/chat", json={"messages": [{"role": "user", "content": "q"}], "stream": stream})
     assert "upstream_error" in res.text and "upstream text" not in res.text and alone.llm.answers == []
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize("numbers", ["false", "true"])
+def test_excerpt_numbers_and_a_summary_in_one_chat(compacting, numbers, stream):
+    """An answer asked again with a shorter prompt shows its numbers as references; the summary written
+    after it still counts on the next turn, whose history holds the model's own form, or no number
+    with the option on."""
+    refusal = httpx2.HTTPStatusError("upstream text", request=httpx2.Request("POST", "http://llm.internal"),
+                                     response=httpx2.Response(400))
+    chat = compacting(ANSWER_EXCERPT_NUMBERS_ENABLED=numbers)
+    chat.llm.refuse, chat.llm.says = [refusal], " Restart the region [1]."
+    content = chat.ask("what now", stream=stream)
+    assert content.startswith("Answer 1. Restart the region [#1].")
+    assert chat_compact.take_blocks(content)[1] is not None
+    chat.ask("next", stream=stream)
+    prompt = chat.prompt()
+    assert "restart CICS after the storage change" in prompt and "question1 about" not in prompt
+    assert "[#1]" not in prompt
+    assert ("Restart the region [1]." in prompt) is (numbers == "false")
 
 
 @pytest.mark.parametrize("stream", [True, False])
