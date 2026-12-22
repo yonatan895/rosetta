@@ -108,8 +108,9 @@ def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str
             lines.append(f"    {source['descriptions'][name]}")
         lines += [f"    {key} = {_shown(key, own[key])}" for key in keys if key in own]
         if tools := live_tools(new, own):
-            lines.append(f"    Reads live sources with {', '.join(tools)}. A tool qualification holds for one model and "
-                         f"is not recorded here: qualify_tools.sh --model-id {name} --tools {','.join(tools)}")
+            lines.append(f"    May use {', '.join(tools)} in tool research. Nothing here checks that this model passed the tool "
+                         f"qualification, or stops one that did not: qualify_tools.sh --model-id {name} --tools "
+                         f"{','.join(tools)}. Until it has passed, set tools: [] for it")
     for model in source.get("disabled", ()):
         lines.append(f"Model {model['id']}: {model['label']} (enabled: false; its settings are checked and it is not served"
                      + (f"; the default is {next(iter(models))} instead)" if model["id"] == source["first"] else ")"))
@@ -130,7 +131,11 @@ def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str
         changed += [_changed(of, key, old.get(key), own.get(key))
                     for key in keys if _own(key, old) != _own(key, own)]
     changed += [f"    {name}: no longer served; a chat that used it is told to choose another model"
-                for name in before if name and name not in models and (name != was_first or first in before)]
+                for name in before if name and name not in models and name != was_first]
+    if was_first and first != was_first:
+        changed.append(f"    Chats on the standard entries, which {was_first} answered, are answered by {first}"
+                       + (f"; the entries of {first}'s own go away" if first in before else "")
+                       + (f"; a request that names {was_first} is refused" if was_first not in models else ""))
     return [*lines, "    Against the running release:" + ("" if changed else " no model setting changes"), *changed]
 
 

@@ -71,6 +71,10 @@ def catalogue_env(*indexes: int) -> dict[str, str]:
     return env
 
 
+def effort_of(body: dict) -> str | None:
+    return body.get("reasoning_effort") or body.get("chat_template_kwargs", {}).get("reasoning_effort")
+
+
 class Gateway:
     def __init__(self) -> None:
         self.calls: list[dict] = []
@@ -79,6 +83,7 @@ class Gateway:
         self.held: set[str] = set()
         self.cards: list[dict] | None = []
         self.refuse: dict[str, int] = {}  # bearer key -> the status its counts get
+        self.cut_at: set[str] = set()  # efforts whose answers end at the length limit with no text
         self.count_gates: dict[str, threading.Event] = {}  # model -> until when its counts wait
         gateway = self
 
@@ -124,6 +129,8 @@ class Gateway:
                     f"Written by {body['model']}.\n\nCitations:\n- {agent_hit().cite}\n")
                 frames = [{"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]},
                           {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+                if effort_of(body) in gateway.cut_at and not planning:
+                    frames = [{"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}]
                 self.reply(200, ("".join(f"data: {json.dumps(frame)}\n\n" for frame in frames)
                                  + "data: [DONE]\n\n").encode(), "text/event-stream")
 
@@ -167,6 +174,8 @@ ASK = {"role": "user", "content": "Compare IEA500I with its earlier form and exp
 REQUESTS = {
     "answer": ("/v1/answer", {"query": "What is IEA500I?"}),
     "selected": ("/v1/answer", {"query": "How does an operator route console output to another system?"}),
+    "chat-selected": ("/v1/chat", {"messages": [
+        {"role": "user", "content": "How does an operator route console output to another system?"}], "stream": True}),
     "answer-stream": ("/v1/answer", {"query": "What is IEA500I?", "stream": True}),
     "chat": ("/v1/chat", {"messages": [*HISTORY, ASK]}),
     "chat-stream": ("/v1/chat", {"messages": [*HISTORY, ASK], "stream": True}),
@@ -247,9 +256,17 @@ def test_each_depth_is_asked_at_the_models_own_effort_and_every_auxiliary_call_a
         for depth, answer in (("quick", "xhigh"), ("thorough", "high")):
             gateway.calls.clear()
             assert ask(client, "research", model_id="m2", reasoning_depth=depth).status_code == 200
-            sent = [body.get("reasoning_effort") or body["chat_template_kwargs"]["reasoning_effort"]
-                    for body in gateway.bodies("gateway-2") if body.get("max_tokens") != 1]
+            sent = [effort_of(body) for body in gateway.bodies("gateway-2") if body.get("max_tokens") != 1]
             assert sent == ["high", answer]  # the planning call, then the answer
+    # Model 1 reads images, lists medium and high, and maps quick to high.
+    with agent(monkeypatch, gateway, 0, 1, LLM_LENGTH_RETRY_ENABLED="true") as client:
+        for mode, before in (("chat-selected", ["medium"]), ("image", ["medium"])):
+            gateway.calls.clear()
+            gateway.cut_at = {"high"}
+            ask(client, mode, model_id="m1", reasoning_depth="quick")
+            sent = [effort_of(body) for body in gateway.bodies("gateway-1") if body.get("max_tokens") != 1]
+            # The selection or the image reading, the cut answer, its second attempt.
+            assert sent == [*before, "high", "medium"], mode
 
 
 def test_a_model_answers_only_in_the_modes_it_names(monkeypatch, gateway, servable_representation_gate):

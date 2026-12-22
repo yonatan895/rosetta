@@ -2158,7 +2158,8 @@ def other_model_values(values: Mapping[str, str]) -> list[tuple[str, dict[str, s
 
 def require_every_model_starts(values: Mapping[str, str]) -> None:
     """The rules between keys, for every model after the first served one, whose checks are the
-    ordinary ones; a disabled model's too, so that it can be enabled as it stands. The agent would refuse to start on any of them."""
+    ordinary ones; a disabled model's too, so that it can be enabled as it stands. The agent would refuse to start on any of them.
+    `values` must hold the site's own switches: call it at validate and for the deploy render only."""
     for name, own in other_model_values(values):
         try:
             tunables.overrides(own)

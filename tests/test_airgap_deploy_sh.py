@@ -414,6 +414,7 @@ def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_for
         "    LLM_ANSWER_OUTPUT_CEILING: 65536 -> (default)",
         "    LLM_EXTRA_BODY: (default) -> fields top_k, user",
         "    ANSWER_HIT_LIMIT: (default) -> 12",
+        "    Chats on the standard entries, which a answered, are answered by b; a request that names a is refused",
         "    Served window: verified, 262144 tokens (configured 262144)",
     ]
     assert seen == [("/v1/models", "Bearer pod-key")]  # settled before the change: not asked again
@@ -445,6 +446,8 @@ def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_wind
         "    d: a new model",
         "    c: no longer served; a chat that used it is told to choose another model",
     ]
+    assert ("    Chats on the standard entries, which a answered, are answered by b; the entries of b's own go away"
+            in shown)
     # One list for all three; the one too large window is refused by its model's name.
     assert done.returncode == 1 and "models.a: LLM_MAX_MODEL_LEN is 1024, above the 512 tokens" in done.stderr
     assert "models.b" not in done.stderr and "models.d" not in done.stderr
@@ -461,7 +464,7 @@ def test_a_deploy_names_each_models_live_tools_and_how_they_are_qualified(monkey
     pod = {"LLM_MODEL_ID": "a", **settings, "LLM_MODELS": json.dumps({"models": models[1:]}),
            "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read,manuals_search"}
     lines = [line for line in models_report.settings_lines(pod, None) if "qualify_tools.sh" in line]
-    assert [line.split("qualify_tools.sh ")[1] for line in lines] == [
+    assert [line.split("qualify_tools.sh ")[1].split(". ")[0] for line in lines] == [
         "--model-id a --tools dataset_read,manuals_search", "--model-id b --tools manuals_search"]
     assert not [line for line in models_report.settings_lines({**pod, "TOOL_RESEARCH_ENABLED": "false"}, None)
                 if "qualify_tools.sh" in line]

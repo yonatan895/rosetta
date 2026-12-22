@@ -5777,7 +5777,9 @@ name the model by its id in the file (`model_id`), never by its served name.
 **A model that is not served.** `enabled: false` keeps a model in the file: its settings are checked like
 the others', and it has no Open WebUI entry, no client in the agent and no probe. The first enabled model
 is the default; the deployment names the disabled ones and says when that changes the default. A chat
-that used the model is told to choose another one, as after its removal. A file in which every model is
+that used the model's own entry is told to choose another one, as after its removal. The former default
+is different: its chats are on the standard entries, and the new default answers them without a word. A
+model that becomes the default loses the entries of its own. The deployment prints both. A file in which every model is
 disabled is refused.
 
 **Description.** The deployment prints `description` beside the model. Open WebUI does not show it by
@@ -5790,15 +5792,16 @@ neither. A further model that names `research` has one more entry, "Rosetta – 
 tools are not a mode of this list: `tools: []` is the one way to take them away.
 
 **Tools of a model.** `tools` only narrows what `airgap.env` allows: `TOOL_RESEARCH_TOOLS` with
-`TOOL_RESEARCH_ENABLED=true`, and `dataset_read` with `ZOS_READ_ENABLED=true`. Validate refuses a tool that
-is not allowed there. A further model that names a listed tool has one more entry in Open WebUI,
+`TOOL_RESEARCH_ENABLED=true`, and `dataset_read` with `ZOS_READ_ENABLED=true`. Validate and the deploy refuse a tool that
+is not allowed there; so switching tool research or z/OS reads off also needs the tool taken out of each
+model's list. Ingest and the generations commands do not check it. A further model that names a listed tool has one more entry in Open WebUI,
 "Rosetta – <label> – tool research"; without the field it has the site's tools through the API and
 no such entry. When no tool is left to the first model, its tool-research entry is not listed.
 
 A tool [qualification](eval.md#tool-research-qualification) holds for one model at its efforts. Run it for
 each: `sh scripts/airgap/qualify_tools.sh --model-id <id> --tools <its tools>`. The deployment does not
-know the receipts: for each model with live tools it prints this command, and never that the model is
-qualified. Until a model's run has passed, give it `tools: []`.
+know the receipts. For each model with tools it prints this command, and nothing stops a model that has not
+passed: users get its tools as soon as it is deployed. Until a model's run has passed, give it `tools: []`.
 
 <a id="scheduled-site-evaluation"></a>
 ### Scheduled site evaluation (default OFF)

@@ -171,11 +171,11 @@ def _base_zos_env(tmp_path: Path) -> dict[str, str]:
     }
 
 
-def _run_mapper(env: dict[str, str], out: Path) -> subprocess.CompletedProcess[str]:
+def _run_mapper(env: dict[str, str], out: Path, *flags: str) -> subprocess.CompletedProcess[str]:
     clean = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "TMPDIR")}
     clean.update(env)
     return subprocess.run(
-        [sys.executable, "-I", str(MAP_VALUES), "--out", str(out)],
+        [sys.executable, "-I", str(MAP_VALUES), "--out", str(out), *flags],
         cwd=REPO,
         env=clean,
         capture_output=True,
@@ -790,7 +790,8 @@ def test_a_rule_between_keys_holds_for_every_model_and_names_the_one_that_breaks
         "models:\n  a: {model: x, window: 1048576}\n  b: {model: y, window: 1048576, " + own + "}\n", encoding="utf-8")
     env = _resolved_models(tmp_path)
     out = tmp_path / "values.yaml"
-    done = _run_mapper({**_base_zos_env(tmp_path), "LLM_BASE_URL": "http://gateway:4000/v1", **env}, out)
+    done = _run_mapper({**_base_zos_env(tmp_path), "LLM_BASE_URL": "http://gateway:4000/v1", **env}, out,
+                       "--without-ingest-job")
     assert done.returncode == 1 and done.stderr.startswith(f"FAIL: models.b: {says}")
     assert not out.exists()
 

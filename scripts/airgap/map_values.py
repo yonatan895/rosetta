@@ -36,6 +36,8 @@ try:
         reasoning_overrides,
         request_overrides,
         require_every_model_starts,
+        require_model_modes_on,
+        require_model_tools_allowed,
         require_no_retired_keys,
         require_plan_effort_sent,
         require_research_mode_starts,
@@ -71,6 +73,8 @@ except ModuleNotFoundError:
         reasoning_overrides,
         request_overrides,
         require_every_model_starts,
+        require_model_modes_on,
+        require_model_tools_allowed,
         require_no_retired_keys,
         require_plan_effort_sent,
         require_research_mode_starts,
@@ -369,11 +373,16 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         require_research_mode_starts(os.environ)
     except ValueError as exc:
         die(str(exc))
-    # The planning effort a pod would refuse to start with (listed, and sent), after the tunables;
-    # then every rule again for each further model of the models file.
+    # The planning effort a pod would refuse to start with (listed, and sent), after the tunables.
+    # What the models file says of tools, modes and further models is judged against the site's own
+    # switches, so only for the deploy render: ingest and generations render their Job with the
+    # answer path switched off, and that Job reads no model of the file.
     try:
         require_plan_effort_sent(os.environ)
-        require_every_model_starts(os.environ)
+        if deploy_only:
+            require_model_tools_allowed(os.environ)
+            require_model_modes_on(os.environ)
+            require_every_model_starts(os.environ)
     except ValueError as exc:
         die(str(exc))
 
