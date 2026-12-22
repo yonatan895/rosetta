@@ -53,6 +53,7 @@ from rosetta.gateways import gitlab as gw_gitlab
 from rosetta.gateways import splunk as gw_splunk
 from rosetta.mcp import __main__ as mcp_main
 from rosetta.mcp import bridge, knowledge
+from tests.helpers_agent_local import write_certificate
 from tests.helpers_helm import (
     CHART,
     FAKE_CA,
@@ -843,9 +844,7 @@ def served(tmp_path: Path) -> Any:
     running: list[tuple[Any, threading.Thread]] = []
 
     def serve(name: str) -> tuple[Any, list[tuple[str, bool, str | None]]]:
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                        "-nodes", "-keyout", "tls.key", "-out", "tls.crt", "-days", "2", "-subj", f"/CN={name}",
-                        "-addext", f"subjectAltName=DNS:{name}"], cwd=tmp_path, check=True, capture_output=True)
+        write_certificate(tmp_path, name)
         reached: list[tuple[str, bool, str | None]] = []
 
         async def app(scope: Any, receive: Any, send: Any) -> None:

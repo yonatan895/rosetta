@@ -1903,6 +1903,18 @@ def require_plan_effort_sent(values: Mapping[str, str]) -> None:
                          "chat_template: with none no effort is sent")
 
 
+def require_callers_keys_encrypted(values: Mapping[str, str]) -> None:
+    """The agent's start-up rule for CALLER_MODEL_KEYS_ENABLED (config.Settings), restated word for
+    word: a caller's key reaches the model gateway over TLS only. One address serves every model of
+    the models file. common.sh filled an empty LLM_BASE_URL from GATEWAY_BASE_URL."""
+    if (values.get("CALLER_MODEL_KEYS_ENABLED") == "true" and values.get("LLM_MODEL_REASONING")
+            and not values.get("LLM_BASE_URL", "").startswith("https://")):
+        raise ValueError(
+            "CALLER_MODEL_KEYS_ENABLED=true needs an https:// LLM_BASE_URL (or GATEWAY_BASE_URL): the model "
+            "keys of users and departments would cross the network unencrypted. Set the gateway's https:// "
+            "address, with GATEWAY_CA_CONFIGMAP for a site CA, or CALLER_MODEL_KEYS_ENABLED=false")
+
+
 def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
     """Bound explicit app settings (limits match config.Settings) without inventing deployment
     defaults. Empty stays omitted; zero and false are explicit. Errors never echo supplied text."""
@@ -2172,6 +2184,7 @@ def main(argv: list[str] | None = None) -> int:
         # After the owners of the keys it reads, so each keeps its own refusal.
         require_research_mode_starts(os.environ)
         require_plan_effort_sent(os.environ)
+        require_callers_keys_encrypted(os.environ)
         require_every_model_starts(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)

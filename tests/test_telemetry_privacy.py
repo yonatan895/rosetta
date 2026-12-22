@@ -1161,7 +1161,7 @@ def _caller_key_agent(monkeypatch, gateway, *, tls=True, search=None, **env):
     TLS listener passes a request on (`tls=False`: as the plain one does)."""
     with agent_client(monkeypatch, search=search or MagicSearch(), env={
         "OTEL_EXPORTER_OTLP_ENDPOINT": "", "LLM_API_KEY": _SITE_KEY,
-        "CALLER_MODEL_KEYS_ENABLED": "true", "LOG_LEVEL": "DEBUG", **env,
+        "CALLER_MODEL_KEYS_ENABLED": "true", "LLM_BASE_URL": "https://llm.internal/v1", "LOG_LEVEL": "DEBUG", **env,
     }) as plain:
         # The app's own client, with the Settings the app built it from.
         transport = httpx2.MockTransport(gateway.handle)
@@ -1172,16 +1172,18 @@ def _caller_key_agent(monkeypatch, gateway, *, tls=True, search=None, **env):
 
 
 def _ask(client, *, stream=False, key=None, groups=None):
-    """One question with a personal key, with proven groups, with both or with neither."""
+    """One question with a personal key (a list: one header each), with proven groups, with both or
+    with neither."""
     body = json.dumps({"messages": [{"role": "user", "content": "What is IEA500I?"}], "stream": stream}).encode()
-    headers = {"content-type": "application/json"} | ({"x-model-key": key} if key else {})
+    headers = {"content-type": "application/json"}
     if groups is not None:
         stated = base64.urlsafe_b64encode(json.dumps({"groups": groups}).encode()).decode()
         parts = [str(int(time.time())), secrets.token_hex(8)]
         mac = user_groups.signature(_STATEMENT_KEY.encode(), *parts, "/v1/chat", "",
                                     hashlib.sha256(body).hexdigest(), stated)
         headers["x-rosetta-groups"] = ".".join(("v1", *parts, stated, mac))
-    return client.post("/v1/chat", content=body, headers=headers)
+    keys = [key] if isinstance(key, str) else key or []
+    return client.post("/v1/chat", content=body, headers=[*headers.items(), *(("x-model-key", one) for one in keys)])
 
 
 def _error_code(resp, stream):
@@ -1194,11 +1196,14 @@ def _error_code(resp, stream):
 @pytest.mark.parametrize("reply,status,code", [
     (None, 200, None),
     (_refused(401, "token_not_found_in_db"), 401, "model_key_rejected"),
+    (_refused(400, "expired_key"), 401, "model_key_rejected"),
     (_refused(403, "key_model_access_denied"), 403, "model_key_not_allowed"),
     (_refused(429, "budget_exceeded"), 402, "model_key_budget_exceeded"),
+    (_refused(400, "budget_exceeded"), 402, "model_key_budget_exceeded"),
+    (_refused(400, "bad_request_error"), 502, "upstream_error"),
     (_refused(429, "rate_limit_error"), 429, "model_key_rate_limited"),
     (_timed_out, 504, "model_timeout"),
-], ids=["answered", "rejected", "not-allowed", "budget", "rate", "timeout"])
+], ids=["answered", "rejected", "expired-400", "not-allowed", "budget", "budget-400", "bad-request", "rate", "timeout"])
 def test_a_callers_model_key_is_sent_alone_and_recorded_nowhere(
     monkeypatch, servable_representation_gate, capsys, metric_reader, reply, status, code, stream
 ):
@@ -1206,12 +1211,16 @@ def test_a_callers_model_key_is_sent_alone_and_recorded_nowhere(
     neither the key nor the gateway's text reaches the reply, a log line, a span or a metric."""
     provider, exporter = _provider()
     gateway = _Gateway(reply)
+    readable, credential = [], app_mod.model_credential
+    monkeypatch.setattr(app_mod, "model_credential", lambda request: (
+        readable.append("x-model-key" in request.headers), credential(request))[1])
     with _caller_key_agent(monkeypatch, gateway) as c:
         monkeypatch.setattr(app_mod, "tracer", provider.get_tracer("test"))
         monkeypatch.setattr(answer_core_mod, "tracer", provider.get_tracer("test"))
         resp = _ask(c, key=_USER_KEY, stream=stream)
     assert resp.status_code == (200 if stream else status)
     assert _error_code(resp, stream) == code
+    assert readable and not any(readable)  # taken off before a route reads the headers
     # A count and the answer; a refused answer is not asked again without streaming.
     assert gateway.keys == [f"Bearer {_USER_KEY}"] * 2
     logs = capsys.readouterr().err
@@ -1232,8 +1241,9 @@ _DEPARTMENTS = "Dept A=dept-a,Dept B=dept-b"
     (False, {"key": _USER_KEY}, "model_key_insecure"),
     (False, {"groups": ["Dept A"]}, "model_key_insecure"),
     (True, {"key": "sk canary\tkey 0123456789", "groups": ["Dept A"]}, "model_key_rejected"),
+    (True, {"key": [_USER_KEY, _USER_KEY + "-second"]}, "model_key_rejected"),
     (True, {"groups": ["Dept B"]}, "department_key_unavailable"),
-], ids=["none", "no-mapped-group", "plain-http", "department-plain-http", "malformed-personal", "empty-entry"])
+], ids=["none", "no-mapped-group", "plain-http", "department-plain-http", "malformed-personal", "two-headers", "empty-entry"])
 def test_a_turn_without_a_usable_model_key_ends_before_any_work(
     monkeypatch, servable_representation_gate, capsys, tmp_path, tls, asked, code
 ):
@@ -1272,7 +1282,7 @@ def test_a_department_key_follows_the_mappings_order_and_the_mount(
             assert gateway.keys == [f"Bearer {key}"] * 2
             gateway.keys.clear()
         assert _ask(c, groups=["Dept A"], key=_USER_KEY).status_code == 200
-        unknown = httpx2.MockTransport(_Gateway(_refused(401, "expired_key"), refuse_counts=True).handle)
+        unknown = httpx2.MockTransport(_Gateway(_refused(400, "expired_key"), refuse_counts=True).handle)
         app_mod.llm._client = httpx2.AsyncClient(transport=unknown)
         app_mod.tokenizer._client = httpx2.Client(transport=unknown)
         assert _error_code(_ask(c, groups=["Dept A"]), False) == "department_key_unavailable"

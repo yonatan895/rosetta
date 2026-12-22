@@ -35,6 +35,7 @@ try:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_callers_keys_encrypted,
         require_no_retired_keys,
         require_every_model_starts,
         require_plan_effort_sent,
@@ -70,6 +71,7 @@ except ModuleNotFoundError:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_callers_keys_encrypted,
         require_no_retired_keys,
         require_every_model_starts,
         require_plan_effort_sent,
@@ -369,10 +371,11 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         require_research_mode_starts(os.environ)
     except ValueError as exc:
         die(str(exc))
-    # The planning effort a pod would refuse to start with (listed, and sent), after the tunables;
-    # then every rule again for each further model of the models file.
+    # The planning effort and the plain model address a pod would refuse to start with, after the
+    # tunables; then every rule again for each further model of the models file.
     try:
         require_plan_effort_sent(os.environ)
+        require_callers_keys_encrypted(os.environ)
         require_every_model_starts(os.environ)
     except ValueError as exc:
         die(str(exc))

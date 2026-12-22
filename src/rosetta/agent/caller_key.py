@@ -187,10 +187,11 @@ def turn_refusal() -> ModelKeyRefused | None:
 
 
 def refusal(status: int, body: bytes) -> ModelKeyRefused | None:
-    """The gateway's refusal of a caller's key by its error type, else by its status; None for
-    any other answer. The gateway's message is never read."""
-    if status not in (400, 401, 403, 429):
-        return None
+    """The gateway's refusal of a caller's key by its error type, whatever the status, else by its
+    status; None for any other answer. The gateway's message is never read.
+
+    The type goes first: older LiteLLM releases answer an expired key and a used-up budget with 400,
+    the status of a request the deployment got wrong."""
     try:
         error = json.loads(body).get("error")
         kind = str(error.get("type") or "")
@@ -198,14 +199,14 @@ def refusal(status: int, body: bytes) -> ModelKeyRefused | None:
         kind = ""
     if kind == "budget_exceeded":
         return ModelKeyRefused(402, "model_key_budget_exceeded", "the model key's budget is used up")
-    if status == 400:
-        return None
     if kind.endswith("_model_access_denied") or status == 403:
         return ModelKeyRefused(403, "model_key_not_allowed", "the model key may not use this model")
-    if status == 401:
+    if kind == "expired_key" or status == 401:
         # The user can replace a personal key and nothing else.
         return _department_unavailable("gateway") if used() == "department" else _rejected("gateway")
-    return ModelKeyRefused(429, "model_key_rate_limited", "the model key's rate limit was reached")
+    if status == 429:
+        return ModelKeyRefused(429, "model_key_rate_limited", "the model key's rate limit was reached")
+    return None
 
 
 def _keep(found: ModelKeyRefused) -> ModelKeyRefused:

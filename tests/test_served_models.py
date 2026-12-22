@@ -6,10 +6,12 @@ one model is sent can be compared with what it is sent when it is the only model
 from __future__ import annotations
 
 import json
+import ssl
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,7 +23,8 @@ from rosetta.agent.serve import _TlsMark
 from rosetta.agent.served_models import listed_state, other_model_settings
 from rosetta.answer_settings import answer_settings_digest
 from rosetta.config import Settings
-from tests.helpers_agent_local import agent_client, agent_hit
+from rosetta.ports import ChatMessage
+from tests.helpers_agent_local import agent_client, agent_hit, write_certificate
 from tests.test_chat_api import _ENTRY_SECRET, _TOOL_HEADERS
 from tests.test_chat_images import _parts, _png, _url
 
@@ -66,13 +69,16 @@ def catalogue_env(*indexes: int) -> dict[str, str]:
 
 
 class Gateway:
-    def __init__(self) -> None:
+    """`certificate`: speak TLS with it, as `https://localhost`."""
+
+    def __init__(self, certificate: Path | None = None) -> None:
         self.calls: list[dict] = []
         self.gate = threading.Event()
         self.gate.set()
         self.held: set[str] = set()
         self.cards: list[dict] | None = []
         self.refuse: dict[str, int] = {}  # bearer key -> the status its counts get
+        self.refusal: tuple[int, str] | None = None  # status and error type of every other call
         gateway = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -103,6 +109,10 @@ class Gateway:
                     status = gateway.refuse.get(key, 200)
                     self.reply(status, json.dumps({"usage": {"prompt_tokens": 50}}).encode())
                     return
+                if gateway.refusal is not None:
+                    status, kind = gateway.refusal
+                    self.reply(status, json.dumps({"error": {"message": "refused", "type": kind}}).encode())
+                    return
                 if body["model"] in gateway.held:
                     gateway.gate.wait(10)
                 opening = str(body["messages"][0]["content"])
@@ -117,6 +127,11 @@ class Gateway:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
+        if certificate is not None:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(certificate, certificate.with_suffix(".key"))
+            self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+            self.url = f"https://localhost:{self.server.server_port}/v1"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def bodies(self, name: str) -> list[dict]:
@@ -126,6 +141,17 @@ class Gateway:
 @pytest.fixture
 def gateway():
     found = Gateway()
+    yield found
+    found.server.shutdown()
+    found.server.server_close()
+
+
+@pytest.fixture
+def tls_gateway(tmp_path, monkeypatch):
+    """The gateway as callers' keys need it, its certificate trusted as the chart sets a site CA."""
+    certificate = write_certificate(tmp_path, "localhost")
+    monkeypatch.setenv("SSL_CERT_FILE", str(certificate))
+    found = Gateway(certificate)
     yield found
     found.server.shutdown()
     found.server.server_close()
@@ -362,17 +388,46 @@ def test_the_agent_reads_a_model_list_as_the_check_before_a_deployment_does(card
     assert (now == "not_listed") == (not cards)
 
 
+def with_key(client: TestClient, key: str) -> TestClient:
+    """This running agent asked with a caller's key, as its TLS listener passes a request on."""
+    found = TestClient(_TlsMark(app_mod.app), headers={"x-model-key": key})
+    found.portal = client.portal  # one event loop for the gateway's pooled TLS connections
+    return found
+
+
 def test_with_callers_keys_on_every_model_call_of_every_kind_of_turn_carries_the_callers(
-    monkeypatch, gateway, servable_representation_gate
+    monkeypatch, tls_gateway, servable_representation_gate
 ):
-    """docs/agent.md#caller-model-keys: the first model and another one, over the TLS listener. The
-    agent's own key makes the start-up counts and nothing else."""
-    key = "sk-one-callers-own-key"
-    with agent(monkeypatch, gateway, 1, 3, CALLER_MODEL_KEYS_ENABLED="true"):
+    """docs/agent.md#caller-model-keys: the first model and another one, TLS on both sides of the
+    agent. The agent's own key makes the start-up counts and nothing else: a call that lost its
+    caller's key goes out without one."""
+    key, gateway = "sk-one-callers-own-key", tls_gateway
+    with agent(monkeypatch, gateway, 1, 3, CALLER_MODEL_KEYS_ENABLED="true") as plain:
         assert {call["key"] for call in gateway.calls} <= {"agent-key"}
-        client = TestClient(_TlsMark(app_mod.app), headers={"x-model-key": key})
+        client = with_key(plain, key)
         for mode in REQUESTS:
             for name, served in (("m1", "gateway-1"), ("m3", "gateway-3")):
                 gateway.calls.clear()
                 assert ask(client, mode, model_id=name).status_code == 200, mode
                 assert {(call["key"], call["body"]["model"]) for call in gateway.calls} == {(key, served)}, mode
+        for client in (app_mod.llm, app_mod.other_models["m3"].llm):
+            gateway.calls.clear()
+            client.chat([ChatMessage(role="user", content="x")])
+            assert [call["key"] for call in gateway.calls] == [""]
+
+
+@pytest.mark.parametrize("status, kind, ends", [
+    (400, "expired_key", True), (400, "budget_exceeded", True), (429, "rate_limit_error", False)])
+def test_a_refused_key_ends_its_turn_at_the_first_refusal_and_a_rate_limit_does_not(
+    monkeypatch, tls_gateway, servable_representation_gate, status, kind, ends
+):
+    """Every kind of turn, with the 400 older LiteLLM releases give an expired key and a used-up
+    budget: no count and no answer is asked for after it."""
+    with agent(monkeypatch, tls_gateway, 1, CALLER_MODEL_KEYS_ENABLED="true") as plain:
+        client = with_key(plain, "sk-one-callers-own-key")
+        tls_gateway.refusal = (status, kind)
+        for mode in REQUESTS if ends else ("research", "tools"):
+            tls_gateway.calls.clear()
+            ask(client, mode)
+            refused = [n for n, call in enumerate(tls_gateway.calls, 1) if call["body"].get("max_tokens") != 1]
+            assert (refused == [len(tls_gateway.calls)]) is ends, mode

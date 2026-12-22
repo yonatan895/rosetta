@@ -2393,6 +2393,8 @@ Nothing is removed from the extension surface.
   over TLS ([deploy](deploy.md#caller-model-keys), [contract](agent.md#caller-model-keys)).
 - `DEPARTMENT_KEY_GROUPS` (operational, unset by default): which Open WebUI group uses which entry of
   the Secret `rag-department-keys`. It needs the switch above and the signed group statement.
+- The switch needs an `https://` address of the reasoning model (`LLM_BASE_URL` or `GATEWAY_BASE_URL`).
+  With `http://`, `airgap:validate`, `airgap:deploy` and the agent's start refuse it.
 - With neither set, both pods and every request are as before. The installed docs Pipe and rating
   action are new files, so `airgap:deploy` installs them again.
 - To try it: in a development deployment set the switch, ask a question without a key and read the

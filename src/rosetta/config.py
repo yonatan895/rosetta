@@ -784,6 +784,16 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
+    def _callers_keys_reach_the_gateway_encrypted(self) -> Settings:
+        """Checked for every served model, each being its own Settings."""
+        if self.caller_model_keys_enabled and self.llm_base_url and not self.llm_base_url.startswith("https://"):
+            raise ValueError(
+                "CALLER_MODEL_KEYS_ENABLED=true needs an https:// LLM_BASE_URL (or GATEWAY_BASE_URL): the model "
+                "keys of users and departments would cross the network unencrypted. Set the gateway's https:// "
+                "address, with GATEWAY_CA_CONFIGMAP for a site CA, or CALLER_MODEL_KEYS_ENABLED=false")
+        return self
+
+    @model_validator(mode="after")
     def _feedback_endpoint_when_enabled(self) -> Settings:
         if self.feedback_enabled and not (
             self.feedback_url and self.feedback_api_key and self.feedback_api_key.strip()

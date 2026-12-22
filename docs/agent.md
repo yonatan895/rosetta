@@ -3450,11 +3450,17 @@ key may use; nothing here holds a list of who may use a model.
   verified by name against the OpenShift service CA; the `AGENT_URL` valve is then not used, by the
   rating action neither. The agent takes a key only from its TLS listener: a key, or a department key
   chosen by group, on port 8080 is `model_key_insecure`. Port 8080 keeps the probes, the scrape and
-  every other route.
-- **Refusals** ([codes](#model-key-refusals)) follow the gateway's status and error type; its message is
-  never read. Except for a rate limit, the first refusal ends the turn's later model calls. A refusal
-  changes nothing another caller reads: the token count of the refused turn is estimated, and the
-  shared state of the gateway's count stays as it was.
+  every other route. From the agent to LiteLLM the key travels over TLS too: with the switch on and a
+  reasoning model set, `airgap:validate`, the values mapper and the agent's start refuse an
+  `LLM_BASE_URL` that does not begin with `https://`. One address serves every model of the
+  [models file](#served-models). No setting lifts the rule and a local address is no exception: the
+  local simulation and the Kind lanes run with the switch off, and the tests give their local gateway
+  a certificate, trusted through `SSL_CERT_FILE` as a site CA is.
+- **Refusals** ([codes](#model-key-refusals)) follow the gateway's error type, whatever the status, else
+  its status; its message is never read. Older LiteLLM releases answer an expired key and a used-up
+  budget with 400; a 400 of any other type stays `upstream_error`. Except for a rate limit, the first
+  refusal ends the turn's later model calls. A refusal changes nothing another caller reads: the token
+  count of the refused turn is estimated, and the shared state of the gateway's count stays as it was.
 - **Records.** The key is taken off the request before anything reads its headers. It is in no log,
   trace, metric, feedback record, error or exception text. The turn's log line has
   `"model_key": "personal"` or `"department"`.

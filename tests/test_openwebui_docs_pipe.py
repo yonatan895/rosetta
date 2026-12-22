@@ -3464,6 +3464,13 @@ def test_a_model_key_that_cannot_be_used_ends_the_turn_and_is_not_shown(
     assert _KEY not in content + events
 
 
+def test_a_model_key_is_not_sent_to_a_plain_http_address(keys_on, monkeypatch):
+    monkeypatch.setenv("RAG_AGENT_TLS_URL", "http://rag-agent.docs.svc:8443")
+    fake, content, events = _ask_with(keys_on, _key_user(keys_on, MODEL_KEY=_KEY))
+    assert fake.requests == [] and keys_on.ERROR_MESSAGES["model_key_insecure"] in content
+    assert _KEY not in content + events
+
+
 def test_the_model_key_field_is_a_password_that_never_raises_or_prints(keys_on):
     """Open WebUI logs a validation error with the value it refused."""
     field = keys_on.Pipe.UserValves.model_json_schema()["properties"]["MODEL_KEY"]

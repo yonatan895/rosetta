@@ -34,7 +34,10 @@ request header carries it between two pods.
    the serving certificate because the console's sign-in proxy was their only user. This record brings
    back the port and the certificate for Open WebUI's pod alone, without a Route, a proxy or an image, and only with
    the switch on.
-5. **A caller's refusal stays the caller's.** It changes no state that another caller's turn reads.
+5. **TLS to the model gateway.** With the switch on, an `http://` address of the reasoning model is
+   refused before a deployment and at the agent's start, without an override: until now one site key
+   crossed that connection, and now every user's would. Local runs keep the switch off.
+6. **A caller's refusal stays the caller's.** It changes no state that another caller's turn reads.
 
 ## Remaining exposure
 
@@ -42,6 +45,8 @@ request header carries it between two pods.
   process that decrypts them.
 - Anyone who can read the namespace's Secrets can obtain the department keys, and with a copy of Open
   WebUI's database the personal ones.
+- Both connections end where TLS ends: a proxy in front of LiteLLM that decrypts, and LiteLLM itself,
+  see the keys. The agent checks the address it calls and nothing behind it.
 
 LiteLLM limits what an obtained key is worth: give each key a budget and an expiry there.
 

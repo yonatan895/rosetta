@@ -3206,6 +3206,10 @@ a key ([contract](agent.md#caller-model-keys)). The one key also gives the agent
 WebUI's calls there and makes Open WebUI encrypt stored Function settings. Unset, no pod or request
 changes. It needs OpenShift's service CA; without Open WebUI the agent refuses every question.
 - **Before you turn it on.**
+  - The key crosses the network twice, to the agent and from the agent to LiteLLM, and both ways must
+    be encrypted. The switch brings the first. For the second `LLM_BASE_URL` (or `GATEWAY_BASE_URL`)
+    must begin with `https://`, with `GATEWAY_CA_CONFIGMAP` for a certificate of a site CA. With an
+    `http://` address `airgap:validate` and `airgap:deploy` stop before any change, and no key lifts that.
   - In LiteLLM give every key a budget and an expiry, and allow it the Rosetta model. The key alone
     decides what its holder may use.
   - Back up the Secret key `webui-secret-key` with Open WebUI's database: it decrypts the stored settings.
