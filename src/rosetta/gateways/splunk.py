@@ -244,6 +244,8 @@ class Template:
     index_param: str | None = None
     max_window_s: int = 86400
     default_earliest: str = "-1h"
+    # Whether the operator wrote `default_earliest`: only then is it shown to the agent's planner.
+    earliest_set: bool = False
     default_rows: int | None = None
     macros: tuple[MacroCall, ...] = ()
     index_from_macro: bool = False
@@ -680,6 +682,7 @@ def template_from_doc(
         index_param=index_param,  # type: ignore[arg-type]
         max_window_s=window,
         default_earliest=earliest,
+        earliest_set="default_earliest" in doc,
         default_rows=rows,
         macros=calls,
         index_from_macro=from_macro,
@@ -1901,7 +1904,8 @@ def agent_template_tools(client: SplunkMcpClient) -> list[Tool]:
     """The operator templates marked for the agent's caller (ADR-0017 S13, proposed), in the
     configuration's order: the operator's own description, the parameters with their own
     descriptions (an optional one is not required), the window and rows of every template, and
-    `_meta.site_template` with the window's bound and the declared lag. The search is composed
+    `_meta.site_template` with the window's bound and the declared lag, and
+    `_meta.site_default_earliest` when the operator set the start. The search is composed
     as for any caller; a result as long as its row cap ends with ROW_CAP_LINE."""
     backend = client.backend
 
@@ -1935,7 +1939,10 @@ def agent_template_tools(client: SplunkMcpClient) -> list[Tool]:
             input_schema=schema(t),
             handler=handler_for(t),
             meta={"site_template": {"max_window_s": t.max_window_s,
-                                    **({} if t.lag_s is None else {"lag_s": t.lag_s})}},
+                                    **({} if t.lag_s is None else {"lag_s": t.lag_s})},
+                  # Beside that object, not in it: an agent before this key offers no template
+                  # whose `site_template` holds a key it does not know.
+                  **({"site_default_earliest": t.default_earliest} if t.earliest_set else {})},
         )
         for t in backend.templates
         if t.offer_to_agent

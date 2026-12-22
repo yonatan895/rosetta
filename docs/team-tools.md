@@ -694,7 +694,11 @@ value):
 At most 12 templates are marked. `lag_s` and `example` are refused on an unmarked
 template. The agent's listing gives a marked template its own description and
 parameter descriptions (not the Team listing's appended sentence) and
-`_meta.site_template` (`max_window_s`, `lag_s` when set); the search is composed
+`_meta.site_template` (`max_window_s`, `lag_s` when set), and `_meta.site_default_earliest`
+when the operator wrote `default_earliest`. The agent then adds to that template's line in
+the planning prompt, after its window: `Use "earliest": "-4h" unless the question needs a
+longer window.`, with the operator's value. The model must still give `earliest` and
+`latest`; the agent fills in neither. The search is composed
 exactly as for the Team model, with the same window, row cap and row-cap line. A
 template may read several allowed indexes and return rows of more than one kind with
 a column naming the kind; summarise and cap per kind inside `search`, since the row
@@ -785,7 +789,7 @@ the site writes its own indexes and templates.
 | `indexes`, `index_param` or `index_from_macro` | exactly one: a list of entries of `allowed_indexes`, the name of a parameter of type `index`, or `true` when an allowlisted macro in the search terms defines the index (the macro check must prove it) |
 | `params` | an object of typed parameters (below) |
 | `max_window_s` | at most `backend.max_window_s` (its default) |
-| `default_earliest` | a relative time within the window; default `-1h` |
+| `default_earliest` | a relative time within the window; default `-1h`. On a template offered to the agent, a value written here is also shown to its planner ([how](#splunk-agent-templates)); the built-in `-1h` is not |
 | `default_rows` | at most `backend.max_rows`; default `backend.max_rows` |
 | `offer_to_agent` | `true` or `false`; default `false` ([site templates for the agent](#splunk-agent-templates)) |
 | `lag_s`, `example` | only on a template with `offer_to_agent` true: the lag in seconds (optional), the probe's argument set (required) |

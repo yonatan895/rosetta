@@ -4530,7 +4530,16 @@ is the site procedure for the service-account role.
    ```
 
    The model then chooses `abends_by_feed` and gives `job`, `tran`, `earliest` and `latest`;
-   the gateway composes the search. A marked template outside the bounds stops the gateway at
+   the gateway composes the search. **`default_earliest`** (optional, for example
+   `"default_earliest": "-4h"`) has no effect on the agent's searches by itself, because the model
+   always gives `earliest`. When you write it on a marked template, the planning prompt also
+   says `Use "earliest": "-4h" unless the question needs a longer window.`, with your value; when
+   you leave it out, nothing is said and the built-in `-1h` is not shown. Set it to the start
+   most questions need: a shorter window is the surest way to a faster search. The agent
+   reads it at its start, so restart the agent once the gateway is Ready. It needs no new
+   [qualification](eval.md#tool-research-qualification) run, which plays the repository's own
+   templates and not yours: ask one question that leaves the time open and read the window in the
+   answer's list of searches. A marked template outside the bounds stops the gateway at
    start (exit 2, `config_error`); the agent's start-up line
    `tool_research_splunk_site_templates` counts the templates it offered and any it could not
    (a warning). The site probe's `splunk.agent_templates` check runs each example once.

@@ -45,6 +45,7 @@
   2026-12-16" in D1 and D2.
   **Proposed amendment (pending the maintainer):** "Amendment: site search
   templates offered to the agent" at the end of this record (S13).
+  Its point 10, the usual start of the window, was approved on 2026-12-22.
   **Proposed amendment (pending the maintainer):** "Proposed amendment: the
   member listing in the z/OS catalogue" at the end of this record; D3
   stands as written until he accepts it.
@@ -1471,6 +1472,18 @@ The maintainer decided all five on 2026-12-03, each as recommended.
    whose fixture gateway marks its own templates. The gateway's site probe runs each marked
    template's example once, paced, and records counts and a verdict in the shared receipt form
    (names only in the site-private block).
+10. **The usual start of the window** (the sentence and when it is shown: approved by the maintainer
+   2026-12-22). When the operator
+   wrote `default_earliest` on a marked template, the gateway lists the value and the template's
+   line gains, directly after "The window spans at most N seconds.", the sentence
+   `Use "earliest": "-4h" unless the question needs a longer window.` with the operator's value. Without
+   the key the line keeps every byte: the built-in `-1h` is not the operator's word and is not
+   shown. The model still gives `earliest` and `latest`; code fills in neither. The agent checks the
+   value against the relative-time grammar and the window, and does not offer a template that
+   fails, as for its lag. The value is listed beside `_meta.site_template`, not in it, because an
+   agent built before it offers no template whose `site_template` holds an unknown key. It needs
+   no new qualification run (D8): the run plays the repository's own templates, none of which
+   sets the key, so it would read the same prompt as before.
 
 *Not built, pending a later change:* the per-template question of the site qualification command
 (one generated question per template, passing when the action names it with the example's values),
