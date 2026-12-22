@@ -95,6 +95,11 @@ _INTEGER_TEXT_RE: Final = re.compile(r"-?[0-9]{1,10}")
 _TIME_PATTERN: Final = r"now|-([1-9][0-9]{0,4})([smhdw])(?:@([smhdw]))?|@([smhdw])"
 _TIME_RE: Final = re.compile(_TIME_PATTERN)
 _UNIT_S: Final = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+# The usual window of the SMF templates, said once after what "days" is (ADR-0017 D3, amended
+# 2026-12-22): without it the only number a template's line shows is the longest window.
+SMF_USUAL_DAYS: Final = (
+    " Use 1 unless the question needs a longer window; if nothing is found, search again with more days."
+)
 # The two model-visible texts of site templates (ADR-0017 S13): the heading that says the site's
 # operators wrote what follows, and the preference for one template over several searches. They are
 # added after today's tool line, which keeps every byte.
@@ -397,14 +402,16 @@ def tool_line(offers: Sequence[SplunkOffer]) -> str:
     """What a planning prompt shows of the tool: repository text and the window the site allows.
     Today's text with the SMF templates, then, when a site template is offered, the heading that
     says the site wrote it, the preference for the fewest searches, and the site templates
-    (ADR-0017 S13)."""
+    (ADR-0017 S13). The usual window is the SMF templates' own: it is said only while one of them
+    is offered that can search more than one day."""
     smf = [offer for offer in offers if isinstance(offer, SmfOffer)]
     sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
+    usual = SMF_USUAL_DAYS if any(offer.max_days > 1 for offer in smf) else ""
     head = (
         "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a "
         "template and its parameters and never write a search. Arguments: "
         '{"template": "<template name>", "parameters": {...}} with exactly that template\'s '
-        'parameters. "days" is the window: the last N days up to now. Use it for a job, program '
+        f'parameters. "days" is the window: the last N days up to now.{usual} Use it for a job, program '
         "or data set named in the query, an excerpt or an observation. Templates:"
     )
     lines = [head, *(offer.line() for offer in smf)]

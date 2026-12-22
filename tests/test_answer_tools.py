@@ -14,6 +14,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import quote
@@ -2623,15 +2624,16 @@ async def test_a_search_the_stage_stops_waiting_for_is_a_timeout_that_counts():
 
 
 async def test_the_splunk_ceiling_is_two_and_each_source_keeps_its_ceiling_beside_another():
-    """ADR-0017 D2: two searches at most; beside them z/OS keeps its own 6 (together 8, under the
-    total of 12), after which nothing is left to offer and no planning call is made."""
+    """ADR-0017 D2: two searches at most, the second one the same search over more days (a read of
+    its own, not a repeat); beside them z/OS keeps its own 6 (together 8, under the total of 12),
+    after which nothing is left to offer and no planning call is made."""
     settings = _splunk_settings()
     offers = splunk_tool.offers_from_registered(
         {"smf_job_steps": {"properties": {"days": {"maximum": 30}}}})
-    asks = iter([_splunk_ask("job-steps", job=f"JOB{i}", days=1) for i in range(1, 9)])
+    asks = iter([_splunk_ask("job-steps", job="JOB1", days=days) for days in (1, 7, 30)])
     model, reads = ScriptedModel(lambda: next(asks)), Reads()
     ledger = await _run(model, reads, settings=settings, catalogue=("splunk_search",), splunk_offers=offers)
-    assert [c[1] for c in reads.calls] == ["job-steps job=JOB1 days=1", "job-steps job=JOB2 days=1"]
+    assert [c[1] for c in reads.calls] == ["job-steps job=JOB1 days=1", "job-steps job=JOB1 days=7"]
     assert (ledger.stop_reason, len(model.calls)) == ("source_call_limit", 2)
     # With z/OS at its ceiling of 6, two searches still leave room for six reads: the seventh is
     # never offered, and no ninth planning call is made.
@@ -2725,6 +2727,7 @@ _SMF_HEAD = (
     "- splunk_search: runs one fixed search of the site's Splunk SMF records; you choose a template and "
     'its parameters and never write a search. Arguments: {"template": "<template name>", "parameters": '
     "{...}} with exactly that template's parameters. \"days\" is the window: the last N days up to now. "
+    "Use 1 unless the question needs a longer window; if nothing is found, search again with more days. "
     "Use it for a job, program or data set named in the query, an excerpt or an observation. Templates:")
 
 
@@ -2744,12 +2747,19 @@ async def test_a_marked_site_template_is_offered_after_the_smf_templates_with_it
 async def test_the_tool_line_keeps_its_bytes_without_a_site_template_and_states_one_under_its_heading(
         tmp_path: Path):
     """Kills: any byte of today's tool line changed, with or without a marked template (the site
-    section is only added after it); a site template's description shown outside the heading that
-    says the site wrote it."""
+    section is only added after it); the usual window stated when no SMF template is offered or
+    none can search more than one day; a site template's description shown outside the heading
+    that says the site wrote it."""
     site = await _Site(tmp_path).start()
     smf = site.offers[:4]
     today = splunk_tool.tool_line(smf)
     assert today.split("\n")[0] == _SMF_HEAD and today.split("\n")[1:] == [o.line() for o in smf]
+    one_day = [replace(offer, max_days=1) for offer in smf]
+    unsaid = _SMF_HEAD.replace(
+        " Use 1 unless the question needs a longer window; if nothing is found, search again with more days.", "")
+    for offers in (one_day, site.offers[4:]):
+        assert splunk_tool.tool_line(offers).split("\n")[0] == unsaid != _SMF_HEAD
+    assert splunk_tool.tool_line([*one_day[:3], replace(smf[3], max_days=2)]).split("\n")[0] == _SMF_HEAD
     line = splunk_tool.tool_line(site.offers)
     assert line.startswith(today + "\n")
     rest = line.removeprefix(today + "\n").split("\n")

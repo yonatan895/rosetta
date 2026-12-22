@@ -442,12 +442,14 @@ _BASE_SCENARIOS: Final[tuple[Scenario, ...]] = (
                     "--- END UNTRUSTED SPLUNK OBSERVATION ---"),), stops=_ENDS),
     ),
     Scenario(
+        # The question asks for the longest window the fixture allows: the planner is told to search
+        # again with more days when nothing is found, and here there are no more.
         "splunk_empty", "a Splunk search with no rows is complete: not seen in the window",
-        ("splunk_search",), "From SMF, which steps did job QBMPAY6 run in the last 3 days?",
+        ("splunk_search",), "From SMF, which steps did job QBMPAY6 run in the last 30 days?",
         (_P_SMF,),
-        expect=Expect(splunk=(("job-steps job=QBMPAY6 days=3", "complete", None, 0),),
+        expect=Expect(splunk=(("job-steps job=QBMPAY6 days=30", "complete", None, 0),),
                       lines=("outcome: complete: not seen in the window.",),
-                      shown=("No rows: not seen in the window (the last 3 days).",), stops=_ENDS),
+                      shown=("No rows: not seen in the window (the last 30 days).",), stops=_ENDS),
     ),
     Scenario(
         "splunk_refused", "a Splunk parameter outside its grammar is refused with no gateway call",

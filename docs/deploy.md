@@ -3651,7 +3651,12 @@ release value or script output changes, whatever the keys below hold.
   also refuse a missing Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_SPLUNK_SECRET`) and, in bearer
   mode, one equal to Open WebUI's bearer (`E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED`); no value or
   site name is shown. The call ceiling and timeout are site tunables
-  (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). The gateway-wide caps now
+  (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). For the SMF templates the
+  planning prompt says to search one day unless the question needs a longer window, and to search
+  again with more days when nothing is found. The second search counts against
+  `TOOL_RESEARCH_MAX_SPLUNK_CALLS` (default 2): at 1 there is none, and an empty first search stays
+  the answer. A release that changes this prompt needs a new
+  [qualification](eval.md#tool-research-qualification) run for each model. The gateway-wide caps now
   count both callers: size them for both. ADR-0017 D6 offers no Splunk tool before the paced
   check and an approved operation deadline, and validate, deploy, the chart and the agent's
   start-up refuse `splunk_search` until both hold: `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (chart
