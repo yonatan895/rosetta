@@ -2242,8 +2242,8 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-22 A site can send the answer model more of what retrieval already found
 
-No default changes. With none of these keys set, this entry changes only the refusal and the two
-points under "These apply with no key". [Which key to try first, how they interact and what each costs](deploy.md#evidence-supply).
+No default changes. With none of these keys set, this entry changes only the wider
+`/v1/search` limit, the refusal and the points under "These apply with no key". [Which key to try first, how they interact and what each costs](deploy.md#evidence-supply).
 - `RETRIEVE_MAX_CHUNKS_PER_DOC` accepts 1 to 100 (it was 1 to 10; default 5), and `/v1/search`
   accepts a `limit` up to 100 (it was 40).
 - `ANSWER_SELECT_EXCERPT_CHARS` (new, measured, 100 to 8192, default 600): the characters of each
@@ -2256,14 +2256,14 @@ points under "These apply with no key". [Which key to try first, how they intera
 
 **A new start-up refusal.** With `RESEARCH_MODE_ENABLED=true` (off by default), `ANSWER_HIT_LIMIT` must be
 below `RESEARCH_MAX_PACKED_EXCERPTS` (24 unset); validate, the mapper and the agent refuse it
-otherwise. Before, research mode ended without its first search. Raise the cap above the hit limit
+otherwise. Before, research mode ended without its first follow-up search. Raise the cap above the hit limit
 before upgrading. Evaluation arms that raise the hit limit to the cap or over it are not
 applicable at such a site until then.
 
 These apply with no key:
-- Research mode with two follow-up rounds keeps places for the second, shows the planner the
-  newest search's excerpts first, and reads the neighbours of a follow-up's hits by that
-  follow-up's own identifiers. It can therefore make one more planning call per turn.
+- Research mode reads the neighbours of a follow-up's hits by that follow-up's own identifiers,
+  with any number of rounds. With two or more follow-up rounds it also keeps places for the later
+  ones and shows the planner the newest search's excerpts first, so a turn can make more planning calls.
 - With `LLM_LENGTH_RETRY_ENABLED=true`, a streamed answer cut after only blank text is asked
   again, as a buffered one is.
 
@@ -2295,7 +2295,8 @@ Nothing is removed from the extension surface.
   read as an abend code. "and on S390?" is now a follow-up like any other: the earlier question is
   searched too, where before the message was searched alone (more Qdrant queries on such a turn).
 - **A Hebrew question beside a long paste stays in the search.** A Hebrew line that asks something and
-  holds a Latin name or message id is searched together with what the paste names; before, only the
+  holds a Latin name or message id is searched together with what the paste names (a word rule: a very
+  short line can still be left out); before, only the
   paste's names were ([agent](agent.md#long-messages)).
 - **Hebrew coding requests**, only where `QUERY_HEBREW_MARKERS_ENABLED=true` is already set: a Hebrew
   request to write, fix or explain code takes the coding prompt, as the English one does.
@@ -2326,7 +2327,9 @@ Responses change without a key ([agent §5](agent.md#5-citation-validation)):
   supplied citation on the `Citations:` line itself. The answer log gains `cites_repaired`
   when there are any.
 - **Code.** In `/v1/answer` and buffered chat a block's first line keeps its indentation and
-  `cobol` and `sql` blocks stay in `answer` in their fences. Streams are unchanged.
+  `cobol` and `sql` blocks stay in `answer` in their fences. A stream's text deltas are unchanged;
+  `answer` and `script` in its last frame change the same way. A script fence inside a list item loses
+  the fence's own indentation, and a fence with a blank after its tag is read as a script.
 - **Candidate selection.** A reply with its array in a code fence, or before a full stop, is used.
   A turn whose selection call fell back carries `select_fallback` with or without
   `ANSWER_SELECT_TIMEOUT_S`, and an unusable reply logs
