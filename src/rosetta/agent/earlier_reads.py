@@ -71,7 +71,7 @@ _JOB: Final = re.compile(r"[1-9][0-9]{0,18}", re.ASCII)
 # The acquisition time as every source writes it (UTC to the second).
 _TIME: Final = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 _WHEN: Final = rf"(?:, acquired_at (?P<at>{_TIME}))?"
-_FAILED: Final = r"outcome: (?P<outcome>[a-z_]+) \((?P<code>[a-z_]+)\): (?P<message>[A-Za-z/,' -]+)\."
+_FAILED: Final = r"outcome: (?P<outcome>[a-z_]+) \((?P<code>[a-z_]+)\): (?P<message>[A-Za-z0-9/,;' -]+)\."
 _ZOS_MARK: Final = re.escape(live_state.ZOS_OBSERVATION_MARKER)
 
 _ZOS_READ: Final = re.compile(
