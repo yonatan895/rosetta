@@ -276,6 +276,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         _EX_PRE, ci_rehearsal_only=True,
         lifecycle="interlock",
     ),
+    # A fact of the namespace that every deploy must repeat, so it is not carried by the task command line.
+    OperatorKey(
+        "QDRANT_OPERATOR_SECRET_ENABLED", _SEC_CLUSTER, "bool", False,
+        "The operator, not the Qdrant chart, owns the key Secret (scripts/airgap/qdrant_keys.sh).",
+        frozenset({"shell_snapshot", "example", "preflight", "qdrant_helm"}),
+        lifecycle="switch",
+    ),
     OperatorKey(
         "QDRANT_DATA_SIZE", _SEC_CLUSTER, "str", "500Gi",
         "Site sizing override for Qdrant data PVC (Ki/Mi/Gi/Ti; immutable after StatefulSet creation).",

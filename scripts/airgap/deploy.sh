@@ -116,8 +116,12 @@ echo "==> Helm: Qdrant from the vendored chart with PROD values"
 deploy_qdrant_release() {
     helm template "$QDRANT_RELEASE" "$CHART" -n "$NAMESPACE" "$@" > dist/qdrant-rendered.yaml ||
         die "cannot render the Qdrant release for validation"
-    python3 scripts/airgap/check_qdrant_render.py "$INTERNAL_REGISTRY/qdrant/qdrant:" "$QDRANT_RELEASE" < dist/qdrant-rendered.yaml ||
+    _key_secret=""
+    [ "$QDRANT_OPERATOR_SECRET_ENABLED" != "true" ] || _key_secret=$(qdrant_fullname)-apikey
+    python3 scripts/airgap/check_qdrant_render.py "$INTERNAL_REGISTRY/qdrant/qdrant:" "$QDRANT_RELEASE" \
+        ${_key_secret:+"$_key_secret"} < dist/qdrant-rendered.yaml ||
         die "rendered Qdrant release refused (see above)"
+    unset _key_secret
     run helm upgrade -i "$QDRANT_RELEASE" "$CHART" "$@"
 }
 with_qdrant_overrides release deploy_qdrant_release

@@ -2778,3 +2778,18 @@ The next deploy adds it to each existing claim in place: no pod restarts, and no
 binding or data changes. Without Argo CD nothing reads it. There is nothing to set.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 The operator can own the Qdrant key Secret, off by default
+
+- `QDRANT_OPERATOR_SECRET_ENABLED` (operational, default false; `airgap.env` or the environment, not the task
+  command line): with `true` the Qdrant chart renders no Secret and generates no key, and Qdrant reads both keys
+  from the Secret `<release>-apikey` that you made. The name and the data keys are the same as before.
+- `scripts/airgap/qdrant_keys.sh` makes that Secret (`create`), keeps the one a running namespace already has
+  with the same keys (`adopt`), and replaces both keys (`rotate`, which prints the restart order).
+- To try it in a namespace that runs: `sh scripts/airgap/qdrant_keys.sh adopt`, set the key, `airgap:validate`,
+  `airgap:deploy`. Qdrant restarts once with the same keys. Without `adopt` both refuse before any change, because
+  Helm would delete the Secret.
+- With the key unset nothing changes: the same chart values and the same render.
+- Going back: remove the key and deploy; the keys stay ([deploy](deploy.md#qdrant-operator-secret)).
+
+Nothing is removed from the extension surface.

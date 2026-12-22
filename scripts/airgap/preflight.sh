@@ -63,6 +63,7 @@ resolve_qdrant_release_inputs() {
     validate_helm_inputs
     # CI-rehearsal knob (never set in the air gap); empty keeps the git values.
     QDRANT_EXTRA_VALUES=${QDRANT_EXTRA_VALUES:-}
+    QDRANT_OPERATOR_SECRET_ENABLED=$(bool_flag QDRANT_OPERATOR_SECRET_ENABLED false)
 }
 
 # Cluster inputs read before the render; saves the namespace service CA (destination
@@ -144,6 +145,8 @@ with_qdrant_overrides() {
     _qo_scope=$1
     shift
     set -- "$@" -n "$NAMESPACE" -f charts/qdrant-openshift.values.yaml
+    [ "$QDRANT_OPERATOR_SECRET_ENABLED" != "true" ] ||
+        set -- "$@" -f charts/qdrant-operator-secret.values.yaml
     if [ "$_qo_scope" = release ]; then
         set -- "$@" --set-string "image.repository=$INTERNAL_REGISTRY/qdrant/qdrant" \
             --set-string "image.tag=$QDRANT_IMAGE_TAG" \
@@ -169,6 +172,23 @@ with_qdrant_overrides() {
     fi
     unset _qo_scope _sizing _assignment
     "$@"
+}
+
+# With QDRANT_OPERATOR_SECRET_ENABLED the chart renders no key Secret. Helm deletes an object that
+# leaves its release unless the LIVE object says keep, and Qdrant's keys would go with it: the
+# Secret must exist, hold both keys and say keep before any change. No value is read.
+require_qdrant_key_secret() {
+    [ "$QDRANT_OPERATOR_SECRET_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    _qk_name=$(qdrant_fullname)-apikey
+    _qk_state=$(qdrant_key_secret_state) ||
+        die "E_QDRANT_KEYS_UNREADABLE: cannot read Secret $_qk_name in namespace $NAMESPACE. Nothing was changed."
+    case "$_qk_state" in
+        "") die "E_QDRANT_KEYS_ABSENT: QDRANT_OPERATOR_SECRET_ENABLED=true needs Secret $_qk_name in namespace $NAMESPACE. Nothing was changed. Create it: sh scripts/airgap/qdrant_keys.sh create" ;;
+        "writer reader keep "*) echo "==> Qdrant keys: read from Secret $_qk_name, which the operator owns" ;;
+        "writer reader "*) die "E_QDRANT_KEYS_NOT_KEPT: Secret $_qk_name does not say helm.sh/resource-policy: keep, so Helm may delete it with the running keys when the chart stops rendering it. Nothing was changed. Keep the Secret and its keys: sh scripts/airgap/qdrant_keys.sh adopt" ;;
+        *) die "E_QDRANT_KEYS_INCOMPLETE: Secret $_qk_name must hold non-empty api-key and read-only-api-key. Nothing was changed." ;;
+    esac
+    unset _qk_name _qk_state
 }
 
 # StatefulSet volume claim templates are immutable: the rendered sizes must equal the
@@ -242,6 +262,7 @@ preflight_cluster_state() {
     # Operator-created Secrets: key presence only, values never read.
     [ "$FEEDBACK_ENABLED" != "true" ] || require_secret_keys "$FEEDBACK_SECRET" service-token
     [ "$OPENWEBUI_ENABLED" != "true" ] || require_secret_keys "$OPENWEBUI_SECRET" webui-secret-key oidc-client-secret
+    require_qdrant_key_secret
     # Adopt only first-party objects this render lists, never another release's or
     # controller's. Nothing here locks: the operator must serialize deployments in the namespace.
     if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then

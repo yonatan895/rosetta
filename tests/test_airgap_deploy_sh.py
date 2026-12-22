@@ -91,6 +91,9 @@ case "$*" in
   *'get statefulset/qdrant '*)
     [ "${{STS_FAIL:-}}" != 1 ] || {{ echo 'dial tcp 10.0.0.1:6443: i/o timeout' >&2; exit 1; }}
     [ -z "${{FAKE_QDRANT_URL:-}}" ] || echo statefulset.apps/qdrant ;;
+  *'get secret qdrant-apikey --ignore-not-found '*)
+    [ "${{QDRANT_KEYS:-}}" != unreadable ] || {{ echo 'Error from server (Forbidden): secrets' >&2; exit 1; }}
+    [ -z "${{QDRANT_KEYS:-}}" ] || printf '%s' "$QDRANT_KEYS" ;;
   *'exec -i deploy/rag-agent -- python3 -c '*)
     [ -n "${{FAKE_QDRANT_URL:-}}" ] && [ "${{EXEC_FAIL:-}}" != 1 ] || {{ echo 'error: container not found' >&2; exit 1; }}
     while [ "$1" != "--" ]; do shift; done; shift
@@ -236,7 +239,8 @@ cat "$f"
 def tree(tmp_path):
     make_bin_tree(tmp_path, ["common.sh", "deploy.sh", "map_values.py"])
     copy_chart(tmp_path)
-    shutil.copy(REPO / "charts" / "qdrant-openshift.values.yaml", tmp_path / "charts")
+    for values in ("qdrant-openshift.values.yaml", "qdrant-operator-secret.values.yaml"):
+        shutil.copy(REPO / "charts" / values, tmp_path / "charts")
     shutil.copy(REPO / "images.txt", tmp_path / "images.txt")
     helm_log = tmp_path / "helm-args.log"
     for name in ("helm", "kubectl", "oc"):
@@ -948,6 +952,52 @@ def test_hostile_extra_values_are_refused_by_the_qdrant_render(tree, text):
     r = _run(tree, ("QDRANT_EXTRA_VALUES", _values(tree, text)), ("CI_REHEARSAL", "1"))
     assert r.returncode != 0, r.stdout
     assert "rendered Qdrant" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
+_OPERATOR_KEYS = (("QDRANT_OPERATOR_SECRET_ENABLED", "true"), ("QDRANT_KEYS", "writer reader keep 7"))
+
+
+def test_the_operator_key_secret_renders_no_secret_and_the_same_bytes_every_time(tree):
+    """QDRANT_OPERATOR_SECRET_ENABLED: nothing random in the render, no Secret for Helm to write,
+    and Qdrant reads both keys from the Secret and data keys the agent and ingest already use."""
+    renders = []
+    for _ in range(2):
+        r = _run(tree, *_OPERATOR_KEYS)
+        assert r.returncode == 0, r.stderr
+        renders.append((tree[0] / "dist" / "qdrant-rendered.yaml").read_bytes())
+    assert renders[0] == renders[1]
+    docs = [doc for doc in yaml.safe_load_all(renders[0]) if doc]
+    assert "Secret" not in {doc["kind"] for doc in docs}
+    env = _qdrant_statefulset(renders[0].decode())["spec"]["template"]["spec"]["containers"][0]["env"]
+    assert {e["name"]: e["valueFrom"]["secretKeyRef"] for e in env if "valueFrom" in e} == {
+        "QDRANT__SERVICE__API_KEY": {"name": "qdrant-apikey", "key": "api-key"},
+        "QDRANT__SERVICE__READ_ONLY_API_KEY": {"name": "qdrant-apikey", "key": "read-only-api-key"}}
+    applied = _helm_log(tree).split("upgrade\n-i\n", 1)[1].split("upgrade\n", 1)[0]
+    assert "charts/qdrant-operator-secret.values.yaml" in applied, "the upgrade takes what was rendered"
+
+
+@pytest.mark.parametrize(("state", "code"), [
+    ("", "E_QDRANT_KEYS_ABSENT"),
+    ("writer reader - 7", "E_QDRANT_KEYS_NOT_KEPT"),  # Helm would delete it with the running keys
+    ("writer - keep 7", "E_QDRANT_KEYS_INCOMPLETE"),
+    ("unreadable", "E_QDRANT_KEYS_UNREADABLE"),
+])
+def test_an_operator_key_secret_helm_could_lose_is_refused_before_any_change(tree, state, code):
+    r = _run(tree, ("QDRANT_OPERATOR_SECRET_ENABLED", "true"), ("QDRANT_KEYS", state))
+    assert r.returncode != 0
+    assert f"FAIL: {code}: " in r.stderr
+    assert _mutations_before_refusal(tree) == []
+
+
+@pytest.mark.parametrize("text", [
+    "apiKey: true\n",
+    "env: [{name: QDRANT__SERVICE__API_KEY, value: x}]\n",
+], ids=["chart-secret", "literal-key"])
+def test_a_render_that_leaves_the_operator_key_secret_is_refused(tree, text):
+    r = _run(tree, *_OPERATOR_KEYS, ("QDRANT_EXTRA_VALUES", _values(tree, text)), ("CI_REHEARSAL", "1"))
+    assert r.returncode != 0
+    assert "rendered Qdrant release refused" in r.stderr
     assert "upgrade" not in _helm_log(tree)
 
 

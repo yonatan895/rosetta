@@ -1556,8 +1556,8 @@ def test_validate_live_refuses_a_plain_checkout_and_passes_with_the_opt_out(tree
 
 
 def test_checkout_guard_wired_into_all_launch_paths():
-    """Includes the writer-key retire_legacy.sh."""
-    for name in ("deploy.sh", "ingest.sh", "validate.sh", "load.sh", "retire_legacy.sh"):
+    """Includes the writer-key retire_legacy.sh and the key Secret's own script."""
+    for name in ("deploy.sh", "ingest.sh", "validate.sh", "load.sh", "retire_legacy.sh", "qdrant_keys.sh"):
         text = (REPO / "scripts" / "airgap" / name).read_text()
         assert "check_checkout_sha" in text, name
 

@@ -204,7 +204,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
 - Operator booleans `CONTEXTUAL_EMBED_ENABLED`,
   `INGEST_REINGEST`, `INGEST_AUTHORIZE_FROM_CATALOG`,
   `CHAT_FOLLOWUP_ANCHOR_ENABLED`, `LLM_STREAM`,
-  `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, as are `OPENWEBUI_ENABLED` and `CHAT_FOLLOWUP_ANCHOR_ENABLED`)
+  `QDRANT_OPERATOR_SECRET_ENABLED`, `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, as are `OPENWEBUI_ENABLED` and `CHAT_FOLLOWUP_ANCHOR_ENABLED`)
   accept only `true/1/yes` or `false/0/no` (any case; unset keeps the
   default).
   `validate.sh` rejects any other value before the pipeline pushes
@@ -826,10 +826,38 @@ Compatibility and lifecycle decisions:
   probe: the old key must 401 while the corpus (PVC-backed points) is
   untouched. Do not render with `helm template --dry-run` and apply the
   result: without cluster access the chart's Secret lookup misses and
-  every render mints fresh random keys. In a namespace under Argo CD
-  ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D4, proposed)
-  the chart renders no key Secret: a bastion task creates and rotates it,
-  followed by an explicit restart.
+  every render mints fresh random keys. With
+  [the operator's own key Secret](#qdrant-operator-secret) none of this
+  paragraph applies.
+
+<a id="qdrant-operator-secret"></a>
+**Qdrant keys the operator owns (`QDRANT_OPERATOR_SECRET_ENABLED`, default false).**
+With `true` the Qdrant chart renders no Secret and generates no key: every render of one release and
+configuration is the same bytes, which a deploy tool that only renders the chart needs
+([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D4). Qdrant reads both keys from the same Secret and
+data keys as before (`charts/qdrant-operator-secret.values.yaml`), so the agent, ingest and the operator scripts
+do not change. Set it in `airgap.env` and leave it there: it is a fact of the namespace, and the task command
+line refuses it. `scripts/airgap/qdrant_keys.sh` owns the Secret; it shows no key, and runs only from a verified
+release like `airgap:deploy`.
+
+- **New namespace:** `sh scripts/airgap/qdrant_keys.sh create`, set the key, deploy. `create` never overwrites
+  a Secret.
+- **Namespace that already runs, same keys:** `sh scripts/airgap/qdrant_keys.sh adopt`, set the key,
+  `airgap:validate`, `airgap:deploy`. Helm deletes an object that leaves its release unless the live object says
+  `helm.sh/resource-policy: keep`; `adopt` writes that and nothing else. `airgap:validate` and `airgap:deploy`
+  refuse, before any change, a Secret that is absent, lacks a key or does not say keep. Qdrant restarts once,
+  pod by pod.
+- **Rotation:** in a maintenance window, `sh scripts/airgap/qdrant_keys.sh rotate --confirm <release>-apikey`, then
+  the order it prints: no ingest or evaluation Job runs; restart Qdrant and wait; restart the agent and wait; smoke.
+  Nothing restarts by itself, and searches can fail between the two restarts. Then probe an old key: it must 401.
+  The script refuses while Qdrant still runs in the chart's own form.
+- **Another writer of the Secret** (a vault, for example) keeps the name, both data keys and the annotation.
+- **Going back,** also to a release that does not know the key: remove the key and deploy. The keys stay. A Secret
+  that `create` made is not Helm's, and Helm refuses it before it changes anything; hand it over first:
+  `oc -n $NAMESPACE label secret <release>-apikey app.kubernetes.io/managed-by=Helm` and
+  `oc -n $NAMESPACE annotate secret <release>-apikey meta.helm.sh/release-name=<release> meta.helm.sh/release-namespace=$NAMESPACE`.
+  Do not use `helm rollback` after a rotation: a revision in the chart's form stores the keys of its time.
+
 The published-bundle Kind lifecycle lane uses the same chart and values
 mapper for A/A/B/failed rollout/recovery A/B/redeploy A. It checks admitted
 fault injection, serving smoke and PVC identities. Independent rendered behavior
@@ -982,7 +1010,7 @@ checksums **after**.
   archive's image config before any push. Deploy and ingest repeat the registry
   read-back and render by digest (see the image identity section below).
 - Executing-checkout guard (`common.sh::check_checkout_sha`, run by load,
-  deploy, ingest, validate, `prove.sh` and `retire_legacy.sh`, before any cluster or
+  deploy, ingest, validate, `prove.sh`, `retire_legacy.sh` and `qdrant_keys.sh`, before any cluster or
   Qdrant contact). Outside dry-run the checkout must be a
   verified signed release (ADR-0009 §1): a packed MANIFEST must be
   reachable, and:

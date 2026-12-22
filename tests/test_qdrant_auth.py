@@ -13,11 +13,16 @@ from pathlib import Path
 
 import httpx2
 import pytest
+import yaml
 
 pytestmark = pytest.mark.integration
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COLLECTION = "authz"
+# The environment names under which the operator-owned Secret's keys reach Qdrant, by data key.
+KEY_ENV = {entry["valueFrom"]["secretKeyRef"]["key"]: entry["name"] for entry in yaml.safe_load(
+    (REPO_ROOT / "charts/qdrant-operator-secret.values.yaml").read_text())["env"]}
+WRITER, READER = KEY_ENV["api-key"], KEY_ENV["read-only-api-key"]
 VEC = [0.1, 0.2, 0.3, 0.4]
 
 
@@ -60,10 +65,7 @@ def _stop(cid: str) -> None:
 
 
 def _new_keys() -> dict[str, str]:
-    return {
-        "QDRANT__SERVICE__API_KEY": secrets.token_hex(16),
-        "QDRANT__SERVICE__READ_ONLY_API_KEY": secrets.token_hex(16),
-    }
+    return {WRITER: secrets.token_hex(16), READER: secrets.token_hex(16)}
 
 
 def _headers(key: str) -> dict[str, str]:
@@ -99,7 +101,7 @@ def auth_cluster():
     keys = _new_keys()
     base, cid = _start(keys)
     try:
-        _seed(base, keys["QDRANT__SERVICE__API_KEY"])
+        _seed(base, keys[WRITER])
         yield base, keys
     finally:
         _stop(cid)
@@ -107,7 +109,7 @@ def auth_cluster():
 
 def _ro(auth: tuple[str, dict[str, str]]) -> tuple[str, str]:
     base, keys = auth
-    return base, keys["QDRANT__SERVICE__READ_ONLY_API_KEY"]
+    return base, keys[READER]
 
 
 def test_readonly_key_permits_serving_reads(auth_cluster):
@@ -191,7 +193,7 @@ def test_wrong_and_missing_keys_rejected(auth_cluster, key):
 
 def test_write_key_ingests_and_serves_roundtrip(auth_cluster):
     base, keys = auth_cluster
-    write = keys["QDRANT__SERVICE__API_KEY"]
+    write = keys[WRITER]
     resp = httpx2.put(
         f"{base}/collections/roundtrip",
         headers=_headers(write),
@@ -206,7 +208,7 @@ def test_write_key_ingests_and_serves_roundtrip(auth_cluster):
         timeout=10.0,
     )
     assert resp.status_code == 200, resp.status_code
-    ro = keys["QDRANT__SERVICE__READ_ONLY_API_KEY"]
+    ro = keys[READER]
     resp = httpx2.post(
         f"{base}/collections/roundtrip/points/query",
         headers=_headers(ro),
@@ -218,20 +220,20 @@ def test_write_key_ingests_and_serves_roundtrip(auth_cluster):
 
 
 def test_rotation_rejects_old_keys_without_data_loss(tmp_path):
-    # Chart-native rotation: delete the Secret; helm upgrade regenerates both keys.
+    # Both rotations end here: new keys in the Secret, then a restart over the same volume.
     voldir = tmp_path / "qdrant-data"
     voldir.mkdir()
     voldir.chmod(0o777)
     old = _new_keys()
     base, cid = _start(old, volume=str(voldir))
     try:
-        _seed(base, old["QDRANT__SERVICE__API_KEY"])
+        _seed(base, old[WRITER])
     finally:
         _stop(cid)
     new = _new_keys()
     base, cid = _start(new, volume=str(voldir))
     try:
-        new_ro = new["QDRANT__SERVICE__READ_ONLY_API_KEY"]
+        new_ro = new[READER]
         resp = httpx2.post(
             f"{base}/collections/{COLLECTION}/points/query",
             headers=_headers(new_ro),
@@ -241,8 +243,8 @@ def test_rotation_rejects_old_keys_without_data_loss(tmp_path):
         assert resp.status_code == 200, resp.status_code
         assert sorted(p["id"] for p in resp.json()["result"]["points"]) == [1, 2]
         for stale in (
-            old["QDRANT__SERVICE__API_KEY"],
-            old["QDRANT__SERVICE__READ_ONLY_API_KEY"],
+            old[WRITER],
+            old[READER],
         ):
             resp = httpx2.post(
                 f"{base}/collections/{COLLECTION}/points/query",
