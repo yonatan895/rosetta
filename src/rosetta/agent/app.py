@@ -856,9 +856,13 @@ async def serving_deps(request: Request, rsc: AgentResources | None = None) -> A
 
 def _identity_fields(request: Request) -> dict:
     """What produced this answer (docs/agent.md#settings-digest): the digest of the
-    answer-shaping Settings and the build id of the corpus it was answered from."""
-    return {"settings_digest": settings_digest,
-            "corpus_build": getattr(request.state, "corpus_build", None)}
+    answer-shaping Settings, the build id of the corpus it was answered from and, when the
+    operator keeps a models file, the model's id there."""
+    fields = {"settings_digest": settings_digest,
+              "corpus_build": getattr(request.state, "corpus_build", None)}
+    if settings.llm_model_id:
+        fields["model_id"] = settings.llm_model_id
+    return fields
 
 
 def _timing_parts(

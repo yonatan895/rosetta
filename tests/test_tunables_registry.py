@@ -585,6 +585,11 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
         for command in ("show", "check"):
             done = _stage(tmp_path, "config.sh", command, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
             assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry)), command
+    for name in tunables.FILE_ONLY_KEYS:
+        done = _config_show(tmp_path, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {name}"})
+        assert (done.returncode, done.stdout, done.stderr) == (
+            1, "", (f"FAIL: {name} is not carried by the task command line: "
+                    "set it in the operator file (airgap.env) or the environment\n"))
     # Every stage, the ones that read no tunable included: none runs without the key.
     stages = sorted(path.name for path in AIRGAP.glob("*.sh")
                     if "refuse_retired_keys" in path.read_text(encoding="utf-8")
@@ -641,7 +646,8 @@ def test_the_runner_wrapper_refuses_a_tunable_given_as_a_task_variable(tmp_path)
 
 def test_write_regenerates_what_an_entry_owns_and_check_fails_on_drift(tmp_path):
     for relative in ("scripts/airgap/common.sh", "airgap.env.example", "charts/rosetta/values.schema.json",
-                     "taskfiles/airgap.yml", "tests/fixtures/extension-surface.json"):
+                     "taskfiles/airgap.yml", "tests/fixtures/extension-surface.json",
+                     "scripts/airgap/models.schema.json", "models.yaml.example", "docs/deploy.md"):
         (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / relative, tmp_path / relative)
     before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
@@ -694,6 +700,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "qdrant_url", "feedback_url", "feedback_store_path",
         "ingest_parse_tmp_dir", "bm25_cache_dir", "zowe_mcp_enabled", "zowe_mcp_base_url",
         "zowe_mcp_dry_run", "context_cache_path", "tool_research_splunk_url", "tool_research_gitlab_url",
+        "llm_model_id",
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
         "qdrant_api_key", "feedback_api_key", "feedback_service_token", "zowe_mcp_auth_token",

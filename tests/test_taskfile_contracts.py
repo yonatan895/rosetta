@@ -1316,7 +1316,8 @@ class TaskContractsTests(unittest.TestCase):
         from scripts.airgap import tunables
         from scripts.airgap.model_config import RETIRED_KEYS
 
-        keys = sorted(self.example_operator_keys())
+        # A file-only key (the models file) is refused on the task CLI and names a file to read.
+        keys = sorted(set(self.example_operator_keys()) - set(tunables.FILE_ONLY_KEYS))
         retired = sorted(key for key, _, _ in RETIRED_KEYS)
         self.assertGreater(len(keys), 90)
         # A site tunable (scripts/airgap/tunables.py) is not bridged: the file and the
@@ -1400,7 +1401,7 @@ class TaskContractsTests(unittest.TestCase):
 
         # Site tunables are operator keys the bridge does not carry (file or environment only).
         keys = [key for key in re.search(r'OPERATOR_ENV_KEYS="([^"]+)"', common).group(1).split()
-                if key not in tunables.BY_NAME]
+                if key not in tunables.BY_NAME and key not in tunables.FILE_ONLY_KEYS]
         self.assertIn("AIRGAP_ENV", keys, "AIRGAP_ENV must be an operator key")
         self.make_airgap_fixtures({})
         self.recorder_env = {"RECORDER_LOG": str(self.log)}

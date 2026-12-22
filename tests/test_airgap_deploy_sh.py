@@ -5,11 +5,15 @@ tree — no cluster, no helm, no network. PULL_SECRET fails closed: values.yaml'
 placeholder pull-secret name must never reach a cluster.
 """
 
+import contextlib
+import hashlib
 import json
 import re
 import shlex
 import shutil
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 import yaml
@@ -88,6 +92,14 @@ case "$*" in
     [ -n "${{FAKE_QDRANT_URL:-}}" ] && [ "${{EXEC_FAIL:-}}" != 1 ] || {{ echo 'error: container not found' >&2; exit 1; }}
     while [ "$1" != "--" ]; do shift; done; shift
     exec env QDRANT_URL="$FAKE_QDRANT_URL" QDRANT_API_KEY="$FAKE_READ_KEY" "$@" ;;
+  *'get deployment rag-agent '*)
+    [ -z "${{LIVE_AGENT_FILE:-}}" ] || cat "$LIVE_AGENT_FILE" ;;
+  *'exec -i deploy/rag-agent -c agent -- python3 -I - '*)
+    # The served-window check runs for real, in an agent pod that exists: a running release's,
+    # or this one's after the upgrade.
+    [ -n "${{LIVE_AGENT_FILE:-}}" ] || grep -qx upgrade "$HELM_LOG" || exit 1
+    while [ "$1" != "--" ]; do shift; done; shift
+    exec env LLM_BASE_URL="$POD_LLM_BASE_URL" LLM_API_KEY=pod-key "$@" ;;
   *'get statefulset '*'-o json'*)
     [ "${{LIVE_STS_FAIL:-}}" != 1 ] || exit 1
     # Answers only the StatefulSet's real name, like a cluster would.
@@ -319,6 +331,116 @@ def test_model_budget_operator_precedence_reaches_rendered_pod(tree, source):
     assert result.returncode == 0, result.stderr
     pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
     assert {name: pod.get(name) for name in selected} == selected
+
+
+@contextlib.contextmanager
+def _models_endpoint(card):
+    """A gateway whose /v1/models lists model-b with `card`'s fields (a string: a redirect there)."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("authorization")))
+            moved = isinstance(card, str)
+            body = b"" if moved else json.dumps({"object": "list", "data": [
+                {"id": "model-a", "max_model_len": 512}, {"id": "model-b", **card}]}).encode()
+            self.send_response(302 if moved else 200)
+            if moved:
+                self.send_header("location", card)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _models_run(tree, card, *extra, running=True):
+    """A live deploy of a models file with model b (window 262144) over a running release of model a."""
+    root, _ = tree
+    (root / "models.yaml").write_text(
+        "models: {b: {label: Small, model: model-b, window: 262144, evidence: {hits: 12}}}\n")
+    live = root / "live-agent.json"
+    live.write_text(json.dumps({"spec": {"template": {"spec": {"containers": [{"name": "agent", "env": [
+        {"name": "LLM_API_KEY", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}},
+        {"name": "NAMESPACE_ONLY", "value": "not-a-model-setting"},
+        *({"name": name, "value": value} for name, value in {
+            "LLM_MODEL_ID": "a", "LLM_MODEL_REASONING": "model-a", "LLM_MAX_MODEL_LEN": "1048576",
+            "LLM_REASONING_EFFORT_SIMPLE": "medium", "LLM_REASONING_EFFORT_COMPLEX": "medium",
+            "LLM_ANSWER_OUTPUT_CEILING": "65536"}.items())]}]}}}}))
+    with _models_endpoint(card) as (url, seen):
+        done = _run(tree, ("LLM_MODELS_FILE", "models.yaml"), ("LLM_BASE_URL", url), ("POD_LLM_BASE_URL", url),
+                    *([("LIVE_AGENT_FILE", str(live))] if running else []), *extra)
+    return done, seen
+
+
+def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_former(tree):
+    done, seen = _models_run(tree, {"max_model_len": 262144})
+    assert done.returncode == 0, done.stderr
+    digest = hashlib.sha256((tree[0] / "models.yaml").read_bytes()).hexdigest()
+    start = done.stdout.index("==> Model settings of this release\n")
+    shown = done.stdout[start:].split("\n==> ")[0].splitlines()
+    assert shown[1:] == [
+        f"From models.yaml (sha256 {digest}); a model setting not listed keeps its default",
+        "Model b: Small",
+        "    LLM_MODEL_REASONING = model-b",
+        "    LLM_MAX_MODEL_LEN = 262144",
+        "    LLM_REASONING_EFFORT_SIMPLE = medium",
+        "    LLM_REASONING_EFFORT_COMPLEX = medium",
+        "    ANSWER_HIT_LIMIT = 12",
+        "    Against the running release:",
+        "    LLM_MODEL_ID: a -> b",
+        "    LLM_MODEL_REASONING: model-a -> model-b",
+        "    LLM_MAX_MODEL_LEN: 1048576 -> 262144",
+        "    LLM_ANSWER_OUTPUT_CEILING: 65536 -> (default)",
+        "    ANSWER_HIT_LIMIT: (default) -> 12",
+        "    Served window: verified, 262144 tokens (configured 262144)",
+    ]
+    assert seen == [("/v1/models", "Bearer pod-key")]  # settled before the change: not asked again
+    pod = rendered_env((tree[0] / "dist/agent-rendered.yaml").read_text(), "agent")
+    assert (pod["LLM_MODEL_ID"], pod["LLM_MODEL_REASONING"]) == ("b", "model-b")
+    assert "LLM_ANSWER_OUTPUT_CEILING" not in pod
+
+
+@pytest.mark.parametrize(("card", "says"), [
+    ({"max_model_len": 262143}, "LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens"),
+    ({"max_input_tokens": 200000, "max_output_tokens": 8192}, "LLM_MAX_MODEL_LEN is 262144, above the 208192 tokens"),
+])
+def test_a_window_above_the_served_one_is_refused_before_any_change(tree, card, says):
+    done, _ = _models_run(tree, card)
+    assert done.returncode == 1 and says in done.stderr
+    assert _mutations_before_refusal(tree) == []
+
+
+@pytest.mark.parametrize(("card", "extra", "says"), [
+    ({}, (), "the endpoint reports no window"),
+    ({"max_model_len": None, "max_input_tokens": 300000}, (), "the endpoint reports only an input limit of 300000 tokens"),
+    ({"id": "model-c"}, (), "the endpoint does not list the model for this key"),
+    ("http://127.0.0.1:9/elsewhere", (), "the endpoint did not answer the model list"),
+    ({"max_model_len": 512}, (("POD_LLM_BASE_URL", "http://127.0.0.1:9/v1"),), "the running agent uses another endpoint"),
+])
+def test_an_unsettled_window_is_reported_as_not_verified(tree, card, extra, says):
+    done, _ = _models_run(tree, card, *extra)
+    assert done.returncode == 0, done.stderr
+    # Before the change and again from the new pod; never a pass.
+    assert done.stdout.count(f"Served window: NOT verified, {says} (configured 262144)") == 2
+    assert "Served window: verified" not in done.stdout
+
+
+def test_a_first_install_checks_the_window_from_its_own_pod(tree):
+    done, seen = _models_run(tree, {"max_model_len": 4096}, running=False)
+    assert "Against the running release: none is running" in done.stdout
+    assert "Served window: NOT verified, the check could not run in the agent pod" in done.stdout
+    assert done.returncode == 1 and "above the 4096 tokens the endpoint serves" in done.stderr
+    assert len(seen) == 1
 
 
 @pytest.mark.parametrize("source", [

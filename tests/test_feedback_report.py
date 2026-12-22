@@ -182,7 +182,7 @@ def test_figures_split_by_the_configuration_that_answered(tmp_path, monkeypatch)
         ("000000000003", answer(a, elapsed_ms=200, completion_tokens=20,
                                 verification_state="generation_incomplete", finish_reason="length",
                                 cites_rejected_unmapped=2), None, []),
-        ("000000000004", answer(b, elapsed_ms=900, rerank_ms=40), "bad", ["too_slow"]),
+        ("000000000004", answer(b, elapsed_ms=900, rerank_ms=40, model_id="large"), "bad", ["too_slow"]),
         ("000000000005", answer(b, elapsed_ms=700, rerank_ms=60), None, []),
         ("000000000006", _tele(verification_state="accepted"), "good", []),
     ]
@@ -203,6 +203,8 @@ def test_figures_split_by_the_configuration_that_answered(tmp_path, monkeypatch)
     assert first["numeric"]["elapsed_ms"] == {"n": 3, "median": 200, "p95": 300, "low_n": False}
     assert first["numeric"]["completion_tokens"]["median"] == 20
     assert first["corpus_build"] == {build: 3} and first["release"] == {"abcdef123456": 3}
+    # The model's id in the operator's file; a group recorded without one has no such row.
+    assert second["model_id"] == {"unknown": 1, "large": 1} and "model_id" not in first
     assert second["outcomes"]["reranked"] == {"count": 2, "n": 2, "share": 1.0}
     assert second["numeric"]["rerank_ms"] == {"n": 2, "median": 50.0, "p95": 60, "low_n": True}
     # An answer recorded before a field existed is not counted as one where nothing happened.
@@ -213,6 +215,7 @@ def test_figures_split_by_the_configuration_that_answered(tmp_path, monkeypatch)
     text = out.read_text()
     assert "different weeks" in split["note"] and "pass rate" in split["note"] and split["note"] in text
     assert f"| {a} | 2026-09-21 | 2026-09-21 | 3 | false | 2 | 1 | 0.5 | true |" in text
+    assert f"| {b} | model_id | large | 1 |" in text
 
 
 def test_empty_and_unrated_exports(tmp_path, capsys):

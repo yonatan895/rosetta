@@ -100,7 +100,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         # validate.sh and config.sh invoke config_tool.py and operator_keys.py.
         # release_fact reads MANIFEST.txt and SHA256SUMS through release_facts.py.
         scripts = [*scripts, "model_config.py", "map_values.py", "operator_keys.py", "config_tool.py",
-                   "site_eval_arms.py", "tunables.py", "release_facts.py"]
+                   "site_eval_arms.py", "tunables.py", "release_facts.py", "models_file.py", "models.schema.json"]
         # site_eval_arms.py loads the arms grammar and allow-list from the package, by path.
         (tmp_path / "src" / "rosetta" / "eval").mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / "src" / "rosetta" / "eval" / "site_arms.py",
@@ -115,7 +115,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         scripts = [*scripts, "check_qdrant_render.py"]
     if "deploy.sh" in scripts or "validate.sh" in scripts:
         # The read-only release preflight deploy shares with validate.
-        scripts = [*scripts, "preflight.sh", "check_qdrant_volumes.py"]
+        scripts = [*scripts, "preflight.sh", "check_qdrant_volumes.py", "models_report.py", "served_window.py"]
     if "ingest.sh" in scripts:
         scripts = [*scripts, "check_ingest_patch.py"]
     if any(name in scripts for name in ("ingest.sh", "generations.sh")):
