@@ -2645,7 +2645,7 @@ Settings (tracing off needs none of them):
   render): the Secret must exist at deploy time (`deploy.sh` checks it) with keys
   `root-user-email`, `root-user-password`, `otlp-headers` (`Authorization=Basic <b64>`, read by the
   agent and ingest Job as `OTEL_EXPORTER_OTLP_HEADERS`) and `metrics-auth` (`Basic <b64>`, read by
-  the collector). No credential value is in values or the ConfigMap. `deploy.sh` refuses a weak password before any mutation (`E_OPENOBSERVE_WEAK_PASSWORD`, value never printed). OpenObserve v1.2.0 refuses to start with a weak root password: `root-user-password` must be 8-128 characters with a lowercase letter, an uppercase letter, a digit and a special character.
+  the collector). No credential value is in values or the ConfigMap. `deploy.sh` refuses a weak password before any mutation (`E_OPENOBSERVE_WEAK_PASSWORD`, value never printed). OpenObserve refuses to start with a weak root password (measured on v1.1.2): `root-user-password` must be 8-128 characters with a lowercase letter, an uppercase letter, a digit and a special character.
 
 `tracing.endpoint` set is the generic OTLP/HTTP escape hatch: the agent exports there, and no
 OpenObserve or collector renders. Export stays fail-open.

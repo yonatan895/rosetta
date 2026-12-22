@@ -3,7 +3,8 @@
 - **Status:** accepted (maintainer, 2026-10-23). Supersedes the backend
   and retention rules of [ADR-0002](0002-otel-backend-posture.md) for traces and
   metrics. Amended 2026-10-23: OpenObserve is the only trace backend,
-  in dev, CI and the local stack too, pinned at v1.1.2.
+  in dev, CI and the local stack too, pinned at v1.1.2; the v1.2.0 pin is the
+  2026-12-22 amendment.
 - **Context:** ADR-0002 keeps single-replica, debug-grade Jaeger and requires a
   new ADR to replace it. A trial qualified single-node OpenObserve OSS v1.0.4 (local
   mode) against Jaeger + user-workload monitoring (UWM) + Splunk. Basis: the
@@ -24,7 +25,7 @@
 - **Amendment, 2026-10-23 (maintainer):** OpenObserve replaces Jaeger
   everywhere, including development, CI, the Kind lanes and the local stack; there
   is no `tracing.backend` selector. The pin is v1.1.2
-  (`sha256:896361d533cac56ef346d940b1ddd6664e04d5f9606bd80b4a2e28069a33020e`,
+  (`sha256:4a154849432f75c4fb024de32fe34163c02406c905dab22bf8d213d2e3386392`,
   index), subject to local re-qualification before merge (G2, G3, G4, G5, G6, S6,
   S7 and a 1.0.4 to 1.1.2 upgrade of a copy of the trial volume). Any regression
   falls the pin back to v1.0.4. Reason: v1.1.1 made the metrics index and WAL
@@ -70,20 +71,18 @@
   recorded in `images.txt`; the `licenses/inventory.json` bind, chart tag, `load.sh`,
   `image_identity.sh`, `map_values.py` and the dev `run_local_openobserve.sh` follow it.
   v1.2.0 is the latest stable release (later tags are pre-releases only). Reason: it carries a
-  batch of published upstream security fixes, among them an unauthenticated availability fix on
-  the HTTP API, which is the main driver for a single-node deployment. The upstream LICENSE at
+  batch of published upstream security fixes. The upstream LICENSE at
   tag v1.2.0 is GNU AGPL-3.0, byte-identical to v1.1.2's, so the licensing posture is unchanged.
-  The upgrade is forward-only: the schema version advances (a downgrade to v1.1.2 is not
-  supported; a copy of the data volume opens read-write in v1.2.0 with its records). Retention is
-  still a site concern: the chart sets none and the product default stays about ten years
+  Retention stays a site concern: the chart sets none and the product default is 3,650 days
   (`ZO_COMPACT_DATA_RETENTION_DAYS`), so the S7 headroom budget and the site volume alert below
-  remain required; a bounded value is proposed to the maintainer, not changed here.
-  - **Re-qualification (the required gate for this pin, per the v1.1.2 amendment above):** a local
-    run that reopens a v1.1.2-written data volume in v1.2.0 as a random non-root uid with a
-    read-only root filesystem, no egress, and the three `ZO_*` settings off, checking trace and
-    metric ingest, the model-performance dashboard queries, the unauthenticated-availability fix,
-    and a zero-outbound log scan. Any regression falls the pin back to v1.1.2. S7 disk-full is not
-    re-measured (a documented site check since 2026-10-23).
+  remain required.
+  - **Re-qualification: not run yet; it is the merge gate for this pin.** Upgrade and rollback are
+    unmeasured. The upstream source moves the metadata schema from version 97 to 136, so do not
+    assume that v1.1.2 can reopen a volume v1.2.0 has started on; keep a copy of the volume taken
+    before the upgrade. The run must reopen a v1.1.2-written volume in v1.2.0 and compare a query
+    battery, try v1.1.2 on a copy of the upgraded volume, and repeat the random-uid, read-only-root,
+    no-egress, trace, metric, dashboard, access and weak-password checks. Any regression keeps the
+    pin at v1.1.2. S7 disk-full is not part of it (a documented site check since 2026-10-23).
 
 - **Required configuration (the supported deployment must set all of these):**
   - `ZO_TELEMETRY=false`, `ZO_MODEL_PRICING_ENABLED=false` and
