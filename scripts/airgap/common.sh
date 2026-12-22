@@ -1806,15 +1806,19 @@ for name in ("docs_pipe.py", "provision_pipe.py", "prompts.json", "provision_pro
 
 # Install the docs Pipe via the hash-checked installer in the pod (ADR-0007 V2);
 # the admin key (optional admin-api-key) goes on stdin only. Without it the
-# first admin is not set up: say so and leave the front end without its model.
+# first admin is not set up, or the key was removed after an install: say so and leave
+# Open WebUI as it is.
 provision_openwebui_pipe() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || { echo "[dryrun] docs Pipe would be installed into Open WebUI"; return 0; }
     _pipe_sha=$(sha256sum charts/rosetta/files/openwebui/docs_pipe.py | awk '{print $1}') ||
         die "cannot hash the repository docs Pipe"
     _key_b64=$($KC -n "$NAMESPACE" get secret "$OPENWEBUI_SECRET" -o "jsonpath={.data['admin-api-key']}" 2>/dev/null) || _key_b64=""
     if [ -z "$_key_b64" ]; then
-        echo "==> Notice: docs Pipe NOT installed: Secret $OPENWEBUI_SECRET has no admin-api-key yet. Sign in once as an IdP admin (OPENWEBUI_OIDC_ADMIN_ROLES), create an API key, add it to the Secret as admin-api-key and re-run airgap:deploy (docs/deploy.md). Until then Open WebUI offers no model."
-        unset _pipe_sha _key_b64
+        _unsaved=""
+        [ "${FEEDBACK_ENABLED:-false}" != "true" ] ||
+            _unsaved=" If that Pipe is from an earlier release, chats may not be saved in the feedback store until this release's Pipe is installed, and cannot be added later: the agent log then warns 'chat turns are answered but not saved in the feedback store'."
+        echo "==> Notice: docs Pipe NOT installed: Secret $OPENWEBUI_SECRET has no admin-api-key yet. Sign in once as an IdP admin (OPENWEBUI_OIDC_ADMIN_ROLES), create an API key, add it to the Secret as admin-api-key and re-run airgap:deploy (docs/deploy.md). Until then a first install offers no model, and an Open WebUI that already has a docs Pipe goes on answering with it.$_unsaved"
+        unset _pipe_sha _key_b64 _unsaved
         return 0
     fi
     wait_openwebui_pipe_mount "$_pipe_sha"
