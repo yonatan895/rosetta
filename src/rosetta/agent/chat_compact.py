@@ -69,7 +69,7 @@ SYSTEM_PROMPT: Final = (
     "Goal: what the people want to reach, and what they are working on now.\n"
     "Facts: what the people said about their system: product versions, releases, settings, names, times, return codes and error texts.\n"
     "Answers: what the assistant already explained, one line for each question, with the message, abend code, command or parameter it was about.\n"
-    "Decisions: what was decided or ruled out, with the reason if one was given.\n"
+    "Decisions: what was decided or ruled out, and on the same line why, whenever a reason was given.\n"
     "Corrections: each value or claim that was corrected, with the value that holds now.\n"
     "Open: questions not answered yet and steps not done yet.\n"
     "\n"
