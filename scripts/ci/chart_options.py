@@ -11,8 +11,9 @@ are the ones a site applies (the Qdrant release included).
 
 Coverage is read from the output: a second run uses a chart copy that carries a comment line at
 the start of every template branch that emits something (if, else, with, range). A branch whose
-comment reaches no submitted object, or a template file with no submitted object, fails. No list
-of options is kept: a new optional template or field fails here until a set switches it on.
+comment reaches no submitted object, or a template file with no submitted object, fails. So does
+an object that differs, marks aside, between the two runs. No list of options is kept: a new
+optional template or field fails here until a set switches it on.
 
 admit makes NAMESPACE (refused when it exists), with the restricted pod security standard, and
 removes it. Every object is a server dry run with strict field validation, where a warning is a
@@ -55,7 +56,7 @@ SEPARATOR = re.compile(r"\s*^---[ \t]*$", re.MULTILINE)
 SILENT = re.compile(r"(?:/\*|end\b|else\b|if\b|with\b|range\b|define\b|block\b|fail\b|\$\w*\s*(?:,\s*\$\w+\s*)?:?=)")
 # In a helper file: a list item, a (quoted) key or a flow value, and the actions that can render one.
 ENTRY = re.compile(r"""(?m)^\s*(?:-(?:\s|$)|[{\[]|(["']?)[\w./-]+\1\s*:(?:\s|$))""")
-BLOCK = re.compile(r'\b(?:toYaml|toJson|n?indent|tpl)\b|\binclude\s+(?!"[\w.]+Guards")')
+BLOCK = re.compile(r"\b(?:toYaml|toJson|n?indent|tpl)\b")
 
 
 @dataclass
@@ -71,7 +72,8 @@ class Branch:
 
 def branches(name: str, text: str) -> list[Branch]:
     """The branches that emit something. In a helper file a branch that only answers a condition
-    ("true") or gives part of a value cannot hold a mark: it is returned unmarked, to be reported."""
+    ("true"), gives part of a value or passes on another helper's text is returned unmarked, to be
+    reported: a mark there would turn an empty text, which is a condition's "no", into a "yes"."""
     found: list[Branch] = []
     stack: list[Branch | None] = []
     for action in ACTION.finditer(text):
@@ -95,7 +97,7 @@ def branches(name: str, text: str) -> list[Branch]:
 
     def shown(action: re.Match[str]) -> str:
         body = action.group()[2:].lstrip("- \t\r\n")
-        return "" if SILENT.match(body) else "\n- x\n" if BLOCK.search(body) else "true" if "Guards" in body else "x"
+        return "" if SILENT.match(body) else "\n- x\n" if BLOCK.search(body) else "x"
 
     for branch in found:
         branch.output = ACTION.sub(shown, text[branch.start:branch.end]).strip()
@@ -115,8 +117,14 @@ def mark(name: str, text: str) -> tuple[str, list[Branch]]:
         if rest.strip():  # a value inside a line goes below its mark, indented as a continuation
             line = text[text.rfind("\n", 0, at) + 1:at]
         indent = line[:len(line) - len(line.lstrip())] + ("    " if rest.strip() else "")
-        text = f"{text[:at]}\n{indent}{MARK}{branch.where}" + (f"\n{indent}" if rest.strip() else "") + text[at:]
+        text = f"{text[:at]}\n{indent}{MARK}{branch.where}" + (f" +\n{indent}" if rest.strip() else "") + text[at:]
     return text, found
+
+
+def unmarked_lines(item: Object) -> tuple[str, ...]:
+    """What an object says without the marks (" +" ends one that split a line); blank lines say nothing."""
+    text = re.sub(rf"(?:\n[ \t]*)?{MARK}\S+(?: \+\n[ \t]*)?", "", item.text)
+    return tuple(line.rstrip() for line in text.split("\n") if line.strip())
 
 
 # --- the operator's render ----------------------------------------------------------------
@@ -213,15 +221,21 @@ def rendered_sets(namespace: str) -> list[Object]:
             runs = [[pool.submit(render, tree, name, namespace) for tree, name in zip(trees, names, strict=True)]
                     for trees in (plain, marked)]
             submitted, reached = ([item for run in batch for item in run.result()] for batch in runs)
-    marks = {mark for item in reached for mark in re.findall(rf"(?m)^\s*{MARK}(\S+)$", item.text)}
+    # The marks may not change a render, or the marked copy proves what no server is given. The Qdrant
+    # chart holds no marks and makes a random key in each render.
+    plain_text, marked_text = ({(str(item), unmarked_lines(item)) for item in items if not item.source.startswith("qdrant/")}
+                               for items in (submitted, reached))
+    changed = sorted({f"{item} changes with the marks in" for item, _ in plain_text ^ marked_text})
+    marks = {mark for item in reached for mark in re.findall(rf"{MARK}(\S+)", item.text)}
     sources = {item.source for item in reached}
     for branch in reversed(expected):  # an inner branch shows the one around it
         if branch.where in marks and branch.parent:
             marks.add(branch.parent.where)
     missing = [f"{b.where} {b.header}" for b in expected if b.where not in marks] + sorted(files - sources)
-    if missing:
+    if changed or missing:
         fail("no option set reaches these parts of the chart, so no server has seen what they render; switch "
-             f"them on in a file of {SETS}:\n  " + "\n  ".join(missing))
+             f"them on in a file of {SETS} (or, where the marks change an object, test a value and not the text "
+             "of a helper that emits lines):\n  " + "\n  ".join(changed + missing))
     own = {item.kind for item in submitted if item.source in files}
     if kinds - own:
         fail(f"kinds in the templates that no option set renders: {', '.join(sorted(kinds - own))}")
@@ -229,7 +243,7 @@ def rendered_sets(namespace: str) -> list[Object]:
           f"{len(files)} of {len(files)} template files and {len(kinds)} of {len(kinds)} kinds of the application chart")
     values = [branch.where for branch in unmarked if set(branch.output.split()) != {"true"}]
     print(f"chart-options: not counted, in helper files: {len(unmarked) - len(values)} branches that only answer a condition, "
-          f"{len(values)} that give part of a value: {', '.join(values)}")
+          f"{len(values)} that give part of a value or another helper's text: {', '.join(values)}")
     return submitted
 
 

@@ -287,19 +287,16 @@ def test_bundled_openobserve_credentials_are_copied_into_the_chart_namespace(har
     assert copied(calls) == []
 
 
-def test_fault_unexpected_success_fails(harness):
-    result, _ = run_harness(harness, ('FAULT_OK', '1'))
-    assert result.returncode != 0
-    assert 'fault injection unexpectedly succeeded' in result.stderr
-
-
 @pytest.mark.parametrize(("setup", "env", "needle"), [
     (None, ("PVC_TRIP_AFTER", "1"), "chart-namespace PVC identities changed"),
     (None, ("DATA_TRIP_AFTER", "1"), "data-plane PVC identities changed"),
     (None, ("STS_TRIP", "1"), "StatefulSet"),
     (MANIFEST_STS, (), "release manifest owns a StatefulSet"),
-], ids=["chart-pvc-identity", "data-pvc-identity", "statefulset-guard", "manifest-statefulset"])
-def test_retained_state_guards_trip(harness, setup, env, needle):
+    (None, ("FAULT_OK", "1"), "fault injection unexpectedly succeeded"),
+    (None, ("MARK_MODE", "stuck-a"), "serving B expected"),
+    (None, ("ADMISSION_FAIL", "1"), "fault image was not admitted"),
+])
+def test_guards_trip(harness, setup, env, needle):
     if setup is not None:
         harness[0].joinpath("manifest.yaml").write_text(setup)
     result, _ = run_harness(harness, *((env,) if env else ()))
@@ -313,12 +310,6 @@ def test_smoke_failure_blocks(harness):
     # Fails at the first smoke, before any upgrade: only install ran.
     mutating = [a[0] for a in helm_calls(calls) if a[0] in ('install', 'upgrade', 'rollback')]
     assert mutating == ['install']
-
-
-def test_b_mark_mismatch_blocks(harness):
-    result, _ = run_harness(harness, ('MARK_MODE', 'stuck-a'))
-    assert result.returncode != 0
-    assert 'serving B expected' in result.stderr
 
 
 def test_preexisting_namespace_is_kept(harness):
@@ -376,10 +367,7 @@ def test_published_bundle_entry_uses_resolved_operator_values(tmp_path):
         'test "$DATA_NS" = cli-namespace\n'
         'test "$PULL_SECRET_SRC" = rehearsal-pull\n'
         'test "$B_MARKER" = chart-lifecycle-B\n'
-        'test "$1" = cli-namespace-chart\n'
-        'test "$2" = charts/rosetta\n'
-        'test "$3" = dist/chart-lifecycle-a.yaml\n'
-        'test "$4" = dist/chart-lifecycle-b.yaml\n'
+        'test "$*" = "cli-namespace-chart charts/rosetta dist/chart-lifecycle-a.yaml dist/chart-lifecycle-b.yaml"\n'
         'touch lifecycle-invoked\n'
     )
     (root / 'scripts/ci/chart_options.py').write_text(
@@ -423,16 +411,27 @@ def test_option_sets_reach_all_but_a_planted_option(tmp_path):
     for name in ('deploy', 'src', 'images.txt'):
         (tmp_path / name).symlink_to(ROOT / name)
     templates = tmp_path / 'charts/rosetta/templates'
-    planted = '{{- if .Values.x }}'
-    (templates / 'planted.yaml').write_text(planted + '\nkind: Secret\n{{- end }}')
-    (templates / '_planted.tpl').write_text(planted + '\n- --two\n{{- end }}')
+    # No mark may turn any object on.
+    (templates / '_planted.tpl').write_text('''{{- if .Values.x }}
+- --two
+{{- end }}
+{{- define "extra" }}{{ .Values.x | default "" }}{{ end }}
+{{- define "text" }}{{ if .Values.openwebui.enabled }}{{ include "extra" . }}{{ end }}{{ end }}
+{{- define "block" }}{{ if .Values.networkPolicy.allowedNamespaces }}{{ indent 0 "" }}{{ end }}{{ end }}
+''')
+    planted = '''{{- with include "text" . }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: planted
+  {{- . | nindent 2 }}
+{{- end }}
+'''
+    (templates / 'planted.yaml').write_text(planted)
+    (templates / 'marked.yaml').write_text(planted.replace('text', 'block'))
     result = subprocess.run([sys.executable, str(tmp_path / 'scripts/ci/chart_options.py'), 'coverage'],
                             text=True, stderr=subprocess.PIPE, check=False)
     assert result.stderr.splitlines()[1:] == [
-        '  _planted.tpl:1:1 ' + planted, '  planted.yaml:1:1 ' + planted, '  rosetta/templates/planted.yaml']
-
-
-def test_admission_rejection_is_not_failed_rollout_evidence(harness):
-    result, _ = run_harness(harness, ('ADMISSION_FAIL', '1'))
-    assert result.returncode != 0
-    assert 'fault image was not admitted' in result.stderr
+        '  Secret/planted (rosetta/templates/marked.yaml; option set 3-one-gateway) changes with the marks in',
+        '  _planted.tpl:1:1 {{- if .Values.x }}',
+        '  planted.yaml:1:1 {{- with include "text" . }}', '  rosetta/templates/planted.yaml']
