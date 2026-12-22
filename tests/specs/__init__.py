@@ -7,10 +7,6 @@ counterexample; witnesses guard against a vacuous model. Models, each checked
 by its `tests/test_specs_<model>.py`:
 - `publication.py`: publication lifecycle and disposal;
 - `doc_completion.py`: one walked document's points, marker and ledger record;
-- `dispose_launcher.py`: the site data-disposal launcher (reader proof, stop,
-  Job, exit-trap restore, rerun);
-- `serving_gate.py`: the publication model's steps beside agent pods' caches,
-  probes and requests;
 - `gap_import.py`: the gap release import and its patch ledger across
   crashes, reruns and operators;
 - `agent_notes.py`: the agents VM advisor's notes from candidate to relay
