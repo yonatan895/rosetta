@@ -1339,8 +1339,8 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "TOOL_RESEARCH_SPLUNK_SMF30", _SEC_TOOL_RESEARCH, "str", "",
         "Site names of the SMF 30 records for splunk_search, comma-separated name=value: index, sourcetype, "
         "retention_days, job, step, procstep, program, completion, abend, subtype, and optionally subtype_value "
-        "(the step-end subtype, 4 when left out) and good_code (a good step's code as written, zeros only; "
-        "faster failed-steps search) (unset: no SMF 30 templates).",
+        "(the step-end subtype, 4 when left out), good_code (a good step's code as written, zeros only; "
+        "faster failed-steps search) and job_number (the field that holds SMF30JNM) (unset: no SMF 30 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf30",
         lifecycle="site-fact",
     ),

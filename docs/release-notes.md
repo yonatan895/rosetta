@@ -2858,3 +2858,19 @@ Nothing is removed from the extension surface.
 To go back, remove the templates with a `tstats` object: the release before this one refuses to start with them.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 The built-in SMF 30 searches show the job number
+
+- To turn it on, add one name to `TOOL_RESEARCH_SPLUNK_SMF30` and deploy: `job_number=<field>`, the Splunk field that
+  holds SMF30JNM, the JES job identifier.
+- The steps of a job and the failed steps then show a `job_number` column, so a failed run and its rerun can be told
+  apart. The search for jobs that ran a program keeps one row per job and adds `different_job_numbers` and `last_job_number`.
+- A record without a number shows `unknown`. Numbers are reused: a run is the job name, the number and the time
+  together, and the model reads that before the rows ([contract](team-tools.md#splunk-job-numbers)).
+- Without the name nothing changes and nothing is refused. The check command, run in the gateway pod, says that it is missing.
+- To try it: ask for the failed steps of a job that was rerun, and look for two numbers. If every row shows `unknown`,
+  the field name is wrong.
+
+To go back, remove the name before deploying the release before this one: it refuses a name it does not know.
+
+Nothing is removed from the extension surface.

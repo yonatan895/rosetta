@@ -60,6 +60,8 @@ STEP_ENDS_KEPT_S: Final = 600.0
 # A slot; one written <<e:source.name>> stands in an eval expression, where a dot joins strings
 # unless the name is in single quotes (search terms, BY and rename take it bare).
 _SLOT_RE: Final = re.compile(r"<<(e:)?([a-z0-9_*]+)\.([a-z_]+)>>")
+# Text kept only when the site gives that optional name.
+_WHEN_RE: Final = re.compile(r"<<\?([a-z0-9_]+)\.([a-z_]+)>>(.*?)<<\?>>")
 
 
 @dataclass(frozen=True)
@@ -136,10 +138,11 @@ def load_field_rule(path: Path = DATA_FILE) -> FieldRule:
     )
 
 
-def optional_names(path: Path = DATA_FILE) -> dict[str, dict[str, tuple[re.Pattern[str], str | None]]]:
-    """Each source's optional site names: the pattern of a value, and its default (None: unset)."""
+def optional_names(path: Path = DATA_FILE) -> dict[str, dict[str, tuple[re.Pattern[str] | None, str | None]]]:
+    """Each source's optional site names: the pattern of a value (None: it names a site field, under
+    the field-name rule), and its default (None: unset)."""
     sources = json.loads(path.read_text(encoding="utf-8"))["sources"]
-    return {source: {name: (re.compile(spec["pattern"]), spec.get("default"))
+    return {source: {name: (re.compile(spec["pattern"]) if "pattern" in spec else None, spec.get("default"))
                      for name, spec in given.get("optional", {}).items()} for source, given in sources.items()}
 
 
@@ -174,7 +177,12 @@ def site_names_from_doc(
             if not rule.admits(field, names[field]):
                 raise GatewayConfigError(f"{where}.{field} must be a plain field name")
         for name, (pattern, _) in extra.items():
-            if name in names and not (isinstance(names[name], str) and pattern.fullmatch(names[name])):
+            if name not in names:
+                continue
+            if pattern is None:
+                if not rule.admits(name, names[name]):
+                    raise GatewayConfigError(f"{where}.{name} must be a plain field name")
+            elif not isinstance(names[name], str) or not pattern.fullmatch(names[name]):
                 raise GatewayConfigError(f"{where}.{name} must match {pattern.pattern}")
         checked[source] = dict(names)
     return checked
@@ -182,7 +190,8 @@ def site_names_from_doc(
 
 def _fill(text: str, names: Mapping[str, Mapping[str, Any]], present: Sequence[str]) -> str:
     """`text` with every slot replaced by its site name; `<<*.name>>` joins the name over the
-    template's configured sources, and an optional name not given is its default."""
+    template's configured sources, an optional name not given is its default, and text marked for
+    an optional name stays only when the site gives it."""
     optional = optional_names()
 
     def one(match: re.Match[str]) -> str:
@@ -195,7 +204,8 @@ def _fill(text: str, names: Mapping[str, Mapping[str, Any]], present: Sequence[s
         value = str(names[source][key] if key in names[source] else optional[source][key][1])
         return f"'{value}'" if in_eval and "." in value else value
 
-    return _SLOT_RE.sub(one, text)
+    kept = _WHEN_RE.sub(lambda m: m.group(3) if m.group(2) in names.get(m.group(1), {}) else "", text)
+    return _SLOT_RE.sub(one, kept)
 
 
 @dataclass(frozen=True)

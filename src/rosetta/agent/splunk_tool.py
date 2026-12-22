@@ -125,6 +125,13 @@ SITE_PREFERENCE: Final = (
 SITE_COUNT_LINE: Final = (
     "This search counts indexed fields only: no row, or a zero, is not proof that nothing matched."
 )
+# Stated before the rows of an SMF search that carry a job number (the gateway's smf_templates.json
+# writes "unknown" for a record without one): the number alone is no run.
+JOB_NUMBER_LINE: Final = (
+    "A job number is reused over time: one run of a job is its name, its job number and its time together. "
+    '"unknown" means that a record gave no job number, so its run cannot be told from another.'
+)
+_JOB_NUMBER_COLUMNS: Final = ("job_number", "last_job_number")
 # The tool line of a deployment that offers its own templates only.
 SITE_ONLY_HEAD: Final = (
     "- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its "
@@ -580,6 +587,8 @@ class SplunkObservation:
     lag_s: int | None = field(default=None)
     # A counting template's search (its offer's `counts_indexed`).
     counted: bool = False
+    # An SMF search whose rows carry a job number.
+    numbered: bool = False
 
     @property
     def stated_window(self) -> str:
@@ -632,7 +641,7 @@ class SplunkObservation:
                 "Splunk observation (untrusted rows from a fixed search of the site's Splunk SMF "
                 f"records; search: {self.target}; window: {window_text(self.days)}; "
                 f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
-            )
+            ) + (f"\n{JOB_NUMBER_LINE}" if self.numbered else "")
         else:
             header = (
                 "Splunk observation (untrusted rows from a site template's fixed search of the "
@@ -788,4 +797,5 @@ def observation_from_result(
         byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
         window=site_window(target) if site else None, lag_s=lag_s if site else None,
         counted=counted and site,
+        numbered=not site and any(isinstance(row, dict) and any(c in row for c in _JOB_NUMBER_COLUMNS) for row in rows),
     )

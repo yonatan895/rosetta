@@ -3592,7 +3592,8 @@ release value or script output changes, whatever the keys below hold.
   each SMF source, comma-separated `name=value`: `index` (one of the gateway's
   `backend.allowed_indexes`), `sourcetype`, `retention_days` (1 to 366), `job`, and for SMF 30
   `step`, `procstep`, `program`, `completion`, `abend`, `subtype`, for the others `dataset`
-  and `record_type`. SMF 30 takes two more, both optional ([what they do](team-tools.md#splunk-agent-caller)):
+  and `record_type`. SMF 30 takes three more, all optional ([what they do](team-tools.md#splunk-agent-caller)):
+  `job_number`, the field that holds the JES job identifier (SMF30JNM), so that two runs of one job can be told apart;
   `subtype_value` when a step-end record's subtype is not written `4`, and `good_code`, for example
   `good_code=0000`, which makes the failed-steps search faster (copy it from one good step's record
   in Splunk). For the names themselves there is no default: a source left unset offers none of its templates, and

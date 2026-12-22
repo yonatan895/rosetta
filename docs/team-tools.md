@@ -607,7 +607,7 @@ rule, `site_field_names`, which validate and the deploy mapper read too: plain S
 field names of letters, digits and `_`, single dots between them allowed (`smf.JOB`, written in single quotes
 where `eval` and `where` need it), never a search keyword, a name the template lint reads as an index or
 time bound, or a name the templates assign (except a field's own output name, such
-as `job` for `job`). `smf30` may add two values: `subtype_value`, what the `subtype` field holds on a
+as `job` for `job`). `smf30` may add a field name, `job_number` ([job numbers](#splunk-job-numbers)), and two values: `subtype_value`, what the `subtype` field holds on a
 step-end record (1 to 64 of `A-Za-z0-9_.:-`; `4` when absent), and `good_code`, the completion code
 of a good step exactly as the records write it (1 to 8 zeros). With `good_code`,
 `smf_failed_steps` adds `(NOT <completion>="<good_code>" OR <abend>=*)` to its search terms, so Splunk
@@ -624,6 +624,17 @@ D3); `days` (1 to the shortest retention of the template's sources, within
 passes the same lint as every template. A result as long as the row cap ends with
 the fixed line "The search reached its row cap: more rows may match than are
 shown." after the frame.
+
+<a id="splunk-job-numbers"></a>
+**Job numbers.** With `job_number` (the field that holds SMF30JNM, the JES job identifier) `smf_job_steps`
+and `smf_failed_steps` return a `job_number` column and order steps that ended in the same second by it.
+`smf_jobs_by_program` keeps one row per job, so a busy job cannot push others past the row cap, and adds
+`different_job_numbers` and `last_job_number` (the number of the last step end seen). A record without a number
+shows `unknown`, and one such record makes `different_job_numbers` `unknown`: a missing number is never counted as a run.
+Numbers wrap and are reused, so a run is the job name, the number and the time together; the agent
+says so before the rows (`splunk_tool.JOB_NUMBER_LINE`). Filters, window and row cap are unchanged.
+Without the name every search and row is as before, and `--check-templates` in the gateway pod says what is
+missing. `smf_jobs_by_dataset` has no job number.
 
 <a id="splunk-step-ends"></a>
 **No step end at all.** When a search over SMF 30 returns no row, the gateway asks once for one step
@@ -853,7 +864,7 @@ configuration, or a directory of `*.json` files, so an author can keep one file 
 names every template that is wrong, not the first only, with the place in the search and what to write instead, and
 for each right one prints the search its `example` composes, ready to paste into Splunk, and the line the planning
 prompt would hold. The indexes, macros and caps come from `--config FILE`, else the input's own
-`backend`, else `GATEWAY_CONFIG_FILE`; with none it says that they were not checked.
+`backend`, else `GATEWAY_CONFIG_FILE`; with none it says that they were not checked. When `SPLUNK_SMF_NAMES_FILE` (set in the gateway pod) names SMF 30 without a `job_number`, it says so; that is no fault.
 
 - `--run` also runs each example once (for a counting template also one or two searches per field and index), one second apart, through the deployed configuration, token,
   time limit and row cap, and prints rows and seconds. Run it in the gateway pod; its searches count

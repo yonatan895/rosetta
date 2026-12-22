@@ -1296,8 +1296,9 @@ TOOL_RESEARCH_SPLUNK_SMF_NAMES: dict[str, tuple[str, ...]] = {
     "smf14_15": (*_SMF_COMMON, "dataset", "record_type"),
     "smf62_64": (*_SMF_COMMON, "dataset", "record_type"),
 }
-# Names a source may add: the data file owns their patterns and defaults (`optional`).
-TOOL_RESEARCH_SPLUNK_SMF_OPTIONAL: dict[str, tuple[str, ...]] = {"smf30": ("subtype_value", "good_code")}
+# Names a source may add: the data file owns their patterns and defaults (`optional`); one without a
+# pattern is a site field name.
+TOOL_RESEARCH_SPLUNK_SMF_OPTIONAL: dict[str, tuple[str, ...]] = {"smf30": ("subtype_value", "good_code", "job_number")}
 _SMF_INDEX = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}")
 _SMF_SOURCETYPE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SMF_RETENTION = re.compile(r"[0-9]{1,3}")
@@ -1360,8 +1361,7 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
                 raise ValueError(f"{key} retention_days must be an integer from 1 to 366; the value is not shown")
             names[name] = int(value)
             continue
-        elif name in optional:
-            pattern = _smf_data("sources")[source]["optional"][name]["pattern"]
+        elif name in optional and (pattern := _smf_data("sources")[source]["optional"][name].get("pattern")):
             if re.fullmatch(pattern, value) is None:
                 raise ValueError(f"{key} {name} must match {pattern}; the value is not shown")
         elif not smf_field_name_ok(name, value):

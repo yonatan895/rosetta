@@ -55,7 +55,7 @@ from tests.fake_splunk_mcp import FakeSplunkMcp, _rows
 from tests.test_gateway_gitlab import FakeGitLab
 from tests.test_gateway_gitlab import _config_doc as _gitlab_config_doc
 from tests.test_gateway_gitlab import _env as _gitlab_env
-from tests.test_gateway_splunk import AGENT_SECRET, _agent_env
+from tests.test_gateway_splunk import AGENT_SECRET, SMF_NAMES, _agent_env
 from tests.test_gateway_splunk import TAG as SPLUNK_TAG
 
 pytestmark = pytest.mark.anyio
@@ -2540,6 +2540,25 @@ async def test_each_template_answers_as_an_untrusted_observation_with_its_window
         f"{splunk_tool.SPLUNK_OBSERVATION_MARKER} {obs.target}: searched Splunk over the last "
         f"{parameters['days']} days, acquired_at {obs.acquired_at}, outcome: complete (rows: 1).")
     assert len(smf.fake.queries) == 1
+
+
+async def test_a_failed_run_and_its_rerun_minutes_later_stay_two_runs(tmp_path: Path):
+    """Kills: two runs of one job shown as one, or a row whose record gave no number read as a run of its own; the
+    line about job numbers said where no row has one."""
+    names = {"smf30": {**SMF_NAMES["smf30"], "job_number": "F_JNM"}}
+    row = {"job": "PAY01", "step": "S1", "completion_code": "0012"}
+    runs = [{"ended": f"2026-12-01T02:{minute}:00+0000", "job_number": number, **row}
+            for minute, number in (("19", "unknown"), ("14", "JOB00131"), ("05", "JOB00123"))]
+    said = ('A job number is reused over time: one run of a job is its name, its job number and its time together. '
+            '"unknown" means that a record gave no job number, so its run cannot be told from another.')
+    for given, rows in ((names, runs), (None, [row])):
+        smf = await _Smf(tmp_path, names=given).start()
+        smf.fake.result = lambda query, rows=rows: {"content": [], "isError": False, "structuredContent": {"results": rows}}
+        obs = await smf.search("failed-steps", days=1)
+        block, _ = obs.prompt_block(4000)
+        assert [json.loads(line) for line in obs.body.split("\n")] == rows
+        assert (f"outcome: complete):\n{said}\n--- BEGIN" in block) is (given is not None) is ("reused" in block)
+        assert said not in obs.ledger_line()
 
 
 async def test_an_empty_window_is_stated_as_not_seen_in_it(tmp_path: Path):

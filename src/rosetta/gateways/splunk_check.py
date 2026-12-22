@@ -23,7 +23,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
-from rosetta.gateways import splunk
+from rosetta.gateways import smf, splunk
 from rosetta.gateways.common import GatewayConfigError, GatewayError, Limits, ToolContext, sub_hash
 from rosetta.gateways.splunk_probe import EXAMPLE_PACE_S
 from rosetta.mcp.tool_auth import Principal
@@ -356,6 +356,18 @@ def _checked(candidates: Sequence[Candidate], backend: splunk.SplunkBackend, *, 
     return good
 
 
+def _say_job_number() -> None:
+    """Where the deployed SMF 30 names lack the job number, say what the rows then cannot show."""
+    path = os.environ.get(smf.NAMES_FILE_ENV, "")
+    try:
+        names = json.loads(Path(path).read_text(encoding="utf-8")).get("smf30") if path else None
+    except (OSError, ValueError, AttributeError):
+        return   # the gateway's own start says what is wrong with that file
+    if isinstance(names, dict) and "job_number" not in names:
+        _say("The built-in SMF 30 searches work, but their rows show no job number, so two runs of one job look alike: "
+             "add job_number=<the field that holds SMF30JNM> to TOOL_RESEARCH_SPLUNK_SMF30.")
+
+
 def main(argv: Sequence[str]) -> int:
     """0: every template is right (and ran, and lost no row); 1: at least one is not; 2: the
     input or the environment cannot be used."""
@@ -398,6 +410,7 @@ def main(argv: Sequence[str]) -> int:
              "search these indexes and macros is NOT checked (--config FILE checks it).")
     if any("`" in json.dumps(c.doc) for c in candidates) and not args.run:
         _say("Macro definitions are NOT read here: the gateway reads them at its start, and --run does.")
+    _say_job_number()
     good = _checked(candidates, backend, shown=True)
     if not args.run and any(c.template is not None and c.template.count is not None for c in candidates):
         _say("Whether Splunk indexes the fields of a tstats template is NOT checked here; --run checks it. Over a "
