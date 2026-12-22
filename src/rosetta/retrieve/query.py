@@ -15,8 +15,9 @@ import threading
 import time
 import unicodedata
 from collections import defaultdict
-from collections.abc import Coroutine, Sequence
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable, Coroutine, Sequence
+from itertools import zip_longest
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
@@ -36,6 +37,7 @@ from rosetta.ports import (
 )
 from rosetta.retrieve.filters import (
     QueryIdentifiers,
+    build_alternative_filters,
     build_fallback_filter,
     build_filter,
     build_scope_filter,
@@ -1105,13 +1107,15 @@ def search(
 
 def _query_filters(
     identifiers: QueryIdentifiers, product: str | None, version: str | None
-) -> tuple[models.Filter | None, models.Filter | None]:
-    """The constraint filter for a query and its relaxed retry filter: the
-    retry keeps the scope and excludes known-wrong codes (Invariant D1)."""
+) -> tuple[models.Filter | None, tuple[tuple[models.Filter | None, ...], ...]]:
+    """The constraint filter for a query and the retries to make in turn while it finds nothing,
+    each the filters it asks at once: for a message id beside a completion code, one for either by
+    itself; then the relaxed one, which keeps the scope and excludes known-wrong codes (Invariant D1)."""
     flt = build_filter(identifiers, product=product, version=version)
     fallback_flt = build_scope_filter(product=product, version=version)
     fallback_flt = build_fallback_filter(identifiers, scope=fallback_flt)
-    return flt, fallback_flt
+    alternatives = build_alternative_filters(identifiers, product=product, version=version)
+    return flt, ((alternatives, (fallback_flt,)) if alternatives else ((fallback_flt,),))
 
 
 def _fills_identifier_places(
@@ -1141,6 +1145,22 @@ async def _gather_fail_fast[T](*coros: Coroutine[Any, Any, T]) -> list[T]:
         raise
 
 
+class _LegPool(NamedTuple):
+    """What one leg's prefetch found, and after how many retries. When a retry of several filters
+    answered, `kinds` holds each one's (dense, sparse) and the two lists take from them in turn."""
+
+    dense: list[models.ScoredPoint]
+    sparse: list[models.ScoredPoint]
+    retries: int = 0
+    kinds: tuple[tuple[list[models.ScoredPoint], list[models.ScoredPoint]], ...] = ()
+
+
+def _in_turns[T](lists: Sequence[Sequence[T]], key: Callable[[T], str]) -> list[T]:
+    """One list from several: the first of each, then the second of each, one with the same key once."""
+    turns = {key(one): one for row in zip_longest(*lists) for one in row if one is not None}
+    return list(turns.values())
+
+
 async def _prefetch_one_leg(
     client: AsyncQdrantReader,
     collection: str,
@@ -1148,26 +1168,31 @@ async def _prefetch_one_leg(
     sparse_idx: list[int],
     sparse_val: list[float],
     flt: models.Filter | None,
-    fallback_flt: models.Filter | None,
+    retry_flts: Sequence[Sequence[models.Filter | None]],
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
     payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
-) -> tuple[list[models.ScoredPoint], list[models.ScoredPoint], bool]:
-    dense_req, sparse_req = _build_prefetch_requests(
-        dense_vec, sparse_idx, sparse_val, flt, prefetch_limit, dense_params, payload_fields
-    )
-    responses = await client.query_batch_points(collection, requests=[dense_req, sparse_req])
-    dense_points, sparse_points = responses[0].points, responses[1].points
-    retried = _needs_filter_fallback(dense_points, sparse_points, flt, fallback_flt)
-    if retried:
-        dense_req, sparse_req = _build_prefetch_requests(
-            dense_vec, sparse_idx, sparse_val, fallback_flt, prefetch_limit, dense_params, payload_fields
-        )
-        responses = await client.query_batch_points(
-            collection, requests=[dense_req, sparse_req]
-        )
-        dense_points, sparse_points = responses[0].points, responses[1].points
-    return dense_points, sparse_points, retried
+) -> _LegPool:
+    async def _pool(flts: Sequence[models.Filter | None], retries: int) -> _LegPool:
+        requests = [
+            request
+            for one in flts
+            for request in _build_prefetch_requests(
+                dense_vec, sparse_idx, sparse_val, one, prefetch_limit, dense_params, payload_fields
+            )
+        ]
+        found = [r.points for r in await client.query_batch_points(collection, requests=requests)]
+        if len(flts) == 1:
+            return _LegPool(found[0], found[1], retries)
+        dense, sparse = (_in_turns(legs, lambda p: str(p.id))[:prefetch_limit] for legs in (found[0::2], found[1::2]))
+        return _LegPool(dense, sparse, retries, tuple(zip(found[0::2], found[1::2], strict=True)))
+
+    pool = await _pool((flt,), 0)
+    for retries, retry in enumerate(retry_flts, 1):
+        if not _needs_filter_fallback(pool.dense, pool.sparse, flt, retry[0]):
+            break
+        pool = await _pool(retry, retries)
+    return pool
 
 
 async def _prefetch_leg_points(
@@ -1175,17 +1200,17 @@ async def _prefetch_leg_points(
     collection: str,
     leg_vecs: list[tuple[list[float], list[int], list[float]]],
     flt: models.Filter | None,
-    fallback_flt: models.Filter | None,
+    retry_flts: Sequence[Sequence[models.Filter | None]],
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
     payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
-) -> list[tuple[list[models.ScoredPoint], list[models.ScoredPoint], bool]]:
+) -> list[_LegPool]:
     """The production prefetch, one owner for search and pool capture: per
     leg, one batched dense + BM25 query under the ORIGINAL filter (splitting
     changes ranking text only, never the constraint allowlist, so a stripped
     cause leg cannot surface must_not docs the symptom filter excluded), and
-    the empty-filtered retry under the relaxed filter. Multi-leg prefetches
-    run concurrently while returning (dense, sparse, retried) in exact
+    the empty-filtered retries under `retry_flts`, in turn. Multi-leg prefetches
+    run concurrently while returning their pools in exact
     `leg_vecs` order. `dense_params` rides every dense request, the retry
     included."""
     if not leg_vecs:
@@ -1200,7 +1225,7 @@ async def _prefetch_leg_points(
                 sparse_idx,
                 sparse_val,
                 flt,
-                fallback_flt,
+                retry_flts,
                 prefetch_limit,
                 dense_params,
                 payload_fields,
@@ -1215,7 +1240,7 @@ async def _prefetch_leg_points(
                 sparse_idx,
                 sparse_val,
                 flt,
-                fallback_flt,
+                retry_flts,
                 prefetch_limit,
                 dense_params,
                 payload_fields,
@@ -1281,7 +1306,7 @@ async def async_search(
     When reranking is enabled, fused candidates (`rerank_candidates` of them) are scored by the cross-encoder."""
     identifiers = parse_query(query)
     fill_identifiers = _fills_identifier_places(settings, query, identifiers)
-    flt, fallback_flt = _query_filters(identifiers, product, version)
+    flt, retry_flts = _query_filters(identifiers, product, version)
     payload_fields = retrieve_payload_fields(settings)
     # Candidate selection keeps the places of what carries an identifier (docs/agent.md).
     mark_carried = (
@@ -1367,7 +1392,7 @@ async def async_search(
                 collection,
                 leg_vecs,
                 flt,
-                fallback_flt,
+                retry_flts,
                 prefetch_limit,
                 _dense_search_params(settings),
                 payload_fields,
@@ -1391,9 +1416,9 @@ async def async_search(
                     await asyncio.gather(phrase_task, return_exceptions=True)
                     raise
                 phrase_prefetched = await phrase_task
-            leg_dense_points = [dense for dense, _, _ in prefetched]
-            leg_sparse_points = [sparse for _, sparse, _ in prefetched]
-            filter_fallback = any(retried for _, _, retried in prefetched)
+            leg_dense_points = [pool.dense for pool in prefetched]
+            leg_sparse_points = [pool.sparse for pool in prefetched]
+            filter_fallback = any(pool.retries for pool in prefetched)
             timings["qdrant_ms"] = int((time.monotonic() - t0) * 1000)
 
         weights, k, max_per_page, max_per_doc = _ranking_params(settings, identifiers.has_identifiers)
@@ -1507,7 +1532,17 @@ async def async_search(
                 [dense for dense, _ in phrase_prefetched],
                 [sparse for _, sparse in phrase_prefetched],
             )
-        fused = await _ranked(leg_dense_points, leg_sparse_points)
+        if prefetched and all(pool.kinds for pool in prefetched):
+            # The message's chunks and the completion code's ranked by themselves, then in turn:
+            # however many name the message, the code beside it keeps its place.
+            by_kind = [
+                await _ranked([dense for dense, _ in legs], [sparse for _, sparse in legs])
+                for legs in zip(*(pool.kinds for pool in prefetched), strict=True)
+                if any(dense or sparse for dense, sparse in legs)
+            ]
+            fused = _in_turns(by_kind, lambda hit: hit.chunk_id)
+        else:
+            fused = await _ranked(leg_dense_points, leg_sparse_points)
         if named_hits:
             fused = _phrase_candidates(named_hits, fused, limit, max_per_page, max_per_doc)
         hits = _diversify_with_span(fused, limit, max_per_page, max_per_doc)
@@ -1524,13 +1559,13 @@ async def async_search(
                 """The question's own pool under another filter, ranked by itself."""
                 t0 = time.monotonic()
                 pools = await _prefetch_leg_points(
-                    client, collection, leg_vecs, further_flt, further_flt, prefetch_limit,
+                    client, collection, leg_vecs, further_flt, (), prefetch_limit,
                     _dense_search_params(settings), payload_fields,
                 )
                 timings["qdrant_ms"] += int((time.monotonic() - t0) * 1000)
-                if not any(dense or sparse for dense, sparse, _ in pools):
+                if not any(pool.dense or pool.sparse for pool in pools):
                     return []
-                return await _ranked([dense for dense, _, _ in pools], [sparse for _, sparse, _ in pools])
+                return await _ranked([pool.dense for pool in pools], [pool.sparse for pool in pools])
 
             # Section 7e. One rule whichever filter answered: the hits so far that carry a named
             # identifier stay, in their order; the documented form, then the relaxed filter's hits
@@ -1548,7 +1583,8 @@ async def async_search(
             if form_flt is not None and len(hits) < limit:
                 hits = _after(hits, await _further(form_flt))
             if len(hits) < limit:
-                hits = _after(hits, fused if filter_fallback else await _further(fallback_flt))
+                relaxed = any(pool.retries == len(retry_flts) for pool in prefetched)
+                hits = _after(hits, fused if relaxed else await _further(retry_flts[-1][0]))
             hits = exact + [hit.as_fill() for hit in hits[len(exact):]]
             if count := len(hits) - len(exact):
                 timings["identifier_filled"] = count

@@ -22,6 +22,7 @@ from rosetta.ingest.chunk import SECTION_MAX_CHARS, Chunk, make_chunks
 from rosetta.ingest.identity import parsed_source_rev, prescan_doc_ids
 from rosetta.ingest.text_doc import TextDocumentNotUtf8, read_text_document
 from rosetta.ingest.walk import is_text_document, walk_documents, walk_pdfs
+from rosetta.regexes import find_message_ids
 
 LRM = "\N{LEFT-TO-RIGHT MARK}"
 RLM = "\N{RIGHT-TO-LEFT MARK}"
@@ -187,6 +188,17 @@ def test_plain_text_has_no_structure_one_page_and_its_id_as_title(tmp_path):
     assert (text.parsed.title, text.parsed.toc, text.parsed.page_count) == ("SITE-ESTATE-DASD-1", (), 1)
     assert text.page_texts == (source.rstrip("\n"),)
     assert [(c.heading_path, c.page_start) for c in _chunks(path)] == [("SITE-ESTATE-DASD-1", 0)]
+
+
+@pytest.mark.parametrize("name", ["site-messages.txt", "site-messages.md"])
+def test_a_message_id_never_runs_on_past_its_own_chunk(tmp_path, name):
+    """Nothing in a text document says where a list of entries ends, so a later chunk carries only
+    the identifiers its own text or heading names."""
+    lines = "\n".join(f"The invented widget checks step {i} of the start and records it." for i in range(90))
+    entries = "".join(f"WID{n}I WIDGET FULL\nExplanation: {lines}\nOperator response: Reply {n}.\n\n" for n in (100, 200, 300))
+    chunks = _chunks(_write(tmp_path, name, f"# Site messages\n\n## Messages of the site\n\n{entries}"))
+    assert len(chunks) > 6
+    assert all(chunk.message_ids == find_message_ids(chunk.text) for chunk in chunks)
 
 
 def test_identity_and_labels_never_come_from_the_text(tmp_path):
@@ -377,12 +389,13 @@ def test_hebrew_lines_are_stored_codepoint_for_codepoint_under_their_headings(tm
 
 # Every character the reader does not store as written, and what it stores instead.
 REMOVED = (
-    {chr(c) for c in range(0x09)} | {"\x0b", "\x0c"} | {chr(c) for c in range(0x0E, 0x20)} | {"\x7f"}
+    {chr(c) for c in range(0x09)} | {chr(c) for c in range(0x0E, 0x20)} | {"\x7f"}
     | {chr(c) for c in range(0x202A, 0x202F)} | {chr(c) for c in range(0x2066, 0x206A)}
     | {chr(c) for c in range(0x200B, 0x200E)} | {"\N{ZERO WIDTH NO-BREAK SPACE}"}
     | {chr(c) for c in range(0xE0000, 0xE0080)}
 )
 SPELLED_OUT = dict(zip((chr(c) for c in range(0xFB00, 0xFB07)), ("ff", "fi", "fl", "ffi", "ffl", "st", "st"), strict=True))
+SPELLED_OUT |= {"\x0b": " ", "\x0c": " "}  # between two words; beside a blank they go
 LINE_ENDS = {"\n", "\r", "\x85", "\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}"}
 
 
@@ -685,7 +698,7 @@ def test_a_heading_the_outline_rules_skip_by_name_is_refused_not_dropped(tmp_pat
         "reader's comments, bibliography, copyright or index, or exactly contents, figures, tables or "
         "summary of changes); rename them; document refused"
     )
-    run_ingest.require_kept_headings(read_text_document(_write(tmp_path, "SITE-OK-1.md", "# T\n\n## Index of jobs\n\nx\n")).parsed)
+    run_ingest.require_kept_headings(read_text_document(_write(tmp_path, "SITE-OK-1.md", "# T\n\n## Index of jobs\n\nx\n\n## Rebuild the index\n\ny\n")).parsed)
 
 
 # ---------------------------------------------------------- the build path ---

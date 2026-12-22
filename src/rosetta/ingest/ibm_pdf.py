@@ -35,10 +35,13 @@ FILENAME_DOCNO_RE = re.compile(r"^([A-Z]{2,4}\d{2}-\d{4}(?:-\d{2})?)(?![\d-])")
 # #87): terminal escape sequences first (dropping lone ESC would leave
 # "[31m" behind), then C0 controls and DEL, Unicode bidi overrides (visual
 # spoofing), and zero-width / BOM characters (token smuggling that also
-# fractures sparse matching). \t and \n are preserved; every printable
+# fractures sparse matching). A form feed or vertical tab between two words
+# becomes a space first (_PAGE_BREAK_RE), so the words are not joined.
+# \t and \n are preserved; every printable
 # character — including JCL alignment whitespace — is byte-identical,
 # pinned by the verbatim code-card tests.
 _CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_PAGE_BREAK_RE = re.compile(r"(?<=\S)[\x0b\x0c]+(?=\S)")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _BIDI_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200d\ufeff]")
@@ -66,7 +69,7 @@ def sanitize_keeping_tags(text: str) -> str:
     on (text_doc), so a line is a heading, a fence or a field exactly when it was before the tag
     rule; what is stored then loses the tags (`drop_tag_characters`)."""
     text = _CSI_RE.sub("", text)
-    text = _CONTROL_RE.sub("", text)
+    text = _CONTROL_RE.sub("", _PAGE_BREAK_RE.sub(" ", text))
     text = _BIDI_RE.sub("", text)
     return _ZERO_WIDTH_RE.sub("", text).translate(_LIGATURES)
 

@@ -190,7 +190,8 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   written: ingest does not judge a `, p.` or doc number inside a title or
   label; the citation builder owns that refusal ([retrieval](retrieval.md)).
 - `sanitize_page_text` drops CSI sequences, C0 controls, bidi marks, and
-  zero-width chars **in that order**, preserving `\t` and `\n`, then spells
+  zero-width chars **in that order**, preserving `\t` and `\n` (a form feed or
+  vertical tab between two words becomes a space, so they stay two words), then spells
   the typographic ligatures U+FB00–FB06 out as letters (`ﬁ` → `fi`) so
   typed queries match, then drops the tag block U+E0000-E007F (invisible, and
   able to spell text no reader sees); all other printable bytes (including JCL padding,
@@ -228,7 +229,8 @@ What is stored is the file's text in the order it was written (logical order,
 in any script). The reader changes five things and nothing else:
 
 1. **Extract-time sanitising, the PDF path's own** (`sanitize_page_text`):
-   terminal escape sequences, C0 controls except tab and line ends, DEL, the
+   terminal escape sequences, C0 controls except tab and line ends (a form feed
+   or vertical tab between two words becomes a space), DEL, the
    bidirectional embedding, override and isolate controls (U+202A-202E,
    U+2066-2069), zero-width characters (U+200B-200D) and every U+FEFF
    (a leading byte-order mark and the same character anywhere else in the
@@ -685,14 +687,16 @@ documents).
 - An entry range (the page's first and last entry around a bullet) is stripped
   at either edge, even above a footer folio: codes (`805 • 806`, `AC8 • AFB`),
   families with a lowercase placeholder (`0BB • 0Cx`) and message IDs
-  (`ICH408I • ICH409I`, `U901 • U902`). Tokens are case-sensitive hex, or
-  letters then a digit, so `Yes • No` stays. In the footer it counts as the
+  (`ICH408I • ICH409I`, `U901 • U902`, `$HASP458 • $HASP460`). Tokens are
+  case-sensitive hex, or letters then a digit (a `$` may lead), so `Yes • No` stays. In the footer it counts as the
   page's folio. Message manuals print it as a header, which the one-folio
   rule below used to keep on most pages.
-- A page has one folio: a number in the top edge is stripped only when the
-  bottom edge carries no folio, so an entry code line that starts a page
-  survives under a footer folio. Known limit: a manual with header folios
-  only, and a code line at the bottom edge, still loses that line.
+- A page has one folio: the number nearest the page's bottom end within the
+  bottom edge, else, when that edge carries no folio, the number nearest the
+  top. Every other bare number in the edge lines is content, so a table's last
+  values and an entry code line that starts a page survive. Known limits: a
+  manual with header folios only still loses a number in its bottom edge, and a page
+  that prints two folios keeps the inner one.
 - `strip_page` keeps blank lines, drops edge chrome or page-number lines, and
   strips newlines only (not spaces) from the joined result.
 
@@ -730,10 +734,19 @@ for citations and filters.
   the input (same pages → same sections and ordinals).
 - Front matter: the limit is `max(2, int(0.15 * page_count))`. Always-skipped
   sections (notices, trademarks, reader comments, bibliography, copyright,
-  index) skip at any position; contents/figures/tables/summary-of-changes
+  index: the whole title, alone or after an appendix or chapter number) skip at any position; contents/figures/tables/summary-of-changes
   skip only at or before the limit — a mid-book same-named section is kept
   by design. A skipped heading drops pages only before the first kept
-  entry, where no kept section can absorb them, and only inside the limit.
+  entry, where no kept section can absorb them, and only inside the limit;
+  after it the section before absorbs them. A book's index is the exception:
+  under an `Index` heading whose first child is a letter heading (one letter,
+  `Numerics`, `Symbols`, `Special characters`), the letter headings are skipped with it, and the
+  text from its title line to the next kept heading is not stored. When the
+  page does not print the title, how much of it is the index is not known,
+  so the section before absorbs the pages. A page that prints the title below
+  that of a later heading stays whole under that heading. No text above
+  an index is dropped with it, also when that text's own heading is a parent
+  of the index or occurs more than once in the outline.
 - Pages before the first kept entry: every page there that is
   not under a named skip heading inside the front-matter limit is chunked
   under the document title. That covers un-bookmarked covers, a partial or
@@ -757,18 +770,31 @@ for citations and filters.
   title line — the first line, after the previous cut, that equals the
   bookmark title or starts with it followed by a space (whitespace-collapsed,
   case-insensitive) — so each entry gets its own sub-page section, heading
-  path and citation. Only a bookmark whose title occurs once in the outline
+  path and citation. On a page without such a line, the place where
+  consecutive whole lines are together exactly the title counts (a long title
+  wraps), when it is the only such place and its first line has 20 characters
+  or more: the cells of a table heading are shorter. Only a bookmark whose title occurs once in the outline
   cuts: message, command and macro names are entries, while recurring
   subsection titles ("Restrictions", "Syntax", "Examples") stay with the
-  entry before them (cutting on them made tiny, byte-identical chunks). The
-  first piece starts at the page top. A piece folds
+  entry before them (cutting on them made tiny, byte-identical chunks). A piece folds
   into the next entry when that entry is deeper (the parent-intro
   rule above), when it holds only its own title line, or never splits at
   all when any later title line is missing or out of order, or when two
   pieces would share a heading path (one chunk key). Without page text
   (`outline_sections(parsed)`), sections stay page-granular. Every byte of
-  the shared page lands in exactly one piece. Measured on all 452 corpus
-  PDFs: message chunks titled by the single message they define
+  the shared page lands in exactly one piece. The text above the first title
+  is the end of the section before it and stays in that section, which then
+  ends on this page, so a message's last lines are not stored and cited
+  under the next message. When a title skipped by name is printed above that
+  first title, the section before ends at the skipped one, and the text under
+  it stays with this page's first piece, unless that is a book's index. The
+  title must stand alone on its line or lines (an identifier's line may go on
+  after it). The page keeps its text whole from the top when the title is not
+  found, when lines above it read as the title too (a heading that wraps,
+  repeated whole at the foot), when the pages before it are
+  skipped, or when the section before it has the heading path of a piece of
+  this page (one chunk key). The cut between entries, measured on all 452 corpus
+  PDFs when it was introduced: message chunks titled by the single message they define
   10/976 → 3,919/5,027, duplicate-text excess 276 → 274, chunks +19%, no
   content lines lost, no chunk-key collisions.
 - Code regions (`detect_code_region`): JCL-dominant at 0.6 on left-stripped
@@ -975,18 +1001,49 @@ for citations and filters.
   not ingested at all: ingest's file-name rule refuses a one-part name, which
   cannot be a document id. When both exist, the chunk's
   own outline leaf applies, else the file-name title. A file name is never cut
-  (a longer one is refused). Nothing else counts, as its owner stored it: a
+  (a longer one is refused). No other name counts, as its owner stored it: a
   parent heading, a PDF's title, a Markdown title taken from its first
   heading, and a page's lead line that stands in for a heading in a PDF
   without an outline add nothing, and neither does a title cut at the
   200-character title bound (`ParsedDoc.toc_cut`, set where the title is
-  bounded), so a cut never stores half a range or a truncated identifier. Every
-  identifier a chunk stores is therefore in its text or is the one identifier
-  its own outline leaf, or else its text document's file name, names. The patterns are the shared ones
+  bounded), so a cut never stores half a range or a truncated identifier. A
+  chunk whose text continues an entry also carries that entry's identifier
+  (next bullet). Every identifier a chunk stores is therefore in its text, or
+  is the one identifier its own outline leaf, or else its text document's file
+  name, names, or is that of the entry its text continues. The patterns are the shared ones
   ([retrieval Appendix A](retrieval.md#appendix-a--identifier-patterns)), with
   a Hebrew letter also ending a word, so an identifier written straight after a Hebrew
-  letter (`בIEASYS00`) is read. Text, chunk ids, ordinals and `chunk_type` do
-  not depend on the lists; `system_codes` are read from the text alone.
+  letter (`בIEASYS00`) is read. Text, chunk ids, ordinals, embedding inputs
+  and `chunk_type` do not depend on the lists.
+- Running entries (`entries.py`): a manual prints an entry's identifier once,
+  on its first line, and the parts that say what to do may start in a later
+  chunk, on another page or under the next page's heading. Such a chunk stores
+  the message id (`message_ids`) or completion code (`system_codes`) of the
+  entry running where its own new text starts; an overlap with the chunk before
+  continues nothing. A message entry starts at a line that begins with a message
+  id and is followed within 20 lines by the entry's opening label (`Explanation:`,
+  or `Reason:` in a document that uses that one more), in a section that lists at least
+  two of them and says what to do for one (a command's examples do not), or at
+  an outline title that names exactly one message id. A
+  completion-code entry starts at a code line directly followed by
+  `Explanation:` in a code section whose heading names abends, wait states or
+  completion, system or user codes; the members of a family (`0C4` in `0Cx`)
+  start at their own line and end at the family's next label. A reason code with an
+  explanation of its own (two or eight digits, or in a table headed `Code` and
+  `Explanation:`) stays part of the entry. An entry runs only in a PDF with an outline;
+  in a text document or without an outline nothing says where a list of entries ends.
+  An entry ends where the next begins, at any outline title, and wherever the
+  text may no longer be its own: a second opening label under a first line the
+  patterns do not read, a label that opens entries in other books (`Meaning:`, `Cause:`) or any
+  Hebrew label, the same advice label a second time, a line shaped like an identifier of any
+  family that no wording shows to be a cross-reference, any code line in a section of
+  completion codes, a line standing alone that reads as a heading, a page whose outline title is not
+  found on it, and a skipped page. Where the next entry's own first line or title does not close it, it
+  counts only up to its last label; where one does, only up to a line after that label that may be a heading
+  or another entry's first line. Beyond, no identifier is stored: a missing one costs a filter match, a wrong
+  one answers about another message. Entries whose labels carry no colon run
+  only under an outline title that names them, and of two identifiers that head
+  one entry on separate lines the last one runs.
 
 Contract tests: `tests/test_chunk_ibm_shape.py` (outline, detectors,
 splitters, section max), `tests/test_embed_budget.py`.
@@ -1001,7 +1058,8 @@ forbidden. Precedence is message > syntax > table > narrative.
   `MESSAGE_SCAN_LINES = 6` non-blank lines (1-2 explanation
   lines may sit above the id card). The pattern covers the `MSG_RE`
   families — classic `XXXnnnY`, CICS `DFH` cards, IMS `DFS` codes with
-  optional severity, 4-letter prefixes — but stays line-anchored, so a bare
+  optional severity, 4-letter prefixes; not the `IAT`, `CCN` and `HASP` ids
+  without one — but stays line-anchored, so a bare
   mid-line mention never flips a chunk. Widening it further changes
   `chunk_type` distribution — needs an eval, not a cleanup.
 - `syntax`: `"::="` anywhere, or ≥2 box-drawing lines, or ≥2 syntax-marker
@@ -1637,10 +1695,10 @@ thread pool.
    outcome, **carry** (see the alias-publication item below):
    the document is neither parsed nor embedded, and its marker is copied
    to the staging only after the cloned points verify.
-  Extraction rules version (`rules_v`) is a 16-hex SHA-256 over the 10 modules that
+  Extraction rules version (`rules_v`) is a 16-hex SHA-256 over the 11 modules that
   produce the payload and the embedded string (`regexes.py`, `ingest/ibm_pdf.py`,
-  `ingest/chrome.py`, `ingest/chunk.py`, `ingest/classify.py`, `ingest/walk.py`
-  (source labels), `ingest/identity.py` (revision keys), `ingest/payload.py` (the
+  `ingest/chrome.py`, `ingest/chunk.py`, `ingest/entries.py` (the entry a chunk
+  continues), `ingest/classify.py`, `ingest/walk.py` (source labels), `ingest/identity.py` (revision keys), `ingest/payload.py` (the
   stored field mapping), `ingest/text_doc.py` (the text-document reader) and
   `ingest/embed_text.py` (the string each chunk embeds: header, title, heading path,
   optional context, body; which leg takes the context; the stored digest of the
