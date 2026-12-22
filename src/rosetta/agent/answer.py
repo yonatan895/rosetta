@@ -15,7 +15,7 @@ from collections.abc import AsyncIterator, Awaitable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 import anyio
 import httpx2
@@ -50,6 +50,7 @@ from rosetta.agent.user_message import (
     conservative_tokens,
     derive_retrieval_query,
     fit_message,
+    uncounted_prompt_tokens,
 )
 from rosetta.config import Settings, bearer_auth_headers
 from rosetta.ingest.chunk import (
@@ -1281,6 +1282,8 @@ class PreparedPrompt:
     zos_omitted_chars: int = 0
     # The same count for each observation block of a tool-research turn, in prompt order.
     zos_omitted_each: tuple[int, ...] = ()
+    # Older turns of the chat left out to fit the window.
+    turns_omitted: int = 0
 
 
 def _prompt_evidence(packed: list[PackedExcerpt], total_hits: int) -> PromptEvidence:
@@ -1908,12 +1911,14 @@ def _build_prompt(
     spl: bool = False,
     images: TurnImages | None = None,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
+    earlier_chat: str | None = None,
 ) -> PreparedPrompt:
     is_chat = history is not None
     # The latest turn is the mandatory antecedent; older turns rank below current evidence.
     history_turns = _split_history_turns(history) if history is not None else []
     antecedent: list[ChatMessage] = history_turns[-1] if history_turns else []
     older_turns: list[list[ChatMessage]] = history_turns[:-1]
+    turns_given = len(older_turns)
     # Anchoring, the code note and complexity read what retrieval searched; the model still
     # reads the user's own words.
     if search_query is not None:
@@ -1929,6 +1934,8 @@ def _build_prompt(
     parts: list[str] = []
     context_entries: list[str] = []
     splunk_entry: str | None = None
+    if earlier_chat:
+        context_entries.append(earlier_chat)
     context_bits = []
     if product:
         context_bits.append(f"product: {product}")
@@ -2102,6 +2109,11 @@ def _build_prompt(
             used = tokenizer.count_messages(messages, reasoning_effort=reasoning_effort)
         if message_drift and not getattr(tokenizer, "remote_confirmed", False):
             used += message_drift
+        if (settings is not None and settings.chat_compact_at_tokens
+                and not getattr(tokenizer, "remote_confirmed", False)):
+            # A whole chat fills the window: an estimate below the true count would be refused by
+            # the endpoint, so a count no server confirmed is held to its upper bound.
+            used = max(used, uncounted_prompt_tokens(m.content for m in messages))
         return used + image_tokens
 
     def candidate() -> list[ChatMessage]:
@@ -2290,6 +2302,7 @@ def _build_prompt(
         message_omitted_chars=message_omitted,
         zos_omitted_chars=zos_omitted,
         zos_omitted_each=tuple(zos_omitted_each),
+        turns_omitted=turns_given - len(older_turns),
     )
 
 
@@ -3035,6 +3048,10 @@ _ABEND_RE = re.compile(
     r"|(?!s(?:390|370|3270)\b)[su](?=[0-9a-f]{0,3}\d)[0-9a-f]{3,4})\b",
     re.IGNORECASE,
 )
+# With auto-compact on, each message of the last turn gets at most this share of the threshold.
+LAST_TURN_SHARE: Final = 8
+
+
 def _max_prior_turn_chars(settings: Settings | None) -> int:
     """Prior-turn cut, the Settings default without Settings. Read per call: the reference
     build imports this module with pydantic mocked."""
@@ -3073,6 +3090,7 @@ def build_chat_messages(
     spl: bool = False,
     images: TurnImages | None = None,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
+    earlier_chat: str | None = None,
 ) -> PreparedPrompt:
     """Build multi-turn chat messages plus the supplied-evidence manifest. Older whole turns drop
     oldest-first before excerpts are trimmed; the last turn is never dropped
@@ -3080,17 +3098,24 @@ def build_chat_messages(
     turn = prepare_chat_turn(messages, settings, splunk_context)
     active_query = turn.query
 
-    max_turns = settings.chat_max_turns if settings is not None else 10
+    max_turns = settings.chat_history_messages() if settings is not None else 10
     max_prior_chars = _max_prior_turn_chars(settings)
+    # Auto-compact: every message whole; only the last turn, which is never dropped, is bounded.
+    whole = settings.chat_compact_at_tokens if settings is not None else 0
+    last_turn = next((i for i in range(len(turn.history) - 1, -1, -1)
+                      if turn.history[i].role == "user"), 0) if whole else 0
 
     prior_messages: list[ChatMessage] = []
     raw_history = turn.history[-max_turns:]
-    for m in raw_history:
+    for position, m in enumerate(raw_history):
         text = m.content.strip()
         if m.role == "assistant" and EXCERPTS_HEADER in text:
             parts = text.split(EXCERPTS_HEADER)
             text = parts[0].strip()
-        if len(text) > max_prior_chars:
+        if whole:
+            if position >= last_turn:
+                text = fit_message(text, whole // LAST_TURN_SHARE)[0]
+        elif len(text) > max_prior_chars:
             text = text[:max_prior_chars] + " ... [history truncated]"
         prior_messages.append(ChatMessage(role=m.role, content=text))
 
@@ -3116,4 +3141,5 @@ def build_chat_messages(
         spl=spl,
         images=images,
         zos=zos,
+        earlier_chat=earlier_chat,
     )

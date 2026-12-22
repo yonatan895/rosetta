@@ -8,6 +8,7 @@ import contextlib
 import math
 import os
 import re
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -98,6 +99,12 @@ TOOL_RESEARCH_DEADLINE_CEILING_S: float = 300.0
 # (chart route.timeoutSeconds, ROUTE_TIMEOUT_S: at most 3600). Validate, deploy and the chart
 # hold the deadline below the route itself.
 TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S: float = 3600.0
+# Chat auto-compact: the lowest threshold (under it the system text, the excerpts and one exchange
+# leave no chat to keep), and the characters one token can hold at most, which bound a chat of the
+# threshold's size.
+CHAT_COMPACT_MIN_TOKENS = 32_000
+CHAT_COMPACT_CHARS_PER_TOKEN = 8
+
 _TOOL_RESEARCH_DEADLINE_LIFTED: TypeAdapter[float] = TypeAdapter(
     Annotated[float, Field(ge=0.0, lt=TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S, allow_inf_nan=False)]
 )
@@ -585,6 +592,10 @@ class Settings(BaseSettings):
     # Characters kept of each prior chat message; chat_max_body_chars refuses a longer request
     # first.
     chat_max_prior_turn_chars: int = Field(default=4000, ge=200, le=200_000)
+    # Chat auto-compact (docs/agent.md#chat-auto-compact): the chat is sent whole until an answer's
+    # prompt reaches this many tokens, then its older part becomes a summary. 0 = off. It replaces
+    # the two caps above and raises the chat's body limit (chat_body_limit).
+    chat_compact_at_tokens: int = Field(default=0, ge=0, le=1_000_000)
     # Pasted chat images (docs/agent.md#chat-images); off until --probe-image passes.
     chat_images_enabled: bool = False
     # Decoded bytes, images per request, pixels per image (5 MiB, 3, 2048 px squared).
@@ -746,6 +757,35 @@ class Settings(BaseSettings):
         if self.request_body_budget_bytes < self.request_max_body_bytes:
             raise ValueError("REQUEST_BODY_BUDGET_BYTES must be at least REQUEST_MAX_BODY_BYTES")
         return self
+
+    @model_validator(mode="after")
+    def _chat_compact_fits_the_window(self) -> Settings:
+        """The threshold counts the whole prompt, excerpts and observations included, so only the
+        output reserve, the larger thinking reserve and the margin stand beside it. Restated by
+        scripts/airgap/model_config.py (require_chat_compact_fits)."""
+        if not self.chat_compact_at_tokens:
+            return self
+        if self.chat_compact_at_tokens < CHAT_COMPACT_MIN_TOKENS:
+            raise ValueError(f"CHAT_COMPACT_AT_TOKENS must be 0 or at least {CHAT_COMPACT_MIN_TOKENS}")
+        beside = (
+            self.llm_reserved_output_tokens + self.llm_token_safety_margin
+            + max(self.llm_thinking_reserve_tokens_simple, self.llm_thinking_reserve_tokens_complex)
+        )
+        if self.chat_compact_at_tokens + beside > self.llm_max_model_len:
+            raise ValueError(
+                "CHAT_COMPACT_AT_TOKENS plus LLM_RESERVED_OUTPUT_TOKENS, the larger thinking reserve "
+                "and the token safety margin must not exceed LLM_MAX_MODEL_LEN"
+            )
+        return self
+
+    def chat_body_limit(self) -> int:
+        """The most characters one chat request may hold: the request-size guard, or with
+        auto-compact on the characters a chat of that many tokens can have."""
+        return max(self.chat_max_body_chars, CHAT_COMPACT_CHARS_PER_TOKEN * self.chat_compact_at_tokens)
+
+    def chat_history_messages(self) -> int:
+        """How many earlier messages of a chat a turn uses; with auto-compact on, all of them."""
+        return sys.maxsize if self.chat_compact_at_tokens else self.chat_max_turns
 
     @model_validator(mode="after")
     def _feedback_endpoint_when_enabled(self) -> Settings:

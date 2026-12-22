@@ -297,6 +297,12 @@ spec:
             - name: RAG_STATE_OF_PLAY
               value: "true"
             {{- end }}
+            {{- with dig "agent" "CHAT_COMPACT_AT_TOKENS" 0 (.Values.tunables | default dict) }}
+            # Chat auto-compact (docs/agent.md#chat-auto-compact): the docs Pipe sends a long chat
+            # whole. The agent's CHAT_COMPACT_AT_TOKENS is the same site tunable.
+            - name: RAG_CHAT_COMPACT_AT_TOKENS
+              value: {{ int64 . | quote }}
+            {{- end }}
             {{- if include "rosetta.toolResearchEntry" . }}
             # Tool-directed research (ADR-0017 D4, D10): the docs Pipe lists its tool-research
             # entry. The agent's TOOL_RESEARCH_ENABLED and tool list come from the same

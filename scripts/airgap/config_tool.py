@@ -478,6 +478,11 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
         _add_unique(errors, str(exc))
 
     try:
+        model_config.require_chat_compact_fits(effective)
+    except ValueError as exc:
+        _add_unique(errors, str(exc))
+
+    try:
         model_config.site_eval_config(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))

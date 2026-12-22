@@ -147,6 +147,21 @@ STATE_OF_PLAY_DEPTH = "standard"
 STATE_OF_PLAY_TOO_LONG = ("This chat is longer than the entry can read ({limit} characters), "
                           "so no state of play was written.")
 
+# Chat auto-compact (docs/agent.md#chat-auto-compact): RAG_CHAT_COMPACT_AT_TOKENS is the agent's
+# CHAT_COMPACT_AT_TOKENS, set by the chart. A long chat is then sent whole up to the characters a
+# chat of that many tokens can have. When the agent has summarised the older part, the summary is a
+# folded block in that answer: the Pipe checks it against the messages it covers and sends the
+# block in their place. Copies of agent/chat_compact.py's block (the Pipe cannot import the agent).
+COMPACT_ENV = "RAG_CHAT_COMPACT_AT_TOKENS"
+COMPACT_CHARS_PER_TOKEN = 8  # the agent's config.CHAT_COMPACT_CHARS_PER_TOKEN
+COMPACT_MAX_TOKENS = 1_000_000
+COMPACT_BLOCKS_TRIED = 4
+_COMPACT_OPEN = ("<details>\n<summary>Earlier messages in this chat were summarised to make room. "
+                 "The newest messages are kept word for word.</summary>\n\n")
+_COMPACT_CLOSE = "\n</details>"
+_COMPACT_COVERS = re.compile(
+    r"\ncovers=([1-9][0-9]{0,6}) kept=([1-9][0-9]{0,6}) check=([0-9a-f]{64})\n(`{3,})\n\Z", re.ASCII)
+
 WORKING = "Searching the documentation…"
 # Progress frames (ADR-0017 D6): empty `choices` and one `progress` object from the agent's
 # closed vocabularies (agent/sse.py; a test pins this copy). The tool-research entry shows
@@ -160,6 +175,8 @@ PROGRESS_TEXTS: dict[tuple[str, str], str] = {
     ("read", "done"): "Live read finished",
     ("answering", "started"): "Writing the answer…",
     ("answering", "done"): "Answer written",
+    ("compacting", "started"): "Summarising the earlier part of this chat…",
+    ("compacting", "done"): "Summarised the earlier part of this chat",
 }
 PROGRESS = "Step {step}: {text}"
 PROGRESS_MAX_STEP = 99
@@ -429,6 +446,70 @@ def _split_reads(text: str) -> tuple[str, list[tuple[int, str]]]:
     return stripped[:start], reads
 
 
+class ChatLimits(NamedTuple):
+    """What one entry's agent accepts: characters of a whole chat, characters of its last
+    message, and whether that agent summarises a long chat."""
+
+    chat: int
+    last: int
+    compact: bool
+
+
+def chat_limits(model: object, max_body_chars: int) -> ChatLimits:
+    """The limits for the entry `model`. The one place they are read: every entry has one agent
+    today, so the entry is not looked at."""
+    raw = os.environ.get(COMPACT_ENV, "")
+    tokens = int(raw) if re.fullmatch(r"[1-9][0-9]{0,6}", raw, re.ASCII) else 0
+    if not 0 < tokens <= COMPACT_MAX_TOKENS:
+        return ChatLimits(max_body_chars, max_body_chars, False)
+    return ChatLimits(max(max_body_chars, COMPACT_CHARS_PER_TOKEN * tokens), max_body_chars, True)
+
+
+def _take_compact(text: str) -> tuple[str, str]:
+    """An answer without its summary blocks, and the last block ("" without one)."""
+    block = ""
+    kept: list[str] = []
+    stop = len(text)
+    while (start := text.rfind(_COMPACT_OPEN, 0, stop)) >= 0:
+        end = text.find(_COMPACT_CLOSE, start, stop)
+        if end < 0:
+            break
+        end += len(_COMPACT_CLOSE)
+        block = block or text[start:end]
+        kept.append(text[end:stop])
+        stop = start
+        while stop and text[stop - 1] == "\n":
+            stop -= 1
+    return text[:stop] + "".join(reversed(kept)), block
+
+
+def _compact_covers(block: str) -> re.Match[str] | None:
+    return _COMPACT_COVERS.search(block.removesuffix(_COMPACT_CLOSE))
+
+
+def _chain(check: str, turns: list[dict[str, Any]]) -> str:
+    """The digest of a summary block after `turns` more covered messages; "" before the first."""
+    for turn in turns:
+        text = turn["content"]
+        head = f"{check}\n{turn['role']}\n{len(text)}\n"
+        check = hashlib.sha256((head + text).encode("utf-8", "surrogatepass")).hexdigest()
+    return check
+
+
+def _compacted(turns: list[dict[str, Any]], blocks: dict[int, str]) -> list[dict[str, Any]]:
+    """The turns with the covered part replaced by the newest block that fits it, as one leading
+    assistant turn; unchanged when none does (an earlier message was edited)."""
+    for index in sorted(blocks, reverse=True)[:COMPACT_BLOCKS_TRIED]:
+        covers = _compact_covers(blocks[index])
+        if covers is None:
+            continue
+        end = index + 1 - int(covers[2])
+        start = end - int(covers[1])
+        if start >= 0 and _chain("", turns[start:end]) == covers[3]:
+            return [{"role": "assistant", "content": blocks[index]}, *turns[end:]]
+    return turns
+
+
 def _hidden_tool_turn(message: dict[str, Any]) -> bool:
     """Open WebUI (v0.13.1+, native function calling) replays tool pairs after the user's
     message, so a tool turn can be last; they are never sent."""
@@ -438,7 +519,7 @@ def _hidden_tool_turn(message: dict[str, Any]) -> bool:
 
 
 def _build(messages: object, user_valves: object, *, images_on: bool, max_images: int,
-           max_image_bytes: int) -> tuple[dict[str, Any] | str, bool]:
+           max_image_bytes: int, compact: bool = False) -> tuple[dict[str, Any] | str, bool]:
     """(request body or fixed text instead of a call, whether an earlier image was dropped
     without its transcript)."""
     items = [m for m in messages if isinstance(m, dict) and not _hidden_tool_turn(m)] \
@@ -463,24 +544,30 @@ def _build(messages: object, user_valves: object, *, images_on: bool, max_images
     elif not question:
         return NO_TEXT_TURN, False
     turns: list[dict[str, Any]] = []
+    blocks: dict[int, str] = {}
     dropped = False
     for i, message in enumerate(items[:-1]):
-        role, text = message.get("role"), _text(message.get("content"))
+        role, text, block = message.get("role"), _text(message.get("content")), ""
         if role == "assistant":
-            text = REFERENCE_RE.sub("", text)
+            text, block = _take_compact(REFERENCE_RE.sub("", text))
             if i and items[i - 1].get("role") == "user" and _image_urls(
                     items[i - 1].get("content")):
                 text = _split_reads(text)[0]
         elif role == "user" and (count := len(_image_urls(message.get("content")))):
             # Never re-send an earlier image: its carried transcript takes its place.
             following = items[i + 1]
-            reads = (_split_reads(REFERENCE_RE.sub("", _text(following.get("content"))))[1]
+            reads = (_split_reads(_take_compact(
+                         REFERENCE_RE.sub("", _text(following.get("content"))))[0])[1]
                      if following.get("role") == "assistant" else [])
             dropped = dropped or not set(range(1, count + 1)) <= {n for n, _ in reads}
             carried = [IMAGE_CARRIED.format(index=n, text=t) for n, t in reads]
             text = "\n\n".join([text, *carried] if text else carried)
         if role in ("user", "assistant") and text:
+            if block:
+                blocks[len(turns)] = block
             turns.append({"role": role, "content": text})
+    if compact:
+        turns = _compacted(turns, blocks)
     turns.append({"role": "user", "content": content})
     body: dict[str, Any] = {"messages": turns, "stream": True}
     for name in ("product", "version"):
@@ -575,6 +662,31 @@ def fit_request(request: dict[str, Any], max_chars: int) -> tuple[dict[str, Any]
     if start == 0:
         return request, False
     return {**request, "messages": turns[start:]}, True
+
+
+def fit_chat(request: dict[str, Any], limits: ChatLimits) -> tuple[dict[str, Any] | None, bool]:
+    """`fit_request` for the entry's limits. A leading summary block is never dropped: the oldest
+    turns after it go first, and the block then says that it covers them too, so the next one
+    fits the whole chat."""
+    turns: list[dict[str, Any]] = request["messages"]
+    if _chars(turns[-1]["content"]) > limits.last:
+        return None, False
+    first = turns[0]["content"]
+    covers = (_compact_covers(first) if limits.compact and len(turns) > 1 and isinstance(first, str)
+              and first.startswith(_COMPACT_OPEN) else None)
+    if covers is None:
+        return fit_request(request, limits.chat)
+    total = sum(_chars(t["content"]) for t in turns) + sum(
+        len(request.get(name, "")) for name in ("product", "version"))
+    start = 1
+    while start < len(turns) - 1 and total > limits.chat:
+        total -= _chars(turns[start]["content"])
+        start += 1
+    if start == 1:
+        return request, False
+    line = f"\ncovers={int(covers[1]) + start - 1} kept={covers[2]} check={_chain(covers[3], turns[1:start])}"
+    head = f"{first[:covers.start()]}{line}\n{covers[4]}\n{_COMPACT_CLOSE}"
+    return {**request, "messages": [{"role": "assistant", "content": head}, *turns[start:]]}, True
 
 
 def _plain(value: object) -> object:
@@ -686,17 +798,39 @@ def _validated_list(final: dict[str, Any]) -> str | None:
     return "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in citations)
 
 
+# Yielded by _deltas between an answer's end and the summary the agent then writes (compared by
+# identity: never text of an answer).
+SUMMARISING = "\x00summarising"
+
+
+async def _whole_after_finish(
+    lines: AsyncIterator[str], final: dict[str, Any],
+) -> AsyncIterator[str]:
+    """The lines; once the answer has finished (`final` is filled), a broken connection reads as
+    the stream's end."""
+    try:
+        async for line in lines:
+            yield line
+    except httpx.HTTPError:
+        if not final:
+            raise
+    if final:
+        yield "data: [DONE]"
+
+
 async def _deltas(lines: AsyncIterator[str], final: dict[str, Any], agent_list: list[str],
                   progress: Callable[[str], Awaitable[None]] | None = None,
-                  ) -> AsyncIterator[str]:
+                  added: list[str] | None = None) -> AsyncIterator[str]:
     """Content deltas of a chat stream; `final` gets the terminal choice. Error, malformed,
     unfinished or [DONE]-less streams raise _Failure. At the terminal frame a held delta equal
     to the agent's validated list goes to `agent_list`, not model text; otherwise the list's
     rendering, if any, is added there. `progress`, when given, gets the fixed status of each
-    progress frame; such a frame is never content."""
+    progress frame; such a frame is never content. `added`, when given (chat auto-compact),
+    gets what the agent adds after the terminal frame; SUMMARISING is yielded when it starts on
+    that, and a stream that breaks from then on has lost only the addition."""
     finished = False
     held: str | None = None
-    async for line in lines:
+    async for line in (lines if added is None else _whole_after_finish(lines, final)):
         if not line.startswith("data:"):
             continue  # blank lines, `:` keepalives, other SSE fields
         data = line[5:].strip()
@@ -721,12 +855,21 @@ async def _deltas(lines: AsyncIterator[str], final: dict[str, Any], agent_list: 
         choices = frame.get("choices")
         if not isinstance(choices, list) or not choices:
             # An include_usage-style frame, or a progress frame.
+            step = frame.get("progress")
+            if isinstance(step, dict) and step.get("kind") == "compacting":
+                if added is not None and finished and step.get("state") == "started":
+                    yield SUMMARISING
+                continue
             if progress is not None and (shown := _progress_text(frame.get("progress"))):
                 await progress(shown)
             continue
         choice = choices[0] if isinstance(choices[0], dict) else {}
         delta = choice.get("delta")
         content = delta.get("content") if isinstance(delta, dict) else None
+        if finished and added is not None:
+            if isinstance(content, str):
+                added.append(content)
+            continue
         if isinstance(content, str) and content:
             if held is not None:
                 yield held
@@ -928,15 +1071,17 @@ class Pipe:
             return TASK_REPLY
         user_valves = (__user__ or {}).get("valves")
         images_on = os.environ.get(IMAGES_ENV) == "true"
+        limits = chat_limits(body.get("model"), self.valves.MAX_BODY_CHARS)
+        draft = is_state_of_play(body.get("model"))  # it reads the whole chat, never a summary
         built, earlier_dropped = _build(
             body.get("messages"), user_valves, images_on=images_on,
-            max_images=self.valves.MAX_IMAGES, max_image_bytes=self.valves.MAX_IMAGE_BYTES)
+            max_images=self.valves.MAX_IMAGES, max_image_bytes=self.valves.MAX_IMAGE_BYTES,
+            compact=limits.compact and not draft)
         request = built if isinstance(built, dict) else None
         if request is None:  # a fixed text instead of a call
             return built if isinstance(built, str) else NO_TEXT_TURN
         research = is_research(body.get("model"))
         tools = is_tool_research(body.get("model"))
-        draft = is_state_of_play(body.get("model"))
         if research:
             request["reasoning_depth"] = RESEARCH_DEPTH
             request["research_mode"] = True
@@ -951,13 +1096,13 @@ class Pipe:
         if draft:
             size = sum(_chars(t["content"]) for t in request["messages"]) + sum(
                 len(request.get(name, "")) for name in ("product", "version"))
-            if size > self.valves.MAX_BODY_CHARS:
-                return STATE_OF_PLAY_TOO_LONG.format(limit=self.valves.MAX_BODY_CHARS)
+            if size > limits.chat:
+                return STATE_OF_PLAY_TOO_LONG.format(limit=limits.chat)
             trimmed = False
         else:
-            request, trimmed = fit_request(request, self.valves.MAX_BODY_CHARS)
+            request, trimmed = fit_chat(request, limits)
             if request is None:
-                return TOO_LONG.format(limit=self.valves.MAX_BODY_CHARS)
+                return TOO_LONG.format(limit=limits.last)
         audit = _audit_headers(__user__)
         if audit is None:
             return AUDIT_UNAVAILABLE
@@ -968,7 +1113,8 @@ class Pipe:
                 return ERROR_MESSAGES["tool_research_disabled"]
         answer = self._answer(request, __event_emitter__, trimmed,
                               earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
-                              research=research, tools=tools, draft=draft)
+                              research=research, tools=tools, draft=draft,
+                              compact=limits.compact and not draft)
         if body.get("stream") is True:
             return _chunks(answer)
         return "".join([text async for text in answer])
@@ -978,7 +1124,7 @@ class Pipe:
                       images_on: bool = False,
                       audit: dict[str, str] | None = None,
                       research: bool = False, tools: bool = False,
-                      draft: bool = False) -> AsyncIterator[str]:
+                      draft: bool = False, compact: bool = False) -> AsyncIterator[str]:
         async def event(payload: dict[str, Any]) -> None:
             if emit is None:
                 return
@@ -1001,6 +1147,7 @@ class Pipe:
                 await status(text, False)
 
         shown = _CitationsFilter()
+        shown_whole = False
         try:
             if trimmed:
                 await status(TRIMMED, False)
@@ -1030,9 +1177,16 @@ class Pipe:
                             break
                     raise _Failure(_envelope_text(raw[:ERROR_BODY_MAX_BYTES]), incomplete=False)
                 agent_list: list[str] = []
+                added: list[str] = []
                 async for delta in _deltas(response.aiter_lines(), final, agent_list,
-                                           step if tools else None):
-                    if text := shown.feed(delta):
+                                           step if tools else None, added if compact else None):
+                    if delta is SUMMARISING:
+                        # The answer is complete: show all of it before the wait for the summary.
+                        yield (shown.close() + (agent_list[0] if agent_list else shown.newlines())
+                               + (_image_reads_block(final) if images_on else ""))
+                        shown_whole = True
+                        await status(PROGRESS_TEXTS[("compacting", "started")], False)
+                    elif text := shown.feed(delta):
                         yield text
             if text := shown.close():
                 yield text
@@ -1044,8 +1198,10 @@ class Pipe:
                          and final.get("feedback_suppressed") is not True
                          else "")
             reads = _image_reads_block(final) if images_on else ""
-            pending = "" if reference or reads else shown.newlines()
-            if text := (agent_list[0] if agent_list else pending) + reads + reference:
+            pending = "" if reference or reads or added else shown.newlines()
+            whole = "" if shown_whole else (agent_list[0] if agent_list else pending) + reads
+            # The summary block stands before the reference line, which stays last.
+            if text := whole + "".join(added) + reference:
                 yield text
             for source in _source_events(final):
                 await event(source)

@@ -34,6 +34,7 @@ try:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_chat_compact_fits,
         require_no_retired_keys,
         require_plan_effort_sent,
         require_research_mode_starts,
@@ -68,6 +69,7 @@ except ModuleNotFoundError:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_chat_compact_fits,
         require_no_retired_keys,
         require_plan_effort_sent,
         require_research_mode_starts,
@@ -369,6 +371,12 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     # The planning effort a pod would refuse to start with (listed, and sent), after the tunables.
     try:
         require_plan_effort_sent(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+    # The auto-compact threshold a pod would refuse to start with, against the model window.
+    try:
+        reasoning_overrides(os.environ)
+        require_chat_compact_fits(os.environ)
     except ValueError as exc:
         die(str(exc))
 

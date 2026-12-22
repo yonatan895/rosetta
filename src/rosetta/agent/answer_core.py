@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from itertools import zip_longest
 from typing import Any, Final, Literal, Protocol, TypedDict
 
+import httpx2
 from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.trace import SpanKind, Status, StatusCode
@@ -131,6 +132,8 @@ class AnswerCoreInput:
     identifier_lookups: identifier_lookups.LookupOutcome | None = None
     # The turn's read-whole stage (READ_WHOLE_ENABLED); None when it did not run.
     read_whole: answer_whole.WholeOutcome | None = None
+    # The summary of the chat's earlier part as the prompt holds it (agent/chat_compact.py).
+    earlier_chat: str | None = None
 
 
 class ComplexityClassifier(Protocol):
@@ -255,7 +258,7 @@ def _topic_anchor(literal: str, history: list[ChatMessage], settings: Settings) 
     identifier = names_identifier(literal)
     if identifier and not chat_topic.asks_about_an_earlier_topic(literal):
         return None
-    earlier = [m.content for m in reversed(history[-settings.chat_max_turns:]) if m.role == "user"]
+    earlier = [m.content for m in reversed(history[-settings.chat_history_messages():]) if m.role == "user"]
     previous: str | None = None
     topic: str | None = None
     for text in earlier[:chat_topic.LOOKBACK_MESSAGES]:
@@ -553,6 +556,10 @@ class AnswerCoreOutput:
     # The answer ended on the length limit after model text reached the client: the transports
     # end what they show with CUT_OFF_LINE (always; docs/agent.md#length-recovery). Never parsed or stored.
     cut_off: bool = False
+    # The final prompt's count (None on the no-tokenizer path) and the older turns left out of it:
+    # what chat auto-compact decides on.
+    prompt_tokens: int | None = None
+    turns_omitted: int = 0
 
 
 class CoreToken(TypedDict):
@@ -706,6 +713,8 @@ async def _prepare_prompt(
             image_kw: dict[str, Any] = (
                 {"images": input_data.images} if input_data.images is not None else {}
             )
+            if input_data.earlier_chat is not None:
+                extra["earlier_chat"] = input_data.earlier_chat
             return await asyncio.to_thread(
                 build_chat_fn,
                 input_data.messages,
@@ -824,6 +833,8 @@ def _finalize_answer(
         reasoning_effort=reasoning_effort,
         message_omitted_chars=prepared.message_omitted_chars,
         observations_only=observations_only,
+        prompt_tokens=prepared.prompt_tokens,
+        turns_omitted=prepared.turns_omitted,
     )
 
 
@@ -1174,6 +1185,22 @@ def _kept(first: ChatResult, again: ChatResult, prepared: PreparedPrompt) -> boo
     return again.finish_reason != "length" or len(text) >= len(first_text)
 
 
+def _without_older_turns(
+    input_data: AnswerCoreInput, settings: Settings, exc: BaseException,
+) -> AnswerCoreInput | None:
+    """With auto-compact on, the turn with only the chat's last exchange, when the endpoint refused
+    the prompt that held more (HTTP 400: a count, or the bound that stood in for one, was too low
+    for its window); else None. The turn is then asked once more, and the chat is summarised."""
+    if not settings.chat_compact_at_tokens or not isinstance(exc, httpx2.HTTPStatusError):
+        return None
+    messages = input_data.messages or []
+    last = next((i for i in range(len(messages) - 2, -1, -1) if messages[i].role == "user"), 0)
+    if exc.response.status_code != 400 or last == 0:
+        return None
+    log.warning("answer prompt refused by the endpoint; asked again without the older chat")
+    return replace(input_data, messages=messages[last:])
+
+
 async def execute_answer_core(
     input_data: AnswerCoreInput,
     deps: AnswerCoreDeps,
@@ -1227,7 +1254,16 @@ async def execute_answer_core(
 
     t0 = time.monotonic()
     cap = _output_cap(settings, complexity, prepared)
-    chat_res = await _answer_call(deps, prepared, effort, temperature, cap, llm_model, root_ctx)
+    try:
+        chat_res = await _answer_call(deps, prepared, effort, temperature, cap, llm_model, root_ctx)
+    except LLMChatError as exc:
+        shorter = _without_older_turns(input_data, settings, exc.__cause__ or exc)
+        if shorter is None:
+            raise
+        prepared = replace(await _build_prepared_prompt(
+            shorter, deps, hits, complexity, effort, root_ctx, temperature, coding, spl), turns_omitted=1)
+        cap = _output_cap(settings, complexity, prepared)
+        chat_res = await _answer_call(deps, prepared, effort, temperature, cap, llm_model, root_ctx)
     # Nothing of a buffered answer has reached the client: a length finish may be asked again.
     lower = _length_retry_effort(
         settings, input_data, effort, chat_res.finish_reason, deadline_left, deadline_s
@@ -1347,10 +1383,23 @@ async def execute_answer_core_stream(
     if on_answer is not None:
         on_answer()
     # Closed with the turn: a client that leaves closes the model's stream at once.
-    async with aclosing(_stream_call(deps, prepared, effort, temperature, cap, llm_model,
-                                     root_ctx, t0, call)) as first_events:
-        async for event in first_events:
-            yield event
+    try:
+        async with aclosing(_stream_call(deps, prepared, effort, temperature, cap, llm_model,
+                                         root_ctx, t0, call)) as first_events:
+            async for event in first_events:
+                yield event
+    except httpx2.HTTPStatusError as exc:
+        shorter = None if call.content_parts else _without_older_turns(input_data, settings, exc)
+        if shorter is None:
+            raise
+        prepared = replace(await _build_prepared_prompt(
+            shorter, deps, hits, complexity, effort, root_ctx, temperature, coding, spl), turns_omitted=1)
+        cap = _output_cap(settings, complexity, prepared)
+        call = _StreamCall()
+        async with aclosing(_stream_call(deps, prepared, effort, temperature, cap, llm_model,
+                                         root_ctx, t0, call)) as shorter_events:
+            async for event in shorter_events:
+                yield event
     finish_reason = call.finish_reason
     # Only a call that ended on length before any of its text reached the client is asked again;
     # blank deltas are no text, as for the buffered answer.

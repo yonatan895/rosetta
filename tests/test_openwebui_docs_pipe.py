@@ -1279,15 +1279,15 @@ def test_open_webui_pin_and_install_header():
     assert fields["title"] == "Rosetta"
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
-    # `os` reads only the chart's switches (research mode, tool research and state of play), the
-    # audit keys, the read secret and the tool-research entry's secret; `hashlib` and `hmac`
+    # `os` reads only the chart's switches (research mode, tool research, state of play
+    # and the auto-compact threshold), the audit keys, the read secret and the tool-research entry's secret; `hashlib` and `hmac`
     # compute the audit tag.
     assert imports <= {"__future__", "collections", "hashlib", "hmac", "json", "os", "re",
                        "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
-        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV"}
+        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "COMPACT_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 
 
@@ -3281,7 +3281,7 @@ def test_state_of_play_sends_the_whole_chat_and_passes_the_agents_text_unchanged
     """The field at the standard depth, every turn, no searching status; the label, the
     coverage line and the carried-over block pass the citations filter unchanged, and a draft
     gets no answer reference (it cannot be rated)."""
-    from rosetta.agent import state_of_play
+    from rosetta.agent import chat_compact, state_of_play
 
     monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
     closing = ("Latest state: ok (Noa).\n\nEstablished\n- p. 3 of the listing (Noa)\n\n"
@@ -3294,10 +3294,14 @@ def test_state_of_play_sends_the_whole_chat_and_passes_the_agents_text_unchanged
                                   extra=state_of_play.final_fields()),
               format_openai_done()]
     fake = FakeAgent(frames)
+    # A summary in the chat is left out: this entry reads the messages themselves.
+    monkeypatch.setenv(docs_pipe.COMPACT_ENV, "32000")
     turns = _messages(("user", "Noa: job failed"), ("assistant", "An answer."),
                       ("user", "State of play"))
+    block = chat_compact.render(chat_compact.Block("Goal: SUMMARY", 0, 2, ""))
+    stored = [turns[0], {**turns[1], "content": turns[1]["content"] + block}, turns[2]]
     # The person asking is not who wrote the earlier messages: no name from __user__ is sent.
-    content, events = run_pipe(fake, messages=turns, body_extra={"model": SOP_MODEL},
+    content, events = run_pipe(fake, messages=stored, body_extra={"model": SOP_MODEL},
                                user={"id": "u2", "name": "Asker Name", "email": "asker@example.invalid"})
     (body,) = fake.bodies()
     assert b"Asker Name" not in fake.requests[0].content and b"asker@" not in fake.requests[0].content
@@ -3369,3 +3373,177 @@ def test_the_agents_cut_off_line_is_shown_as_answer_text_never_as_the_list(cited
     deltas = ("Reissue the command.", CUT_OFF_SUFFIX, *((listed,) if cited else ()))
     content, _ = run_pipe(FakeAgent(_frames(*deltas, finish="length", meta=meta)))
     assert content == "Reissue the command." + CUT_OFF_SUFFIX + (SHOWN_LIST_A if cited else "")
+
+
+# --- Chat auto-compact (docs/agent.md#chat-auto-compact) -------------------------------------------
+
+
+COMPACT_AT = 32_000
+
+
+@pytest.fixture
+def compact_on(monkeypatch):
+    """The threshold on both sides, set before `real_agent` starts the agent, as the chart sets it."""
+    monkeypatch.setenv("CHAT_COMPACT_AT_TOKENS", str(COMPACT_AT))
+    monkeypatch.setenv(docs_pipe.COMPACT_ENV, str(COMPACT_AT))
+    monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
+
+
+def _sent(transport: Any) -> tuple[httpx.MockTransport, list[dict[str, Any]]]:
+    """The transport, and the bodies the Pipe sends through it."""
+    bodies: list[dict[str, Any]] = []
+
+    def capture(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return transport.handle_request(request)
+
+    return httpx.MockTransport(capture), bodies
+
+
+def _summarising_llm(monkeypatch: pytest.MonkeyPatch, prompt_tokens: int) -> Any:
+    """The agent's model with a stated prompt size; its summary calls answer one fixed text."""
+    from rosetta.agent import app as app_mod
+    from rosetta.agent import chat_compact
+    from rosetta.ports import ChatResult, TokenUsage
+
+    class LLM:
+        def __init__(self) -> None:
+            self.size, self.summaries = prompt_tokens, 0
+            self.prompts: list[Any] = []
+            self.asked: list[Any] = []
+
+        async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            assert messages[0].content == chat_compact.SYSTEM_PROMPT
+            self.summaries += 1
+            self.asked.append(messages)
+            return ChatResult(content="Goal: הקמת CICS מחדש, version 3.1 <b>&amp;", finish_reason="stop",
+                              usage=TokenUsage())
+
+        async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+            self.prompts.append(messages)
+            yield {"type": "token", "delta": "Reissue the command.\n\n", "ttft_ms": 3}
+            yield {"type": "token", "delta": f"Citations:\n- {CITE_A}\n"}
+            yield {"type": "done", "finish_reason": "stop", "ttft_ms": 3,
+                   "usage": TokenUsage(prompt_tokens=self.size, completion_tokens=5, total_tokens=5)}
+
+    llm = LLM()
+    monkeypatch.setattr(app_mod, "llm", llm)
+    return llm
+
+
+def _next(messages: list[dict[str, Any]], content: str, question: str = "And then?") -> list[dict[str, Any]]:
+    return [*messages, {"role": "assistant", "content": content}, {"role": "user", "content": question}]
+
+
+def test_round_trip_a_long_chat_goes_on_from_its_summary(compact_on, real_agent, monkeypatch):
+    """A chat over the old body cap is sent whole. The answer that passes the threshold is shown
+    with its sources before the summary starts; the block is stored in it, before the reference.
+    From then on the Pipe sends the block and the newest messages; a second summary extends it. An
+    earlier message edited in place sends the whole chat again; so does a chat with the key off,
+    without any block."""
+    from rosetta.agent import chat_compact
+
+    llm = _summarising_llm(monkeypatch, COMPACT_AT)
+    transport, bodies = _sent(real_agent[0])
+    messages = [*_history(8, 24000), {"role": "user", "content": QUESTION}]
+    content, events = run_pipe(None, transport=transport, messages=messages)
+    assert [m["content"] for m in bodies[0]["messages"]] == [m["content"] for m in messages]
+    shown = [e["data"]["description"] if e["type"] == "status" else e["type"] for e in events]
+    assert "Summarising the earlier part of this chat…" in shown and TRIM_NOTE not in shown[-1]
+    assert content.startswith(f"Reissue the command.\n\n**Citations:**\n- {CITE_A}\n\n<details>\n")
+    assert re.search(r"</details>\n\nAnswer reference: `[0-9a-f]{12}`\Z", content)
+    assert "&lt;b&gt;&amp;amp;" in content and content.count("<details>") == 1
+
+    llm.size = 10
+    messages = _next(messages, content)
+    second, _ = run_pipe(None, transport=transport, messages=messages)
+    head, *rest = bodies[1]["messages"]
+    assert head["role"] == "assistant" and chat_compact.take_blocks(head["content"])[0] == ""
+    assert rest[-3:] == [{"role": "user", "content": QUESTION},
+                         {"role": "assistant", "content": f"Reissue the command.\n\n**Citations:**\n- {CITE_A}"},
+                         {"role": "user", "content": "And then?"}]
+    covers = chat_compact.take_blocks(head["content"])[1].covers
+    assert covers + len(rest) == len(messages) and "הקמת CICS מחדש, version 3.1 <b>&amp;" in llm.prompts[-1][-1].content
+
+    llm.size = COMPACT_AT
+    messages = _next(messages, second, "x " * 9000)
+    third, _ = run_pipe(None, transport=transport, messages=messages)
+    messages = _next(messages, third, "y " * 9000)
+    fourth, _ = run_pipe(None, transport=transport, messages=messages)
+    assert llm.summaries >= 2
+    llm.size = 10
+    messages = _next(messages, fourth)
+    run_pipe(None, transport=transport, messages=messages)
+    head, *rest = bodies[-1]["messages"]
+    block = chat_compact.take_blocks(head["content"])[1]
+    assert block.covers > covers and block.covers + len(rest) == len(messages)
+
+    edited = [{**messages[0], "content": "edited"}, *messages[1:]]
+    run_pipe(None, transport=transport, messages=edited)
+    whole = [m["content"] for m in bodies[-1]["messages"]]
+    assert whole[0] == "edited" and len(whole) == len(messages) and not any("<details>" in c for c in whole)
+    monkeypatch.delenv(docs_pipe.COMPACT_ENV)
+    run_pipe(None, transport=transport, messages=messages[-3:])
+    assert not any("<details>" in m["content"] for m in bodies[-1]["messages"])
+
+
+def test_round_trip_a_summary_of_a_larger_window_serves_a_smaller_one(monkeypatch, request):
+    """The chat moves to a model with a quarter of the window. What was kept word for word is by
+    then larger than the new threshold: the turn is answered from the newest messages, and the
+    next summary is written with the earlier one in it."""
+    from rosetta.agent import app as app_mod
+    from rosetta.agent import chat_compact
+
+    monkeypatch.setenv("CHAT_COMPACT_AT_TOKENS", "160000")
+    monkeypatch.setenv(docs_pipe.COMPACT_ENV, "160000")
+    llm = _summarising_llm(monkeypatch, 160_000)
+    real = request.getfixturevalue("real_agent")[0]
+    monkeypatch.setattr(app_mod, "llm", llm)
+    transport, _ = _sent(real)
+    messages = [*_history(8, 60000), {"role": "user", "content": QUESTION}]
+    first, _ = run_pipe(None, transport=transport, messages=messages)
+    calls = llm.summaries
+    messages = [*_next(messages, first, "z " * 9000), *_history(12, 9000), {"role": "user", "content": "And then?"}]
+    llm.size = 10
+    for name, value in (("chat_compact_at_tokens", COMPACT_AT), ("llm_max_model_len", 49_152)):
+        monkeypatch.setattr(app_mod.settings, name, value)
+    second, _ = run_pipe(None, transport=transport, messages=messages)
+    assert second.startswith("Reissue the command.") and llm.summaries > calls
+    block = chat_compact.take_blocks(second)[1]
+    assert block is not None and block.covers > chat_compact.take_blocks(first)[1].covers
+    assert "הקמת CICS" in llm.asked[calls][-1].content
+    assert sum(len(m.content) for m in llm.prompts[-1]) < 4 * 49_152
+
+
+def test_a_connection_lost_during_the_summary_leaves_a_complete_answer(compact_on):
+    """The answer had finished: its list, sources and final status stay, with no failure text. The
+    same break without the key is a cut-off answer, as before."""
+    from rosetta.agent.sse import format_openai_progress
+
+    frames = [*_frames("Answer.", done=False), format_openai_progress("chatcmpl-x", "m", 3, "compacting", "started")]
+    content, events = run_pipe(FakeAgent(frames))
+    assert content == f"Answer.\n\n**Citations:**\n- {CITE_A}"
+    assert _statuses(events)[-1]["description"] == SOURCE_MATCHED and len(_sources(events)) == 1
+
+
+@pytest.mark.parametrize("tokens, window", [(235_000, 262_144), (400_000, 1_000_000)])
+def test_round_trip_at_the_size_a_site_sets(tokens, window, monkeypatch, request):
+    """A chat of about four characters a token up to the threshold goes through the Pipe and the
+    agent whole and comes back summarised; the next request is a small one."""
+    monkeypatch.setenv("CHAT_COMPACT_AT_TOKENS", str(tokens))
+    monkeypatch.setenv(docs_pipe.COMPACT_ENV, str(tokens))
+    monkeypatch.setenv("LLM_MAX_MODEL_LEN", str(window))
+    real = request.getfixturevalue("real_agent")[0]
+    llm = _summarising_llm(monkeypatch, tokens)
+    transport, bodies = _sent(real)
+    turns = tokens * 4 // 10_000
+    messages = [*_messages(*(
+        ("user" if n % 2 == 0 else "assistant", f"turn {n} " + "the job ended " * 714)
+        for n in range(turns // 2 * 2))), {"role": "user", "content": QUESTION}]
+    size = sum(len(m["content"]) for m in messages)
+    assert size > tokens * 3.9
+    content, _ = run_pipe(None, transport=transport, messages=messages)
+    assert sum(len(m["content"]) for m in bodies[0]["messages"]) == size
+    run_pipe(None, transport=transport, messages=_next(messages, content))
+    assert sum(len(m["content"]) for m in bodies[1]["messages"]) < tokens and llm.summaries >= 1
+    assert "הקמת CICS" in llm.prompts[-1][-1].content

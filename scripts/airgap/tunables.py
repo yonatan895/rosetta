@@ -476,6 +476,16 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="the maintainer's decision on progress frames for direct SSE clients (on is a default change)",
             review_by="2027-02-01"),
+    # Chat auto-compact (docs/agent.md#chat-auto-compact); the docs Pipe reads the same value.
+    Tunable("CHAT_COMPACT_AT_TOKENS", "int", 0, _AGENT, "measured",
+            "A chat is sent whole until an answer's prompt (system text, chat, question, excerpts and live "
+            "reads) reaches this many tokens; the model then writes a summary of the older part after that "
+            "answer, and the newest messages stay word for word. While set, CHAT_MAX_TURNS and "
+            "CHAT_MAX_PRIOR_TURN_CHARS have no effect. With LLM_RESERVED_OUTPUT_TOKENS, the larger thinking "
+            "reserve and the 128-token margin it must fit LLM_MAX_MODEL_LEN (docs/agent.md#chat-auto-compact).",
+            minimum=32000, maximum=1000000,
+            unset_means="keeps the last CHAT_MAX_TURNS messages, each cut to CHAT_MAX_PRIOR_TURN_CHARS",
+            lifecycle="capacity"),
     # State of play (docs/agent.md#state-of-play); the chart also lists the Open WebUI entry
     # from the switch.
     Tunable("STATE_OF_PLAY_ENABLED", "bool", False, _AGENT, "operational",
