@@ -1,5 +1,5 @@
 {
-  "about": "The fixed SMF search templates of the tool-research Splunk tool (ADR-0017 D3, ADR-0015 D2). Template text is fixed at build; site names (index, sourcetype, field names, retention) come from operator keys and fill the <<source.name>> slots; <<*.name>> joins a name over the template's configured sources. {param} placeholders take only validated parameter values, inside the template's double quotes. The gateway composes the search, the agent reads the names and parameter kinds. No site fact belongs here.",
+  "about": "The fixed SMF search templates of the tool-research Splunk tool (ADR-0017 D3, ADR-0015 D2). Template text is fixed at build; site names (index, sourcetype, field names, retention) come from operator keys and fill the <<source.name>> slots; <<*.name>> joins a name over the template's configured sources. <<gateway.max_rows>> is the gateway's row cap, the count its last head keeps: a template that lists events newest first cuts to it after its filters and before its sort, never before a filter or stats. {param} placeholders take only validated parameter values, inside the template's double quotes. The gateway composes the search, the agent reads the names and parameter kinds. No site fact belongs here.",
   "sources": {
     "smf30": {
       "title": "SMF 30 step-end records",
@@ -113,7 +113,7 @@
       "terms": {
         "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"4\" <<smf30.job>>=\"{job}\""
       },
-      "pipeline": "| sort 0 - _time | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS proc_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code | table ended, job, step, proc_step, program, completion_code, abend_code"
+      "pipeline": "| fields _time, <<smf30.job>>, <<smf30.step>>, <<smf30.procstep>>, <<smf30.program>>, <<smf30.completion>>, <<smf30.abend>> | fields - _raw | head <<gateway.max_rows>> | sort 0 - _time | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS proc_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code | table ended, job, step, proc_step, program, completion_code, abend_code"
     },
     {
       "name": "failed-steps",
@@ -133,7 +133,7 @@
       "terms": {
         "smf30": "sourcetype=\"<<smf30.sourcetype>>\" <<smf30.subtype>>=\"4\""
       },
-      "pipeline": "| eval mfr_cc=tonumber(<<smf30.completion>>) | where (isnotnull(<<smf30.abend>>) AND <<smf30.abend>>!=\"\") OR mfr_cc>0 | sort 0 - _time | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS proc_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code | table ended, job, step, proc_step, program, completion_code, abend_code"
+      "pipeline": "| fields _time, <<smf30.job>>, <<smf30.step>>, <<smf30.procstep>>, <<smf30.program>>, <<smf30.completion>>, <<smf30.abend>> | fields - _raw | eval mfr_cc=tonumber(<<smf30.completion>>) | where (isnotnull(<<smf30.abend>>) AND <<smf30.abend>>!=\"\") OR mfr_cc>0 | head <<gateway.max_rows>> | sort 0 - _time | eval ended=strftime(_time, \"%Y-%m-%dT%H:%M:%S%z\") | rename <<smf30.job>> AS job, <<smf30.step>> AS step, <<smf30.procstep>> AS proc_step, <<smf30.program>> AS program, <<smf30.completion>> AS completion_code, <<smf30.abend>> AS abend_code | table ended, job, step, proc_step, program, completion_code, abend_code"
     },
     {
       "name": "jobs-by-dataset",

@@ -2768,3 +2768,20 @@ Nothing is removed from the extension surface.
   stay in Open WebUI's database, encrypted; revoke them in LiteLLM.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 The searches for job steps and failed steps stop at the row cap before they sort
+
+- The built-in Splunk searches `job-steps` and `failed-steps` now drop the columns they do not show, apply
+  their filter, keep the newest rows up to the gateway's row cap (`backend.max_rows`) and then sort. Before,
+  they sorted every match of the window and cut last. With more matches than the cap, Splunk can stop
+  early; with fewer, nothing is faster.
+- Rows, order, columns and the line about the row cap are meant to be the same. That rests on two
+  properties of Splunk that only a site can show, so before the first deploy run the
+  [check](team-tools.md#splunk-row-template-check): the old and the new text side by side on a fixed past
+  window. It says what to do if they differ.
+- `jobs-by-program` and `jobs-by-dataset` count over the whole window and are unchanged. No key,
+  parameter, limit or prompt changes.
+
+To go back, deploy the release before.
+
+Nothing is removed from the extension surface.
