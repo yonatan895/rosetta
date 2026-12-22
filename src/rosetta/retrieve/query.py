@@ -15,7 +15,7 @@ import threading
 import time
 import unicodedata
 from collections import defaultdict
-from collections.abc import Collection, Coroutine, Sequence
+from collections.abc import Coroutine, Sequence
 from typing import TYPE_CHECKING, Any
 
 from opentelemetry import trace
