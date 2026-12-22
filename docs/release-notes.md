@@ -2768,3 +2768,13 @@ Nothing is removed from the extension surface.
   stay in Open WebUI's database, encrypted; revoke them in LiteLLM.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 The scheduled site evaluation can be deployed
+
+- With `SITE_EVAL_ENABLED=true` the API server refused the `rag-site-eval` CronJob, because one condition of its
+  pod failure policy had no `status`. `airgap:deploy` then stopped halfway: the agent already had its new settings,
+  and the steps after the Helm release did not run. The chart now states the value.
+- With the key off, its default, nothing changes. After a deploy that stopped this way, deploy this release, or
+  take the key out and deploy again.
+
+Nothing is removed from the extension surface.
