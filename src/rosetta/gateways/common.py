@@ -76,15 +76,28 @@ ERRORS: Final[dict[str, str]] = {
 }
 
 
-class GatewayError(Exception):
-    """A refused or failed tool call with a fixed client-facing message."""
+# Why a backend call brought nothing, for the decision log: no connection was made; the backend
+# asked for fewer calls (429); it was overloaded (503); Splunk's limit of searches at once, or a
+# disk limit, was reached; no answer came in time; a connection broke after the request was sent;
+# any other status; an error of the protocol, or of the search itself, in no form known here.
+CAUSES: Final = frozenset({
+    "not_connected", "rate", "overloaded", "search_quota", "disk_quota", "timeout", "broken",
+    "status", "rpc_error", "search_error",
+})
 
-    def __init__(self, code: str) -> None:
-        if code not in ERRORS:
+
+class GatewayError(Exception):
+    """A refused or failed tool call with a fixed client-facing message. `cause` is the
+    operator's finer class of it, one of `CAUSES`, for the decision log only."""
+
+    def __init__(self, code: str, cause: str | None = None, retry_after_s: float | None = None) -> None:
+        if code not in ERRORS or (cause is not None and cause not in CAUSES):
             raise ValueError("unknown gateway error code")
         super().__init__(code)
         self.code = code
         self.message = ERRORS[code]
+        self.cause = cause
+        self.retry_after_s = retry_after_s
 
 
 class GatewayConfigError(Exception):
@@ -243,6 +256,18 @@ def load_config(
 # --- tools and argument validation ----------------------------------------------------
 
 
+@dataclass
+class CallFacts:
+    """What a handler notes of its backend calls for the decision log: numbers only."""
+
+    tries: int = 0
+    pause_s: float = 0.0
+
+
+def _no_more() -> bool:
+    return False
+
+
 @dataclass(frozen=True)
 class ToolContext:
     """What a handler knows about its call. There are deliberately no headers:
@@ -257,6 +282,9 @@ class ToolContext:
     ends_at: float | None = None
     # Set once nobody waits for the result any more.
     abandoned: asyncio.Event = field(default_factory=asyncio.Event)
+    # Whether this call may ask the backend once more now; asking counts it (`UserLimiter.again`).
+    again: Callable[[], bool] = _no_more
+    facts: CallFacts = field(default_factory=CallFacts)
 
 
 @dataclass(frozen=True)
@@ -758,6 +786,9 @@ QUEUE_PER_SLOT: Final = 3
 # A caller that states its time is answered this much before that time is over, so it reads the
 # gateway's own reason and not its own timeout.
 ANSWER_MARGIN_S: Final = 0.5
+# Repeated backend calls in one minute, over all callers. Each counts under the per-minute rates
+# too, so this is the part of them that repeats may take: a third of the Splunk gateway's.
+AGAIN_PER_MINUTE: Final = 20
 
 
 @dataclass(eq=False)
@@ -800,6 +831,7 @@ class UserLimiter:
         self._total_active = 0
         self._turns: dict[tuple[str, str], int] = {}
         self._waiting: list[_Waiting] = []
+        self._again: deque[float] = deque()
 
     async def acquire(
         self,
@@ -865,6 +897,24 @@ class UserLimiter:
         if cap is not None and len(total) + len(self._waiting) >= cap:
             raise GatewayError("rate_limited")
 
+    def again(self, sub: str, own: Limits) -> bool:
+        """Whether a call that holds its slot may ask the backend once more: inside the rates,
+        where it counts as a call, and inside the limit of repeats."""
+        try:
+            self._check_rates(sub, own)
+        except GatewayError:
+            return False
+        now = self._clock()
+        while self._again and now - self._again[0] >= 60.0:
+            self._again.popleft()
+        if len(self._again) >= AGAIN_PER_MINUTE:
+            return False
+        self._again.append(now)
+        self._calls[sub].append(now)
+        if self._limits.rate_per_minute_total is not None:
+            self._total_calls.append(now)
+        return True
+
     def _free(self, sub: str, own: Limits) -> bool:
         total = self._limits.max_concurrent_total
         return self._active.get(sub, 0) < own.max_concurrent_per_user and (
@@ -929,6 +979,7 @@ def _log_call(
     stats: RenderStats | None,
     elapsed_ms: int,
     caller_hash: str | None = None,
+    extra: Mapping[str, object] | None = None,
 ) -> None:
     line = {
         "action": "gateway_call",
@@ -942,6 +993,7 @@ def _log_call(
         "bytes_out": stats.bytes_out if stats else 0,
         "truncated": stats.truncated if stats else False,
         "elapsed_ms": elapsed_ms,
+        **(extra or {}),
     }
     log.log(logging.INFO if decision == "ok" else logging.WARNING, json.dumps(line))
 
@@ -957,10 +1009,13 @@ CONNECT_TIMEOUT_S: Final = 5.0
 
 
 def _unanswered(exc: httpx2.HTTPError) -> GatewayError:
-    """No connection was made: the backend is unavailable. One was made and the answer did not
-    come in time: the call timed out."""
-    slow = isinstance(exc, httpx2.TimeoutException) and not isinstance(exc, httpx2.ConnectTimeout)
-    return GatewayError("upstream_timeout" if slow else "upstream_unavailable")
+    """No connection was made: the backend is unavailable and was asked nothing. One was made and
+    the answer did not come in time: the call timed out. It broke: the backend may have run it."""
+    if isinstance(exc, (httpx2.ConnectError, httpx2.ConnectTimeout)):
+        return GatewayError("upstream_unavailable", "not_connected")
+    if isinstance(exc, httpx2.TimeoutException):
+        return GatewayError("upstream_timeout", "timeout")
+    return GatewayError("upstream_unavailable", "broken")
 
 
 @dataclass(frozen=True)
@@ -990,13 +1045,23 @@ class UpstreamTail:
     complete: bool
 
 
+async def _head(response: httpx2.Response) -> str:
+    """The first 4 KiB of a refusal's text, to be classed and dropped."""
+    body = b""
+    async for chunk in response.aiter_bytes():
+        body += chunk
+        if len(body) >= 4096:
+            break
+    return body[:4096].decode("utf-8", "replace")
+
+
 def _raise_for_status(status: int) -> None:
     if status in (401, 403):
         raise GatewayError("upstream_refused")
     if status == 404:
         raise GatewayError("not_found")
     if status == 429 or status >= 500 or 300 <= status < 400:
-        raise GatewayError("upstream_unavailable")
+        raise GatewayError("upstream_unavailable", "status")
     if not 200 <= status < 300:
         raise GatewayError("upstream_error")
 
@@ -1113,10 +1178,12 @@ class UpstreamClient:
         json_body: object | None = None,
         headers: Mapping[str, str] | None = None,
         max_bytes: int | None = None,
+        refused: Callable[[int, str | None, str], GatewayError] | None = None,
     ) -> UpstreamResponse:
         """`request`, but reading stops after the first chunk `until(content_type, chunk)`
         accepts (a stream the server keeps open). The whole call must finish within
-        `deadline_s`, else `upstream_timeout` (never a partial body)."""
+        `deadline_s`, else `upstream_timeout` (never a partial body). `refused` classes a 429
+        or a 503 from its status, its `Retry-After` and the head of its text."""
         cap = self._max_bytes if max_bytes is None else max_bytes
         if cap <= 0 or not deadline_s > 0:
             raise ValueError("max_bytes and deadline_s must be positive")
@@ -1136,6 +1203,8 @@ class UpstreamClient:
                     timeout=self._timeout,
                 ) as response:
                     status = response.status_code
+                    if refused is not None and status in (429, 503):
+                        raise refused(status, response.headers.get("retry-after"), await _head(response))
                     _raise_for_status(status)
                     content_type = response.headers.get("content-type", "")
                     kept = {k.lower(): v for k, v in response.headers.items()}
@@ -1146,7 +1215,7 @@ class UpstreamClient:
                         if until(content_type, chunk):
                             break
         except TimeoutError:
-            raise GatewayError("upstream_timeout") from None
+            raise GatewayError("upstream_timeout", "timeout") from None
         except httpx2.HTTPError as exc:
             raise _unanswered(exc) from None
         return UpstreamResponse(status, bytes(body), content_type, kept)
@@ -1427,8 +1496,9 @@ class GatewayApp:
         slot = await self.limiter.acquire(
             principal.sub, self.caller_limits, turn=turn, wait_s=wait_s, gone=gone
         )
-        # A handler that finishes for nobody still ends: its own backend limit is shorter.
-        limit_s = self.limits.tool_timeout_s if self.finish_abandoned else ctx.ends_at - clock()
+        # A handler that finishes for nobody still ends: each backend call has its own shorter
+        # limit, and the last one starts before half of the call's time.
+        limit_s = 2 * self.limits.tool_timeout_s if self.finish_abandoned else ctx.ends_at - clock()
 
         async def handled() -> ToolOutput:
             return await asyncio.wait_for(tool.handler(ctx, args), limit_s)
@@ -1471,6 +1541,8 @@ class GatewayApp:
         started = time.monotonic()
         stats: RenderStats | None = None
         decision = "ok"
+        facts = CallFacts()
+        extra: dict[str, object] = {}
         try:
             args = validate_arguments(tool, arguments, self.limits)
             # One time for the wait and the call: the gateway's own limit, less when the caller
@@ -1479,7 +1551,9 @@ class GatewayApp:
             if time_left_s is not None:
                 time_s = min(time_s, max(time_left_s - ANSWER_MARGIN_S, time_left_s / 2))
             ctx = ToolContext(self.gateway, principal, request_id, caller_hash, self.limits,
-                              ends_at=asyncio.get_running_loop().time() + time_s)
+                              ends_at=asyncio.get_running_loop().time() + time_s, facts=facts,
+                              again=lambda: self.limiter.again(
+                                  principal.sub, self.caller_limits or self.limits))
             output = await self._run(principal, tool, args, ctx, caller_hash,
                                      time_s * QUEUE_WAIT_SHARE, gone)
             if not isinstance(output, ToolOutput):
@@ -1491,6 +1565,8 @@ class GatewayApp:
             }
         except GatewayError as exc:
             decision = exc.code
+            if exc.cause is not None:
+                extra["cause"] = exc.cause
         except TimeoutError:
             decision = "upstream_timeout"
         except _Disconnected:
@@ -1509,8 +1585,10 @@ class GatewayApp:
                 )
             )
         elapsed_ms = int((time.monotonic() - started) * 1000)
+        if facts.tries > 1:
+            extra |= {"tries": facts.tries, "pause_ms": int(facts.pause_s * 1000)}
         _log_call(
-            self.gateway, request_id, principal, tool.name, decision, stats, elapsed_ms, caller_hash
+            self.gateway, request_id, principal, tool.name, decision, stats, elapsed_ms, caller_hash, extra
         )
         if decision == "caller_left":
             raise _Disconnected

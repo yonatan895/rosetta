@@ -1134,7 +1134,7 @@ def test_tool_code_never_sees_open_webui_headers_or_identity():
     ctx, _ = handler.calls[0]
     assert ctx.principal.sub == "user-1"
     assert [f.name for f in dataclasses.fields(gw.ToolContext)] == [
-        "gateway", "principal", "request_id", "sub_hash", "limits", "ends_at", "abandoned"
+        "gateway", "principal", "request_id", "sub_hash", "limits", "ends_at", "abandoned", "again", "facts"
     ]
 
 
@@ -1491,7 +1491,7 @@ def test_every_call_ends_in_its_time_and_gives_its_slot_back(
             assert abs(answer[0] - span[1]) < 1e-6 and abs(span[1] - span[0] - ask.runs) < 1e-6
         else:
             assert answer is None or answer[1] == "upstream_timeout"
-            stopped = span[0] + min(ask.runs, 60.0) if finish else min(ends, left_at)
+            stopped = span[0] + min(ask.runs, 120.0) if finish else min(ends, left_at)
             assert abs(span[1] - stopped) < 1e-6
 
 
