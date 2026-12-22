@@ -659,8 +659,9 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=6,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_SPLUNK_CALLS", "int", 2, _AGENT, "measured",
-            "Splunk searches of a tool-research turn; the key can only lower the ceiling.",
-            minimum=1, maximum=2,
+            "Splunk searches of a tool-research turn; 3 or 4 needs a look at the shared Splunk "
+            "user's search quota first (docs/deploy.md#splunk-searches-per-turn).",
+            minimum=1, maximum=4,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_SPLUNK_TIMEOUT_S", "float", 60.0, _AGENT, "operational",
             "Seconds the agent waits for one Splunk search of a tool-research turn.",

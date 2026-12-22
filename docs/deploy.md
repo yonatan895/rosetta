@@ -3607,7 +3607,12 @@ release value or script output changes, whatever the keys below hold.
   mode, one equal to Open WebUI's bearer (`E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED`); no value or
   site name is shown. The call ceiling and timeout are site tunables
   (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). The gateway-wide caps now
-  count both callers: size them for both. ADR-0017 D6 offers no Splunk tool before the paced
+  count both callers: size them for both.
+  <a id="splunk-searches-per-turn"></a>`TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (default 2).
+  Before setting 3 or 4, look at the shared Splunk user's own search quota: its role's
+  `srchJobsQuota` and disk quota hold every caller's searches together, and dashboards or
+  alerts running as that user count too. The gateway starts at most 3 searches at once for the
+  agent whatever this key says; a further one waits for a slot. ADR-0017 D6 offers no Splunk tool before the paced
   check and an approved operation deadline, and validate, deploy, the chart and the agent's
   start-up refuse `splunk_search` until both hold: `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (chart
   `toolResearch.splunk.pacedCheck`, the operator's record that the paced check passed at the site)

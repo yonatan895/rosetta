@@ -34,6 +34,9 @@
   **Amended 2026-12-16 (maintainer):** "Yes", answering "Do you want me to raise the per-turn ceilings in this cut as well: GitLab reads from 2 to 6 and the all-sources total from 6 to 12, defaults unchanged, Splunk left at 2?": D2's GitLab
   ceiling becomes 6 and the site-source total 12; no default changes. Marked
   "Amended 2026-12-16" in D2, D10 step 6, C6 and "Consequences".
+  **Amended 2026-12-22 (maintainer):** "yes, raise the Splunk maximum to 4":
+  D2's Splunk ceiling becomes 4, in place of the "Splunk left at 2" above; the
+  default stays 2 and the total 12. Marked "Amended 2026-12-22" in D2.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -147,7 +150,7 @@
 
 - **Accepted & available (all off by default; `TOOL_RESEARCH_ENABLED=false`, `TOOL_RESEARCH_TOOLS=""`):**
   - **Stage & exclusion (D1):** sibling stage on streaming chat routes only (`/v1/chat`, `/v1/chat/completions`), exclusive per request with research mode (ADR-0013) and candidate selection; strict JSON planner reply (`{"done": true}` or `{"tool": ..., "args": ...}`), no native `tools` argument; step 0 runs ADR-0012's deterministic read first when `dataset_read` is listed.
-  - **Defaults & code ceilings (D2, amended 2026-12-09/10/16):** defaults / ceilings are 6 / 12 planning steps, 2 / 6 z/OS calls, 2 / 2 Splunk calls, 2 / 6 GitLab calls, 12 total site-source calls, 2 / 4 model-written manuals searches (5 total with first round), 20 s / 900 s stage budget and 8,192 / 32,768 planning tokens. Start-up requires `stage_budget + answer_reserve < operation_deadline` (no tool timeout in the sum); loop ends without a planning call once no catalogue tool remains.
+  - **Defaults & code ceilings (D2, amended 2026-12-09/10/16/22):** defaults / ceilings are 6 / 12 planning steps, 2 / 6 z/OS calls, 2 / 4 Splunk calls, 2 / 6 GitLab calls, 12 total site-source calls, 2 / 4 model-written manuals searches (5 total with first round), 20 s / 900 s stage budget and 8,192 / 32,768 planning tokens. Start-up requires `stage_budget + answer_reserve < operation_deadline` (no tool timeout in the sum); loop ends without a planning call once no catalogue tool remains.
   - **Catalogue & built tools (D3, D10):** closed four-source table (`z/OS`, `Splunk`, `GitLab`, `manuals`) intersected with `TOOL_RESEARCH_TOOLS` at start-up. Built default-off tools: `dataset_read`, `manuals_search`, `splunk_search` (4 fixed SMF templates; gated by `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` and operation deadline > 300 s, lifting the interim < 300 s cap up to route timeout / 3,599 s), and GitLab `read_file` / `read_job_log`.
   - **Identity, audit, streaming & grounding (D4–D7):** entry requires the mode's own Pipe-held secret (`TOOL_RESEARCH_PIPE_SECRET`) and a well-formed HMAC audit tag (using z/OS audit key when on, else `TOOL_RESEARCH_AUDIT_SECRET`); agent calls Splunk/GitLab gateways as `service:rag-agent`. Every streaming chat turn starts headers before first retrieval with keepalive comments and live start/end progress frames; observations remain untrusted data, never manual citations (`verification_state` unchanged), suppress feedback and `Answer reference:`, and appear in the agent-written ledger.
   - **Role-tiered capabilities (accepted 2026-12-03, T1–T11):** off until tiers are configured (ceiling 4 tiers); per-tier Pipe secrets, Open WebUI stored model grants + drift check, per-tier gateway profiles (`service:rag-agent/<tier>`), chat sharing refused, decoupled z/OS bridge option (T10).
@@ -309,7 +312,8 @@
    - *Site-source calls:* at most 12 per request (4 until 2026-12-09, 6 until
      2026-12-16), step 0 included, and per source: z/OS at most 6 (2 until
      2026-12-09, ADR-0003 decision 7's number, which the ordinary read path
-     keeps), Splunk at most 2, GitLab at most 6 (2 until 2026-12-16). A
+     keeps), Splunk at most 4 (2 until 2026-12-22), GitLab at most 6 (2 until
+     2026-12-16). A
      refused or failed call counts.
    - *Manuals searches:* counted apart from source calls: at most 5 with the
      first retrieval included, so 4 model-written ones (3 and 2 until
@@ -349,7 +353,8 @@
      z/OS reads at most 6 and Splunk searches at most 2, together at most 6
      source calls per request, step 0 included, so the Splunk tool widens no
      approved total; two searches leave room for four reads. (Until
-     2026-12-16: the total is then 12, see that amendment below.)
+     2026-12-16: the total is then 12, see that amendment below; Splunk is 4
+     from 2026-12-22.)
    - The step and total-source-call ceilings are this record's proposal,
      sized for one chain of three reads, a search and `done`; the z/OS and
      search ceilings are existing ones.
@@ -428,6 +433,23 @@
    `rate_limited`) and is an `unavailable` observation with its fixed text,
    counted against the ceilings and not retried, as for Splunk; at six reads
    a turn about 20 turns a minute read before that.
+   **Amended 2026-12-22 (maintainer):** "yes, raise the Splunk maximum to 4".
+   Splunk searches at most 4; `tool_research_max_splunk_calls` takes 1 to 4
+   and keeps its default of 2, so a site that sets no key is unchanged. It
+   replaces "Splunk left at 2" of 2026-12-16; the total stays 12 and every
+   other ceiling stands. *The arithmetic (the build's, no new ruling):* the
+   source ceilings add up to 16, and one source with the search now reaches at
+   most 8 planning calls for Splunk (6 at the default). Made one per step,
+   four searches wait up to 240 s at the default timeout and 480 s at its
+   ceiling, so all four reach their timeouts only with a stage budget above
+   three of them plus the planning calls that start them, under an operation
+   deadline that holds it (at the ceiling above 713 s: the 232 s reserve, its
+   1 s guard and 480 s). *What guards the shared quota (G8):* the gateway,
+   not this ceiling. It still holds the agent to 3 searches at once and 60 a
+   minute for all its users together, so a fourth search of one step waits
+   for a slot there and fifteen turns a minute at four searches reach the
+   rate. The shared Splunk user's own quota is the site's: 3 or 4 is set only
+   after a look at it ([deploy](../deploy.md#splunk-searches-per-turn)).
    - *Tokens:* observations get one fixed share of the model window between
      them (today's quarter for the single z/OS block becomes the share for
      all blocks; `live_state.ZOS_WINDOW_SHARE`), split in acquisition order
@@ -983,8 +1005,8 @@ ADR-0012) — was confirmed by the maintainer on 2026-12-19.
 
 - An opted-in answer costs up to 12 planning calls (all reachable when the
   listed tools allow twelve calls; at most 10 with one source and the search), 12 source
-  calls (at most 6 z/OS reads, 2 Splunk searches and 6 GitLab reads) and 4
-  follow-up searches (D2 as amended 2026-12-09 and 2026-12-16), and takes longer; it holds an admission slot for that time. An ordinary
+  calls (at most 6 z/OS reads, 4 Splunk searches and 6 GitLab reads) and 4
+  follow-up searches (D2 as amended 2026-12-09, 2026-12-16 and 2026-12-22), and takes longer; it holds an admission slot for that time. An ordinary
   request is byte-identical to today, except for D6's rule for every
   streaming chat turn.
 - **Residual risk, stated plainly:** text in a member, an event or a file
@@ -1421,7 +1443,7 @@ The maintainer decided all five on 2026-12-03, each as recommended.
   marked, and the agent's start-up read of the gateway's listing is where it is offered.
 - **Why.** The repository's four SMF templates answer only what the release foresaw. A site's
   operators know its indexes, fields and macros, and a question that needs several feeds took
-  several searches, each spending one of D2's two Splunk calls. An operator template that reads
+  several searches, each spending one of D2's Splunk calls. An operator template that reads
   them in one search answers in one call, without a release.
 
 ### Decision (S13)

@@ -333,8 +333,8 @@ def test_an_empty_start_catalogue_names_its_one_reason(tools, kwargs, catalogue,
 def test_ceilings_are_constants_and_settings_can_only_lower_them():
     assert answer_tools.MAX_PLANNING_CALLS == 12
     assert answer_tools.MAX_SOURCE_CALLS == 12
-    # z/OS up to 6, Splunk up to 2 and GitLab up to 6, together at most 12.
-    assert dict(answer_tools.SOURCE_CALL_CEILINGS) == {"zos": 6, "splunk": 2, "gitlab": 6}
+    # z/OS up to 6, Splunk up to 4 and GitLab up to 6, together at most 12.
+    assert dict(answer_tools.SOURCE_CALL_CEILINGS) == {"zos": 6, "splunk": 4, "gitlab": 6}
     # The ordinary read path keeps its own two reads per request (ADR-0003 decision 7).
     assert live_state.MAX_TOOL_CALLS == 2
     assert answer_tools.MAX_MANUALS_SEARCHES == 4
@@ -355,7 +355,7 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
     for field, over in (("tool_research_max_steps", 13), ("tool_research_max_zos_calls", 7),
                         ("tool_research_max_steps", 0), ("tool_research_max_zos_calls", 0),
                         ("tool_research_max_searches", 5), ("tool_research_max_searches", 0),
-                        ("tool_research_max_splunk_calls", 3), ("tool_research_max_splunk_calls", 0),
+                        ("tool_research_max_splunk_calls", 5), ("tool_research_max_splunk_calls", 0),
                         ("tool_research_max_gitlab_calls", 7), ("tool_research_max_gitlab_calls", 0)):
         with pytest.raises(ValidationError):
             Settings(_env_file=None, **{field: over})
@@ -2654,27 +2654,48 @@ async def test_the_record_marks_each_read_a_skip_of_a_dead_source_would_have_los
     assert await read(None, later_s=30.0) == ("ok", False)
 
 
-async def test_the_splunk_ceiling_is_two_and_each_source_keeps_its_ceiling_beside_another():
-    """ADR-0017 D2: two searches at most; beside them z/OS keeps its own 6 (together 8, under the
-    total of 12), after which nothing is left to offer and no planning call is made."""
-    settings = _splunk_settings()
+async def test_the_splunk_ceiling_is_four_and_each_source_keeps_its_ceiling_beside_another():
+    """ADR-0017 D2: four searches at most; beside them z/OS keeps its own 6 (together 10, under
+    the total of 12), after which nothing is left to offer and no planning call is made."""
+    settings = _splunk_settings(tool_research_max_splunk_calls=4)
     offers = splunk_tool.offers_from_registered(
         {"smf_job_steps": {"properties": {"days": {"maximum": 30}}}})
     asks = iter([_splunk_ask("job-steps", job=f"JOB{i}", days=1) for i in range(1, 9)])
     model, reads = ScriptedModel(lambda: next(asks)), Reads()
     ledger = await _run(model, reads, settings=settings, catalogue=("splunk_search",), splunk_offers=offers)
-    assert [c[1] for c in reads.calls] == ["job-steps job=JOB1 days=1", "job-steps job=JOB2 days=1"]
-    assert (ledger.stop_reason, len(model.calls)) == ("source_call_limit", 2)
-    # With z/OS at its ceiling of 6, two searches still leave room for six reads: the seventh is
-    # never offered, and no ninth planning call is made.
-    wide = _splunk_settings(tool_research_max_zos_calls=6, tool_research_max_steps=12)
-    plan = iter([_splunk_ask("job-steps", job="JOB1", days=1), _splunk_ask("job-steps", job="JOB2", days=1),
+    assert [c[1] for c in reads.calls] == [f"job-steps job=JOB{i} days=1" for i in range(1, 5)]
+    assert (ledger.stop_reason, len(model.calls)) == ("source_call_limit", 4)
+    # With z/OS at its ceiling of 6, four searches still leave room for six reads: the seventh is
+    # never offered, and no eleventh planning call is made.
+    wide = _splunk_settings(tool_research_max_splunk_calls=4, tool_research_max_zos_calls=6,
+                            tool_research_max_steps=12)
+    plan = iter([*(_splunk_ask("job-steps", job=f"JOB{i}", days=1) for i in range(1, 5)),
                  *(_ask(f"SYS1.DATA.N{i}") for i in range(1, 8))])
     model, reads = ScriptedModel(lambda: next(plan)), Reads()
     ledger = await _run(model, reads, settings=wide, catalogue=("dataset_read", "splunk_search"),
                         splunk_offers=offers)
-    assert [c[0] for c in reads.calls] == ["splunk_search"] * 2 + ["dataset_read"] * 6
-    assert (ledger.stop_reason, len(model.calls), ledger.summary()["source_calls"]) == ("source_call_limit", 8, 8)
+    assert [c[0] for c in reads.calls] == ["splunk_search"] * 4 + ["dataset_read"] * 6
+    assert (ledger.stop_reason, len(model.calls), ledger.summary()["source_calls"]) == ("source_call_limit", 10, 10)
+
+
+@pytest.mark.parametrize("per_step", [3, 4])
+async def test_a_turn_naming_four_searches_completes_all_four_through_the_gateway(tmp_path: Path, per_step: int):
+    """The gateway holds the agent to three searches at once: a fourth of the same step waits
+    for its slot there and completes; at three reads per step it is the next step's."""
+    smf = await _Smf(tmp_path).start()
+    smf.fake.call_delay = 0.05
+    asks = [_splunk_ask("job-steps", job=f"JOB{i}", days=1) for i in range(4)]
+    replies = [_batch(*asks)] if per_step == 4 else [_batch(*asks[:3]), asks[3]]
+
+    async def read(tool: str, target: str, step: int, timeout_s: float) -> splunk_tool.SplunkObservation:
+        return await splunk_gateway.search(smf.client, smf.offers, target, SPLUNK_TAG, timeout_s)
+
+    ledger = await _run(ScriptedModel(*replies), read, catalogue=("splunk_search",), splunk_offers=smf.offers,  # type: ignore[arg-type]
+                        settings=_splunk_settings(tool_research_max_splunk_calls=4, tool_research_splunk_in_flight=4,
+                                                  tool_research_reads_per_step=per_step))
+    assert [(o.target, o.outcome) for o in ledger.observations] == [
+        (f"job-steps job=JOB{i} days=1", "complete") for i in range(4)]
+    assert (ledger.stop_reason, smf.fake.peak, len(smf.fake.queries)) == ("source_call_limit", 3, 4)
 
 
 def test_a_listed_splunk_tool_with_no_template_from_the_gateway_fails_the_catalogue_closed():
