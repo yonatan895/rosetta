@@ -32,9 +32,17 @@ WINDOW_SIZE = "window_size"  # reading-window chunks per answer move in the arm'
 WHOLE = "whole"             # documents read whole appear (whole reading on) or disappear (off)
 RESEARCH_SELECT = "research_select"  # research turns with a selection call appear or disappear
 SELECT_TIMEOUT = "select_timeout"   # turns whose selection call the bound cut appear or disappear
+RERANK_DEPTH = "rerank_depth"   # candidates scored per rerank pass move in the arm's direction
+RERANK_IDENTIFIERS = "reranked_identifiers"   # turns reranking an identifier question appear or disappear
+PAGE_REPEATS = "page_repeats"   # retrieved hits past the first on their page move with the arm
+FILLED = "filled"           # turns whose identifier question had free places filled appear or disappear
 UNSEEN = "unseen"           # no row field shows it: the process read-back alone
 KINDS = (PACKED, SPREAD, NEIGHBOURS, RERANKED, EFFORT, RESEARCH, RESEARCH_LIMIT, RESEARCH_PACKED,
-         OFFERED, WINDOW, WINDOW_SIZE, WHOLE, RESEARCH_SELECT, SELECT_TIMEOUT, UNSEEN)
+         OFFERED, WINDOW, WINDOW_SIZE, WHOLE, RESEARCH_SELECT, SELECT_TIMEOUT, RERANK_DEPTH,
+         RERANK_IDENTIFIERS, PAGE_REPEATS, FILLED, UNSEEN)
+# Kinds an arm that names them must show whatever its other keys show: beside a switch or a hit
+# limit that acted, these would otherwise be recommended without having acted.
+REQUIRED_KINDS = (RERANK_DEPTH, RERANK_IDENTIFIERS, PAGE_REPEATS, FILLED)
 
 # The release's allow-list of keys an arm may set, and the kind that shows each.
 ARM_KEYS: dict[str, str] = {
@@ -47,12 +55,17 @@ ARM_KEYS: dict[str, str] = {
     "LLM_THINKING_RESERVE_TOKENS_SIMPLE": UNSEEN,
     "LLM_THINKING_RESERVE_TOKENS_COMPLEX": UNSEEN,
     "RERANK_ENABLED": RERANKED,
+    "RERANK_CANDIDATES": RERANK_DEPTH,
+    "RERANK_IDENTIFIERS_ENABLED": RERANK_IDENTIFIERS,
+    "RETRIEVE_MAX_CHUNKS_PER_PAGE": PAGE_REPEATS,
+    "RETRIEVE_IDENTIFIER_FILL_ENABLED": FILLED,
     "RESEARCH_MODE_ENABLED": RESEARCH,
     "RESEARCH_MAX_ROUNDS": RESEARCH_LIMIT,
     "RESEARCH_MAX_SEARCHES": RESEARCH_LIMIT,
     "RESEARCH_MAX_PACKED_EXCERPTS": RESEARCH_PACKED,
     "ANSWER_SELECT_CANDIDATES": OFFERED,
     "ANSWER_SELECT_TIMEOUT_S": SELECT_TIMEOUT,
+    "ANSWER_SELECT_EXCERPT_CHARS": UNSEEN,
     "ANSWER_WINDOW_ENABLED": WINDOW,
     "ANSWER_WINDOW_PER_SIDE": WINDOW_SIZE,
     "ANSWER_WINDOW_HITS": WINDOW_SIZE,

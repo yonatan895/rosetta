@@ -74,6 +74,7 @@ REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 # TOOL_RESEARCH_PLAN_EFFORT: "lowest" is the lowest effort LLM_REASONING_EFFORTS lists, resolved
 # at start-up (Settings.tool_research_plan_effort_resolved); any other word is that effort.
 PlanEffort = Literal["lowest", "low", "medium", "high", "xhigh"]
+SplitMerge = Literal["by_document", "by_evidence"]
 # The closed table of tools the tool-research stage can offer and the source each belongs to
 # (ADR-0017 D3); the stage's own table (answer_tools.SOURCE_TOOLS) is this one. Start-up guards
 # are per source, so a tool of a source that has them is covered by them. A new name is a new
@@ -292,6 +293,12 @@ class Settings(BaseSettings):
     dense_query_prefix: str = Field(
         default="Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
     )
+    # The operator's own task sentence in that prefix's form (docs/retrieval.md#tuning-keys); empty
+    # keeps the prefix above. The form stays in code: it holds a line end and a closing blank, which
+    # the operator file cannot carry. The pattern is the registry's (scripts/airgap/tunables.py).
+    dense_query_instruction: str = Field(
+        default="", pattern=r"^(?:|[A-Za-z0-9](?:[A-Za-z0-9 ,.-]{0,398}[A-Za-z0-9.])?)$",
+    )
 
     # Hebrew prefix variants on the sparse query (retrieve/hebrew.py, docs/retrieval.md
     # section 7b): off by default; the list is the measured one, and hebrew.VARIANT_MAX_TERMS bounds
@@ -302,8 +309,9 @@ class Settings(BaseSettings):
         pattern=HEBREW_PREFIX_LIST_PATTERN,
     )
     # Hebrew comparison and complexity words (retrieve/split.py, agent/answer.py; docs/retrieval.md
-    # section 3b, docs/agent.md#query-complexity), read with the prefix list above, and the
-    # English-decline line for a Hebrew question (agent/answer.py): off by default.
+    # section 3b, docs/agent.md#query-complexity) and Hebrew coding requests (agent/answer.py), read
+    # with the prefix list above, and the English-decline line for a Hebrew question
+    # (agent/answer.py): off by default.
     query_hebrew_markers_enabled: bool = False
     # Hebrew trap shapes in the injection screen (retrieve/screen.py, docs/retrieval.md section 5):
     # read from the settings each caller of the screen holds (every caller passes its request's).
@@ -311,6 +319,10 @@ class Settings(BaseSettings):
     # Dotted data set names as a phrase on stored text (retrieve/name_phrase.py, docs/retrieval.md
     # section 7c), and the full-text index ingest builds for it (ingest/qdrant_io.py).
     retrieve_name_phrase_enabled: bool = False
+    # The places an identifier question's own filter leaves free are filled from the relaxed filter,
+    # and a numbered member (IEASYS00) also finds its documented form (IEASYSxx)
+    # (retrieve/query.py async_search, docs/retrieval.md section 7e).
+    retrieve_identifier_fill_enabled: bool = False
     # The phrase request's own time limit; on expiry the search is the ordinary one.
     retrieve_name_phrase_timeout_ms: int = Field(default=2000, ge=100, le=10000)
     ingest_text_phrase_index_enabled: bool = False
@@ -337,15 +349,19 @@ class Settings(BaseSettings):
     rrf_sparse_boost_syntax: float = Field(default=1.0, gt=0.0, le=10.0)
     rrf_sparse_boost_table: float = Field(default=1.0, gt=0.0, le=10.0)
     retrieve_max_chunks_per_page: int = Field(default=1, ge=1, le=10)
+    # How a comparative question's two sides are merged (retrieve/query.py interleave_split_hits,
+    # docs/retrieval.md section 3b): by_document, the sides take turns by document throughout;
+    # by_evidence, only for the first few documents of each side, then by best evidence.
+    retrieve_split_merge: SplitMerge = Field(default="by_document")
     # Points each dense and BM25 request reads per retrieval path while the reranker does not run
     # (with it, rerank_candidates); equals retrieve/query.py PREFETCH_LIMIT. At least 24, the
     # non-rerank fuse's own floor, so two legs always offer the fuse that many.
     retrieve_prefetch_limit: int = Field(default=40, ge=24, le=100)
     # Chunks kept per manual in every retrieval.
-    retrieve_max_chunks_per_doc: int = Field(default=5, ge=1, le=10)
-    # Hits per answer retrieval (/v1/search keeps its limit). The ceiling is what one retrieval
-    # can return: 80 without rerank (40 dense, 40 sparse at the default retrieve_prefetch_limit),
-    # rerank_candidates (<= 100) with it.
+    retrieve_max_chunks_per_doc: int = Field(default=5, ge=1, le=100)
+    # Hits per answer retrieval (/v1/search keeps its limit). The ceiling is about what one retrieval
+    # returns at the default depths: 80 without rerank (40 dense, 40 sparse), rounded up; a deeper
+    # rerank_candidates changes which hits these are, never how many.
     answer_hit_limit: int = Field(default=16, ge=1, le=100)
     # One lowest-effort call picks the answer's hits from a wider retrieval (docs/agent.md).
     answer_select_enabled: bool = True
@@ -355,6 +371,10 @@ class Settings(BaseSettings):
     # request deadline, as before). A research turn's call takes the smaller of this and its
     # stage budget (docs/agent.md#candidate-selection).
     answer_select_timeout_s: int = Field(default=0, ge=0, le=299)
+    # Characters of each candidate's text the selection call reads. The ceiling covers a whole
+    # chunk (ingest's EMBED_INPUT_MAX_BYTES, 8191); above the default a prompt past the served
+    # window makes no call and the turn packs the failure order (reason "prompt_budget").
+    answer_select_excerpt_chars: int = Field(default=600, ge=100, le=8192)
     # Append hits' reading-order neighbours within two pages: per-turn budget, per-hit cap.
     answer_expand_enabled: bool = True
     answer_expand_budget: int = Field(default=16, ge=0, le=128)
@@ -556,6 +576,9 @@ class Settings(BaseSettings):
     # Multi-turn chat engine
     # Search an identifier-free follow-up also as the previous user message.
     chat_followup_anchor_enabled: bool = True
+    # With it, the anchor is the latest earlier message that has a subject (agent/chat_topic.py,
+    # docs/agent.md#follow-up-topic); off, always the previous one.
+    chat_followup_topic_enabled: bool = False
     # Abuse-only body cap; the Pipe valve MAX_BODY_CHARS must carry the same value.
     chat_max_body_chars: int = Field(default=131072, ge=1000, le=1048576)
     chat_max_turns: int = Field(default=10, ge=1, le=200)
@@ -745,6 +768,17 @@ class Settings(BaseSettings):
         return overrun
 
     @model_validator(mode="after")
+    def _dense_query_instruction_is_the_prefix(self) -> Settings:
+        """One owner of the text every dense query carries: `dense_query_prefix`."""
+        if not self.dense_query_instruction:
+            return self
+        prefix = f"Instruct: {self.dense_query_instruction}\nQuery: "
+        if "dense_query_prefix" in self.model_fields_set and self.dense_query_prefix != prefix:
+            raise ValueError("DENSE_QUERY_INSTRUCTION and DENSE_QUERY_PREFIX cannot both be set")
+        self.dense_query_prefix = prefix
+        return self
+
+    @model_validator(mode="after")
     def _research_mode_bounds(self) -> Settings:
         if not self.research_mode_enabled:
             return self
@@ -754,6 +788,13 @@ class Settings(BaseSettings):
             raise ValueError(
                 "RESEARCH_STAGE_BUDGET_S plus one search overrun must be strictly below "
                 "REQUEST_DEADLINE_S"
+            )
+        if self.answer_hit_limit >= self.research_max_packed_excerpts:
+            # The first search is never dropped and counts toward the cap, so a full one would end
+            # the loop before its first planning call. Restated by scripts/airgap/model_config.py
+            # (require_research_mode_starts).
+            raise ValueError(
+                "RESEARCH_MODE_ENABLED requires ANSWER_HIT_LIMIT below RESEARCH_MAX_PACKED_EXCERPTS"
             )
         return self
 
@@ -934,7 +975,10 @@ class Settings(BaseSettings):
     rerank_api_key: str | None = None
     # Scoring leg tried first (/v1/score or /v1/rerank); the other is the fallback.
     rerank_endpoint_order: Literal["score_first", "rerank_first"] = "score_first"
-    rerank_candidates: int = Field(default=50, ge=10, le=100)
+    # At most what pool capture and replay can score (scripts/capture_pool.py CE_DEPTH_MAX).
+    rerank_candidates: int = Field(default=50, ge=10, le=300)
+    # A question that names an identifier reaches the reranker too; a trap question never does.
+    rerank_identifiers_enabled: bool = False
     rerank_batch_size: int = Field(default=32, ge=1, le=128)
     rerank_timeout_s: float = Field(default=5.0, ge=0.5, le=30.0)
     # Blend of min-max-normalized CE and RRF scores: 1.0 = CE order, 0.0 = RRF order

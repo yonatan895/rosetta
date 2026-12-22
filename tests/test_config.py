@@ -1,10 +1,18 @@
 """Config fail-fast behavior (architecture.md section 5.2)."""
 
 import json
+import re
 
 import pytest
 from pydantic import ValidationError
+from scripts.airgap.tunables import TUNABLES
 
+from rosetta.answer_settings import (
+    ANSWER_SETTINGS,
+    OTHER_SETTINGS,
+    answer_settings_digest,
+    unclassed_settings,
+)
 from rosetta.config import Settings
 
 
@@ -217,7 +225,7 @@ def test_request_body_bounds_are_enforced():
 
 
 @pytest.mark.parametrize("field,low,high", [
-    ("answer_hit_limit", 1, 100), ("retrieve_max_chunks_per_doc", 1, 10),
+    ("answer_hit_limit", 1, 100), ("retrieve_max_chunks_per_doc", 1, 100),
     ("answer_expand_budget", 0, 128), ("answer_expand_per_hit", 1, 16),
     ("answer_window_per_side", 1, 32), ("answer_window_budget", 0, 1024),
     ("answer_window_hits", 1, 100),
@@ -333,11 +341,14 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "dense_query_prefix": (
         "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
     ),
+    "dense_query_instruction": "",
     "query_hebrew_prefix_variants_enabled": False,
     "query_hebrew_prefixes": "ה,ב,ל,מ,ש,ו,כ,וה,שה,מה,וב,ול,ומ,וש,וכ,שב,של,שמ,כש,מש",
     "query_hebrew_markers_enabled": False,
     "query_hebrew_trap_screen_enabled": False,
     "retrieve_name_phrase_enabled": False,
+    "retrieve_identifier_fill_enabled": False,
+    "retrieve_split_merge": "by_document",
     "retrieve_name_phrase_timeout_ms": 2000,
     "ingest_text_phrase_index_enabled": False,
     "rrf_k": 60,
@@ -359,6 +370,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_select_enabled": True,
     "answer_select_candidates": 40,
     "answer_select_timeout_s": 0,
+    "answer_select_excerpt_chars": 600,
     "answer_expand_enabled": True,
     "answer_expand_budget": 16,
     "answer_expand_per_hit": 4,
@@ -437,6 +449,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_token_count_source": "auto",
     "llm_stream": False,
     "chat_followup_anchor_enabled": True,
+    "chat_followup_topic_enabled": False,
     "chat_max_body_chars": 131072,
     "chat_max_turns": 10,
     "chat_max_prior_turn_chars": 4000,
@@ -517,6 +530,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "rerank_api_key": None,
     "rerank_endpoint_order": "score_first",
     "rerank_candidates": 50,
+    "rerank_identifiers_enabled": False,
     "rerank_batch_size": 32,
     "rerank_timeout_s": 5.0,
     "rerank_fusion_alpha": 1.0,
@@ -827,6 +841,14 @@ def test_identifier_lookup_bounds_are_enforced(field, low, high):
             Settings(_env_file=None, identifier_lookups_budget_s=bad)
 
 
+def test_the_query_instruction_owns_the_dense_query_prefix():
+    """Set alone it fills the prefix's form; beside a different explicit prefix neither could win."""
+    told = Settings(_env_file=None, dense_query_instruction="Find the manual section")
+    assert told.dense_query_prefix == "Instruct: Find the manual section\nQuery: "
+    with pytest.raises(ValidationError, match="DENSE_QUERY_INSTRUCTION and DENSE_QUERY_PREFIX cannot both be set"):
+        Settings(_env_file=None, dense_query_instruction="Find the manual section", dense_query_prefix="Q: ")
+
+
 @pytest.mark.parametrize("bad_budget", [0.0, -1.0, 900.1])
 def test_research_stage_budget_bounds(bad_budget):
     with pytest.raises(ValidationError):
@@ -876,3 +898,42 @@ def test_research_mode_requires_request_deadline_and_strict_overrun_margin():
         request_deadline_s=125.1,
     )
     assert ok_rerank.research_search_overrun_s() == 95.0
+
+
+def test_every_setting_is_classed_as_shaping_answers_or_not():
+    """A new Setting, whatever its prefix or ending, fails here until answer_settings.py names it
+    as shaping a live answer or not. No secret, address or path shapes one; every measured key of
+    the agent does. Any other Setting does too, time limits, batches and queues included, unless it
+    belongs to ingest, feedback, telemetry or health, or is one of the few named below."""
+    fields = set(Settings.model_fields)
+    assert unclassed_settings(fields) == []
+    new = {"answer_new_key", "ingest_new_key", "new_budget_s", "new_timeout_ms", "new_url"}
+    assert unclassed_settings(fields | new) == sorted(new)
+    assert fields == ANSWER_SETTINGS | OTHER_SETTINGS and not ANSWER_SETTINGS & OTHER_SETTINGS
+    outside = re.compile(r"_(key|secret|token|urls?|endpoint|dir|path)$")
+    assert [name for name in ANSWER_SETTINGS if outside.search(name)] == []
+    measured = {t.setting for t in TUNABLES if "agent" in t.pods and t.klass == "measured"}
+    assert measured - ANSWER_SETTINGS == set()
+    apart = re.compile(r"^(ingest|context|feedback|otel|health)_")
+    assert {name for name in OTHER_SETTINGS if not outside.search(name) and not apart.search(name)} == {
+        # only refuse
+        "chat_image_max_bytes", "chat_image_max_count", "chat_image_max_pixels", "chat_image_types",
+        # other routes, a start-up check, telemetry
+        "evidence_max_bytes", "name_sweep_enabled", "name_sweep_max_chunks", "name_sweep_timeout_s",
+        "tool_research_splunk_paced_check", "log_level", "metrics_enabled",
+        # ingest
+        "qdrant_ingest_timeout_s", "qdrant_shard_number", "qdrant_replication_factor",
+        "qdrant_write_consistency_factor", "batch_size", "dense_quantization",
+        "contextual_embed_enabled"}
+
+
+def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
+    """The digest names values, not the order or the process that read them; a Setting classed
+    out never moves it, and a default that changes does (it is a different configuration)."""
+    plain = Settings(_env_file=None)
+    digest = answer_settings_digest(plain)
+    assert re.fullmatch(r"[0-9a-f]{12}", digest)
+    assert answer_settings_digest(Settings(_env_file=None)) == digest
+    moved = {name for name in Settings.model_fields
+             if answer_settings_digest(plain.model_copy(update={name: "another value"})) != digest}
+    assert moved == ANSWER_SETTINGS

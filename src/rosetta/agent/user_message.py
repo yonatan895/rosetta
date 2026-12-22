@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Literal
 
 from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.config import Settings
-from rosetta.regexes import DOCNO_RE, MEMBER_RE, MSG_RE, find_system_codes
-from rosetta.retrieve.filters import parse_query
+from rosetta.regexes import DOCNO_RE, MEMBER_RE, MSG_RE
+from rosetta.retrieve.filters import find_query_system_codes, parse_query
 
 if TYPE_CHECKING:
     from rosetta.ports import Tokenizer
@@ -34,6 +34,23 @@ _HEX_WORD = re.compile(r"[0-9A-Fa-f]{4,}")
 _MAX_CHARS_PER_TOKEN = 8
 _FIT_ROUNDS = 4
 _WORD = re.compile(r"[^\W\d_]+(?:['’-][^\W\d_]+)*")
+# In a line that asks, the Hebrew hyphen (the maqaf, "־") joins a word's parts as "-" does.
+_ASKING_WORD = re.compile(r"[^\W\d_]+(?:['’־-][^\W\d_]+)*")
+# A question mark, or a Hebrew question or request word ("אי אפשר" is "impossible").
+_ASKS_RE = re.compile(
+    r"\?|(?<!\w)ו?(?:מה|מהו|מהי|מי|איך|כיצד|למה|מדוע|מתי|איפה|היכן|האם|איזה|איזו|כמה"
+    r"|(?<!אי )אפשר|הסבר|הסבירי|תסביר|תסבירי|תבדוק|תבדקי|תעזור|תעזרי|עזרה|תראה|תראי|תן|תני)(?!\w)"
+)
+# How a line of code or output opens: a comment, JCL, a REXX instruction or assignment, a time
+# stamp or date, the system log's record type, a job or message id. The leading signs are taken
+# once and never given back (the possessive "*+"), so a line of signs is read in linear time.
+_PASTED_OPENING_RE = re.compile(
+    r"(?:[+$@.\[(<\s]|-(?!-))*+(?://|/\*|\*|--|#"
+    r"|(?:say|call|exit|return|queue|push|parse|pull|address|trace)\b|[a-z][\w.$#@]*\s*="
+    r"|\d{1,2}[:.]\d{2}[:.]\d{2}|\d{4}[-./]\d{2}|[a-z]{1,2}\s+\d{7}"
+    r"|(?:\d{1,4}\s+)?[a-z$#@]{2}[a-z0-9$#@]*(?:\d{3}|\d{2}[a-z]\b))",
+    re.IGNORECASE | re.ASCII,
+)
 _EDGE_PUNCTUATION = "\"'’“”()[]{}<>.,;:!?"
 
 
@@ -56,9 +73,19 @@ def is_prose_line(line: str) -> bool:
     if len(tokens) < PROSE_MIN_TOKENS:
         return False
     upper = sum(1 for ch in line if ch.isupper())
-    if upper > sum(1 for ch in line if ch.islower()):
-        return False  # mostly capitals: console output, JCL, listings
-    words = sum(1 for t in tokens if _WORD.fullmatch(t.strip(_EDGE_PUNCTUATION)))
+    lower = sum(1 for ch in line if ch.islower())
+    # Mostly capitals: console output, JCL, listings.
+    if upper <= lower and _mostly_words(tokens, _WORD):
+        return True
+    # A line that asks counts the letters of a script without case against the capitals too: a
+    # Hebrew question naming RACF is not console output.
+    if _ASKS_RE.search(line) is None or _PASTED_OPENING_RE.match(line) is not None:
+        return False
+    return 2 * upper <= sum(1 for ch in line if ch.isalpha()) and _mostly_words(tokens, _ASKING_WORD)
+
+
+def _mostly_words(tokens: list[str], word: re.Pattern[str]) -> bool:
+    words = sum(1 for t in tokens if word.fullmatch(t.strip(_EDGE_PUNCTUATION)))
     return words >= PROSE_WORD_FRACTION * len(tokens)
 
 
@@ -105,7 +132,7 @@ def pasted_identifiers(message: str) -> list[PastedIdentifier]:
         found = (
             *(PastedIdentifier("message_id", v)
               for v in _first_seen(line.translate(_ASCII_UPPER), MSG_RE)),
-            *(PastedIdentifier("system_code", v) for v in find_system_codes(line)),
+            *(PastedIdentifier("system_code", v) for v in find_query_system_codes(line)),
             *(PastedIdentifier("member", v) for v in _first_seen(line, MEMBER_RE)),
             *(PastedIdentifier("doc_number", v) for v in _first_seen(line, DOCNO_RE)),
         )
@@ -134,7 +161,7 @@ def _identifier_terms(message: str, prose: str) -> list[str]:
     for message_id in _first_seen(upper, MSG_RE):
         if message_id not in known:
             terms.append(message_id)
-    terms.extend(_code_term(c) for c in find_system_codes(message) if c not in known)
+    terms.extend(_code_term(c) for c in find_query_system_codes(message) if c not in known)
     # Case-sensitive pattern: the folded one admits every `step01` token of a listing.
     terms.extend(m for m in _first_seen(message, MEMBER_RE) if m not in known)
     terms.extend(d for d in _first_seen(message, DOCNO_RE) if d not in known)

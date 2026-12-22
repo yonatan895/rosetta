@@ -57,8 +57,9 @@ def is_number(entry: tunables.Tunable) -> bool:
 
 
 def supplied(entry: tunables.Tunable) -> str:
-    """SUPPLIED as text the entry refuses: with blanks for a list of names, which takes it."""
-    return SUPPLIED.replace("-", " ") if entry.kind == "str" else SUPPLIED
+    """SUPPLIED as text the entry refuses: with blanks for a list of names, which takes it, and
+    with slashes for a sentence, which takes blanks too."""
+    return SUPPLIED.replace("-", " " if entry.most else "/") if entry.kind == "str" else SUPPLIED
 
 
 def ends(entry: tunables.Tunable) -> tuple[tunables.Value, tunables.Value]:
@@ -68,7 +69,8 @@ def ends(entry: tunables.Tunable) -> tuple[tunables.Value, tunables.Value]:
     if entry.kind == "enum":
         return entry.choices[0], entry.choices[-1]
     if entry.kind == "str":
-        return entry.example, ",".join([entry.example] * entry.most)
+        # A sentence (no list) ends at its longest: 400 characters.
+        return entry.example, ",".join([entry.example] * entry.most) if entry.most else "A" * 400
     return entry.minimum, entry.maximum  # type: ignore[return-value]
 
 
@@ -90,6 +92,11 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
         return {"true": True, "false": False}, [*words, "1", "0", "first"]
     if entry.kind == "enum":
         return {choice: choice for choice in entry.choices}, [*words, "true", "1"]
+    if entry.kind == "str" and not entry.most:
+        # What sh, YAML or the prompt's own form could read as more than text is refused.
+        return {low: low, high: high, "A": "A"}, [  # type: ignore[dict-item]
+            supplied(entry), " ", ",", f" {low}", f"{low} ", f"{low}\n", f"{low}\nQuery", f"{high}A",
+            *[f"a{mark}b" for mark in "\"'$`\\:;#&|<>(){}*?!~=%\t\xe9"]]
     if entry.kind == "str":
         longest = ["A" * entry.id_chars] if entry.id_chars else []
         return {low: low, high: high, **{text: text for text in longest}}, [  # type: ignore[dict-item]
@@ -696,7 +703,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ("not viable", "stored content or the identity of what is stored; changing it needs a re-embed"): (
         "qdrant_collection", "bm25_model", "bm25_weights_revision", "context_max_chars",
     ),
-    ("not viable", "free text tied to the embedding model; no range can bound it"): (
+    ("not viable", "holds a line end the operator file cannot carry; DENSE_QUERY_INSTRUCTION sets its sentence"): (
         "dense_query_prefix",
     ),
     ("not viable", "a guard: hash mode never runs in production"): (
@@ -718,7 +725,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("pending", "measured; gets an entry in a later slice"): (
         "prompt_max_context_chars", "prompt_max_context_chars_complex", "prompt_max_chunk_chars",
-        "prompt_max_chunk_chars_complex", "splunk_context_max_chars", "prompt_order",
+        "prompt_max_chunk_chars_complex", "splunk_context_max_chars",
         "llm_temperature", "llm_max_chunk_tokens_narrative",
     ),
 }

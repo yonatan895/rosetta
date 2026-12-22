@@ -154,10 +154,9 @@ explicitly using [the deployment recipe](release-verification.md#deploy-candidat
 namespace `rag-kind`, registry `rag-kind.test:5000`, storage class `standard`,
 the new pull/gateway Secret and CA names, model URLs
 `https://rag-kind.test:8444/v1`, exact served IDs and dimension 1024, immutable
-embedding revision, `RERANK_ENABLED=false`, and
-`CHAT_CONDENSE_ENABLED=true` for pronoun follow-ups. The latter is an explicit
-local choice, not a product-default change; with `CHAT_FOLLOWUP_ANCHOR_ENABLED`
-unset it also turns the anchoring default (on) off. Keep the published `IMAGE_SHA`.
+embedding revision and `RERANK_ENABLED=false`. Pronoun follow-ups need no
+key: `CHAT_FOLLOWUP_ANCHOR_ENABLED` is on by default, and the retired
+`CHAT_CONDENSE_ENABLED` is refused. Keep the published `IMAGE_SHA`.
 
 Use the [real-corpus resource overrides](local-real-corpus.md#1-establish-the-candidate-data-and-resource-budget):
 1/1/1 Qdrant topology, one ingest worker, Kind-only fsGroup 3000, three agent

@@ -8,11 +8,20 @@ support. Recording is fail-open; labels come only from bounded enums.
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from opentelemetry import metrics
 from opentelemetry.exporter.prometheus import PrometheusMetricReader
-from opentelemetry.metrics import Counter, Histogram, Meter, UpDownCounter
+from opentelemetry.metrics import (
+    CallbackOptions,
+    Counter,
+    Histogram,
+    Meter,
+    ObservableGauge,
+    Observation,
+    UpDownCounter,
+)
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
 from prometheus_client import GCCollector, PlatformCollector, ProcessCollector
@@ -23,7 +32,8 @@ from rosetta.logs import error_type
 
 log = logging.getLogger("otel.metrics")
 
-# Bucket shapes, not limits: duration up to the 300 s answer tail, hits to the 40-hit cap.
+# Bucket shapes, not limits: duration up to the 300 s answer tail, hits to 40 (more fall in the
+# last, open bucket).
 DURATION_BOUNDARIES_S: tuple[float, ...] = (
     0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0, 120.0, 300.0,
 )
@@ -46,6 +56,8 @@ _EVIDENCE_PREFIX = "/v1/evidence/"
 
 _provider: MeterProvider | None = None
 _platform_collectors_registered = False
+# The digest the settings-info series carries: one per process life, set by the agent's lifespan.
+_settings_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +73,7 @@ class Instruments:
     admission_rejected: Counter
     feedback_ratings: Counter
     feedback_records: Counter
+    settings_info: ObservableGauge
 
 
 _instruments: Instruments | None = None
@@ -81,6 +94,16 @@ def _views() -> list[View]:
             aggregation=ExplicitBucketHistogramAggregation(HITS_BOUNDARIES),
         ),
     ]
+
+
+def set_settings_digest(digest: str | None) -> None:
+    """Name the running configuration on the settings-info series; None ends the series."""
+    global _settings_digest
+    _settings_digest = digest
+
+
+def _observe_settings(_options: CallbackOptions) -> Iterable[Observation]:
+    return [] if _settings_digest is None else [Observation(1, {"settings_digest": _settings_digest})]
 
 
 def create_instruments(meter: Meter | None = None) -> Instruments:
@@ -132,6 +155,13 @@ def create_instruments(meter: Meter | None = None) -> Instruments:
             "rag.feedback.records",
             description="Answer records sent to the feedback store, by outcome",
             unit="1",
+        ),
+        # No unit: the exporter would name a gauge of unit "1" a ratio. The digest is a label
+        # here only, never on the request series, so a process adds one series.
+        settings_info=meter.create_observable_gauge(
+            "rag.settings.info",
+            callbacks=[_observe_settings],
+            description="Always 1; its label is the digest of the answer-shaping settings",
         ),
     )
 

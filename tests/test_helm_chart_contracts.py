@@ -671,7 +671,7 @@ def test_token_count_source_reaches_the_pod_as_settings_accept_it():
     ("models.reasoning.chatMaxTurns", 0), ("models.reasoning.chatMaxTurns", 201),
     ("models.reasoning.answerHitLimit", 0), ("models.reasoning.answerHitLimit", 101),
     ("models.reasoning.answerHitLimit", "16"),
-    ("models.reasoning.retrieveMaxChunksPerDoc", 0), ("models.reasoning.retrieveMaxChunksPerDoc", 11),
+    ("models.reasoning.retrieveMaxChunksPerDoc", 0), ("models.reasoning.retrieveMaxChunksPerDoc", 101),
     ("models.reasoning.imageTokenReserve", 255), ("models.reasoning.imageTokenReserve", 65537),
     ("models.reasoning.imageTokenReserve", "6144"),
     ("models.reasoning.answerSelectEnabled", "false"), ("models.reasoning.answerExpandEnabled", "true"),

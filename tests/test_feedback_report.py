@@ -49,7 +49,8 @@ ROWS = [
     ("000000000005", _tele(verification_state="accepted"), None, []),
     ("000000000006", _tele(verification_state=f"{SENTINEL} free text", llm_model=f"{SENTINEL} a b",
                            query_kind=SENTINEL, elapsed_ms="x",
-                           reasoning_effort="ultra", units_omitted=SENTINEL),
+                           reasoning_effort="ultra", units_omitted=SENTINEL,
+                           settings_digest=SENTINEL, corpus_build=f"{SENTINEL} b"),
      "bad", []),
     ("000000000007", {}, "good", []),
 ]
@@ -160,6 +161,58 @@ def test_identity_labels_are_hex_only_and_capped(tmp_path):
     rep = _json(_export(_make_db(tmp_path / "m.sqlite3", rows), tmp_path / "m.jsonl"), tmp_path)
     rel = rep["ratings_by"]["identity"]["release"]
     assert len(rel) == 9 and rel["other"] == 5 and sum(rel.values()) == 13
+
+
+def test_figures_split_by_the_configuration_that_answered(tmp_path, monkeypatch):
+    """Two configurations and the answers recorded before the field existed: each group's own
+    counts, a small group flagged, and the caution beside them in both formats."""
+    monkeypatch.setattr(report, "GROUP_LOW_N", 3)
+    a, b, build = "aaaaaaaaaaaa", "bbbbbbbbbbbb", "12345678-1234-4234-8234-123456789abc"
+
+    def answer(digest, **kw):
+        return _tele(settings_digest=digest, corpus_build=build, release="abcdef123456",
+                     **{"verification_state": "accepted", "finish_reason": "stop", "citations": 1,
+                        "cites_rejected_shape_bad": 0, "cites_rejected_unmapped": 0,
+                        "cites_rejected_fragment": 0, "rerank_ms": None, **kw})
+
+    rows = [
+        ("000000000001", answer(a, elapsed_ms=100, completion_tokens=10), "good", []),
+        ("000000000002", answer(a, elapsed_ms=300, completion_tokens=30, citations=0,
+                                verification_state="insufficient_evidence"), "bad", ["wrong"]),
+        ("000000000003", answer(a, elapsed_ms=200, completion_tokens=20,
+                                verification_state="generation_incomplete", finish_reason="length",
+                                cites_rejected_unmapped=2), None, []),
+        ("000000000004", answer(b, elapsed_ms=900, rerank_ms=40), "bad", ["too_slow"]),
+        ("000000000005", answer(b, elapsed_ms=700, rerank_ms=60), None, []),
+        ("000000000006", _tele(verification_state="accepted"), "good", []),
+    ]
+    export = _export(_make_db(tmp_path / "c.sqlite3", rows), tmp_path / "c.jsonl")
+    rep = _json(export, tmp_path)
+    split = rep["by_settings"]
+    first, second, before = split["groups"]
+    assert [g["settings_digest"] for g in split["groups"]] == [a, b, "unknown"]
+    assert (first["answers"], first["low_n"], second["answers"], second["low_n"]) == (3, False, 2, True)
+    assert first["rated"] == {"n": 2, "bad": 1, "bad_share": 0.5, "low_n": True}
+    assert first["outcomes"] == {
+        "abstained": {"count": 1, "n": 3, "share": 0.3333}, "cut": {"count": 1, "n": 3, "share": 0.3333},
+        "cited": {"count": 2, "n": 3, "share": 0.6667},
+        "citation_shape_rejected": {"count": 0, "n": 3, "share": 0.0},
+        "citation_unmapped_rejected": {"count": 1, "n": 3, "share": 0.3333},
+        "citation_fragment_rejected": {"count": 0, "n": 3, "share": 0.0},
+        "reranked": {"count": 0, "n": 3, "share": 0.0}}
+    assert first["numeric"]["elapsed_ms"] == {"n": 3, "median": 200, "p95": 300, "low_n": False}
+    assert first["numeric"]["completion_tokens"]["median"] == 20
+    assert first["corpus_build"] == {build: 3} and first["release"] == {"abcdef123456": 3}
+    assert second["outcomes"]["reranked"] == {"count": 2, "n": 2, "share": 1.0}
+    assert second["numeric"]["rerank_ms"] == {"n": 2, "median": 50.0, "p95": 60, "low_n": True}
+    # An answer recorded before a field existed is not counted as one where nothing happened.
+    assert before["corpus_build"] == {"unknown": 1}
+    assert before["outcomes"]["cut"] == before["outcomes"]["reranked"] == {"count": 0, "n": 0, "share": 0.0}
+    out = tmp_path / "c.md"
+    assert _run(["--in", str(export), "--out", str(out)]) == 0
+    text = out.read_text()
+    assert "different weeks" in split["note"] and "pass rate" in split["note"] and split["note"] in text
+    assert f"| {a} | 2026-09-21 | 2026-09-21 | 3 | false | 2 | 1 | 0.5 | true |" in text
 
 
 def test_empty_and_unrated_exports(tmp_path, capsys):

@@ -912,6 +912,37 @@ upload it.
   after restart (about 30 s).
 - Stdout of import is counts only. Delete the file and any copy afterwards.
 
+<a id="compare-configurations"></a>
+#### Comparing two configurations on live questions
+
+The configuration is whatever `airgap.env` held at the deploy, the same for every user. With
+the feedback service on, each answer's record names the configuration that produced it.
+
+1. Deploy configuration A. Read its digest and the keys it stands for from the start-up line,
+   and note them beside a copy of that `airgap.env` (a text key is named without its value; once
+   the pod's log has rotated, find the line in the platform's log store):
+
+   ```sh
+   oc -n "$NAMESPACE" logs deployment/rag-agent | grep settings_away_from_default
+   ```
+
+2. Let people work until the group is large enough: the report marks one below 30 answers, or
+   30 ratings, `low_n`.
+3. Change the keys in `airgap.env`, run `airgap:validate` and `airgap:deploy`, and note the new
+   digest. The digest must differ; if it does not, no key that shapes an answer changed. An
+   address is not in it: another endpoint under the same model name keeps the digest.
+4. When B has collected as long, [export](#exporting-and-importing-feedback-records-adr-0005) and run
+   `sh scripts/tools/run-task.sh feedback:report IN=<file> OUT=<file>`; read **By settings digest**.
+
+Change one thing at a time: a group that differs in two keys, a release or a corpus build
+cannot say which one mattered (the report lists the releases and corpus builds in each group).
+Alternate when you can, A, B, A, B over comparable days, because groups from different weeks
+differ in their questions too; answers under one digest from separate deploys add up in one
+group. Records follow `FEEDBACK_RETENTION_DAYS`, so export before A expires. Turns that read
+z/OS, Splunk or GitLab write no record and are not in the comparison. The report is
+monitoring, not a pass rate: use it to choose what to measure with the
+[evaluation](eval.md), which asks both configurations the same questions.
+
 ### 4.4.4 Read-only z/OS dataset reads (optional, default off, ADR-0012)
 
 `ZOS_READ_ENABLED=true` deploys the read-only FTP bridge `rag-mcp-ftp`, which
@@ -2874,8 +2905,8 @@ sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NO
     `LLM_MAX_MODEL_LEN` to its served window (the server's
     `--max-model-len`) before deploying, or answers that fill the larger
     budget are refused by the server.
-  - `CHAT_CONDENSE_ENABLED=true` with the anchor unset keeps condensing: it
-    turns the anchoring default off. Both set true is refused.
+  - `CHAT_CONDENSE_ENABLED` is retired: remove it from `airgap.env`. Any
+    non-empty value is refused; anchoring replaced condensation.
   - **Quota:** where the gateway does not serve `/tokenize`, `auto` adds
     about one short gateway call per answer (a 1-token completion that counts
     the prompt). Confirm the reasoning key's rate limit and quota allow it

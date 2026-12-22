@@ -104,7 +104,7 @@ class Tunable:
     # Set when the Setting's default lies outside the operator range (a 0 that means
     # "none"): what leaving the key unset does. The default is then reachable only by unset.
     unset_means: str = ""
-    # A text ("str"): one to `most` comma-separated names, each matching `pattern` (written so
+    # A text ("str"): one to `most` comma-separated names (0: one sentence, no list), each matching `pattern` (written so
     # Python and the chart schema read it alike); `shape` says it in words, `example` is one.
     # `id_chars` (0: none) bounds each name's part before any "(", checked here and by the
     # agent's Settings only: the chart's pattern engine refuses nested repeats whose maximum
@@ -132,7 +132,9 @@ class Tunable:
 
     @property
     def names_pattern(self) -> str:
-        """The whole value's pattern: one to `most` names joined by commas."""
+        """The whole value's pattern: one to `most` names joined by commas, or one sentence."""
+        if not self.most:
+            return f"(?:{self.pattern})"
         return f"(?:{self.pattern})(?:,(?:{self.pattern})){{0,{self.most - 1}}}"
 
     @property
@@ -228,6 +230,14 @@ TUNABLES: tuple[Tunable, ...] = (
             "makes no call.",
             minimum=2, maximum=100,
             lifecycle="capacity"),
+    Tunable("ANSWER_SELECT_EXCERPT_CHARS", "int", 600, _AGENT, "measured",
+            "Characters of each candidate's text the candidate-selection call reads; 8192 covers any "
+            "whole chunk. Above 600 a prompt past the model window makes no call and the turn packs the "
+            "retrieval order (docs/agent.md#candidate-selection).",
+            minimum=100, maximum=8192,
+            lifecycle="rollout",
+            exit_evidence="the site night's ANSWER_SELECT_EXCERPT_CHARS arm result",
+            review_by="2027-02-01"),
     Tunable("ANSWER_SELECT_TIMEOUT_S", "int", 0, _AGENT, "operational",
             "Seconds an ordinary turn's candidate-selection call may take; then the call is "
             "cancelled and the turn packs the retrieval order, as when selection fails. A research "
@@ -334,7 +344,32 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="the site night's arm result and its ADR amendment accepted",
             review_by="2027-02-01"),
+    # Where the question stands in the answer prompt (docs/agent.md#4-prompt-assembly-and-budgets).
+    Tunable("PROMPT_ORDER", "enum", "retrieval", _AGENT, "measured",
+            "Order of the answer prompt's blocks. retrieval: the question before the excerpts, as before. "
+            "stable_cache: an instruction line first, then context and excerpts, and the question after "
+            "them, just before the closing instructions. Blocks are moved, not dropped, and the prompt is "
+            "a little longer by that line; no other key moves the question "
+            "(docs/agent.md#4-prompt-assembly-and-budgets).",
+            choices=("retrieval", "stable_cache"),
+            lifecycle="rollout",
+            exit_evidence="a paired answer evaluation of the two orders, two passes each, and the maintainer's "
+                          "choice of the order that stays",
+            review_by="2027-02-01"),
     # The currency line of an answer citing a site document (docs/agent.md#the-currency-line).
+    Tunable("CHAT_FOLLOWUP_TOPIC_ENABLED", "bool", False, _AGENT, "measured",
+            "A follow-up is also searched as the latest earlier message that says what it is about, not "
+            "simply the previous one (so the third turn after two short ones keeps its topic); one that "
+            "holds only an identifier and pointing words ('and what about IEA501I?') gets that search "
+            "too, and a complete question sharing no word with the earlier one is meant to get none (a "
+            "word rule: a short new question can still be tied to the old topic). At most five "
+            "earlier user messages within CHAT_MAX_TURNS are read, with no model call. Read only while "
+            "CHAT_FOLLOWUP_ANCHOR_ENABLED is on (docs/agent.md#follow-up-topic). No existing key does "
+            "this: the anchor key only switches the previous-message search on or off.",
+            lifecycle="rollout",
+            exit_evidence="a paired comparison on conversations of three or more turns, topic changes "
+                          "included, and the maintainer's approval as the default",
+            review_by="2027-02-01"),
     Tunable("ANSWER_CURRENCY_LINE_ENABLED", "bool", False, _AGENT, "measured",
             "A chat answer citing a document with a stored header ends with one code-written line per "
             "such document: its version, owner and status (docs/deploy.md#currency-line).",
@@ -799,8 +834,10 @@ TUNABLES: tuple[Tunable, ...] = (
             "Hebrew comparison words split a question into two retrievals as the English ones do "
             "(לעומת, הבדל בין, השוואה with a paired ו/ל), and Hebrew diagnostic, comparison, tuning "
             "and procedure words give a question the complex class (effort, output and excerpt "
-            "ceilings, the complex prompt addition); words are read with QUERY_HEBREW_PREFIXES "
-            "attached (docs/retrieval.md section 3b, docs/agent.md#query-complexity). A question "
+            "ceilings, the complex prompt addition), and a Hebrew request to write, fix or explain "
+            "JCL, REXX, HLASM or C takes coding mode as the English one does; words are read with "
+            "QUERY_HEBREW_PREFIXES attached (docs/retrieval.md section 3b, "
+            "docs/agent.md#query-complexity and #4-prompt-assembly-and-budgets). A question "
             "holding a Hebrew letter is also told to write the decline line in English.",
             lifecycle="rollout",
             exit_evidence="a Hebrew false-positive evaluation on site documents and the maintainer's approval",
@@ -833,9 +870,19 @@ TUNABLES: tuple[Tunable, ...] = (
     # release was evaluated with; a paired measurement at a deployment graduates or retires the key.
     Tunable("RETRIEVE_PREFETCH_LIMIT", "int", 40, _AGENT, "measured",
             "Points the dense and the BM25 request each read per retrieval path while the reranker does not "
-            "run (off, or bypassed for an identifier or trap question); with it the depth is RERANK_CANDIDATES. "
+            "run (off, or bypassed for a trap or identifier question); with it the depth is RERANK_CANDIDATES. "
             "The fuse then keeps max(3 x hits, 24) of the pool, so at least 24 (docs/retrieval.md section 4).",
             minimum=24, maximum=100,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("DENSE_QUERY_INSTRUCTION", "str", "", _AGENT, "measured",
+            "The one-sentence task description an instruction-aware embedding model reads before every "
+            "dense query (Instruct: this, then Query: the question). Query side only: stored vectors do "
+            "not hold it, so a change needs no ingest (docs/retrieval.md#tuning-keys).",
+            unset_means="keeps the release's sentence",
+            pattern=r"[A-Za-z0-9](?:[A-Za-z0-9 ,.-]{0,398}[A-Za-z0-9.])?",
+            shape="one sentence of 1 to 400 letters, digits, blanks, commas, full stops and hyphens, in quotes in "
+                  "the operator file, starting with a letter or digit and ending with one or a full stop",
+            example="Given a web search query, retrieve relevant passages that answer the query",
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RRF_K", "int", 60, _AGENT, "measured",
             "Rank constant k of the fusion: each leg adds weight / (k + rank + 1); a small k lets one leg's "
@@ -889,10 +936,31 @@ TUNABLES: tuple[Tunable, ...] = (
             "that fills a short pool (docs/retrieval.md section 8).",
             minimum=1, maximum=10,
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RETRIEVE_SPLIT_MERGE", "enum", "by_document", _AGENT, "measured",
+            "How a comparative question's two sides become one list. by_document: they take turns, a new "
+            "document each, until neither has one. by_evidence: they take turns for two documents each, then "
+            "every chunk ranks by its best place on either side (docs/retrieval.md section 3b). No existing key "
+            "does this: the per-document cap only trims the merged list.",
+            choices=("by_document", "by_evidence"),
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RETRIEVE_IDENTIFIER_FILL_ENABLED", "bool", False, _AGENT, "measured",
+            "A question that names an identifier first keeps today's hits that carry at least one exactly as named. "
+            "The places they leave free go to a numbered member's documented form (IEASYSxx for IEASYS00), then to a "
+            "search that asks for a compatible message id or completion code only. When those first hits fill every "
+            "place, the result is today's. A list with free places filled goes through candidate selection. "
+            "False: today's hits only. A trap question is never filled (docs/retrieval.md section 7e).",
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_CANDIDATES", "int", 50, _AGENT, "measured",
-            "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; at "
-            "most 100, the deepest pool capture and replay can rerank (docs/eval.md).",
-            minimum=10, maximum=100,
+            "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; one "
+            "search sends ceil(this / RERANK_BATCH_SIZE) requests, one after another. Below the hits asked for, "
+            "the unscored rest follows in fused order. At most 300, the deepest pool capture and replay can "
+            "rerank (docs/eval.md).",
+            minimum=10, maximum=300,
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RERANK_IDENTIFIERS_ENABLED", "bool", False, _AGENT, "measured",
+            "With RERANK_ENABLED=true, a question that names an identifier (a message id, a member, a "
+            "document number) is reranked too, at the same requests per search as any other; false keeps its fused "
+            "order. A trap question is never reranked, and the identifier filter is the same either way.",
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_FUSION_ALPHA", "float", 1.0, _AGENT, "measured",
             "Weight of the cross-encoder in its blend with the fused order: 1 is the cross-encoder's order, "
@@ -901,12 +969,13 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_TIMEOUT_S", "float", 5.0, _AGENT, "operational",
             "Seconds each rerank HTTP request may take; one search sends one request per batch, one after "
-            "another, and a failed one fails the search closed. Research mode's start-up rule counts it once.",
+            "another, and a failed one fails the search closed. Research mode's start-up rule counts it "
+            "for every request of one search but one, at least one.",
             minimum=1, maximum=30,
             lifecycle="capacity"),
     Tunable("RERANK_BATCH_SIZE", "int", 32, _AGENT, "operational",
             "Passages per rerank HTTP request: one search sends ceil(RERANK_CANDIDATES / this) requests, one "
-            "after another; at least 8, so a search sends at most 13.",
+            "after another; at least 8, so a search sends at most 38.",
             minimum=8, maximum=128,
             lifecycle="capacity"),
     # Where-used by exact name (docs/retrieval.md section 7d): a read-only agent route, no model.

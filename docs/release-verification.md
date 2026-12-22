@@ -829,7 +829,7 @@ from the answer verdicts instead (see [the gate](#gate)).
 | Repeat deployment | Repeat `sh scripts/tools/run-task.sh airgap:pipeline` on the same bundle/env; require rollout, new ingest Job completion, unchanged synthetic point count/IDs, healthy search and tracing. |
 | Snapshot recovery | Snapshot only the synthetic collection, export and checksum it outside Git, restore into an isolated empty collection with the same Qdrant version and vector config, and verify exact count, sampled payload/point IDs and equivalent queries. Never commit snapshot bytes. |
 | Cited answer | Ask `What does IEA500I mean?`; verify the answer and non-inferred citation against the generated PDF, with no error/degraded response. A transport-only success is insufficient. |
-| Follow-up | A contextual follow-up completes coherently with a valid synthetic citation. Record the condensation setting; do not flip its default. |
+| Follow-up | A contextual follow-up completes coherently with a valid synthetic citation. Record the anchoring setting (`CHAT_FOLLOWUP_ANCHOR_ENABLED`); do not flip its default. |
 | Streams | `/v1/answer`: exactly one successful terminal `final`, no `error`. `/v1/chat` and `/v1/chat/completions`: successful finish chunk plus `[DONE]`, no error frame. |
 | Tracing | Search and answer/chat traces appear in OpenObserve with retrieval and reasoning children where applicable. |
 | TLS, credentials, long input | The controls below pass from both the agent and ingest images. |

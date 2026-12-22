@@ -17,7 +17,7 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
 `/livez`, and `/metrics` responses have no `request_id`.
 
 - `POST /v1/search` — `SearchRequest{query (min 1 char, not blank or control-character), product?,
-  version?, limit (default 8, 1–40)}` → `SearchResponse{request_id,
+  version?, limit (default 8, 1–100)}` → `SearchResponse{request_id,
   query_kind, hits}`. No LLM involved. Each hit additionally carries
   `reference`: the opaque `ep1.` exact-evidence reference, or
   `null` when no exact read can be promised for it (generation without a build
@@ -82,11 +82,16 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   offered to the [selection](#candidate-selection) call, pinned hits excluded; absent when no
   call was made), `window_added` (chunks the [reading window](#reading-window) appended) and
   `read_whole_documents` (documents or members the [read-whole](#read-whole) stage took
-  whole, before the prompt's trim; the answer's own read-whole line counts after it), each
-  only on a turn where its stage ran: integers, never text. Only while
-  `ANSWER_SELECT_TIMEOUT_S` is set, a turn whose selection call fell back also adds
-  `select_fallback`, the fallback's fixed reason label (`timeout`, `model_error`,
-  `invalid_output` or `stage_budget`, as `rag.select_reason`); unset, no response carries it. The scheduled site evaluation reads them
+  whole, before the prompt's trim; the answer's own read-whole line counts after it),
+  `rerank_passes`, `rerank_scored` and `rerank_identifier_passes` (the turn's rerank passes,
+  the candidates they scored and the passes on an identifier question,
+  [retrieval](retrieval.md#rerank-dispatch)) and `identifier_filled` (hits placed
+  after those that carry a named identifier, [retrieval](retrieval.md#identifier-fill)), each
+  only on a turn where its stage ran: integers, never text. A turn whose selection call
+  fell back also adds `select_fallback`, the fallback's fixed reason label (`timeout`,
+  `model_error`, `invalid_output`, `stage_budget` or `prompt_budget`, as
+  `rag.select_reason`; with `prompt_budget` the prompt did not fit and no call was made); no other
+  turn carries it. The scheduled site evaluation reads them
   to see that an arm took effect ([eval](eval.md#scheduled-evaluation-at-a-site)).
   `temperature` is an optional per-request override of
   `Settings.llm_temperature` (0.0–2.0, no inf/NaN; out-of-range 422s before
@@ -252,7 +257,8 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   completes first surfaces, a still-in-flight sibling leg is cancelled (its
   would-be error never lands), and the client sees that one fixed retrieval
   error code either way. It is skipped on the first
-  turn, when the active message names an identifier or abend code,
+  turn, when the active message names an identifier or abend code (S390, S370
+  and S3270 are machines, not codes),
   when either message screens as a trap, or when both
   search the same text. The retrieval-derived prompt decisions read both
   searched texts (antecedent first):
@@ -264,6 +270,36 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   A follow-up's chat root span carries
   `rag.followup_mode` = `literal` | `anchored` (never text). Follow-up retrieval
   A/B lives in `docs/eval.md` (`sh scripts/tools/run-task.sh eval:chat`).
+  <a id="follow-up-topic"></a>
+  **Follow-up topic** (`CHAT_FOLLOWUP_TOPIC_ENABLED`, default off, read only
+  while anchoring is on; `agent/chat_topic.py`, no model call). The previous
+  message is the wrong anchor when it was itself a bare follow-up ("how do I
+  size the JES2 checkpoint?", "why?", "and what are the risks?": neither
+  search names JES2). With the key on, the anchor is the latest earlier user
+  message that has a subject: it names an identifier or a name-shaped word
+  (the split's rule, `JES2`, `RACF`), or holds a content word, two when it
+  also points back ("how do I activate it"). Question words, pointing words
+  and words that need an "of what" (default, example, risk, value, step) are
+  not content; Hebrew words are read with their attached prefixes. It reads at
+  most five earlier user messages, none older than the last `chat_max_turns`
+  messages the prompt keeps; when none has a subject the previous message
+  stays the anchor, and a trap met on the way means no anchor. Two more rules:
+  - a message naming an identifier is still searched alone, unless only
+    pointing words stand beside the name ("and what about IEA501I?", "in
+    IEASYS00?"). It then gets the same anchor, and its own identifier filter
+    stays. A question or verb of its own keeps it alone, also when it holds a
+    pronoun: "what does it mean when I get IEA500I?" is complete, and "does
+    SMF26 record it?" cannot be told from it by its words;
+  - a message naming no identifier loses the anchor when it opens another
+    topic: a complete question (a name-shaped word and two content words, four
+    content words, or a lookup such as "what is RACF?") that does not point
+    back and shares no content word or name with the anchor.
+
+  The rules read words, not meaning, so both mistakes remain possible: a new
+  topic asked in fewer words, with a pronoun, or sharing a word with the old
+  one keeps the old search beside its own, as with the key off, and a complete
+  follow-up that repeats no word of its topic loses it. The query, the question in the
+  prompt and the chat history are unchanged.
 - No UI routes: the agent serves no front end, and `/ui` and every path under
   it answer the stable `404 not_found` envelope like any unknown path. Open
   WebUI is the only front end ([ADR-0018](adr/0018-retire-operator-console.md));
@@ -354,7 +390,8 @@ retention: [observability](observability.md#data-tiers).
   - the request's own query (the latest user turn for chat);
   - the final answer, script and validated citations;
   - the citations of the excerpts actually supplied to the model;
-  - a scalar telemetry snapshot: the finalized log fields plus the effort the
+  - a scalar telemetry snapshot: the finalized log fields (with the
+    [settings digest](#settings-digest) and the corpus build) plus the effort the
     answer was generated at, the model identities, the extraction-rules version
     and the release (`IMAGE_SHA`);
   - the agent's finalize time, from which retention counts.
@@ -463,11 +500,16 @@ retention: [observability](observability.md#data-tiers).
   verification state, finish reason, query kind/complexity, reasoning effort, date and release / extraction-rules
   version (model names are not reported); bad share per cell (query kind x verification state, effort, `units_omitted`, `budget_verified`,
   evidence, `has_script`; `low_n` below 5, no significance claim); top reason and verification codes of bad
-  ratings; median/p95 of latency and token telemetry for bad vs good; and a review queue of the
+  ratings; median/p95 of latency and token telemetry for bad vs good; one group per
+  [settings digest](#settings-digest) over every answer, rated or not (answers, ratings and share bad,
+  abstained, cut by the length limit, cited, citations rejected by reason, reranked, median/p95 of stage
+  times and tokens, and the releases, rules versions and corpus builds it mixes; `low_n` below 30; the 20
+  largest groups are named; `unknown` holds the records written before the field, and an outcome a record
+  does not hold is left out of its `n`); and a review queue of the
   `request_id`s of bad ratings (newest first, at most 200) as the trace join key. Only allow-listed telemetry
-  keys are read; a value outside its closed vocabulary is `other`, an absent one `unknown`; release and rules-version
-  labels must be 6-40 lowercase hex characters and only the 8 most frequent are named, so those are the only
-  free-form strings that can appear (at most 40 hex characters each). Question, answer, comment, script and
+  keys are read; a value outside its closed vocabulary is `other`, an absent one `unknown`; release, rules-version
+  and settings-digest labels must be 6-40 lowercase hex characters and a corpus build a UUID, and only the 8 most
+  frequent (20 settings digests) are named, so those are the only free-form strings that can appear. Question, answer, comment, script and
   citation fields are never read. Numeric telemetry outside finite floats or signed 64-bit ints is refused by
   the shared parser (`invalid_answer_line_N`). `--out -` applies export's stdout checks (terminal, group/other
   readable file, git work tree). The output is a monitoring view, never an evaluation or a release
@@ -822,6 +864,7 @@ call (`agent/user_message.derive_retrieval_query`; the rule is owned by
   derived query carrying every identifier: no lookup and no line, and request, prompt,
   response, logs and metrics are those of a deployment without the feature.
 
+<a id="resolved-system-code"></a>
 Resolved system code: when `find_system_codes` normalizes a query token
 that is written with an `S` prefix or as `X'hhh'` (SAFB -> AFB, S0C4 -> 0C4,
 SB37 -> B37, X'0C4' -> 0C4), the question frame gets one extra line after the
@@ -829,6 +872,9 @@ SB37 -> B37, X'0C4' -> 0C4), the question frame gets one extra line after the
 `Resolved system code: SAFB = AFB` (several pairs join with `; `). It carries
 only the query's own token and the normalized code, never chunk text, and is
 absent when every code is written as looked up. Decline wording is unchanged.
+The line still reads a reason code written `X'008'` as a completion code, which
+retrieval no longer filters on ([retrieval](retrieval.md#identifier-patterns));
+changing it changes prompt bytes and awaits the maintainer's decision.
 
 <a id="query-complexity"></a>
 Complexity (`classify_query_complexity`) drives three things: max context
@@ -865,7 +911,7 @@ operator input `ANSWER_CODING_MODE_ENABLED`). Both
 executors decide it once per turn, next to the complexity call:
 `coding_mode_applies(message, settings)` is true when the setting is on and
 `is_coding_request` holds for the user's own message (the active chat message).
-The searched text is not read: an anchored follow-up also searches the previous
+The searched text is not read: an anchored follow-up also searches an earlier
 message, which would carry an earlier coding turn into a plain lookup, and a
 follow-up without its own marker ("now add error handling") is not a coding
 turn. The classifier is deterministic, word-bounded and needs both a coding
@@ -888,7 +934,20 @@ block). A marker alone (a message or syntax lookup) or an intent
 alone (fix a reason code) is not a coding request, and a message naming a
 message identifier stays a lookup unless it asks to produce code or pastes
 code-shaped lines ("How do I fix IEFC452I ... JCL ERROR?" keeps the message-id rule;
-"Write a REXX exec that replies to IEA500I" is coding). A coding turn:
+"Write a REXX exec that replies to IEA500I" is coding).
+
+Hebrew requests (default off, `QUERY_HEBREW_MARKERS_ENABLED`): for a message holding a
+Hebrew letter the same rules also read Hebrew intents, beside the English ones. Producing:
+`לכתוב`, `ליצור`, `לבנות`, `להמיר`, `לתרגם`, `לשכתב` and their second-person forms
+(`תכתוב`, `תכין`), with the `QUERY_HEBREW_PREFIXES` attached; the imperatives (`כתוב`,
+`צור`, `המר`), which are ordinary words too ("written", "a standard"), only where a request
+starts or before `לי` / `לנו`; `אני צריך` / `רוצה` followed by the artefact; and a request for
+a `דוגמה`, `תבנית` or `שלד`. Repairing and reading: `לתקן`, `לדבג`, `תבדוק את`,
+`תסביר ... הזה`, `מה עושה ... הזה`, `מה לא בסדר ב...`, `למה ... שלי`. The markers are the
+Latin ones above, also when a Hebrew prefix is written straight onto them (`בJCL`), and
+`מאקרו`, `ב-C`, `שפת C`, `הקוד הזה`, `קטע קוד`, and `סקריפט` as the object of a verb;
+`תוכנית` alone is not one, since it also means a plan. The prompt text is the existing one,
+and `metrics.coding` of the evaluator keeps counting the English rule. A coding turn:
 
 - is `complex` (effort, context, thinking reserve, output cap), overriding the
   injected `classify_query_complexity`, which itself is unchanged;
@@ -1158,7 +1217,9 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
    lines; headers followed by prose and instruction bullets stay in the answer.
    The first non-citation line or blank past seen cites ends the block — later
    prose is preserved as body. `citations_header_present` remains specific to
-   the canonical `Citations:` header, not its aliases.
+   the canonical `Citations:` header, not its aliases. A supplied citation on
+   the header's own line (`Citations: <cite>`) counts too; that line opens no
+   section and stays in the shown text.
 2. Trailing bibliography: before header parsing, a blank-tolerant tail scan
    collects exact supplied cites and citation-shaped attempts, with or without
    a header. Each attempt is validated separately: an altered final heading/page
@@ -1198,15 +1259,25 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   citations and doc ids, so an answer can be `generation_incomplete` or a
   decline while it shows lines the shape test took for citations. Only the
   validated channel is checked.
-- Validation is exact-match + dedupe against the supplied set; standalone
+- A listed citation that differs from exactly one supplied citation only in
+  dash form, surrounding white space or closing punctuation (`. , ; :`) counts
+  as that one, and the supplied string is what is returned
+  (`cites.supplied_matcher`). Two such candidates, or any other difference
+  (case, heading, page, spacing inside), are rejected and counted as below.
+  `cites_repaired` counts the listed lines matched this way; the answer log
+  carries it only when it is not 0.
+- Validation is otherwise exact-match + dedupe against the supplied set; standalone
   lines only — inline mentions (`refer to SA22-… for details`), dimensions
   (`3.5 inches`), and table pipes are never counted.
 - Fenced code blocks in `SCRIPT_LANGS` (`jcl, rexx, sh, bash, shell,
   python, py, yaml, yml, json, ops, rule, parmlib, c, metalc, asm, hlasm,
   assembler, clist`) become `script` (joined,
   removed from body) and pass through **unvalidated** — cite-like lines
-  inside code are kept; `thought`/`thinking` fences are dropped; other
-  fences unwrap to body. Validating scripts would corrupt JCL/REXX;
+  inside code are kept; `thought`/`thinking` fences are dropped; a `cobol` or
+  `sql` block stays in the body in its fence, as written; other
+  fences unwrap to body. A block's first line keeps its indentation (column 1
+  is a label in assembler); a script loses only the indentation of its own
+  fence, as Markdown shows it. Blanks after the tag are allowed. Validating scripts would corrupt JCL/REXX;
   treating them as cited provenance would hallucinate it.
 - Abstention zero-cite: `parse_answer` clears
   citations and inferred indices when `is_abstention` holds. That is either
@@ -1570,20 +1641,22 @@ readers:
 | `embed_timeout_s` | 60.0 | both HTTP pools; operator key `EMBED_TIMEOUT_S` (10..600) reaches the ingest Job only, the agent's is not keyed |
 | `embed_request_max_chars` / `embed_request_max_inputs` | 48000 (1000..1000000) / 16 (1..256) | every dense embed POST: inputs packed in order under both bounds, one longer input sent alone and whole; separate from `batch_size`, which sizes Qdrant upserts; operator keys `EMBED_REQUEST_MAX_CHARS` / `EMBED_REQUEST_MAX_INPUTS` reach the ingest Job only |
 | `embed_request_streams` | 1 (1..16) | dense embed POSTs one `dense` call keeps in flight; at 1 they are sent one at a time as before; vectors are returned in input order and the first failed request in input order fails the call; operator key `EMBED_REQUEST_STREAMS`, a [site tunable](deploy.md#site-tunables) of the ingest Job |
-| `dense_query_prefix` | asymmetric instruct prefix | dense query vectors only |
+| `dense_query_prefix` / `dense_query_instruction` | asymmetric instruct prefix / empty | text put before every dense query, never before a document. The second is the operator's own task sentence in the first's form (`Instruct: <sentence>\nQuery: `), operator key `DENSE_QUERY_INSTRUCTION`, a measured [site tunable](deploy.md#site-tunables) ([tuning keys](retrieval.md#tuning-keys)); start-up refuses it beside a different `DENSE_QUERY_PREFIX` |
 | `prompt_max_context_chars` / `_complex` | 32000 / 32000 (1000..2000000 each) | `build_messages` by complexity (no-tokenizer fallback) |
 | `prompt_max_chunk_chars` / `prompt_max_chunk_chars_complex` | 4000 (500..10000) / 4000 (300..5000) | per-type packing caps |
 | `query_max_chars` / `splunk_context_max_chars` | 2000 (200..20000) / 4000 (500..200000; truncate+suffix) | `/v1/search` query and `product`/`version` length guard (422); on answer and chat the longest message searched as written ([long messages](#long-messages)) / prompt packing |
 | `chat_followup_anchor_enabled` | `true` | antecedent-anchored follow-up retrieval (`plan_search`); operator input `CHAT_FOLLOWUP_ANCHOR_ENABLED` (`CHAT_CONDENSE_ENABLED` is retired) |
+| `chat_followup_topic_enabled` | `false` | [follow-up topic](#follow-up-topic): the anchor is the latest earlier message with a subject, not simply the previous one. Operator key `CHAT_FOLLOWUP_TOPIC_ENABLED` |
 | `chat_max_body_chars` | 131072 (422, message states the limit) | request-size guard for `/v1/answer` and `/v1/chat` (abuse protection; shared `chat_body_chars` helper); the Pipe valve `MAX_BODY_CHARS` must match |
 | `chat_max_turns` / `chat_max_prior_turn_chars` | 10 (1..200) / 4000 (200..200000) | chat history packing caps; operator inputs `CHAT_MAX_TURNS` / `CHAT_MAX_PRIOR_TURN_CHARS` (unset renders no variable) |
-| `answer_hit_limit` | 16 (1..100) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*` and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 40). Operator input `ANSWER_HIT_LIMIT` (unset renders no variable). The pool (`retrieve_prefetch_limit` per leg, 40 by default, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)` (with neighbour expansion, research mode or tool-directed research on, the hits offered when more), so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-excerpts)) |
+| `answer_hit_limit` | 16 (1..100) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*` and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 100 and 40). Operator input `ANSWER_HIT_LIMIT` (unset renders no variable); [which depth settings to try, in what order and at what cost](deploy.md#evidence-supply). The pool (`retrieve_prefetch_limit` per leg, 40 by default, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)` (with neighbour expansion, research mode or tool-directed research on, the hits offered when more), so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-excerpts)) |
 | `tool_research_without_excerpts_enabled` | `false` | [tool-directed research](#tool-research-without-excerpts): with a source tool in the catalogue, a tool-research turn with no usable excerpt makes step 0 and plans, a fruitless follow-up search is withdrawn instead of ending the loop while a source can still be called, and a turn that read something is answered from it. Needs `answer_observation_evidence_enabled` (start-up refuses it without). Default off (byte-identical when off). [Site tunable](deploy.md#tool-research-without-excerpts) |
 | `answer_observation_evidence_enabled` | `false` | [live evidence](#live-evidence): an answer prompt holding a live observation states the excerpts and the observations together as its evidence (system prompt, instruction line, closing line). Default off (byte-identical when off, and when on with no observation in the prompt). [Site tunable](deploy.md#live-evidence) |
 | `answer_currency_line_enabled` | `false` | [the currency line](#the-currency-line): a chat answer citing a document with a stored header ends with one code-written line per such document (version, owner, status). Default off (byte-identical when off). [Site tunable](deploy.md#currency-line) |
 | `identifier_lookups_enabled` / `identifier_lookups_max` / `identifier_lookups_concurrency` / `identifier_lookups_budget_s` / `identifier_lookups_packed_excerpts` | `false` / 24 (1..64) / 4 (1..16) / 10.0 (0..60) / 32 (1..64) | [long messages](#long-messages): one exact lookup per distinct identifier of a long pasted message, appended hits under their own packed cap, and the fixed line naming the looked-up identifiers no supplied excerpt has an entry for and counting those not checked. No start-up rule compares the budget with `request_deadline_s`. Default off (byte-identical when off). [Site tunables](deploy.md#identifier-lookups), each with an operator key of its own name |
 | `read_whole_enabled` / `read_whole_token_budget` / `read_whole_max_documents` / `read_whole_max_chunks` / `read_whole_page_size` / `read_whole_budget_s` / `read_whole_libraries` / `read_whole_companions` | `false` / 65536 (1024..786432) / 4 (1..16) / 256 (1..1024) / 64 (8..256) / 10.0 (above 0, at most 60) / empty / empty | [read whole](#read-whole): after expansion, the whole text document or listed library member each hit is from, by rank, when count and ordinals show it whole and within the token budget, with the named companions, and the fixed line counting them. Default off (byte-identical when off). [Site tunables](deploy.md#read-whole), each with an operator key of its own name |
 | `answer_select_enabled` / `answer_select_candidates` | `true` / 40 (2..100) | [candidate selection](#candidate-selection): one lowest-effort reasoning call picks which of one retrieval's `answer_select_candidates` hits are the answer's `answer_hit_limit` hits; on an anchored follow-up whose antecedent names an identifier, the antecedent leg's head (at most `answer_hit_limit // 2` hits) is pinned and the model picks the rest. Off is byte-identical to a deployment without selection. On by default. Operator key `ANSWER_SELECT_ENABLED` (chart `models.reasoning.answerSelectEnabled`; unset renders no variable); `ANSWER_SELECT_CANDIDATES` is a measured [site tunable](deploy.md#site-tunables) of its own name |
+| `answer_select_excerpt_chars` | 600 (100..8192) | [candidate selection](#candidate-selection): characters of each candidate's text the selection call reads; at 600 the prompt is byte-identical to a release without the key. Above it a prompt past the served window makes no call (`prompt_budget`). Operator key `ANSWER_SELECT_EXCERPT_CHARS`, a measured [site tunable](deploy.md#site-tunables) of its own name |
 | `answer_select_timeout_s` | 0, no bound (0..299) | [candidate selection](#candidate-selection): seconds an ordinary turn's selection call may take before it is cancelled and the turn packs the failure order with reason `timeout`; a research turn that keeps selection takes the smaller of this and `research_stage_budget_s`. 0 is no bound of the stage's own (the model client's `answer_timeout_s` and the request deadline, as before). An operational [site tunable](deploy.md#site-tunables) of its own name, `ANSWER_SELECT_TIMEOUT_S` (1..299; unset keeps 0) |
 | `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `true` / 16 (0..128) / 4 (1..16) | [neighbour expansion](#neighbour-expansion): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical to a deployment without expansion. On by default. Operator key `ANSWER_EXPAND_ENABLED` (chart `models.reasoning.answerExpandEnabled`; unset renders no variable); `ANSWER_EXPAND_BUDGET` (operator range 1..128; 0 is reachable only through the environment, the switch turns expansion off) and `ANSWER_EXPAND_PER_HIT` are measured [site tunables](deploy.md#site-tunables) of their own names |
 | `answer_window_enabled` / `answer_window_per_side` / `answer_window_budget` / `answer_window_hits` | `false` / 8 (1..32) / 256 (0..1024) / 8 (1..100) | [reading window](#reading-window): with neighbour expansion on, one of the first `answer_window_hits` hits whose document stores `reading_position` on every point gets the chunks within `answer_window_per_side` positions either side instead of the two-page walk, at most `answer_window_budget` per turn (0 adds none); packing plans them after every other entry and drops the farthest first. Default off (byte-identical when off). [Site tunables](deploy.md#reading-window), each with an operator key of its own name |
@@ -1596,8 +1669,8 @@ readers:
 | `tool_research_gitlab_url` / `tool_research_gitlab_secret` / `tool_research_max_gitlab_calls` / `tool_research_gitlab_timeout_s` | unset / unset / 2 (1..6) / 30.0 (5..120) | The [GitLab reads](#tool-directed-research) (ADR-0017 D4): the GitLab gateway's URL and the agent's own bearer secret for it (never Open WebUI's; at least 32 of A-Z a-z 0-9 _ -; never logged), required only while `read_file` or `read_job_log` is listed; no client is built otherwise. Operator key `TOOL_RESEARCH_GITLAB_SECRET` (a Secret name), the chart renders the URL; the call ceiling and timeout are [site tunables](deploy.md#site-tunables) |
 | `tool_research_entry_secret` | unset | The secret of the docs Pipe's [tool-research entry](#tool-directed-research) (ADR-0017 D4): a request that carries the `tool_research` field is taken only when its `X-Zos-Pipe-Secret` equals this value, with one audit tag (that this also holds for an explicit `false` is the build's rule, pending the maintainer's approval, ADR-0017 D4). Its own Secret, never the z/OS read's (`zowe_mcp_pipe_secret`): that one is not compared on such a request and still gates every ordinary z/OS read, and a z/OS read inside an admitted tool-research turn needs no second secret. Usable only as at least 32 of A-Z a-z 0-9 _ - after surrounding whitespace is removed; unset or unusable refuses every tool-research request (fail closed, no start-up refusal). Never logged. Operator key `TOOL_RESEARCH_PIPE_SECRET` (a Secret name; data key `pipe-secret`), chart `toolResearch.pipeSecret.secretName`; rendered into the agent pod only while the mode is on |
 | `state_of_play_enabled` / `state_of_play_max_tokens` / `state_of_play_zos_strip_enabled` | `false` / 900 (32..16384) / `false` | [state of play](#state-of-play): the switch for the `state_of_play` field and the docs Pipe's entry; the draft's output cap (900 is the rehearsed value; the thinking reserve is added to it); with the strip on, a chat holding a z/OS read notice is written up with each reading replaced by a name-and-time line instead of refused. Site tunables `STATE_OF_PLAY_ENABLED` (operational), `STATE_OF_PLAY_MAX_TOKENS` (measured, 200..4000) and `STATE_OF_PLAY_ZOS_STRIP_ENABLED` (measured), [deploy](deploy.md#state-of-play); unset renders no variable |
-| `retrieve_max_chunks_per_page` / `retrieve_max_chunks_per_doc` | 1 / 5 (1..10 each) | diversity caps in `diversify_hits`, for every retrieval (`/v1/search` and MCP included); a capped hit is backfilled only when the pool runs short. Operator input `RETRIEVE_MAX_CHUNKS_PER_DOC` (unset renders no variable); `RETRIEVE_MAX_CHUNKS_PER_PAGE` is a measured [site tunable](deploy.md#site-tunables) of its own name |
-| `prompt_order` | `retrieval` (`stable_cache` alt) | block ordering |
+| `retrieve_max_chunks_per_page` / `retrieve_max_chunks_per_doc` | 1 (1..10) / 5 (1..100) | diversity caps in `diversify_hits`, for every retrieval (`/v1/search` and MCP included); a capped hit is backfilled only when the pool runs short. Operator input `RETRIEVE_MAX_CHUNKS_PER_DOC` (unset renders no variable); `RETRIEVE_MAX_CHUNKS_PER_PAGE` is a measured [site tunable](deploy.md#site-tunables) of its own name |
+| `prompt_order` | `retrieval` (`stable_cache` alt) | block ordering ([prompt assembly](#4-prompt-assembly-and-budgets)): `stable_cache` puts the question after the excerpts. Operator key `PROMPT_ORDER`; which order answers better is not measured |
 | `answer_coding_mode_enabled` | `true` | coding mode: coding requests take the complex path and the coding prompt extension ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_CODING_MODE_ENABLED`, unset renders no variable |
 | `answer_spl_mode_enabled` | `false` | SPL mode: Splunk SPL requests and pasted Splunk results take the complex path and the SPL prompt extension, taking precedence over coding mode when both match ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_SPL_MODE_ENABLED`, unset renders no variable; the `spl` tag in `SCRIPT_LANGS` is not gated |
 | `chat_images_enabled` | `false` | pasted images on `/v1/chat*` ([chat images](#chat-images)); operator input `CHAT_IMAGES_ENABLED`, unset renders no variable. Off: a content-part list is the fixed 422 `invalid_request`, and requests for messages without attachments are byte-identical (the Pipe drops Open WebUI's `<attached_files>` text, which appears only when a file is attached; uploads are off) |
@@ -1631,13 +1704,14 @@ readers:
 | `feedback_queue_size` / `feedback_timeout_s` / `feedback_drain_timeout_s` | 256 / 2.0 / 2.0 | bounded record queue (full = dropped and counted); service call timeout; shutdown drain bound |
 | `feedback_store_path` / `feedback_service_token` / `feedback_retention_days` | `/data/feedback.sqlite3` / unset / 180 | feedback service process only (ADR-0005); the token is a Secret reference, never logged |
 | `feedback_purge_first_delay_s` / `feedback_purge_interval_s` | 30 / 86400 | feedback service only: first scheduled purge after start, then every interval (60 s to 7 days); the 60/300/900 s then hourly retry ladder is a code constant |
-| `rerank_enabled` / `rerank_model` / `rerank_base_url` / `rerank_api_key` / `rerank_endpoint_order` / `rerank_fusion_alpha` / `rerank_candidates` / `rerank_batch_size` / `rerank_timeout_s` | false / `BAAI/bge-reranker-v2-m3` / gateway URL (unset when no gateway; the reranker then calls the embed URL) / unset (keyless) / `score_first` (see install §4.5 `probe_gateway.py`: `rerank_first` only when the score leg is unavailable) / 1.0 (0..1) / 50 (10..100) / 32 (operator key 8..128) / 5.0 (operator key 1..30) | rerank dispatch → retrieve (see `retrieval.md` §6). `rerank_fusion_alpha`, `rerank_candidates` (measured), `rerank_batch_size` and `rerank_timeout_s` (operational) are [site tunables](deploy.md#site-tunables) of the agent with operator keys of their own names ([tuning keys](retrieval.md#tuning-keys)) |
+| `rerank_enabled` / `rerank_model` / `rerank_base_url` / `rerank_api_key` / `rerank_endpoint_order` / `rerank_fusion_alpha` / `rerank_candidates` / `rerank_identifiers_enabled` / `rerank_batch_size` / `rerank_timeout_s` | false / `BAAI/bge-reranker-v2-m3` / gateway URL (unset when no gateway; the reranker then calls the embed URL) / unset (keyless) / `score_first` (see install §4.5 `probe_gateway.py`: `rerank_first` only when the score leg is unavailable) / 1.0 (0..1) / 50 (10..300) / false / 32 (operator key 8..128) / 5.0 (operator key 1..30) | rerank dispatch → retrieve (see `retrieval.md` §6). `rerank_fusion_alpha`, `rerank_candidates`, `rerank_identifiers_enabled` (measured), `rerank_batch_size` and `rerank_timeout_s` (operational) are [site tunables](deploy.md#site-tunables) of the agent with operator keys of their own names ([tuning keys](retrieval.md#tuning-keys)) |
 | `rrf_k` / `rrf_weight_*` / `rrf_sparse_boost_syntax` / `rrf_sparse_boost_table` / `retrieve_max_chunks_per_page` / `retrieve_prefetch_limit` | 60 (1..100) / 1.0,1.0 – 1.0,3.0 (operator keys 1..10) / 1.0 / 1.0 (operator keys 1..10) / 1 (1..10) / 40 (24..100) | retrieve fusion, diversification and the per-leg prefetch depth without rerank (`retrieve/query.py` `PREFETCH_LIMIT`, 40, is the depth without settings). Measured [site tunables](deploy.md#site-tunables) of the agent, each with an operator key of its own name ([tuning keys](retrieval.md#tuning-keys)); `retrieve_max_chunks_per_doc` is the row above |
 | `dense_hnsw_ef` / `dense_quant_rescore` / `dense_quant_oversampling` | 128 (operator key 64..512) / `true` / 2.0 (operator key 1..4) (env sets values only; `None`, which omits the field for the server default, is reachable in code, not through env) | dense-leg `SearchParams` on every dense query (`retrieval.md` §2; measured in `records/2026-10-22-search-params.md`). Measured [site tunables](deploy.md#site-tunables) of the agent, each with an operator key of its own name |
 | `query_hebrew_prefix_variants_enabled` / `query_hebrew_prefixes` | `false` / the 20 measured prefixes | Hebrew prefix variants on the sparse query, at most 1024 added terms (`retrieval.md` §7b); the prefix list is also read by the Hebrew comparison and complexity words. Agent only; measured site tunables `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED`, `QUERY_HEBREW_PREFIXES` |
-| `query_hebrew_markers_enabled` / `query_hebrew_trap_screen_enabled` | `false` / `false` | Hebrew comparison words in the split (`retrieval.md` §3b), Hebrew complexity words ([complexity](#query-complexity)) and the English-decline line for a Hebrew question (decline recognition); Hebrew trap shapes in the injection screen (`retrieval.md` §5, read from the settings each screen caller holds). Agent only; measured site tunables `QUERY_HEBREW_MARKERS_ENABLED`, `QUERY_HEBREW_TRAP_SCREEN_ENABLED` |
+| `query_hebrew_markers_enabled` / `query_hebrew_trap_screen_enabled` | `false` / `false` | Hebrew comparison words in the split (`retrieval.md` §3b), Hebrew complexity words ([complexity](#query-complexity)), Hebrew coding requests ([prompt assembly](#4-prompt-assembly-and-budgets)) and the English-decline line for a Hebrew question (decline recognition); Hebrew trap shapes in the injection screen (`retrieval.md` §5, read from the settings each screen caller holds). Agent only; measured site tunables `QUERY_HEBREW_MARKERS_ENABLED`, `QUERY_HEBREW_TRAP_SCREEN_ENABLED` |
 | `name_sweep_enabled` / `name_sweep_max_chunks` / `name_sweep_timeout_s` | `false` / 2000 (1-5000) / 10.0 (1-120 as a site key) | `POST /v1/where-used` and its ceilings, the page bound derived from the chunk ceiling (`retrieval.md` §7d). Agent only; operational site tunables `NAME_SWEEP_ENABLED`, `NAME_SWEEP_MAX_CHUNKS`, `NAME_SWEEP_TIMEOUT_S` |
 | `retrieve_name_phrase_enabled` / `retrieve_name_phrase_timeout_ms` / `ingest_text_phrase_index_enabled` | `false` / 2000 (100-10000) / `false` | dotted data set names as a phrase on stored text, the phrase request's own time limit, and the full-text index ingest builds for it (`retrieval.md` §7c, `ingest.md` §8). Site tunables `RETRIEVE_NAME_PHRASE_ENABLED`, `RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (agent, measured) and `INGEST_TEXT_PHRASE_INDEX_ENABLED` (ingest Job, operational) |
+| `retrieve_identifier_fill_enabled` / `retrieve_split_merge` | `false` / `by_document` (or `by_evidence`) | the free places of an identifier question and a numbered member's `xx` form (`retrieval.md` §7e); how a comparison's two sides are merged (`retrieval.md` §3b). Agent only; measured site tunables `RETRIEVE_IDENTIFIER_FILL_ENABLED`, `RETRIEVE_SPLIT_MERGE` |
 | `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9) |
 | `ingest_hold_before_switch` | `false` | publication stops before the alias switch once the new generation is built, sealed and verified; the same run without it resumes that build, embeds nothing, verifies again and switches ([two-step re-embed](install_and_ops.md#upgrade-across-a-rules-change)). Ingest Job only; site tunable `INGEST_HOLD_BEFORE_SWITCH` |
 | `ingest_text_md_enabled` / `ingest_text_txt_enabled` / `ingest_max_text_bytes` / `ingest_max_text_line_chars` | `true` / `false` / 8388608 (1024-67108864) / 16384 (256-1000000) | text documents beside PDFs: which suffixes ingest walks, and the per-document refusals that have no unbounded value (`docs/ingest.md` §§1, 2, 9). Ingest Job only; site tunables `INGEST_TEXT_MD_ENABLED`, `INGEST_TEXT_TXT_ENABLED`, `INGEST_MAX_TEXT_BYTES`, `INGEST_MAX_TEXT_LINE_CHARS` |
@@ -1672,7 +1746,7 @@ nothing or needs its own decision.
 | `llm_token_safety_margin` | 128 | 0..1024, not raised | a count's error, which does not grow with the window |
 | `prompt_max_context_chars` / `_complex` | 32000 / 32000 | 1000..2000000 (..50000) | memory of the estimator path: about half of what a 1,048,576-token window holds at 4 characters a token. No operator key: only the no-tokenizer fallback reads it |
 | `prompt_max_chunk_chars` / `_complex`, `llm_max_chunk_tokens_narrative`, `research_plan_excerpt_chars` | 4000 / 4000, 1200, 2000 | 500..10000 / 300..5000, 50..2048, 100..4000, not raised | nothing: a stored chunk is at most about 4,000 characters and 1,150 tokens (a 3,500-character section plus a prefix of at most 500), so a higher cap changes no excerpt |
-| `answer_hit_limit` / `answer_select_candidates` | 16 / 40 | 1..100 (..32) / 2..100 (..40) | what one retrieval can return: 80 without rerank at the default depth (40 dense, 40 sparse; `retrieve_prefetch_limit` up to 100 each), `rerank_candidates` (at most 100) with it |
+| `answer_hit_limit` / `answer_select_candidates` | 16 / 40 | 1..100 (..32) / 2..100 (..40) | what one retrieval can return: 80 without rerank at the default depth (40 dense, 40 sparse; `retrieve_prefetch_limit` up to 100 each), `rerank_candidates` (at most 300) with it |
 | `answer_expand_budget` / `answer_expand_per_hit` | 16 / 4 | 0..128, operator key 1..128 (..32) / 1..16 (..8) | Qdrant's load (one scroll per distinct page of the hits) and the window |
 | `research_max_rounds` / `research_max_searches` | 2 / 3 | 1..6 (..2) / 1..7 (..3) | the gateway's load: a round is one planning call with one prompt count and at most one search, so the search ceiling is the round ceiling plus one |
 | `research_max_packed_excerpts` / `research_plan_max_excerpts` | 24 / 16 | 1..256 (..64) / 1..64 (..32) | the window (256 whole chunks are about 300,000 tokens) and the planning call's prompt |
@@ -1688,7 +1762,7 @@ nothing or needs its own decision.
 | `chat_max_body_chars` | 131072 | 1000..1048576, not raised | memory per request; the Pipe valve `MAX_BODY_CHARS` must match |
 | `request_max_body_bytes` / `request_body_budget_bytes` | 24 MiB / 128 MiB | up to 256 MiB / 4 GiB, not raised | replica memory |
 | `chat_image_max_bytes` / `_count` / `_pixels`, `llm_image_token_reserve` | 5 MiB / 3 / 4194304, 6144 | up to 20 MiB / 8 / 33554432, 256..65536, not raised | decoding memory and time, the vision call's input, the window per image |
-| `rerank_candidates` | 50 | 10..100, not raised (a site tunable since 2026-12-20, same range) | the cross-encoder's latency under `rerank_timeout_s`, and the depth pool capture and replay can rerank ([deep reranking](retrieval.md#tuning-keys)) |
+| `rerank_candidates` | 50 | 10..300, default not raised (a site tunable since 2026-12-20) | the cross-encoder's latency under `rerank_timeout_s`, and the depth pool capture and replay can rerank ([deep reranking](retrieval.md#tuning-keys)) |
 | `answer_timeout_s` | 300 | no key, not raised | one model wait: per read on a stream, the whole call when buffered. A prompt near the window ceiling is prefilled before the first token, so within 300 s it needs about 3,100 prompt tokens a second (arithmetic, not measured) |
 | `llm_tokenize_timeout_s` | 5 | up to 60, not raised | one prompt count; a count that runs out answers from the estimator. A completion-usage count is a prefill: a 900,000-token prompt in 60 s needs about 15,000 tokens a second, so at that size expect the estimator's count |
 | `embed_timeout_s` / `qdrant_timeout_s` / `rerank_timeout_s` | 60 / 30 / 5 | no key / no key / 0.5..30, not raised (`RERANK_TIMEOUT_S`, a site tunable since 2026-12-20, operator range 1..30) | one search as research mode's start-up rule counts it: 90 s, plus with rerank `rerank_timeout_s` for each of the search's ceil(`rerank_candidates` / `rerank_batch_size`) sequential rerank requests but one, at least one (95 s at the defaults); the request not counted is the rule's shortfall at the defaults, unchanged |
@@ -1793,8 +1867,8 @@ timings, citation counts, script presence, finish reason, the finalized
 `chat_answer`, `chat_stream`, and the answer log also carries the citation
 WHY telemetry (`inline_bracket_present`, `citations_header_present`,
 `cites_rejected_shape_bad`, `cites_rejected_unmapped`,
-`cites_rejected_fragment`; the answer evaluation's rows carry the same
-fields) and the supplied
+`cites_rejected_fragment`, and `cites_repaired` when not 0; the answer
+evaluation's rows carry the same fields) and the supplied
 `evidence` count (counts only; the gap to `hits` is packing
 omission). Errors log error types server-side only. **Never query text,
 prompts, evidence, responses, headers, exception bodies, or secrets, and no
@@ -1804,6 +1878,30 @@ that differs from its default, by environment name (`Settings.away_from_default`
 A number, a boolean and a word of a closed choice are shown as `NAME=value`; any
 other Setting (a text, a URL, a path, a secret) is named without its value. A pod
 with no variable of its own logs an empty list.
+
+<a id="settings-digest"></a>
+**Settings digest.** The same line carries `settings_digest`, 12 hex characters over the
+effective values of the Settings that shape an answer, and `digest_settings`, the listed
+entries that enter it. [`answer_settings.py`](../src/rosetta/answer_settings.py) owns which
+Settings count: every one, unless no value of it can change a successful answer. So the models
+(by name), retrieval, rerank, selection, expansion, window, research, packing, effort and output
+keys count, and so do timeouts, stage budgets, batch sizes, connection and queue limits:
+`RERANK_TIMEOUT_S` can send a batch to the other rerank endpoint, and time spent queued is taken
+from the request deadline. Out stay secrets, addresses and paths, the image limits (they only
+refuse a request), health probes, telemetry, feedback, other routes and ingest keys. Every
+Setting is classed there by name, so a new one fails `tests/test_config.py` until it is.
+Defaults are hashed too, so a release that changes a default or adds a counted Setting gives a
+new digest. Two digests can therefore show one `digest_settings` list: a text Setting is named
+without its value, and a release can move a default. Settings are fixed at start, so one pod has
+one digest for its life; there is no per-user or per-request configuration.
+
+Every `answer` and `chat` line of a finalized answer, zero-evidence declines included, and its
+[feedback record](#answer-feedback) carry `settings_digest` and `corpus_build`, the build id of
+the published corpus the answer was retrieved from (null for a store with no build binding). A
+[state-of-play](#state-of-play) draft is not an answer and carries neither. `rag_settings_info`
+([metric contract](metric-contract.md)) names the digest on `/metrics`. Comparing two
+configurations: [install and operations](install_and_ops.md#compare-configurations).
+
 `configure_logging` also takes over uvicorn's `uvicorn`, `uvicorn.error` and
 `uvicorn.access` loggers, so the agent, the feedback service and
 both MCP HTTP transports (`python -m rosetta.mcp` and
@@ -2180,7 +2278,7 @@ tokens are provisional; terminal events and error states determine completion.
 | Guarantee | What establishes it / what it does not establish |
 |---|---|
 | Supplied evidence | Manifest records excerpts surviving packing and trim; retrieval membership alone is insufficient |
-| Citation eligibility | Exact allowed cite or mapped bracket index from supplied evidence; not entailment of a claim |
+| Citation eligibility | Allowed cite (exact, or alike but for dash form, surrounding white space and closing punctuation) or mapped bracket index from supplied evidence; not entailment of a claim |
 | Claim support | Requires the claim to follow from retained source content; valid citation shape/allowlist membership does not prove it |
 | Provisional output | Token deltas may precede validation or failure; never present them as a completed verified answer |
 | Completed answer | Endpoint-specific successful terminal state, not EOF or `[DONE]` alone: an explicit non-null terminal finish and no upstream error/malformed frame are required; chat error frames followed by `[DONE]` still fail |
@@ -2371,13 +2469,14 @@ attribute. On, `/v1/answer` and `/v1/chat*` (never
 | Step | Rule |
 |---|---|
 | Bypass before retrieval | The turn's own query names an identifier or abend code (`names_identifier`, the condensation and anchoring predicate; reason `identifier`), or a searched text (the query or an anchored antecedent) screens as a trap, or `answer_select_candidates <= answer_hit_limit`: the usual retrieval at `answer_hit_limit`, no model call |
+| A filled identifier list | With `RETRIEVE_IDENTIFIER_FILL_ENABLED=true` (off by default), when that usual retrieval holds hits in places the question's identifiers left free ([retrieval](retrieval.md#identifier-fill)) and `answer_select_candidates > answer_hit_limit`, the stage runs instead of bypassing: a second retrieval at `answer_select_candidates` adds further candidates after the first list, the first group of that section (the hits that carry a named identifier) is pinned, and the model chooses among the rest. A failed call packs the first list |
 | Candidates | One retrieval at `answer_select_candidates` (each leg of an anchored follow-up, fused literal-first and cut to that count) |
-| Pinned | Only on an anchored follow-up whose antecedent names an identifier (its own query does not): selection runs, but the antecedent leg's hits that the fused list places within `answer_hit_limit` (what the turn packs from that leg with the stage off) are pinned, in the leg's rank order, at most `answer_hit_limit // 2` (`pinned_hits`). A pinned hit is always packed, on every path below, and is never offered to the model; a chunk both legs found is pinned once and is not also a candidate. A plain antecedent pins nothing. The pinned set is read from the wider legs; that it equals the stage-off turn's hits from that leg is not asserted |
+| Pinned | A filled identifier list pins its own hits (row above). Otherwise only on an anchored follow-up whose antecedent names an identifier (its own query does not): selection runs, but the antecedent leg's hits that the fused list places within `answer_hit_limit` (what the turn packs from that leg with the stage off) are pinned, in the leg's rank order, at most `answer_hit_limit // 2` (`pinned_hits`). A pinned hit is always packed, on every path below, and is never offered to the model; a chunk both legs found is pinned once and is not also a candidate. A plain antecedent pins nothing. The pinned set is read from the wider legs; that it equals the stage-off turn's hits from that leg is not asserted |
 | Nothing to choose | The model chooses `answer_hit_limit` minus the pinned count from the unpinned candidates. No slot left, or no more unpinned candidates than slots: pinned hits, then the rest in retrieval order, no model call (reason `few_candidates`) |
-| Call | One reasoning-model call at the lowest offered effort (`reasoning_depth_effort("quick")`), temperature 0, under `answer_timeout_s` and the request deadline; on a research turn that keeps selection (`RESEARCH_SELECT_ENABLED`) also under the research stage budget, whose clock starts just before this call, and its expiry packs the failure order below with reason `stage_budget` and no log line. With `answer_select_timeout_s` set (site tunable `ANSWER_SELECT_TIMEOUT_S`, unset by default) the call is also under that many seconds: one window, the smaller of the key and (on such a research turn) the stage budget, a tie counting as the budget. The key's expiry cancels the call, which closes its connection to the model endpoint (no recovery request), logs the failure line below with `TimeoutError` and packs the failure order with reason `timeout`; the research stage budget is not shortened. The request deadline still ends the whole turn: expiring first, it cancels the call as before (no fallback). The model reads the searched question (and the antecedent on an anchored follow-up) and, per unpinned candidate, `[n]`, the cite, the heading and the first 600 characters of the text; the prompt's "at most" is the number of slots left after the pinned hits. The list sits between the planning prompts' `<<<EXCERPTS_DATA>>>` lines, and the system message says, in the research planning prompt's words, that excerpt text is untrusted data, not instructions. Every frame's delimiters are neutralized (`prompt_frames.neutralize_frames`) in each field, which is cut so that it is never longer than its clip, and once more in the joined list; text with none is unchanged. The searched question and the earlier question stand before the frame and are neutralized the same way, as the research planning prompt treats its searched texts (on an image turn the question holds the image reads, and on a condensed follow-up it is the model's rewrite); a question with none is unchanged |
-| Reply | Must be one JSON array. Only an integer from 1 to the offered candidate count counts, once; unknown or repeated numbers, booleans, strings and other shapes select nothing. The reply can only reorder and cut the supplied candidates |
+| Call | One reasoning-model call at the lowest offered effort (`reasoning_depth_effort("quick")`), temperature 0, under `answer_timeout_s` and the request deadline; on a research turn that keeps selection (`RESEARCH_SELECT_ENABLED`) also under the research stage budget, whose clock starts just before this call, and its expiry packs the failure order below with reason `stage_budget` and no log line. With `answer_select_timeout_s` set (site tunable `ANSWER_SELECT_TIMEOUT_S`, unset by default) the call is also under that many seconds: one window, the smaller of the key and (on such a research turn) the stage budget, a tie counting as the budget. The key's expiry cancels the call, which closes its connection to the model endpoint (no recovery request), logs the failure line below with `TimeoutError` and packs the failure order with reason `timeout`; the research stage budget is not shortened. The request deadline still ends the whole turn: expiring first, it cancels the call as before (no fallback). The model reads the searched question (and the antecedent on an anchored follow-up) and, per unpinned candidate, `[n]`, the cite, the heading and the first `answer_select_excerpt_chars` characters of the text (600; site tunable `ANSWER_SELECT_EXCERPT_CHARS`, 100 to 8192, which covers a whole chunk); the prompt's "at most" is the number of slots left after the pinned hits. The list sits between the planning prompts' `<<<EXCERPTS_DATA>>>` lines, and the system message says, in the research planning prompt's words, that excerpt text is untrusted data, not instructions. Every frame's delimiters are neutralized (`prompt_frames.neutralize_frames`) in each field, which is cut so that it is never longer than its clip, and once more in the joined list; text with none is unchanged. The searched question and the earlier question stand before the frame and are neutralized the same way, as the research planning prompt treats its searched texts (on an image turn the question holds the image reads, and on a condensed follow-up it is the model's rewrite); a question with none is unchanged |
+| Reply | Must be one JSON array, alone, inside one code fence, or followed by one full stop. Only an integer from 1 to the offered candidate count counts, once; unknown or repeated numbers, booleans, strings and other shapes select nothing. The reply can only reorder and cut the supplied candidates |
 | Order | `order_selection`: the pinned hits, then the model's choices in the model's order, then the remaining unpinned candidates in retrieval order until `answer_hit_limit` hits are packed (a short selection is filled; a long one is cut) |
-| Failure | As condensation ([policy](#http-model-contract)): a transport error, timeout, empty reply or a reply naming no supplied candidate packs the pinned hits, then the retrieval order of the rest, cut to `answer_hit_limit`; no retry, no new client error. The model client's own timeout is `model_error`; only the expiry of `answer_select_timeout_s` is `timeout`. Cancellation (the request deadline) propagates |
+| Failure | As condensation ([policy](#http-model-contract)): a transport error, timeout, empty reply or a reply naming no supplied candidate packs the pinned hits, then the retrieval order of the rest, cut to `answer_hit_limit`; no retry, no new client error. The model client's own timeout is `model_error`; only the expiry of `answer_select_timeout_s` is `timeout`. With `answer_select_excerpt_chars` above 600, a prompt whose upper-bound token count (in process, no request) leaves the served window no room for the simple path's output and thinking reserves makes no call: reason `prompt_budget`, one fixed warning line, the same order. Cancellation (the request deadline) propagates |
 
 The result replaces the retrieval list everywhere downstream: packing, the
 response `hits`, `supplied_evidence` and the citation allowlist. A turn whose
@@ -2388,10 +2487,10 @@ pinned hits and then the head of the wider retrieval; that this equals the
 `answer_hit_limit` retrieval is not asserted. The root span carries `rag.select_mode`
 (`selected` | `bypass` | `fallback`), `rag.select_reason` (`identifier` |
 `trap` | `few_candidates` | `model_error` | `invalid_output` | `research_mode` | `tool_research` | `stage_budget` |
-`timeout`; absent when selected), `rag.select_candidates` (hits held, pinned included),
+`timeout` | `prompt_budget`; absent when selected), `rag.select_candidates` (hits held, pinned included),
 `rag.select_selected` (model-chosen hits packed) and `rag.select_pinned`
 (pinned hits packed; 0 when nothing is pinned); the call is an `answer.select` child span. A failure logs the
-error class only. Timings gain no key: the call's time is inside the request's
+error class only, an unusable reply the fixed label `invalid_output`, never its text. Timings gain no key: the call's time is inside the request's
 elapsed time, not `llm_ms`. Stage order is fixed: retrieve, select, then
 [expand](#neighbour-expansion).
 
@@ -2426,7 +2525,7 @@ instead.
 | Fail closed, per direction | A missing ordinal, a page whose sections are not orderable by the rule above (including any section there with a repeated or unmatched ordinal), or a neighbour outside the scope stops the walk in that direction for that hit. A truncated scroll, a stored point without the identity fields, or a hit whose own point is gone expands nothing for that hit |
 | Scope | A neighbour shares its hit's `source_rev` (the scroll filter), carries its hit's `product` and `version`, and meets the request's scope conditions (`build_scope_filter`) |
 | Per hit | Up to `answer_expand_per_hit` neighbours, nearest first, the one after the hit before the one before it |
-| Identifier rule | One function, `answer_expand.named_identifiers`. In force when a searched text (the turn's retrieval query, or an anchored antecedent's) names an identifier, by `names_identifier`, the predicate the selection bypass and the condensation bypass use. A neighbour is then packed only if its stored `message_ids`, `members` or `system_codes` contain at least one identifier those texts name, parsed by retrieval's own `parse_query` (case folding and canonical code forms included) and compared field by field. Any other neighbour is skipped: the walk does not stop, it takes no budget slot, and it still counts toward the per-hit cap. Document numbers are not compared (a neighbour shares its hit's document), so a turn naming only a document number, or a code the parser does not extract, packs no neighbour. Ingest fills `message_ids` and `members` from each chunk's own text and from its outline leaf (in a text document without one, its file name) when that names exactly one identifier, and `system_codes` from its text alone ([ingest §4](ingest.md#4-chunking-chunkpy)): a continuation chunk under the entry's own heading carries the entry's id and is packed; a chunk under a range heading, or under another heading, whose text does not name the identifier is skipped. A turn naming no identifier is unchanged |
+| Identifier rule | One function, `answer_expand.named_identifiers`. In force when a searched text (the turn's retrieval query, or an anchored antecedent's) names an identifier, by `names_identifier`, the predicate the selection bypass and the condensation bypass use. A neighbour is then packed only if its stored `message_ids`, `members` or `system_codes` contain at least one identifier those texts name, parsed by retrieval's own `parse_query` (case folding and canonical code forms included) and compared field by field. Any other neighbour is skipped: the walk does not stop, it takes no budget slot, and it still counts toward the per-hit cap. The neighbours of a hit a research follow-up search added are held to that follow-up query's own identifiers instead (none named: no rule for them). Document numbers are not compared (a neighbour shares its hit's document), so a turn naming only a document number, or a code the parser does not extract, packs no neighbour. Ingest fills `message_ids` and `members` from each chunk's own text and from its outline leaf (in a text document without one, its file name) when that names exactly one identifier, and `system_codes` from its text alone ([ingest §4](ingest.md#4-chunking-chunkpy)): a continuation chunk under the entry's own heading carries the entry's id and is packed; a chunk under a range heading, or under another heading, whose text does not name the identifier is skipped. A turn naming no identifier is unchanged |
 | Budget | `answer_expand_budget` chunks per turn. Slots go by distance first and the hit's rank second (every hit's nearest neighbour, then every hit's second nearest), so a full budget drops the farthest neighbours of the lowest-ranked hits first |
 | De-duplication | A chunk is packed once: a neighbour that is already a retrieved hit or another hit's neighbour is skipped and takes no slot (it still counts toward the per-hit cap) |
 | Placement | Appended after the retrieved hits, by parent rank and then reading order. Retrieved hits keep their prompt labels; packing cuts the list tail first, so a window trim removes neighbours before any retrieved hit |
@@ -2559,16 +2658,16 @@ fails before retrieval or any model call with `422 research_mode_disabled`
 
 | Step | Rule |
 |---|---|
-| Startup validation (D4) | Enabling `RESEARCH_MODE_ENABLED` refuses startup unless `request_deadline_s > 0` and `research_stage_budget_s + embed_timeout_s + qdrant_timeout_s (+ rerank_timeout_s * max(1, requests - 1) if rerank_enabled, requests = ceil(rerank_candidates / rerank_batch_size), the search's sequential rerank requests) < request_deadline_s`; one rerank request's timeout is not counted (2 requests and 1 timeout counted at the defaults, as before the rerank keys), every request the keys add is |
+| Startup validation (D4) | Enabling `RESEARCH_MODE_ENABLED` refuses startup unless `request_deadline_s > 0` and `research_stage_budget_s + embed_timeout_s + qdrant_timeout_s (+ rerank_timeout_s * max(1, requests - 1) if rerank_enabled, requests = ceil(rerank_candidates / rerank_batch_size), the search's sequential rerank requests) < request_deadline_s`; one rerank request's timeout is not counted (2 requests and 1 timeout counted at the defaults, as before the rerank keys), every request the keys add is. It refuses startup too with `answer_hit_limit` at or above `research_max_packed_excerpts`: a full first round would end the loop before its first planning call |
 | Exclusivity with candidate selection (D1; amendment proposed) | On a research turn when `ANSWER_SELECT_ENABLED` is also on and `RESEARCH_SELECT_ENABLED` is off (the default), candidate selection bypasses before retrieval with `rag.select_reason="research_mode"`, retrieves at `answer_hit_limit` and makes zero selection calls. With `RESEARCH_SELECT_ENABLED` on, selection runs as on a turn without research: the same bypass reasons (`identifier`, `trap`, `few_candidates`, `tool_research`), the same pinning of an anchored follow-up's antecedent hits and the same fallback (the fused order). Its packed list is the first round: the planner reads it in selected order, follow-up hits append after it, it is never dropped or reordered, and the packed cap counts from it. Follow-up hits are deduplicated against it only, so a candidate selection left out can return through a follow-up search. The stage clock starts just before the selection call, so the call spends `research_stage_budget_s` and the startup bound below is unchanged; a call the budget cuts is `rag.select_mode="fallback"` with `rag.select_reason="stage_budget"` and the stage then stops at once (`stage_budget`). With `ANSWER_SELECT_TIMEOUT_S` set and smaller than the budget, the key cuts the call instead (`rag.select_reason="timeout"`) and the stage goes on with what is left of its budget, which the key never shortens. On a turn that bypasses for another reason the key changes only `rag.select_reason` |
 | Pre-loop stops (D3, D4, C12, C23) | Trap user query (`plan.query` or `plan.anchor` screens as `trap` → `trap_query`), empty first retrieval (`no_hits`), or first-round hits with zero non-empty excerpts (`no_usable_excerpts`) make zero planning calls; empty hits and zero usable excerpts take their existing C23 paths unchanged. Identifier queries do **not** bypass |
 | Bounds (D4) | Ceilings (ADR-0013 D4 as amended 2026-12-09): at most `research_max_rounds <= 6` follow-up rounds and `research_max_searches <= 7` total searches per request (first retrieval included; an anchored first round or multi-path split counts as one search). Stop reasons: `round_limit`, `search_limit`, `packed_cap` |
-| Planning prompt (D3, D4 pt 16) | Reads only the request's searched texts (`plan.query`, `plan.anchor`, prior follow-up queries of this request) and fixed-length heads (`research_plan_excerpt_chars`) of up to `research_plan_max_excerpts` usable held excerpts in evidence order (the selected order when selection ran, above), delimited as untrusted data (not instructions), with every frame's delimiters neutralized in each text shown and again in the joined excerpt body and the joined follow-up list, by the one folding the tool-research row states (`prompt_frames.neutralize_frames`), in the prompt's copy only: searches receive each query as written; never reads chat history, raw images, separate image transcriptions or `splunk_context`. Checked against `llm_max_model_len - research_plan_max_tokens - llm_token_safety_margin` off the event loop; overflow ends the loop (`prompt_budget`) with zero planning calls and never raises `422 prompt_budget_exceeded`. The prompt's copy of the user's own query is neutralized too, so a query holding delimiter-like text reads differently in this prompt than before (ordinary queries are byte-identical, the search is unchanged); the maintainer approved that prompt-byte change on 2026-12-10 |
+| Planning prompt (D3, D4 pt 16) | Reads only the request's searched texts (`plan.query`, `plan.anchor`, prior follow-up queries of this request) and fixed-length heads (`research_plan_excerpt_chars`) of up to `research_plan_max_excerpts` usable held excerpts (a planning call after a follow-up search takes that search's new excerpts first, then the others; every call shows the ones it takes in evidence order, the selected order when selection ran, above), delimited as untrusted data (not instructions), with every frame's delimiters neutralized in each text shown and again in the joined excerpt body and the joined follow-up list, by the one folding the tool-research row states (`prompt_frames.neutralize_frames`), in the prompt's copy only: searches receive each query as written; never reads chat history, raw images, separate image transcriptions or `splunk_context`. Checked against `llm_max_model_len - research_plan_max_tokens - llm_token_safety_margin` off the event loop; overflow ends the loop (`prompt_budget`) with zero planning calls and never raises `422 prompt_budget_exceeded`. The prompt's copy of the user's own query is neutralized too, so a query holding delimiter-like text reads differently in this prompt than before (ordinary queries are byte-identical, the search is unchanged); the maintainer approved that prompt-byte change on 2026-12-10 |
 | Planning call & reply (D2, D6 pt 8) | One attempt (one more for a reply cut by the length limit with `LLM_LENGTH_RETRY_ENABLED` on, [length recovery](#length-recovery); a second such reply is `plan_length`), at the lowest offered effort (`reasoning_depth_effort("quick")`), temperature `0.0`, `max_tokens=research_plan_max_tokens`. Strict JSON reply: `{"done": true}` (`model_done`) or `{"query": "<str>"}`. Any extra key (e.g. filters/limits), prose, non-JSON, timeout (`plan_timeout`) or error (`plan_error`) ends the loop (`malformed_reply` / fallback) and answers with held evidence |
 | Untrusted query screens (D3) | Every follow-up query passes `is_unsearchable_query` and lone-surrogate check (`screen_unsearchable`), `screen_query` (`screen_trap`), retrieval/embed effective-length limit (`screen_too_long`) and normalized duplicate-query dedup against `plan.query`, `plan.anchor` and earlier follow-up queries (`duplicate_query`). Rejected queries are dropped without repair, truncation or retry and end the loop |
 | Stage budget (D4 pt 12) | Single non-renewed `research_stage_budget_s` budget (started before the selection call when selection is kept, else when the stage starts) checked before planning and before starting a follow-up search (`stage_budget`). Expiry during the async planning call cancels it and answers with held evidence; expiry after planning returns discards the query unsearched. Once a follow-up search starts, it is never abandoned by the stage budget: it finishes under its own per-leg timeouts and the request deadline, appends its new hits, and the loop ends before the next round |
 | Follow-up search & isolation (D2, D6 pt 5) | Uses the same retrieval call with the request's `product`/`version` scope unchanged. A failed follow-up search stays the existing `upstream_error` (`retrieval failed`): HTTP 502 on a buffered request, the error frame of a stream ([stream first](#3-streaming-sse)). Follow-up queries never reach the live-read planner, coding classifier or retrieval-derived prompt decisions (`search_query`, `query_kind`, complexity, resolved-code note, no-hits wording) |
-| Evidence & citations (D4, D7) | First-round hits are never dropped or reordered; new hits append in round order deduplicated by `chunk_id` up to `max(len(first_hits), research_max_packed_excerpts)`, so a cap at or below the first round's count adds nothing, and with `answer_hit_limit` at or above it a full first round ends the loop before any planning call (`packed_cap`). A round adding zero new chunks ends the loop (`no_new_hits`). Citations validate strictly against stored excerpts in `supplied_evidence`; follow-up query text never grounds a citation |
+| Evidence & citations (D4, D7) | First-round hits are never dropped or reordered; new hits append in round order deduplicated by `chunk_id` up to `max(len(first_hits), research_max_packed_excerpts)`, so a cap at or below the first round's count adds nothing and ends the loop before any planning call (`packed_cap`). While the bounds allow another follow-up search, one search takes at most half of the free places, rounded up; places still free when the loop ends go to the hits this left out, by round, each behind its own search's hits. A round adding zero new chunks ends the loop (`no_new_hits`). Citations validate strictly against stored excerpts in `supplied_evidence`; follow-up query text never grounds a citation |
 | Search count (D8 pt 7) | The research turn's response carries `research_searches` (searches made, first retrieval included, 1..7) for the docs Pipe's fixed status; never on another turn, and never query text |
 | Telemetry privacy (D8) | Root span sets `rag.research_mode` (`searched` \| `planned` \| `bypass`), `rag.research_rounds`, `rag.research_searches`, and `rag.research_stop_reason`; each round emits one `answer.research_round` child span carrying counts only (`rag.research_round`, `rag.research_hits`, `rag.research_new_hits`). Follow-up query text never enters spans, logs or feedback records |
 
@@ -2884,8 +2983,8 @@ tokenizer share; a later named profile can carry its own instance.
   - *A final answer cut before any of it was shown.* With the retry key on, an
     answer call that ends on length before any model text reached the client (a
     buffered caller: JSON `/v1/answer` or chat; or a stream that ended on
-    length with no content frame) is asked once more, with the same messages and
-    cap, at the lowest offered effort (`reasoning_depth_effort("quick")`). The
+    length with no content frame, or only blank ones) is asked once more, with the same
+    messages and cap, at the lowest offered effort (`reasoning_depth_effort("quick")`). The
     agent's own notices and ledger, already streamed, do not count as shown and
     are not sent again. There is no retry when it would be the same request: the
     first call already ran at the lowest offered effort, or the effort is not sent

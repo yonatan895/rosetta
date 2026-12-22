@@ -32,9 +32,9 @@ from rosetta.eval.datasets import (
 )
 
 # Bounds a capture's Qdrant reads while still sweeping deeper than production prefetch.
-MAX_CAPTURE_DEPTH = 200
-# rerank_candidates is capped at 100 (config.py), so deeper CE scores could never be replayed.
-CE_DEPTH_MAX = 100
+MAX_CAPTURE_DEPTH = 300
+# rerank_candidates' own ceiling (config.py): deeper CE scores could never be replayed.
+CE_DEPTH_MAX = 300
 
 # Live-only imports stay inside functions so unit collection never needs qdrant-client or weights.
 
@@ -267,7 +267,8 @@ def capture_query(
 ) -> dict:
     """Run async_search's own prefetch legs for one query and serialize the pool; replay owns ranking.
 
-    Trap/identifier queries record CE-less pools; CE scores stop at ``CE_DEPTH_MAX`` per leg.
+    A query that bypasses rerank (trap; identifier unless RERANK_IDENTIFIERS_ENABLED) records a
+    CE-less pool; CE scores stop at ``CE_DEPTH_MAX`` per leg.
     """
     import asyncio
 

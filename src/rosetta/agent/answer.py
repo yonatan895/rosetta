@@ -82,12 +82,14 @@ from rosetta.retrieve.query import SearchHit, window_slot
 # A site-source read the answer prompt frames (ADR-0017 D5): z/OS, Splunk or GitLab.
 type SourceObservation = ZosObservation | SplunkObservation | GitLabObservation
 
-FENCE_RE = re.compile(r"```([a-zA-Z0-9_-]*)\n(.*?)```", re.DOTALL)
+FENCE_RE = re.compile(r"```([a-zA-Z0-9_-]*)[^\S\n]*\n(.*?)```", re.DOTALL)
 # Fence tags kept as `script` instead of unwrapped; `spl` regardless of ANSWER_SPL_MODE_ENABLED.
 SCRIPT_LANGS = frozenset({
     "jcl", "rexx", "sh", "bash", "shell", "python", "py", "yaml", "yml", "json", "ops", "rule",
     "parmlib", "c", "metalc", "asm", "hlasm", "assembler", "clist", "spl",
 })
+# Code that is no script but reads as code only in its fence: the block stays in the body as written.
+KEPT_FENCE_LANGS = frozenset({"cobol", "sql"})
 
 # Bare [1], [1, 2] markers: one regex for inference and the inline-present signal, so they agree.
 _INLINE_INDEX_RE = re.compile(r"\[\s*(\d+(?:\s*,\s*\d+)*)\s*\]")
@@ -133,6 +135,9 @@ class ParsedAnswer(BaseModel):
     cites_rejected_shape_bad: int = 0
     cites_rejected_unmapped: int = 0
     cites_rejected_fragment: int = 0
+    # Listed citations counted as the one supplied citation they equal but for dash form,
+    # surrounding white space or closing punctuation (cites.supplied_matcher).
+    cites_repaired: int = 0
 
 
 # Fixed labels only: upstream error text never becomes a label or log text.
@@ -599,21 +604,95 @@ _CODING_OBJECT_RE = re.compile(
 _PASTED_CODE_RE = re.compile(r"^//[^\s*]*\s+(?:job|exec|dd|proc)\b|/\*\s*rexx\b", re.MULTILINE)
 _FENCE_RE_MARKER = re.compile(r"```")
 
+# Hebrew counterparts (QUERY_HEBREW_MARKERS_ENABLED; docs/agent.md#4-prompt-assembly-and-budgets).
+# An imperative is also an ordinary word ("כתוב" is "written", "תקן" is "a standard"), so it
+# counts only where a request starts, or before "for me"; infinitives and second-person forms
+# count anywhere, with the site's attached prefixes.
+_HE_REQUEST_START = r"(?:^[ \t]*|[.!?:;]\s+|(?<!\w)(?:אנא|בבקשה|נא|היי|שלום)(?:\s+|\s*,\s*))"
+_HE_FOR_ME = r"\s+(?:לי|לנו)(?!\w)"
+_HE_PRODUCE_IMPERATIVES = (  # not "it is written that", "written in"
+    r"(?:כתוב(?!\s+(?:ש(?!גר)|ב(?!בקשה)|כי\s))|כתבי|כתבו|צור|צרי|צרו|הכן|הכיני|הכינו|בנה|המר|המירי|המירו|תרגם|תרגמי|תרגמו|שכתב|שכתבי)"
+)
+_HE_PRODUCE_VERBS = (
+    "לכתוב", "תכתוב", "תכתבי", "תכתבו", "ליצור", "תיצור", "תצור", "תיצרי", "תכין", "תכיני", "תכינו",
+    "לבנות", "תבנה", "תבני", "להמיר", "תמיר", "תמירי", "לתרגם", "תתרגם", "תתרגמי",
+    "לשכתב", "תשכתב", "תשכתבי",
+)
+_HE_EXAMPLE = r"(?:דוגמ[האת]|דוגמאות|תבנית|שלד)(?!\w)"
+_HE_CODING_PRODUCE_RE = re.compile(
+    _HE_REQUEST_START + _HE_PRODUCE_IMPERATIVES + r"(?!\w)"
+    r"|(?<!\w)(?<!מה )" + _HE_PRODUCE_IMPERATIVES + _HE_FOR_ME
+    # "I need a JCL that ...", "I need a REXX exec", "I need an example": the artefact is the want.
+    + r"|(?<!\w)(?:אני|אנחנו|אנו)\s+(?:צריך|צריכה|צריכים|צריכות|רוצה|רוצים|רוצות)\s+(?:"
+    + _HE_EXAMPLE + r"|(?:(?:jcl|rexx|clist|hlasm)\s+)?(?:job|exec|script|proc|macro|סקריפט|מאקרו)(?!\w)"
+    r"(?!\s+(?:product|license|permission|authority|name|class|log|check|statement|parameter)s?\b)"
+    r"|(?:jcl|rexx|clist|hlasm)\s+[של][א-ת-])"
+    + r"|(?<!\w)(?:תן|תני|תנו|תראה|תראי|הראה|הראי|הצג|הציגי|תציג|תציגי|שלח|תשלח|תביא|אפשר|לקבל)"
+    r"\s+(?:לי\s+|לנו\s+)?" + _HE_EXAMPLE,
+    re.MULTILINE,
+)
+_HE_REPAIR_VERBS = ("לתקן", "תתקן", "תתקני", "תתקנו", "לדבג", "תדבג", "תדבגי")
+_HE_THIS = r"(?:\S+\s+){1,3}(?:הזה|הזאת|הזו|הבא|הבאה|שלי|שלנו)(?!\w)"
+_HE_CODING_REPAIR_RE = re.compile(
+    _HE_REQUEST_START + r"(?:(?:תקן|תקני|תקנו|דבג|דבגי)(?!\w)|(?:בדוק|בדקי|סקור|סקרי)\s+(?:לי\s+)?את(?!\w))"
+    r"|(?<!\w)(?:תבדוק|תבדקי|תסקור|תסקרי)\s+(?:לי\s+)?את(?!\w)"
+    r"|(?<!\w)(?:הסבר|הסבירי|תסביר|תסבירי|להסביר)\s+" + _HE_THIS  # explain this
+    + r"|(?<!\w)מה\s+(?:עושה|עושים|עושות)\s+" + _HE_THIS  # what does this do
+    + r"|(?<!\w)מה\s+" + _HE_THIS + r"\s+(?:עושה|עושים|עושות)(?!\w)"
+    r"|(?<!\w)מה\s+(?:לא\s+(?:בסדר|תקין|נכון)|הבעיה|השגיאה|הטעות)\s+(?:ב|עם\s)"  # what is wrong with
+    r"|(?<!\w)(?:למה|מדוע)\s+" + _HE_THIS,  # why does my
+    re.MULTILINE,
+)
+_HE_PASTED_ASK = (
+    "תקן", "לתקן", "תתקן", "בדוק", "תבדוק", "לבדוק", "הסבר", "תסביר", "להסביר", "למה", "מדוע",
+    "שגיאה", "שגיאות", "טעות", "בעיה", "נכשל", "נכשלת", "נופל", "נפל", "עובד", "עזרה", "תעזור", "לעזור",
+    "לשפר", "תשפר",
+)
+_HE_CODING_MARKER_RE = re.compile(
+    r"(?<!\w)(?:מאקרו|ה?קוד\s+(?:הזה|הבא|שלי|שלנו)|קטע\s+ה?קוד|דוגמת\s+קוד|שפת\s+c\b)(?!\w)"
+    r"|(?<!\w)ב[\s־-]?c(?![\w+#:])",  # in C
+)
+# "סקריפט" is a marker only as the object of a coding verb, at most two words after it.
+_HE_SCRIPT_OBJECT = r"\s+(?:לי\s+|לנו\s+)?(?:את\s+)?(?:\S+\s+){0,2}ה?סקריפט(?:ים)?"
+_HE_SCRIPT_VERBS = (_HE_PRODUCE_IMPERATIVES, *_HE_PRODUCE_VERBS, "תקן", "תקני", *_HE_REPAIR_VERBS)
+# A Latin word written straight after a Hebrew letter ("בJCL") has no word boundary before it.
+_HE_LATIN_SEAM_RE = re.compile(r"(?<=[א-ת])(?=[a-z])")
 
-def is_coding_request(query: str) -> bool:
+
+def _hebrew_coding_words(text: str, prefixes: tuple[str, ...]) -> tuple[bool, bool, bool]:
+    """Whether case-folded `text` asks in Hebrew to produce code, asks to repair or read it, and
+    holds a coding marker."""
+    produce = (_HE_CODING_PRODUCE_RE.search(text) is not None
+               or attached_re(_HE_PRODUCE_VERBS, prefixes).search(text) is not None)
+    repair = (_HE_CODING_REPAIR_RE.search(text) is not None
+              or attached_re(_HE_REPAIR_VERBS, prefixes).search(text) is not None)
+    marker = (_CODING_MARKER_RE.search(_HE_LATIN_SEAM_RE.sub(" ", text)) is not None
+              or _HE_CODING_MARKER_RE.search(text) is not None
+              or attached_re(tuple(verb + _HE_SCRIPT_OBJECT for verb in _HE_SCRIPT_VERBS),
+                             prefixes).search(text) is not None)
+    return produce, repair, marker
+
+
+def is_coding_request(query: str, hebrew_prefixes: tuple[str, ...] = ()) -> bool:
     """True when the message asks to write, fix, review, convert or explain mainframe code. Pure.
     A message naming a message identifier stays a lookup unless it asks to produce code or pastes
-    code-shaped lines."""
+    code-shaped lines. `hebrew_prefixes` (empty unless QUERY_HEBREW_MARKERS_ENABLED) also reads
+    the Hebrew words of a message holding a Hebrew letter."""
     text = query.casefold()
-    if _PASTED_CODE_RE.search(text) is not None:
-        return (_CODING_PRODUCE_RE.search(text) is not None
-                or _CODING_REPAIR_RE.search(text) is not None
-                or _PASTED_ASK_RE.search(text) is not None)
     produce = _CODING_PRODUCE_RE.search(text) is not None
-    if not produce and _CODING_REPAIR_RE.search(text) is None:
+    repair = _CODING_REPAIR_RE.search(text) is not None
+    marker = False
+    hebrew = bool(hebrew_prefixes) and has_hebrew(text)
+    if hebrew:
+        he_produce, he_repair, marker = _hebrew_coding_words(text, hebrew_prefixes)
+        produce, repair = produce or he_produce, repair or he_repair
+    if _PASTED_CODE_RE.search(text) is not None:
+        return (produce or repair or _PASTED_ASK_RE.search(text) is not None
+                or (hebrew and attached_re(_HE_PASTED_ASK, hebrew_prefixes).search(text) is not None))
+    if not produce and not repair:
         return False
-    if all(pattern.search(text) is None
-           for pattern in (_CODING_MARKER_RE, _CODING_OBJECT_RE, _FENCE_RE_MARKER)):
+    if not marker and all(pattern.search(text) is None
+                          for pattern in (_CODING_MARKER_RE, _CODING_OBJECT_RE, _FENCE_RE_MARKER)):
         return False
     return produce or not find_message_ids(query)
 
@@ -621,7 +700,7 @@ def is_coding_request(query: str) -> bool:
 def coding_mode_applies(message: str, settings: Settings) -> bool:
     """The setting is on and the user's own message is a coding request; the searched text would
     carry an earlier coding turn into a plain lookup."""
-    return settings.answer_coding_mode_enabled and is_coding_request(message)
+    return settings.answer_coding_mode_enabled and is_coding_request(message, marker_prefixes(settings))
 
 
 # SPL mode (deterministic, no model call): pasted Splunk results (a `_time` table with a data
@@ -2802,6 +2881,44 @@ class HttpxLLMClient:
         return _chat_result_from_response(resp.json())
 
 
+def _without_blank_edges(code: str) -> str:
+    """`code` without its blank first and last lines; the first line keeps its indentation, which
+    is column-bound in assembler, JCL and COBOL."""
+    code = code.rstrip()
+    first = len(code) - len(code.lstrip())
+    return code[code.rfind("\n", 0, first) + 1:]
+
+
+def split_fences(content: str) -> tuple[str, list[tuple[str, str]]]:
+    """(text without its script fences, the scripts as (tag, code)). Thinking is dropped, a
+    KEPT_FENCE_LANGS block stays as written and any other fence is unwrapped. One left-to-right
+    pass (per-fence replacement would be O(n^2))."""
+    scripts: list[tuple[str, str]] = []
+    parts: list[str] = []
+    cursor = 0
+    for match in FENCE_RE.finditer(content):
+        parts.append(content[cursor:match.start()])
+        cursor = match.end()
+        lang = match.group(1).lower()
+        # The indentation of the fence itself (a list item's block), which its code repeats.
+        head, newline, indent = parts[-1].rpartition("\n")
+        if indent.strip(" "):
+            head, newline, indent = parts[-1], "", ""
+        if lang in KEPT_FENCE_LANGS:
+            parts.append(match.group(0))
+        elif lang in SCRIPT_LANGS:
+            # As Markdown shows it: JCL in a list item is back in column 1.
+            code = "\n".join(
+                line[min(len(indent), len(line) - len(line.lstrip(" "))):]
+                for line in match.group(2).split("\n"))
+            scripts.append((lang, _without_blank_edges(code)))
+        elif lang not in ("thought", "thinking"):
+            parts[-1] = head + newline
+            parts.append(_without_blank_edges(match.group(2)))
+    parts.append(content[cursor:])
+    return "".join(parts), scripts
+
+
 def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
     """Split model output into answer, validated citations and optional script. The allowlist
     and [n] map come only from `evidence`; scripts pass unvalidated. Marker scans read
@@ -2810,30 +2927,17 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
         CITATIONS_HEADER_RE,
         extract_body_and_citations,
         extract_trailing_citations,
+        header_line_citation,
         is_citation_shaped,
         split_unauthorized_citations,
+        supplied_matcher,
     )
 
     allowed_citations = evidence.allowed_citations
     doc_ids = evidence.doc_ids
 
-    # One left-to-right pass over fences (per-fence replacement would be O(n^2)).
-    scripts: list[tuple[str, str]] = []
-    processed_parts: list[str] = []
-    cursor = 0
-    for match in FENCE_RE.finditer(content):
-        processed_parts.append(content[cursor:match.start()])
-        cursor = match.end()
-        lang = match.group(1).strip().lower()
-        code = match.group(2).strip()
-        if lang in SCRIPT_LANGS:
-            scripts.append((lang, code))
-        elif lang not in ("thought", "thinking"):
-            processed_parts.append(code)
-    processed_parts.append(content[cursor:])
-    text_processed = "".join(processed_parts)
-
-    script = "\n\n".join(code for _, code in scripts).strip() if scripts else None
+    text_processed, scripts = split_fences(content)
+    script = "\n\n".join(code for _, code in scripts if code) if scripts else None
     script_lang = scripts[0][0] if scripts else None
 
     # Scan the tail before headers: a blank-separated list stays one bibliography and an
@@ -2842,14 +2946,19 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
     body, raw_cite_lines = extract_body_and_citations(prefix, doc_ids, allowed_citations)
     raw_cite_lines.extend(trailing_cites)
 
+    match_supplied = supplied_matcher(allowed_citations)
     citations: list[str] = []
+    repaired: set[str] = set()
     rejected_seen: set[str] = set()
     cites_rejected_shape_bad = 0
     cites_rejected_unmapped = 0
     for c in raw_cite_lines:
-        if c in allowed_citations:
-            if c not in citations:
-                citations.append(c)
+        supplied_cite = match_supplied(c)
+        if supplied_cite is not None:
+            if supplied_cite != c:
+                repaired.add(c)
+            if supplied_cite not in citations:
+                citations.append(supplied_cite)
         elif c not in rejected_seen:
             rejected_seen.add(c)
             if is_citation_shaped(c, doc_ids):
@@ -2861,7 +2970,9 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
     inferred_indices: list[int] = []
 
     inline_bracket_present = bool(_INLINE_INDEX_RE.search(text_processed))
-    citations_header_present = bool(CITATIONS_HEADER_RE.search(text_processed))
+    citations_header_present = bool(CITATIONS_HEADER_RE.search(text_processed)) or any(
+        header_line_citation(line, match_supplied) is not None
+        for line in text_processed.splitlines())
 
     if not citations and evidence.entries:
         # Only bracketed [n] labels of supplied excerpts; parentheses ("z/OS (3.1)") are
@@ -2900,7 +3011,8 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
         inferred_indices = []
 
     return ParsedAnswer(
-        answer=body.strip(),
+        # An answer that opens with a block keeps that block's first indentation.
+        answer=_without_blank_edges(body) if content.lstrip().startswith("```") else body.strip(),
         citations=citations,
         script=script,
         script_lang=script_lang,
@@ -2912,11 +3024,15 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
         cites_rejected_shape_bad=cites_rejected_shape_bad,
         cites_rejected_unmapped=cites_rejected_unmapped,
         cites_rejected_fragment=cites_rejected_fragment,
+        cites_repaired=len(repaired),
     )
 
 
+# Wider than the codes retrieval filters on: "abend 4038" names a code to the person asking. A
+# machine or emulator name (S390, S370, S3270) has the shape of a code and is none.
 _ABEND_RE = re.compile(
-    r"\b(?:abend\s*=?\s*(?=[0-9a-f]*\d)[su]?[0-9a-f]{3,4}|[su](?=[0-9a-f]{0,3}\d)[0-9a-f]{3,4})\b",
+    r"\b(?:abend(?:\s*=)?\s*(?=[0-9a-f]*\d)[su]?[0-9a-f]{3,4}"
+    r"|(?!s(?:390|370|3270)\b)[su](?=[0-9a-f]{0,3}\d)[0-9a-f]{3,4})\b",
     re.IGNORECASE,
 )
 def _max_prior_turn_chars(settings: Settings | None) -> int:

@@ -322,7 +322,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
   (`LLM_REASONING_EFFORT_SIMPLE` / `COMPLEX`), `LLM_STREAM` and the chat history
   caps (`CHAT_MAX_TURNS` 1..200, `CHAT_MAX_PRIOR_TURN_CHARS` 200..200000)
   and the retrieval depth (`ANSWER_HIT_LIMIT` 1..100, `RETRIEVE_MAX_CHUNKS_PER_DOC`
-  1..10), and the agent's pasted-image limits (`CHAT_IMAGE_MAX_BYTES`
+  1..100), and the agent's pasted-image limits (`CHAT_IMAGE_MAX_BYTES`
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
   4096..33554432) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
@@ -352,7 +352,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `airgap:deploy` and then `airgap:ingest`: an ingest run alone leaves the
   deployed agent on its previous value.
   The agent checks the dense query text, which is the default 92-character
-  `dense_query_prefix` plus the query. At 1000, a query of 909 to 2000
+  `dense_query_prefix` plus the query (18 characters plus the sentence's own with
+  `DENSE_QUERY_INSTRUCTION` set). At 1000 and the default prefix, a query of 909 to 2000
   characters (`query_max_chars`) therefore gets the explicit embed-bound
   refusal instead of being embedded.
   `model_config.reasoning_overrides` enforces the existing Settings integer bounds,
@@ -2100,7 +2101,12 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
 - `METRICS_ENABLED=true` additionally renders/applies
   the first-party chart ServiceMonitor so the OpenShift UWM stack scrapes
   `/metrics` (prerequisite and sizing in `docs/install_and_ops.md`), except
-  while z/OS dataset reads are on ([D3(c) amendment](#zos-read-deploy)).
+  while z/OS dataset reads are on ([D3(c) amendment](#zos-read-deploy)) or tool
+  research lists a Splunk or GitLab tool. `SERVICEMONITOR_ENABLED` (chart
+  `metrics.serviceMonitor.enabled`) decides the ServiceMonitors apart from
+  `/metrics`: unset follows `METRICS_ENABLED`, `false` serves `/metrics` and
+  renders no ServiceMonitor (for a site whose platform scrapes another way), and
+  `true` while `METRICS_ENABLED` is not `true` is refused.
 - Application transfer uses the signed bundle and verified `skopeo` loading
   path above; this repository ships no alternate mirroring configuration.
 
@@ -3109,13 +3115,14 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
   The agent refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget plus
   one search's per-leg timeouts stays below it; the chart's 270 s passes with the defaults.
   Validate, and deploy before any change, refuse a selection outside that bound with a fixed
-  message that shows the seconds in effect, so the rollout is never started with it. The
+  message that shows the seconds in effect, so the rollout is never started with it. They refuse
+  an `ANSWER_HIT_LIMIT` at or above [the packed cap](#research-packed-cap) the same way. The
   stage budget is the [site tunable](#site-tunables) `RESEARCH_STAGE_BUDGET_S` as the agent
   pod will hold it (30 s unset). One search's timeouts are the agent's own 60 s embed and
   30 s Qdrant timeouts, and with `RERANK_ENABLED` on the site tunable `RERANK_TIMEOUT_S`
   (5 s unset) for each of its sequential rerank requests but one, at least one: there are
   ceil(`RERANK_CANDIDATES` / `RERANK_BATCH_SIZE`) of them as the pod will hold the keys, 2
-  unset, so one timeout is counted unset (one request's timeout is not counted). Neither of
+  unset and at most 38, so one timeout is counted unset (one request's timeout is not counted). Neither of
   the first two has a key for the agent pod (`EMBED_TIMEOUT_S` is the ingest Job's). So the default budget needs a
   `REQUEST_DEADLINE_S` above 120 (125 with rerank), and the 900 s ceiling one above 990
   (995 with rerank), which needs [`ROUTE_TIMEOUT_S`](#route-timeout) raised above that
@@ -3188,11 +3195,12 @@ deploy are unchanged.
 - **What the number does.** The first search's excerpts are never dropped or reordered, so a
   turn holds at most the larger of the cap and the first search's own count. A value at or
   below that count adds nothing. With `ANSWER_HIT_LIMIT` (16 by default) at or above the cap,
-  a first search that returns its full count leaves a follow-up search, and a listed
-  `manuals_search`, nothing to add: research mode then makes no planning call and the turn
-  answers from the first search alone. Keep
-  the cap above `ANSWER_HIT_LIMIT` for the follow-up searches to matter (24 beside 16 leaves
-  them 8). Neighbour-expansion excerpts are not counted, and the prompt budget still trims
+  a first search that returns its full count would leave a follow-up search nothing to add, so
+  with research mode on validate, deploy and the agent's start-up refuse the pair:
+  `RESEARCH_MODE_ENABLED=true needs RESEARCH_MAX_PACKED_EXCERPTS above ANSWER_HIT_LIMIT`
+  and the two numbers in effect (24 beside 16 leaves the follow-up searches 8). A nightly
+  evaluation arm that would make the pair closes `arm_not_applicable`. With research mode off
+  nothing is refused: a listed `manuals_search` then has no place after a full first search. Neighbour-expansion excerpts are not counted, and the prompt budget still trims
   from the tail.
 - **Trying a value at a site.** With research mode on, set for example
   `RESEARCH_MAX_PACKED_EXCERPTS=32` in `airgap.env`, run `airgap:validate` (the summary names
@@ -5024,7 +5032,7 @@ it is not in effect until the maintainer accepts it.
 | Platform prerequisite | Cluster-admin creates the `EgressIP` | None |
 | What the site permits | That one address | The address of every worker the bridge may run on: every schedulable worker, or only the nodes in `ZOS_BRIDGE_NODES` |
 | Where a captured password can be used from | Only the bridge's one address | Any workload, in any namespace, on a permitted worker node |
-| What reaches the z/OS FTP ports (TCP 21, `PASSIVEPORTRANGE`) | Only the bridge | Every workload on a permitted node, for a logon with any user ID; the chart's NetworkPolicy limits only this release's pods |
+| What reaches the z/OS FTP ports (TCP 21, `PASSIVEDATAPORTS`) | Only the bridge | Every workload on a permitted node, for a logon with any user ID; the chart's NetworkPolicy limits only this release's pods |
 | A node added later | Not admitted: it has another address | Admitted without any record in this repository when its address falls in a permitted range; the acceptance names the range and who reviews additions |
 | Transport | Plain FTP sends the password and the read text in clear text in both topologies. Plain transport is its own recorded acceptance (`ZOS_FTP_PLAIN_ACCEPTED`, D5), independent of the topology; verified FTPS (`ZOS_FTP_TRANSPORT_MODE=ftps`, pinned, no fallback) protects both in transit | Same as A |
 | Who accepts it | The security owner (D4, D5) | The security owner, in writing, with the permitted addresses, range or pinned nodes, recorded at the site before the first live read; the platform owner re-records them when a node is added, replaced or re-addressed |
@@ -5176,7 +5184,7 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    written acceptance names the permitted node addresses; set
    `ZOS_BRIDGE_NODES` to pin the bridge to those nodes, or permit every
    schedulable worker. Either way the site opens the firewall from the
-   permitted addresses to the LPAR on TCP 21 and `PASSIVEPORTRANGE`.
+   permitted addresses to the LPAR on TCP 21 and `PASSIVEDATAPORTS`.
 2. Create the Secrets (never in `airgap.env` or git):
    `oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-literal=ftp-password=...`;
    the bridge bearer in its own Secret:
@@ -5381,6 +5389,41 @@ the top of `airgap.env.example` (generated by `--write`, names only) and first i
 `airgap:config show`. A live (uncommented) example line must belong to such a key, so the list
 and the example's filled lines cannot drift apart; every other key may stay unset.
 
+<a id="evidence-supply"></a>
+**Sending the answer model more of what retrieval found.** Every key here is off or at its
+release default when unset. Change one step at a time and compare it on the site's own model,
+for example as a [`SITE_EVAL_ARMS`](#scheduled-site-evaluation) arm; more text is not
+always a better answer. A token is about four characters of English prose, and tables, dumps and
+Hebrew take more; a chunk is at most about 3,500 characters, so count about 1,000 tokens each.
+
+| Order | Key | What it does | Prompt cost |
+|---|---|---|---|
+| 1 | `ANSWER_HIT_LIMIT` (to 100) | more retrieved excerpts in the answer prompt | about 1,000 tokens per extra hit in the answer call |
+| 2 | `RETRIEVE_MAX_CHUNKS_PER_DOC` (to 100) | more of one manual among the same number of hits | none: it changes which hits hold the places |
+| 3 | `RETRIEVE_PREFETCH_LIMIT`, or `RERANK_CANDIDATES` while the reranker runs | a deeper pool to fill those places from | none in a model prompt; the reranker scores more texts |
+| 4 | `ANSWER_SELECT_CANDIDATES` (to 100) | more candidates the selection call chooses from | about 250 tokens per extra candidate in the selection call, at 600 characters each |
+| 5 | `ANSWER_SELECT_EXCERPT_CHARS` (to 8192) | how much of each candidate that call reads | candidates x extra characters / 4 tokens in the selection call; the check that decides whether the prompt fits counts more, about half a token per character of prose and up to one for dumps |
+| 6 | `ANSWER_WINDOW_ENABLED` and its sizes | the text around the best hits ([reading window](#reading-window)) | at most `ANSWER_WINDOW_HITS` x 2 x `ANSWER_WINDOW_PER_SIDE` chunks, and at most `ANSWER_WINDOW_BUDGET`, about 1,000 tokens each |
+
+- **Selection turns itself off** when `ANSWER_HIT_LIMIT` reaches `ANSWER_SELECT_CANDIDATES` (40
+  unset): nothing is left to choose. To keep it at 60 hits, set the candidates above 60 as well.
+- **Depth alone spreads out.** A deeper pool or a higher hit limit under the same per-manual cap gives
+  the new places to further manuals. Raise `RETRIEVE_MAX_CHUNKS_PER_DOC` with it when the answers lie in
+  one manual. `RETRIEVE_MAX_CHUNKS_PER_PAGE` still holds each page to its own cap.
+- **The pool bounds the list.** Without the reranker one retrieval returns at most twice
+  `RETRIEVE_PREFETCH_LIMIT` hits, fewer where the two legs agree, so 100 hits need it above its default
+  40. While the reranker runs, `RERANK_CANDIDATES` is the pool: keep it at or above the larger of the
+  hit limit and the candidate count, or the rest of the list is unscored.
+- **Research mode** needs [`RESEARCH_MAX_PACKED_EXCERPTS`](#research-packed-cap) above
+  `ANSWER_HIT_LIMIT`, or the agent does not start; raise both together.
+- **The window is the last bound.** What does not fit `LLM_MAX_MODEL_LEN` is dropped from the tail
+  (`evidence_omitted` in the response), window chunks first. A selection prompt that does not fit makes no
+  call: the response says `select_fallback: prompt_budget` and the turn packs the retrieval order. For
+  example, 100 candidates at 3,500 characters do not fit a 131,072-token window by that check, so every
+  such turn runs without selection; look for the label before judging a longer excerpt.
+- **`DENSE_QUERY_INSTRUCTION`** changes what is found, not how much of it is sent, and costs the
+  answer model nothing ([tuning keys](retrieval.md#tuning-keys)). Measure it apart from the steps above.
+
 <a id="site-tunables"></a>
 **Site tunables.** `scripts/airgap/operator_keys.py` stays the one registry of operator keys; `scripts/airgap/tunables.py` is where a new tunable is declared, and each declaration becomes an entry of that one registry.
 A tunable is a bounded application Setting that a site may change without a new release. Its
@@ -5410,8 +5453,9 @@ else follows from the entry.
   and a value with a blank or a line end are refused. The scripts are stricter than the
   application's own parser and never looser: every value they accept is the value the pod
   starts with, and every value the application would refuse for that key alone they refuse
-  first. Two start-up rules of the application compare a tunable with other keys: research
+  first. Three start-up rules of the application compare a tunable with other keys: research
   mode's stage budget and rerank timeout against the request deadline ([research mode](#owui-research-mode)),
+  its packed cap against `ANSWER_HIT_LIMIT` ([packed cap](#research-packed-cap)),
   and tool research's stage budget and answer reserve against its deadline
   ([tool research](#owui-tool-research)). Validate and the mapper refuse those combinations
   too, before any change. One switch needs another (`needs` in its entry):
@@ -5643,7 +5687,7 @@ a value outside its range with a fixed message that does not show the value. Cha
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
 | `SITE_EVAL_CONCURRENCY` | int 1..4 | 1 | answers in flight at once, never more than the stop allows; question generation stays one call at a time; above `REQUEST_MAX_CONCURRENT` (when that is set) validate refuses it |
 | `SITE_EVAL_STOP_AFTER_FAILURES` | int 1..10 | 3 | failed calls in a row (generator calls and answers, every step) that end the night as `endpoint_pressure`; no more are started |
-| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual, selection, `ANSWER_SELECT_CANDIDATES` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL`, a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
+| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual and per page, selection, `ANSWER_SELECT_CANDIDATES` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL` (the reranker's URL, model and key may be set while serving keeps `RERANK_ENABLED` off: [rerank depth arms](eval.md#rerank-depth-arms)), a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
 
 **The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
 `python -m rosetta.eval.site_night --root /lab` in the agent image, container
@@ -5763,6 +5807,20 @@ call; after six waiting nights one probe comparison opens, bounded at 20 passage
 of calls until it keeps a row (or the rehearsal is tried again)
 ([eval](eval.md#scheduled-evaluation-at-a-site)).
 
+**Rank sweep (started by a person, never by a schedule or a deploy).**
+`sh scripts/airgap/rank_sweep.sh --generated` compares rerank depths, caps and blends by
+ranking alone, on the questions the claim already holds; `--questions FILE --state FILE` does
+it on the operator's own, in an agent pod, and needs no evaluation key. What it measures, the
+row format, limits and reading its result: [eval](eval.md#rank-sweep). `RERANK_ENABLED` may
+stay off; `RERANK_BASE_URL` and `RERANK_MODEL` must be set. `--generated` creates one Job,
+`rag-site-eval-ranksweep-<UTC time>`, from the CronJob: the same pod without the reasoning
+model's key, one attempt, a deadline of `--minutes` plus 15. It refuses while an evaluation, ingest or
+generations Job is unfinished. A night that starts while it runs waits for the claim where the
+claim cannot be mounted twice, so start it well before `SITE_EVAL_START`; until the next night,
+`site_eval.sh status` shows this Job's pod as the newest, without a page. Disposal waits for it as for a night. With
+`--questions` a second Python process runs inside one serving agent pod, in that container's
+memory limit, for as long as the sweep takes: run it in quiet hours.
+
 **Disposal.** `generations.sh dispose --execute` refuses while the CronJob exists, or a
 Job or pod labelled `app=rag-site-eval` has not ended, or it cannot read them: the
 evaluation is a reader of the corpus that the agent selector does not see. Set `SITE_EVAL_ENABLED=false`, deploy, wait for a running night to
@@ -5773,8 +5831,9 @@ scheduled start.
 `helm.sh/resource-policy: keep` like the chart's other data claims. Turning the key off
 removes the CronJob and keeps the claim; deleting the claim by hand deletes the ledger and
 the generated questions. It holds `ledger.jsonl`, `nights/<job>/calls.jsonl`,
-`nights/<job>/units.jsonl` and the generated-question parts under `gold/` (mode 0600, the
-only files with question text). No answer, excerpt or prompt text is written anywhere.
+`nights/<job>/units.jsonl`, the generated-question parts under `gold/` (mode 0600, the
+only files with question text) and, once a rank sweep ran, `rank-sweep/<identity>.jsonl` (mode
+0600: digests, scores and ranks). No answer, excerpt or prompt text is written anywhere.
 
 <a id="ci-policy"></a>
 ## CI and reviewer maintenance policy
@@ -5884,7 +5943,8 @@ the new default; the last column restores the behaviour before this change.
 - **Selection cost.** One extra lowest-effort reasoning call per answer or chat
   turn whose question names no identifier and is not a trap, over
   a 40-hit retrieval (`answer_select_candidates`, about 1,000 characters per
-  candidate in that prompt). Confirm the reasoning key's rate limit and
+  candidate in that prompt; the measured site tunable `ANSWER_SELECT_EXCERPT_CHARS` sets the 600
+  of them that are the candidate's own text). Confirm the reasoning key's rate limit and
   quota first. A failed, timed-out or unusable selection packs the retrieval
   order instead and never fails the turn by itself; the call counts against
   the request deadline, which still ends the whole turn on a slow model
@@ -5894,8 +5954,8 @@ the new default; the last column restores the behaviour before this change.
   before) caps an ordinary turn's selection call. A call still running then is cancelled,
   its connection to the model endpoint is closed, and the turn packs the retrieval order,
   as a failed selection does, logging `candidate selection failed (TimeoutError); packing
-  the retrieval order`. With the key set, the terminal response of a turn whose selection
-  fell back carries `select_fallback` (`timeout`, `model_error`, `invalid_output` or
+  the retrieval order`. With or without the key, the terminal response of a turn whose selection
+  fell back carries `select_fallback` (`timeout`, `model_error`, `invalid_output`, `prompt_budget` or
   `stage_budget`), and the trace's `rag.select_reason` is `timeout` for a cut call. A
   research turn that keeps selection uses the smaller of this key and
   `RESEARCH_STAGE_BUDGET_S` for the call and keeps its whole stage budget. The request
@@ -5922,7 +5982,16 @@ condensation). The chat history caps `CHAT_MAX_TURNS` and
 `chatMaxPriorTurnChars`; unset renders neither variable, so the pod keeps the
 application defaults (10 and 4000; 1000 before the [default changes](#default-changes-1274)). `CHAT_FOLLOWUP_ANCHOR_ENABLED` maps to
 `models.reasoning.followupAnchorEnabled` and renders only when set; unset keeps
-the application default, on since the [default changes](#default-changes-1274). Site ablation
+the application default, on since the [default changes](#default-changes-1274). The
+[site tunable](#site-tunables) `CHAT_FOLLOWUP_TOPIC_ENABLED` (`true`/`false`, unset: off)
+makes that anchor the latest earlier message that says what it is about, so a chat keeps its
+topic past two short follow-ups in a row ([rules](agent.md#follow-up-topic)); going back:
+remove the line and re-run `airgap:deploy`. Its effect on answers is not measured, and the
+site night asks single questions, so no arm of it can show the key. The
+[site tunable](#site-tunables) `PROMPT_ORDER` (`retrieval` or `stable_cache`, unset:
+`retrieval`) places the question after the excerpts when set to `stable_cache`
+([prompt assembly](agent.md#4-prompt-assembly-and-budgets)); no row field of the site night
+shows it either, so compare two paired answer evaluations before keeping it. Site ablation
 arms: [docs/eval.md](eval.md#at-a-site). The retrieval depth
 inputs `ANSWER_HIT_LIMIT` (hits per answer and chat
 retrieval; `/v1/search` keeps its caller's limit) and
@@ -5943,8 +6012,8 @@ code-fence tag applies to every answer regardless of the setting). `ANSWER_SELEC
 `answerExpandEnabled` and render only when set; unset keeps the pod's on default
 ([default changes](#default-changes-1368)). `CHAT_IMAGES_ENABLED` maps to
 `models.reasoning.chatImagesEnabled` and renders only when set; unset keeps the pod's off
-default and the Open WebUI render's images off ([pasted images](#owui-chat-images)). Enable condensation deliberately when qualifying pronoun-only
-chat follow-ups; require a grounded answer after the extra reasoning call.
+default and the Open WebUI render's images off ([pasted images](#owui-chat-images)). When qualifying pronoun-only
+chat follow-ups, require a grounded answer with the anchoring default.
 The local gateway's authenticated `/tokenize` passthrough enforces the per-leg
 key's model allowlist. Use `probe_gateway.py --require-tokenizer --stream
 --require-reasoning` and the [strict local check](local-real-corpus.md#4-verify-and-retain-the-complete-live-stack)

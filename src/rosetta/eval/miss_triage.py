@@ -287,7 +287,7 @@ def served_prefetch_depth(settings: Any) -> int:
     pool when rerank is on, else the fixed prefetch (retrieve/query.py)."""
     from rosetta.retrieve.query import _prefetch_limit_for
 
-    return _prefetch_limit_for(settings, bool(settings.rerank_enabled))
+    return _prefetch_limit_for(settings, bool(settings.rerank_enabled), settings.answer_hit_limit)
 
 
 def show_blocks(client: QdrantReader, collection: str, args: Sequence[str]) -> Iterator[str]:

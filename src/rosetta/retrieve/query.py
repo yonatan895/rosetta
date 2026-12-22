@@ -39,6 +39,8 @@ from rosetta.retrieve.filters import (
     build_fallback_filter,
     build_filter,
     build_scope_filter,
+    carries_identifier,
+    documented_form_filter,
     parse_query,
     query_kind,
 )
@@ -234,6 +236,19 @@ class SearchHit(BaseModel):
     # The chunk's stored currency header fields (CURRENCY_PAYLOAD_FIELDS), when its payload held
     # them. Private: never dumped, so no response, frame or schema changes.
     _header: tuple[tuple[str, str], ...] = PrivateAttr(default=())
+    # True for a hit in a place the question's identifiers left free
+    # (RETRIEVE_IDENTIFIER_FILL_ENABLED). Private: never dumped; candidate selection runs on a
+    # list that holds one, and pins the hits without it.
+    _fills_free_place: bool = PrivateAttr(default=False)
+
+    def fills_free_place(self) -> bool:
+        return self._fills_free_place
+
+    def as_fill(self) -> SearchHit:
+        """A copy of this hit marked as filling a place the identifiers left free."""
+        copy = self.model_copy()
+        copy._fills_free_place = True
+        return copy
 
     def stored_header(self) -> dict[str, str]:
         return dict(self._header)
@@ -501,6 +516,7 @@ def interleave_split_hits(
     lists: list[list[SearchHit]],
     k: int = RRF_K,
     limit: int = 8,
+    docs_per_side: int | None = None,
 ) -> list[SearchHit]:
     """Comparative merge by distinct document per side (issue #825).
 
@@ -512,6 +528,10 @@ def interleave_split_hits(
     (dev CMP-06: rank 22, outside the top 8). Top-1 is unchanged: both orders
     start with the first side's rank-1 chunk. Scores become 1/(k+position+1)
     so downstream legs (diversify backfill, rerank fusion) see one scale.
+
+    `docs_per_side` (split_head_docs: RETRIEVE_SPLIT_MERGE) ends the turns after that many
+    documents of each side, so a side's later documents rank by evidence beside further chunks
+    of the documents already shown; None takes turns until no side has a new document.
     """
     per_side: list[list[SearchHit]] = []
     for hits in lists:
@@ -526,8 +546,10 @@ def interleave_split_hits(
     shown: set[str] = set()
     cursors = [0] * len(per_side)
     placed = True
-    while placed:
+    turns = 0
+    while placed and (docs_per_side is None or turns < docs_per_side):
         placed = False
+        turns += 1
         for side, best in enumerate(per_side):
             while cursors[side] < len(best) and best[cursors[side]].doc_id in shown:
                 cursors[side] += 1
@@ -548,6 +570,17 @@ def interleave_split_hits(
     ]
 
 
+# Documents each side of a comparison places in turn under RETRIEVE_SPLIT_MERGE=by_evidence.
+SPLIT_HEAD_DOCS = 2
+
+
+def split_head_docs(settings: Settings | None) -> int | None:
+    """interleave_split_hits's `docs_per_side` under these settings (live search and replay)."""
+    if settings is None or settings.retrieve_split_merge == "by_document":
+        return None
+    return SPLIT_HEAD_DOCS
+
+
 def _page_key(h: SearchHit) -> tuple[str, str]:
     """Diversification page bucket (issue #271): the physical first page.
 
@@ -565,13 +598,20 @@ def diversify_hits(
     limit: int = 8,
     max_per_page: int = 1,
     max_per_doc: int = 3,
+    kept: Sequence[SearchHit] = (),
 ) -> list[SearchHit]:
     """Ensures search results provide diverse coverage across documents and pages
     so near-duplicate consecutive chunks do not crowd out relevant companion
-    manuals or distinct sections."""
-    selected: list[SearchHit] = []
+    manuals or distinct sections. `kept` hits lead the result as they are, and their
+    pages and documents count toward the caps of the hits placed after them."""
+    selected: list[SearchHit] = list(kept)
+    if kept and len(selected) >= limit:
+        return selected[:limit]
     seen_pages: dict[tuple[str, str], int] = {}
     seen_docs: dict[str, int] = {}
+    for h in kept:
+        seen_pages[_page_key(h)] = seen_pages.get(_page_key(h), 0) + 1
+        seen_docs[h.doc_id] = seen_docs.get(h.doc_id, 0) + 1
     remaining: list[SearchHit] = []
 
     # Phase 1: select candidates respecting both per-page and per-doc caps
@@ -602,6 +642,8 @@ def diversify_hits(
     still_remaining.sort(
         key=lambda h: (
             seen_pages.get(_page_key(h), 0),
+            # An unscored hit of a reranked list has only its fused score, on another scale.
+            h.rerank_score is None,
             -(h.rerank_score if h.rerank_score is not None else h.score),
         )
     )
@@ -671,7 +713,7 @@ def _rerank_bypass_reason(
     search() and async_search())."""
     if screen_query(query, settings=settings) == "trap":
         return "trap"
-    if has_identifiers:
+    if has_identifiers and not (settings is not None and settings.rerank_identifiers_enabled):
         return "identifier"
     return None
 
@@ -690,9 +732,10 @@ def _resolve_active_reranker(
     the reranker arrived (flag-built, memoized, or explicitly passed
     by the lifespan client). RRF order stands, so the must_not
     hard-zero holds with RERANK_ENABLED=true. Prefetch also drops to
-    the non-rerank limit: no 50-candidate fetch for a leg that will
-    not run.
-    Issue #117: identifier-kind queries bypass rerank on the same
+    the non-rerank limit: no rerank_candidates fetch for a leg that
+    will not run.
+    Issue #117: identifier-kind queries bypass rerank by default
+    (rerank_identifiers_enabled lets them through) on the same
     structural principle — rerank authority scales with anchor trust.
     The cross-encoder scores shape-compatibility, so on exact-code
     queries it prefers confident definitions of the WRONG message and
@@ -758,10 +801,61 @@ def embedded_texts(settings: Settings | None, query: str) -> list[str]:
     return [query] if split_mode == "single" else list(sub_queries)
 
 
-def _prefetch_limit_for(settings: Settings | None, rerank_active: bool) -> int:
+def rerank_depths(candidates: int, prefetch_limit: int, limit: int) -> tuple[int, int]:
+    """(points each leg reads, fused candidates kept) of a reranked search that scores
+    `candidates` and was asked for `limit` hits. Both are `candidates` while that covers the hits
+    asked for; below it the pool is at least the one the search without the reranker ranks, so
+    scoring fewer never returns fewer (rerank_pool keeps the rest in fused order)."""
+    if candidates >= limit:
+        return candidates, candidates
+    return max(candidates, prefetch_limit), max(limit * 3, 24)
+
+
+def _prefetch_limit_for(settings: Settings | None, rerank_active: bool, limit: int = 0) -> int:
     if settings is None:
         return PREFETCH_LIMIT
-    return settings.rerank_candidates if rerank_active else settings.retrieve_prefetch_limit
+    if not rerank_active:
+        return settings.retrieve_prefetch_limit
+    return rerank_depths(settings.rerank_candidates, settings.retrieve_prefetch_limit, limit)[0]
+
+
+def rerank_pool(
+    query: str,
+    pool: list[SearchHit],
+    sides: list[list[SearchHit]] | None,
+    reranker: Reranker,
+    scored: int,
+    alpha: float,
+    k: int,
+    docs_per_side: int | None = None,
+) -> list[SearchHit]:
+    """The fused pool after reranking (live search and pool replay share it): the first `scored`
+    hits in the reranker's order, then the rest in fused order, unscored.
+
+    `sides` are a comparative question's per-path lists (None on a single path). The reranker
+    scores every hit against the whole question, so its order alone can put one side's documents
+    behind all of the other's; it therefore orders each side, and the sides take turns as in
+    interleave_split_hits. A chunk several sides' searches returned goes to one side only, the one
+    whose list ranks it highest (the first on a tie): counted on each, sides that found the same
+    chunks would be one list and the turns the reranker's plain order. This does not guarantee
+    every side a place: a side with few chunks of its own can hold chunks the reranker prefers
+    from another side, and those take its turns (docs/retrieval.md section 6). At alpha 0 the
+    pool's own order already is that interleave."""
+    from rosetta.retrieve.rerank import rerank_candidates
+
+    ranked = rerank_candidates(query, pool[:scored], reranker, alpha=alpha)
+    if sides is not None and alpha > 0.0:
+        best: dict[str, tuple[int, int]] = {}     # chunk -> (its highest rank, the side that gave it)
+        for side, hits in enumerate(sides):
+            for rank, hit in enumerate(hits):
+                best[hit.chunk_id] = min(best.get(hit.chunk_id, (rank, side)), (rank, side))
+        by_id = {hit.chunk_id: hit for hit in ranked}
+        turns = interleave_split_hits(
+            [[hit for hit in ranked if best[hit.chunk_id][1] == side] for side in range(len(sides))],
+            k, len(ranked), docs_per_side,
+        )
+        ranked = [by_id[hit.chunk_id] for hit in turns]     # each keeps its own score
+    return ranked + pool[scored:]
 
 
 def _needs_filter_fallback(
@@ -1007,6 +1101,19 @@ def _query_filters(
     return flt, fallback_flt
 
 
+def _fills_identifier_places(
+    settings: Settings | None, query: str, identifiers: QueryIdentifiers
+) -> bool:
+    """Whether this search fills the places the question's identifiers leave free (section 7e):
+    the key is on, the question names one, and it is not a trap question."""
+    return (
+        settings is not None
+        and settings.retrieve_identifier_fill_enabled
+        and identifiers.has_identifiers
+        and screen_query(query, settings=settings) != "trap"
+    )
+
+
 async def _gather_fail_fast[T](*coros: Coroutine[Any, Any, T]) -> list[T]:
     """Run coroutines concurrently, preserving input order and cancelling
     still-running siblings if any coroutine fails or is cancelled."""
@@ -1158,9 +1265,13 @@ async def async_search(
 
     Dense and sparse prefetch queries execute concurrently in a single HTTP
     batch call via query_batch_points.
-    When reranking is enabled, fused candidates (top-50) are scored by the cross-encoder."""
+    When reranking is enabled, fused candidates (`rerank_candidates` of them) are scored by the cross-encoder."""
     identifiers = parse_query(query)
+    fill_identifiers = _fills_identifier_places(settings, query, identifiers)
     flt, fallback_flt = _query_filters(identifiers, product, version)
+    payload_fields = retrieve_payload_fields(settings)
+    if fill_identifiers:
+        payload_fields = (*payload_fields, "members", "system_codes")  # read by carries_identifier
     phrase_flt = name_phrase_filter(settings, query)
 
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
@@ -1169,7 +1280,7 @@ async def async_search(
     sub_queries, split_mode = _split_paths_for(settings, query)
     eff_legs = list(sub_queries) if split_mode != "single" else [query]
 
-    prefetch_limit = _prefetch_limit_for(settings, rerank_active)
+    prefetch_limit = _prefetch_limit_for(settings, rerank_active, limit)
 
     timings: dict[str, int] = {}
     span_attrs = _retrieve_span_attrs(
@@ -1242,7 +1353,7 @@ async def async_search(
                 fallback_flt,
                 prefetch_limit,
                 _dense_search_params(settings),
-                retrieve_payload_fields(settings),
+                payload_fields,
             )
             phrase_prefetched = None
             if phrase_flt is None:
@@ -1253,7 +1364,7 @@ async def async_search(
                         client, collection, leg_vecs, flt, phrase_flt, prefetch_limit,
                         _dense_search_params(settings),
                         settings.retrieve_name_phrase_timeout_ms / 1000 if settings else None,
-                        retrieve_payload_fields(settings),
+                        payload_fields,
                     )
                 )
                 try:
@@ -1291,9 +1402,10 @@ async def async_search(
         ) -> list[SearchHit]:
             """One prefetched pool fused and reranked when active (not yet diversified)."""
             if rerank_active and active_reranker is not None:
-                from rosetta.retrieve.rerank import RERANK_STOP, rerank_candidates
+                from rosetta.retrieve.rerank import RERANK_STOP
 
-                rrf_limit = settings.rerank_candidates if settings else 50
+                scored = settings.rerank_candidates if settings else 50
+                rrf_limit = rerank_depths(scored, prefetch_limit, limit)[1]
                 fused_lists = [
                     _fuse_with_span(dp, sp, w, k, rrf_limit, type_boosts=boosts, entry_ids=eids)
                     for (dp, sp), w, eids in zip(
@@ -1306,7 +1418,7 @@ async def async_search(
                 if split_mode == "single":
                     fused = fused_lists[0]
                 else:
-                    fused = interleave_split_hits(fused_lists, k, rrf_limit)
+                    fused = interleave_split_hits(fused_lists, k, rrf_limit, split_head_docs(settings))
                 t_rr = time.monotonic()
                 # Cross-encoder scoring is sync HTTP (batches of settings.rerank_batch_size);
                 # offload like the embed leg above (review S1).
@@ -1314,14 +1426,15 @@ async def async_search(
                     tracer,
                     "retrieve.rerank",
                     kind=SpanKind.CLIENT,
-                    attributes={"rag.candidates": len(fused)},
+                    attributes={"rag.candidates": min(scored, len(fused))},
                 ) as rr_span:
                     fusion_alpha = settings.rerank_fusion_alpha if settings else 1.0
                     stop = threading.Event()
                     stop_token = RERANK_STOP.set(stop)
                     try:
                         reranked = await asyncio.to_thread(
-                            rerank_candidates, query, fused, active_reranker, alpha=fusion_alpha
+                            rerank_pool, query, fused, None if split_mode == "single" else fused_lists,
+                            active_reranker, scored, fusion_alpha, k, split_head_docs(settings),
                         )
                     except asyncio.CancelledError:
                         stop.set()  # the thread sends no further batch (RERANK_STOP)
@@ -1342,6 +1455,13 @@ async def async_search(
                             }
                         )
                 timings["rerank_ms"] = timings.get("rerank_ms", 0) + int((time.monotonic() - t_rr) * 1000)
+                # Counts beside the times: passes, candidates scored, passes on an identifier
+                # question (the agent's stage counts; the scheduled evaluation's rerank kinds).
+                counts = {"rerank_passes": 1, "rerank_scored": min(scored, len(reranked))}
+                if identifiers.has_identifiers:
+                    counts["rerank_identifier_passes"] = 1
+                for name, count in counts.items():
+                    timings[name] = timings.get(name, 0) + count
                 fused = reranked
             else:
                 fuse_limit = max(limit * 3, 24)
@@ -1357,7 +1477,7 @@ async def async_search(
                 if split_mode == "single":
                     fused = fused_lists[0]
                 else:
-                    fused = interleave_split_hits(fused_lists, k, fuse_limit)
+                    fused = interleave_split_hits(fused_lists, k, fuse_limit, split_head_docs(settings))
             return fused
 
         # The dotted-name rule (section 7c): phrase hits first, at most half of the result,
@@ -1374,6 +1494,46 @@ async def async_search(
         if named_hits:
             fused = _phrase_candidates(named_hits, fused, limit, max_per_page, max_per_doc)
         hits = _diversify_with_span(fused, limit, max_per_page, max_per_doc)
+
+        if fill_identifiers:
+            async def _further(further_flt: models.Filter | None) -> list[SearchHit]:
+                """The question's own pool under another filter, ranked by itself."""
+                t0 = time.monotonic()
+                pools = await _prefetch_leg_points(
+                    client, collection, leg_vecs, further_flt, further_flt, prefetch_limit,
+                    _dense_search_params(settings), payload_fields,
+                )
+                timings["qdrant_ms"] += int((time.monotonic() - t0) * 1000)
+                if not any(dense or sparse for dense, sparse, _ in pools):
+                    return []
+                return await _ranked([dense for dense, _, _ in pools], [sparse for _, sparse, _ in pools])
+
+            # Section 7e. One rule whichever filter answered: the hits so far that carry a named
+            # identifier stay, in their order; the documented form, then the relaxed filter's hits
+            # (its rest when it answered), take only the places they leave free.
+            pools = [*zip(leg_dense_points, leg_sparse_points, strict=True), *(phrase_prefetched or ())]
+            carrying = {
+                str(p.id) for dense, sparse in pools for p in (*dense, *sparse)
+                if carries_identifier(p.payload or {}, identifiers)
+            }
+            exact = [hit for hit in hits if hit.chunk_id in carrying]
+
+            def _after(kept: list[SearchHit], more: list[SearchHit]) -> list[SearchHit]:
+                held = {hit.chunk_id for hit in kept}
+                return diversify_hits(
+                    [hit for hit in more if hit.chunk_id not in held], limit, max_per_page, max_per_doc, kept=kept
+                )
+
+            hits = exact
+            form_flt = documented_form_filter(identifiers, product, version)
+            if form_flt is not None and len(hits) < limit:
+                hits = _after(hits, await _further(form_flt))
+            if len(hits) < limit:
+                hits = _after(hits, fused if filter_fallback else await _further(fallback_flt))
+            hits = exact + [hit.as_fill() for hit in hits[len(exact):]]
+            if count := len(hits) - len(exact):
+                timings["identifier_filled"] = count
+            span.set_attribute("rag.identifier_filled", count)
         if phrase_flt is not None:
             span.set_attribute(
                 "rag.name_phrase",

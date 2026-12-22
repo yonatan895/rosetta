@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -22,6 +23,7 @@ from rosetta.agent.prompt_frames import (
     neutralize_frames,
     neutralized_cut,
 )
+from rosetta.agent.user_message import conservative_tokens
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
@@ -33,10 +35,11 @@ log = logging.getLogger(__name__)
 type SelectMode = Literal["selected", "bypass", "fallback"]
 type SelectReason = Literal[
     "identifier", "trap", "few_candidates", "model_error", "invalid_output", "research_mode",
-    "tool_research", "stage_budget", "timeout",
+    "tool_research", "stage_budget", "timeout", "prompt_budget",
 ]
 
-# Per-candidate text prefix; bounds the prompt near 40 x 1,000 characters at the widest list.
+# Per-candidate text prefix (`answer_select_excerpt_chars`'s default); at it the prompt stays near
+# 1,000 characters per candidate, and only above it is the prompt checked against the window.
 CANDIDATE_TEXT_CHARS = 600
 CANDIDATE_LABEL_CHARS = 200
 
@@ -116,16 +119,17 @@ def _clip(text: str, limit: int) -> str:
 
 def build_select_messages(
     query: str, anchor: str | None, candidates: list[SearchHit], limit: int,
+    text_chars: int = CANDIDATE_TEXT_CHARS,
 ) -> list[ChatMessage]:
     """The selection prompt: the searched question (plus the anchoring earlier question) and
-    each candidate as `[n] cite`, heading and a bounded text prefix, in the planning prompts'
+    each candidate as `[n] cite`, heading and its text's first `text_chars`, in the planning prompts'
     data frame; no candidate text and no searched text can open or close any prompt frame
     (`prompt_frames.neutralize_frames`: each searched text, each field, and once more over the
     joined list)."""
     listed = "\n\n".join(
         f"[{number}] {_clip(hit.cite, CANDIDATE_LABEL_CHARS)}\n"
         f"{_clip(hit.heading, CANDIDATE_LABEL_CHARS)}\n"
-        f"{_clip(hit.text, CANDIDATE_TEXT_CHARS)}"
+        f"{_clip(hit.text, text_chars)}"
         for number, hit in enumerate(candidates, start=1)
     )
     # Once more over the joined list: a delimiter split between a field and the next.
@@ -146,12 +150,26 @@ def build_select_messages(
     ]
 
 
+# The whole reply as one code fence; a second fence inside it leaves no JSON.
+_FENCED_REPLY_RE = re.compile(r"```(?:[A-Za-z]*\s)?(.*)```", re.DOTALL)
+
+
+def _prompt_fits(messages: Sequence[ChatMessage], settings: Settings) -> bool:
+    """Whether the prompt leaves the served window room for the simple path's reply and thinking
+    reserves. An upper bound counted in process: no request to the count endpoint."""
+    room = (settings.llm_max_model_len - settings.llm_reserved_output_tokens
+            - settings.llm_thinking_reserve_tokens_simple - settings.llm_token_safety_margin)
+    return sum(conservative_tokens(f"{m.role}\n{m.content}") for m in messages) <= room
+
+
 def parse_selection(content: str, count: int) -> list[int]:
     """Zero-based positions of the candidates the reply names, in its order. Only one JSON array
-    counts, and in it only each integer from 1 to `count`, once; anything else selects nothing,
-    so the result may be empty."""
+    counts, alone, in one code fence or before one full stop, and in it only each integer from 1
+    to `count`, once; anything else selects nothing, so the result may be empty."""
+    reply = content.strip()
+    fenced = _FENCED_REPLY_RE.fullmatch(reply)
     try:
-        parsed = json.loads(content)
+        parsed = json.loads(fenced.group(1) if fenced else reply.removesuffix("."))
     except (ValueError, RecursionError):
         return []
     if not isinstance(parsed, list):
@@ -184,7 +202,8 @@ async def select_candidates(
     retrieval order of the rest; cancellation propagates. One window bounds the call: the
     smaller of `answer_select_timeout_s` (when set; reason `timeout`) and `budget_s` (a
     research turn's stage budget; reason `stage_budget`, also on a tie). Its expiry cancels the
-    call and packs the same fallback order."""
+    call and packs the same fallback order. With `answer_select_excerpt_chars` above its
+    default, a prompt past the served window makes no call (reason `prompt_budget`)."""
     limit = settings.answer_hit_limit
     count = len(candidates)
     held = {hit.chunk_id for hit in pinned}
@@ -199,8 +218,15 @@ async def select_candidates(
     window = asyncio.timeout(bound_s if cut_by_bound else budget_s)
     try:
         async with window:
+            text_chars = settings.answer_select_excerpt_chars
+            messages = build_select_messages(query, anchor, offered, free, text_chars)
+            if text_chars > CANDIDATE_TEXT_CHARS and not await asyncio.to_thread(
+                    _prompt_fits, messages, settings):
+                log.warning("candidate selection prompt exceeds the model window; packing the retrieval order")
+                return unselected, SelectOutcome(
+                    "fallback", count, reason="prompt_budget", pinned=len(pinned))
             result = await llm.chat(
-                build_select_messages(query, anchor, offered, free),
+                messages,
                 reasoning_effort=settings.reasoning_depth_effort("quick"),
                 temperature=0.0,
             )
@@ -215,6 +241,7 @@ async def select_candidates(
             "fallback", count, reason="timeout" if timed_out else "model_error", pinned=len(pinned))
     picked = parse_selection(content, len(offered)) if isinstance(content, str) else []
     if not picked:
+        log.warning("candidate selection failed (%s); packing the retrieval order", "invalid_output")
         return unselected, SelectOutcome(
             "fallback", count, reason="invalid_output", pinned=len(pinned))
     return (

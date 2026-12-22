@@ -7,6 +7,8 @@ number or a filename stem, so shape checks also take the supplied doc ids.
 from __future__ import annotations
 
 import re
+import string
+from collections.abc import Callable
 from collections.abc import Set as AbstractSet
 
 # docno, title, heading path, page (printed label or `PDF n[–m]`)
@@ -20,6 +22,11 @@ CITATION_LINE_RE = re.compile(
 CITATIONS_HEADER_RE = re.compile(
     r"^[^\S\r\n]*(?:#{1,6}[^\S\r\n]*)?[*_`]*Citations?[*_`]*:[*_`]*[^\S\r\n]*$",
     re.IGNORECASE | re.MULTILINE,
+)
+# The canonical header with text on its own line: a citation there counts when it is supplied.
+_HEADER_WITH_CITE_RE = re.compile(
+    r"^[^\S\r\n]*(?:#{1,6}[^\S\r\n]*)?[*_`]*Citations?[*_`]*:[*_`]*[^\S\r\n]*(?P<cite>\S.*)$",
+    re.IGNORECASE,
 )
 _CITATION_ALIAS_HEADER_RE = re.compile(
     r"^\s*(?:#{1,6}\s*)?[*_`]*(?:Sources?|References?)[*_`]*:[*_`]*\s*$",
@@ -96,6 +103,43 @@ def normalize_citation_line(line: str) -> str:
 
 _normalize_citation_line = normalize_citation_line
 
+# Dash forms read as one when a listed citation is matched to the supplied ones.
+DASH_FORMS = dict.fromkeys(
+    map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"), "-")
+_CITE_EDGE = string.whitespace + "\xa0.,;:"
+
+
+def supplied_matcher(allowed: AbstractSet[str]) -> Callable[[str], str | None]:
+    """The supplied citation a listed one stands for, else None: the same string, or the only
+    supplied citation it equals once dash forms, surrounding white space and closing punctuation
+    are set aside. Two such citations, or any other difference, match nothing."""
+
+    def form(cite: str) -> str:
+        return cite.strip().rstrip(_CITE_EDGE).translate(DASH_FORMS)
+
+    by_form: dict[str, str | None] = {}
+    for cite in allowed:
+        key = form(cite)
+        by_form[key] = None if key in by_form else cite
+
+    def match(candidate: str) -> str | None:
+        if candidate in allowed:
+            return candidate
+        # Punctuation after a wrapped citation hides the wrap from the first peel.
+        return by_form.get(form(normalize_citation_line(candidate.rstrip(_CITE_EDGE))))
+
+    return match
+
+
+def header_line_citation(line: str, match: Callable[[str], str | None]) -> str | None:
+    """The citation, as written, that shares its line with the `Citations:` header; None unless
+    `match` (supplied_matcher) finds it supplied, so an invented one stays a shown line."""
+    found = _HEADER_WITH_CITE_RE.match(line)
+    if found is None:
+        return None
+    candidate = normalize_citation_line(found["cite"])
+    return candidate if match(candidate) is not None else None
+
 
 def extract_body_and_citations(
     text: str,
@@ -104,8 +148,11 @@ def extract_body_and_citations(
 ) -> tuple[str, list[str]]:
     """Separate prose from citations after Citations:, Sources: or References:.
 
-    Citations: also takes bulleted lines; alias headers only citation-shaped ones.
+    Citations: also takes bulleted lines; alias headers only citation-shaped ones. A supplied
+    citation on the header's own line counts, opens no section and stays in the prose. The
+    citations are returned as the model wrote them.
     """
+    match = supplied_matcher(allowed)
     body_lines: list[str] = []
     raw_citation_lines: list[str] = []
     in_citations = False
@@ -121,6 +168,9 @@ def extract_body_and_citations(
             pending_header = None if canonical else line
             block_has_cites = False
             continue
+        first = header_line_citation(line, match)
+        if first is not None:
+            raw_citation_lines.append(first)
         if in_citations:
             raw = line.strip()
             if not raw:
@@ -129,7 +179,7 @@ def extract_body_and_citations(
                 continue
             is_bullet = bool(_MARKER_RE.match(raw))
             stripped = _normalize_citation_line(raw)
-            is_cite = stripped in allowed or is_citation_shaped(stripped, doc_ids)
+            is_cite = match(stripped) is not None or is_citation_shaped(stripped, doc_ids)
 
             if is_cite or (allow_bullets and is_bullet):
                 raw_citation_lines.append(stripped)
@@ -162,6 +212,7 @@ def extract_trailing_citations(
 
     The caller validates each; an ordinary prose line ends the scan.
     """
+    match = supplied_matcher(allowed)
     lines = text.splitlines()
     attempts: list[str] = []
     while lines:
@@ -169,7 +220,7 @@ def extract_trailing_citations(
             lines.pop()
             continue
         candidate = normalize_citation_line(lines[-1])
-        if candidate not in allowed and not is_citation_shaped(candidate, doc_ids):
+        if match(candidate) is None and not is_citation_shaped(candidate, doc_ids):
             break
         attempts.append(candidate)
         lines.pop()
@@ -179,11 +230,13 @@ def extract_trailing_citations(
 def valid_citations(
     text: str, allowed: AbstractSet[str], doc_ids: AbstractSet[str] = frozenset()
 ) -> list[str]:
-    """Keep only well-formed citations that map to retrieved chunks."""
+    """Keep only well-formed citations that map to retrieved chunks, as they were supplied."""
+    match = supplied_matcher(allowed)
     result: list[str] = []
     for line in extract_citation_lines(text, doc_ids, allowed):
-        if line in allowed and line not in result:
-            result.append(line)
+        cite = match(line)
+        if cite is not None and cite not in result:
+            result.append(cite)
     return result
 
 
@@ -212,11 +265,14 @@ def split_unauthorized_citations(
 
 __all__ = [
     "CITATION_LINE_RE",
+    "DASH_FORMS",
     "extract_body_and_citations",
     "extract_citation_lines",
     "extract_trailing_citations",
+    "header_line_citation",
     "is_citation_shaped",
     "normalize_citation_line",
     "split_unauthorized_citations",
+    "supplied_matcher",
     "valid_citations",
 ]

@@ -157,7 +157,8 @@ UNIT_FIELDS = (
     "night", "comparison", "row", "run", "settings", "verdict", "gold_packed", "gold_cited",
     "refused", "finish", "state", "prompt_tokens", "completion_tokens", "reasoning_tokens",
     "seconds", "error", "calls", "packed", "docs", "neighbours", "reranked", "research",
-    "offered", "window", "whole", "select_timeouts",
+    "offered", "window", "whole", "select_timeouts", "rerank_depth", "reranked_identifiers",
+    "page_repeats", "filled",
 )
 
 # PROPOSED, PENDING THE MAINTAINER (what evidence makes a recommendation; ADR-0020 decision 8,
@@ -443,6 +444,9 @@ class ArmPlan:
     # A reading-window arm: the serving generation must store reading positions, or the arm is
     # not applicable (asked of the identity source before the arm runs).
     positions: bool = False
+    # RERANK_CANDIDATES of a serving configuration that does not rerank: what the candidate's
+    # depth is compared with, since the baseline rows have none. None: the baselines rerank.
+    unranked_depth: int | None = None
 
     @property
     def label(self) -> str:
@@ -565,6 +569,21 @@ def read_lines(path: Path) -> tuple[list[dict[str, Any]], int]:
     return records, torn
 
 
+def part_manifest(path: Path) -> dict[str, Any] | None:
+    """A generated-question part's manifest when its digest matches the part's bytes; else None
+    (orphan)."""
+    try:
+        manifest = json.loads(path.with_name(path.name + ".manifest.json").read_bytes())
+        data = path.read_bytes()
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    if manifest.get("rows_sha256") != hashlib.sha256(data).hexdigest():
+        return None
+    return manifest
+
+
 @contextlib.contextmanager
 def ledger_lock(root: Path) -> Iterator[bool]:
     """An exclusive advisory lock on the ledger for the life of the process (the kernel drops
@@ -684,18 +703,7 @@ class Night:
         return self.root / "gold" / f"c{comparison}-p{part}.jsonl"
 
     def _part_manifest(self, comparison: Any, part: Any) -> dict[str, Any] | None:
-        """A part's manifest when its digest matches the part's bytes; else None (orphan)."""
-        path = self._part_path(comparison, part)
-        try:
-            manifest = json.loads(path.with_name(path.name + ".manifest.json").read_bytes())
-            data = path.read_bytes()
-        except (OSError, ValueError):
-            return None
-        if not isinstance(manifest, dict):
-            return None
-        if manifest.get("rows_sha256") != hashlib.sha256(data).hexdigest():
-            return None
-        return manifest
+        return part_manifest(self._part_path(comparison, part))
 
     def _parts(self, comparison: int) -> tuple[list[int], int, int]:
         """(complete part numbers, next fresh part number, orphan files) of a comparison."""
@@ -1212,6 +1220,13 @@ class Night:
             whole=_count(answer.get("whole")) if answered else None,
             # Selection calls the bound cut (ANSWER_SELECT_TIMEOUT_S): 1 or 0 per answer.
             select_timeouts=_count(answer.get("select_timeouts")) if answered else None,
+            # Candidates scored per rerank pass, rerank passes on an identifier question, and
+            # retrieved hits past the first on their page.
+            rerank_depth=_count(answer.get("rerank_depth")) if answered else None,
+            reranked_identifiers=_count(answer.get("reranked_identifiers")) if answered else None,
+            page_repeats=_count(answer.get("page_repeats")) if answered else None,
+            # Hits placed after those that carry an identifier the question names.
+            filled=_count(answer.get("filled")) if answered else None,
         )
         assert tuple(sorted(unit)) == tuple(sorted(UNIT_FIELDS))
         return unit
@@ -1476,7 +1491,12 @@ _SHOW_FIELD = {site_arms.PACKED: ("packed", "mean"), site_arms.SPREAD: ("docs", 
                # one or more) with candidates offered to selection.
                site_arms.RESEARCH_SELECT: ("offered", "research_rows"),
                # Rows whose selection call the bound cut (select_fallback "timeout").
-               site_arms.SELECT_TIMEOUT: ("select_timeouts", "rows")}
+               site_arms.SELECT_TIMEOUT: ("select_timeouts", "rows"),
+               # Only a reranked answer has a depth: a bypassed question's 0 is not one.
+               site_arms.RERANK_DEPTH: ("rerank_depth", "median_present"),
+               site_arms.RERANK_IDENTIFIERS: ("reranked_identifiers", "rows"),
+               site_arms.PAGE_REPEATS: ("page_repeats", "mean"),
+               site_arms.FILLED: ("filled", "rows")}
 
 
 def _run_stat(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
@@ -1491,6 +1511,8 @@ def _run_stat(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[s
     if how in ("rows", "followups"):
         floor = 1 if how == "followups" else 0
         return float(sum(1 for v in known if v > floor)) if known else None
+    if how == "median_present":
+        known = [v for v in known if v > 0]
     return _mean(known) if how == "mean" else _median(known)
 
 
@@ -1500,28 +1522,35 @@ def arm_shown(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[s
     keys (the process read-back alone shows it). Otherwise shown when one of its kinds moved in
     the arm's direction past both baseline runs (direction 0: either way past both); a kind
     read from rows with a count is shown by rows appearing where both baselines had none, or
-    by none left where a baseline had some. Research mode counts only rows with a follow-up
+    by none left where a baseline had some. A kind of site_arms.REQUIRED_KINDS must move
+    whatever the arm's other kinds did. Research mode counts only rows with a follow-up
     search: every research turn reports its first, ordinary search."""
     seen: dict[str, dict[str, float | None]] = {}
-    results = []
+    results: dict[str, bool] = {}
     for kind, direction in arm.kinds:
         field, how = _SHOW_FIELD[kind]
         stat = {run: _run_stat(rows, have, run, field, how) for run in ARM_RUNS}
         seen[kind] = stat
         c, b1, b2 = stat[CANDIDATE], stat["base-1"], stat["base-2"]
+        if kind == site_arms.RERANK_DEPTH and arm.unranked_depth is not None:
+            b1 = b2 = float(arm.unranked_depth)
         if c is None or b1 is None or b2 is None:
-            results.append(False)
-        elif how != "mean" and how != "median" and direction > 0:
-            results.append(c > 0 and b1 == 0 and b2 == 0)
-        elif how != "mean" and how != "median" and direction < 0:
-            results.append(c == 0 and max(b1, b2) > 0)
+            results[kind] = False
+        elif how in ("rows", "followups", "research_rows") and direction > 0:
+            results[kind] = c > 0 and b1 == 0 and b2 == 0
+        elif how in ("rows", "followups", "research_rows") and direction < 0:
+            results[kind] = c == 0 and max(b1, b2) > 0
         elif direction > 0:
-            results.append(c > max(b1, b2))
+            results[kind] = c > max(b1, b2)
         elif direction < 0:
-            results.append(c < min(b1, b2))
+            results[kind] = c < min(b1, b2)
         else:
-            results.append(c > max(b1, b2) or c < min(b1, b2))
-    return (any(results) if results else None), seen
+            results[kind] = c > max(b1, b2) or c < min(b1, b2)
+    if not results:
+        return None, seen
+    others = [moved for kind, moved in results.items() if kind not in site_arms.REQUIRED_KINDS]
+    required = [moved for kind, moved in results.items() if kind in site_arms.REQUIRED_KINDS]
+    return all(required) and (any(others) or not others), seen
 
 
 def _split(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
@@ -2080,6 +2109,11 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         value = final.get(key)
         return value if type(value) is int else 0
 
+    passes, scored = stage("rerank_passes"), stage("rerank_scored")
+    # Retrieved hits only (a neighbour came with one), by the page diversification keeps them by.
+    pages = None if raw_hits is None else [
+        (h.get("doc_id"), h.get("page_start"), None if type(h.get("page_start")) is int else h.get("page_label"))
+        for h in raw_hits if isinstance(h, dict) and not isinstance(h.get("neighbour_of"), str)]
     return {
         "packed": len(meta) if isinstance(meta, list) else None,
         "docs": len({item.get("doc_id") for item in meta}) if isinstance(meta, list) else None,
@@ -2091,6 +2125,10 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         "offered": stage("select_offered"), "window": stage("window_added"),
         "whole": stage("read_whole_documents"),
         "select_timeouts": None if not isinstance(final, dict) else int(final.get("select_fallback") == "timeout"),
+        "rerank_depth": scored // passes if passes and scored is not None else passes,
+        "reranked_identifiers": stage("rerank_identifier_passes"),
+        "page_repeats": None if pages is None else len(pages) - len(set(pages)),
+        "filled": stage("identifier_filled"),
         "verdict": row.get("verdict"), "gold_packed": packed, "gold_cited": cited,
         "refused": bool(isinstance(answer, str) and is_abstention(
             answer, supplied=supplied, doc_ids=doc_ids)),
@@ -2341,7 +2379,8 @@ def _direction(kind: str, serving: Any, value: str) -> int | None:
     """Which way an arm's value moves its kind's row number from the serving value: +1 or -1;
     None when it does not move it (equal)."""
     if kind in (site_arms.NEIGHBOURS, site_arms.RERANKED, site_arms.RESEARCH, site_arms.WINDOW,
-                site_arms.WHOLE, site_arms.RESEARCH_SELECT):
+                site_arms.WHOLE, site_arms.RESEARCH_SELECT, site_arms.RERANK_IDENTIFIERS,
+                site_arms.FILLED):
         return 1 if value == "true" else -1
     if kind == site_arms.SELECT_TIMEOUT:
         # A lower bound cuts more calls; unset (0) is no bound, so any value cuts more.
@@ -2402,23 +2441,27 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
                    start_calls=start_calls(candidate),
                    route="chat" if research else "answer", research=flags,
                    kinds=tuple(sorted(kinds.items())),
-                   positions=bool(named & {site_arms.WINDOW, site_arms.WINDOW_SIZE}))
+                   positions=bool(named & {site_arms.WINDOW, site_arms.WINDOW_SIZE}),
+                   unranked_depth=None if settings.rerank_enabled else settings.rerank_candidates)
 
 
 def _can_act(named: set[str], keys: dict[str, str], candidate: Any, research: bool) -> bool:
     """Whether the candidate's configuration lets the arm's settings act at all: selection's
-    candidate count and call bound, and research selection, need selection on, and the count must exceed the
+    candidate count, excerpt length and call bound, and research selection, need selection on, and the count must exceed the
     hit limit (at or below it selection is bypassed) and, on research turns, research selection
     on (research turns bypass selection without it); the reading window lives inside neighbour
     expansion, and its sizes need the window on; research selection needs research mode on in
-    the candidate."""
+    the candidate; the rerank depth and the identifier key need the reranker on."""
     calls = {site_arms.OFFERED, site_arms.SELECT_TIMEOUT}   # need a selection call to act
-    if named & {*calls, site_arms.RESEARCH_SELECT} and not candidate.answer_select_enabled:
+    selecting = bool(named & calls) or "ANSWER_SELECT_EXCERPT_CHARS" in keys
+    if (selecting or site_arms.RESEARCH_SELECT in named) and not candidate.answer_select_enabled:
         return False
-    if named & calls and candidate.answer_select_candidates <= candidate.answer_hit_limit:
+    if selecting and candidate.answer_select_candidates <= candidate.answer_hit_limit:
         return False
-    if named & calls and research and not candidate.research_select_enabled:
+    if selecting and research and not candidate.research_select_enabled:
         return False          # the candidate's research turns bypass selection
+    if named & {site_arms.RERANK_DEPTH, site_arms.RERANK_IDENTIFIERS} and not candidate.rerank_enabled:
+        return False
     if named & {site_arms.WINDOW, site_arms.WINDOW_SIZE} and not candidate.answer_expand_enabled:
         return False
     if (site_arms.WINDOW_SIZE in named and site_arms.WINDOW_SWITCH not in keys

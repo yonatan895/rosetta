@@ -24,6 +24,7 @@ from rosetta.agent import (
     answer_research,
     answer_select,
     answer_whole,
+    chat_topic,
     identifier_lookups,
     turn_record,
 )
@@ -208,7 +209,7 @@ type FollowUpMode = Literal["literal", "anchored"]
 
 @dataclass(frozen=True)
 class SearchPlan:
-    """What one turn searches: `query` always, `anchor` (previous user message) in
+    """What one turn searches: `query` always, `anchor` (an earlier user message) in
     `anchored` mode; `mode` is the text-free span label."""
 
     mode: FollowUpMode
@@ -221,13 +222,16 @@ class SearchPlan:
 
 
 def _anchor_query(input_data: AnswerCoreInput, settings: Settings) -> str | None:
-    """The previous user message's retrieval query to anchor a follow-up, else None.
+    """An earlier user message's retrieval query to anchor a follow-up, else None: the previous
+    message's, or with CHAT_FOLLOWUP_TOPIC_ENABLED the topic's (`_topic_anchor`).
 
     Never for identifier or trap messages, an unsearchable antecedent, or the same text."""
     messages = input_data.messages or []
     if not (input_data.is_chat and settings.chat_followup_anchor_enabled and len(messages) > 1):
         return None
     literal = derive_retrieval_query(input_data.query, settings)
+    if settings.chat_followup_topic_enabled:
+        return _topic_anchor(literal, messages[:-1], settings)
     if names_identifier(literal) or screen_query(literal, settings=settings) == "trap":
         return None
     earlier = next((m.content for m in reversed(messages[:-1]) if m.role == "user"), "")
@@ -238,6 +242,39 @@ def _anchor_query(input_data: AnswerCoreInput, settings: Settings) -> str | None
     if anchor == literal or screen_query(anchor, settings=settings) == "trap":
         return None
     return anchor
+
+
+def _topic_anchor(literal: str, history: list[ChatMessage], settings: Settings) -> str | None:
+    """The latest earlier user message that says what it is about (docs/agent.md#follow-up-topic).
+
+    Looks back over at most chat_topic.LOOKBACK_MESSAGES user messages, none older than the
+    history the prompt keeps; when none has a subject, the previous message, as without the key.
+    A trap met on the way ends the search, as a trap antecedent does without the key."""
+    if screen_query(literal, settings=settings) == "trap":
+        return None
+    identifier = names_identifier(literal)
+    if identifier and not chat_topic.asks_about_an_earlier_topic(literal):
+        return None
+    earlier = [m.content for m in reversed(history[-settings.chat_max_turns:]) if m.role == "user"]
+    previous: str | None = None
+    topic: str | None = None
+    for text in earlier[:chat_topic.LOOKBACK_MESSAGES]:
+        if is_unsearchable_query(text):
+            continue
+        candidate = derive_retrieval_query(text.strip(), settings)
+        if screen_query(candidate, settings=settings) == "trap":
+            return None
+        previous = previous or candidate
+        if chat_topic.carries_subject(candidate):
+            topic = candidate
+            break
+    if topic is None and not identifier:
+        topic = previous
+    if topic is None or topic == literal:
+        return None
+    if not identifier and chat_topic.opens_another_topic(literal, topic):
+        return None
+    return topic
 
 
 async def plan_search(
@@ -367,7 +404,7 @@ async def retrieve_for_answer(
             hits, expanded = await answer_expand.expand_hits(
                 deps.neighbours, deps.settings, found.hits,
                 product=source.product, version=source.version,
-                query=plan.query, anchor=plan.anchor,
+                query=plan.query, anchor=plan.anchor, followup_queries=found.followup_queries,
             )
         if parent_span is not None:
             parent_span.set_attributes(expanded.span_attributes())
@@ -385,6 +422,24 @@ async def retrieve_for_answer(
             parent_span.set_attributes(whole.span_attributes())
         found = replace(found, hits=hits, read_whole=whole)
     return found
+
+
+async def _widen_filled(
+    plan: SearchPlan, source: AnswerCoreInput, deps: AnswerCoreDeps, found: RetrievalResult, wide: int,
+) -> tuple[RetrievalResult, list[SearchHit]]:
+    """(the candidates, the pinned hits) of an identifier question whose free places other hits
+    fill: its ordinary result `found`, then further hits of a search for `wide` of them, so a
+    selection call that fails packs exactly `found`. Pinned are the hits that carry a named identifier."""
+    more = await retrieve_planned(plan, source, deps, wide)
+    held = {hit.chunk_id for hit in found.hits}
+    hits = (found.hits + [hit for hit in more.hits if hit.chunk_id not in held])[:wide]
+    timings = {
+        key: found.timings.get(key, 0) + more.timings.get(key, 0)
+        for key in found.timings.keys() | more.timings.keys()
+    }
+    if "identifier_filled" in timings:
+        timings["identifier_filled"] = found.timings.get("identifier_filled", 0)
+    return RetrievalResult(hits, found.kind, timings), [h for h in found.hits if not h.fills_free_place()]
 
 
 async def _retrieve_selected(
@@ -409,17 +464,28 @@ async def _retrieve_selected(
     if reason is None and settings.answer_select_candidates <= settings.answer_hit_limit:
         reason = "few_candidates"
     stage_deadline: float | None = None
+    wide = settings.answer_select_candidates
+    found: RetrievalResult | None = None
+    pinned: list[SearchHit] = []
     if reason is not None:
         found = await retrieve_planned(plan, source, deps)
+        if (
+            reason == "identifier"
+            and wide > settings.answer_hit_limit
+            and any(hit.fills_free_place() for hit in found.hits)
+        ):
+            # The identifiers left places free and other hits fill them: those are chosen, the
+            # hits that carry a named identifier are kept (docs/agent.md, candidate selection).
+            found, pinned = await _widen_filled(plan, source, deps, found, wide)
+            reason = None
+    if found is not None and reason is not None:
         outcome = answer_select.SelectOutcome("bypass", len(found.hits), reason=reason)
     else:
-        wide = settings.answer_select_candidates
-        literal, anchored = await _retrieve_legs(plan, source, deps, wide)
-        found = _fuse_legs(literal, anchored, settings, wide)
-        pinned = (
-            answer_select.pinned_hits(found.hits, anchored.hits, settings.answer_hit_limit)
-            if anchored is not None and answer_select.pins_anchor(plan.anchor) else []
-        )
+        if found is None:
+            literal, anchored = await _retrieve_legs(plan, source, deps, wide)
+            found = _fuse_legs(literal, anchored, settings, wide)
+            if anchored is not None and answer_select.pins_anchor(plan.anchor):
+                pinned = answer_select.pinned_hits(found.hits, anchored.hits, settings.answer_hit_limit)
         ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
         budget_s: float | None = None
         if research:
@@ -434,9 +500,10 @@ async def _retrieve_selected(
             )
         found = RetrievalResult(
             hits, found.kind, found.timings,
-            select_offered=None if outcome.mode == "bypass" else outcome.candidates - outcome.pinned,
-            select_fallback=outcome.reason
-            if outcome.mode == "fallback" and settings.answer_select_timeout_s else None)
+            # Offered: only when the call was made; a prompt too large for the window makes none.
+            select_offered=None if outcome.mode == "bypass" or outcome.reason == "prompt_budget"
+            else outcome.candidates - outcome.pinned,
+            select_fallback=outcome.reason if outcome.mode == "fallback" else None)
     if parent_span is not None:
         parent_span.set_attributes(outcome.span_attributes())
     return found, stage_deadline
@@ -1285,8 +1352,9 @@ async def execute_answer_core_stream(
         async for event in first_events:
             yield event
     finish_reason = call.finish_reason
-    # Only a call that ended on length before any of its text reached the client is asked again.
-    lower = None if call.content_parts else _length_retry_effort(
+    # Only a call that ended on length before any of its text reached the client is asked again;
+    # blank deltas are no text, as for the buffered answer.
+    lower = None if "".join(call.content_parts).strip() else _length_retry_effort(
         settings, input_data, effort, finish_reason, deadline_left, deadline_s
     )
     retry = lower is not None

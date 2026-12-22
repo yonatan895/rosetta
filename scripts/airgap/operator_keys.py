@@ -663,9 +663,9 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "RETRIEVE_MAX_CHUNKS_PER_DOC", _SEC_CHAT, "int", 5,
-        "Maximum chunks kept per manual across all retrieval endpoints (1..10).",
+        "Maximum chunks kept per manual across all retrieval endpoints (1..100).",
         _EX_CHART, helm_path="models.reasoning.retrieveMaxChunksPerDoc",
-        chart_env=("RETRIEVE_MAX_CHUNKS_PER_DOC",), min_value=1, max_value=10,
+        chart_env=("RETRIEVE_MAX_CHUNKS_PER_DOC",), min_value=1, max_value=100,
         lifecycle="capacity",
     ),
     OperatorKey(
@@ -1220,7 +1220,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_FTP_PASSIVE_PORTS", _SEC_ZOS, "str", "",
-        "FIRST-LAST, the server's FTP.DATA PASSIVEPORTRANGE for the bridge egress (required when enabled).",
+        "FIRST-LAST, the server's FTP.DATA PASSIVEDATAPORTS for the bridge egress (required when enabled).",
         _EX_MAP, helm_path="zosRead.ftp.passivePorts",
         lifecycle="site-fact",
     ),

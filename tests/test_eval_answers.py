@@ -1096,8 +1096,10 @@ def test_run_query_without_signals_leaves_nones() -> None:
 
 
 def test_run_query_carries_the_removed_fragment_count() -> None:
-    signals = {"r1": {"cites_rejected_fragment": 3}}
-    assert run_query(_StubClient(_answer_payload()), _entry(), signals)["cites_rejected_fragment"] == 3
+    signals = AnswerCapture()
+    signals.emit(_answer_log_record(cites_rejected_fragment=3, cites_repaired=2))
+    row = run_query(_StubClient(_answer_payload()), _entry(), signals.signals)
+    assert (row["cites_rejected_fragment"], row["cites_repaired"]) == (3, 2)
     assert run_query(_StubClient(_answer_payload()), _entry())["cites_rejected_fragment"] is None
 
 

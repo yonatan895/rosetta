@@ -2184,3 +2184,190 @@ request of a publish is then the same as before this key existed. Setting or uns
 never starts a build.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 A site can measure its own reranker at any depth and on identifier questions
+
+No default changes. With none of these keys set, this entry changes only searches that already rerank
+(the two changes below); the day's other changes without a key are in the later entries.
+- `RERANK_CANDIDATES` accepts 10 to 300 (it was 10 to 100; default 50). One search sends
+  ceil(`RERANK_CANDIDATES` / `RERANK_BATCH_SIZE`) rerank requests one after another, and each
+  leg reads that many points. Research mode's start-up rule counts the added requests as before
+  and refuses a combination that does not fit `REQUEST_DEADLINE_S`. Pool capture (`DEPTH`)
+  and replay reach 300 as well, with a `rerank300` row.
+- `RERANK_IDENTIFIERS_ENABLED` (measured, default false): with `RERANK_ENABLED=true`, a question
+  that names an identifier is reranked too. A trap question never is, and the identifier filter
+  is unchanged.
+- `SITE_EVAL_ARMS` may set `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED` and
+  `RETRIEVE_MAX_CHUNKS_PER_PAGE`. Each must show in the night's rows or its comparison closes void,
+  and the two rerank keys close not applicable while the candidate does not rerank. The
+  reranker's URL, model and key can be set with `RERANK_ENABLED` off, so such an arm runs with
+  serving unchanged ([example](eval.md#rerank-depth-arms)). A unit gains the counts
+  `rerank_depth`, `reranked_identifiers` and `page_repeats`.
+- The terminal response of a turn that reranked adds the counts `rerank_passes`,
+  `rerank_scored` and, for an identifier question, `rerank_identifier_passes`
+  ([agent](agent.md#1-endpoints)). A turn that did not rerank gains none of them.
+
+Two changes apply to any search that reranks (`RERANK_ENABLED=true`), with no key:
+- On a comparison question the reranker orders each side's hits and the sides take turns; a
+  chunk both sides' searches returned goes to the side that ranks it higher. Before, the
+  reranker's order alone decided. This does not guarantee both sides: when one side has few
+  chunks of its own and the reranker prefers the other, a side can still have few or no places
+  among the first hits, at any depth. Check comparison questions separately before keeping
+  rerank on ([retrieval](retrieval.md#rerank-dispatch)).
+- `RERANK_CANDIDATES` below the number of hits asked for no longer shortens the list: the
+  unscored rest follows in fused order ([retrieval](retrieval.md#rerank-dispatch)).
+
+Pool replay follows both, and its reranked rows now diversify over every scored hit, as live
+search does, instead of the first ones returned: their numbers are not comparable with earlier
+replays.
+
+To back a key out, remove its line and re-run `airgap:deploy`. A release before this one refuses
+`RERANK_CANDIDATES` above 100 and does not know `RERANK_IDENTIFIERS_ENABLED`: take both out
+before going back.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A site can compare rerank depths and caps by ranking alone
+
+New operator command `sh scripts/airgap/rank_sweep.sh`, started by a person; no key, default or
+chart object is added, and a deploy never starts it. It ranks the questions the scheduled
+evaluation stored (`--generated`), or the operator's own (`--questions FILE --state FILE`),
+under rerank off and depths 50 to 300 with different caps, blends and the identifier key, and
+prints how often the right passage is found and the `airgap.env` lines of the best setting.
+`RERANK_ENABLED` may stay off; the reranker's URL and model must be set. The result is
+ranking evidence only, not proof that answers improve ([eval](eval.md#rank-sweep),
+[deploy](deploy.md#scheduled-site-evaluation)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A site can send the answer model more of what retrieval already found
+
+No default changes. With none of these keys set, this entry changes only the wider
+`/v1/search` limit, the refusal and the points under "These apply with no key". [Which key to try first, how they interact and what each costs](deploy.md#evidence-supply).
+- `RETRIEVE_MAX_CHUNKS_PER_DOC` accepts 1 to 100 (it was 1 to 10; default 5), and `/v1/search`
+  accepts a `limit` up to 100 (it was 40).
+- `ANSWER_SELECT_EXCERPT_CHARS` (new, measured, 100 to 8192, default 600): the characters of each
+  candidate the selection call reads. Above 600, a selection prompt that does not fit
+  `LLM_MAX_MODEL_LEN` makes no call: the turn packs the retrieval order and the response says
+  `select_fallback: prompt_budget`. `SITE_EVAL_ARMS` may set it.
+- `DENSE_QUERY_INSTRUCTION` (new, measured, unset keeps the release's sentence): the task sentence an
+  instruction-aware embedding model reads before each dense query. Documents are embedded without
+  it, so **no re-ingest is needed** ([tuning keys](retrieval.md#tuning-keys)).
+
+**A new start-up refusal.** With `RESEARCH_MODE_ENABLED=true` (off by default), `ANSWER_HIT_LIMIT` must be
+below `RESEARCH_MAX_PACKED_EXCERPTS` (24 unset); validate, the mapper and the agent refuse it
+otherwise. Before, research mode ended without its first follow-up search. Raise the cap above the hit limit
+before upgrading. Evaluation arms that raise the hit limit to the cap or over it are not
+applicable at such a site until then.
+
+These apply with no key:
+- Research mode reads the neighbours of a follow-up's hits by that follow-up's own identifiers,
+  with any number of rounds. With two or more follow-up rounds it also keeps places for the later
+  ones and shows the planner the newest search's excerpts first, so a turn can make more planning calls.
+- With `LLM_LENGTH_RETRY_ENABLED=true`, a streamed answer cut after only blank text is asked
+  again, as a buffered one is.
+
+To back a key out, remove its line and re-run `airgap:deploy`. A release before this one refuses
+`RETRIEVE_MAX_CHUNKS_PER_DOC` above 10 and does not know the two new keys: take them out before
+going back.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A chat keeps its topic past two short follow-ups, off by default
+
+Site tunable `CHAT_FOLLOWUP_TOPIC_ENABLED` (off by default). With it on, a follow-up is also
+searched as the latest earlier message that says what it is about, instead of the previous
+one whatever it was; a follow-up holding only an identifier and pointing words ("and what about
+IEA501I?") gets that search too. A question that names an identifier and asks something of its
+own is searched alone, and so is a complete question that points at nothing earlier and shares
+no word with the earlier one; the rule reads words, so a short new question can still be tied to
+the old topic, as without the key ([agent](agent.md#follow-up-topic)). Unset, a follow-up is anchored on
+the previous message as before (what else changed for searches is in the next entry). Take the key
+out before going back a release. To try it, set the key,
+re-run `airgap:deploy`, ask a question, then "why?", then "can you show an example?", and
+check that the sources of the last answer are about the first question.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 What a chat searches, logs and records changes without a key
+
+- **Machine names are not completion codes.** In a chat follow-up, S390, S370 and S3270 are no longer
+  read as an abend code. "and on S390?" is now a follow-up like any other: the earlier question is
+  searched too, where before the message was searched alone (more Qdrant queries on such a turn).
+- **A Hebrew question beside a long paste stays in the search.** A Hebrew line that asks something and
+  holds a Latin name or message id is searched together with what the paste names (a word rule: a very
+  short line can still be left out); before, only the
+  paste's names were ([agent](agent.md#long-messages)).
+- **Hebrew coding requests**, only where `QUERY_HEBREW_MARKERS_ENABLED=true` is already set: a Hebrew
+  request to write, fix or explain code takes the coding prompt, as the English one does.
+- **Every answer names its configuration.** The answer log line and the feedback record gain
+  `settings_digest` and `corpus_build`, `/metrics` gains `rag_settings_info`, and the feedback report
+  gains a group per digest ([agent](agent.md#settings-digest),
+  [comparing two configurations](install_and_ops.md#compare-configurations)). A digest names no
+  setting's value and holds no secret or address.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The answer prompt's block order is a site key
+
+Site tunable `PROMPT_ORDER` (`retrieval`, the default, or `stable_cache`) sets the existing
+`prompt_order` setting. `stable_cache` puts an instruction line first and the question after
+the excerpts, just before the closing instructions ([agent](agent.md#4-prompt-assembly-and-budgets)).
+Unset, this key moves nothing in a prompt. Take the key out before going back a release. Which order gives better answers is not measured:
+compare two passes of the same questions per order before keeping a change.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Answers keep their citations and code; select_fallback with no key set
+
+Responses change without a key ([agent §5](agent.md#5-citation-validation)):
+
+- **Citations.** A listed citation that differs from exactly one supplied citation only in dash
+  form, surrounding white space or closing punctuation validates as that one, and so does a
+  supplied citation on the `Citations:` line itself. The answer log gains `cites_repaired`
+  when there are any.
+- **Code.** In `/v1/answer` and buffered chat a block's first line keeps its indentation and
+  `cobol` and `sql` blocks stay in `answer` in their fences. A stream's text deltas are unchanged;
+  `answer` and `script` in its last frame change the same way. A script fence inside a list item loses
+  the fence's own indentation, and a fence with a blank after its tag is read as a script.
+- **Candidate selection.** A reply with its array in a code fence, or before a full stop, is used.
+  A turn whose selection call fell back carries `select_fallback` with or without
+  `ANSWER_SELECT_TIMEOUT_S`, and an unusable reply logs
+  `candidate selection failed (invalid_output); packing the retrieval order`. A client that
+  rejects unknown response keys must accept `select_fallback` ([stage counts](agent.md#1-endpoints)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The free places of an identifier question can be filled, and a comparison merged by evidence, by key
+
+Both keys are off or at today's behaviour by default. With neither set, this entry changes only the
+two corrections below; the day's other changes without a key are in the entries above.
+- `RETRIEVE_IDENTIFIER_FILL_ENABLED` (measured, default false): a question that names an
+  identifier first keeps, in their order, the hits of the search without the key that carry at
+  least one identifier exactly as the question names it. The places they leave free go to the
+  documented form of a numbered member (`IEASYSxx` for `IEASYS00`), then to the relaxed filter that
+  already answers an empty exact search. When those first hits fill every place, the result is the
+  one without the key. A chunk
+  annotated only with other codes is never admitted, and a trap question is never filled. A list
+  whose free places were filled goes through candidate selection with those first hits kept, which
+  adds one search and one selection call to such a turn
+  ([retrieval](retrieval.md#identifier-fill), [agent](agent.md#candidate-selection)). To try it,
+  set it in a development deployment and ask a question naming a message and its completion code,
+  or list `RETRIEVE_IDENTIFIER_FILL_ENABLED:true` in `SITE_EVAL_ARMS`: the terminal response of a
+  filled turn carries `identifier_filled`, and a unit gains the count `filled`.
+- `RETRIEVE_SPLIT_MERGE` (measured, `by_document` or `by_evidence`, default `by_document`): with
+  `by_evidence` the two sides of a comparison take turns for two manuals each and the rest ranks by
+  evidence ([retrieval](retrieval.md#multi-path)). To try it, set it and ask for the difference
+  between two products; pool replay follows the key too.
+
+Two corrections apply with no key:
+- `X vs. Y` is split into its two sides like `X vs Y`.
+- A reason code written as its own value in a question (`REASON CODE X'008'`, `RSN=X'008'`) no
+  longer filters the search as a completion code. The prompt's resolved-code line still names it as
+  one; changing that line awaits the maintainer's decision
+  ([retrieval](retrieval.md#identifier-patterns)).
+
+To back a key out, remove its line and re-run `airgap:deploy`. A release before this one does not
+know either key: take both out before going back.
+
+Nothing is removed from the extension surface.

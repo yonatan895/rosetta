@@ -4,6 +4,7 @@ import pytest
 
 from rosetta.agent import app as app_mod
 from rosetta.agent import metrics as metrics_mod
+from rosetta.answer_settings import answer_settings_digest
 from tests.helpers_agent_local import agent_client, agent_hit
 
 
@@ -150,6 +151,21 @@ def test_search_success_records_ok_series(client):
     assert "SECRETXYZ" not in body
 
 
+def test_the_scrape_names_one_configuration_the_one_now_running(client, monkeypatch):
+    """The info series joins every other series of the pod to its settings digest: value 1, and
+    one series only, so a pod adds one label value for its whole life."""
+    def info():
+        return [line for line in client.get("/metrics").text.splitlines()
+                if line.startswith("rag_settings_info{")]
+
+    digest = answer_settings_digest(app_mod.settings)
+    [line] = info()
+    assert f'settings_digest="{digest}"' in line and line.endswith("} 1.0")
+    metrics_mod.set_settings_digest("0123456789ab")
+    [line] = info()
+    assert 'settings_digest="0123456789ab"' in line
+
+
 def test_search_failure_records_outcome_series(client, monkeypatch):
     monkeypatch.setattr(app_mod, "retrieve_search", _Search(exc=RuntimeError("qdrant down")))
     labels = {"endpoint": "search", "outcome": "upstream_error", "query_class": "unknown"}
@@ -287,6 +303,7 @@ def test_removed_console_paths_answer_the_standard_404_and_record_no_red_sample(
     """The operator console is gone (ADR-0018): its paths are unknown paths, answered with the
     app's fixed 404 envelope, and they record no RED sample, while a product request still does."""
     reader = _hermetic_instruments(monkeypatch)
+    monkeypatch.setattr(metrics_mod, "_settings_digest", None)  # the info series is no request's
     paths = ["/ui", "/ui/chat", "/ui/chat/stream", "/ui/feedback", "/ui/static/x"]
     for path in paths:
         for response in (client.get(path),

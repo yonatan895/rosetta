@@ -8,6 +8,8 @@ retrieval.md section 2.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from typing import Any
 
 from pydantic import BaseModel, Field
 from qdrant_client import models
@@ -30,6 +32,28 @@ from rosetta.regexes import (
 # case by _fold_member_case before filtering. Same word boundaries as MEMBER_RE, so a
 # member written straight after a Hebrew letter is read on both sides.
 MEMBER_QUERY_RE = re.compile(WORD_START + r"([A-Za-z]{3,8}(?:[xX]{2}|\d{2}))" + WORD_END)
+
+
+# A reason code is its own family (Appendix A of docs/retrieval.md), but the shared pattern reads
+# any X'hhh' as a completion code. The question side leaves out an X'hhh' written as the value of a
+# reason code (after "reason codes", also the list that follows), unless an abend or completion
+# phrase comes straight after it. Here and not in regexes.py: ingest extraction and
+# extraction_rules_version stay. A bare code after "reason code" is read by neither side.
+_REASON_VALUE = (
+    r"X'[0-9A-F]{3}'(?![0-9A-F])"
+    r"(?![\s-]*(?:(?:codes?|error|status|value|hex)\s+)?(?:abend|(?:system\s+)?completion|system\s+code))"
+)
+_REASON_CODE_RE = re.compile(
+    WORD_START
+    + r"(?:reason\s+code(?P<many>s)?\s*(?:is\s+|[:=]\s*)?|RSN\s*=\s*)" + _REASON_VALUE
+    + r"(?(many)(?:\s*(?:[,/]\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)" + _REASON_VALUE + ")*)",
+    re.IGNORECASE,
+)
+
+
+def find_query_system_codes(text: str) -> list[str]:
+    """Completion codes a question or a pasted message names, its reason codes left out."""
+    return find_system_codes(_REASON_CODE_RE.sub(" ; ", text))
 
 
 class QueryIdentifiers(BaseModel):
@@ -133,7 +157,36 @@ def parse_query(query: str) -> QueryIdentifiers:
         doc_ids=sorted(_find_doc_filter_ids(query) | _find_doc_filter_ids(upper)),
         message_ids=sorted(set(find_message_ids(query)) | set(find_message_ids(upper))),
         members=find_members_folded(query),
-        system_codes=find_system_codes(query),
+        system_codes=find_query_system_codes(query),
+    )
+
+
+# A member as a system names it: a stem and two digits (IEASYS00). The manuals document it under
+# its general form, the stem and xx (IEASYSxx).
+_NUMBERED_MEMBER_RE = re.compile(r"([A-Z]{3,8})\d{2}")
+
+
+def documented_form_filter(
+    identifiers: QueryIdentifiers, product: str | None = None, version: str | None = None,
+) -> models.Filter | None:
+    """The question's filter with every numbered member's documented xx form in place of its
+    members, without the chunks that carry a member it names; None when it names no numbered one."""
+    forms = {_NUMBERED_MEMBER_RE.sub(r"\1xx", member) for member in identifiers.members}
+    forms -= set(identifiers.members)
+    if not forms:
+        return None
+    flt = build_filter(identifiers.model_copy(update={"members": sorted(forms)}), product, version)
+    named = models.FieldCondition(key="members", match=models.MatchAny(any=identifiers.members))
+    return models.Filter(must=flt.must if flt else None, must_not=[named])
+
+
+def carries_identifier(payload: Mapping[str, Any], identifiers: QueryIdentifiers) -> bool:
+    """Whether a chunk's stored payload carries at least one identifier exactly as the question
+    names it (its own manual counts for a form number)."""
+    return payload.get("doc_id") in identifiers.doc_ids or any(
+        set(payload.get(field) or ()).intersection(named)
+        for field, named in (("message_ids", identifiers.message_ids), ("members", identifiers.members),
+                             ("system_codes", identifiers.system_codes))
     )
 
 

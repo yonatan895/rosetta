@@ -47,7 +47,8 @@ would widen access to manual text beyond the protected feedback volume.
   as the agent's) scrapes with the service bearer token from the operator Secret.
 - **Periodic analysis report**, from an export file of the
   feedback store (`feedback:report`; [agent.md](agent.md#answer-feedback)): counts, bounded
-  labels, failure clusters and the `request_id`s of bad ratings as trace links. No
+  labels, one group per [settings digest](agent.md#settings-digest), failure clusters and the
+  `request_id`s of bad ratings as trace links. No
   text and no LLM; it never produces golden or release cases. The report
   is counts only, but the export it reads is protected content: delete it afterwards.
 - **Deferred:** an admin UI over the feedback store, until the report proves

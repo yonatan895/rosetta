@@ -810,7 +810,8 @@ REFDOCS_TOOL = REPO / "scripts" / "airgap" / "reference_docs.py"
 DOC_ROOT = "doc-set-0123abc"
 
 
-def _refdocs_build(tmp_path, entries, *, license_files=("LICENSE",), license="MIT", pin=None, cache=True):
+def _refdocs_build(tmp_path, entries, *, license_files=("LICENSE",), license="MIT", pin=None, cache=True,
+                   set_id="doc-set"):
     """Run the real builder on one original archive; returns (result, output member)."""
     data = tar_gz(entries)
     store = tmp_path / "cache"
@@ -818,7 +819,7 @@ def _refdocs_build(tmp_path, entries, *, license_files=("LICENSE",), license="MI
     digest = sha256_bytes(data)
     if cache:
         (store / digest).write_bytes(data)
-    row = {"id": "doc-set", "component": "Doc set", "version": "1", "source": "fixture/doc-set@0123abc",
+    row = {"id": set_id, "component": "Doc set", "version": "1", "source": "fixture/doc-set@0123abc",
            "url": "https://example.invalid/doc-set.tar.gz", "sha256": pin or digest, "license": license,
            "license_files": list(license_files), "include": ["docs/**"]}
     manifest = tmp_path / "reference-docs.json"
@@ -864,6 +865,8 @@ def test_reference_docs_builder_keeps_the_subset_and_licence_only(tmp_path, monk
     ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/../escape.md", b"x")], "absolute, escapes or is unusual"),
     ([*GOOD_DOC_ENTRIES, tar_file("/etc/doc.md", b"x")], "absolute, escapes or is unusual"),
     ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/new\nline.md", b"x")], "absolute, escapes or is unusual"),
+    # `$` also matches before a final newline, so a kept name may not end in one either.
+    ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/trailing.md\n", b"x")], "absolute, escapes or is unusual"),
     # Names bootstrap.sh would refuse at the site (`LC_ALL=C tar -t` escapes them) fail at pack time.
     ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/caf\u00e9.md", b"x")], "absolute, escapes or is unusual"),
     ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/c1\u0085control.md", b"x")], "absolute, escapes or is unusual"),
@@ -883,7 +886,7 @@ def test_reference_docs_builder_keeps_the_subset_and_licence_only(tmp_path, monk
      "is a link or special file"),
     ([*GOOD_DOC_ENTRIES, tar_file("second-root/docs/x.md", b"x")], "more than one top-level directory"),
     ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/index.md", b"again")], "holds a member name twice"),
-], ids=["dotdot", "absolute", "newline", "non-ascii", "c1-control", "backslash", "kept-ellipsis",
+], ids=["dotdot", "absolute", "newline", "trailing-newline", "non-ascii", "c1-control", "backslash", "kept-ellipsis",
         "discarded-dotdot", "discarded-dot", "discarded-empty", "discarded-absolute", "discarded-duplicate",
         "discarded-second-root", "symlink", "hardlink", "second-root", "duplicate"])
 def test_reference_docs_builder_refuses_an_unsafe_archive(tmp_path, entries, needle):
@@ -960,6 +963,18 @@ def test_reference_docs_manifest_refuses_a_set_without_a_licence(tmp_path, kwarg
     result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
     assert result.returncode == 1
     assert needle in result.stderr
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("kwargs,needle", [
+    ({"set_id": "doc-set\n"}, "a reference docs set id is invalid or duplicated"),
+    ({"pin": "0" * 64 + "\n"}, "sha256 must be 64 lowercase hex digits"),
+], ids=["id", "pin"])
+def test_reference_docs_manifest_refuses_a_trailing_newline_in_id_or_pin(tmp_path, kwargs, needle):
+    """The set id names a shipped directory and the pin names a cache file; neither
+    may carry a final newline that a `$`-anchored pattern would accept."""
+    result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
+    assert result.returncode == 1 and needle in result.stderr
     assert not out.exists()
 
 

@@ -740,7 +740,9 @@ the flag every output is byte for byte what it was.
   not a capture exits 2 with `refused: the file is not a citation capture`.
 - **Limits.** A line the parser does not count (left in the body, or in a form it
   does not read as a citation) is in no class. The formatting rules measure; they
-  do not change what validates.
+  do not change what validates. The parser itself already counts dash form, surrounding
+  white space and closing punctuation as no difference ([agent §5](agent.md#5-citation-validation)),
+  so a line that differs only in those is validated, not rejected.
 
 <a id="chat-rows"></a>
 **Chat rows (`--endpoint chat`).** The chat stream ([agent contract](agent.md),
@@ -1118,8 +1120,8 @@ with the same sample flags:
 show() {  # the deployed value of one agent setting (empty = unset, the default)
   oc -n "$NS" get deploy rag-agent -o jsonpath="{.spec.template.spec.containers[0].env[?(@.name==\"$1\")].value}"; echo
 }
-vals() { for v in CHAT_CONDENSE_ENABLED CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_MAX_PRIOR_TURN_CHARS LLM_TOKEN_COUNT_SOURCE; do show $v; done; }
-vals   # CHAT_CONDENSE_ENABLED shows false (the chart renders it); the rest empty: the defaults (anchoring on, 4000, auto)
+vals() { for v in CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_MAX_PRIOR_TURN_CHARS LLM_TOKEN_COUNT_SOURCE; do show $v; done; }
+vals   # all empty: the defaults (anchoring on, 4000, auto)
 run H-baseline chat --all --repeats 2 --turns 2 --follow-up all --arm baseline
 # airgap.env: CHAT_FOLLOWUP_ANCHOR_ENABLED=false; `sh scripts/tools/run-task.sh airgap:deploy`;
 # wait for the rollout; vals, then:
@@ -1165,9 +1167,8 @@ run D-coding-off chat --all --repeats 2
 - `depth-8-3` switches the retrieval depth back to 8 hits and 3
   chunks per manual; it runs the session flags, single-turn
   ([depth arm](#site-depth-arm)).
-- Condensation is not an arm. `CHAT_CONDENSE_ENABLED=true` still works
-  and turns the anchoring default off; setting both true is refused at deploy
-  and at startup.
+- Condensation is not an arm: `CHAT_CONDENSE_ENABLED` is retired, and any
+  non-empty value is refused at validate and deploy.
 - On f117160c the `LLM_MAX_MODEL_LEN` default is 32768 (the candidate's is
   262144). Record the deployed value in step 0; it must not exceed the served
   window.
@@ -1401,7 +1402,8 @@ unchanged.
 `metrics.coding`: the rows whose question the agent's own classifier
 (`is_coding_request`) marks as a coding request, derived on the evaluator side
 from the question, so the old build, the candidate and the arm below count the
-same rows. It holds counts only: `n`, `judged`, `pass`, `answer_n`,
+same rows (a Hebrew request the agent reads as coding under
+`QUERY_HEBREW_MARKERS_ENABLED` is not counted). It holds counts only: `n`, `judged`, `pass`, `answer_n`,
 `false_refusals` and `false_refusal_rate` (same rule as the top-level false
 refusals; denominator `answer_n`), `zero_hits` and `by_verification_state`.
 The pinned `evals/golden.jsonl` has two such rows (SYN-30, SYN-35), too few to
@@ -1471,9 +1473,9 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   (`SITE_EVAL_ROWS`). A change of any of them closes the open comparison void. Numbers
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
-  operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual,
+  operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual and per page,
   selection, its candidate count and its call bound, neighbour expansion, the reading window and its sizes,
-  whole reading, reasoning effort, thinking reserve, rerank, research mode, its limits and its
+  whole reading, reasoning effort, thinking reserve, rerank, its depth and its identifier key, research mode, its limits and its
   selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
   (complete, or void because the rows did not show it, its candidate read back wrong, it
@@ -1559,7 +1561,17 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   rows with a document read whole (whole reading), research turns with a selection call
   (research selection), rows whose selection call the bound cut (the call bound: a lower
   bound, or one where none was, shows by such rows appearing; a looser one by their going).
-  The last five are read from the agent's terminal frame, each only when its stage ran
+  Four more have kinds that must show whatever else the arm sets: candidates scored per rerank
+  pass, the median over reranked answers (`RERANK_CANDIDATES`), rows with a rerank pass on an
+  identifier question (`RERANK_IDENTIFIERS_ENABLED`), retrieved hits past the first on their
+  page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), and rows with hits placed after those
+  that carry a named identifier (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`). An arm that also turns the reranker on has no
+  reranked baseline row, so its depth is compared with the serving `RERANK_CANDIDATES` instead.
+  The two rerank counts come from `rerank_passes`, `rerank_scored` and
+  `rerank_identifier_passes` in the terminal frame. Questions that name no identifier cannot
+  show either identifier key: a sample without one closes void. `RETRIEVE_SPLIT_MERGE` is no
+  arm: no row count shows which merge ran.
+  The candidate count, the window, whole-reading, research-selection and call-bound kinds are read from the agent's terminal frame, each only when its stage ran
   (`select_offered`, `window_added`, `read_whole_documents` and `select_fallback`
   `timeout`, [agent](agent.md#1-endpoints)); a frame without one reads 0. The candidate count beside a
   research key needs research selection on in the candidate (research turns bypass
@@ -1570,23 +1582,39 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   selection call show it (follow-up searches alone do not). Beside the window switch the
   window sizes show nothing of their own. An arm whose setting cannot act in the candidate's
   configuration closes `arm_not_applicable` before any question: the candidate count, the
-  call bound or research selection with selection off, a candidate count or call bound with
+  excerpt length, the call bound or research selection with selection off, one of the first three with
   `ANSWER_SELECT_CANDIDATES` at or below `ANSWER_HIT_LIMIT` (selection is bypassed) or on
   research turns without research selection, a window key with neighbour expansion off or a window size with
-  the window off, research selection with research mode off, and a window key when no point
+  the window off, research selection with research mode off, the rerank depth or the identifier
+  key with rerank off in the candidate, and a window key when no point
   of the serving generation stores a reading position (one read of one point; unreadable,
   the arm runs and its rows decide). Whole reading reads text documents with no library
   listed, so an empty `READ_WHOLE_LIBRARIES` does not make it not applicable; a site with
   nothing to read whole closes it void. The candidate's value must move past both baseline runs in the
   arm's direction (for counts of rows: appear where both baselines had none, or vanish
   where one had some), or the comparison closes void `arm_not_shown` whatever its
-  numbers. For a kind read as a mean or a median (depth, chunks per manual, effort, the
+  numbers. For a kind read as a mean or a median (depth, chunks per manual and per page, effort, the
   research limits, the research packed cap) an arm that changes nothing still moves past
   both baselines by chance in about a third of comparisons, so the gate voids little there:
-  the verdict rule, not this gate, carries the false-recommendation rate. Selection and the
-  thinking reserve have no row field: an arm of only those keys
+  the verdict rule, not this gate, carries the false-recommendation rate. Selection, the
+  selection call's excerpt length and the thinking reserve have no row field: an arm of only those keys
   is recommended on the process read-back alone (its start-up list shows the value took),
   and the page says so.
+- <a id="rerank-depth-arms"></a>**Example: rerank depth with serving unchanged.** Set the reranker's
+  endpoint and leave `RERANK_ENABLED` unset, so users' answers are not reranked:
+  `RERANK_BASE_URL`, `RERANK_MODEL`, the rerank key in the gateway Secret, then
+  `SITE_EVAL_ARMS=RERANK_ENABLED:true,RERANK_CANDIDATES:200+RERANK_ENABLED:true,RERANK_CANDIDATES:300+RERANK_ENABLED:true`.
+  Each arm is its own comparison against the serving configuration: reranking 50, 200 and 300
+  candidates, each against none. The page's lines are read beside each other; no line compares
+  two depths directly. To compare depths directly, serve with `RERANK_ENABLED=true` and list
+  `RERANK_CANDIDATES:200,RERANK_CANDIDATES:300`. Adding `RERANK_IDENTIFIERS_ENABLED:true` to an
+  arm lets identifier questions in. A candidate search sends ceil(depth / `RERANK_BATCH_SIZE`)
+  rerank requests, one after another (2, 7 and 10 at the default batch of 32); they are not
+  counted by `SITE_EVAL_MAX_CALLS`. With `REQUEST_DEADLINE_S` set, a candidate answer whose
+  reranking runs past the deadline fails and counts against the arm. Each generated question is
+  written from one passage, so these arms do not show what reranking does to a comparison
+  question, where one side can lose its places: check comparison questions separately before
+  keeping rerank on ([retrieval](retrieval.md#rerank-dispatch)).
 - **Verdict** (*proposed, pending the maintainer*; `VERDICT_*` and `GUARDS` in
   `eval/site_night.py`). Computed once, when every planned unit exists; nothing before that
   prints or stores one. A recommendation needs, against each baseline run, the paired
@@ -1646,7 +1674,8 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   only: night, comparison, row id, run, settings digest, structural verdict, gold passage
   packed, gold passage cited, refused, finish reason, verification state, token counts,
   seconds, error code, calls counted, and the counts that show an arm (excerpts packed,
-  manuals among them, neighbour hits, reranked hits, research searches). An arm's
+  manuals among them, neighbour hits, reranked hits, research searches, the stage counts, rerank
+  depth, identifier rerank passes, repeated pages). An arm's
   comparison record adds the arm's keys and values, the paired numbers per baseline run,
   the guards, what showed the arm, cost percentiles per run, calls charged per answer, the
   splits by overlap band and question class, and `recommendation` (`candidate` or
@@ -1658,6 +1687,63 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   question per passage favours shallow depth; the model that answers wrote the questions.
   No result of this section is an absolute rate, an acceptance result or evidence for a
   release default.
+
+<a id="rank-sweep"></a>
+### Rank sweep: rerank settings compared without answers
+
+A night compares one arm with generated answers and takes several nights. The rank sweep
+(`scripts/airgap/rank_sweep.sh`, module `rosetta.eval.rank_sweep`) compares many rerank
+settings in one sitting by where the right passage ranks. A person starts it; it applies nothing,
+and no model writes an answer. **It is ranking evidence only, not proof that answers improve**:
+use it to choose which arm a night should test ([arms](#rerank-depth-arms)).
+
+```sh
+sh scripts/airgap/rank_sweep.sh --generated
+sh scripts/airgap/rank_sweep.sh --questions /work/private/q.jsonl --state /work/private/q.state
+```
+
+- **Questions.** `--generated` reads the stored questions written from the serving generation
+  (rehearsal rows excluded); the right passage is the one the question was written from. A
+  question asks about one passage, so these favour shallow depth, and under
+  [ADR-0020](adr/0020-scheduled-site-evaluation.md) (item 7's amendment, proposed) they support
+  ranking only. `--questions` is the operator's own JSONL, one object a line, with exactly
+  `question` and `chunk_id`; or `question`, `doc_id` and `page` (the PDF page, from 1) or
+  `page_label` (the printed page), where any chunk on that page counts as right. A set with one
+  expected passage missing from the serving generation is refused whole, by line number. An
+  evaluation set (rows with `query`), the frozen holdout, a file inside a git work tree and
+  a file others can read are refused.
+- **Settings.** The baseline is rerank off with the serving caps; the serving caps and blend are
+  then taken at each depth of `--depths` (50,100,200,300), and from there one value is moved at a time:
+  chunks per page (`--per-page` 1,2,3), chunks per document (`--per-doc` 3,5,10), blend weight
+  (`--alphas` 1,0.7,0.5), identifier questions reranked. Two values moved together are not
+  tried. An id such as `d100-page1-doc5-a1-ident` names depth, caps, blend and the identifier key.
+- **Configuration.** The serving one, loaded as a night loads it: feedback, metrics, trace export,
+  z/OS reads and tool research are off in the sweep's process, whose pod may not hold their Secrets.
+- **How a setting is ranked.** By the product's own `search()`, with each embedding, store read
+  and rerank score asked for once and kept. Every setting therefore reads each leg to its own
+  depth, splits comparisons and bypasses trap questions as serving does; no ranking rule is
+  written twice. The top 16 and the top 40 are two searches, as the pool of a search without the reranker depends on
+  its limit.
+- **Output.** For all questions and for identifier, comparative and other ones: the share with the
+  right passage in the first 16 and the first 40, the mean reciprocal rank over the 40, the
+  paired difference from the baseline with its 95% interval (not corrected for the number of
+  settings), and rerank requests and seconds per question as serving would send them. The best setting is chosen on one half of the
+  questions (by digest) and reported on the other. When that half cannot tell it from
+  rerank off the page says `NOT SEPARATED`, and the printed `airgap.env` lines are then no reason
+  to change anything.
+- **Load.** One request at a time, a pause before each (`--pause` 1 second), at most
+  `--max-requests` (5000) embed and rerank requests and `--minutes` (120), and a stop after
+  `--stop-after` (3) failures in a row of one endpoint. Pairs are scored once whatever the
+  number of settings, so a question costs about the deepest depth's requests (10 at depth 300 and
+  a batch of 32) plus the few pairs only a shallower pool holds.
+  At most `--max-questions` (200) are taken, the same ones every time. It refuses
+  while an ingest or generations Job is unfinished; if the Jobs cannot be read, `--generated` refuses and `--questions` warns.
+- **Resume.** Run the same command again: finished pairs are not scored again. The state belongs
+  to one release, corpus build, embedder, reranker and retrieval configuration, and is refused under
+  another (use a new `--state` file; on the claim each has its own). An early stop prints no
+  recommendation. A generation that changes during a sweep voids its summary.
+- **Privacy.** The state (on the claim, or the `--state` file, mode 0600) holds digests
+  and numbers. The summary holds counts, setting ids and rates, and may be shared.
 
 <a id="tool-research-qualification"></a>
 ### Tool-research qualification
@@ -2530,9 +2616,9 @@ refuses (frozen holdout outside RC, failed heading join, a Settings depth the
 pools lack) and 0 otherwise. Unmatched queries and skipped configs do not
 change the exit status.
 
-**Depth.** `DEPTH` (`--depth`, at most 200) records each leg deeper than
+**Depth.** `DEPTH` (`--depth`, at most 300) records each leg deeper than
 production; the default records exactly the production prefetch, and a
-capture is never shallower. Cross-encoder scores stop at 100 per leg (the
+capture is never shallower. Cross-encoder scores stop at 300 per leg (the
 `rerank_candidates` ceiling, the deepest pool replay can rerank). Records
 carry `_meta.depth`/`_meta.ce_depth`; replay refuses a config deeper than
 the recorded depth, and the sweep reports such configs as skipped (also a
@@ -2546,10 +2632,10 @@ replaying a shallower pool under the deeper value's name. `RERANK_FUSION_ALPHA`
 in that shell moves no row, since each row carries its own alpha, and
 `RERANK_CANDIDATES` moves only the default grid's alpha rows (the production
 row never reranks): measure both through the rows that set them, `--grid
-rerank` (candidate depth x alpha) and the default grid's alpha and `rerank100`
-rows. A pool
-without `_meta.depth` predates depth recording and refuses outright: recapture it. `rerank100` in the grid needs
-`DEPTH>=100`.
+rerank` (candidate depth x alpha) and the default grid's alpha, `rerank100` and
+`rerank300` rows. A pool
+without `_meta.depth` predates depth recording and refuses outright: recapture it. `rerank100` and
+`rerank300` in the grid need `DEPTH` at least 100 and 300.
 
 **Page bucket.** Pools record each chunk's physical first page
 (`page_start`) and replay diversifies on it exactly like live search

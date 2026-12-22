@@ -9,6 +9,7 @@ exactly one create of a Job from the CronJob."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -80,6 +81,17 @@ elif verb == "logs":
     if flag("-c") != "site-eval" or pod not in s.get("logs", {}):
         sys.exit(1)
     print(s["logs"][pod], end="")
+elif verb == "create" and a[3] == "job" and "--dry-run=client" in a:
+    cron = s["cronjob"][0]["spec"]["jobTemplate"]
+    print(json.dumps({"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": a[5]}, "spec": cron["spec"]}))
+elif verb == "create" and a[3] == "-f":
+    s.setdefault("jobs", []).append(json.load(open(a[4])))
+    json.dump(s, open(state_path, "w"))
+elif verb == "exec":
+    s["stdin"] = sys.stdin.read()
+    json.dump(s, open(state_path, "w"))
+    print(s["exec_out"])
+    sys.exit(s["exec_rc"])
 elif verb == "create" and a[3] == "job":
     source, name = a[4], a[5]
     if source != "--from=cronjob/rag-site-eval" or not s.get("cronjob"):
@@ -135,7 +147,7 @@ def _event(kind, name, reason, count, last, type_="Warning"):
 
 @pytest.fixture
 def tree(tmp_path):
-    make_bin_tree(tmp_path, ["common.sh", "site_eval.sh"])
+    make_bin_tree(tmp_path, ["common.sh", "site_eval.sh", "rank_sweep.sh"])
     for name in ("kubectl", "oc"):
         write_stub(tmp_path / "bin" / name, FAKE_KC)
     return tmp_path
@@ -145,13 +157,13 @@ def _state(tree, **state):
     (tree / "state.json").write_text(json.dumps(state))
 
 
-def _run(tree, *args, **env):
+def _run(tree, *args, script="site_eval.sh", **env):
     full = {"PATH": system_path(tree / "bin"), "NAMESPACE": NS, "FAKE_KC_LOG": str(tree / "calls.jsonl"),
             "FAKE_KC_STATE": str(tree / "state.json"), "CANARY": CANARY}
     full.update(env)
     if not (tree / "state.json").exists():
         _state(tree)
-    return subprocess.run(["sh", str(tree / "scripts" / "airgap" / "site_eval.sh"), *args], env=full, cwd=tree,
+    return subprocess.run(["sh", str(tree / "scripts" / "airgap" / script), *args], env=full, cwd=tree,
                           capture_output=True, text=True, timeout=60, check=False)
 
 
@@ -267,6 +279,24 @@ def test_status_marks_a_job_started_by_hand_and_withholds_a_termination_message_
     assert result.stdout.endswith(f"(pod {hand}-r)\nnot readable (the pod's log cannot be read)\n")
     _no_free_text(result)
     _assert_read_only(tree)
+
+
+def test_status_withholds_every_value_that_ends_in_a_newline(tree):
+    """Such a value would break its report line in two, so each check takes the whole string."""
+    cronjob, claim = _cronjob(), _claim()
+    cronjob["spec"].update(schedule="30 1 * * *\n", timeZone="Etc/UTC\n")
+    cronjob["status"]["lastScheduleTime"] += "\n"
+    claim["status"] = {"phase": "Bound\n", "capacity": {"storage": "1Gi\n"}}
+    _state(tree, cronjob=[cronjob], pvc=[claim],
+           pods=[_pod(f"{NIGHT}-p\n", f"{NIGHT}\n", "2026-12-09T01:30:05Z", "Running")],
+           events=[_event("Job", f"{NIGHT}\n", "FailedCreate", 1, "2026-12-09T01:31:00Z")], logs={})
+    result = _run(tree, "status")
+    assert result.returncode == 0, result.stderr
+    assert ("schedule: - (the cluster's CronJob clock); suspended: false; last scheduled: -; "
+            "last successful: 2026-12-09T03:02:11Z\n") in result.stdout
+    assert f"claim: {APP}; phase: -; capacity: -; access: ReadWriteOnce\n" in result.stdout
+    assert "pod: -; job: -; phase: Running; running\n" in result.stdout
+    assert "(Warning events of the CronJob and its Jobs)\nnone\n" in result.stdout
 
 
 @pytest.mark.parametrize("unreadable", ["cronjob", "pods", "events"])
@@ -414,3 +444,131 @@ def test_the_arms_grammar_admits_no_character_outside_its_alphabet():
     schema = json.loads(schema_path.read_text())
     assert schema["properties"]["siteEval"]["properties"]["arms"]["pattern"] == site_arms.PATTERN
     assert site_arms.FORM in operator_keys.OPERATOR_KEYS_BY_NAME["SITE_EVAL_ARMS"].description
+
+
+# --- rank_sweep.sh: ranking compared by itself, started by a person ---------------------------
+
+def _sweep(tree, *args, **env):
+    return _run(tree, *args, script="rank_sweep.sh", **env)
+
+
+@pytest.fixture
+def private(tmp_path_factory):
+    """An operator's questions and state file in a directory outside every git work tree."""
+    place = tmp_path_factory.mktemp("private")
+    questions = place / "questions.jsonl"
+    questions.write_text(json.dumps({"question": CANARY, "chunk_id": "c"}) + "\n")
+    questions.chmod(0o600)
+    return ["--questions", str(questions), "--state", str(place / "state.jsonl")]
+
+
+def test_a_sweep_of_the_stored_questions_is_one_job_of_the_nights_pod_with_the_sweeps_command(tree):
+    from tests.helpers_helm import run_new_template
+
+    rendered = run_new_template({"siteEval": {"enabled": True}})["CronJob", APP]
+    _state(tree, cronjob=[rendered], jobs=[_job("ingest", "2026-12-08T10:15:00Z", [("Complete", "")])])
+    result = _sweep(tree, "--generated", "--minutes", "30", "--depths", "50,200")
+    assert result.returncode == 0, result.stderr
+    name = result.stdout.splitlines()[0]
+    assert re.fullmatch(r"rag-site-eval-ranksweep-[0-9]{14}", name) and not SCHEDULED_NAME.match(name)
+    writes = [c for c in _calls(tree) if c[2] not in ("get", "logs") and "--dry-run=client" not in c]
+    assert [c[2:4] for c in writes] == [["create", "-f"]]
+
+    created = json.loads((tree / "state.json").read_text())["jobs"][-1]
+    night = rendered["spec"]["jobTemplate"]["spec"]
+    spec, night_pod = created["spec"], night["template"]["spec"]
+    assert created["metadata"]["name"] == name
+    assert spec["backoffLimit"] == 0 and spec["activeDeadlineSeconds"] == 30 * 60 + 900
+    container, = spec["template"]["spec"].pop("containers")
+    night_container, = night_pod.pop("containers")
+    assert container.pop("command") + container.pop("args") == [
+        "python3", "-m", "rosetta.eval.rank_sweep", "--root", "/lab", "--minutes", "30", "--depths", "50,200"]
+    assert [e for e in night_container.pop("env") if e["name"] != "LLM_API_KEY"] == container.pop("env")
+    for key in ("command", "args"):
+        night_container.pop(key, None)
+    # Same image, mounts, limits, security context and pod labels (what keeps a retired
+    # generation's disposal waiting) as the night's pod.
+    assert container == night_container and spec["template"] == night["template"]
+
+
+def test_the_sweeps_job_loads_its_settings_where_serving_integrations_are_on(tree, tmp_path, monkeypatch, capsys):
+    """The Job holds the integrations' plain values without their Secrets, which the chart keeps
+    from it: the sweep must still load, as the night does, and know its release."""
+    from types import SimpleNamespace
+
+    from rosetta.eval import rank_sweep, site_night
+    from tests import test_helm_chart_contracts as charts
+    from tests.helpers_helm import IMAGE_SHA, merge_values, run_new_template
+
+    values = charts._splunk_tool_values(tools=("manuals_search", "splunk_search", "read_file"))
+    gitlab = charts._gitlab_tool_values()
+    values["teamTools"]["gitlab"] = gitlab["teamTools"]["gitlab"]
+    values["toolResearch"]["gitlab"] = gitlab["toolResearch"]["gitlab"]
+    merge_values(values, {**charts.FEEDBACK_ON, "siteEval": {"enabled": True},
+                          "models": {"rerank": {"baseUrl": "http://rerank/v1", "model": "m"}}})
+    _state(tree, cronjob=[run_new_template(values)["CronJob", APP]])
+    assert _sweep(tree, "--generated").returncode == 0
+    job = json.loads((tree / "state.json").read_text())["jobs"][-1]
+    container, = job["spec"]["template"]["spec"]["containers"]
+    env = charts._night_env(container)
+    assert env["FEEDBACK_ENABLED"] == "true" and "FEEDBACK_API_KEY" not in env
+    assert "splunk_search" in env["TOOL_RESEARCH_TOOLS"] and "TOOL_RESEARCH_SPLUNK_SECRET" not in env
+    assert "read_file" in env["TOOL_RESEARCH_TOOLS"] and "TOOL_RESEARCH_GITLAB_SECRET" not in env
+
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    releases = []
+
+    def servable(identity):
+        releases.append(identity._release)
+        return SimpleNamespace(servable=True, physical="g1", binding=SimpleNamespace(build_id="b"))
+
+    monkeypatch.setattr(site_night.SiteIdentity, "_generation", servable)
+    lab = tmp_path / "lab"
+    lab.mkdir()
+    args = [str(lab) if a == "/lab" else a for a in container["args"]]
+    # Every setting is loaded before the questions are read, and this claim has none.
+    assert rank_sweep.main(args) == rank_sweep.EXIT_REFUSED
+    assert capsys.readouterr().err.startswith(f"rank sweep refused: {rank_sweep.REFUSALS['no_questions']}")
+    assert releases == [IMAGE_SHA]
+
+
+def test_an_operators_sweep_sends_state_then_questions_and_keeps_the_returned_lines(tree, private):
+    state = Path(private[3])
+    state.write_text('{"rank_sweep": "cut off by a lost conn')
+    line = '{"rank_sweep": "outcome"}'
+    _state(tree, exec_out=line, exec_rc=1)
+    result = _sweep(tree, *private, "--pause", "0.5")
+    assert result.returncode == 1                    # the module's own code: stopped early
+    call = _calls(tree)[-1]
+    assert call == ["-n", NS, "exec", "-i", "deploy/rag-agent", "-c", "agent", "--", "python3", "-m",
+                    "rosetta.eval.rank_sweep", "--stdin", "--pause", "0.5"]
+    sent = json.loads((tree / "state.json").read_text())["stdin"]
+    cut, marker, question = [x for x in sent.splitlines() if x]
+    assert cut.endswith("lost conn") and marker == '{"rank_sweep": "questions"}' and CANARY in question
+    assert state.read_text().splitlines()[-1] == line and state.stat().st_mode & 0o777 == 0o600
+    _no_free_text(result)
+
+
+@pytest.mark.parametrize("busy", ["ingest", "generations", NIGHT])
+def test_a_sweep_of_the_stored_questions_waits_for_an_unfinished_job(tree, busy):
+    _state(tree, cronjob=[_cronjob()], jobs=[_job(busy, "2026-12-09T01:30:00Z", active=1)])
+    result = _sweep(tree, "--generated")
+    assert result.returncode in (1, 2) and "has not finished" in result.stderr
+    _assert_read_only(tree)
+
+
+@pytest.mark.parametrize("spoil", ["holdout", "git", "readable"])
+def test_a_question_file_that_is_the_holdout_or_not_private_is_never_sent(tree, private, spoil):
+    questions = Path(private[1])
+    if spoil == "holdout":
+        private[1] = str(questions.rename(questions.with_name("Holdout.jsonl")))
+    elif spoil == "git":
+        (questions.parent / ".git").touch()
+    else:
+        questions.chmod(0o640)
+    result = _sweep(tree, *private)
+    assert result.returncode == 2 and result.stderr.startswith("FAIL: ")
+    assert _calls(tree) == [] and not Path(private[3]).exists()
