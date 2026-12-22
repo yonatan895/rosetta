@@ -2919,3 +2919,26 @@ Nothing is removed from the extension surface.
 There is no key for the sentence: to go back, deploy the release before this one.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 OpenObserve keeps 14 days, and has a dashboard of the models' performance
+
+- **After this upgrade OpenObserve deletes traces and metrics older than 14 days, for good.** Until now nothing
+  set a limit and it kept them for 3650 days. The first deletion runs within about an hour of the deploy.
+- **To keep more, set `OPENOBSERVE_RETENTION_DAYS` in `airgap.env` before you deploy** (3 to 3650;
+  `OPENOBSERVE_RETENTION_DAYS=3650` keeps what you have). Then watch the volume `openobserve-data`: when it is full,
+  records are lost without an error ([retention](observability.md#openobserve-retention)).
+- With the bundled OpenObserve on, `airgap:deploy` now loads the dashboard "Model performance": speed, failures,
+  tokens, window use and citation check per model, tool times, and the request ids of the failed and slowest turns
+  ([dashboard](observability.md#model-performance-dashboard)). Each deploy replaces it, so make your changes in
+  a copy with another title. If the load fails, the deploy still succeeds and prints the command that repeats it,
+  `sh scripts/airgap/dashboard.sh`.
+- The `turn_calls` log line has three more fields, `model_id`, `settings_digest` and `context_window`; the turn's
+  root span has the model id, the settings digest and the result of the citation check, and each model call's
+  span the model's configured name and window ([turn record](agent.md#turn-record)). No question, answer or user is recorded.
+- With tracing off or an external collector nothing changes but the log line, and `OPENOBSERVE_RETENTION_DAYS` is
+  refused there.
+
+To go back, deploy the release before. It sets no limit again, but what was deleted stays deleted, and the dashboard
+stays until you delete it.
+
+Nothing is removed from the extension surface.

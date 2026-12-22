@@ -13,7 +13,7 @@ feedback store). Maintainer decisions of 2026-10-17 unless noted.
 
 | Tier | Signals and store | Content | Retention | Used for |
 |---|---|---|---|---|
-| 1. Operational telemetry | `/metrics` (Prometheus exposition); OTLP traces; sanitized JSON logs on stdout | **Never** question, answer or excerpt text | Traces per the OpenObserve retention setting (chart-owned); logs per the platform's Splunk policy | Latency, failures, root-cause analysis |
+| 1. Operational telemetry | `/metrics` (Prometheus exposition); OTLP traces; sanitized JSON logs on stdout | **Never** question, answer or excerpt text | Traces and metrics in OpenObserve 14 days (`OPENOBSERVE_RETENTION_DAYS`, [retention](#openobserve-retention)); logs per the platform's Splunk policy | Latency, failures, root-cause analysis |
 | 2. Quality records | Answer-feedback store (SQLite, protected PVC) | **The only runtime home** of question and answer text, plus ratings and comments. Each record carries its own telemetry snapshot, so quality analysis outlives trace expiry | 180 days, explicit purge | Rated-answer analysis |
 | 3. Evaluation | Private golden sets and eval reports (outside git) | Manual-derived text | Manual | [Eval](eval.md) metrics; adjudicated `bad` ratings feed it |
 
@@ -53,6 +53,44 @@ would widen access to manual text beyond the protected feedback volume.
   is counts only, but the export it reads is protected content: delete it afterwards.
 - **Deferred:** an admin UI over the feedback store, until the report proves
   insufficient.
+
+<a id="model-performance-dashboard"></a>
+## Dashboard "Model performance"
+
+With the bundled OpenObserve on, `airgap:deploy` loads one dashboard into it after the rollout:
+`scripts/dashboards/model_performance.json`, nine panels over the agent's spans. They show, per model,
+speed, failures, tokens and how full the window is; per model and
+[settings digest](agent.md#settings-digest), the citation check of the answers; the time and result of
+each tool; and the request ids of the failed and the slowest turns. It holds numbers, ids and closed words, as tier 1
+does. Reading: port-forward to OpenObserve, sign in, Dashboards, folder `default`, period 14 days.
+
+- **Your edits to this dashboard do not last.** The next deploy replaces it with the release's file.
+  Duplicate it under another title and change the copy: a deploy touches only the dashboard whose title
+  is exactly `Model performance`. You may move that one to another folder; it stays there.
+- **By hand:** `sh scripts/airgap/dashboard.sh` from the release's checkout does what the deploy does. It
+  can be repeated: the dashboard is replaced in place and keeps its links. With two dashboards of that title it
+  changes nothing and says so; delete or rename one.
+- **A failed load never fails the deploy.** It prints one `WARNING` line with the reason and that command.
+- **How:** `scripts/load_dashboard.py` runs in an agent pod (`oc exec`), which already reaches
+  OpenObserve, so there is no Route, port-forward or policy change. The credentials go from Secret
+  `openobserve-credentials` to its stdin, never on a command line or in a message.
+- **Empty or failing panels:** OpenObserve refuses a query on a column that no span has had yet. On a new
+  installation the panels work after the first answered turn. After an upgrade, the panels by
+  settings, of tokens and of the window start with the first turn of the new release: older spans do not
+  have those values.
+- The first word's time counts streamed answers only. State-of-play drafts count as drafts in the
+  citation panel. Below about 30 turns a difference between two models says nothing.
+
+<a id="openobserve-retention"></a>
+## Retention in OpenObserve
+
+`OPENOBSERVE_RETENTION_DAYS` (default 14, 3 to 3650; chart value `openobserve.retentionDays`) sets
+`ZO_COMPACT_DATA_RETENTION_DAYS`. OpenObserve then deletes, for good, every whole day of traces and
+metrics older than that. It looks once an hour, so data that is already too old when the setting first
+applies goes within about the first hour; the space is free about two hours later. A stream
+whose own retention was set in the console keeps that one. Without the setting OpenObserve keeps data for 3650 days. It does
+not start with 1 or 2, and 0 would switch deletion off, so neither is accepted. To keep more, set the key
+**before** the deploy, and watch the volume ([headroom](deploy.md#trace-backend)): a full one drops records silently.
 
 ## Inbound trace context
 

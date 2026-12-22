@@ -790,7 +790,9 @@ SHA, so its spans carry `service.version` too. The agent also honors the standar
 `OTEL_RESOURCE_ATTRIBUTES` mapping underneath these explicit keys, and joins
 an upstream W3C `traceparent` when the caller sends one.
 
-View traces (port-forward only — OpenObserve has no public Route, like Qdrant):
+View traces and the dashboard "Model performance" the deploy loads
+([dashboard and retention](observability.md#model-performance-dashboard); port-forward only, since OpenObserve has no
+public Route, like Qdrant):
 
 ```bash
 oc -n "$NAMESPACE" port-forward svc/openobserve 5080:5080
