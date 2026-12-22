@@ -36,7 +36,9 @@
   default, identity or baseline. The enforcement and tooling it commits to
   are follow-up items (listed at the end); the section after the
   Decision says which of them exist today. Pointer to
-  [ADR-0016](0016-argo-cd-pinned-to-signed-release.md) (deferred; withdrawn
+  [ADR-0016](0016-argo-cd-pinned-to-signed-release.md) (its amendment of
+  2026-12-22 is accepted for a new development namespace, off by default; its
+  D6 flow is deferred; withdrawn
   from the delivery path 2026-12-08 / 2026-12-12, confirmed 2026-12-19):
   its proposed amendments (pinned Argo CD apply in Decision, §1, §5 steps
   5 to 7; tools-namespace bastion in §2, §8; per-namespace manifests in
@@ -83,7 +85,7 @@
 - **Approved delivery direction (2026-12-08; rolled out per implementing change):**
   - Unified upstream/gap release path (signed commit on a named runtime image, shared agent/ingest app image, single statement file, bind-mounted wheels at build time, dev kit as a runtime image); upstream releases require rehearse-then-promote only when the runtime changes or a re-embed is needed. No hot-loaded prompts/rules, no release driver, no signed outbound evidence channel.
 - **Deferred / not adopted:**
-  - **ADR-0016 (Argo CD deploy):** deferred and withdrawn from the delivery path (2026-12-08 / 2026-12-12); `airgap:deploy` stays the deploy path.
+  - **ADR-0016 (Argo CD deploy):** deferred and withdrawn from the delivery path (2026-12-08 / 2026-12-12); `airgap:deploy` stays the deploy path. Its amendment of 2026-12-22 lets that same command apply through Argo CD in a new development namespace, off by default.
   - **Mechanical rehearsal-before-promotion check (§5 D9) & §5 D8 guard:** still deferred / unbuilt; tracked manually in release records.
 
 ## Enforced today and still promised
@@ -128,7 +130,9 @@ The maintainer decided on 2026-12-08:
    this decision.
 6. The rehearsal rule in §5 below.
 7. The release driver is not made a permanent part.
-8. ADR-0016 and a separate deployer stay off the delivery path.
+8. ADR-0016 and a separate deployer stay off the delivery path. *(Amended
+   2026-12-22: ADR-0016's amendment is accepted for a new development
+   namespace; `airgap:deploy` still runs it.)*
 9. The dev kit becomes a runtime image under the same statement.
 10. No hot-loaded prompts or rule data, and no signed evidence channel.
 
