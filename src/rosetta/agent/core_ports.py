@@ -34,9 +34,7 @@ class RetrievalResult:
     # Candidates offered to the selection call (pinned hits are not offered); None when no
     # selection call was made (off, bypassed, too few candidates).
     select_offered: int | None = None
-    # Why the selection call fell back (a SelectReason label), kept only while
-    # answer_select_timeout_s is set, or for `prompt_budget`; None otherwise, so a turn without
-    # either key keeps its keys.
+    # Why the selection call fell back (a SelectReason label); None when it did not.
     select_fallback: str | None = None
     # The follow-up query that found each chunk research mode added, by chunk id; None when none
     # did. For neighbour expansion's identifier rule only: never logged, traced or returned.

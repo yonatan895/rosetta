@@ -1521,6 +1521,32 @@ def test_parse_answer_shape_and_rejected_attempt_telemetry():
     assert parsed.cites_rejected_unmapped == 1
 
 
+_LISTED = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1–6"
+_LISTED_OTHER = "SA22-0000-00 Synthetic Reference, Chapter 3 > IEA501I, p. 7"
+
+
+@pytest.mark.parametrize("section, supplied, validated, repaired, unmapped", [
+    pytest.param("Citations:\n- " + _LISTED.replace("–", "-"), [_LISTED], [_LISTED], 1, 0, id="dash"),
+    pytest.param(f"Citations:\n- `{_LISTED}`.\n- {_LISTED_OTHER} ;", [_LISTED, _LISTED_OTHER],
+                 [_LISTED, _LISTED_OTHER], 2, 0, id="closing-punctuation-and-blank"),
+    pytest.param(f"**Citations:** {_LISTED}\n- {_LISTED_OTHER}", [_LISTED, _LISTED_OTHER],
+                 [_LISTED, _LISTED_OTHER], 0, 0, id="on-the-header-line"),
+    pytest.param("Citations:\n- " + _LISTED.replace("–", "—"),
+                 [_LISTED, _LISTED.replace("–", "-")], [], 0, 1, id="two-candidates"),
+    pytest.param("Citations:\n- " + _LISTED.replace("IEA500I", "iea500i"), [_LISTED], [], 0, 1,
+                 id="any-other-difference"),
+])
+def test_a_listed_citation_counts_as_the_only_supplied_one_it_can_mean(
+        section, supplied, validated, repaired, unmapped):
+    parsed = parse_answer(f"Reissue the command.\n\n{section}", make_evidence(supplied))
+    # Only a section of its own leaves the shown text; a header line holding its entry stays.
+    shown = section.partition("\n")[0] if section.startswith("**") else ""
+    assert parsed.answer == f"Reissue the command.\n\n{shown}".strip()
+    assert (parsed.citations, parsed.citations_inferred) == (validated, False)
+    assert (parsed.cites_repaired, parsed.cites_rejected_unmapped) == (repaired, unmapped)
+    assert parsed.citations_header_present is True
+
+
 def test_parse_answer_bracketed_fallback():
     cite1 = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     cite2 = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
@@ -1652,6 +1678,14 @@ def test_parse_answer_code_fence_and_script_extraction():
     assert res_bare.script is None
 
     raw_think = f"```thought\nAnalyzing parmlib member...\n```\nFinal operational guidance.\n```rexx\n/* REXX */\nSAY 'HELLO'\n```\nCitations:\n{cite1}"
+    raw_indented = f"```\n         LA    1,2\n```\n\nCitations:\n{cite1}"
+    assert parse_answer(raw_indented, make_evidence(allowed)).answer == "         LA    1,2"
+    in_list = parse_answer(
+        "1. Enter:\n\n   ```\n   D SMF\n   D SMF,O\n   ```\n2. Submit:\n\n"
+        "   ```jcl\n   //A JOB\n   //B  EXEC PGM=IEFBR14\n   ```\n", make_evidence(allowed))
+    assert in_list.answer == "1. Enter:\n\n   D SMF\n   D SMF,O\n2. Submit:"
+    assert in_list.script == "//A JOB\n//B  EXEC PGM=IEFBR14"
+
     res_think = parse_answer(raw_think, make_evidence(allowed))
     assert res_think.citations == [cite1]
     assert res_think.answer == "Final operational guidance."
@@ -5153,3 +5187,28 @@ def test_json_and_chat_routes_show_the_model_text_over_one_closing_list(client, 
     assert buffered["choices"][0]["message"]["content"] == answer["answer"] + closing
     streamed, deltas = _chat_stream_content(stream.text)
     assert deltas[-1] == closing and streamed.endswith(closing)
+
+
+def test_code_blocks_reach_every_route_as_the_model_wrote_them(client, monkeypatch):
+    """Column-bound first lines keep their indentation, COBOL and SQL keep their fences, and a
+    tag with trailing blanks opens its block instead of pairing its end with the next one."""
+    kept = ["```COBOL\n       MOVE A TO B.\n```", "```sql\n  SELECT 1\n```"]
+    scripts = ["         USING *,15", "//A JOB", "//B JOB"]
+    content = (f"Assemble it.\n\n```hlasm\n{scripts[0]}\n```\n\n{kept[0]}\n\n{kept[1]}\n\n"
+               f"```jcl \t\n{scripts[1]}\n```\nThen submit the second job.\n```jcl\n{scripts[2]}\n```\n\n"
+               f"Citations:\n- {_hit().cite}\n")
+    monkeypatch.setattr(app_mod, "llm", ChatStub(content))
+    turn = {"messages": [{"role": "user", "content": "What is IEA500I?"}]}
+    answer = client.post("/v1/answer", json={"query": "IEA500I"}).json()
+    buffered = client.post("/v1/chat/completions", json={**turn, "stream": False}).json()
+    streamed, _deltas = _chat_stream_content(
+        client.post("/v1/chat/completions", json={**turn, "stream": True}).text)
+    chat = buffered["choices"][0]["message"]["content"]
+
+    assert (answer["script"], answer["script_lang"]) == ("\n\n".join(scripts), "hlasm")
+    assert [line for line in answer["answer"].splitlines() if line] == [
+        "Assemble it.", *kept[0].splitlines(), *kept[1].splitlines(), "Then submit the second job."]
+    for block in kept:
+        assert block in answer["answer"] and block in chat and block in streamed
+    for line in scripts:
+        assert line in chat.splitlines() and line in streamed.splitlines()

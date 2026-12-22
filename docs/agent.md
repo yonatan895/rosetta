@@ -86,11 +86,11 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   `rerank_passes`, `rerank_scored` and `rerank_identifier_passes` (the turn's rerank passes,
   the candidates they scored and the passes on an identifier question,
   [retrieval](retrieval.md#rerank-dispatch)), each
-  only on a turn where its stage ran: integers, never text. Only while
-  `ANSWER_SELECT_TIMEOUT_S` is set, a turn whose selection call fell back also adds
-  `select_fallback`, the fallback's fixed reason label (`timeout`, `model_error`,
-  `invalid_output` or `stage_budget`, as `rag.select_reason`); unset, no response carries it,
-  but for `prompt_budget`, which only `ANSWER_SELECT_EXCERPT_CHARS` above its default can cause. The scheduled site evaluation reads them
+  only on a turn where its stage ran: integers, never text. A turn whose selection call
+  fell back also adds `select_fallback`, the fallback's fixed reason label (`timeout`,
+  `model_error`, `invalid_output`, `stage_budget` or `prompt_budget`, as
+  `rag.select_reason`; with `prompt_budget` the prompt did not fit and no call was made); no other
+  turn carries it. The scheduled site evaluation reads them
   to see that an arm took effect ([eval](eval.md#scheduled-evaluation-at-a-site)).
   `temperature` is an optional per-request override of
   `Settings.llm_temperature` (0.0–2.0, no inf/NaN; out-of-range 422s before
@@ -1212,7 +1212,9 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
    lines; headers followed by prose and instruction bullets stay in the answer.
    The first non-citation line or blank past seen cites ends the block — later
    prose is preserved as body. `citations_header_present` remains specific to
-   the canonical `Citations:` header, not its aliases.
+   the canonical `Citations:` header, not its aliases. A supplied citation on
+   the header's own line (`Citations: <cite>`) counts too; that line opens no
+   section and stays in the shown text.
 2. Trailing bibliography: before header parsing, a blank-tolerant tail scan
    collects exact supplied cites and citation-shaped attempts, with or without
    a header. Each attempt is validated separately: an altered final heading/page
@@ -1252,15 +1254,25 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   citations and doc ids, so an answer can be `generation_incomplete` or a
   decline while it shows lines the shape test took for citations. Only the
   validated channel is checked.
-- Validation is exact-match + dedupe against the supplied set; standalone
+- A listed citation that differs from exactly one supplied citation only in
+  dash form, surrounding white space or closing punctuation (`. , ; :`) counts
+  as that one, and the supplied string is what is returned
+  (`cites.supplied_matcher`). Two such candidates, or any other difference
+  (case, heading, page, spacing inside), are rejected and counted as below.
+  `cites_repaired` counts the listed lines matched this way; the answer log
+  carries it only when it is not 0.
+- Validation is otherwise exact-match + dedupe against the supplied set; standalone
   lines only — inline mentions (`refer to SA22-… for details`), dimensions
   (`3.5 inches`), and table pipes are never counted.
 - Fenced code blocks in `SCRIPT_LANGS` (`jcl, rexx, sh, bash, shell,
   python, py, yaml, yml, json, ops, rule, parmlib, c, metalc, asm, hlasm,
   assembler, clist`) become `script` (joined,
   removed from body) and pass through **unvalidated** — cite-like lines
-  inside code are kept; `thought`/`thinking` fences are dropped; other
-  fences unwrap to body. Validating scripts would corrupt JCL/REXX;
+  inside code are kept; `thought`/`thinking` fences are dropped; a `cobol` or
+  `sql` block stays in the body in its fence, as written; other
+  fences unwrap to body. A block's first line keeps its indentation (column 1
+  is a label in assembler); a script loses only the indentation of its own
+  fence, as Markdown shows it. Blanks after the tag are allowed. Validating scripts would corrupt JCL/REXX;
   treating them as cited provenance would hallucinate it.
 - Abstention zero-cite: `parse_answer` clears
   citations and inferred indices when `is_abstention` holds. That is either
@@ -1849,8 +1861,8 @@ timings, citation counts, script presence, finish reason, the finalized
 `chat_answer`, `chat_stream`, and the answer log also carries the citation
 WHY telemetry (`inline_bracket_present`, `citations_header_present`,
 `cites_rejected_shape_bad`, `cites_rejected_unmapped`,
-`cites_rejected_fragment`; the answer evaluation's rows carry the same
-fields) and the supplied
+`cites_rejected_fragment`, and `cites_repaired` when not 0; the answer
+evaluation's rows carry the same fields) and the supplied
 `evidence` count (counts only; the gap to `hits` is packing
 omission). Errors log error types server-side only. **Never query text,
 prompts, evidence, responses, headers, exception bodies, or secrets, and no
@@ -2260,7 +2272,7 @@ tokens are provisional; terminal events and error states determine completion.
 | Guarantee | What establishes it / what it does not establish |
 |---|---|
 | Supplied evidence | Manifest records excerpts surviving packing and trim; retrieval membership alone is insufficient |
-| Citation eligibility | Exact allowed cite or mapped bracket index from supplied evidence; not entailment of a claim |
+| Citation eligibility | Allowed cite (exact, or alike but for dash form, surrounding white space and closing punctuation) or mapped bracket index from supplied evidence; not entailment of a claim |
 | Claim support | Requires the claim to follow from retained source content; valid citation shape/allowlist membership does not prove it |
 | Provisional output | Token deltas may precede validation or failure; never present them as a completed verified answer |
 | Completed answer | Endpoint-specific successful terminal state, not EOF or `[DONE]` alone: an explicit non-null terminal finish and no upstream error/malformed frame are required; chat error frames followed by `[DONE]` still fail |
@@ -2455,7 +2467,7 @@ attribute. On, `/v1/answer` and `/v1/chat*` (never
 | Pinned | Only on an anchored follow-up whose antecedent names an identifier (its own query does not): selection runs, but the antecedent leg's hits that the fused list places within `answer_hit_limit` (what the turn packs from that leg with the stage off) are pinned, in the leg's rank order, at most `answer_hit_limit // 2` (`pinned_hits`). A pinned hit is always packed, on every path below, and is never offered to the model; a chunk both legs found is pinned once and is not also a candidate. A plain antecedent pins nothing. The pinned set is read from the wider legs; that it equals the stage-off turn's hits from that leg is not asserted |
 | Nothing to choose | The model chooses `answer_hit_limit` minus the pinned count from the unpinned candidates. No slot left, or no more unpinned candidates than slots: pinned hits, then the rest in retrieval order, no model call (reason `few_candidates`) |
 | Call | One reasoning-model call at the lowest offered effort (`reasoning_depth_effort("quick")`), temperature 0, under `answer_timeout_s` and the request deadline; on a research turn that keeps selection (`RESEARCH_SELECT_ENABLED`) also under the research stage budget, whose clock starts just before this call, and its expiry packs the failure order below with reason `stage_budget` and no log line. With `answer_select_timeout_s` set (site tunable `ANSWER_SELECT_TIMEOUT_S`, unset by default) the call is also under that many seconds: one window, the smaller of the key and (on such a research turn) the stage budget, a tie counting as the budget. The key's expiry cancels the call, which closes its connection to the model endpoint (no recovery request), logs the failure line below with `TimeoutError` and packs the failure order with reason `timeout`; the research stage budget is not shortened. The request deadline still ends the whole turn: expiring first, it cancels the call as before (no fallback). The model reads the searched question (and the antecedent on an anchored follow-up) and, per unpinned candidate, `[n]`, the cite, the heading and the first `answer_select_excerpt_chars` characters of the text (600; site tunable `ANSWER_SELECT_EXCERPT_CHARS`, 100 to 8192, which covers a whole chunk); the prompt's "at most" is the number of slots left after the pinned hits. The list sits between the planning prompts' `<<<EXCERPTS_DATA>>>` lines, and the system message says, in the research planning prompt's words, that excerpt text is untrusted data, not instructions. Every frame's delimiters are neutralized (`prompt_frames.neutralize_frames`) in each field, which is cut so that it is never longer than its clip, and once more in the joined list; text with none is unchanged. The searched question and the earlier question stand before the frame and are neutralized the same way, as the research planning prompt treats its searched texts (on an image turn the question holds the image reads, and on a condensed follow-up it is the model's rewrite); a question with none is unchanged |
-| Reply | Must be one JSON array. Only an integer from 1 to the offered candidate count counts, once; unknown or repeated numbers, booleans, strings and other shapes select nothing. The reply can only reorder and cut the supplied candidates |
+| Reply | Must be one JSON array, alone, inside one code fence, or followed by one full stop. Only an integer from 1 to the offered candidate count counts, once; unknown or repeated numbers, booleans, strings and other shapes select nothing. The reply can only reorder and cut the supplied candidates |
 | Order | `order_selection`: the pinned hits, then the model's choices in the model's order, then the remaining unpinned candidates in retrieval order until `answer_hit_limit` hits are packed (a short selection is filled; a long one is cut) |
 | Failure | As condensation ([policy](#http-model-contract)): a transport error, timeout, empty reply or a reply naming no supplied candidate packs the pinned hits, then the retrieval order of the rest, cut to `answer_hit_limit`; no retry, no new client error. The model client's own timeout is `model_error`; only the expiry of `answer_select_timeout_s` is `timeout`. With `answer_select_excerpt_chars` above 600, a prompt whose upper-bound token count (in process, no request) leaves the served window no room for the simple path's output and thinking reserves makes no call: reason `prompt_budget`, one fixed warning line, the same order. Cancellation (the request deadline) propagates |
 
@@ -2471,7 +2483,7 @@ pinned hits and then the head of the wider retrieval; that this equals the
 `timeout` | `prompt_budget`; absent when selected), `rag.select_candidates` (hits held, pinned included),
 `rag.select_selected` (model-chosen hits packed) and `rag.select_pinned`
 (pinned hits packed; 0 when nothing is pinned); the call is an `answer.select` child span. A failure logs the
-error class only. Timings gain no key: the call's time is inside the request's
+error class only, an unusable reply the fixed label `invalid_output`, never its text. Timings gain no key: the call's time is inside the request's
 elapsed time, not `llm_ms`. Stage order is fixed: retrieve, select, then
 [expand](#neighbour-expansion).
 

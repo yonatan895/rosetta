@@ -34,19 +34,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from rosetta.agent.cites import DASH_FORMS
+
 SCHEMA = "eval_answers_citations/1"
 CLASSES = ("formatting", "location", "unsupplied", "other")
 COUNTERS = ("shape_bad", "unmapped", "fragment")
 REFUSAL = "refused: the file is not a citation capture"
 
-_DASHES = dict.fromkeys(map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"), "-")
 _SEPARATOR_RE = re.compile(r"\s*(?:>>|>|\u203a|\u00bb|\u2192)\s*")
 _PAGE_WORD_RE = re.compile(r",\s*(?:pp\.|pages?|pg\.)\s*(?=\S)", re.IGNORECASE)
 _EMPHASIS_RE = re.compile(r"[*_`]+")
 # The formatting rules, in the order they apply; casefold last so no rule can undo it.
 _FORMATTING: tuple[tuple[str, Callable[[str], str]], ...] = (
     ("unicode form (NFKC)", lambda s: unicodedata.normalize("NFKC", s)),
-    ("dash variants", lambda s: s.translate(_DASHES)),
+    ("dash variants", lambda s: s.translate(DASH_FORMS)),
     ("emphasis marks", lambda s: _EMPHASIS_RE.sub("", s)),
     ("heading separator", lambda s: _SEPARATOR_RE.sub(" > ", s)),
     ("page-word form", lambda s: _PAGE_WORD_RE.sub(", p. ", s)),
@@ -98,32 +99,25 @@ def rejected_lines(raw: str, supplied: Sequence[dict[str, Any]]) -> list[tuple[s
     """(line, counter) for every line `parse_answer` counts, in its order, through the agent's
     own fence handling and citation functions. `capture_row` checks the counts against
     `parse_answer`'s, so a parser change that this order misses shows as not reconciled."""
-    from rosetta.agent.answer import FENCE_RE, SCRIPT_LANGS
+    from rosetta.agent.answer import split_fences
     from rosetta.agent.cites import (
         extract_body_and_citations,
         extract_trailing_citations,
         is_citation_shaped,
         split_unauthorized_citations,
+        supplied_matcher,
     )
 
     evidence = prompt_evidence(supplied)
     allowed = evidence.allowed_citations
+    match = supplied_matcher(allowed)
     doc_ids = frozenset(e.doc_id for e in evidence.entries if e.doc_id)
-    parts: list[str] = []
-    cursor = 0
-    for match in FENCE_RE.finditer(raw):
-        parts.append(raw[cursor:match.start()])
-        cursor = match.end()
-        lang = match.group(1).strip().lower()
-        if lang not in SCRIPT_LANGS and lang not in ("thought", "thinking"):
-            parts.append(match.group(2).strip())
-    parts.append(raw[cursor:])
-    prefix, trailing = extract_trailing_citations("".join(parts), allowed, doc_ids)
+    prefix, trailing = extract_trailing_citations(split_fences(raw)[0], allowed, doc_ids)
     body, lines = extract_body_and_citations(prefix, doc_ids, allowed)
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
     for line in [*lines, *trailing]:
-        if line in allowed or line in seen:
+        if match(line) is not None or line in seen:
             continue
         seen.add(line)
         out.append((line, "unmapped" if is_citation_shaped(line, doc_ids) else "shape_bad"))

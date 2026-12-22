@@ -3053,7 +3053,9 @@ def test_citation_capture_reproduces_the_stand_in_agents_own_counters(
             agent_hit(text="Restart the night batch.", doc_id="night-runbook",
                       cite="night-runbook Night Shift Runbook, Restart > Step 4, p. 2",
                       heading="Restart > Step 4", page_label="2", chunk_id="c3")]
-    raw = CAP_RAW[output].replace("CANARY-REJECTED-LINE", "Elsewhere")
+    # The validated entry is listed with an en dash: counted as the supplied one, and logged.
+    raw = CAP_RAW[output].replace("CANARY-REJECTED-LINE", "Elsewhere").replace(
+        f"- {CAP_E1}", f"- {CAP_E1.replace('p. 1-6', 'p. 1–6')}")
     llm = StreamStubLLM((
         {"type": "token", "delta": raw, "ttft_ms": 5},
         {"type": "done", "finish_reason": "stop", "ttft_ms": 5,
@@ -3092,6 +3094,8 @@ def test_citation_capture_reproduces_the_stand_in_agents_own_counters(
                             "cites_rejected_fragment"):
                     assert capture.row[key] == agent[key], (endpoint, key)
                 assert capture.row["reconciled"] is True and capture.row["reproduced"] is True
+                assert agent.get("cites_repaired") == (1 if output == "EACH" else None)
+                assert capture.row["citations"] == ([CAP_E1] if output == "EACH" else [])
                 assert (capture.row["citations"] == []) is (output == "ZERO")
                 assert class_counts([capture.row])["by_class"] == (
                     {"formatting": 1, "location": 2, "unsupplied": 1, "other": 1}

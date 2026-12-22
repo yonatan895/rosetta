@@ -5954,8 +5954,8 @@ the new default; the last column restores the behaviour before this change.
   before) caps an ordinary turn's selection call. A call still running then is cancelled,
   its connection to the model endpoint is closed, and the turn packs the retrieval order,
   as a failed selection does, logging `candidate selection failed (TimeoutError); packing
-  the retrieval order`. With the key set, the terminal response of a turn whose selection
-  fell back carries `select_fallback` (`timeout`, `model_error`, `invalid_output` or
+  the retrieval order`. With or without the key, the terminal response of a turn whose selection
+  fell back carries `select_fallback` (`timeout`, `model_error`, `invalid_output`, `prompt_budget` or
   `stage_budget`), and the trace's `rag.select_reason` is `timeout` for a cut call. A
   research turn that keeps selection uses the smaller of this key and
   `RESEARCH_STAGE_BUDGET_S` for the call and keeps its whole stage budget. The request

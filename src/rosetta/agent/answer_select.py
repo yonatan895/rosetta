@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -149,6 +150,10 @@ def build_select_messages(
     ]
 
 
+# The whole reply as one code fence; a second fence inside it leaves no JSON.
+_FENCED_REPLY_RE = re.compile(r"```(?:[A-Za-z]*\s)?(.*)```", re.DOTALL)
+
+
 def _prompt_fits(messages: Sequence[ChatMessage], settings: Settings) -> bool:
     """Whether the prompt leaves the served window room for the simple path's reply and thinking
     reserves. An upper bound counted in process: no request to the count endpoint."""
@@ -159,10 +164,12 @@ def _prompt_fits(messages: Sequence[ChatMessage], settings: Settings) -> bool:
 
 def parse_selection(content: str, count: int) -> list[int]:
     """Zero-based positions of the candidates the reply names, in its order. Only one JSON array
-    counts, and in it only each integer from 1 to `count`, once; anything else selects nothing,
-    so the result may be empty."""
+    counts, alone, in one code fence or before one full stop, and in it only each integer from 1
+    to `count`, once; anything else selects nothing, so the result may be empty."""
+    reply = content.strip()
+    fenced = _FENCED_REPLY_RE.fullmatch(reply)
     try:
-        parsed = json.loads(content)
+        parsed = json.loads(fenced.group(1) if fenced else reply.removesuffix("."))
     except (ValueError, RecursionError):
         return []
     if not isinstance(parsed, list):
@@ -234,6 +241,7 @@ async def select_candidates(
             "fallback", count, reason="timeout" if timed_out else "model_error", pinned=len(pinned))
     picked = parse_selection(content, len(offered)) if isinstance(content, str) else []
     if not picked:
+        log.warning("candidate selection failed (%s); packing the retrieval order", "invalid_output")
         return unselected, SelectOutcome(
             "fallback", count, reason="invalid_output", pinned=len(pinned))
     return (

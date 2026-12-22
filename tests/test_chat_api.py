@@ -982,14 +982,15 @@ def test_chat_research_turn_keeps_selection_with_research_select_enabled(chat_cl
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize(("bound", "select", "expected"), [
-    (None, "error", "absent"),        # unset: the response keys of today, whatever happened
-    (1, "error", "model_error"),
+    (None, "error", "model_error"),
+    (None, "The best is [2].", "invalid_output"),
+    (None, "[2]", "absent"),
     (1, "stall", "timeout"),
 ])
-def test_a_selection_fallback_names_its_reason_in_the_response_only_with_the_bound_set(
+def test_a_selection_fallback_names_its_reason_in_the_response(
         chat_client, monkeypatch, stream, bound, select, expected):
-    """ANSWER_SELECT_TIMEOUT_S set: a turn whose selection call fell back carries
-    `select_fallback` on its terminal frame; unset, the key never appears."""
+    """With or without a bound, a turn whose selection call fell back carries
+    `select_fallback` on its terminal frame; a turn that used the reply does not."""
     import asyncio
 
     def pool(_q, _e, _c, query, product=None, version=None, limit=8, *args, **kwargs):
@@ -1004,7 +1005,9 @@ def test_a_selection_fallback_names_its_reason_in_the_response_only_with_the_bou
             if messages[0].content.startswith("You choose which manual excerpts"):
                 if select == "stall":
                     await asyncio.sleep(5)
-                raise RuntimeError("upstream said: manual text")
+                if select in ("stall", "error"):
+                    raise RuntimeError("upstream said: manual text")
+                return ChatResult(content=select, finish_reason="stop", usage=TokenUsage())
             return ChatResult(content=answer, finish_reason="stop", usage=TokenUsage())
 
         async def chat_stream(self, messages, reasoning_effort=None, temperature=None):

@@ -2296,3 +2296,21 @@ Unset, every prompt keeps its bytes. Which order gives better answers is not mea
 compare two passes of the same questions per order before keeping a change.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Answers keep their citations and code; select_fallback with no key set
+
+Responses change without a key ([agent §5](agent.md#5-citation-validation)):
+
+- **Citations.** A listed citation that differs from exactly one supplied citation only in dash
+  form, surrounding white space or closing punctuation validates as that one, and so does a
+  supplied citation on the `Citations:` line itself. The answer log gains `cites_repaired`
+  when there are any.
+- **Code.** In `/v1/answer` and buffered chat a block's first line keeps its indentation and
+  `cobol` and `sql` blocks stay in `answer` in their fences. Streams are unchanged.
+- **Candidate selection.** A reply with its array in a code fence, or before a full stop, is used.
+  A turn whose selection call fell back carries `select_fallback` with or without
+  `ANSWER_SELECT_TIMEOUT_S`, and an unusable reply logs
+  `candidate selection failed (invalid_output); packing the retrieval order`. A client that
+  rejects unknown response keys must accept `select_fallback` ([stage counts](agent.md#1-endpoints)).
+
+Nothing is removed from the extension surface.

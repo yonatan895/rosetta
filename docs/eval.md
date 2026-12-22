@@ -740,7 +740,9 @@ the flag every output is byte for byte what it was.
   not a capture exits 2 with `refused: the file is not a citation capture`.
 - **Limits.** A line the parser does not count (left in the body, or in a form it
   does not read as a citation) is in no class. The formatting rules measure; they
-  do not change what validates.
+  do not change what validates. The parser itself already counts dash form, surrounding
+  white space and closing punctuation as no difference ([agent §5](agent.md#5-citation-validation)),
+  so a line that differs only in those is validated, not rejected.
 
 <a id="chat-rows"></a>
 **Chat rows (`--endpoint chat`).** The chat stream ([agent contract](agent.md),
