@@ -13,10 +13,12 @@ import ftplib
 import io
 import itertools
 import json
+import os
 import re
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -2506,7 +2508,7 @@ def test_a_container_restart_and_the_site_probe_keep_the_count_of_refused_logons
     for _ in range(3):  # each start of the container makes its own breaker, as main does
         breaker = mcp_main._logon_breaker()
         server.handle_request(_READ_CALL, _config(), refused, breaker=breaker)
-    assert logons == 1 and capsys.readouterr().err.count(bridge.LOGON_STOPPED) == 1
+    assert logons == 1 and capsys.readouterr().err.count(bridge.LOGON_STOPPED) == 3  # each start says why
     probe = ProbeFTP()
     assert _probe(probe, breaker=mcp_main._logon_breaker())[1]["zos.control_connect"]["reason"] == "breaker_open"
     assert probe.commands == []
@@ -2515,6 +2517,31 @@ def test_a_container_restart_and_the_site_probe_keep_the_count_of_refused_logons
     assert mcp_main._logon_breaker().is_open()
     breaker.reset()
     assert not mcp_main._logon_breaker().is_open() and not state.exists()
+
+    with breaker.logon_slot(wait_s=0), pytest.raises(TimeoutError), mcp_main._logon_breaker().logon_slot(wait_s=0):
+        pass  # one process logs on at a time
+    unwritable = LogonBreaker(state_file=tmp_path / "gone" / "count")
+    server.handle_request(_READ_CALL, _config(), refused, breaker=unwritable)
+    assert logons == 1 and unwritable.is_open() and bridge.LOGON_COUNT_UNUSABLE in capsys.readouterr().err
+
+
+def test_a_container_stopped_during_its_logons_sends_two_passwords_at_most(tmp_path: Path) -> None:
+    with _MiniFTPSServer(pass_delay_s=0.3) as srv:
+        env = os.environ | {
+            "MCP_FTP_HOST": "127.0.0.1", "MCP_FTP_PORT": str(srv.port), "MCP_FTP_USER": "READER", "MCP_FTP_PASSWORD": "x",
+            "MCP_FTP_TRANSPORT_MODE": "plain", "MCP_FTP_PLAIN_ACCEPTED": "true", "MCP_DATASET_ALLOWLIST": "SYS1.PARMLIB",
+            "MCP_FTP_LOGON_STATE_FILE": str(tmp_path / "count")}
+        for start in (1, 2, 3):
+            with subprocess.Popen([sys.executable, "-m", "rosetta.mcp"], env=env, text=True, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as bridge_process:
+                bridge_process.stdin.write(json.dumps(_READ_CALL) + "\n")
+                bridge_process.stdin.flush()
+                if start == 3:
+                    assert "logon_failed:" in bridge_process.stdout.readline()
+                while bridge_process.poll() is None and str(srv.received_commands).count("PASS ") < min(start, 2):
+                    time.sleep(0.01)
+                bridge_process.kill()
+                assert (bridge.LOGON_UNANSWERED in bridge_process.stderr.read()) == (start == 3)
 
 
 def _burst(n: int, call) -> list:

@@ -587,9 +587,9 @@ def create_app(
         return JSONResponse({"status": "logons_stopped" if stopped else "ok"}, status_code=503 if stopped else 200)
 
     @app.post("/admin/reset-logon-breaker")
-    async def reset_logon_breaker() -> dict[str, str]:
-        active_breaker.reset()
-        return {"status": "reset"}
+    async def reset_logon_breaker() -> JSONResponse:
+        done = active_breaker.reset()
+        return JSONResponse({"status": "reset" if done else "not_reset"}, status_code=200 if done else 503)
 
     @app.post("/mcp")
     async def mcp_endpoint(request: Request) -> JSONResponse:
