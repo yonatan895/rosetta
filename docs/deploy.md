@@ -3596,11 +3596,11 @@ release value or script output changes, whatever the keys below hold.
   `subtype_value` when a step-end record's subtype is not written `4`, and `good_code`, for example
   `good_code=0000`, which makes the failed-steps search faster (copy it from one good step's record
   in Splunk). For the names themselves there is no default: a source left unset offers none of its templates, and
-  at least one is required. While `splunk_search` is listed (and only then) the chart renders
+  one source or one template of the site's own with `offer_to_agent` is required. While `splunk_search` is listed (and only then) the chart renders
   the agent's `TOOL_RESEARCH_SPLUNK_URL` and secret, the gateway's `SPLUNK_GATEWAY_AGENT_SECRET`,
   its `smf.json` names file, and an ingress rule for agent pods on the gateway's
   NetworkPolicy. Validate, deploy and the chart refuse `splunk_search` without the Splunk gateway
-  (`SPLUNK_GATEWAY_ENABLED=true`), without the Secret or an SMF block, with a block whose keys
+  (`SPLUNK_GATEWAY_ENABLED=true`), without the Secret, with neither an SMF block nor such a template, with a block whose keys
   or values fall outside those rules or an index the gateway may not search, or with `AGENT_NETWORK_POLICY=false` or
   `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set: the caller paths of ADR-0012 D3 guard (c)
   are closed for this tool as for z/OS reads, so with it listed no agent ServiceMonitor is
@@ -4514,28 +4514,48 @@ is the site procedure for the service-account role.
 
    <a id="splunk-agent-site-template"></a>
    **A site template for tool research (optional).** With `splunk_search` listed for tool
-   research, a template marked `"offer_to_agent": true` is offered to the agent beside the SMF
-   templates, after a gateway and an agent restart; unmarked templates stay the Team model's
+   research, a template marked `"offer_to_agent": true` is offered to the agent, beside the SMF
+   templates or alone, after a gateway and an agent restart; unmarked templates stay the Team model's
    only ([bounds](team-tools.md#splunk-agent-templates)). Mark only a template whose every result
-   all tool-research users may read. A worked example, with invented index and field names
-   (add `app_batch` and `app_online` to `allowed_indexes`):
+   all tool-research users may read. From a search that works in Splunk to a template, with invented
+   index and field names:
+
+   1. Take the search as you run it:
+      `index=app_batch OR index=app_online earliest=-4h (sourcetype="batch:end" smf.JOB="PAY#01") OR
+      (sourcetype="online:abend" TRANID="TX01") | eval feed=...  | stats count AS abends BY feed`.
+   2. Take out `index=` and `earliest=`: the gateway writes them from `indexes` and the call.
+   3. Put each value that changes in braces, inside double quotes, and give it a type. `mvs_name` is a job,
+      step or program name (it may hold `#`, `$` and `@`), `mvs_dataset` a full data set name.
+   4. Save it as `abends_by_feed.json`:
 
    ```json
    {
      "name": "abends_by_feed",
      "description": "Abend counts of one job and one transaction, one row per feed.",
      "indexes": ["app_batch", "app_online"],
-     "search": "(sourcetype=\"batch:end\" JOBNAME=\"{job}\") OR (sourcetype=\"online:abend\" TRANID=\"{tran}\") | eval feed=if(sourcetype=\"online:abend\", \"online\", \"batch\") | stats count AS abends BY feed",
+     "search": "(sourcetype=\"batch:end\" smf.JOB=\"{job}\") OR (sourcetype=\"online:abend\" TRANID=\"{tran}\") | eval feed=if(sourcetype=\"online:abend\", \"online\", \"batch\") | stats count AS abends BY feed",
      "params": {
-       "job": {"type": "identifier", "description": "The batch job name."},
+       "job": {"type": "mvs_name", "description": "The batch job name."},
        "tran": {"type": "identifier", "description": "The transaction id."}
      },
      "max_window_s": 86400,
      "offer_to_agent": true,
      "lag_s": 600,
-     "example": {"job": "PAYJOB1", "tran": "TX01", "earliest": "-4h", "latest": "now"}
+     "example": {"job": "PAY#01", "tran": "TX01", "earliest": "-4h", "latest": "now"}
    }
    ```
+
+   5. [Check it](team-tools.md#splunk-check-templates), before any deploy or restart. The first command needs no
+      cluster; the second runs the example in the gateway pod, once the gateway runs:
+
+   ```sh
+   PYTHONPATH=src python3 -m rosetta.gateways.splunk --check-templates abends_by_feed.json
+   oc exec -i deploy/rag-splunk-gateway -- \
+     python3 -m rosetta.gateways.splunk --check-templates - --run < abends_by_feed.json
+   ```
+
+      The commands name every fault and its place, and print the composed search to paste into Splunk. Repeat until it is right and fast.
+   6. Add it to `backend.templates` (and its indexes to `allowed_indexes`), check the whole file the same way and deploy.
 
    The model then chooses `abends_by_feed` and gives `job`, `tran`, `earliest` and `latest`;
    the gateway composes the search. **`default_earliest`** (optional, for example

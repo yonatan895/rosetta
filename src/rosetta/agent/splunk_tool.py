@@ -78,6 +78,7 @@ _NAME_RE: Final = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
 _QUALIFIER: Final = r"[A-Z#$@][A-Z0-9#$@-]{0,7}"
 _DATASET_RE: Final = re.compile(rf"{_QUALIFIER}(?:\.{_QUALIFIER})+")
 _DATASET_MAX: Final = 44
+_MVS_SHAPES: Final = {"mvs_name": (_NAME_RE, 8), "mvs_dataset": (_DATASET_RE, _DATASET_MAX)}
 KIND_TEXT: Final[Mapping[str, str]] = {
     "mvs_name": "<1 to 8 upper-case letters, digits, #, $ or @, starting with a letter, # $ or @>",
     "mvs_dataset": "<exact upper-case data set name without a member, for example HLQ.NAME.DATA>",
@@ -119,6 +120,12 @@ SITE_HEADING: Final = (
 SITE_PREFERENCE: Final = (
     "Prefer the one template that answers the question in the fewest searches over several separate "
     "searches:"
+)
+# The tool line of a deployment that offers its own templates only.
+SITE_ONLY_HEAD: Final = (
+    "- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its "
+    'parameters and never write a search. Arguments: {"template": "<template name>", "parameters": '
+    "{...}} with exactly that template's parameters. Templates:"
 )
 SITE_LAG_LINE: Final = "The data can lag by up to {lag} seconds, so the end of the window may be incomplete."
 
@@ -175,9 +182,9 @@ class SmfOffer:
 
 @dataclass(frozen=True)
 class SiteParam:
-    """One parameter of a site template, as the gateway lists it: its kind (identifier, enum or
-    integer), an enum's values or an integer's range, the operator's description, and whether a
-    call must give it."""
+    """One parameter of a site template, as the gateway lists it: its kind (identifier, one of
+    KIND_TEXT's z/OS names, enum or integer), an enum's values or an integer's range, the
+    operator's description, and whether a call must give it."""
 
     name: str
     kind: str
@@ -190,6 +197,8 @@ class SiteParam:
     def text(self) -> str:
         if self.kind == "identifier":
             return '"<1 to 64 of A-Z a-z 0-9 _ . : ->"'
+        if self.kind in KIND_TEXT:
+            return f'"{KIND_TEXT[self.kind]}"'
         if self.kind == "enum":
             return f'"<one of {", ".join(self.values)}>"'
         return f"<integer from {self.minimum} to {self.maximum}>"
@@ -203,6 +212,8 @@ class SiteParam:
             return False
         if self.kind == "enum":
             return value in self.values
+        if self.kind in _MVS_SHAPES:
+            return valid_value(self.kind, value)
         return _IDENTIFIER_RE.fullmatch(value) is not None
 
 
@@ -289,7 +300,7 @@ def _int_ok(value: object, low: int, high: int) -> bool:
 
 
 def _site_param(name: str, prop: object, required: bool) -> SiteParam | None:
-    """The parameter a listed property describes, or None when it is not one of the three
+    """The parameter a listed property describes, or None when it is not one of the
     kinds exactly as the gateway writes them."""
     if not _SITE_PARAM_RE.fullmatch(name) or name in SITE_WINDOW_KEYS or not isinstance(prop, Mapping):
         return None
@@ -299,6 +310,9 @@ def _site_param(name: str, prop: object, required: bool) -> SiteParam | None:
     shape = {k: v for k, v in prop.items() if k != "description"}
     if shape == {"type": "string", "pattern": _IDENTIFIER_PATTERN, "maxLength": 64}:
         return SiteParam(name, "identifier", required, description)
+    for kind, (pattern, longest) in _MVS_SHAPES.items():
+        if shape == {"type": "string", "pattern": f"^{pattern.pattern}$", "maxLength": longest}:
+            return SiteParam(name, kind, required, description)
     values = shape.get("enum")
     if (set(shape) == {"type", "enum"} and shape["type"] == "string" and isinstance(values, list)
             and 0 < len(values) <= SITE_MAX_ENUM_VALUES and len(set(values)) == len(values)
@@ -411,7 +425,8 @@ def tool_line(offers: Sequence[SplunkOffer]) -> str:
     Today's text with the SMF templates, then, when a site template is offered, the heading that
     says the site wrote it, the preference for the fewest searches, and the site templates
     (ADR-0017 S13). The usual window is the SMF templates' own: it is said only while one of them
-    is offered that can search more than one day."""
+    is offered that can search more than one day. With no SMF template offered the line names none
+    and does not explain their "days"."""
     smf = [offer for offer in offers if isinstance(offer, SmfOffer)]
     sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
     usual = SMF_USUAL_DAYS if any(offer.max_days > 1 for offer in smf) else ""
@@ -422,6 +437,8 @@ def tool_line(offers: Sequence[SplunkOffer]) -> str:
         f'parameters. "days" is the window: the last N days up to now.{usual} Use it for a job, program '
         "or data set named in the query, an excerpt or an observation. Templates:"
     )
+    if not smf:
+        head = SITE_ONLY_HEAD
     lines = [head, *(offer.line() for offer in smf)]
     if sites:
         lines += [f"{SITE_HEADING} {SITE_PREFERENCE}", *(offer.line() for offer in sites)]

@@ -23,7 +23,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from jwt.algorithms import RSAAlgorithm
 
-from rosetta.gateways import common, smf, splunk, splunk_probe
+from rosetta.gateways import common, smf, splunk, splunk_check, splunk_probe
 from tests.fake_splunk_mcp import (
     CANARY,
     EVENT_TEXT,
@@ -984,6 +984,7 @@ GOOD_ROWS = (
     ('h="x" `app_errors(a|b)`', "passes macro app_errors an argument outside the allowed forms"),
     ('h="x" `app_errors({idx})`', "uses index parameter idx outside index_param"),
     ('h="x" `app_errors({nope})`', "names an undeclared parameter"),
+    ('h="x" `app_errors({job})`', "passes z/OS name parameter job to a macro"),
     ('h="x" `app_errors()`', "passes macro app_errors an argument outside the allowed forms"),
     ('h="x" `app_errors("{host}")`', "passes macro app_errors an argument outside the allowed forms"),
 ])
@@ -991,7 +992,7 @@ def test_macro_calls_in_templates_take_only_allowed_argument_forms(search: str, 
     """Kills: admitting spaces or pipes in macro arguments, index parameters
     or undeclared placeholders as arguments, an empty argument."""
     templates = [{"name": "t", "description": "d", "indexes": ["app_test"], "search": search,
-                  "params": {"idx": {"type": "index"}, "host": {"type": "identifier"}}}]
+                  "params": {"idx": {"type": "index"}, "host": {"type": "identifier"}, "job": {"type": "mvs_name"}}}]
     doc = _config_doc(Path("."), templates=templates, allowed_macros=["app_errors"])
     with pytest.raises(common.GatewayConfigError) as caught:
         _backend(doc)
@@ -1619,12 +1620,15 @@ def test_an_empty_window_and_a_row_cap_are_told_apart(tmp_path: Path):
 def test_the_optional_smf_names_set_the_step_end_value_and_drop_good_steps_before_the_pipe(tmp_path: Path):
     """Kills: the site's step-end value ignored, or a good-code term that loses an abend without a code."""
     fake = FakeSplunkMcp()
-    names = {"smf30": {**SMF_NAMES["smf30"], "subtype_value": "STEP:4", "good_code": "0000"}}
+    names = {"smf30": {**SMF_NAMES["smf30"], "subtype_value": "STEP:4", "good_code": "0000",
+                       "completion": "s.cc", "abend": "s.abend"}}
     gateway = splunk.build_gateway(_agent_env(tmp_path, names=names), transport=fake.transport())
     _agent_run(gateway, "smf_failed_steps", days=1, job="PAY01")
     _agent_run(gateway, "smf_job_steps", days=1, job="PAY01")
-    assert ('(sourcetype="st:a" F_SUB="STEP:4" F_JOB="PAY01" (NOT F_CC="0000" OR F_ABEND=*)) | eval mfr_cc='
-            in fake.queries[0])
+    # A name with a dot is quoted in eval and where, whose bare dot joins strings, and only there.
+    assert ('(sourcetype="st:a" F_SUB="STEP:4" F_JOB="PAY01" (NOT s.cc="0000" OR s.abend=*)) | eval mfr_cc=tonumber('
+            "'s.cc') | where (isnotnull('s.abend') AND 's.abend'!=\"\") OR mfr_cc>0 | sort" in fake.queries[0])
+    assert "s.cc AS completion_code, s.abend AS abend_code" in fake.queries[0]
     assert '(sourcetype="st:a" F_SUB="STEP:4" F_JOB="PAY01") | sort' in fake.queries[1]
 
 
@@ -1634,7 +1638,7 @@ def test_the_optional_smf_names_set_the_step_end_value_and_drop_good_steps_befor
     ({"smf30": {**SMF_NAMES["smf30"], "index": "secret_idx"}}, "smf30.index must be in backend.allowed_indexes"),
     ({"smf30": {**SMF_NAMES["smf30"], "sourcetype": 'a" OR index="x'}}, "smf30.sourcetype must be"),
     ({"smf30": {**SMF_NAMES["smf30"], "job": "index"}}, "smf30.job must be a plain field name"),
-    ({"smf30": {**SMF_NAMES["smf30"], "job": "a.b"}}, "smf30.job must be a plain field name"),
+    ({"smf30": {**SMF_NAMES["smf30"], "job": "a.b'"}}, "smf30.job must be a plain field name"),
     ({"smf30": {**SMF_NAMES["smf30"], "retention_days": 367}}, "smf30.retention_days must be"),
     ({"smf30": {**SMF_NAMES["smf30"], "subtype_value": '4" OR index="x'}}, "smf30.subtype_value must match"),
     ({"smf30": {**SMF_NAMES["smf30"], "good_code": "04"}}, "smf30.good_code must match 0{1,8}"),  # drops rows
@@ -1650,6 +1654,7 @@ def test_site_names_are_checked_and_errors_name_keys_never_values(tmp_path: Path
 
 @pytest.mark.parametrize(("field", "name", "admitted"), [
     ("abend", "F_ABEND", True),
+    ("abend", "smf.ABEND_1", True),
     # A field may carry the name the templates give that same field.
     ("abend", "abend_code", True),
     ("job", "job", True),
@@ -1823,7 +1828,7 @@ _SITE_MACRO_SEARCH = 'tran="{tran}" `app_errors({severity},{tran})` | stats coun
     (_marked(offer_to_agent="yes"), [], "backend.templates[2].offer_to_agent must be true or false"),
     (_marked(indexes=None, index_param="idx", search='tran="{tran}" severity="{severity}" | where c > {min_count}',
              params={**SITE["params"], "idx": {"type": "index"}}), [],
-     "backend.templates[2] is offered to the agent: parameters must be of type identifier, enum or integer"),
+     "backend.templates[2] is offered to the agent: parameters must be of type identifier, mvs_name, mvs_dataset, enum or integer"),
     (_marked(search=" ".join(f'p{i}="{{p{i}}}"' for i in range(7)), example={**{f"p{i}": "A" for i in range(7)}},
              params={f"p{i}": {"type": "identifier"} for i in range(7)}), [],
      "backend.templates[2] is offered to the agent: at most 6 parameters"),
@@ -1926,3 +1931,65 @@ def test_the_site_probe_runs_each_marked_templates_example_and_lists_what_the_ag
     rc, records, detail, _ = _probe(tmp_path, monkeypatch, fake, templates=templates)
     check = {r["check"]: r for r in records}["splunk.agent_templates"]
     assert (rc, check["status"], check["reason"], check["examples_ran"]) == (1, "fail", "example_failed", 0)
+
+
+# --- the template check command -----------------------------------------------------------------------
+
+
+def _check_command(tmp_path: Path, capsys: pytest.CaptureFixture[str], templates: object, *args: str) -> tuple[int, str]:
+    path = tmp_path / "candidates.json"
+    path.write_text(json.dumps(templates))
+    rc = splunk.main(["--check-templates", str(path), *args])
+    return rc, capsys.readouterr().out
+
+
+def test_the_check_command_reports_every_templates_fault_at_its_place_and_shows_the_right_ones(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    """Offline, before any deploy. Kills: only the first bad template named, a fault without its
+    place, a right template refused or shown with another search than the gateway composes, an index
+    outside the deployed allowlist passed, a control character of the file reaching the terminal."""
+    job = {"type": "mvs_name"}
+    templates = [
+        {"name": "joined", "description": "d", "indexes": ["app_test"], "search": 'a="b" | join JOB'},
+        copy.deepcopy(SITE),
+        {"name": "bare", "description": "d", "indexes": ["app_test"], "search": "'x.JOB'={job}", "params": {"job": job}},
+        {"name": "far\x1b[2J", "description": "d", "indexes": ["app_test"], "search": ""},
+        {"name": "other", "description": "d", "indexes": ["idx_far"], "search": ""}]
+    monkeypatch.delenv("GATEWAY_CONFIG_FILE", raising=False)
+    rc, out = _check_command(tmp_path, capsys, templates)
+    assert rc == 1 and "\x1b" not in out and "2 of 5 templates are right." in out
+    assert "is NOT checked (--config FILE checks it)" in out
+    assert 'template 1 (joined).search uses a refused command\n      a="b" | join JOB\n              ^\n' in out
+    assert "template 3 (bare).search must put parameter job inside double quotes\n      'x.JOB'={job}\n              ^\n" in out
+    assert ('(index="app_test" OR index="app_other") earliest=-4h latest=now (tran="QX01" severity="HIGH") | stats '
+            "count BY region, feed | where count >= 1 | head 100\n") in out
+    assert "- cics_abends: CICS abends per region" in out   # what the planner will read
+    config = _env(tmp_path, "bearer", _config_doc(tmp_path))["GATEWAY_CONFIG_FILE"]
+    rc, out = _check_command(tmp_path, capsys, {"templates": templates[-1:]}, "--config", config)
+    assert rc == 1 and "template 1 (other).indexes names an index outside allowed_indexes" in out
+
+
+@pytest.mark.parametrize(("fast", "rc", "said"), [
+    (["A", "A", "B"], 0, "The slow form gives the same 3 rows."),
+    (["A", "B", "C"], 1, '1 rows LOST (in the slow form only):\n      {"JOB": "A"}\n    1 rows ADDED'),
+    (["A"] * 100, 1, "could not be compared"),   # at the cap a lost row could hide
+])
+def test_the_check_command_runs_an_example_and_compares_it_with_its_slow_form(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+        caplog: pytest.LogCaptureFixture, fast: list[str], rc: int, said: str):
+    """Kills: a faster form that loses a repeated row passed as equal, an example run past the
+    gateway's caps, a search or a row written to a log."""
+    fake = FakeSplunkMcp()
+    fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": [
+        {"JOB": job} for job in (["A", "A", "B"] if "slow" in query else fast)]}}
+    env = _env(tmp_path, "bearer", _config_doc(tmp_path))
+    monkeypatch.setattr(splunk, "build_gateway", lambda: _REAL_BUILD(env, transport=fake.transport()))
+    monkeypatch.setattr(splunk_check, "EXAMPLE_PACE_S", 0)
+    slow = tmp_path / "slow.json"
+    slow.write_text(json.dumps({**SITE, "search": SITE["search"].replace("tran=", "slow=1 tran=")}))
+    with caplog.at_level(logging.DEBUG):
+        got, out = _check_command(tmp_path, capsys, SITE, "--run", "--compare", str(slow))
+    assert (got, said in out) == (rc, True), out
+    assert f"The search: {len(fast)} rows in " in out and '      {"JOB": "A"}\n' in out
+    assert len(fake.queries) == 2 and all("earliest=-4h latest=now" in q and "| head 100 " in q for q in fake.queries)
+    assert "QX01" not in caplog.text and '"JOB"' not in caplog.text

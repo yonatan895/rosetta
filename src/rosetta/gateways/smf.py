@@ -30,7 +30,6 @@ from rosetta.gateways.common import (
 )
 from rosetta.gateways.splunk import (
     ROW_CAP_LINE,
-    SMF_PARAM_TYPES,
     Param,
     Template,
     compose_spl,
@@ -58,7 +57,9 @@ STEP_ENDS_LINE: Final = (
 # found a step end stands for the next empty searches. One that found none is asked again.
 STEP_ENDS_TIMEOUT_S: Final = 10.0
 STEP_ENDS_KEPT_S: Final = 600.0
-_SLOT_RE: Final = re.compile(r"<<([a-z0-9_*]+)\.([a-z_]+)>>")
+# A slot; one written <<e:source.name>> stands in an eval expression, where a dot joins strings
+# unless the name is in single quotes (search terms, BY and rename take it bare).
+_SLOT_RE: Final = re.compile(r"<<(e:)?([a-z0-9_*]+)\.([a-z_]+)>>")
 
 
 @dataclass(frozen=True)
@@ -185,10 +186,14 @@ def _fill(text: str, names: Mapping[str, Mapping[str, Any]], present: Sequence[s
     optional = optional_names()
 
     def one(match: re.Match[str]) -> str:
-        source, key = match.group(1), match.group(2)
+        source, key = match.group(2), match.group(3)
         if source == "*":
-            return ", ".join(str(names[s][key]) for s in present)
-        return str(names[source][key] if key in names[source] else optional[source][key][1])
+            return ", ".join(name(s, key, match.group(1)) for s in present)
+        return name(source, key, match.group(1))
+
+    def name(source: str, key: str, in_eval: str | None) -> str:
+        value = str(names[source][key] if key in names[source] else optional[source][key][1])
+        return f"'{value}'" if in_eval and "." in value else value
 
     return _SLOT_RE.sub(one, text)
 
@@ -247,7 +252,6 @@ def build_smf_tools(
                 allowed_indexes=backend.allowed_indexes,
                 max_window_s=backend.max_window_s,
                 max_rows=backend.max_rows,
-                param_types=SMF_PARAM_TYPES,
                 where=f"SMF template {template.name}",
             )
         params = {k: Param(k, kind) for k, kind in kinds.items()}

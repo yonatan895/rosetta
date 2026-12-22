@@ -2695,11 +2695,12 @@ async def test_every_template_the_gateway_accepts_at_its_bounds_is_offered_by_th
             "lag_s": gw.AGENT_MAX_LAG_S,
             "search": 'a="{a}" b="{b}" c="{c}" d="{d}" | where x >= {e} AND y <= {f}',
             "params": {
-                **{k: {"type": "identifier", "description": "p" * gw.AGENT_PARAM_DESCRIPTION_MAX} for k in "abc"},
+                **{k: {"type": t, "description": "p" * gw.AGENT_PARAM_DESCRIPTION_MAX}
+                   for k, t in (("a", "mvs_name"), ("b", "mvs_dataset"), ("c", "identifier"))},
                 "d": {"type": "enum", "values": values},
                 "e": {"type": "integer", "minimum": -10**9, "maximum": 10**9},
                 "f": {"type": "integer", "minimum": -10**9, "maximum": 10**9, "default": 10**9}},
-            "example": {"a": "x", "b": "y", "c": "z", "d": "V15", "e": -10**9, "earliest": "-366d", "latest": "now"},
+            "example": {"a": "PAY#01", "b": "SYS1.A-B.C$", "c": "z", "d": "V15", "e": -10**9, "earliest": "-366d", "latest": "now"},
         }
     assert len(template(0)["description"]) == gw.AGENT_DESCRIPTION_MAX
     marked = [template(n) for n in range(gw.AGENT_MAX_TEMPLATES)]
@@ -2715,8 +2716,11 @@ async def test_every_template_the_gateway_accepts_at_its_bounds_is_offered_by_th
     assert (refused, len(sites)) == (0, gw.AGENT_MAX_TEMPLATES)
     assert (sites[0].max_window_s, sites[0].lag_s) == (366 * 86400, gw.AGENT_MAX_LAG_S)
     action = answer_tools.Action("tool", tool="splunk_search", args={"template": "site_max_11", "parameters": {
-        "a": "x", "b": "y", "c": "z", "d": "V15", "e": -10**9, "earliest": "-366d", "latest": "now"}})
-    assert answer_tools.validated_target(action, ("splunk_search",), offers) is not None
+        "a": "PAY#01", "b": "SYS1.A-B.C$", "c": "z", "d": "V15", "e": -10**9, "earliest": "-366d", "latest": "now"}})
+    assert isinstance(answer_tools.validated_target(action, ("splunk_search",), offers), tuple)
+    for name, value in (("a", "pay01"), ("a", 'PAY"'), ("b", "SYS1"), ("b", "SYS1.*")):
+        args = {"template": "site_max_11", "parameters": {**action.args["parameters"], name: value}}
+        assert splunk_tool.validated_target(args, offers) is None
 
 
 _SITE_ASK = {"tran": "QX01", "severity": "HIGH", "min_count": 5, "earliest": "-4h", "latest": "now"}
@@ -2759,8 +2763,11 @@ async def test_the_tool_line_keeps_its_bytes_without_a_site_template_and_states_
     one_day = [replace(offer, max_days=1) for offer in smf]
     unsaid = _SMF_HEAD.replace(
         " Use 1 unless the question needs a longer window; if nothing is found, search again with more days.", "")
-    for offers in (one_day, site.offers[4:]):
-        assert splunk_tool.tool_line(offers).split("\n")[0] == unsaid != _SMF_HEAD
+    assert splunk_tool.tool_line(one_day).split("\n")[0] == unsaid != _SMF_HEAD
+    assert splunk_tool.tool_line(site.offers[4:]).split("\n")[:2] == [
+        ("- splunk_search: runs one fixed search of the site's Splunk data; you choose a template and its parameters "
+        'and never write a search. Arguments: {"template": "<template name>", "parameters": {...}} with exactly '
+        "that template's parameters. Templates:"), _SITE_HEADING]
     assert splunk_tool.tool_line([*one_day[:3], replace(smf[3], max_days=2)]).split("\n")[0] == _SMF_HEAD
     line = splunk_tool.tool_line(site.offers)
     assert line.startswith(today + "\n")

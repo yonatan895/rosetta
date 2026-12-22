@@ -2826,3 +2826,21 @@ Nothing is removed from the extension surface.
 To go back, remove the two names and deploy. There is no key for the check of an empty search.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk templates can be written and checked at the site
+
+- New command: `python -m rosetta.gateways.splunk --check-templates FILE` checks templates with no running
+  gateway and no deploy. It names every fault with its place and prints the composed search to paste into Splunk; `--run` runs each
+  example, and `--compare` shows the rows a faster form loses against a slow one
+  ([contract](team-tools.md#splunk-check-templates), [worked example](deploy.md#splunk-agent-site-template)).
+- A template offered to the agent may take `mvs_name` and `mvs_dataset` parameters: names with `#`, `$` and
+  `@`, and full data set names. Templates of the Team model may use them too.
+- Tool research can run on the site's own templates alone: `splunk_search` no longer needs a
+  `TOOL_RESEARCH_SPLUNK_SMF…` key when a template has `"offer_to_agent": true`.
+- Field names in those keys may hold dots (`smf.JOB`).
+- The refusals of `splunk_search` with nothing to search with, of a field name, and of a parameter type
+  have new texts. Nothing changes for a configuration that uses none of this.
+
+To go back, remove the new types, dotted names and the own-templates-only setting before deploying the release before this one: it refuses them.
+
+Nothing is removed from the extension surface.

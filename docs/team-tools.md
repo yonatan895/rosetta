@@ -546,7 +546,8 @@ naming the allowlisted macro when the macro check refused one (never its
 definition). On success it logs the mode, the negotiated protocol, whether a
 session was issued, the template count and `"macros"` (`verified`,
 `unverified`, or null when no template calls one). The token and the bearer secret are never logged.
-`--site-probe` runs the read-only site checks instead of serving (below).
+`--site-probe` runs the read-only site checks instead of serving, and
+`--check-templates` checks templates offline (both below).
 
 **Deployment.** The chart objects, the Open WebUI registration, the site
 procedure and the rollback are in
@@ -603,7 +604,8 @@ subtype 4 step ends: `job`, `step`, `procstep`, `program`, `completion`,
 `record_type`), each with `index` (one of `backend.allowed_indexes`),
 `sourcetype` and `retention_days` (1..366). Field names follow the data file's one
 rule, `site_field_names`, which validate and the deploy mapper read too: plain Splunk
-field names, never a search keyword, a name the template lint reads as an index or
+field names of letters, digits and `_`, single dots between them allowed (`smf.JOB`, written in single quotes
+where `eval` and `where` need it), never a search keyword, a name the template lint reads as an index or
 time bound, or a name the templates assign (except a field's own output name, such
 as `job` for `job`). `smf30` may add two values: `subtype_value`, what the `subtype` field holds on a
 step-end record (1 to 64 of `A-Za-z0-9_.:-`; `4` when absent), and `good_code`, the completion code
@@ -642,7 +644,7 @@ that template can return. A marked template must also hold, when the configurati
 loads (else exit 2, `config_error`, naming the template's position and key, never a
 value):
 
-- parameters of type `identifier`, `enum` or `integer` only, no `index_param`, at most
+- parameters of type `identifier`, `mvs_name`, `mvs_dataset`, `enum` or `integer` only, no `index_param`, at most
   6 parameters, an `enum` of at most 16 values;
 - a `description` of 1 to 300, and parameter descriptions of at most 120, printable
   ASCII characters with no backtick, `<`, `>`, `[` or `]` and no frame delimiter;
@@ -654,6 +656,11 @@ value):
   optionally `rows`) valid for the template; the site probe runs it;
 - optionally `lag_s` (1 to 604800): how far behind the template's slowest source can
   be; the agent then says a window ending inside it may be incomplete.
+
+The mark needs no SMF site names: with an empty names file (`{}`) the agent's caller is served the
+marked templates alone, and the planning prompt then speaks of the site's Splunk data, not of SMF
+records. One wrong template stops the start on purpose, since a template left out would be missed by
+nobody: run the [check command](#splunk-check-templates) before a deploy.
 
 At most 12 templates are marked. `lag_s` and `example` are refused on an unmarked
 template. The agent's listing gives a marked template its own description and
@@ -764,6 +771,8 @@ nothing is sent:
 | Type | Keys | Accepts |
 |---|---|---|
 | `identifier` | `description`, `default` | `[A-Za-z0-9_.:-]{1,64}` |
+| `mvs_name` | `description`, `default` | a z/OS name such as a job, step or program: 1 to 8 of `A-Z 0-9 # $ @`, not starting with a digit |
+| `mvs_dataset` | `description`, `default` | a full data set name: two or more such qualifiers (`-` allowed inside one) joined by dots, at most 44 characters, no wildcard |
 | `enum` | `values` (distinct identifiers), `description`, `default` | one of `values` |
 | `integer` | `minimum`, `maximum` (within ±1e9), `description`, `default` | an integer in range (not a boolean or string) |
 | `index` | `values` (entries of `allowed_indexes`; default all), `description`, `default` | one of `values`; used only as `index_param` |
@@ -774,13 +783,14 @@ identifiers of up to 32 characters and may not be `earliest`, `latest` or
 failure is a start-up error naming the template's position:
 
 - `{name}` placeholders name declared parameters, every parameter is used,
-  and an `identifier` or `enum` placeholder sits inside a double-quoted
-  string (an `integer` may stand alone);
+  and every placeholder but an `integer` sits inside a double-quoted string;
+- a field name with a dot is written as Splunk wants it: bare in the search terms and after `BY`
+  (`smf.JOB="{job}"`), in single quotes in `eval` and `where` (`'smf.CC'>0`);
 - double quotes balance (a backslash escapes inside a string; outside one it
   is refused), and so do parentheses outside strings;
 - backticks only as calls of an allowlisted macro outside strings:
   `` `name` `` or `` `name(a,b)` ``, each argument a `{param}` placeholder (not of
-  type `index`), a token `[A-Za-z0-9_.:*-]{1,64}` or a double-quoted literal
+  type `index`, `mvs_name` or `mvs_dataset`: their `$` could meet the macro's own `$arg$`), a token `[A-Za-z0-9_.:*-]{1,64}` or a double-quoted literal
   of up to 128 characters with no quote, backslash, comma, pipe, backtick or
   brace; any other backtick span, a comment included, is refused; no `[` or
   `]` outside a string (subsearches search outside the index clause);
@@ -802,6 +812,26 @@ failure is a start-up error naming the template's position:
 
 The check is a lint over operator-written text; the token user's role is the
 boundary (ADR-0015 D3).
+
+<a id="splunk-check-templates"></a>
+**Checking templates before a deploy.** `python -m rosetta.gateways.splunk --check-templates
+FILE|DIR|-` (`splunk_check.py`) checks templates with the gateway's own code, with no running gateway,
+network or secret. The input (`-` is standard input) is one template, a list, `{"templates": [...]}`, a whole gateway
+configuration, or a directory of `*.json` files, so an author can keep one file per template. It
+names every template that is wrong, not the first only, with the place in the search and what to write instead, and
+for each right one prints the search its `example` composes, ready to paste into Splunk, and the line the planning
+prompt would hold. The indexes, macros and caps come from `--config FILE`, else the input's own
+`backend`, else `GATEWAY_CONFIG_FILE`; with none it says that they were not checked.
+
+- `--run` also runs each example once, one second apart, through the deployed configuration, token,
+  time limit and row cap, and prints rows and seconds. Run it in the gateway pod; its searches count
+  against the token user's quota.
+- `--compare SLOW.json` (with `--run`) takes templates of the same names in a slow form the author trusts,
+  runs both and prints the rows lost and added. Rows at the cap are not compared. Equal rows for one
+  example are evidence for that example, not for every value and window.
+
+Exit 0: all right; 1: something is wrong, lost or did not run; 2: the input or configuration could not
+be read. Searches and rows go to the terminal only and to no log: treat that terminal as Splunk data.
 
 **Macros (ADR-0015 D9).** When a template calls a macro, the start-up check
 reads every definition once through the knowledge-object tool and checks

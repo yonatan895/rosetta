@@ -3985,6 +3985,13 @@ def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
     both = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=SMF30_RAW + "good_code=0000,subtype_value=STEP:4",
                                TOOL_RESEARCH_TOOLS="manuals_search")
     assert both["splunk"]["smf"] == {"smf30": {**SMF30_MAPPED, "subtype_value": "STEP:4", "good_code": "0000"}}
+    # The site's own marked template alone is enough; without one the refusals below hold.
+    doc = _smf_gateway_doc()
+    doc["backend"]["templates"] = [{"name": "own", "offer_to_agent": True}]
+    (tmp_path / "own.json").write_text(json.dumps(doc))
+    own = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=None, ROUTE_TIMEOUT_S="600",
+                              TOOL_RESEARCH_DEADLINE_S="301", SPLUNK_GATEWAY_CONFIG_FILE=str(tmp_path / "own.json"))
+    assert own["tools"] == ["manuals_search", "splunk_search"] and not own["splunk"].get("smf")
     got = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=None, TOOL_RESEARCH_SPLUNK_SMF14_15=SMF14_15_RAW,
                               TOOL_RESEARCH_TOOLS="manuals_search")
     assert got["splunk"]["smf"] == {"smf14_15": {"index": "idx_b", "sourcetype": "st:b", "retention_days": 366,
@@ -4000,7 +4007,8 @@ def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
                  "retention_days, job, step, procstep, program, completion, abend, subtype; missing: abend",
                  id="a name missing"),
     pytest.param(SMF30_RAW.replace("job=F1", "job=Host"), "TOOL_RESEARCH_SPLUNK_SMF30 job must be a field name: a "
-                 "letter, then up to 63 of A-Z, a-z, 0-9 or '_', and none of the names the Splunk gateway refuses "
+                 "letter, then up to 63 of A-Z, a-z, 0-9, '_' or single dots between them, and none of the names the "
+                 "Splunk gateway refuses "
                  "(site_field_names in src/rosetta/gateways/smf_templates.json: search keywords, index and "
                  "time modifiers, and the templates' own names); the value is not shown", id="a name the gateway refuses"),
     pytest.param(SMF30_RAW.replace("retention_days=30", "retention_days=400"),
@@ -4033,10 +4041,11 @@ def test_splunk_search_site_names_are_refused_by_key_and_rule(tmp_path, raw, wan
                  "TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the agent's gateway secret has its own "
                  "Secret, rotation and readers", id="the agent Secret is Open WebUI's"),
     pytest.param({"TOOL_RESEARCH_SPLUNK_SMF30": None},
-                 "TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SMF30, "
-                 "TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64: the gateway's SMF templates have no "
-                 "default site names (ADR-0017 D3). Set at least one, or remove splunk_search from TOOL_RESEARCH_TOOLS",
-                 id="no SMF key"),
+                 "TOOL_RESEARCH_TOOLS names splunk_search with nothing to search with: set one of "
+                 "TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 and TOOL_RESEARCH_SPLUNK_SMF62_64 (the "
+                 "gateway's SMF templates have no default site names, ADR-0017 D3), or mark a template of your own with "
+                 "offer_to_agent in SPLUNK_GATEWAY_CONFIG_FILE, or remove splunk_search from TOOL_RESEARCH_TOOLS",
+                 id="no SMF key and no template of the site's own"),
     pytest.param({"TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW.replace("idx_a", "idx_z")},
                  "TOOL_RESEARCH_SPLUNK_SMF30 index must be listed in backend.allowed_indexes of "
                  "SPLUNK_GATEWAY_CONFIG_FILE: the gateway refuses to start otherwise (ADR-0015 D2); the value is not "

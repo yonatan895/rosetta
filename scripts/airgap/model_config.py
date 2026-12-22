@@ -1365,8 +1365,8 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
             if re.fullmatch(pattern, value) is None:
                 raise ValueError(f"{key} {name} must match {pattern}; the value is not shown")
         elif not smf_field_name_ok(name, value):
-            raise ValueError(f"{key} {name} must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9 or "
-                             "'_', and none of the names the Splunk gateway refuses (site_field_names in "
+            raise ValueError(f"{key} {name} must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9, "
+                             "'_' or single dots between them, and none of the names the Splunk gateway refuses (site_field_names in "
                              "src/rosetta/gateways/smf_templates.json: search keywords, index and time "
                              "modifiers, and the templates' own names); the value is not shown")
         names[name] = value
@@ -1389,7 +1389,7 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
                           smf: dict[str, dict[str, object]]) -> dict[str, object]:
     """ADR-0017 D4's render guards of splunk_search, in the chart helper's order: the gateway
     is deployed, the agent has a bearer Secret of its own, at least one SMF source has its site
-    names, and each SMF index is one the gateway may search. Who may use the tool is
+    names or the site marks a template of its own for the agent, and each SMF index is one the gateway may search. Who may use the tool is
     SPLUNK_TOOL_GROUPS, which the gateway's own check requires (require_tool_groups)."""
     if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
         raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true: the tool "
@@ -1414,18 +1414,22 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
         raise ValueError("TOOL_RESEARCH_SPLUNK_SECRET must differ from SPLUNK_GATEWAY_SECRET, "
                          "TOOL_RESEARCH_PIPE_SECRET, TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the "
                          "agent's gateway secret has its own Secret, rotation and readers")
-    if not smf:
-        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SMF30, "
-                         "TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64: the gateway's SMF "
-                         "templates have no default site names (ADR-0017 D3). Set at least one, or remove "
-                         "splunk_search from TOOL_RESEARCH_TOOLS")
-    # The gateway searches only its allowed indexes and refuses to start with an SMF index
-    # outside them (one replica: the Team model's tools would go down with it).
     try:
         doc = json.loads(_site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))
-        allowed = doc["backend"]["allowed_indexes"]
-    except (ValueError, KeyError, TypeError):
-        allowed = []
+        backend = doc["backend"]
+        allowed, templates = backend["allowed_indexes"], backend.get("templates")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        allowed, templates = [], None
+    own = isinstance(templates, list) and any(
+        isinstance(t, dict) and t.get("offer_to_agent") is True for t in templates)
+    if not smf and not own:
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search with nothing to search with: set one of "
+                         "TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 and "
+                         "TOOL_RESEARCH_SPLUNK_SMF62_64 (the gateway's SMF templates have no default site names, "
+                         "ADR-0017 D3), or mark a template of your own with offer_to_agent in "
+                         "SPLUNK_GATEWAY_CONFIG_FILE, or remove splunk_search from TOOL_RESEARCH_TOOLS")
+    # The gateway searches only its allowed indexes and refuses to start with an SMF index
+    # outside them (one replica: the Team model's tools would go down with it).
     for source, site_names in smf.items():
         if not isinstance(allowed, list) or site_names["index"] not in allowed:
             raise ValueError(f"{TOOL_RESEARCH_SPLUNK_SMF_KEYS[source]} index must be listed in backend.allowed_indexes "

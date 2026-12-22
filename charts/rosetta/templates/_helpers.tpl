@@ -824,15 +824,20 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- fail "toolResearch.splunk.secretName must differ from teamTools.splunk.secretName, toolResearch.pipeSecret.secretName, toolResearch.auditKey.secretName and every zosRead Secret: the agent's gateway secret has its own Secret, rotation and readers" -}}
 {{- end -}}
 {{- $smf := $s.smf | default dict -}}
-{{- if not $smf -}}
-{{- fail "toolResearch.tools names splunk_search without a block in toolResearch.splunk.smf (smf30, smf14_15 or smf62_64): the gateway's SMF templates have no default site names (ADR-0017 D3). Set at least one (TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64 in airgap.env), or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
+{{- /* The gateway check above parsed the configuration; its backend is an object there. */ -}}
+{{- $backend := (fromJson (toString $team.config)).backend | default dict -}}
+{{- $own := false -}}
+{{- range $backend.templates | default list -}}
+{{- if and (kindIs "map" .) (eq (toString .offer_to_agent) "true") }}{{ $own = true }}{{ end -}}
+{{- end -}}
+{{- if not (or $smf $own) -}}
+{{- fail "toolResearch.tools names splunk_search with nothing to search with: set a block in toolResearch.splunk.smf (TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64 in airgap.env; the gateway's SMF templates have no default site names, ADR-0017 D3), or mark a template of your own with offer_to_agent in teamTools.splunk.config, or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- $common := list "index" "sourcetype" "retention_days" "job" -}}
 {{- /* What smf30 may add (gateways/smf_templates.json owns the patterns): name to pattern. */ -}}
 {{- $may := dict "subtype_value" "[A-Za-z0-9_.:-]{1,64}" "good_code" "0{1,8}" -}}
 {{- $wanted := dict "smf30" (concat $common (list "step" "procstep" "program" "completion" "abend" "subtype")) "smf14_15" (concat $common (list "dataset" "record_type")) "smf62_64" (concat $common (list "dataset" "record_type")) -}}
-{{- /* The gateway check above parsed the configuration; its backend is an object there. */ -}}
-{{- $allowed := ((fromJson (toString $team.config)).backend | default dict).allowed_indexes | default list -}}
+{{- $allowed := $backend.allowed_indexes | default list -}}
 {{- range $source, $block := $smf -}}
 {{- $want := index $wanted $source -}}
 {{- $key := printf "TOOL_RESEARCH_SPLUNK_%s" (upper $source) -}}
@@ -852,8 +857,8 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- $text := toString $value -}}
 {{- /* The shape only: the reserved names are the gateway's data file's (gateways/smf_templates.json),
      checked by validate and the deploy mapper with the gateway's own rule. */ -}}
-{{- $rule := "a field name: a letter, then up to 63 of A-Z, a-z, 0-9 or '_'" -}}
-{{- $fits := and (kindIs "string" $value) (regexMatch "^[A-Za-z][A-Za-z0-9_]{0,63}$" $text) -}}
+{{- $rule := "a field name: a letter, then up to 63 of A-Z, a-z, 0-9, '_' or single dots between them" -}}
+{{- $fits := and (kindIs "string" $value) (le (len $text) 64) (regexMatch "^[A-Za-z][A-Za-z0-9_]*([.][A-Za-z0-9_]+)*$" $text) -}}
 {{- if eq $name "index" -}}
 {{- $rule = "1 to 80 of A-Z, a-z, 0-9, '_' or '-', not starting with '-'" -}}
 {{- $fits = and (kindIs "string" $value) (regexMatch "^[A-Za-z0-9_][A-Za-z0-9_-]{0,79}$" $text) -}}

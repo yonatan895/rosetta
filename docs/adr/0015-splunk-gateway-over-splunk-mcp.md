@@ -371,6 +371,18 @@ defaults: keep it at the site.
   the agent's listing and every Team-model listing and call are byte-identical
   to the build before it.
 
+## Proposed amendment: templates written and checked at the site
+
+- **Status:** proposed 2026-12-22, pending the maintainer.
+- Every template may take the two z/OS name kinds the repository's SMF templates already use (a member-style
+  name, a full data set name): anchored patterns with no quote, backslash, pipe or wildcard, inside double quotes
+  as before (D3). They are refused as macro arguments, because their `$` could meet D9's `$arg$`.
+- The gateway's module checks candidate templates offline with the same loader and composer, and on request runs
+  each example, and a slow form beside it, through the deployed configuration. It prints searches and rows to its
+  terminal only. Whoever may exec into the gateway pod could already read its token, so it opens no new way in.
+- One wrong template still stops the start. *Alternative considered:* skip it and serve the rest (rejected:
+  the loss would show only as a question answered worse).
+
 ## Proposed amendment: guard (b) reads SPLUNK_TOOL_GROUPS
 
 - **Status:** proposed 2026-12-22, pending the maintainer; decided in [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).
