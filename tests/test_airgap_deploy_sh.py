@@ -1131,10 +1131,11 @@ def test_gateway_keys_wired_when_secret_set(tree):
 
 
 def _policy_inventory(tree, **meta_extra):
-    meta = {"name": "rag-agent-ingress", "namespace": "ns", **meta_extra}
     path = tree[0] / "existing-policy.json"
     path.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
-        {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta},
+        {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+         "metadata": {"name": name, "namespace": "ns", **meta_extra}}
+        for name in ("rag-agent-ingress", "rag-qdrant-ingress")
     ]}))
     return str(path)
 
@@ -1146,6 +1147,8 @@ def test_agent_networkpolicy_is_rendered_by_default_and_announced(tree):
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "kind: NetworkPolicy" in rendered and "name: rag-agent-ingress" in rendered
     assert "==> NetworkPolicy rag-agent-ingress: agent HTTP 8080 only from this namespace" in r.stdout
+    assert "name: rag-qdrant-ingress" in rendered
+    assert "==> Qdrant NetworkPolicy rag-qdrant-ingress: Qdrant 6333 and 6334 only from" in r.stdout
 
 
 def test_next_ordinary_deploy_adopts_the_owned_networkpolicy(tree):
@@ -1191,10 +1194,11 @@ def test_disabling_the_networkpolicy_leaves_removal_to_the_release(tree):
     r = _run(tree, ("AGENT_NETWORK_POLICY", "false"))
     assert r.returncode == 0, r.stderr
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    # AGENT_NETWORK_POLICY governs only the agent ingress policy (docs/deploy.md
+    # AGENT_NETWORK_POLICY governs the agent and Qdrant ingress policies (docs/deploy.md
     # #agent-networkpolicy); the OpenObserve egress-deny policy is its own
     # object and stays rendered.
-    assert "name: rag-agent-ingress" not in rendered
+    assert "name: rag-agent-ingress" not in rendered and "name: rag-qdrant-ingress" not in rendered
+    assert "==> Qdrant NetworkPolicy off (AGENT_NETWORK_POLICY=false)" in r.stdout
     assert "name: openobserve-egress-deny" in rendered
     assert "off (AGENT_NETWORK_POLICY=false)" in r.stdout
     assert "upgrade" in _helm_log(tree)

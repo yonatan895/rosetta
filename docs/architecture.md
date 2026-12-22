@@ -101,7 +101,7 @@ complete its answer-context integration; see the workload status table below.
 | `bm25-weights` | Baked in images | — | FastEmbed `Qdrant/bm25`; no runtime download |
 
 - **Storage Constraint:** Qdrant persistent data volume **must** be RWO Block storage (NFS and object storage are refused). Ingest work volume is also RWO Block. The corpus volume may be mounted as read-only NFS or PVC.
-- **Networking:** ClusterIP services only. No public Route to Qdrant. No Route reaches the agent (ADR-0018): its ClusterIP 8080 API port serves in-cluster tools, and users reach the product through the Open WebUI Route. A default-on ingress NetworkPolicy (`AGENT_NETWORK_POLICY`, agent pods only) limits 8080 to the release namespace, monitoring and operator-listed namespaces ([deploy.md](deploy.md#agent-networkpolicy)). Inter-node Qdrant gossip is plaintext on the CNI (`config.cluster.p2p.enable_tls: false` in `values.yaml`) because cluster certificates are not mounted.
+- **Networking:** ClusterIP services only. No public Route to Qdrant. No Route reaches the agent (ADR-0018): its ClusterIP 8080 API port serves in-cluster tools, and users reach the product through the Open WebUI Route. A default-on ingress NetworkPolicy (`AGENT_NETWORK_POLICY`, agent pods only) limits 8080 to the release namespace, monitoring and operator-listed namespaces ([deploy.md](deploy.md#agent-networkpolicy)). The same switch limits the Qdrant ports to their clients and the peer port to the peers ([deploy.md](deploy.md#qdrant-networkpolicy)). Inter-node Qdrant gossip is plaintext on the CNI (`config.cluster.p2p.enable_tls: false` in `values.yaml`) because cluster certificates are not mounted.
 
 ### 3.2 Canonical Deployment Standard Across Environments
 

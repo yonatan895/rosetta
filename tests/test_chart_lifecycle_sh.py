@@ -402,13 +402,27 @@ def test_published_bundle_entry_uses_resolved_operator_values(tmp_path):
         'test "$4" = dist/chart-lifecycle-b.yaml\n'
         'touch lifecycle-invoked\n'
     )
+    bindir, log = tmp_path / 'bin', tmp_path / 'calls.jsonl'
+    bindir.mkdir()
+    (bindir / 'kubectl').write_text(KUBECTL_STUB)
+    (bindir / 'kubectl').chmod(0o755)
     result = subprocess.run(
         ['sh', str(root / 'scripts/ci/rehearse_chart.sh')],
-        env={'PATH': os.environ['PATH'], 'NAMESPACE': 'cli-namespace'},
+        env={'PATH': str(bindir) + os.pathsep + os.environ['PATH'], 'NAMESPACE': 'cli-namespace',
+             'CALL_LOG': str(log), 'STATE_FILE': str(tmp_path / 'state.json')},
         text=True, capture_output=True, check=False, timeout=10,
     )
     assert result.returncode == 0, result.stderr
     assert (root / 'lifecycle-invoked').exists()
+    # The rehearsal's agent, in its own namespace, is admitted to Qdrant for the rehearsal only.
+    admit, remove = [json.loads(line) for line in log.read_text().splitlines()]
+    policy = yaml.safe_load(admit['input'])
+    assert admit['args'][:3] == ['-n', 'cli-namespace', 'apply']
+    assert remove['args'][:5] == ['-n', 'cli-namespace', 'delete', 'networkpolicy', policy['metadata']['name']]
+    assert policy['spec']['ingress'] == [{
+        'from': [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'cli-namespace-chart'}},
+                  'podSelector': {'matchLabels': {'app': 'rag-agent'}}}],
+        'ports': [{'protocol': 'TCP', 'port': 6333}]}]
     a, b = [yaml.safe_load((root / f'dist/chart-lifecycle-{suffix}.yaml').read_text())
             for suffix in ('a', 'b')]
     assert a['ingest']['enabled'] is False

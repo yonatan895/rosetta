@@ -869,6 +869,7 @@ def test_verified_digest_renders_images_by_digest_keeping_tag_env():
 # ------------------------------------------------- agent NetworkPolicy
 
 POLICY_KEY = ("NetworkPolicy", "rag-agent-ingress")
+QDRANT_POLICY_KEY = ("NetworkPolicy", "rag-qdrant-ingress")
 ROUTER_LABEL = {"network.openshift.io/policy-group": "ingress"}
 MONITORING_LABEL = {"network.openshift.io/policy-group": "monitoring"}
 UWM_NAME = {"kubernetes.io/metadata.name": "openshift-user-workload-monitoring"}
@@ -915,7 +916,8 @@ def test_networkpolicy_default_on_is_agent_only_ingress_only():
     assert policy["spec"]["ingress"] == [
         {"from": [{"podSelector": {}}], "ports": [{"protocol": "TCP", "port": 8080}]}
     ]
-    assert [k for k in docs if k[0] == "NetworkPolicy"] == [POLICY_KEY, ("NetworkPolicy", "openobserve-egress-deny")]
+    assert {k for k in docs if k[0] == "NetworkPolicy"} == {
+        POLICY_KEY, QDRANT_POLICY_KEY, ("NetworkPolicy", "openobserve-egress-deny")}
     # The selector is the Deployment's pod label, so Qdrant/OpenObserve/ingest are not selected.
     labels = docs["Deployment", "rag-agent"]["spec"]["template"]["metadata"]["labels"]
     assert labels == policy["spec"]["podSelector"]["matchLabels"]
@@ -981,8 +983,53 @@ def test_networkpolicy_semantics_for_the_documented_counterexamples():
 def test_networkpolicy_disabled_renders_nothing_and_leaves_the_rest_unchanged():
     on = run_new_template(_policy_values(metrics={"enabled": True}))
     off = run_new_template(_policy_values(metrics={'enabled': True}, networkPolicy={'enabled': False}))
-    assert POLICY_KEY in on and POLICY_KEY not in off
-    assert {k: v for k, v in on.items() if k != POLICY_KEY} == off
+    policies = {POLICY_KEY, QDRANT_POLICY_KEY}
+    assert policies <= set(on) and not policies & set(off)
+    assert {k: v for k, v in on.items() if k not in policies} == off
+
+
+def _pod_labels(docs):
+    """(labels, whether a container is given a Qdrant address) of every pod template in a render."""
+    for (kind, name), doc in docs.items():
+        spec = doc.get("spec") or {}
+        template = (spec.get("jobTemplate") or {}).get("spec", spec).get("template")
+        if template:
+            env = {e["name"] for c in template["spec"]["containers"] for e in c.get("env") or []}
+            yield f"{kind}/{name}", template["metadata"]["labels"], "QDRANT_URL" in env
+
+
+def test_qdrant_policy_admits_exactly_the_qdrant_clients_and_the_peers():
+    """Every pod the chart gives a Qdrant address reaches the client ports, no other pod does, and the
+    peer port, which asks for no key, is open to the peers alone. The Qdrant pods come from the vendored
+    chart under a release name of the site's own."""
+    release = {"qdrantRelease": "corpus-qdrant"}
+    docs = run_new_template({**release, "metrics": {"enabled": True}, "siteEval": {"enabled": True}, **FEEDBACK_ON})
+    policy = docs[QDRANT_POLICY_KEY]
+    pods = [*_pod_labels(docs), *_pod_labels(run_new_job_only({**release, "ingest": {"corpusPVC": "corpus"}})),
+            *_pod_labels(run_new_template({**release, "ingest": {"generations": {"args": ["list"]}}}))]
+    assert {name for name, _, client in pods if client} == {
+        "Deployment/rag-agent", "Job/ingest", "Job/generations", "CronJob/rag-site-eval"}
+    assert {name for name, _, client in pods if not client} == {
+        "Deployment/openobserve", "Deployment/otelcol", "StatefulSet/rag-feedback"}
+    here, stranger = _ns("ns"), _ns("someone-else")
+    for name, labels, client in pods:
+        reached = [port for port in (6333, 6334, 6335) if policy_allows(policy, *here, port, labels)]
+        assert reached == ([6333, 6334] if client else []), name
+        assert not any(policy_allows(policy, *stranger, port, labels) for port in (6333, 6334, 6335)), name
+
+    r = run(["helm", "template", release["qdrantRelease"], str(next(REPO.glob("charts/qdrant-*.tgz"))),
+             "-f", str(REPO / "charts/qdrant-openshift.values.yaml")], cwd=REPO)
+    assert r.returncode == 0, r.stderr
+    (qdrant,) = [d for d in yaml.safe_load_all(r.stdout) if d and d["kind"] == "StatefulSet"]
+    peer = qdrant["spec"]["template"]["metadata"]["labels"]
+    assert policy["spec"]["policyTypes"] == ["Ingress"]
+    assert policy["spec"]["podSelector"]["matchLabels"].items() <= peer.items()
+    # 6333 too: a shard transfer by snapshot downloads from the sending peer over REST.
+    assert [port for port in (6333, 6334, 6335) if policy_allows(policy, *here, port, peer)] == [6333, 6335]
+    assert not policy_allows(policy, *stranger, 6335, peer)
+    another = {**peer, "app.kubernetes.io/instance": "another-qdrant"}
+    assert not policy["spec"]["podSelector"]["matchLabels"].items() <= another.items()
+    assert not policy_allows(policy, *here, 6335, another)
 
 
 @pytest.mark.parametrize("mutate", [
@@ -5404,15 +5451,14 @@ def test_site_eval_off_by_default_renders_nothing_and_changes_nothing(zos_chart)
 
 
 def test_site_eval_on_adds_one_cronjob_and_one_claim_and_changes_nothing_else(zos_chart):
-    """On adds exactly the CronJob and the claim; every other object, the agent Deployment and
-    every NetworkPolicy included, is unchanged. No policy selects the evaluation pod, so none
-    admits traffic to it; none is needed for Qdrant or the model gateway (no policy there
-    admits callers by pod label)."""
+    """On adds exactly the CronJob and the claim, and the evaluation pod's label to the policy of the
+    Qdrant pods, which admits callers by label; every other object, the agent Deployment included,
+    is unchanged. No policy selects the evaluation pod, so none admits traffic to it."""
     for extra, chart in (({}, CHART), (_every_agent_env_values(), zos_chart)):
         off = run_new_template(extra, chart=chart)
         on = run_new_template({**extra, "siteEval": {"enabled": True}}, chart=chart)
         assert set(on) - set(off) == SITE_EVAL_OBJECTS and set(off) <= set(on)
-        assert {key for key in off if on[key] != off[key]} == set()
+        assert {key for key in off if on[key] != off[key]} == {QDRANT_POLICY_KEY}
         pod_labels = on["CronJob", "rag-site-eval"]["spec"]["jobTemplate"]["spec"]["template"]["metadata"]["labels"]
         for key, policy in on.items():
             if key[0] == "NetworkPolicy":

@@ -156,7 +156,7 @@ _SEC_CONTEXT = "Optional ingest: contextual retrieval prefixes (default off)"
 _SEC_TRACING = "Tracing (ON by default)"
 _SEC_CHAT = "Chat and retrieval behavior"
 _SEC_METRICS = "Optional metrics (default off)"
-_SEC_NETPOL = "Agent ingress NetworkPolicy (default ON)"
+_SEC_NETPOL = "Agent and Qdrant ingress NetworkPolicies (default ON)"
 _SEC_FEEDBACK = "Answer-feedback service (ADR-0005, default OFF)"
 _SEC_OWUI = "Open WebUI docs front end (ADR-0007, default ON)"
 _SEC_TEAM = "Team tools: Splunk gateway (ADR-0015)"
@@ -784,10 +784,11 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="derived",
     ),
 
-    # --- Agent ingress NetworkPolicy ---
+    # --- Agent and Qdrant ingress NetworkPolicies ---
     OperatorKey(
         "AGENT_NETWORK_POLICY", _SEC_NETPOL, "bool", True,
-        "Render rag-agent-ingress NetworkPolicy restricting HTTP 8080 to approved namespaces.",
+        "Render the rag-agent-ingress (agent HTTP 8080 from approved namespaces) and rag-qdrant-ingress "
+        "(Qdrant ports from their clients and peers) NetworkPolicies.",
         _EX_MAP, helm_path="networkPolicy.enabled",
         lifecycle="interlock",
     ),
