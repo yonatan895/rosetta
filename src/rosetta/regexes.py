@@ -24,14 +24,20 @@ WORD_END = r"(?![^\W\u05D0-\u05EA])"
 # - CICS DFH cards with 0-2 middle letters and no trailing severity
 #   (DFHAC2006, DFHSI1579, DFH0690);
 # - IMS DFS codes with optional trailing severity (DFS058 alongside DFS058I);
-# - 4-letter-prefix codes (DSNA670I, TSSC001E, BPXI040I, CSLM000I).
+# - 4-letter-prefix codes (DSNA670I, TSSC001E, BPXI040I, CSLM000I);
+# - JES3 IAT and XL C/C++ CCN messages, four digits and mostly no severity (IAT6140, CCN3012);
+# - JES2 HASP messages, three or four digits and mostly no severity ($HASP395, $HASP1300),
+#   and its HASPH ones, three digits and a severity ($HASPH027I). The "$" is no part of the
+#   identifier: manuals and operators write it or leave it out. Module and member names of the
+#   three (IATUX29, HASPXJ00, CCNDRVR) have letters where the digits stand.
 # One shared pattern on purpose: ingest payloads and query parsing use the
 # same helper, so a token either matches on both sides or neither — there
 # is no asymmetric false positive, only term matching. Tune before widening
 # further; see retrieval.md Appendix A.
 MSG_RE = re.compile(
     WORD_START
-    + r"([A-Z]{3}\d{2,5}[A-Z]|DFH[A-Z]{0,2}\d{4,5}|DFS\d{3,4}[A-Z]?|[A-Z]{4}\d{2,5}[A-Z])"
+    + r"([A-Z]{3}\d{2,5}[A-Z]|DFH[A-Z]{0,2}\d{4,5}|DFS\d{3,4}[A-Z]?|[A-Z]{4}\d{2,5}[A-Z]"
+    r"|(?:IAT|CCN)\d{4}|HASP\d{3,4}|HASPH\d{3}[A-Z])"
     + WORD_END
 )
 # Prefer precision: xx-suffixed PARMLIB-style names (IEASYSxx, PROGxx) or short

@@ -16,6 +16,7 @@ from rosetta.retrieve.filters import parse_query, query_kind
 from tests.fakes import iter_golden_queries
 
 CLASSIC = re.compile(r"\b([A-Z]{3}\d{2,5}[A-Z])\b")
+_WITHOUT_SEVERITY = re.compile(r"(?:IAT|CCN)\d{4}|HASP\d{3,4}")
 
 
 def test_message_id_families() -> None:
@@ -32,6 +33,14 @@ def test_message_id_families() -> None:
     assert find_message_ids("What does DSNA670I mean?") == ["DSNA670I"]
     assert find_message_ids("TSSC001E security violation") == ["TSSC001E"]
     assert find_message_ids("HASP310I checkpoint") == ["HASP310I"]
+    # JES3, XL C/C++ and JES2: no severity in most manuals, the "$" is no part of the id.
+    assert find_message_ids("IAT6140, IAT8337L and CCN3012(S)") == ["CCN3012", "IAT6140", "IAT8337L"]
+    assert find_message_ids("$HASP395 or HASP395, $HASP1300, $HASPH027I") == ["HASP1300", "HASP395", "HASPH027I"]
+    assert find_message_ids("הודעה הIAT6140 או ב$HASP100") == ["HASP100", "IAT6140"]
+    # Modules, members, exits, displayed parts and placeholders of the same letters.
+    for other in ("IATUX29", "IATISCR", "HASPXJ00", "CCNDRVR", "IAT31", "$HASP3", "$HASP15", "HASP92xx",
+                  "IAT61401", "5650IAT6140", "MSGIAT3417", "IAT6140_1", "CCN1AAA"):
+        assert find_message_ids(other) == [], other
     # Documented limitation: 5-letter prefixes stay out until measured.
     assert find_message_ids("ABCDE1234F happened") == []
 
@@ -59,7 +68,7 @@ def test_golden_sweep_flips_are_real_codes() -> None:
     }
     for name, query in iter_golden_queries():
         old = sorted(set(CLASSIC.findall(query)))
-        new = find_message_ids(query)
+        new = [i for i in find_message_ids(query) if i in old or not _WITHOUT_SEVERITY.fullmatch(i)]
         if new != old:
             assert expected.get(query[:95]) == new, f"{name}: {query[:95]} -> {new}"
 

@@ -1146,7 +1146,13 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   families it misses, added from real-corpus measurement — CICS `DFH` cards
   with 0–2 middle letters and no trailing severity (`DFHAC2006`,
   `DFHSI1579`), IMS `DFS` codes with optional severity (`DFS058` alongside
-  `DFS058I`), and 4-letter-prefix codes (`DSNA670I`, `TSSC001E`).
+  `DFS058I`), and 4-letter-prefix codes (`DSNA670I`, `TSSC001E`). JES3 `IAT` and
+  XL C/C++ `CCN` ids have four digits and an optional severity (`IAT6140`,
+  `IAT8337L`, `CCN3012`); JES2 `HASP` ids have three or four digits and an
+  optional severity, `HASPH` ones three and a severity. The `$` of `$HASP395` is
+  no part of the identifier: `$HASP395` and `HASP395` are both read and stored as
+  `HASP395`. Module and member names of these products have letters where the
+  digits stand (`IATUX29`) and are not read.
 - **Members** `MEMBER_RE`: 3–8 uppercase letters ending in `xx` (PARMLIB
   convention: `IEASYSxx`) or 2 digits. Case-sensitive by design at ingest.
   Query-side only (`filters.MEMBER_QUERY_RE`): the same shape

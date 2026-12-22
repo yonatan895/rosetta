@@ -687,8 +687,8 @@ documents).
 - An entry range (the page's first and last entry around a bullet) is stripped
   at either edge, even above a footer folio: codes (`805 • 806`, `AC8 • AFB`),
   families with a lowercase placeholder (`0BB • 0Cx`) and message IDs
-  (`ICH408I • ICH409I`, `U901 • U902`). Tokens are case-sensitive hex, or
-  letters then a digit, so `Yes • No` stays. In the footer it counts as the
+  (`ICH408I • ICH409I`, `U901 • U902`, `$HASP458 • $HASP460`). Tokens are
+  case-sensitive hex, or letters then a digit (a `$` may lead), so `Yes • No` stays. In the footer it counts as the
   page's folio. Message manuals print it as a header, which the one-folio
   rule below used to keep on most pages.
 - A page has one folio: the number nearest the page's bottom end within the
@@ -1031,7 +1031,8 @@ forbidden. Precedence is message > syntax > table > narrative.
   `MESSAGE_SCAN_LINES = 6` non-blank lines (1-2 explanation
   lines may sit above the id card). The pattern covers the `MSG_RE`
   families — classic `XXXnnnY`, CICS `DFH` cards, IMS `DFS` codes with
-  optional severity, 4-letter prefixes — but stays line-anchored, so a bare
+  optional severity, 4-letter prefixes; not the `IAT`, `CCN` and `HASP` ids
+  without one — but stays line-anchored, so a bare
   mid-line mention never flips a chunk. Widening it further changes
   `chunk_type` distribution — needs an eval, not a cleanup.
 - `syntax`: `"::="` anywhere, or ≥2 box-drawing lines, or ≥2 syntax-marker

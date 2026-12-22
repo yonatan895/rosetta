@@ -199,7 +199,7 @@ def _read_lines(
                     events.append(_Event(number, section, "open", value=value))
                 elif field := _FIELD_RE.match(line):
                     events.append(_Event(number, section, "field", value=field.group(1).casefold()))
-                elif head := MSG_RE.match(line):
+                elif head := MSG_RE.match(line, line.startswith("$")):  # "$HASP395" is stored without the "$"
                     mention = bool(_AFTER_MENTION_RE.match(line, head.end()) or _BEFORE_MENTION_RE.search(previous))
                     events.append(_Event(number, section, "head", entry=Entry("message", head.group(1)), mention=mention))
                 elif CODE_LINE_RE.match(line):

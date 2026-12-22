@@ -2162,6 +2162,15 @@ def test_the_part_that_says_what_to_do_carries_its_own_message_id(toc, pages):
     assert all("WID200I" in ids and "WID100I" not in ids for ids in beside_next)
 
 
+def test_an_entry_printed_with_a_dollar_and_no_severity_runs_on_too():
+    pages = [f"Widget messages\n$HASP100 WIDGET FULL\nExplanation: {_ENTRY_TEXT}",
+             f"{_ENTRY_ACTION}\n{re.sub(r'WID(\d+)I', r'$HASP\1', _NEXT_ENTRIES)}"]
+    toc = [[1, "Widget messages", 1]]
+    assert all("HASP100" in ids for ids in _ids_beside(toc, pages, _ENTRY_ACTION))
+    beside_next = _ids_beside(toc, pages, "none for the ready widget")
+    assert all("HASP200" in ids and "HASP100" not in ids for ids in beside_next)
+
+
 @pytest.mark.parametrize(
     "between, last",
     [
