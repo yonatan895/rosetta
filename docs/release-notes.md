@@ -2387,7 +2387,8 @@ the agent
   `[17: not a supplied excerpt]` and counted in the answer log (`excerpt_numbers_unsupplied`).
 - A chat answer lists what its numbers name, marked as not checked, before the `Citations:` list.
 - The numbers are taken out of earlier answers in a chat prompt and in a state of play.
-- Code stays as the model wrote it: inline, in a fence of any kind, or an indented block.
+- Only a number that stands as a reference changes; an index such as `TBL[3]` and what looks like code
+  stay as the model wrote them.
 - An earlier answer that held nothing but numbers is left out of the next prompt.
 
 To try it, set it in a development deployment and ask the same questions with and without it, or
@@ -2409,15 +2410,18 @@ This changes some chat answers with no key set. A model sometimes writes the num
 another source, and hid a number past the end of that list
 ([agent](agent.md#plain-excerpt-numbers)). In a chat answer now:
 
-- A number that labels a supplied excerpt is shown as `[#3]`, or `[#3, #5]` for two, and is no link.
-- Any other number Open WebUI would link, and an index such as `TBL[3]`, gets a blank after the
-  bracket (`[ 40]`, `TBL[ 3]`) and is no link.
-- Code and every other bracket stay as the model wrote them.
+- A number that stands as a reference and labels a supplied excerpt is shown as `[#3]`, or
+  `[#3, #5]` for two, and is no link. A reference stands at the start of a line, after a blank or an
+  opening bracket, or after another reference.
+- Everything else stays as the model wrote it: code, an index such as `TBL[3]`, a number directly
+  after a word or a full stop, and a number that labels no supplied excerpt. Open WebUI may still
+  link these.
 
 A number that linked to the right source is no link now either. The `Citations:` list, its check, the
-source cards, the rating and `/v1/answer` are unchanged. Prompts are unchanged: an earlier answer
-enters the next prompt with its numbers as the model wrote them (its own `[#3]` as `[3]`). Nothing in the answer says what
-`[#3]` names; `ANSWER_EXCERPT_NUMBERS_ENABLED` adds a list that does. Answers already stored in a
-chat keep their old form and links. There is nothing to set; to go back, deploy the release before.
+source cards, the rating and `/v1/answer` are unchanged. Prompts are unchanged, but for a `[#3]` that
+the model itself wrote in an earlier answer, which enters the next prompt as `[3]`. The answer
+text does not say what `[#3]` names; the source panel shows `[3]` before a source whose first
+supplied excerpt it is, and `ANSWER_EXCERPT_NUMBERS_ENABLED` adds a list. Answers already stored in
+a chat keep their old form and links. There is nothing to set; to go back, deploy the release before.
 
 Nothing is removed from the extension surface.

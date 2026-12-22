@@ -1315,10 +1315,11 @@ the excerpt's number, `[n]`, after each statement taken from it, and still write
 section. It is priced with that block, is the same for ordinary, coding and SPL turns and for every
 language, and nothing else in the prompt changes. Code decides what a reader sees of a number, the
 same in a stream, a buffered chat and `/v1/answer`:
-- A number that labels a supplied excerpt is shown as `[#n]`. The `#` is there because Open WebUI
-  turns a bare `[n]` into a link to the n-th entry of its own source list, which is another source.
-- Any other number is shown in words, `[17: not a supplied excerpt]`, and counted in the answer
-  log as `excerpt_numbers_unsupplied` when not 0.
+- In a reference (below), a number that labels a supplied excerpt is shown as `[#n]`. The `#` is there
+  because Open WebUI turns a bare `[n]` into a link to the n-th entry of its own source list, which is
+  another source.
+- Any other number of a reference is shown in words, `[17: not a supplied excerpt]`, and counted in
+  the answer log as `excerpt_numbers_unsupplied` when not 0.
 - A chat answer lists what the shown numbers name, one line per citation, under "Excerpt numbers in
   the text (placed by the model, not checked)", before the currency line and the validated list;
   in a stream that is a delta of its own. `/v1/answer` has no such list:
@@ -1328,34 +1329,41 @@ Citations, `verification_state` and the rejection counts are computed from the t
 wrote it, so they are what they would be with the key off for the same text. Only that a number names a
 supplied excerpt is checked; that the excerpt supports the statement is not. Numbers label the
 excerpts of one request, so they are taken out of earlier answers before those enter a chat prompt
-or a [state of play](#state-of-play).
-Code is never changed: inline backtick code, and fenced (backticks or tildes, any language or none)
-and indented blocks by CommonMark's rules, list items and quotes included. One rule decides it for the
-shown text, the list and earlier answers, in the model's whole text, so a plain fence that the finished
-answer loses still protects its code. An earlier answer that held only numbers is left out of the
-prompt; a state of play keeps it. A range (`[3-5]`) or `[Excerpt 3]` is ordinary text, and so is a
-marker over 256 characters; a bracketed number that is no reference (`[3]` in a sentence about an
-array) is read as one, so `TBL[3]` outside code is shown as `TBL[#3]` and enters the next prompt
-as `TBL`.
+or a [state of play](#state-of-play). An earlier answer that held only numbers is left out of the
+prompt; a state of play keeps it.
+
+*What is a reference.* One rule (`References`) serves the stream, the finished answer and history, key
+on or off. The marker's own position decides, so that a wrong guess about what is code does no harm:
+- `[n]` or `[n, m]` (up to 16 ASCII numbers, one blank or tab after a comma) is a reference at the
+  start of a line, after a blank, after a `(` that itself follows one of these, or directly after
+  another reference.
+- After anything else it stays as written, in every layout: `TBL[1]`, `X(2)[1]`, `DSN=SYS1.[1]`, and
+  also `text.[1]`. So does one after an equals sign and blanks, `N = [1]`.
+- Beside that, a coarse guard leaves as written what may be code: a line indented by four or more
+  (or a tab), everything from a run of three or more backticks or tildes, whatever stands before it,
+  to a line of its closing run, and inline code up to its closing run or the line's end. A block that
+  is never closed leaves the rest of the answer as written.
+
+A bare `[n]` left as written may still be a link in Open WebUI, and stays in history.
 
 <a id="plain-excerpt-numbers"></a>
 *With the key off* nothing is asked of the model, but it sometimes writes `[n]` anyway. Open WebUI
 v0.13.4 turns a bracket of ASCII numbers, `[3]`, `[3, 5]`, `[3,5]` or `[3#x]`, in any text that is
 not code into a link to the n-th entry of its own source list (the validated citations), whatever
-excerpt n was, and shows nothing for a number past the end of that list. So a chat answer
-(`/v1/chat`, `/v1/chat/completions`, streamed or buffered) that had an excerpt in its prompt shows
-exactly these forms differently (`PlainNumbers`); any other text stays:
-- A number that labels a supplied excerpt gets a `#`: `[#3]`, `[#3, #5]`, `[#3, 40]`.
-- A bracket with no such number, or directly after a name (`TBL[3]`, an index), gets a blank at its
-  start: `[ 40]`, `TBL[ 3]`. So does a list of numbers over 256 characters.
+excerpt n was, and shows nothing for a number past the end of that list. So in a chat answer
+(`/v1/chat`, `/v1/chat/completions`, streamed or buffered) a [reference](#excerpt-numbers) whose every
+number labels a supplied excerpt is shown with a `#`, `[#3]` or `[#3, #5]` (`PlainNumbers`), which is no
+link. Everything else stays as written, also where Open WebUI makes a link of it: `[40]` or `[3, 40]`
+with no excerpt 40, and an index such as `TBL[3]`.
 
-No list, no words and no log field go with it. Citations, `verification_state` and the source cards
+No list, no words and no log field go with it; the source panel of Open WebUI shows `[3]` before a
+source whose first supplied excerpt it is. Citations, `verification_state` and the source cards
 are unchanged. `/v1/answer` keeps the model's text, because Open WebUI does not show it. A feedback
-record holds a chat answer as it was shown. Known limit: a lone backtick that Open WebUI pairs with one
-on a later line moves what it reads as code; a number there may still link or be marked.
+record holds a chat answer as it was shown.
 Before any prompt is built from a chat request, key on or off, the numbers of its earlier answers go
 back to the form the model wrote (`bare_numbers`), so prompts hold what they held before and the
-model has no `[#n]` to copy; a `[#3]` or `[ 3]` that the model wrote itself becomes `[3]` too.
+model has no `[#n]` to copy; a `[#3]` that the model itself wrote in a reference's place becomes
+`[3]` too.
 
 <a id="the-currency-line"></a>
 **The currency line** (off by default; `answer_currency_line_enabled`, a
@@ -3092,7 +3100,8 @@ tokenizer share; a later named profile can carry its own instance.
     exactly the cut-off line (surrounding spaces and up to two line ends before
     it included), and states a ledger line of `plan_length` as the
     `malformed_reply` one, so every prompt holds what it held without these
-    keys. Its [excerpt numbers](#plain-excerpt-numbers) go back to `[n]` there too. An assistant message that held nothing but the cut-off line is left
+    keys. Its [excerpt numbers](#plain-excerpt-numbers) go back to `[n]` there
+    too. An assistant message that held nothing but the cut-off line is left
     out.
 - **Discovery:** `probe_gateway.py --probe-args`, run in the agent pod, sends
   one fixed synthetic prompt under each candidate argument set (no arguments,

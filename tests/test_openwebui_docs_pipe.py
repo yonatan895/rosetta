@@ -1048,10 +1048,10 @@ def test_the_agents_excerpt_numbers_are_shown_and_never_become_a_source():
 
 
 @pytest.mark.parametrize(("reader", "unknown"), [
-    ("ExcerptNumbers", "[9: not a supplied excerpt]"), ("PlainNumbers", "[ 9]")])
+    ("ExcerptNumbers", "[9: not a supplied excerpt]"), ("PlainNumbers", "[9]")])
 def test_the_models_own_section_stays_hidden_when_its_lines_open_with_shown_excerpt_numbers(reader, unknown):
     """The agent shows a leading [1] as [#1], and an unknown [9] in words with the excerpt-number
-    key and as [ 9] without it; the section's lines are hidden as they are with the model's own
+    key and as written without it; the section's lines are hidden as they are with the model's own
     form, the rejected citation among them."""
     from rosetta.agent import excerpt_numbers
 
@@ -1174,7 +1174,7 @@ def test_header_and_marker_patterns_equal_the_agents():
                           (docs_pipe._ALIAS_HEADER, cites._CITATION_ALIAS_HEADER_RE)):
         assert (copied.pattern, copied.flags) == (owner.pattern, owner.flags)
     # The list marker also takes a number as the agent shows it (rosetta.agent.excerpt_numbers).
-    shown = cites._MARKER_RE.pattern.replace(r"\[\d+\]", r"\[(?: ?#?\d+|\d+: not a supplied excerpt)\]")
+    shown = cites._MARKER_RE.pattern.replace(r"\[\d+\]", r"\[(?:#?\d+|\d+: not a supplied excerpt)\]")
     assert (docs_pipe._LIST_MARKER.pattern, docs_pipe._LIST_MARKER.flags) == (shown, cites._MARKER_RE.flags)
 
 

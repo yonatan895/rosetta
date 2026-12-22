@@ -500,135 +500,77 @@ def test_shown_answer_property_over_generated_answers():
 _NUMBERS_ON = {"answer_excerpt_numbers_enabled": True}
 
 
-@pytest.mark.parametrize(("written", "shown"), [
-    ("Do this [1]. Then [ 2, 1 ].", "Do this [#1]. Then [#2, #1]."),
-    ("Do this [2, 9].", "Do this [#2] [9: not a supplied excerpt]."),
-    ("Long [12345678901].", "Long [12345678901: not a supplied excerpt]."),
-    ("Use `A[9]` and ``B`[9]`` [1].", "Use `A[9]` and ``B`[9]`` [#1]."),
-    ("```jcl\n//A DD DSN=B[9]\n```\nDone [9].", "```jcl\n//A DD DSN=B[9]\n```\nDone [9: not a supplied excerpt]."),
-], ids=["supplied", "one of two", "a long number", "inline code", "a code block"])
-def test_an_excerpt_number_is_shown_for_what_it_names(written, shown):
-    from rosetta.agent.excerpt_numbers import ExcerptNumbers
+def test_an_excerpt_number_is_shown_for_what_it_names():
+    from rosetta.agent.excerpt_numbers import ExcerptNumbers, PlainNumbers
 
-    numbers = ExcerptNumbers({1: "cite one", 2: "cite two"})
-    assert numbers.feed(written) + numbers.close() == shown
+    cites = {1: "cite one", 2: "cite two"}
+    written = "Do this [1]. Then [2,1] or [2, 9] or [7]."
+    assert ExcerptNumbers(cites).whole(written) == (
+        "Do this [#1]. Then [#2, #1] or [#2] [9: not a supplied excerpt] or [7: not a supplied excerpt].")
+    assert PlainNumbers(cites).whole(written) == "Do this [#1]. Then [#2,#1] or [2, 9] or [7]."
 
 
 @pytest.mark.parametrize("form", [
-    "- ~~~\n  A[1]\n  ~~~\n\nThen <1>.",
-    "1. ~~~jcl\n   A[1]\n   ~~~\n2. Then <1>.",
-    "> ```\n> A[1]\n> ```\n> Then <1>.",
-    "> - ~~~\n>   A[1]\n\nThen <1>.",
-    "* ```\n  A[1]\nThen <1>.",
-    "About ~~~ <1>.\n~~~\nA[1]\n```\nA[1]\n~~~~\nThen <1>.",
-    "````\n```\nA[1]\n```\nA[1]\n```` x\nA[1]\n````\nThen <1>.",
-    "```\nA[1]\n- ```\nA[1]",
-    "  ~~~\nA[1]\n    ~~~\nA[1]\n   ~~~\nThen <1>.",
-    "```A[1]``` and <1>.",
-    "Text\n    goes on <1>.\n\n    A[1]\n\nThen <1>.",
-    "- Text\n\n    goes on <1>.\n\n      A[1]",
-    "```text A[1]\r\nA[1]\r\n```\r\nThen <1>.",
-], ids=["list item", "numbered item", "quote", "ends with its quote", "ends with its item", "other character",
-        "shorter run or text after it", "open at the end", "indented too far to close", "inline, not a fence",
-        "indented block", "indented block in an item", "carriage returns"])
-def test_what_is_code_by_commonmark_keeps_its_numbers_in_every_reader(form):
-    """Expected by hand from CommonMark's rules: A[1] stands in code, <1> marks a number in text. A
-    stream, the whole text and an earlier answer all read the same lines as code."""
-    from rosetta.agent.excerpt_numbers import ExcerptNumbers, without_numbers
+    "Set TBL[1], X(2)[1], A.B[1][1], DSN=[1], Y([1]) and N = [1] <1><1> (<1>).\n<1>, [1a] [1-2] [ 1] [1",
+    "- ~~~\n  [1]\n  ~~~\n\nThen <1>.",
+    "Run this job:\n    ```jcl\n    //A DD DSN=B[1]\n[1]\n    ```\nThen <1>.",
+    "- Set it:\n      ```\n      TBL[1] = 5\n      ```\n- Then <1>.",
+    "> 1. ~~~jcl\n>    [1]\n>    ~~~\n> Then <1>.",
+    "````\n```\n[1]\n~~~~\n[1]\n```` x\n[1]\n````\nThen <1>.",
+    "```A [1]``` and <1>.\nThen <1>.",
+    "Use `A [1]` and ``B ` [1]`` <1>, or ` [1].\nThen <1>.",
+    "Text\n    [1]\n\t[1]\n>     [1]\n  <1>",
+    "```text [1]\r\n[1]\r\n```\r\nThen <1>.",
+    "Open ```jcl\n[1]\n~~~\n[1]",
+], ids=["position", "list item", "indented under text", "indented in an item", "quoted item",
+        "other, shorter or longer run", "opened and closed on a line", "inline", "indented", "carriage returns",
+        "never closed"])
+def test_only_a_marker_that_stands_as_a_reference_changes_in_any_layout(form):
+    """<1> is a reference, [1] is left as written. The whole text and a stream agree, and an earlier
+    answer goes back to the written text, or, with the key on, loses its references."""
+    from rosetta.agent.excerpt_numbers import (
+        ExcerptNumbers,
+        PlainNumbers,
+        bare_numbers,
+        without_numbers,
+    )
 
     written, shown = form.replace("<1>", "[1]"), form.replace("<1>", "[#1]")
-    assert ExcerptNumbers({1: "cite one"}).whole(written) == shown
-    stream = ExcerptNumbers({1: "cite one"})
-    assert "".join(map(stream.feed, written)) + stream.close() == shown
-    assert without_numbers(shown) == form.replace(" <1>", "")
+    for reader in (ExcerptNumbers, PlainNumbers):
+        assert reader({1: "cite one"}).whole(written) == shown
+        stream = reader({1: "cite one"})
+        assert "".join(map(stream.feed, written)) + stream.close() == shown
+        assert reader({1: "cite one"}).finished(written, written, str) == shown
+    assert bare_numbers(shown) == written
+    assert without_numbers(shown) == form.replace(" <1>", "").replace("<1>", "")
 
 
-def test_no_split_of_a_streamed_answer_changes_its_excerpt_numbers():
-    """Generated texts of markers, near-markers and backticks: any split shows what the whole text
-    shows, and a text without code shows what one regular expression over the whole text gives."""
+def test_no_layout_or_split_makes_an_index_a_reference():
+    """Generated texts of code marks, indexes and references: whatever is read as code, nothing but a
+    # is added, only to a marker after a blank, a bracket or another marker, in every split alike."""
     import random
     import re
 
-    from rosetta.agent.excerpt_numbers import ExcerptNumbers, without_numbers
+    from rosetta.agent.excerpt_numbers import PlainNumbers, bare_numbers, without_numbers
 
-    cites = {n: f"cite {n}" for n in range(1, 6)}
-    pieces = ["[", "]", "1", "7", ",", " ", "\n", "`", "```", "~~~", "`" * 300, "\n- ", "\n> ", "\n    ", "a", "[2]", "[3, 8]", "[4", "x" * 90, "1, " * 40]
+    pieces = ["TBL[1]", "X(2)[3]", "DSN=[4]", " [2]", " [3, 5]", "[1]", " ([4])", " [9]", "[", "]", "1, " * 40, " ", "\n",
+              "\n- ", "\n> ", "\n    ", "`", "```", "\n```", "\n~~~", "`" * 300, "a", "= "]
     rng = random.Random(20261222)
-
-    def by_regex(marker):
-        digits = re.findall(r"\d+", marker[0])
-        supplied = [d for d in digits if len(d) < 10 and int(d) in cites]
-        shown = ["[" + ", ".join(f"#{int(d)}" for d in supplied) + "]"] if supplied else []
-        return " ".join(shown + [f"[{d}: not a supplied excerpt]" for d in digits if d not in supplied])
-
-    without_code = 0
+    changed = 0
     for _ in range(4000):
         text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 25)))
-        whole = ExcerptNumbers(cites)
-        shown = whole.feed(text) + whole.close()
-        split, parts, at = ExcerptNumbers(cites), [], 0
+        shown = PlainNumbers({n: "" for n in range(1, 6)}).whole(text)
+        split, parts, at = PlainNumbers({n: "" for n in range(1, 6)}), [], 0
         while at < len(text):
             step = rng.randint(1, 6)
             parts.append(split.feed(text[at:at + step]))
             at += step
         assert "".join(parts) + split.close() == shown
-        assert (split.lines(), split.unsupplied) == (whole.lines(), whole.unsupplied)
-        assert without_numbers(shown) == without_numbers(text)  # history reads the same lines as code
-        if not re.search(r"[`~]|\n    |^ {4}", text) and not re.search(r"\[[\d, ]{200}", text):
-            assert shown == re.sub(r"\[ *\d+(?: *, *\d+)* *\]", by_regex, text)
-            without_code += 1
-    assert without_code == 479
-
-
-@pytest.mark.parametrize(("written", "shown"), [
-    ("Do this [1]. Then [2,9], [9][1] or [1,\n2].", "Do this [#1]. Then [#2,9], [ 9][#1] or [#1,\n#2]."),
-    ("Set TBL[1][2] = 5 [1].", "Set TBL[ 1][ 2] = 5 [#1]."),
-    ("Not [1#a] or [" + "1, " * 100 + "1].", "Not [ 1#a] or [ " + "1, " * 100 + "1]."),
-    ("[1-2] [Excerpt 1] [1a] [1 ] (1) [^1] `A[1]`", None),
-    ("1. ```\n   A[1]\n   ```\n\n~~~\nB[1]\n~~~\n\n    C[1]", None),
-], ids=["labels", "an index", "other linked forms", "not linked", "code"])
-def test_with_no_key_a_number_stops_linking_and_history_gets_it_back(written, shown):
-    """Only what Open WebUI would link changes; `None`: nothing does. An earlier answer enters a
-    prompt as the model wrote it (but a list of numbers over 256 characters keeps its blank)."""
-    from rosetta.agent.excerpt_numbers import PlainNumbers, bare_numbers
-
-    numbers = PlainNumbers({1: "cite one", 2: "cite two"})
-    seen = numbers.feed(written) + numbers.close()
-    assert seen == (shown or written)
-    assert numbers.finished(written, written, str) == seen  # a buffered answer shows the same
-    assert (numbers.lines(), numbers.unsupplied) == ((), 0)
-    if len(written) < 256:
-        assert bare_numbers(seen) == written
-
-
-def test_no_text_keeps_a_link_or_loses_a_character_with_no_key():
-    """Generated prose, any split: Open WebUI's own tokenizer pattern (v0.13.4) finds nothing left
-    to link, and taking out each added # and blank gives the text the model wrote."""
-    import random
-    import re
-
-    from rosetta.agent.excerpt_numbers import PlainNumbers, bare_numbers
-
-    tokenizer = re.compile(r"(\[(?:\d+(?:#[^,\]\s]+)?(?:,\s*\d+(?:#[^,\]\s]+)?)*)\])+", re.ASCII)
-    pieces = ["[", "]", "1", "7", ",", " ", "\n", "a", "A", "[2]", "[3, 8]", "[4", "[9,\n1]", "[1#a]", "Step"]
-    rng = random.Random(20261222)
-    linked = 0
-    for _ in range(4000):
-        text = "Text " + "".join(rng.choice(pieces) for _ in range(rng.randint(1, 25)))
-        numbers, parts, at = PlainNumbers({n: "" for n in range(1, 6)}), [], 0
-        while at < len(text):
-            step = rng.randint(1, 6)
-            parts.append(numbers.feed(text[at:at + step]))
-            at += step
-        shown = "".join(parts) + numbers.close()
-        assert tokenizer.search(shown) is None
-        if tokenizer.search(text):
-            linked += 1
-            if "[ " not in text:  # else the model's own blank goes too
-                assert bare_numbers(shown) == text
-        elif not re.search(r"\[[\d,\s]{200}", text):
-            assert shown == text
-    assert linked == 3538
+        assert bare_numbers(shown) == text
+        assert re.search(r"[^\s(\]]\[#|[^\s]\(\[#|(?:TBL|\)|=)\[[^#\]]*\]\[#", shown) is None
+        assert "[#" not in without_numbers(shown)
+        changed += shown != text
+    assert changed == 1594
 
 
 class SplitCitingLLM(StreamingCitingLLM):
@@ -668,8 +610,8 @@ async def test_excerpt_numbers_change_the_shown_text_and_never_the_citations():
 @pytest.mark.anyio
 async def test_with_no_key_only_a_chat_answer_shows_its_numbers_differently():
     """The JSON answer, which no Open WebUI shows, keeps the model's text; a chat answer, streamed
-    or finished, has no bare number, and its citations and state are those of the JSON answer."""
-    content = ("Reissue it [2], then [7].\n\n```\nTBL[1] = 5\n```\n\nCitations:\n" + _hit(2).cite)
+    or finished, shows its reference as [#2], and its citations and state are the JSON answer's."""
+    content = ("Reissue it [2], then [7].\n\n```\nTBL[1] = 5 [1]\n```\n\nCitations:\n" + _hit(2).cite)
     fields = {"query": "IEA500I", "query_kind": "identifier",
               "hits": [_hit(1, _SUPPLIED_TEXT), _hit(2, _SUPPLIED_TEXT)]}
     chat = AnswerCoreInput(**fields, is_chat=True, messages=[ChatMessage(role="user", content="IEA500I")])
@@ -678,10 +620,10 @@ async def test_with_no_key_only_a_chat_answer_shows_its_numbers_differently():
     items = [item async for item in execute_answer_core_stream(chat, _deps(_settings(), SplitCitingLLM(content)))]
     streamed = items[-1]["output"]
 
-    assert plain.answer == "Reissue it [2], then [7].\n\nTBL[1] = 5"
-    assert finished.answer == streamed.answer == "Reissue it [#2], then [ 7].\n\nTBL[1] = 5"
+    assert plain.answer == "Reissue it [2], then [7].\n\nTBL[1] = 5 [1]"
+    assert finished.answer == streamed.answer == "Reissue it [#2], then [7].\n\nTBL[1] = 5 [1]"
     assert "".join(i["delta"] for i in items if i["type"] == "token") == (
-        content.replace("[2]", "[#2]").replace("[7]", "[ 7]"))
+        content.replace("[2]", "[#2]"))
     for output in (finished, streamed):
         assert (output.excerpt_numbers, output.excerpt_numbers_unsupplied) == ((), 0)
         for field in ("citations", "citations_inferred", "verification_state", "parsed"):

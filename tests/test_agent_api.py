@@ -5123,7 +5123,7 @@ def test_a_chat_answer_lists_what_its_excerpt_numbers_name_before_the_validated_
 
 
 def test_a_follow_up_prompt_holds_the_numbers_as_the_model_wrote_them(client, monkeypatch):
-    """With no key a chat shows [#1] and [ 4]; the shown answer sent back gives the next prompt the
+    """With no key a chat shows [1] as [#1]; the shown answer sent back gives the next prompt the
     bytes the model's own text gives, so the model sees no [#n] to copy."""
     cite, prompts = _hit().cite, []
 
@@ -5143,7 +5143,7 @@ def test_a_follow_up_prompt_holds_the_numbers_as_the_model_wrote_them(client, mo
 
     shown = ask()["choices"][0]["message"]["content"]
     listed = f"\n\n**Citations:**\n- {cite}"
-    assert shown == "Release the jobs [#1]. Then wait [ 4]." + listed
+    assert shown == "Release the jobs [#1]. Then wait [4]." + listed
     ask({"role": "assistant", "content": shown})
     ask({"role": "assistant", "content": written + listed})
     assert prompts[-1] == prompts[-2] and written in repr(prompts[-1])
