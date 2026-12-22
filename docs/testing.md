@@ -615,9 +615,10 @@ strict server dry run of every object of both releases, in an empty namespace un
 restricted pod security standard, then over an installed release (immutable fields). The
 operator scripts render the objects from the option sets in `scripts/ci/chart-options/`.
 `chart_options.py coverage` (no cluster, about 3 s, also a unit test) fails while a template
-branch that emits something is reached by no set. After adding an optional template or field,
-switch it on in the first set that accepts it; add a set only for options that exclude each
-other. It does not cover what a branch emits per entry of a list or table, what it prints
+branch that emits something is reached by no set; it counts, and where they give part of a
+value names, the helper-file branches that cannot be proven. After adding an optional template
+or field, switch it on in the first set that accepts it; add a set only for options that
+exclude each other. It does not cover what a branch emits per entry of a list or table, what it prints
 as `NOT CHECKED`, OpenShift's own admission, or an upgrade from an older release.
 
 ### Critical historical hazard sensitivity

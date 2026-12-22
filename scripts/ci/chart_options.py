@@ -53,7 +53,9 @@ ACTION = re.compile(r'\{\{-?\s*/\*.*?\*/\s*-?\}\}|\{\{(?:"(?:\\.|[^"\\])*"|`[^`]
 OPENS = ("if", "with", "range", "define", "block")
 SEPARATOR = re.compile(r"\s*^---[ \t]*$", re.MULTILINE)
 SILENT = re.compile(r"(?:/\*|end\b|else\b|if\b|with\b|range\b|define\b|block\b|fail\b|\$\w*\s*(?:,\s*\$\w+\s*)?:?=)")
-YAML_LINE = re.compile(r"(?m)^\s*(?:- )?[A-Za-z_][\w.-]*:(?:\s|$)")
+# In a helper file: a list item, a (quoted) key or a flow value, and the actions that can render one.
+ENTRY = re.compile(r"""(?m)^\s*(?:-(?:\s|$)|[{\[]|(["']?)[\w./-]+\1\s*:(?:\s|$))""")
+BLOCK = re.compile(r'\b(?:toYaml|toJson|n?indent|tpl)\b|\binclude\s+(?!"[\w.]+Guards")')
 
 
 @dataclass
@@ -63,11 +65,13 @@ class Branch:
     start: int
     parent: Branch | None = None
     end: int = 0
+    output: str = ""  # what it emits, an action as "x"
+    marked: bool = True
 
 
 def branches(name: str, text: str) -> list[Branch]:
-    """The branches that emit something. A helper file's branch counts when it emits YAML
-    lines; its other branches decide or refuse, and a caller's own branch shows the result."""
+    """The branches that emit something. In a helper file a branch that only answers a condition
+    ("true") or gives part of a value cannot hold a mark: it is returned unmarked, to be reported."""
     found: list[Branch] = []
     stack: list[Branch | None] = []
     for action in ACTION.finditer(text):
@@ -89,18 +93,20 @@ def branches(name: str, text: str) -> list[Branch]:
     if stack:
         fail(f"{name}: cannot read the template's blocks")
 
-    def emits(branch: Branch) -> bool:
-        inside = text[branch.start:branch.end]
-        output = ACTION.sub(lambda m: "" if SILENT.match(m.group()[2:].lstrip("- \t\r\n")) else "x", inside)
-        return bool(YAML_LINE.search(output) if name.startswith("_") else output.strip())
+    def shown(action: re.Match[str]) -> str:
+        body = action.group()[2:].lstrip("- \t\r\n")
+        return "" if SILENT.match(body) else "\n- x\n" if BLOCK.search(body) else "true" if "Guards" in body else "x"
 
-    return [branch for branch in found if emits(branch)]
+    for branch in found:
+        branch.output = ACTION.sub(shown, text[branch.start:branch.end]).strip()
+        branch.marked = not name.startswith("_") or bool(ENTRY.search(branch.output))
+    return [branch for branch in found if branch.output]
 
 
 def mark(name: str, text: str) -> tuple[str, list[Branch]]:
     """The template with one comment line at the start of each branch, indented as what follows."""
-    marked = branches(name, text)
-    for branch in reversed(marked):
+    found = branches(name, text)
+    for branch in reversed([branch for branch in found if branch.marked]):
         # Helm drops comments before a separator, so a branch that opens a document is marked inside it.
         opening = SEPARATOR.match(text, branch.start)
         at = opening.end() if opening else branch.start
@@ -110,7 +116,7 @@ def mark(name: str, text: str) -> tuple[str, list[Branch]]:
             line = text[text.rfind("\n", 0, at) + 1:at]
         indent = line[:len(line) - len(line.lstrip())] + ("    " if rest.strip() else "")
         text = f"{text[:at]}\n{indent}{MARK}{branch.where}" + (f"\n{indent}" if rest.strip() else "") + text[at:]
-    return text, marked
+    return text, found
 
 
 # --- the operator's render ----------------------------------------------------------------
@@ -185,6 +191,7 @@ def copy_tree(tree: Path) -> Path:
 def rendered_sets(namespace: str) -> list[Object]:
     """Every object of every set, after the proof that together they reach the whole chart."""
     expected: list[Branch] = []
+    unmarked: list[Branch] = []
     files: set[str] = set()
     kinds: set[str] = set()
     names = option_sets()
@@ -197,7 +204,8 @@ def rendered_sets(namespace: str) -> list[Object]:
             text, found = mark(name, path.read_text(encoding="utf-8"))
             for tree in marked:
                 (tree / TEMPLATES / name).write_text(text, encoding="utf-8")
-            expected += found
+            expected += [branch for branch in found if branch.marked]
+            unmarked += [branch for branch in found if not branch.marked]
             if not path.name.startswith("_"):
                 files.add(f"rosetta/templates/{name}")
                 kinds |= set(re.findall(r"(?m)^kind: *(\w+)", text))
@@ -219,6 +227,9 @@ def rendered_sets(namespace: str) -> list[Object]:
         fail(f"kinds in the templates that no option set renders: {', '.join(sorted(kinds - own))}")
     print(f"chart-options: {len(names)} option sets reach {len(expected)} of {len(expected)} branches, "
           f"{len(files)} of {len(files)} template files and {len(kinds)} of {len(kinds)} kinds of the application chart")
+    values = [branch.where for branch in unmarked if set(branch.output.split()) != {"true"}]
+    print(f"chart-options: not counted, in helper files: {len(unmarked) - len(values)} branches that only answer a condition, "
+          f"{len(values)} that give part of a value: {', '.join(values)}")
     return submitted
 
 

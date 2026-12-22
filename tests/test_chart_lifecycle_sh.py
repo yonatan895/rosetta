@@ -228,42 +228,42 @@ def kubectl_calls(calls, *verbs):
 def test_full_sequence_green(harness):
     result, calls = run_harness(harness)
     assert result.returncode == 0, result.stderr
-    ops = [a[0] for a in helm_calls(calls)]
+    helm = helm_calls(calls)
+    ops = [a[0] for a in helm]
     mutating = [o for o in ops if o in ('install', 'upgrade', 'rollback')]
     assert mutating == ['install', 'upgrade', 'upgrade', 'upgrade', 'rollback', 'upgrade', 'upgrade']
-    for args in helm_calls(calls):
+    for args in helm:
         if args[0] in ('install', 'upgrade', 'rollback'):
             assert '--server-side=false' in args
     assert 'status' in ops  # revision probes between mutations
     # Helm --timeout needs a duration unit.
-    for a in helm_calls(calls):
+    for a in helm:
         if '--timeout' in a:
             assert re.fullmatch(r'[0-9]+(s|m|h)', a[a.index('--timeout') + 1]), a
     # Fault injection: values-a, only the bad tag set.
-    [fault] = [a for a in helm_calls(calls) if '--set' in a]
-    assert 'images.agent.tag=0000000000000000000000000000000000000000' in fault
+    [fault] = [a for a in helm if '--set' in a]
+    assert 'images.agent.tag=' + '0' * 40 in fault
     assert str(harness[0] / 'values-a.yaml') in fault
     # Rollback targets the A revision captured at install.
-    [rollback] = [a for a in helm_calls(calls) if a[0] == 'rollback']
+    [rollback] = [a for a in helm if a[0] == 'rollback']
     assert rollback[1:3] == ['chart-lifecycle', '1']
-    # Smoke (exec) runs at every stable step and after recovery: 7 total.
-    # Six use full rollout gating; the post-fault one gates on availability
+    # Smoke runs at every stable step and after recovery.
+    # Six use full rollout gates; the post-fault one gates on availability
     # instead (rollout status would wedge on the failed ReplicaSet).
     assert sum('smoke_search.py' in ' '.join(c['args']) for c in kubectl_calls(calls, 'exec')) == 7
     assert len(kubectl_calls(calls, 'rollout')) == 6
     [wait] = kubectl_calls(calls, 'wait')
     assert '--for=condition=Available' in wait['args']
-    # Our namespace is removed if all pass.
+    # Our namespace is removed.
     [delete] = kubectl_calls(calls, 'delete')
     assert delete['args'][1] == 'namespace'
-    # DATA_NS sees reads only, never mutations.
+    # DATA_NS sees reads only.
     for c in kubectl_calls(calls):
         args = c['args']
         if '-n' in args and args[args.index('-n') + 1] == 'data-plane':
             assert verb_of(c) == 'get', args
     # Secret/ConfigMap copies land in the chart namespace without stale identity.
-    applies = [c['input'] for c in kubectl_calls(calls, 'apply')]
-    copies = [a for a in applies if 'namespace: chart-ns' in a]
+    copies = [c['input'] for c in kubectl_calls(calls, 'apply') if 'namespace: chart-ns' in c['input']]
     assert len(copies) >= 3
     assert all('uid:' not in a and 'resourceVersion:' not in a for a in copies)
     assert 'chart lifecycle complete' in result.stdout
@@ -422,12 +422,14 @@ def test_option_sets_reach_all_but_a_planted_option(tmp_path):
         shutil.copytree(ROOT / name, tmp_path / name)
     for name in ('deploy', 'src', 'images.txt'):
         (tmp_path / name).symlink_to(ROOT / name)
-    (tmp_path / 'charts/rosetta/templates/planted.yaml').write_text(
-        '{{- if .Values.planted }}\nkind: Secret\n{{- end }}\n')
+    templates = tmp_path / 'charts/rosetta/templates'
+    planted = '{{- if .Values.x }}'
+    (templates / 'planted.yaml').write_text(planted + '\nkind: Secret\n{{- end }}')
+    (templates / '_planted.tpl').write_text(planted + '\n- --two\n{{- end }}')
     result = subprocess.run([sys.executable, str(tmp_path / 'scripts/ci/chart_options.py'), 'coverage'],
                             text=True, stderr=subprocess.PIPE, check=False)
     assert result.stderr.splitlines()[1:] == [
-        '  planted.yaml:1:1 {{- if .Values.planted }}', '  rosetta/templates/planted.yaml']
+        '  _planted.tpl:1:1 ' + planted, '  planted.yaml:1:1 ' + planted, '  rosetta/templates/planted.yaml']
 
 
 def test_admission_rejection_is_not_failed_rollout_evidence(harness):
