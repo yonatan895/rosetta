@@ -5694,7 +5694,7 @@ def test_site_eval_cronjob_contract(site, schedule, deadline, numbers):
     assert job["backoffLimit"] == 2 and job["activeDeadlineSeconds"] == deadline
     assert job["podFailurePolicy"] == {"rules": [
         {"action": "FailJob", "onExitCodes": {"containerName": "site-eval", "operator": "In", "values": [3]}},
-        {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]},
+        {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget", "status": "True"}]},
     ]}
     assert job["template"]["metadata"]["labels"] == {"app": "rag-site-eval"}
     pod = _pod_spec(cron)
