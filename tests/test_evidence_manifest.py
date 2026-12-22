@@ -549,7 +549,7 @@ def test_no_split_of_a_streamed_answer_changes_its_excerpt_numbers():
     import random
     import re
 
-    from rosetta.agent.excerpt_numbers import ExcerptNumbers
+    from rosetta.agent.excerpt_numbers import ExcerptNumbers, without_numbers
 
     cites = {n: f"cite {n}" for n in range(1, 6)}
     pieces = ["[", "]", "1", "7", ",", " ", "\n", "`", "```", "~~~", "`" * 300, "\n- ", "\n> ", "\n    ", "a", "[2]", "[3, 8]", "[4", "x" * 90, "1, " * 40]
@@ -573,6 +573,7 @@ def test_no_split_of_a_streamed_answer_changes_its_excerpt_numbers():
             at += step
         assert "".join(parts) + split.close() == shown
         assert (split.lines(), split.unsupplied) == (whole.lines(), whole.unsupplied)
+        assert without_numbers(shown) == without_numbers(text)  # history reads the same lines as code
         if not re.search(r"[`~]|\n    |^ {4}", text) and not re.search(r"\[[\d, ]{200}", text):
             assert shown == re.sub(r"\[ *\d+(?: *, *\d+)* *\]", by_regex, text)
             without_code += 1

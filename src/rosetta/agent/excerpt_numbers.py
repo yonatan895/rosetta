@@ -204,7 +204,8 @@ class ExcerptNumbers:
                 while out and not (last := out.pop().rstrip(" \t")):
                     pass
                 out.append(last)
-            out.append(self._passed(shown))
+            self._passed(source[start:at])  # the block rules read what was written, not what is shown
+            out.append(shown)
         out.append(self._passed(source[at:]))
         return "".join(out)
 
