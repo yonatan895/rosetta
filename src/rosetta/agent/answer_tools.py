@@ -915,12 +915,13 @@ class _Read:
 
 @dataclass
 class _Searched:
-    """What one manuals search of a step returned (None: the answer reserve cut the wait), the
-    call's record, and once its hits are taken up, the search as the ledger states it and
-    whether it found nothing new with room left."""
+    """What one manuals search of a step returned (None: it failed, or the answer reserve cut the
+    wait), the call's record, whether it failed, and once its hits are taken up, the search as
+    the ledger states it and whether it found nothing new with room left."""
 
     found: RetrievalResult | None
     recorded: ToolCall
+    failed: bool = False
     made: ManualsSearch | None = None
     fruitless: bool = False
 
@@ -968,11 +969,11 @@ async def run_tool_research(
     target, step, timeout_s)` makes the one audited call of a validated action; this function
     owns every count. A model fault ends the loop and the answer is written from what is held.
     `search(query, step)` runs one screened model-written query through the answer path's own
-    retrieval, in the request's own scope, which this function never sees; its failure
-    propagates (the caller's fixed retrieval failure) and its new hits are returned in the
-    ledger, up to research mode's packed cap; a search that adds none ends the loop
-    (ADR-0013 D4). With `without_excerpts` true for the catalogue, a first retrieval with no
-    usable excerpt does not stop the turn before the loop, and a search that adds none is
+    retrieval, in the request's own scope, which this function never sees; its new hits are
+    returned in the ledger, up to research mode's packed cap; a search that adds none ends the
+    loop (ADR-0013 D4), and one that fails is recorded as unavailable and withdrawn: the reads
+    beside it are kept and the loop goes on with the source tools (ADR-0017 F6). With
+    `without_excerpts` true for the catalogue, a first retrieval with no usable excerpt does not stop the turn before the loop, and a search that adds none is
     recorded and withdrawn while a source tool can still be called: the loop goes on without it,
     and a reply asking for it again ends the loop under `no_new_hits`. No planning call, read or search is awaited past the answer reserve
     (`time_before_reserve`), so the stage returns with the reserve still left of the request
@@ -1066,9 +1067,9 @@ async def run_tool_research(
     # One effort for every planning call of the turn, its prompt-fit count and its retry cap.
     plan_effort = settings.tool_research_plan_effort_resolved()
     last_called: tuple[str, ...] = ()
-    # Set by a follow-up search that added nothing while the loop went on (`unseeded` only):
-    # the search is not offered again, and a reply asking for it ends the loop as before.
-    fruitless = False
+    # Set by a follow-up search that failed, or that added nothing while the loop went on
+    # (`unseeded` only): the search is not offered again, and a reply asking for it ends the loop.
+    withdrawn = False
 
     def _ceiling(tool: str, ahead: Mapping[str, int] = MappingProxyType({})) -> ToolStopReason | None:
         """The ceiling that leaves `tool` no further call, None while it may be called. The
@@ -1076,7 +1077,7 @@ async def run_tool_research(
         counts, per source, the reads of the reply in hand that were admitted before this one."""
         source = SOURCE_TOOLS[tool]
         if SOURCES[source].lane == "search":
-            if fruitless:
+            if withdrawn:
                 return "no_new_hits"
             # The search ceiling before the cap, in research mode's order.
             if len(searches) + ahead.get(source, 0) >= max_searches:
@@ -1130,10 +1131,14 @@ async def run_tool_research(
             try:
                 async with asyncio.timeout(time_before_reserve(settings, deadline_left)) as reserve:
                     done.found = await search(one.target, step)
-            except TimeoutError:
-                if not reserve.expired():
+            except Exception as exc:
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    # It failed while the step was being cancelled: the stage ends, nothing follows.
                     raise
-                recorded.set(outcome="timeout")
+                late = isinstance(exc, TimeoutError)
+                recorded.set(outcome="timeout" if late else "error")
+                done.failed = not (late and reserve.expired())
             else:
                 if solo:
                     done.made = _take_up(done, ended=False)
@@ -1408,8 +1413,8 @@ async def run_tool_research(
             # own timeout, its result is kept, and the next check ends the loop. The answer
             # reserve does cut the wait: a read is then recorded as `unavailable` (its worker
             # thread may still finish and write its own audit line) and a search as not
-            # finished, adding nothing. A search's failure, its own timeout included,
-            # propagates as the caller's retrieval failure. A step of one read is that read,
+            # finished, adding nothing. So is a search that failed, its own timeout included,
+            # and it is not offered again. A step of one read is that read,
             # awaited here; the reads of a larger step run at the same time, each one after the
             # first waiting for its source's slot, and what they returned is taken up in the
             # order named.
@@ -1435,6 +1440,7 @@ async def run_tool_research(
                     search_made = result.made or _take_up(result, ended=True)
                     searches.append(search_made)
                     no_new = no_new or result.fruitless
+                    withdrawn = withdrawn or result.failed
                     if solo:
                         notes.ended()
                         step_span.set_attributes({
@@ -1462,4 +1468,4 @@ async def run_tool_research(
                     if SOURCES[SOURCE_TOOLS[name]].lane != "search"
                 ):
                     return _finish("no_new_hits")
-                fruitless = True
+                withdrawn = True

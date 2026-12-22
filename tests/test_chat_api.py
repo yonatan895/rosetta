@@ -4302,13 +4302,14 @@ def test_the_operator_packed_cap_bounds_the_excerpts_either_mode_puts_in_the_ans
             assert text.startswith(f"{_TOOL_HEADER}\n{_search_line(1, full, added, added)}\n")
 
 
-def test_tool_research_a_failed_search_is_the_fixed_retrieval_failure_of_a_first_round_one(
+def test_tool_research_a_failed_first_retrieval_fails_the_turn_and_a_failed_search_does_not(
     searching, caplog,
 ):
-    """ADR-0013 D6, kept by ADR-0017 D2: the code and message of a buffered request's 502, the
-    same error log line and the same audit line as before, now carried by the stream's one
-    error frame (the response started before the first retrieval); a failed model-written
-    search ends the turn exactly as a failed first retrieval does; no answer is written."""
+    """ADR-0017 D2 and F6. The first retrieval fails: the code and message of a buffered
+    request's 502 in the stream's one error frame, its error log line, no answer. A
+    model-written search fails: the turn is answered from what is held and is no failure, the
+    ledger and the next planning call state the search as not used, its audit line says it
+    failed, one warning names the failed retrieval, and no text of the fault is anywhere."""
     import logging
 
     _ask(searching, "What is IEA500I?", True)
@@ -4316,50 +4317,47 @@ def test_tool_research_a_failed_search_is_the_fixed_retrieval_failure_of_a_first
     payload = {"messages": [{"role": "user", "content": "What is IEA500I?"}], "stream": True,
                "tool_research": True}
 
-    def fail(query: str, *plan: str):
-        searching.mock_search.by_query.clear()
-        searching.mock_search.by_query[query] = RuntimeError(f"qdrant said {_TOOL_CANARY}")
-        searching.plan(*plan)
-        answers = len(searching.fake_llm.stream_calls)
-        caplog.clear()
-        with caplog.at_level(logging.DEBUG):
-            res = searching.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
-        assert len(searching.fake_llm.stream_calls) == answers
-        assert _TOOL_CANARY not in res.text + caplog.text
-        errors = [line for line in _scrubbed_logs(caplog) if line[1] == "ERROR"]
-        frames = chat_frames(res.text)
-        assert res.text.rstrip().endswith("data: [DONE]") and ": keepalive" not in res.text
-        assert all("error" in f or "progress" in f for f in frames), "no answer frame"
-        failed = [f for f in frames if "error" in f]
-        assert frames[-1:] == failed, "the error frame is the last frame before [DONE]"
-        return ((res.status_code, failed, res.headers["content-type"].split(";")[0], errors),
-                _tool_audits(caplog), _progress(res))
+    down = RuntimeError(f"qdrant said {_TOOL_CANARY}")
 
     # The buffered route keeps the HTTP error: the code and message the frame must carry.
     searching.mock_search.by_query[first_query] = RuntimeError("down")
     buffered = searching.post("/v1/chat", json={"messages": payload["messages"], "stream": False})
     assert (buffered.status_code, buffered.json()) == (
         502, {"code": "upstream_error", "message": "retrieval failed"})
-    first_round, no_audit, stated = fail(first_query)
-    assert first_round[:3] == (
-        200, [{"error": buffered.json(), "verification_state": "generation_incomplete"}],
-        "text/event-stream")
-    assert any('"chat_retrieval"' in line[2] and "RuntimeError" in line[2]
-               for line in first_round[3])
-    assert no_audit == [] and stated == ["1 search started"]
-    searching.feedback.records.clear()
-    followup, audits, stated = fail(_FOLLOWUP, _search_ask(_FOLLOWUP))
-    assert followup == first_round
-    # The steps up to the failed search were stated as they ran; the failed one never ends.
-    assert stated == ["1 search started", "1 search done", "2 planning started",
-                      "2 planning done", "3 search started"]
-    assert [(a["step"], a["source"], a["tools"], a["degraded"], a["audit_tag"]) for a in audits] == [
-        (1, "manuals", ["manuals_search"], "upstream_error", _PIPE_TAG)]
-    assert searching.feedback.records == []
-    # The next ordinary turn is served.
+    searching.mock_search.by_query[first_query] = down
+    answers = len(searching.fake_llm.stream_calls)
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        res = searching.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
+    assert len(searching.fake_llm.stream_calls) == answers
+    frames = chat_frames(res.text)
+    assert res.status_code == 200 and res.headers["content-type"].startswith("text/event-stream")
+    assert res.text.rstrip().endswith("data: [DONE]") and ": keepalive" not in res.text
+    assert all("error" in f or "progress" in f for f in frames), "no answer frame"
+    assert [f for f in frames if "error" in f] == frames[-1:] == [
+        {"error": buffered.json(), "verification_state": "generation_incomplete"}]
+    errors = [line for line in _scrubbed_logs(caplog) if line[1] == "ERROR"]
+    assert any('"chat_retrieval"' in line[2] and "RuntimeError" in line[2] for line in errors)
+    assert _tool_audits(caplog) == [] and _progress(res) == ["1 search started"]
+    assert _TOOL_CANARY not in res.text + caplog.text
+
     searching.mock_search.by_query.clear()
-    text, _ = _ask(searching, "What is IEA500I?", True)
-    assert text.startswith("Follow the recovery procedure")
+    searching.mock_search.by_query[_FOLLOWUP] = down
+    searching.plan(_search_ask(_FOLLOWUP), '{"done": true}')
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        text, final = _ask(searching, "What is IEA500I?", True, headers=_TOOL_HEADERS, tool_research=True)
+    unused = ("1. Follow-up search of the manuals not used, outcome: unavailable (timeout): the search "
+              "did not finish in the time allowed.")
+    assert text.startswith(f"{_TOOL_HEADER}\n{unused}\n\n") and "Follow the recovery procedure" in text
+    assert final["tool_research"] == {"stop_reason": "model_done", "steps": 2, "source_calls": 0, "searches": 1}
+    assert unused in str(searching.plans[-1])
+    assert [(a["step"], a["source"], a["tools"], a["degraded"], a["audit_tag"]) for a in _tool_audits(caplog)] == [
+        (1, "manuals", ["manuals_search"], "upstream_error", _PIPE_TAG)]
+    lines = _scrubbed_logs(caplog)
+    assert [line[1] for line in lines if '"chat_retrieval"' in line[2]] == ["WARNING"]
+    assert not [line for line in lines if line[1] == "ERROR"]
+    assert _TOOL_CANARY not in text + json.dumps(final) + caplog.text
 
 
 def test_tool_research_a_search_still_running_at_the_answer_reserve_is_stated_not_failed(

@@ -107,6 +107,7 @@ class Config:
     fits: bool = True  # the planning prompt fits the model window
     clock: bool = False  # replies and reads that outlast the stage's time are in the alphabet
     replan: bool = False  # the site key: plan again once after a step that made no call
+    failing: bool = False  # searches that fail are in the alphabet
     sensitivity: str = ""  # a guard left out on purpose (tests only)
 
     @property
@@ -123,7 +124,7 @@ class State:
     asked_g: int = 0
     searches: int = 0  # follow-up queries 1..n were searched (0 is the user's own)
     added: int = 0
-    fruitless: bool = False  # a search added nothing and was withdrawn (unseeded turns)
+    fruitless: bool = False  # the search was withdrawn: it failed, or added nothing (unseeded turns)
     last: tuple[str, ...] = ()  # the tools the last step called
     late: bool = False  # the stage's time is spent
     strike: bool = False  # the step before made no call and the loop planned again
@@ -256,9 +257,11 @@ def step(cfg: Config, s: State, reply: tuple) -> tuple[State, Effect]:
         if item[0] == "search":
             room = cfg.room - s.added
             new = min(1 if item[2] == "fresh" else 0, max(0, room))
+            # A failed search ends no turn and is not asked again: the search is withdrawn.
+            failed = item[2] == "failed"
             # No room left by a search named before it is the cap, not a search without news.
-            no_new = no_new or (room > 0 and new == 0)
-            s = replace(s, searches=s.searches + 1, added=s.added + new)
+            no_new = no_new or (room > 0 and new == 0 and not failed)
+            s = replace(s, searches=s.searches + 1, added=s.added + new, fruitless=s.fruitless or failed)
             searches.append((item[1], new))
         else:
             _, tool, target, slow = item
@@ -307,6 +310,8 @@ def _items(cfg: Config, s: State, before: tuple = (), *, small: bool = False) ->
             yield ("search", fresh - 1, "fresh")  # a follow-up query again
         yield ("search", fresh, "fresh")
         yield ("search", fresh, "stale")
+        if cfg.failing:
+            yield ("search", fresh, "failed")
         if not small or cfg.replan:
             yield ("search-trap",)
 
@@ -446,6 +451,8 @@ CONFIGS: dict[str, Config] = {cfg.name: cfg for cfg in (
     Config("two-calls-reach-two-ceilings", tools=(Z, S), per_step=2, max_steps=2, most_zos=1,
            max_searches=1, room=3),
     Config("three-reads-in-one-reply", tools=(Z,), per_step=3, max_steps=1),
+    Config("a-search-fails", tools=(S, Z), per_step=2, max_steps=2, max_searches=3, room=2, failing=True),
+    Config("the-only-tool-fails", tools=(S,), max_steps=3, failing=True, replan=True),
 )}
 
 WITNESSES: dict[str, tuple[str, ...]] = {
@@ -476,4 +483,6 @@ WITNESSES: dict[str, tuple[str, ...]] = {
     "nothing-to-offer-search-first": ("packed_cap",),
     "two-calls-reach-two-ceilings": ("search_limit", "source_call_limit", "step_limit"),
     "three-reads-in-one-reply": ("step_limit", "unknown_tool"),
+    "a-search-fails": ("no_new_hits", "step_limit", "model_done"),
+    "the-only-tool-fails": ("no_new_hits",),
 }

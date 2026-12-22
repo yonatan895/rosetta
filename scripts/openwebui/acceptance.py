@@ -864,7 +864,7 @@ class Acceptance:
         research on as docs/deploy.md tells a site, the bridge in mock mode): the slow model
         again, for a tool-research turn through Open WebUI and straight to the agent, and for
         an ordinary and a research-mode turn straight to the agent, all at once, so the phase
-        takes one answer's time. Then the turn whose model-written search the stand-in fails,
+        takes one answer's time. Then the turn whose first retrieval the stand-in fails,
         both ways."""
         state = mock_health()
         deadline_s = agent_deadline_s()

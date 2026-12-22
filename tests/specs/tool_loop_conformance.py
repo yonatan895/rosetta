@@ -11,7 +11,7 @@ A query the model says was searched before is asked again in another case and sp
 that a repeat is the same query in its normal form, not the same bytes.
 
 Trusted here, not checked: the doubles below (a read always answers; a search returns one new
-hit or none; time moves only inside a read or with a reply the model marks late), the mapping
+hit, none, or fails; time moves only inside a read or with a reply the model marks late), the mapping
 of abstract replies to one concrete reply each, and the bounds of the model's configurations.
 The total of source calls is a module constant, set per configuration by the test. Not
 projected: any prompt, ledger or message byte.
@@ -161,6 +161,8 @@ class _Doubles:
 
     async def search(self, query: str, step: int) -> RetrievalResult:
         self.search_calls.append((query, step))
+        if self._found.get(query) == "failed":
+            raise RuntimeError("the search failed")
         fresh = self._found.get(query) == "fresh"
         hits = [_hit(f"s{len(self.search_calls)}")] if fresh else list(self.first)
         return RetrievalResult(hits, "nl", {"embed_ms": 1, "qdrant_ms": 2})

@@ -2104,17 +2104,6 @@ async def test_a_stop_shared_with_research_mode_keeps_the_query_out_of_every_rec
     assert CANARY not in repr(ledger.searches) + repr(ledger.facts())
 
 
-@pytest.mark.parametrize("error", [RuntimeError(f"qdrant said {CANARY}"), TimeoutError()])
-async def test_a_failed_search_fails_the_stage_and_is_never_answered_around(error: BaseException):
-    """ADR-0013 D6, kept by ADR-0017 D2: the caller maps it to the fixed retrieval failure. A
-    timeout the search itself raises is a failure too, not a wait cut at the answer reserve."""
-    model = ScriptedModel(_search_ask("IEA500I reason codes"), AssertionError("no further step"))
-    searches = Searches(error=error)
-    with pytest.raises(type(error)):
-        await _run_search(model, searches, deadline_left=lambda: 269.0)
-    assert len(searches.calls) == 1 and len(model.calls) == 1
-
-
 async def test_the_stage_budget_drops_an_unstarted_search_and_keeps_one_in_flight():
     now = [0.0]
     settings = _search_settings(tool_research_stage_budget_s=10.0)
@@ -4518,10 +4507,9 @@ async def test_a_read_still_waiting_for_a_thread_when_its_step_left_is_never_mad
     assert reads.made == []
 
 
-async def test_cancelling_a_step_cancels_every_read_in_flight_and_a_failed_search_fails_the_turn():
+async def test_cancelling_a_step_cancels_every_read_in_flight():
     """A client that leaves mid-step: each read in flight is cancelled and the stage ends as
-    cancelled. A search that fails beside reads is the turn's retrieval failure, as when it is
-    the only call, and the reads beside it are cancelled, not left running."""
+    cancelled."""
     cancelled: list[str] = []
     started = asyncio.Event()
 
@@ -4546,12 +4534,30 @@ async def test_cancelling_a_step_cancels_every_read_in_flight_and_a_failed_searc
         await stage
     assert sorted(cancelled) == ["A.B(ONE)", "A.B(TWO)"]
 
-    del cancelled[:]
-    failing = Searches(error=RuntimeError("retrieval failed"))
-    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _search_ask("IEA111I"), _ask("A.B(TWO)")))
-    with pytest.raises(RuntimeError, match="retrieval failed"):
-        await _run_search(model, failing, Hangs(), settings=_fan_settings())
-    assert sorted(cancelled) == ["A.B(ONE)", "A.B(TWO)"]
+
+@pytest.mark.parametrize("error", [RuntimeError("qdrant"), TimeoutError()], ids=["it raises", "its own timeout"])
+async def test_a_failed_search_is_stated_and_withdrawn_and_the_reads_beside_it_are_kept(error: BaseException):
+    """A manuals search that fails while the reads beside it still run: they finish and are held,
+    the search is one ledger line in its place under the fixed words of a search that is not
+    used, the next planning call sees both and is not offered the search again, and a model that
+    asks for it anyway makes no second one."""
+    async def slower_than_the_failure() -> None:
+        await asyncio.sleep(0.05)
+
+    reads, failing = Reads(wait=slower_than_the_failure), Searches(error=error)
+    model = ScriptedModel(_batch(_ask("A.B(ONE)"), _search_ask("IEA111I"), _ask("A.B(TWO)")),
+                          _ask("A.B(LAST)"), _search_ask("IEA222I"))
+    ledger = await _run_search(model, failing, reads, settings=_fan_settings())
+    assert [obs.outcome for obs in ledger.observations] == ["complete"] * 3
+    assert failing.calls == [("IEA111I", 1)]
+    assert [(made.after, made.outcome) for made in ledger.searches] == [(1, "unavailable")]
+    stated = ("2. Follow-up search of the manuals not used, outcome: unavailable (timeout): the search "
+              "did not finish in the time allowed.")
+    assert stated in (ledger.text() or "").splitlines()
+    planned = model.calls[1]["messages"]
+    assert stated in str(planned[1].content).splitlines()  # type: ignore[index]
+    assert "- manuals_search" not in _tools_section(planned)
+    assert (ledger.stop_reason, ledger.steps) == ("no_new_hits", 3)
 
 
 async def test_a_step_of_several_reads_has_one_span_and_one_call_entry_per_read_and_counts_the_refused(
