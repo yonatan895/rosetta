@@ -2872,3 +2872,21 @@ Nothing is removed from the extension surface.
   take the key out and deploy again.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 A site template's default_earliest is shown to the agent's planner
+
+- When a template marked `offer_to_agent` has `default_earliest` in the gateway configuration, the planning
+  prompt now says after that template's window `Use "earliest": "-4h" unless the question needs a longer
+  window.`, with the value you wrote. Before, the key had no effect on the agent's searches.
+- **If you already set the key on such a template, its planning prompt changes with this release.** Check
+  that the value is the start most questions need, or remove the key. A template without it, and the
+  built-in searches, keep every byte; the built-in `-1h` is not shown.
+- The model still states `earliest` and `latest` in every search, and a question can ask for a longer
+  window up to `max_window_s`.
+- Restart the agent once the gateway is Ready: it reads the templates only at its start. No new tool
+  qualification run is needed, since the run does not play a site's own templates
+  ([deploy](deploy.md#splunk-agent-site-template)).
+
+To go back, remove the key and restart the gateway and the agent.
+
+Nothing is removed from the extension surface.

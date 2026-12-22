@@ -2762,6 +2762,19 @@ async def test_the_tool_line_keeps_its_bytes_without_a_site_template_and_states_
         "seconds. Parameter notes: tran: The transaction id.")
 
 
+@pytest.mark.parametrize("earliest", ["-4h", "-1h"])
+async def test_a_site_templates_line_gains_the_start_its_operator_set_and_nothing_else(tmp_path: Path, earliest: str):
+    """Kills: the operator's value not shown, or shown elsewhere in the line; a set value that equals the
+    built-in one (-1h) taken for unset. The line without the key is pinned above."""
+    from tests.test_gateway_splunk import SITE
+
+    plain = (await _Site(tmp_path).start()).offers
+    offers = (await _Site(tmp_path, site={**SITE, "default_earliest": earliest}).start()).offers
+    window = "The window spans at most 86400 seconds."
+    assert splunk_tool.tool_line(offers) == splunk_tool.tool_line(plain).replace(
+        window, f'{window} Use "earliest": "{earliest}" unless the question needs a longer window.')
+
+
 @pytest.mark.parametrize(("parameters", "target"), [
     (_SITE_ASK, "cics_abends earliest=-4h latest=now tran=QX01 severity=HIGH min_count=5"),
     ({"tran": "a:B.c-9_", "severity": "LOW", "earliest": "-1h@h", "latest": "@h", "rows": 7},
@@ -2838,6 +2851,7 @@ def _entry(**change: object) -> dict:
     _entry(description="x" * 301),
     _entry(_meta={}),
     _entry(_meta={"site_template": {"max_window_s": 0}}),
+    _entry(_meta={"site_template": {"max_window_s": 86400}, "site_default_earliest": "-2d"}),
     _entry(props={"idx": {"type": "string", "enum": ["a", "b"], "x-index": True}}),
     _entry(props={"tran": {"type": "string", "pattern": "^.*$", "maxLength": 64}}),
     _entry(props={"earliest": {"type": "string", "pattern": "^.*$", "maxLength": 16}}),

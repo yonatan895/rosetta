@@ -197,7 +197,8 @@ class SiteParam:
 class SiteOffer:
     """One site template this deployment offers (ADR-0017 S13, proposed): its name (the gateway
     tool's), the operator's description, its parameters, the widest window and the most rows a
-    call may ask for, and the lag the operator declared for its data (None: not declared)."""
+    call may ask for, the lag the operator declared for its data and the window's usual start the
+    operator set (None: not declared, not set)."""
 
     name: str
     description: str
@@ -205,6 +206,7 @@ class SiteOffer:
     max_window_s: int
     max_rows: int
     lag_s: int | None = None
+    default_earliest: str | None = None
 
     def line(self) -> str:
         required = [f'"{p.name}": {p.text()}' for p in self.params if p.required]
@@ -214,6 +216,8 @@ class SiteOffer:
             if not param.required:
                 text += f', optionally "{param.name}": {param.text()}'
         text += f', optionally "rows": <1 to {self.max_rows}>. The window spans at most {self.max_window_s} seconds.'
+        if self.default_earliest is not None:
+            text += f' Use "earliest": "{self.default_earliest}" unless the question needs a longer window.'
         if self.lag_s is not None:
             text += f" Its data can lag by up to {self.lag_s} seconds."
         notes = [f"{p.name}: {neutralize_frames(p.description)}" for p in self.params if p.description]
@@ -296,7 +300,7 @@ def _site_param(name: str, prop: object, required: bool) -> SiteParam | None:
 
 def site_offer(name: str, entry: object) -> SiteOffer | None:
     """The site template one listing entry describes, or None when this agent cannot represent
-    it: a name, description, schema, window or lag outside the bounds (ADR-0017 S13)."""
+    it: a name, description, schema, window, lag or usual start outside the bounds (ADR-0017 S13)."""
     if not _SITE_NAME_RE.fullmatch(name) or not isinstance(entry, Mapping):
         return None
     meta = entry.get("_meta")
@@ -307,6 +311,9 @@ def site_offer(name: str, entry: object) -> SiteOffer | None:
         return None
     window, lag = site.get("max_window_s"), site.get("lag_s")
     if not _int_ok(window, 1, SITE_MAX_WINDOW_S) or (lag is not None and not _int_ok(lag, 1, SITE_MAX_LAG_S)):
+        return None
+    earliest = meta.get("site_default_earliest") if isinstance(meta, Mapping) else None
+    if earliest is not None and not (isinstance(window, int) and window_fits(earliest, "now", window)):
         return None
     if not _site_text_ok(description, SITE_DESCRIPTION_MAX, empty=False):
         return None
@@ -333,7 +340,8 @@ def site_offer(name: str, entry: object) -> SiteOffer | None:
     if len(checked) != len(params) or not isinstance(window, int) or not isinstance(most, int):
         return None
     return SiteOffer(name=name, description=str(description), params=checked, max_window_s=window,
-                     max_rows=min(most, MAX_ROWS), lag_s=lag if isinstance(lag, int) else None)
+                     max_rows=min(most, MAX_ROWS), lag_s=lag if isinstance(lag, int) else None,
+                     default_earliest=earliest if isinstance(earliest, str) else None)
 
 
 def offers_from_listing(listing: Mapping[str, Mapping[str, Any]]) -> tuple[tuple[SplunkOffer, ...], int]:
