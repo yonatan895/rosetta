@@ -2116,7 +2116,8 @@ bound, so concurrent turns never share one.
    "items": 1, "chars": 22, "bytes": 22, "kept_chars": 22}],
  "totals": {"wall_ms": 18, "model_ms": 0, "tool_ms": 8, "unattributed_ms": 10, "model_calls": 8,
    "tool_calls": 8, "prompt_tokens": 10, "completion_tokens": 5, "reasoning_tokens": 0,
-   "outcome": "ok"}, "stop": "model_done"}
+   "outcome": "ok"}, "stop": "model_done", "model_id": "main", "settings_digest": "0123456789ab",
+ "context_window": 262144}
 ```
 
 - `calls`, in the order they started, each once: `at_ms` from the turn's start and `ms` its
@@ -2159,10 +2160,16 @@ bound, so concurrent turns never share one.
   before any call, or with `TOOL_RESEARCH_REPLAN_ENABLED` on when any read was refused:
   `[step, reason]` pairs in the order named (the fixed reason words); such a read is no entry
   of `calls`.
+- `model_id`, `settings_digest`, `context_window`: the model the turn was given, stated when it is chosen
+  and so absent on a request refused before that. The id is the one of the
+  [models file](deploy.md#models-file), without a file the configured `LLM_MODEL_REASONING`, never the name
+  an endpoint reported; the [digest](#settings-digest) is that model's; the window is its
+  `LLM_MAX_MODEL_LEN` in tokens, to read the prompt tokens against.
 
 Spans: one `model.call` or `tool.call` span per entry, under the span current at the call
 (so under the turn's root), with `gen_ai.operation.name` (`chat`, `execute_tool`; none on a
-prompt count),
+prompt count), on every other model call `gen_ai.request.model` (the configured `LLM_MODEL_REASONING`) and
+`rag.context_window`,
 `gen_ai.tool.name`, `gen_ai.request.max_tokens`, `gen_ai.request.stream`,
 `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`,
 `gen_ai.usage.reasoning.output_tokens`, `gen_ai.response.finish_reasons`,
@@ -2172,12 +2179,13 @@ prompt count),
 (described by the outcome word) when the outcome is not `ok` or `empty`; a span still open
 when the turn ends gets `rag.call_outcome` `unfinished`. `at_ms`, `new_items`, `legs` and
 `kept_chars` are in the line only. The turn's root span gets `rag.turn_*` for each total plus
-`rag.turn_outcome` and `rag.turn_stop`.
+`rag.turn_outcome` and `rag.turn_stop`, then `rag.model_id`, `rag.settings_digest` and, when the turn
+has one, `rag.verification_state`.
 
-Limits: the record holds numbers and closed words only: no question, excerpt, data set
-contents, search string, Splunk query or row, file, job log, model text, model name, secret
-or URL. It changes no prompt, request or response body, call order, timeout or stop. A
-fault inside it is caught and logged once per turn as `turn_record_fault` with the error
+Limits: the record holds numbers, closed words and the configured model's id, name and settings
+digest only: no question, excerpt, data set contents, search string, Splunk query or row, file,
+job log, model text, name an endpoint reported, user, department, secret or URL. It changes no
+prompt, request or response body, call order, timeout or stop. A fault inside it is caught and logged once per turn as `turn_record_fault` with the error
 class; the turn goes on unchanged. It is always on and has no key. The tool qualification
 and the answer evaluation (in-process agent) report its split
 ([eval](eval.md#tool-research-qualification)); they capture every line whatever their log
