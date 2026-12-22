@@ -57,7 +57,7 @@ _COMPARE_WORDS = frozenset({"compare", "compares", "compared", "comparing", "com
 
 # Markers, most-specific first. Case-insensitive; ``\\b`` tolerates markdown
 # wrapping (``**versus**``, ````vs` ```, ``> versus``) without normalization.
-_VERSUS_RE = re.compile(r"\bversus\b|\bvs\.?\b", re.IGNORECASE)
+_VERSUS_RE = re.compile(r"\bversus\b|\bvs\b\.?", re.IGNORECASE)
 _DIFF_BETWEEN_RE = re.compile(r"\bdifferences?\s+between\b", re.IGNORECASE)
 _COMPARE_RE = re.compile(r"\bcompar(?:e|es|ed|ing|ison)\b", re.IGNORECASE)
 _BETWEEN_AND_RE = re.compile(r"\bbetween\b(.+?)\band\b", re.IGNORECASE | re.DOTALL)

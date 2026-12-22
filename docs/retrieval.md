@@ -50,8 +50,9 @@ Stage order:
    outscore an entity-focused rank-1 the way an RRF sum lets it; ties keep
    leg order); `rerank_candidates` optionally rescores the merged pool
    against the original question (§6); `diversify_hits` enforces coverage
-   caps (§8). With the reranker on, it orders each side and the sides
-   take turns, which does not promise either side a place (§6). The split lands on the trace as `rag.split_paths` (1–2) and
+   caps (§8). With the reranker on, it orders each side and the sides take turns,
+   which does not promise either side a place (§6). `RETRIEVE_SPLIT_MERGE=by_evidence` ends
+   the turns after two documents of each side (§3b). The split lands on the trace as `rag.split_paths` (1–2) and
    `rag.split_mode` (`single`/`comparative`), both bounded.
 
 Output is `(hits, query_kind, timings)` where `query_kind` is `identifier`
@@ -60,8 +61,13 @@ the rerank leg ran. Nothing in retrieval catches: embed, Qdrant, and rerank
 faults propagate, and the agent maps any retrieval fault to the same
 `502 upstream_error` on both endpoints.
 
-Each `SearchHit` carries `chunk_id` (the Qdrant point id), `score` (the RRF
-value, or the rerank order key after rescoring), `cite` (built by
+The order of the list is the ranking. `score` is not: it is the fusion value
+(§4; for a comparative question the merged position's `1/(k + position + 1)`), and
+reranking leaves it as it was, so a client that sorts reranked hits by `score` undoes
+the rerank. A reranked hit carries the raw cross-encoder score in `rerank_score`; the
+blend that ordered it (§6) is not a field.
+
+Each `SearchHit` carries `chunk_id` (the Qdrant point id), `score` (above), `cite` (built by
 `format_citation` as `"{doc_id} {title}, {heading}, p. {page}"`, skipping
 empties), `heading`, `text`, `doc_id`, `title`, `page_label`, `chunk_type`
 (defaulting to `"narrative"` when the payload lacks it), `message_ids`,
@@ -139,7 +145,7 @@ so lexical and semantic candidates are scoped identically before any fusion.
   admitting a known wrong-code sibling after an empty exact lookup. Matching
   chunks may carry additional codes; metadata is not proof of answer relevance.
   Non-empty
-  filtered results never pay the second call. The retry lands on the trace
+  filtered results never pay the second call, unless the identifier fill is on (§7e). The retry lands on the trace
   as boolean `rag.filter_fallback` (bounded, never free text).
 - Every dense request (first attempt, empty-filtered retry, each split leg,
   pool capture) carries `SearchParams` from `_dense_search_params`:
@@ -176,7 +182,8 @@ suffix), so `ieasysxx` and `IEASYSXX` both filter on `IEASYSxx` (see §10).
 
 `query_kind` is `identifier` when any of the four lists is non-empty (a
 lone member or completion code flips it too), else `nl`. The kind drives RRF
-weights and the rerank bypass — but never the filter shape.
+weights and the rerank bypass — but never the filter shape. The identifier fill (§7e) searches a
+numbered member's documented form under a filter of its own.
 
 <a id="derived-retrieval-query"></a>
 ## 3c. Retrieval query derived from a long message
@@ -256,7 +263,7 @@ overall MRR 0.700→0.712, r@5 unchanged, identifier classes unchanged,
 0.387→0.544; CMP-09 MRR 0.333→0.5). Diagnostic dual-path measured negative
 (class MRR 0.655→0.643, overall r@5 0.873→0.857) and was retired.
 
-- Comparative (`versus`/`vs`/`difference(s) between` + paired `and`/
+- Comparative (`versus`/`vs`/`vs.`/`difference(s) between` + paired `and`/
   `between`-`and`/narrow `X and/or Y`): blocked only by exact anchors
   (doc numbers / message ids) — the exact-code path stays exact. A lone
   member mention (IEASYSxx) is shared filter context, not the anchor:
@@ -269,7 +276,12 @@ overall MRR 0.700→0.712, r@5 unchanged, identifier classes unchanged,
   vs `SMF type 70 records`) each span is widened to that side's whole phrase, so
   each leg holds exactly one compared entity with its qualifiers and the shared
   context; first marker only, cap 2 paths.
-  Paths merge by distinct document per side (`interleave_split_hits`).
+  Paths merge by distinct document per side (`interleave_split_hits`):
+  `RETRIEVE_SPLIT_MERGE=by_document`, the default. The other choice, `by_evidence`, lets
+  the sides take turns for two documents each (`SPLIT_HEAD_DOCS`) and then ranks every
+  remaining chunk by its best place on either side (`max_split_hits`): a side's
+  further chunks of the manuals that led it come before its later manuals. Both
+  sides keep their first two manuals under either choice.
   Merging chunks by best evidence alone placed a side's
   second-best manual near rank 2r, behind extra chunks of manuals already
   shown, and the caps (§8) then filled the 8 slots without it. Top-1 is
@@ -609,6 +621,11 @@ and pool replay):
   no places among the first hits, where the search without the reranker shows it.
   No value of `RERANK_CANDIDATES` is promised to prevent this. Check comparison
   questions separately before keeping rerank on.
+
+An identifier question with the identifier fill on (§7e) and `RERANK_IDENTIFIERS_ENABLED=true`
+has each of its searches reranked in a pass of its own: the question's, a numbered member's `xx`
+form, the relaxed fill. The groups of §7e are formed afterwards, so the reranker orders the hits
+within a group and never moves one into another. With the key false the fused order stands.
 
 A search whose reranker ran reports it beside its times as counts:
 `rerank_passes`, `rerank_scored` (candidates scored over those passes) and
@@ -950,6 +967,49 @@ docker) asserts the exact chunk set per name on the pinned server: lower-case me
 name, a prefix with a hyphen, and a Hebrew suffix glued to the name not returned; a subset
 fails it. It has not run (no containers on the build host). The index's memory and build time on a production-size collection are not measured.
 
+<a id="identifier-fill"></a>
+## 7e. Free places of an identifier question (default off)
+
+The identifier filter ANDs the families a question names (§2), so one chunk that carries them
+all is the whole result, and naming more can leave the answer with less: `IEC030I B37-04 abend
+SB37` returns only chunks that carry both the message and the code, and a word shaped like a member
+(`base64`) filters the topic's own chunks out. With `RETRIEVE_IDENTIFIER_FILL_ENABLED=true`
+(`retrieve_identifier_fill_enabled`), for a question that names an identifier and is not a
+trap:
+
+1. **First, what the key-off search returned and carries a named identifier:** the hits of the
+   search with the key off whose stored identifiers hold at least one exactly as the question
+   names it (for a form number, a chunk of that manual), in that search's order. The rule is the
+   same when no chunk carries every named identifier and the relaxed filter answered (§2): "What
+   does SC23-1003 say about IEASYS03?" keeps, of the hits it has without the key, those of that
+   manual and those that carry the member.
+2. **Then the documented form of a numbered member.** Manuals document `IEASYS00` as `IEASYSxx`.
+   When a named member ends in two digits, one more prefetch per leg asks for its `xx` form in
+   place of the name (the other identifiers and the scope unchanged, chunks that carry the name
+   left out).
+3. **Then the relaxed fill:** the rest of the relaxed filter's hits when it answered the search,
+   else one more prefetch per leg under that filter (`build_fallback_filter`, §2). A chunk
+   annotated only with other message ids or completion codes is never admitted.
+
+Groups 2 and 3 take only the places the group before leaves free, and no hit of group 1 is left
+out of the search's result. When group 1 fills every place, the result is the one without the key
+and no further prefetch runs. The rule holds for one search: an anchored follow-up interleaves this list with
+that of its own words ([agent](agent.md#candidate-selection)), so near the end of the merged list
+a chunk that carries the identifier can still give way.
+
+- **Ranking.** Each search is ranked, and reranked where §6 says so, by itself, and the groups are
+  formed afterwards, so no weight moves a hit into another group; the caps (§8) of a group count
+  the hits already placed. The caller's product and version stay exact. The requests also read
+  the `members` and `system_codes` payload.
+- **Candidate selection** runs when group 1 left places free and they were filled, with group 1
+  pinned ([agent](agent.md#candidate-selection)); any other list bypasses it as before.
+- **Rerank:** §6. **Reported:** `identifier_filled`, the hits placed after group 1, beside the
+  search's times and as `rag.identifier_filled` on `retrieve.search`.
+
+Off, the requests, the order and the results are those of the sections above. Pool capture
+records the question's own filter only, so replay never shows the fill: measure it live
+([scheduled evaluation](eval.md#scheduled-evaluation-at-a-site)).
+
 <a id="diversification"></a>
 ## 8. Diversification
 
@@ -995,6 +1055,8 @@ measured there.
 | `RRF_SPARSE_BOOST_SYNTAX` / `_TABLE` (1..10) | the BM25 contribution of a syntax or table chunk; 1 is none |
 | `DENSE_HNSW_EF` (64..512), `DENSE_QUANT_RESCORE` (true/false), `DENSE_QUANT_OVERSAMPLING` (1..4) | the dense request's `SearchParams` (section 2); the ranges are the ones the search-parameter record measured |
 | `RETRIEVE_MAX_CHUNKS_PER_PAGE` (1..10) | the per-page cap of section 8 |
+| `RETRIEVE_SPLIT_MERGE` (`by_document` / `by_evidence`, default `by_document`) | how a comparative question's two sides are merged (section 3b) |
+| `RETRIEVE_IDENTIFIER_FILL_ENABLED` (true/false, default false) | an identifier question's free places are filled, and a numbered member finds its `xx` form (section 7e): at most two more prefetches per path, one after another, and on the answer path a filled list adds one wider search and the selection call |
 | `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests, one after another: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300. Below the hits asked for, the unscored rest follows in fused order (section 6) |
 | `RERANK_IDENTIFIERS_ENABLED` (true/false, default false) | with `RERANK_ENABLED=true`, an identifier question is reranked too (section 6): the requests and per-leg depth of the row above, on questions that otherwise send no rerank request |
 | `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |
@@ -1014,7 +1076,7 @@ Offline measurement ([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-l
 the capture and the replay read these keys from the Settings of the shell
 they run in, not from the pod. The three `DENSE_*` keys act inside Qdrant,
 so each value needs its own capture. Over one capture recorded deep enough,
-`RRF_K`, the weights and boosts, `RETRIEVE_MAX_CHUNKS_PER_PAGE` and
+`RRF_K`, the weights and boosts, `RETRIEVE_MAX_CHUNKS_PER_PAGE`, `RETRIEVE_SPLIT_MERGE` and
 `RETRIEVE_PREFETCH_LIMIT` exported in the replay's shell move the production
 row (and every row that does not set its own). `RERANK_FUSION_ALPHA` moves
 no row, since each row carries its own alpha, and `RERANK_CANDIDATES` moves
@@ -1033,7 +1095,8 @@ One search sends ceil(candidates / batch size) rerank requests one after another
 (each may also try the second endpoint and one cut retry): 2 at the defaults, 10
 at 300 and 32, 38 at 300 and 8. A comparative question's paths are merged into
 one pool before scoring; a name-phrase search (section 7c) that runs scores a
-second pool, so up to twice that.
+second pool, and the identifier fill (section 7e) with `RERANK_IDENTIFIERS_ENABLED` one or
+two more, so up to four times that.
 Research mode's start-up rule counts `rerank_timeout_s` for each of them but
 one, at least one: one at the defaults, as before these keys, and every request
 the keys add. One request's timeout is not counted, nor the second endpoint or
@@ -1042,6 +1105,7 @@ mode no start-up rule applies: the request deadline, when set, ends a turn whose
 reranking runs past it. A pool is no larger than what the two legs return, so a
 narrow filter scores fewer candidates than the key asks for.
 
+<a id="identifier-patterns"></a>
 <a id="identifier-patterns"></a>
 ## Appendix A — Identifier patterns
 
@@ -1101,7 +1165,15 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   between them — mere presence of a phrase is not enough, and neither is three
   words of slack. `reason code` is deliberately **not** a phrase here: reason
   codes are a different family, and admitting it routed DYNALLOC's into the
-  system-codes filter. Model numbers sharing the S+3-hex shape (`S370`, `S390`)
+  system-codes filter. On the question side (`filters.find_query_system_codes`, used by
+  `parse_query` and by the derived query of a long message) an `X'hhh'` written as a reason code's
+  own value is left out before the pattern reads: `reason code X'008'`, with `is`, `=` or `:`
+  between, `RSN=X'008'`, and after `reason codes` the list that follows. One that `abend`,
+  `completion code` or `system completion` comes straight after stays a completion code. The
+  search therefore no longer filters on a reason code, while the prompt's
+  [resolved-code line](agent.md#resolved-system-code) still reads it as a completion code:
+  changing that line awaits the maintainer's decision. The shared pattern is
+  unchanged, so ingest and `rules_version` are too. Model numbers sharing the S+3-hex shape (`S370`, `S390`)
   are excluded by name; form numbers by a lookahead for the `-dddd` tail, since
   admitting letter-prefixed codes (`SB37`) otherwise lets `SC23-6862` through.
   Ingest records the canonical form per entry of a code section (`docs/ingest.md`) in `system_codes`; a bare entry

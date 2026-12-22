@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Literal
 
 from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.config import Settings
-from rosetta.regexes import DOCNO_RE, MEMBER_RE, MSG_RE, find_system_codes
-from rosetta.retrieve.filters import parse_query
+from rosetta.regexes import DOCNO_RE, MEMBER_RE, MSG_RE
+from rosetta.retrieve.filters import find_query_system_codes, parse_query
 
 if TYPE_CHECKING:
     from rosetta.ports import Tokenizer
@@ -132,7 +132,7 @@ def pasted_identifiers(message: str) -> list[PastedIdentifier]:
         found = (
             *(PastedIdentifier("message_id", v)
               for v in _first_seen(line.translate(_ASCII_UPPER), MSG_RE)),
-            *(PastedIdentifier("system_code", v) for v in find_system_codes(line)),
+            *(PastedIdentifier("system_code", v) for v in find_query_system_codes(line)),
             *(PastedIdentifier("member", v) for v in _first_seen(line, MEMBER_RE)),
             *(PastedIdentifier("doc_number", v) for v in _first_seen(line, DOCNO_RE)),
         )
@@ -161,7 +161,7 @@ def _identifier_terms(message: str, prose: str) -> list[str]:
     for message_id in _first_seen(upper, MSG_RE):
         if message_id not in known:
             terms.append(message_id)
-    terms.extend(_code_term(c) for c in find_system_codes(message) if c not in known)
+    terms.extend(_code_term(c) for c in find_query_system_codes(message) if c not in known)
     # Case-sensitive pattern: the folded one admits every `step01` token of a listing.
     terms.extend(m for m in _first_seen(message, MEMBER_RE) if m not in known)
     terms.extend(d for d in _first_seen(message, DOCNO_RE) if d not in known)

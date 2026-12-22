@@ -1297,7 +1297,7 @@ def _keep_stage_counts(request: Request, found: RetrievalResult) -> None:
         "window_added": found.window_added,
         "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),
         **{key: found.timings.get(key)
-           for key in ("rerank_passes", "rerank_scored", "rerank_identifier_passes")},
+           for key in ("rerank_passes", "rerank_scored", "rerank_identifier_passes", "identifier_filled")},
     }
 
 
@@ -1305,9 +1305,10 @@ def _stage_fields(request: Request) -> dict:
     """Counts of what the answer path's optional stages did on this turn (docs/agent.md
     "Stage counts"; the scheduled site evaluation reads them): the candidates offered to the
     selection call, the chunks the reading window added, the documents read whole, the rerank
-    passes with the candidates they scored and the passes on an identifier question; and the
-    fixed reason label of a selection call that fell back. Each key only when its stage ran (or
-    fell back), so a turn where none did keeps its response keys."""
+    passes with the candidates they scored and the passes on an identifier question, the hits
+    placed after those that carry an identifier the question names; and the fixed reason label
+    of a selection call that fell back. Each key only when its stage ran (or fell back), so a
+    turn where none did keeps its response keys."""
     counts = getattr(request.state, "stage_counts", None) or {}
     return {key: value for key, value in counts.items() if isinstance(value, int | str)}
 

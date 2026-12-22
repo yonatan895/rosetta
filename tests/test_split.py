@@ -66,6 +66,7 @@ def test_comparative_legs_isolate_one_entity_each(case):
     ("query", "first", "second"),
     [
         ("Compare MXT vs EDSALIMIT for the region.", "MXT", "EDSALIMIT"),
+        ("KSDS vs. ESDS performance", "KSDS", "ESDS"),
         ("What is the difference between DEFINE and ALTER?", "DEFINE", "ALTER"),
         ("Compare TSO/E TRANSMIT and RECEIVE for data set exchange.", "TRANSMIT", "RECEIVE"),
     ],

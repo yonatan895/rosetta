@@ -2314,3 +2314,37 @@ Responses change without a key ([agent §5](agent.md#5-citation-validation)):
   rejects unknown response keys must accept `select_fallback` ([stage counts](agent.md#1-endpoints)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 The free places of an identifier question can be filled, and a comparison merged by evidence, by key
+
+Both keys are off or at today's behaviour by default: a deployment that sets neither sends the
+same requests and returns the same hits, except for the two corrections below.
+- `RETRIEVE_IDENTIFIER_FILL_ENABLED` (measured, default false): a question that names an
+  identifier first keeps, in their order, the hits of the search without the key that carry at
+  least one identifier exactly as the question names it. The places they leave free go to the
+  documented form of a numbered member (`IEASYSxx` for `IEASYS00`), then to the relaxed filter that
+  already answers an empty exact search. When those first hits fill every place, the result is the
+  one without the key. A chunk
+  annotated only with other codes is never admitted, and a trap question is never filled. A list
+  whose free places were filled goes through candidate selection with those first hits kept, which
+  adds one search and one selection call to such a turn
+  ([retrieval](retrieval.md#identifier-fill), [agent](agent.md#candidate-selection)). To try it,
+  set it in a development deployment and ask a question naming a message and its completion code,
+  or list `RETRIEVE_IDENTIFIER_FILL_ENABLED:true` in `SITE_EVAL_ARMS`: the terminal response of a
+  filled turn carries `identifier_filled`, and a unit gains the count `filled`.
+- `RETRIEVE_SPLIT_MERGE` (measured, `by_document` or `by_evidence`, default `by_document`): with
+  `by_evidence` the two sides of a comparison take turns for two manuals each and the rest ranks by
+  evidence ([retrieval](retrieval.md#multi-path)). To try it, set it and ask for the difference
+  between two products; pool replay follows the key too.
+
+Two corrections apply with no key:
+- `X vs. Y` is split into its two sides like `X vs Y`.
+- A reason code written as its own value in a question (`REASON CODE X'008'`, `RSN=X'008'`) no
+  longer filters the search as a completion code. The prompt's resolved-code line still names it as
+  one; changing that line awaits the maintainer's decision
+  ([retrieval](retrieval.md#identifier-patterns)).
+
+To back a key out, remove its line and re-run `airgap:deploy`. A release before this one does not
+know either key: take both out before going back.
+
+Nothing is removed from the extension surface.

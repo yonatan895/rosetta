@@ -74,6 +74,7 @@ REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 # TOOL_RESEARCH_PLAN_EFFORT: "lowest" is the lowest effort LLM_REASONING_EFFORTS lists, resolved
 # at start-up (Settings.tool_research_plan_effort_resolved); any other word is that effort.
 PlanEffort = Literal["lowest", "low", "medium", "high", "xhigh"]
+SplitMerge = Literal["by_document", "by_evidence"]
 # The closed table of tools the tool-research stage can offer and the source each belongs to
 # (ADR-0017 D3); the stage's own table (answer_tools.SOURCE_TOOLS) is this one. Start-up guards
 # are per source, so a tool of a source that has them is covered by them. A new name is a new
@@ -318,6 +319,10 @@ class Settings(BaseSettings):
     # Dotted data set names as a phrase on stored text (retrieve/name_phrase.py, docs/retrieval.md
     # section 7c), and the full-text index ingest builds for it (ingest/qdrant_io.py).
     retrieve_name_phrase_enabled: bool = False
+    # The places an identifier question's own filter leaves free are filled from the relaxed filter,
+    # and a numbered member (IEASYS00) also finds its documented form (IEASYSxx)
+    # (retrieve/query.py async_search, docs/retrieval.md section 7e).
+    retrieve_identifier_fill_enabled: bool = False
     # The phrase request's own time limit; on expiry the search is the ordinary one.
     retrieve_name_phrase_timeout_ms: int = Field(default=2000, ge=100, le=10000)
     ingest_text_phrase_index_enabled: bool = False
@@ -344,6 +349,10 @@ class Settings(BaseSettings):
     rrf_sparse_boost_syntax: float = Field(default=1.0, gt=0.0, le=10.0)
     rrf_sparse_boost_table: float = Field(default=1.0, gt=0.0, le=10.0)
     retrieve_max_chunks_per_page: int = Field(default=1, ge=1, le=10)
+    # How a comparative question's two sides are merged (retrieve/query.py interleave_split_hits,
+    # docs/retrieval.md section 3b): by_document, the sides take turns by document throughout;
+    # by_evidence, only for the first few documents of each side, then by best evidence.
+    retrieve_split_merge: SplitMerge = Field(default="by_document")
     # Points each dense and BM25 request reads per retrieval path while the reranker does not run
     # (with it, rerank_candidates); equals retrieve/query.py PREFETCH_LIMIT. At least 24, the
     # non-rerank fuse's own floor, so two legs always offer the fuse that many.

@@ -1561,14 +1561,16 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   rows with a document read whole (whole reading), research turns with a selection call
   (research selection), rows whose selection call the bound cut (the call bound: a lower
   bound, or one where none was, shows by such rows appearing; a looser one by their going).
-  Three more have kinds that must show whatever else the arm sets: candidates scored per rerank
+  Four more have kinds that must show whatever else the arm sets: candidates scored per rerank
   pass, the median over reranked answers (`RERANK_CANDIDATES`), rows with a rerank pass on an
-  identifier question (`RERANK_IDENTIFIERS_ENABLED`), and retrieved hits past the first on their
-  page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`). An arm that also turns the reranker on has no
+  identifier question (`RERANK_IDENTIFIERS_ENABLED`), retrieved hits past the first on their
+  page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), and rows with hits placed after those
+  that carry a named identifier (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`). An arm that also turns the reranker on has no
   reranked baseline row, so its depth is compared with the serving `RERANK_CANDIDATES` instead.
   The two rerank counts come from `rerank_passes`, `rerank_scored` and
   `rerank_identifier_passes` in the terminal frame. Questions that name no identifier cannot
-  show the identifier key: a sample without one closes void.
+  show either identifier key: a sample without one closes void. `RETRIEVE_SPLIT_MERGE` is no
+  arm: no row count shows which merge ran.
   The candidate count, the window, whole-reading, research-selection and call-bound kinds are read from the agent's terminal frame, each only when its stage ran
   (`select_offered`, `window_added`, `read_whole_documents` and `select_fallback`
   `timeout`, [agent](agent.md#1-endpoints)); a frame without one reads 0. The candidate count beside a

@@ -3162,6 +3162,27 @@ async def test_selection_bypass_makes_no_model_call(query, pool, overrides, reas
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("reply,ids,mode", [
+    ("[3, 1]", ["C1", "C4", "C2"], {"rag.select_mode": "selected", "rag.select_selected": 2}),
+    ("", ["C1", "C2", "C3"], {"rag.select_mode": "fallback", "rag.select_reason": "invalid_output",
+                              "rag.select_selected": 0}),
+])
+async def test_a_filled_identifier_list_is_selected_from_with_its_own_hits_pinned(reply, ids, mode):
+    """C1 is the identifier's own hit; the others fill free places. The call chooses among the
+    fillers of the wider list, and a call that fails packs the ordinary result."""
+    query = "IEA500I rejected"
+    search = _WideSearch({query: [_cand(1), *(_cand(n).as_fill() for n in range(2, 9))]})
+    llm = _SelectLLM(reply)
+    root = _recording_root()
+    out = await execute_answer_core(AnswerCoreInput(query=query), _select_deps(llm, search), parent_span=root)
+    assert search.calls == [(query, None), (query, 6)]
+    assert _offered(llm.select_calls[0]) == ["C2", "C3", "C4", "C5", "C6"]
+    assert _ids(out.hits) == ids
+    assert _select_attributes(root) == {"rag.select_candidates": 6, "rag.select_pinned": 1, **mode}
+    assert out.timings == {"embed_ms": 2, "qdrant_ms": 4}
+
+
+@pytest.mark.anyio
 async def test_selection_on_an_anchored_follow_up_picks_from_the_fused_list():
     search = _WideSearch({
         _FOLLOW_UP: [_cand(n, "L") for n in range(1, 6)],
@@ -3971,7 +3992,7 @@ def test_pasted_identifiers_are_distinct_ascii_in_paste_order_and_skip_dump_line
     lines = [
         "Why did the nightly job end this way?",
         "ZQX104E ALLOCATION FAILED FOR ZSTEP1, RC=12",
-        "ZQXPRM07 READ; ZQX377I MEMBER WAS READ; SYSTEM COMPLETION CODE 0C4",
+        "ZQXPRM07 READ; ZQX377I MEMBER WAS READ; SYSTEM COMPLETION CODE 0C4 REASON CODE X'008'",
         "00001000  FFFF001A EEEE002B 0000ABCD 12345678",
         "ZQX104E ALLOCATION FAILED FOR ZSTEP1, RC=12",
         # Arabic-Indic digits and a ligature that upper-casing folds: never an identifier.
