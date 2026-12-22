@@ -344,6 +344,12 @@ restores the snapshot over whatever the file assigned; empty stays unset
   it was shown, and a cut planning reply once more at twice its cap; an answer
   cut after its text was shown always ends with a fixed line saying so
   ([length recovery](agent.md#length-recovery)).
+  A site whose large prompts are slow to count (the agent's warnings
+  `completion usage count failed` or `vLLM /tokenize failed` with `ReadTimeout`,
+  `budget_verified: false`) can set the measured tunable
+  `LLM_LARGE_PROMPT_BUDGET_ENABLED=true`: where a completion counts prompts, a large
+  prompt that provably fits is then not counted, and an uncounted answer prompt gets an output cap in
+  more cases ([large prompts](agent.md#large-prompt-budget)).
   The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
   the Settings 0 = unbounded) takes the same path through `model_config.embedding_overrides` into
   `models.embedding.maxInputChars`. That one value renders into the agent

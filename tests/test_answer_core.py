@@ -818,6 +818,17 @@ def test_output_cap_follows_the_byte_upper_bound(content_chars, verified, prompt
         )
 
 
+@pytest.mark.parametrize(("content_chars", "cap"), [
+    (11229, 4999),  # one below the full cap of 5000: the room itself
+    (13728, 2500),  # exactly half the full cap
+    (13729, None),  # below half: no cap, as with the key off
+])
+def test_large_prompt_budget_sends_the_proven_room_down_to_half_the_full_cap(content_chars, cap):
+    settings = _settings(**_CAP_BUDGET, llm_large_prompt_budget_enabled=True)
+    prepared = _prepared_prompt("x" * content_chars, prompt_tokens=6000)
+    assert _output_cap(settings, "simple", prepared) == cap
+
+
 @pytest.mark.parametrize(("extra_bytes", "cap"), [(0, 7000), (1, None)])
 def test_estimator_only_complex_path_uses_its_own_thinking_reserve(extra_bytes, cap):
     """Full complex cap = answer 2000 + complex thinking 5000 = 7000: sent when
@@ -1079,6 +1090,53 @@ async def test_completion_usage_count_body_equals_the_sent_body(transport, extra
     assert counted[0]["max_tokens"] == 1 and not {"stream", "stream_options"} & counted[0].keys()
     assert sent[0]["temperature"] == (temperature if temperature is not None else settings.llm_temperature)
     assert output.budget_verified and sent[0]["max_tokens"] == 5000
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("route", "mode", "ceiling", "proven"), [
+    *[(route, mode, 60_000, True)
+      for route in ("tokenize", "completion") for mode in ("post", "stream", "chat", "research")],
+    # The byte bound leaves less than the ceiling: only a count gives this answer its cap.
+    ("completion", "post", 120_000, False),
+])
+async def test_a_large_prompt_proven_to_fit_is_answered_alike_without_a_completion_count(
+        route, mode, ceiling, proven):
+    hits = [_hit().model_copy(update={"chunk_id": f"c{i}", "text": f"Section {i}. " + "word " * 760})
+            for i in range(42)]
+
+    async def turn(key: bool):
+        settings = _settings(llm_stream=False, llm_answer_output_ceiling=ceiling, research_mode_enabled=True,
+                             request_deadline_s=270.0, llm_large_prompt_budget_enabled=key)
+        counted: list = []
+
+        def count(request):
+            if request.url.path == "/tokenize" and route == "completion":
+                return httpx2.Response(404)
+            counted.append(json.loads(request.content)["messages"])
+            return httpx2.Response(200, json={"count": 40_000, "usage": {"prompt_tokens": 40_000}})
+
+        transport = _answer_transport()
+        deps = _deps(settings, HttpxLLMClient(settings, client=transport), lambda *_a, **_k: (hits, "nl", {}))
+        chat = mode in ("chat", "research")
+        source = AnswerCoreInput(
+            query="IEA500I", is_chat=chat, research_mode=mode == "research",
+            messages=[ChatMessage(role="user", content="IEA500I")] if chat else None)
+        with httpx2.Client(transport=httpx2.MockTransport(count)) as client:
+            deps.tokenizer = build_tokenizer(settings, client)
+            counted.clear()  # `auto` checked the source at startup
+            if mode == "stream":
+                output = [event async for event in execute_answer_core_stream(source, deps)][-1]["output"]
+            else:
+                output = await execute_answer_core(source, deps)
+        return output, counted, transport.stream_bodies
+
+    (_, counted_off, sent_off), (output, counted_on, sent_on) = await turn(False), await turn(True)
+    assert sent_on == sent_off and sent_on[-1]["max_tokens"] == ceiling
+    assert counted_off[-1] == sent_off[-1]["messages"]
+    skipped = proven and route == "completion"
+    # Research mode's planning prompt is an ordinary one: counted either way.
+    assert counted_on == (counted_off[:-1] if skipped else counted_off)
+    assert output.budget_verified is not skipped
 
 
 @pytest.mark.anyio

@@ -66,6 +66,7 @@ from rosetta.agent.core_ports import (
 )
 from rosetta.agent.images import TurnImages, image_count
 from rosetta.agent.live_state import ZosObservation
+from rosetta.agent.tokenizer import prompt_token_upper_bound as _prompt_token_upper_bound
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.config import REASONING_EFFORTS, ReasoningEffort, Settings
 from rosetta.logs import error_type
@@ -604,19 +605,6 @@ def _resolve_reasoning_effort(
     )
 
 
-def _prompt_token_upper_bound(messages: list[ChatMessage]) -> int:
-    """A non-undercounting upper bound on the rendered prompt's tokens (UTF-8 bytes
-    plus chat-template overhead); the estimator can undercount dense text several-fold."""
-    return (
-        sum(
-            len(message.role.encode("utf-8")) + len(message.content.encode("utf-8"))
-            for message in messages
-        )
-        + 8 * len(messages)
-        + 16
-    )
-
-
 def _image_tokens(settings: Settings, messages: list[ChatMessage]) -> int:
     """Images priced at LLM_IMAGE_TOKEN_RESERVE each; text counts never see them."""
     return image_count(messages) * settings.llm_image_token_reserve
@@ -629,7 +617,8 @@ def _output_cap(settings: Settings, complexity: str, prepared: PreparedPrompt) -
     bound, else none: a smaller cap would cut answers (the bound overstates ~4x).
     LLM_ANSWER_OUTPUT_CEILING set raises the full cap to the room the prompt leaves (the
     verified count, else the byte upper bound), up to the ceiling; never below the full cap,
-    never where the byte bound leaves less than it, and never on a prompt carrying images."""
+    never where the byte bound leaves less than it, and never on a prompt carrying images.
+    With LLM_LARGE_PROMPT_BUDGET_ENABLED, room for at least half the full cap is sent as the cap."""
     thinking = (
         settings.llm_thinking_reserve_tokens_complex
         if complexity == "complex"
@@ -652,7 +641,7 @@ def _output_cap(settings: Settings, complexity: str, prepared: PreparedPrompt) -
         - settings.llm_token_safety_margin
     )
     if room < full:
-        return None
+        return room if settings.llm_large_prompt_budget_enabled and 2 * room >= full else None
     return max(full, min(ceiling, room)) if ceiling else full
 
 

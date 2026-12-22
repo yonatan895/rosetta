@@ -28,7 +28,7 @@ from rosetta.agent.answer_core import (
 )
 from rosetta.agent.core_ports import ModelDone, ModelToken, RetrievalResult
 from rosetta.agent.images import ImageRead, TurnImage, TurnImages, image_count
-from rosetta.agent.tokenizer import FallbackTokenizer, PromptWindowExceededError
+from rosetta.agent.tokenizer import FallbackTokenizer, PromptWindowExceededError, build_tokenizer
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
@@ -1299,6 +1299,32 @@ async def test_image_turn_planner_sees_only_searched_text_not_raw_image_or_separ
     assert "RAW_SEPARATE_TRANSCRIPT_SHOULD_NOT_BE_PASSED" not in joined
     assert "IMG_SUMMARY" not in joined
 
+
+
+@pytest.mark.parametrize(("source", "window", "asked"), [
+    ("completion_usage", 262_144, 0), ("auto", 262_144, 0), ("completion_usage", 140_000, 2),
+], ids=["proven", "proven-auto", "not-proven"])
+def test_a_large_planning_prompt_proven_to_fit_is_not_counted_by_a_completion(source, window, asked):
+    calls = []
+
+    def respond(request):
+        if request.url.path == "/tokenize":
+            return httpx2.Response(404)
+        calls.append(request)
+        return httpx2.Response(200, json={"usage": {"prompt_tokens": 30_000}})
+
+    settings = _research_settings(llm_max_model_len=window, llm_token_count_source=source,
+                                  llm_large_prompt_budget_enabled=True)
+    messages = [ChatMessage(role="user", content="word " * 27_000)]  # 135,000 bytes
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
+        tokenizer = build_tokenizer(settings, client)
+        tokenizer.count_messages([ChatMessage(role="user", content="Question")])
+        assert tokenizer.remote_confirmed
+        calls.clear()
+        assert answer_research._planning_prompt_fits_sync(messages, settings, tokenizer, "low", 8192)
+        assert answer_research.plan_retry_cap_sync(messages, settings, tokenizer, "low", 8192) == 16384
+    # An estimate after a confirmed count on the same thread is not confirmed by it.
+    assert len(calls) == asked and tokenizer.remote_confirmed is (asked > 0)
 
 
 # --- length recovery: a planning reply cut by the length limit ------------------------------

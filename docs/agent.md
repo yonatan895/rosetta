@@ -1688,9 +1688,10 @@ readers:
 | `answer_timeout_s` | 300.0 | reasoning client wait per model I/O (not a total on a stream; a buffered caller still gets a total), expiry is `504 model_timeout`; no transport retries, explicit fallback policy below; budgets in §6 |
 | `llm_reasoning_effort_simple` / `_complex` / `llm_temperature` | medium / medium / 0.2 | answer path |
 | `llm_reasoning_efforts` | `low,medium,xhigh` | served template's effort domain (Qwen3.8): the efforts `/v1/chat*` accepts; both efforts above must be members |
-| `llm_max_model_len` / `llm_reserved_output_tokens` / `llm_thinking_reserve_tokens_complex` / `llm_token_safety_margin` / `llm_max_chunk_tokens_narrative` / `llm_tokenize_timeout_s` | 262144 (512..1048576) / 2560 (128..65536) / 8192 (0..65536) / 128 (0..1024) / 1200 (50..2048) / 5.0 (up to 60) | tokenizer-path budgeting. `llm_max_model_len` must not exceed the served `--max-model-len`. With a server-verified prompt count the reserved output plus the path's thinking reserve is sent as `max_tokens` (prompt + cap stays inside the window minus the margin), so a runaway xhigh generation ends as `finish_reason: length` → `generation_incomplete`; an estimator-only prompt gets the same full cap only when its byte upper bound plus that cap fits, otherwise it runs uncapped (never a smaller cap) |
+| `llm_max_model_len` / `llm_reserved_output_tokens` / `llm_thinking_reserve_tokens_complex` / `llm_token_safety_margin` / `llm_max_chunk_tokens_narrative` / `llm_tokenize_timeout_s` | 262144 (512..1048576) / 2560 (128..65536) / 8192 (0..65536) / 128 (0..1024) / 1200 (50..2048) / 5.0 (up to 60) | tokenizer-path budgeting. `llm_max_model_len` must not exceed the served `--max-model-len`. With a server-verified prompt count the reserved output plus the path's thinking reserve is sent as `max_tokens` (prompt + cap stays inside the window minus the margin), so a runaway xhigh generation ends as `finish_reason: length` → `generation_incomplete`; an estimator-only prompt gets the same full cap only when its byte upper bound plus that cap fits, otherwise it runs uncapped (never a smaller cap, except with `LLM_LARGE_PROMPT_BUDGET_ENABLED`: [large prompts](#large-prompt-budget)) |
 | `llm_answer_output_ceiling` | 0 (unset; operator key 1..131072) | raises the final answer call's `max_tokens`: unset, the cap is the reserved output plus the path's thinking reserve; set, the cap rises to the room the counted prompt leaves, up to this value, never below that sum, except that a turn carrying images keeps that sum and a large prompt whose count could not be verified is still sent with no cap, as before ([output ceiling](#answer-output-ceiling)). Operator key `LLM_ANSWER_OUTPUT_CEILING`, a measured [site tunable](deploy.md#site-tunables) of the agent |
 | `llm_length_retry_enabled` | `false` | [length recovery](#length-recovery): one more call for a final answer cut by the length limit before any of it was shown (lowest offered effort) and for a planning reply cut by it (twice its cap, at most 32768); a second cut planning reply ends the loop as `plan_length`. Operator key `LLM_LENGTH_RETRY_ENABLED`, a measured [site tunable](deploy.md#site-tunables) of the agent |
+| `llm_large_prompt_budget_enabled` | `false` | [large prompts](#large-prompt-budget): a completion does not count a large prompt whose byte bound proves that it fits, and an uncounted answer prompt that leaves less than the full cap, but at least half of it, is sent with that room as `max_tokens`. Operator key `LLM_LARGE_PROMPT_BUDGET_ENABLED`, a measured [site tunable](deploy.md#site-tunables) of the agent |
 | `llm_token_count_source` | `auto` | [token count sources](#token-count-sources): `tokenize` (`/tokenize`, else the estimator), `completion_usage` (a 1-token completion's `usage.prompt_tokens`), `auto` (per count: `/tokenize` until pinned as not served, then completion usage until pinned, else the estimator; a startup check names the source), `estimate` (never ask the server) |
 | `llm_extra_body` / `llm_effort_transport` | empty / `top_level` | [model request arguments](#model-request-arguments): one JSON object merged into every chat request by `_chat_body`; how the effort travels (`top_level`, `chat_template`, `none`). Both validated at startup; with both unset the request carries no extra arguments and the effort at top level |
 | `llm_thinking_reserve_tokens_simple` | 8192 (0..65536) | reasoning headroom in single-turn and chat prompt budgets (provisional for xhigh); environment input `LLM_THINKING_RESERVE_TOKENS_SIMPLE` |
@@ -3000,6 +3001,7 @@ tokenizer share; a later named profile can carry its own instance.
     the answer fails (`502 upstream_error`). At the default window and reserves
     this is an estimator-only prompt above about 251,000 bytes, roughly a quarter
     of the window in tokens of ordinary text; a server-verified count (`/tokenize` or the completion-usage count) avoids it.
+    `LLM_LARGE_PROMPT_BUDGET_ENABLED` changes this case where the room is at least half the full cap ([large prompts](#large-prompt-budget)).
   - no tokenizer: no cap, as before.
   A value at or below the reserves' sum changes nothing. The cap never goes below
   today's and never past the window by the count or bound that priced it.
@@ -3110,7 +3112,7 @@ tokenizer share; a later named profile can carry its own instance.
 | Buffered `achat` / `_chat_sync` with `LLM_STREAM` | Empty content *with a `stop` finish*, caught stream/protocol failures, missing `[DONE]`, upstream error/malformed frame, or missing explicit finish lead to one non-streaming POST; accumulated content is discarded, even if a prefix was buffered. The POST must itself carry an explicit finish, have no top-level error, and have valid string content. Never recovered: a stream that ended with an explicit non-`stop` finish (`length`, `content_filter`) and no content is returned as that finish, and an `httpx` timeout (`answer_timeout_s` spent) propagates as `model_timeout` instead of starting a second ask |
 | Client-visible `chat_stream` | No-content (`stop` finish) or pre-output stream failure (malformed first frame, pre-output error, missing finish/done before any emitted token) can make one non-streaming ask; malformed/rejected/empty/no-finish fallback fails. Missing `[DONE]`, an upstream error frame, a malformed frame, or `[DONE]` without an explicit finish after actually emitted content raises truncation; no replay after those tokens. The shared core applies the same gate to the terminal `done` item itself: a falsy/missing `done` finish, or a token-only stream with no `done`, raises truncation and never synthesizes `stop`. A validated stream with zero content deltas and an explicit non-`stop` finish ends with that `done` and no recovery POST; timeouts propagate |
 | Length recovery | Off by default (`LLM_LENGTH_RETRY_ENABLED`). On: a final answer call that ends on `length` before any model text was shown is asked once more, same messages and cap, at the lowest offered effort (none when that is the effort used or the effort is not sent), only above half the bound's time left, in its own time ending `LENGTH_RETRY_MARGIN_S` before the turn's deadline; a retry that fails or brings no answer text leaves the first call's cut answer; a planning reply that ends on `length` and does not parse is asked once more at twice its cap (at most 32768 and the window's room), inside the stage's time. Never more than one retry per call, never after text was shown ([length recovery](#length-recovery)) |
-| Tokenizer | Plan locally (bounding dense excerpts against `llm_max_model_len` via `conservative_tokens`), verify whole messages per trim round with the generation's template arguments, from the source `LLM_TOKEN_COUNT_SOURCE` selects ([token count sources](#token-count-sources)); proportional multi-excerpt overshoot trimming converges in O(1) rounds. No per-chunk RPCs; gateway may lack `/tokenize` (the generation then gets the full cap only when the prompt's byte upper bound plus that cap fits, otherwise no cap). Three downgrade outcomes, plus over-window 400 trimming on `CompletionUsageTokenizer`. An endpoint that is not served or gives no usable count (404/405/501, a 200 without a usable count) warns once and pins the estimator until restart. A transient failure (transport error, timeout, 408/429/5xx other than 501) warns and uses the estimator for `TOKENIZE_RETRY_AFTER_S` (60 s). On `CompletionUsageTokenizer`, an HTTP 400 whose error code/message classifies as over-window raises `PromptWindowExceededError` (fixed message, never upstream body text) without opening any cooldown so `_build_prompt` trims/drops trailing excerpts (or raises `422 prompt_budget_exceeded` if untrimmable) and subsequent ordinary requests stay verified. Any other refusal (401/403, non-window 400, any other 4xx, an unexpected 3xx) warns once naming the status and uses the estimator for the long `TOKENIZE_REFUSED_RETRY_AFTER_S` (600 s) window, never pinning: one unusual payload or a rotated key must not disable remote counting for the life of the process. In either window the first count after it expires is the one probe, and a probe success (or over-window 400) clears the window. `budget_verified` reads the counting thread's own last count, so a probe on another thread never confirms an estimated prompt |
+| Tokenizer | Plan locally (bounding dense excerpts against `llm_max_model_len` via `conservative_tokens`), verify whole messages per trim round with the generation's template arguments, from the source `LLM_TOKEN_COUNT_SOURCE` selects ([token count sources](#token-count-sources)); proportional multi-excerpt overshoot trimming converges in O(1) rounds. No per-chunk RPCs; gateway may lack `/tokenize` (the generation then gets the full cap only when the prompt's byte upper bound plus that cap fits, otherwise no cap). Three downgrade outcomes, plus over-window 400 trimming on `CompletionUsageTokenizer`. An endpoint that is not served or gives no usable count (404/405/501, a 200 without a usable count) warns once and pins the estimator until restart. A transient failure (transport error, timeout, 408/429/5xx other than 501) warns and uses the estimator for `TOKENIZE_RETRY_AFTER_S` (60 s). On `CompletionUsageTokenizer`, an HTTP 400 whose error code/message classifies as over-window raises `PromptWindowExceededError` (fixed message, never upstream body text) without opening any cooldown so `_build_prompt` trims/drops trailing excerpts (or raises `422 prompt_budget_exceeded` if untrimmable) and subsequent ordinary requests stay verified. A large prompt's timeout opens that window for large prompts only ([large prompts](#large-prompt-budget)). Any other refusal (401/403, non-window 400, any other 4xx, an unexpected 3xx) warns once naming the status and uses the estimator for the long `TOKENIZE_REFUSED_RETRY_AFTER_S` (600 s) window, never pinning: one unusual payload or a rotated key must not disable remote counting for the life of the process. In either window the first count after it expires is the one probe, and a probe success (or over-window 400) clears the window. `budget_verified` reads the counting thread's own last count, so a probe on another thread never confirms an estimated prompt |
 | Embed/context/health pools | Bounded Settings connect-only retries, no generic POST replay policy |
 | Rerank | Configured score/rerank endpoint order plus alternate endpoint fallback; exhaustion fails closed; a batch rejected on both legs with HTTP 4xx (not 5xx/transport/shape) is re-scored once with passages cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000), and a failing retry fails closed; [retrieval](retrieval.md) owns dispatch |
 | Candidate selection | Optional reasoning call, one attempt; failure, timeout, an empty reply or one naming no supplied candidate packs the pinned hits and then the retrieval order, cut to `answer_hit_limit`, never a fabricated selection ([candidate selection](#candidate-selection)) |
@@ -3177,7 +3179,8 @@ count comes from (`tokenizer.build_tokenizer`):
 **Failures.** The completion-usage count follows the pin and retry rules of
 `/tokenize` (table above): 404/405/501, or a 200 whose
 `usage.prompt_tokens` is missing or not a positive integer, pins the
-estimator; 408/429/5xx and transport errors open the 60 s window; auth/policy
+estimator; 408/429/5xx and transport errors open the 60 s window (a large
+prompt's timeout for large prompts only: [large prompts](#large-prompt-budget)); auth/policy
 and non-window refusals (401/403, non-window 400, other 4xx, unexpected 3xx)
 open the 600 s window. An over-window HTTP `400` (context/model length
 exceeded, classified in-process without logging or exposing upstream error
@@ -3200,6 +3203,54 @@ the `/tokenize` call, and its own wait is bounded by `LLM_TOKENIZE_TIMEOUT_S`
 quota per request. `probe_gateway.py --probe-count` checks the source on a
 running stack: `usage.prompt_tokens` present and stable, larger with one more
 message, and a cold and a warm count timed. It prints numbers only.
+
+<a id="large-prompt-budget"></a>
+**Large prompts.** A large prompt is slow to count, most of all through a
+completion, which makes the model read the whole prompt once more. A prompt or
+text is *large* from 128 KiB by its byte upper bound
+(`tokenizer.LARGE_PROMPT_BYTES`, about 32,000 tokens of ordinary text). Every
+timeout and window length is the same for both sizes.
+
+*A timed-out count (always, no key).* A read or write timeout, or HTTP 408 or
+504, on a large prompt's count opens the 60 s window for large prompts only;
+smaller ones are still counted. The same failure on a smaller prompt, and any
+other failure on either (no connection, 429, another 5xx, a refusal), closes
+counting for both. So an endpoint that hangs is probed at most twice per window,
+once by each size, and one that cannot be reached once. Counts already in flight
+when a window opens are not stopped. The warning has the same text for both
+sizes, so it does not say which one it was.
+
+*With `LLM_LARGE_PROMPT_BUDGET_ENABLED`* (a measured
+[site tunable](deploy.md#site-tunables) of the agent, off by default) two more
+rules apply:
+- *No completion count of a large prompt proven to fit.* Where a completion would
+  count (not `/tokenize`), a large prompt is not counted when its byte upper bound
+  leaves room for the output it needs: the full cap, or
+  `LLM_ANSWER_OUTPUT_CEILING` when that is higher, for an answer; the reply cap
+  for a planning call. The model request is the one a count would have led to.
+  `budget_verified` is then `false` and the prompt's token number an estimate,
+  because no server measured it. Such a count also caught a prompt over a served
+  window smaller than `LLM_MAX_MODEL_LEN`; without it the endpoint refuses that
+  answer (`502 upstream_error`), so `LLM_MAX_MODEL_LEN` must not exceed the
+  served window.
+- *The cap of an uncounted answer prompt, of any size.* The room is the window
+  less the byte upper bound, the image reserves and the margin.
+
+  | Room | `max_tokens` |
+  | --- | --- |
+  | at least the full cap | the full cap, or up to the output ceiling (as with the key off) |
+  | at least half the full cap | the room |
+  | less | none: the endpoint's own limit applies (on vLLM, the rest of the window) |
+
+  A cap above the room is not shown to fit, and the endpoint may refuse it. A
+  much smaller cap cuts answers that complete without one (the gate case under
+  [the output cap](#model-request-arguments)); half is the compromise, and an
+  answer longer than the room ends as `finish_reason: length`. The middle row
+  is narrow: at the default window and reserves, prompts of about 251,000 to
+  257,000 bytes. A larger prompt whose count fails still carries no cap.
+
+The key changes no prompt text and no packing rule. It is not a
+`SITE_EVAL_ARMS` key: no row field shows it.
 
 ### Exact local prompt counting
 

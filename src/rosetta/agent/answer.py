@@ -44,7 +44,7 @@ from rosetta.agent.prompt_frames import (
     neutralize_frames,
 )
 from rosetta.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION, SplunkObservation
-from rosetta.agent.tokenizer import PromptWindowExceededError, estimate_tokens
+from rosetta.agent.tokenizer import PromptWindowExceededError, estimate_tokens, proven_count
 from rosetta.agent.user_message import (
     MESSAGE_WINDOW_SHARE,
     conservative_tokens,
@@ -2094,8 +2094,11 @@ def _build_prompt(
     def counted(messages: list[ChatMessage]) -> int:
         """Whole-prompt count; an unconfirmed count adds back the long message's priced surplus."""
         assert tokenizer is not None
+        used = proven_count(tokenizer, messages, proof_limit)
         # A completion-usage count sends the generation's temperature so the bodies match.
-        if getattr(tokenizer, "counts_request_temperature", False) is True:
+        if used is not None:
+            pass
+        elif getattr(tokenizer, "counts_request_temperature", False) is True:
             used = tokenizer.count_messages(  # type: ignore[call-arg]
                 messages, reasoning_effort=reasoning_effort, temperature=temperature
             )
@@ -2177,6 +2180,9 @@ def _build_prompt(
         # drift. The verify limit prices the plan's terms, so a verified prompt never eats the
         # margin. Bounded rounds; a prompt that still does not fit refuses before inference.
         verify_limit = model_len - reserved - thinking_reserve - margin
+        # A prompt proven to fit this leaves the answer call the cap a verified count gives it.
+        ceiling = 0 if image_urls else settings.llm_answer_output_ceiling
+        proof_limit = model_len - margin - image_tokens - max(reserved + thinking_reserve, ceiling)
         verified_clean = False
         # An earlier exit than the bound: after three consecutive rounds whose count is not
         # lower than the round before (one count-source switch can raise a count once), the

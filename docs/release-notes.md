@@ -2379,7 +2379,7 @@ One correction applies with no key ([retrieval](retrieval.md#identifier-patterns
   `CICS56`) no longer filters the search to chunks that list that name as a member. Manuals mostly
   spell these in words ("record type 30"), and the filter left those chunks out. A question that names
   only such a name is now an ordinary question: `query_kind` is `nl`, both search legs weigh as
-  for any other question, a comparison may split, the reranker (when on) and candidate selection run,
+  for any other question, the reranker (when on) and candidate selection run,
   and its neighbours are added without the identifier rule. That is one selection call more on such a
   turn at the default settings. Beside a real identifier, only that identifier filters. As a follow-up
   such a question is still searched alone; an earlier question that names only such a name is no
@@ -2435,5 +2435,44 @@ release that adds a counted setting ([agent](agent.md#settings-digest)).
 
 To back the key out, remove its line and re-run `airgap:deploy`. A release before this one does
 not know it: take it out before going back.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A timed-out count of a large prompt no longer stops counting for ordinary prompts
+
+A prompt is large from 128 KiB of text ([large prompts](agent.md#large-prompt-budget)).
+
+One change applies with no key set. When the token count of a large prompt times out (a read or
+write timeout, or HTTP 408 or 504), the agent stops counting large prompts for the next 60 s and
+still counts smaller ones; before, it counted none. So in that minute the endpoint gets count
+requests for smaller prompts that it did not get before, and such a prompt can now be verified:
+its `budget_verified` can be `true`, excerpts or older turns can be trimmed because the measured
+count is higher than the estimate (or the prompt refused with `422` when nothing can be trimmed), and
+its output cap follows the measured count. The agent's
+warning for such a timeout keeps its text, so it does not say that only large prompts are estimated
+in that minute. A timeout on a smaller prompt, and any
+other failure, still stops counting for all, so an endpoint that hangs is asked at most twice in a
+window instead of once. No timeout, window length, default or prompt wording changes, and until a
+large prompt's count has timed out every request is as before.
+
+Two changes need `LLM_LARGE_PROMPT_BUDGET_ENABLED` (new, measured, default false):
+- Where a completion counts prompts (an endpoint without `/tokenize`, or
+  `LLM_TOKEN_COUNT_SOURCE=completion_usage`), a large prompt is not counted when its size in bytes
+  proves that it fits with its output cap. The answer request is the one a count would
+  have led to; its `budget_verified` is `false`, because no server measured it.
+- An answer prompt of any size that was not counted, and whose size in bytes leaves less room than
+  the full output cap but at least half of it, is sent with that room as `max_tokens`; without the
+  key it is sent with none. An answer longer than that room then ends as `finish_reason: length`.
+  With less room than half it still carries no cap, so on a window that a prompt's bytes nearly
+  fill or exceed, an answer whose count failed still relies on the endpoint's own limit.
+
+With the key on, `LLM_MAX_MODEL_LEN` must not exceed the window the endpoint serves: a prompt that
+is not counted is not trimmed to a smaller one. To try the key, set it in a development deployment
+whose endpoint has no `/tokenize` and ask a question with a large `ANSWER_HIT_LIMIT`: the count
+request for a proven prompt is gone from the endpoint's log and the answer request keeps its
+`max_tokens`. It is not a `SITE_EVAL_ARMS` key.
+
+To back the key out, remove its line and re-run `airgap:deploy`. A release before this one does not
+know it: take it out before going back.
 
 Nothing is removed from the extension surface.

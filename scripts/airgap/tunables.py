@@ -269,6 +269,17 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=131072,
             unset_means="keeps the cap at LLM_RESERVED_OUTPUT_TOKENS plus the path's thinking reserve",
             lifecycle="capacity"),
+    Tunable("LLM_LARGE_PROMPT_BUDGET_ENABLED", "bool", False, _AGENT, "measured",
+            "Where a completion counts prompts (a gateway without /tokenize, or "
+            "LLM_TOKEN_COUNT_SOURCE=completion_usage), a large prompt (128 KiB of text and more) is not "
+            "counted when its size in bytes proves that it fits. An answer prompt of any size that was not "
+            "counted and whose size in bytes leaves less room than the full output cap, but at least half "
+            "of it, is sent with that room as its cap instead of none. LLM_MAX_MODEL_LEN must not exceed the "
+            "window the endpoint serves (docs/agent.md#large-prompt-budget).",
+            lifecycle="rollout",
+            exit_evidence="a site run with it on that shows fewer count timeouts and no more answers cut by "
+            "the length limit",
+            review_by="2027-02-01"),
     Tunable("LLM_LENGTH_RETRY_ENABLED", "bool", False, _AGENT, "measured",
             "A final answer cut by the length limit before any of its text was shown is asked once more "
             "at the lowest offered effort (not when that effort was used or efforts are not sent), and "
